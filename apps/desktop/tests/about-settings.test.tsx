@@ -410,3 +410,47 @@ test("an About update request starts the check once and is not repeated on remou
     await act(async () => { renderer.unmount(); });
   }
 });
+
+test("every about copy control is the same icon button, the commit row included (#2401)", () => {
+  const markup = renderToStaticMarkup(
+    <AboutSettingsView identity={FULL} loading={false} source="shell" />,
+  );
+  const controls = markup.split("<button")
+    .filter((chunk) => chunk.includes('class="about-copy"'))
+    .map((chunk) => chunk.slice(0, chunk.indexOf("</button>")));
+  assert.ok(controls.length >= 4, "the rows and the summary each offer a copy control");
+  for (const chunk of controls) {
+    const tag = chunk.slice(0, chunk.indexOf(">"));
+    assert.ok(chunk.includes("<svg"), `${tag} paints the shared copy glyph, not a word`);
+    assert.ok(!/>[^<]*复制</u.test(chunk), `${tag} does not fall back to visible text`);
+  }
+  const commit = controls.find((chunk) => chunk.includes(t().copyRow(t().repoCommit)));
+  assert.ok(commit, "the commit row keeps its own name");
+  assert.ok(commit!.includes("<svg"));
+});
+
+test("each row and the summary line copy their own text (#2401)", async () => {
+  const written = stubClipboard();
+  const renderer = await act(async () => create(
+    React.createElement(AboutSettingsView, { identity: FULL, loading: false, source: "shell" }),
+  ));
+  const buttons = renderer.root.findAllByType("button");
+  const byLabel = (label: string) => {
+    const button = buttons.find((candidate) => candidate.props["aria-label"] === label);
+    assert.ok(button, `no copy control named "${label}"`);
+    return button;
+  };
+  await act(async () => { byLabel(t().copyRow(t().appVersion)).props.onClick(); });
+  await flush();
+  assert.deepEqual(written, ["0.4.0"]);
+  await act(async () => { byLabel(t().copyRow(t().repoCommit)).props.onClick(); });
+  await flush();
+  assert.deepEqual(written.at(-1), "44d09cd6");
+  const summary = renderer.root.findAllByType("button")
+    .find((candidate) => candidate.props["aria-label"] === t().copySummary);
+  assert.ok(summary, "the summary control is missing");
+  await act(async () => { summary!.props.onClick(); });
+  await flush();
+  assert.ok(String(written.at(-1)).includes("ScienceDiscovery 0.4.0"), "the summary copied something else");
+  renderer.unmount();
+});
