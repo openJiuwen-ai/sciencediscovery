@@ -96,6 +96,7 @@ test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["
       // explicit rather than inferred from the non-empty connector list.
       capabilityAccess: "specific",
       connectorIds: [connector], enabledSkillIds: [],
+      allowedTools: [toolName],
     } });
     expect(specialistResponse.ok()).toBe(true); specialist = (await specialistResponse.json()).id;
     const skillResponse = await page.request.post(`${apiBaseUrl()}/api/skills`, { headers, data: {
@@ -172,6 +173,22 @@ test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["
     }
     await save("team-metrics.json", metrics);
     children = await api<any[]>(`${prefix}/subagents`).catch(() => children);
+    const completedRoles = new Set(children.filter(child => child.status === "completed" && child.turnCount > 0)
+      .map(child => child.input?.specialistId ?? child.specialistId));
+    const missingRoles = roles.map(role => `builtin-${role}`).filter(id => !completedRoles.has(id));
+    const finalReport = required.found.get("evidence_brief.md");
+    const auditedFinalReport = finalReport !== undefined && checker.calls.some(call => call.report_text === finalReport.text && call.result.ok);
+    const reviewerCompleted = specialist !== undefined && completedRoles.has(specialist);
+    metrics.required_roles = { missing: missingRoles };
+    metrics.signoff = { reviewer_completed: reviewerCompleted, final_report_audited: auditedFinalReport };
+    if (!metrics.budget_exceeded && (missingRoles.length || !reviewerCompleted || !auditedFinalReport)) {
+      metrics.integration = "failed";
+      delivery.status = "failed";
+      if (missingRoles.length) delivery.errors.push(`Required expert roles did not complete: ${missingRoles.join(", ")}`);
+      if (!reviewerCompleted) delivery.errors.push("The configured delivery reviewer did not complete");
+      if (!auditedFinalReport) delivery.errors.push("No passing MCP audit matches the exact final report text");
+    }
+    await save("team-metrics.json", metrics);
     await save("team-children.json", children); await save("signoff-calls.json", checker.calls);
     expect(metrics.budget_exceeded,
       `Team run exceeded ${budget}ms budget after ${metrics.generation_duration_ms}ms; cancel requested=${metrics.cancel_requested}, HTTP=${metrics.cancel_http_status}, observed delivery=${delivery.status}, run=${delivery.run_status}`
