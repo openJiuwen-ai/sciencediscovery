@@ -9,9 +9,9 @@ import type { TestContext } from "node:test";
 import type { ExecutionLogPage, ExecutionRecovery, RecoveryContext, SessionRun, SessionRunEvent, WorkspaceFileProvenance } from "../../packages/schema/src/index.js";
 import { runnerProcess, runnerToken } from "../helpers/runner-process.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
@@ -23,7 +23,7 @@ type ModelMessage = { role: string; tool_call_id?: string; content: string };
 
 async function setup(t: TestContext) {
   const runner = await runnerProcess(t, { sandboxProvider: "bubblewrap" }, undefined, undefined, { SD_ST_RECORD_HTTP: "1" });
-  const f = await nativeArtifactFixture(t, { dataDir: runner.root, runnerUrl: runner.origin, runnerToken });
+  const f = await swarmArtifactFixture(t, { dataDir: runner.root, runnerUrl: runner.origin, runnerToken });
   const health = await runner.request("/health");
   assert.equal(health.status, 200);
   assert.equal((await health.json() as { sandbox: string }).sandbox, "bubblewrap");
@@ -37,9 +37,13 @@ async function setup(t: TestContext) {
     assert.equal(response.status, 200, await response.clone().text());
     return response.json() as Promise<SessionRunEvent[]>;
   };
+  // A monotonic counter, not `f.modelRequests.length`: a deferred tool now costs
+  // one extra `tool_search` turn, so request counts no longer make a stable id
+  // base. The counter keeps every tool-call id unique and deterministic.
+  let serial = 0;
   const commandFor = async (session: string, prompt: string, ...steps: ShellCall[]) => {
-    const serial = f.modelRequests.length;
-    const tools = steps.map(({ name, args }, index) => ({ name: name ?? "run_shell", arguments: args, id: `owned-shell-${serial}-${index}` }));
+    const base = ++serial;
+    const tools = steps.map(({ name, args }, index) => ({ name: name ?? "run_shell", arguments: args, id: `owned-shell-${base}-${index}` }));
     f.planned.push(...tools);
     const runs = `/api/sessions/${session}/runs`;
     const response = await f.api.json(runs, { content: prompt }, "POST");

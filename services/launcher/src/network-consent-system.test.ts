@@ -20,14 +20,16 @@ test("R2-SVC-023 approved denial token reaches actual model for a safe new same-
   const command = `printf 'visit\\n' >> attempts.txt; curl --fail --silent --show-error --max-time 5 http://${host}/`;
   let stage = 0, token = "", preflight = "", autoToken = "", firstId = "";
   const views: any[] = []; let system!: Awaited<ReturnType<typeof cliSystem>>;
-  system = await cliSystem(t, { nextTool: async input => {
-    const messages = input.messages.filter((message: any) => message.role === "tool");
-    const last = messages.at(-1)?.content;
-    const text = typeof last === "string" ? last : JSON.stringify(last ?? "");
-    let view: any; try { view = JSON.parse(text.split("\n")[0] ?? "null"); } catch { view = { text }; }
-    if (stage) views.push(view);
+  // `execution_status` and `request_sandbox_network` stay behind discovery, so a
+  // plan step that needs one is answered in two model turns: a
+  // `tool_search select:<name>` turn, then the step itself once it is offered.
+  // The follow-up repeats the promoted step: it must not re-read the stage's
+  // result view nor advance the stage, and it must not add a view of its own.
+  const searched = new Set<string>();
+  let promoted: { name: string; arguments: Record<string, unknown> } | undefined;
+  const planned = async (index: number, view: any) => {
     const tool = (name: string, arguments_: Record<string, unknown>) => ({ name, arguments: arguments_ });
-    switch (stage++) {
+    switch (index) {
       case 0: return tool("run_shell", { command });
       case 1:
         token = view.networkPermission?.authorizationId ?? ""; firstId = view.executionId ?? "";
@@ -51,6 +53,23 @@ test("R2-SVC-023 approved denial token reaches actual model for a safe new same-
         return tool("run_shell", { command, network_authorization_id: autoToken });
       default: return undefined;
     }
+  };
+  system = await cliSystem(t, { nextTool: async input => {
+    const messages = input.messages.filter((message: any) => message.role === "tool");
+    const last = messages.at(-1)?.content;
+    const text = typeof last === "string" ? last : JSON.stringify(last ?? "");
+    let view: any; try { view = JSON.parse(text.split("\n")[0] ?? "null"); } catch { view = { text }; }
+    if (promoted) { const next = promoted; promoted = undefined; stage++; return next; }
+    if (stage) views.push(view);
+    const next = await planned(stage, view);
+    if (!next) { stage++; return undefined; }
+    const offered = new Set(((input.tools ?? []) as Array<{ function?: { name?: string } }>).map(tool => tool.function?.name));
+    if (!offered.has(next.name) && offered.has("tool_search") && !searched.has(next.name)) {
+      searched.add(next.name); promoted = next;
+      return { name: "tool_search", arguments: { query: `select:${next.name}` } };
+    }
+    stage++;
+    return next;
   } });
   await system.json("/api/sandbox-network-settings", { mode: "domain-allowlist", allowedDomains: ["unrelated-owned.invalid"], allowPrivateNetwork: true, egressProxyPolicy: "none" }, "PUT");
   const workspace = resolve(system.root, "projects", system.projectId, "sessions", system.sessionId, "workspace"); await mkdir(resolve(workspace, "subdir"), { recursive: true });
