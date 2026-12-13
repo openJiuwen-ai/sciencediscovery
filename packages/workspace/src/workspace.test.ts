@@ -2245,6 +2245,7 @@ test("subagent tools preserve structured governance inputs", async () => {
     "brief",
     "description",
     "inputPaths",
+    "inputSources",
     "max_turns",
     "prompt",
     "specialistId",
@@ -3268,7 +3269,8 @@ test("a child that stopped on its turn budget says so even when it reports compl
 });
 
 test("task forwards retained file sources and reports the child's workspace identity", async () => {
-  const inputSources = [{ subagentId: "previous-analysis", snapshotFromTaskId: "evaluator", paths: ["analysis.py", "results.json", "summary.md"] }];
+  const paths = ["analysis.py", "results.json", "summary.md"];
+  const inputSources = [{ subagentId: "previous-analysis", snapshotFromTaskId: "evaluator", paths }];
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
     runSubagent: async (input): Promise<Subagent> => {
@@ -3276,7 +3278,7 @@ test("task forwards retained file sources and reports the child's workspace iden
       return { id: "successor", sessionId: "session", parentTurnId: "run", createdAt: new Date().toISOString(),
         input, status: "completed", steps: [], maxTurns: 10, turnCount: 2, timeoutSeconds: 60,
         handoff: { workspaceId: "retained-workspace", inputPaths: [], manifestPath: "handoff.json", privateWorkspacePath: "subagents/successor",
-          sourceSnapshots: [{ subagentId: "previous-analysis", workspaceId: "source-workspace", paths: inputSources[0].paths,
+          sourceSnapshots: [{ subagentId: "previous-analysis", workspaceId: "source-workspace", paths,
             snapshotFromTaskId: "evaluator", snapshot: { pool: "agent-state", digest: `sha256:${"a".repeat(64)}`, size: 10, mediaType: "application/json" } }] } };
     },
   });
@@ -3286,7 +3288,7 @@ test("task forwards retained file sources and reports the child's workspace iden
   const summary = JSON.parse((result.content[0] as { text: string }).text);
   assert.equal(summary.workspace_id, "retained-workspace");
   assert.deepEqual(summary.input_snapshots, [{ subagent_id: "previous-analysis", snapshot_id: `sha256:${"a".repeat(64)}`,
-    paths: inputSources[0].paths, snapshot_from_task_id: "evaluator" }]);
+    paths, snapshot_from_task_id: "evaluator" }]);
   assert.match(task.description, /inputSources/);
 });
 

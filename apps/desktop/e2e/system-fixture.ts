@@ -1,4 +1,5 @@
 // Real product API/Store and Desktop. Only the model protocol is a local fixture.
+import { replyWithDiscovery } from "../../../test/helpers/tool-discovery.mjs";
 import { test as base, expect, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
@@ -77,6 +78,8 @@ export const test = base.extend<{ workspace: { id: string; sessionId: string }; 
           response.end(JSON.stringify({ error: { message: "Owned provider temporarily unavailable" } }));
           return;
         }
+        const planned = protocol.toolCalls[0];
+        if (planned && replyWithDiscovery(body, [planned.name], response)) return;
         response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
         const tool = protocol.toolCalls.shift();
         if (tool) {

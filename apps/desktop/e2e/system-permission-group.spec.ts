@@ -14,6 +14,7 @@
  * CostSideEffects: Uses test-owned loopback services, app state and temporary files.
  */
 
+import { replyWithDiscovery } from "../../../test/helpers/tool-discovery.mjs";
 import { requireValue } from "../../../test/helpers/st-assertions.js";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
@@ -60,6 +61,9 @@ test("R2-APP-023 matching permission cards lock as a group and the real decision
     const grouped = names.find(name => /__grouped_probe(?:_[a-f0-9]+)?$/.test(name));
     const independent = names.find(name => /__independent_probe(?:_[a-f0-9]+)?$/.test(name));
     if (!issued && (!grouped || !independent)) {
+      const probes = body.messages.filter((message: { role: string }) => message.role === "system")
+        .flatMap((message: { content: string }) => message.content.match(/mcp__[\w-]+__(?:grouped|independent)_probe(?:_[a-f0-9]+)?\b/g) ?? []);
+      if (replyWithDiscovery(body, probes, response)) return;
       response.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: `Owned MCP probes were not offered: ${JSON.stringify(names)}` } }));
       return;
     }
