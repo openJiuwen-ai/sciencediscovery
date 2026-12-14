@@ -21,7 +21,7 @@ export { ApiStatusError };
 import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js";
 import { createNativeAgent } from "../native-agent/index.js";
 import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
-import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
+import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry, type SteerRefusal } from "./steer.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
 import { createSessionTitleTool } from "./session-title-tool.js";
@@ -3955,6 +3955,12 @@ async function computeQueuedSettingsSnapshot(
   return { ...snapshot, ...freezeIdeaTreeRunSelection({ configuredSkillIds: snapshot.enabledSkillIds, ideaTreeEnabled: false }) };
 }
 
+function steerBudgetError(refusal: SteerRefusal): ApiStatusError {
+  return new ApiStatusError(409, refusal === "too_many"
+    ? "This run has reached its steer count"
+    : "This run's steer budget is full", "STEER_NOT_ACCEPTED", { reason: refusal });
+}
+
 /**
  * Inject one advisory user message into a running turn.
  *
@@ -4001,17 +4007,18 @@ export async function steerSessionRun(
     throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
   }
   const refusal = inbox.acceptance(content);
-  if (refusal !== undefined) {
-    throw new ApiStatusError(409, refusal === "too_many"
-      ? "This run has reached its steer count"
-      : "This run's steer budget is full", "STEER_NOT_ACCEPTED", { reason: refusal });
-  }
+  if (refusal !== undefined) throw steerBudgetError(refusal);
   const persisted = await store.appendMessage(sessionId, "user", content, undefined, undefined, undefined, "steer", undefined, undefined, runId);
   if (!inbox.push(persisted)) {
-    // The run ended (or its budget filled) while the message was being written.
-    // Keep it as the record of the attempt, but do not claim a model request
-    // carried it; the client queues the same words from this refusal.
+    // The run ended, or another steer took the last budget slot while this one
+    // was being written. Keep it as the record of the attempt, but do not claim
+    // a model request carried it. Re-read the refusal so a live run reports the
+    // budget reason, not "ended".
     await store.markSteerRejected(sessionId, persisted.id);
+    if (!inbox.isClosed()) {
+      const raced = inbox.acceptance(persisted.content);
+      if (raced !== undefined) throw steerBudgetError(raced);
+    }
     throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
   }
   if (!inbox.isClosed()) {

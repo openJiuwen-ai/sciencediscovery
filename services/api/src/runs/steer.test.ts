@@ -68,6 +68,7 @@ test("releasing an inbox stops accepting it and returns the undelivered steers",
 
 function fakeStore(run: Partial<SessionRun>, options: {
   archived?: boolean;
+  appendGate?: { at: number; entered: () => void; release: Promise<void> };
   closeInboxOnAppend?: boolean;
   failEventPublish?: boolean;
   markRejects?: boolean;
@@ -92,6 +93,10 @@ function fakeStore(run: Partial<SessionRun>, options: {
       : [],
     appendMessage: async (...args: unknown[]) => {
       appended.push(args);
+      if (options.appendGate?.at === appended.length) {
+        options.appendGate.entered();
+        await options.appendGate.release;
+      }
       if (options.closeInboxOnAppend) releaseSteerInbox("run-1");
       return {
         content: String(args[2]),
@@ -305,4 +310,30 @@ test("a delivered rejection marks the message and publishes the notice", async (
     reason: "run_ended",
     type: "run.steer.rejected",
   }]);
+});
+
+test("a budget taken during appendMessage reports too_many, not run-ended", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { store } = fakeStore({}, { appendGate: { at: 8, entered: entered.resolve, release: release.promise } });
+  try {
+    for (let index = 0; index < 7; index += 1) {
+      await steerSessionRun(store, "session-1", "run-1", `steer ${index}`);
+    }
+    const eighth = steerSessionRun(store, "session-1", "run-1", "eighth");
+    await entered.promise;
+    // The ninth reaches the inbox while the eighth is still being written and
+    // takes the last slot. The eighth's own push then fails on the count.
+    await steerSessionRun(store, "session-1", "run-1", "ninth");
+    release.resolve();
+    const failure = await refusal(eighth);
+    assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "too_many");
+    assert.equal(inbox.isClosed(), false, "the run is still alive");
+  } finally {
+    release.resolve();
+    releaseSteerInbox("run-1");
+  }
 });
