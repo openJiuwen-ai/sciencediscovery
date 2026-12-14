@@ -2363,6 +2363,7 @@ export const EN: Text = {
         importProgress: (added: number, total: number) => `${added} of ${total} added. Only remaining configurations will be retried.`,
         addedCount: (count: number) => `${count} MCP servers added`,
         savedCheckFailed: (reason: string) => `Configuration saved. Connection check: ${reason}`,
+        saving: "Saving…",
         importFieldInvalid: (name: string, field: string) => `Invalid ${field} in “${name}”. Correct the JSON and try again.`,
         configured: "Configured servers",
         details: "Server details",

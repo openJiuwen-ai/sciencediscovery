@@ -28,6 +28,14 @@
 .is-builtin + .mcp-card-name .mcp-kind { background: #f0f5ff; color: #3179df; border-color: #d6e6ff; }
 .mcp-card-controls { display: flex; align-items: center; gap: 6px; padding-top: 2px; }
 .mcp-card-controls .switch.is-on { background: #1677ff; }
+/* A row's own write is drawn where the row is. It is deliberately not a
+   disabled switch: `.switch:disabled` is the 50% opacity used for a control
+   that cannot be used at all, and using it for "saving" made every other row
+   flash. */
+.mcp-card-saving { display: inline-flex; align-items: center; gap: 6px; color: var(--text-hint); font-size: 11px; white-space: nowrap; }
+.mcp-saving-spinner { width: 12px; height: 12px; flex: 0 0 auto; border: 2px solid #d6dce5; border-top-color: #1677ff; border-radius: 50%; animation: mcp-saving-spin .8s linear infinite; }
+@keyframes mcp-saving-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .mcp-saving-spinner { animation: none; border-color: #1677ff; } }
 .mcp-more-button { border: 0; background: transparent; cursor: pointer; color: #686e78; font-size: 23px; width: 24px; height: 28px; padding: 0; border-radius: 8px; }
 .mcp-more-button:hover { background: #f1f3f6; }
 .mcp-action-menu { position: relative; }

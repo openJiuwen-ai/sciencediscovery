@@ -1,0 +1,246 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+
+import React from "react";
+import assert from "node:assert/strict";
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+import type { ApiClient } from "../src/api/client.js";
+import { McpServers } from "../src/views/settings/system/McpServers.js";
+import { TEXT } from "../src/text.js";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
+
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
+Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: { addEventListener() {}, removeEventListener() {} } });
+Object.defineProperty(globalThis, "window", {
+  configurable: true,
+  writable: true,
+  value: Object.assign(new EventTarget(), {
+    clearInterval: (timer: ReturnType<typeof setInterval>) => clearInterval(timer),
+    location: { origin: "http://127.0.0.1:5173" },
+    setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
+  }),
+});
+
+const t = TEXT.settings.system.mcp;
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  reject: (reason?: unknown) => void;
+  resolve: (value: T) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((accept, refuse) => { resolve = accept; reject = refuse; });
+  return { promise, reject, resolve };
+}
+
+function server(id: string, name: string, patch: Record<string, unknown> = {}) {
+  return {
+    args: [], authMode: "headers", authorization: undefined, checkedAt: undefined, command: "", cwd: "",
+    description: name + " tools", durationMs: undefined, enabled: true, env: {}, error: undefined, headers: {},
+    id, name, sourceId: id, status: "ready", timeoutSeconds: 30, tools: [], transport: "stdio", url: "", ...patch,
+  };
+}
+
+type Call = { body?: unknown; method: string; path: string };
+
+/** A client whose row writes wait on gates the test opens, so the pending state
+ *  can be observed in the middle of a request rather than after it. */
+function fakeClient(options: { servers: Array<Record<string, unknown>>; sources?: unknown[]; updateError?: string; settingsError?: string }) {
+  const calls: Call[] = [];
+  const gates: Array<{ id: string; gate: Deferred<void> }> = [];
+  const settingsGates: Deferred<void>[] = [];
+  let records = options.servers;
+  let settings: Record<string, unknown> = { effective: { enabledConnectorIds: [] }, overrides: {} };
+  const api = {
+    calls,
+    gates,
+    settingsGates,
+    request: async (path: string, init?: { body?: string; method?: string }) => {
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+      records = [...records];
+      calls.push({ body, method, path });
+      if (path === "/api/mcp/servers" && method === "GET") return records;
+      if (path === "/api/mcp/sources") return options.sources ?? [];
+      if (path === "/api/settings" && method === "GET") return settings;
+      if (path === "/api/settings" && method === "PUT") {
+        const gate = deferred<void>();
+        settingsGates.push(gate);
+        await gate.promise;
+        if (options.settingsError) throw new Error(options.settingsError);
+        settings = { effective: { enabledConnectorIds: body?.enabledConnectorIds }, overrides: {} };
+        return settings;
+      }
+      if (method === "PUT" && path.startsWith("/api/mcp/servers/")) {
+        const id = path.split("/").at(-1)!;
+        const gate = deferred<void>();
+        gates.push({ gate, id });
+        await gate.promise;
+        if (options.updateError) throw new Error(options.updateError);
+        const saved = { ...records.find((item) => item.id === id), ...body };
+        records = records.map((item) => item.id === id ? saved : item);
+        return saved;
+      }
+      throw new Error("unmocked " + method + " " + path);
+    },
+  };
+  return api as unknown as ApiClient & {
+    calls: Call[];
+    gates: Array<{ gate: Deferred<void>; id: string }>;
+    settingsGates: Deferred<void>[];
+  };
+}
+
+async function flush(times = 16): Promise<void> {
+  for (let index = 0; index < times; index += 1) await Promise.resolve();
+}
+
+async function mount(client: ApiClient): Promise<ReactTestRenderer> {
+  let renderer!: ReactTestRenderer;
+  await act(async () => { renderer = create(<McpServers client={client} onConfirm={() => {}} onToast={() => {}} />); });
+  await act(async () => { await flush(); });
+  return renderer;
+}
+
+function text(node: ReactTestInstance | string): string {
+  return typeof node === "string" ? node : node.props["aria-hidden"] ? "" : node.children.map((child) => text(child)).join("");
+}
+
+function button(root: ReactTestInstance, label: string): ReactTestInstance {
+  const found = root.findAll((node) => node.type === "button" && text(node).trim() === label);
+  assert.ok(found.length > 0, `no button labelled ${label}`);
+  return found[0]!;
+}
+
+function rowSwitch(root: ReactTestInstance, name: string, label = t.enableService): ReactTestInstance {
+  return root.findAll((node) => node.type === "button" && node.props.role === "switch"
+    && node.props["aria-label"] === `${name} · ${label}`)[0]!;
+}
+
+function card(root: ReactTestInstance, name: string): ReactTestInstance {
+  return root.findAll((node) => node.type === "article"
+    && node.findAll((child) => child.props["aria-label"] === t.openDetails(name)).length > 0)[0]!;
+}
+
+function savingText(root: ReactTestInstance, name: string): string {
+  return card(root, name).findAll((node) => node.props.className === "mcp-card-saving")
+    .map((node) => text(node)).join("");
+}
+
+test("a single row toggle saves in place and leaves every other control untouched", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha"), server("custom-b", "Beta")] });
+  const renderer = await mount(api);
+  try {
+    const alpha = rowSwitch(renderer.root, "Alpha");
+    const beta = rowSwitch(renderer.root, "Beta");
+    const add = button(renderer.root, t.addServer);
+    const betaBefore = { checked: beta.props["aria-checked"], disabled: beta.props.disabled };
+    assert.equal(add.props.disabled, false);
+
+    await act(async () => { alpha.props.onClick(); await flush(); });
+
+    assert.equal(api.gates.length, 1, "one row write, one request");
+    assert.equal(api.gates[0]!.id, "custom-a");
+    assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], false, "the pressed row moves before the answer");
+    assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, undefined, "saving is not expressed as a disabled switch");
+    assert.match(savingText(renderer.root, "Alpha"), new RegExp(t.saving));
+    assert.equal(card(renderer.root, "Alpha").props["aria-busy"], true);
+
+    assert.equal(api.calls.filter((call) => call.method === "PUT").length, 1);
+    assert.equal(api.calls.some((call) => call.method === "PUT" && call.path === "/api/settings"), false, "a row toggle is not a global write");
+    assert.equal(rowSwitch(renderer.root, "Beta").props["aria-checked"], betaBefore.checked);
+    assert.equal(rowSwitch(renderer.root, "Beta").props.disabled, betaBefore.disabled, "another row keeps its enabled state and focusability");
+    assert.equal(button(renderer.root, t.addServer).props.disabled, false, "the add button does not grey out");
+    assert.equal(savingText(renderer.root, "Beta"), "", "only the pressed row shows saving");
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
+    assert.equal(savingText(renderer.root, "Alpha"), "");
+    assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], false);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a refused row toggle rolls back to the server value and keeps the failure text", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha"), server("custom-b", "Beta")], updateError: "Alpha is busy" });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { rowSwitch(renderer.root, "Alpha").props.onClick(); await flush(); });
+    assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], false, "the intent paints immediately");
+    assert.match(savingText(renderer.root, "Alpha"), new RegExp(t.saving));
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
+
+    assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], true, "a refused write puts the row back");
+    assert.equal(savingText(renderer.root, "Alpha"), "");
+    const failure = renderer.root.findAll((node) => node.props.role === "alert").map((node) => text(node)).join(" ");
+    assert.match(failure, /Alpha is busy/);
+    assert.equal(rowSwitch(renderer.root, "Beta").props["aria-checked"], true, "the other row never moved");
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("bulk switching advances row by row and never turns the page busy as a whole", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha"), server("custom-b", "Beta")] });
+  const renderer = await mount(api);
+  try {
+    const disableAll = button(renderer.root, TEXT.settings.disableAll);
+    await act(async () => { disableAll.props.onClick(); await flush(); });
+
+    assert.equal(api.gates.length, 1, "the first row is written before the second");
+    assert.equal(api.gates[0]!.id, "custom-a");
+    assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], false);
+    assert.match(savingText(renderer.root, "Alpha"), new RegExp(t.saving));
+    assert.equal(rowSwitch(renderer.root, "Beta").props["aria-checked"], true, "the second row has not been reached yet");
+    assert.equal(savingText(renderer.root, "Beta"), "");
+    assert.equal(button(renderer.root, t.addServer).props.disabled, false, "the page's other actions stay as they were");
+    assert.equal(button(renderer.root, TEXT.settings.enableAll).props.disabled, true, "the batch pair waits for the batch");
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
+    assert.equal(savingText(renderer.root, "Alpha"), "", "a finished row stops showing progress");
+    assert.equal(api.gates.length, 2);
+    assert.equal(api.gates[1]!.id, "custom-b");
+    assert.equal(rowSwitch(renderer.root, "Beta").props["aria-checked"], false);
+    assert.match(savingText(renderer.root, "Beta"), new RegExp(t.saving));
+
+    await act(async () => { api.gates[1]!.gate.resolve(); await flush(); });
+    assert.equal(savingText(renderer.root, "Beta"), "");
+    assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], false);
+    assert.equal(rowSwitch(renderer.root, "Beta").props["aria-checked"], false);
+    assert.equal(button(renderer.root, t.addServer).props.disabled, false);
+    assert.equal(button(renderer.root, TEXT.settings.enableAll).props.disabled, false, "the batch pair is usable again");
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a built-in default-use switch saves only that row", async () => {
+  const source = (id: string, name: string) => ({
+    manifest: { description: `${name} source`, displayName: name, id, tools: {} },
+    status: { status: "ready" },
+  });
+  const api = fakeClient({ servers: [], sources: [source("web", "Web"), source("arxiv", "arXiv")] });
+  const renderer = await mount(api);
+  try {
+    const web = rowSwitch(renderer.root, "Web", t.useByDefault);
+    const arxiv = rowSwitch(renderer.root, "arXiv", t.useByDefault);
+    assert.equal(web.props["aria-checked"], false);
+
+    await act(async () => { web.props.onClick(); await flush(); });
+
+    assert.equal(api.settingsGates.length, 1);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true, "the pressed default moves first");
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props.disabled, undefined);
+    assert.match(savingText(renderer.root, "Web"), new RegExp(t.saving));
+    assert.equal(rowSwitch(renderer.root, "arXiv", t.useByDefault).props["aria-checked"], arxiv.props["aria-checked"]);
+    assert.equal(rowSwitch(renderer.root, "arXiv", t.useByDefault).props.disabled, undefined, "the other default keeps its focusability");
+    assert.equal(button(renderer.root, t.addServer).props.disabled, false);
+    assert.deepEqual(
+      (api.calls.find((call) => call.method === "PUT")!.body as { enabledConnectorIds: string[] }).enabledConnectorIds,
+      ["web"],
+    );
+
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(); });
+    assert.equal(savingText(renderer.root, "Web"), "");
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true);
+  } finally { await act(async () => renderer.unmount()); }
+});

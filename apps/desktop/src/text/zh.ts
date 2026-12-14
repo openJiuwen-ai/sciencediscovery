@@ -2394,6 +2394,7 @@ export const ZH = {
         importProgress: (added: number, total: number) => `已添加 ${added}/${total} 台，仅重试尚未添加的配置。`,
         addedCount: (count: number) => `已添加 ${count} 台 MCP 服务器`,
         savedCheckFailed: (reason: string) => `配置已保存。连接检查：${reason}`,
+        saving: "保存中…",
         importFieldInvalid: (name: string, field: string) => `「${name}」的 ${field} 无效，请修改 JSON 后重试。`,
         configured: "已配置的服务器",
         details: "服务器详情",
