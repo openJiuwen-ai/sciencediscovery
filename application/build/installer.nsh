@@ -67,6 +67,16 @@
 !macroend
 
 !macro customInit
+  !ifndef BUILD_UNINSTALLER
+    ; Default-initialize archive timing globals so standalone syntax checks
+    ; (without app-builder-lib's installSection.nsh) see them as set and
+    ; avoid NSIS warning 6001.
+    StrCpy $sdArchiveWriteStart ""
+    StrCpy $sdArchiveExtractStart ""
+    StrCpy $sdArchiveExtractEnd ""
+    StrCpy $sdArchiveExtractFallback "0"
+  !endif
+
   ; ---------------------------------------------------------------------------
   ; [SD-PERF-②] Install wall clock — the START tick.
   ;
