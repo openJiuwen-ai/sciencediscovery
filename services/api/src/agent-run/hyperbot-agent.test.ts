@@ -48,7 +48,7 @@ test("Hyperbot fixed mode refuses a tool ceiling it cannot enforce before submit
     config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir }, sessionId: "fixed-tool-policy",
     workspaceRoot: dataDir, enabledConnectorIds: [],
     versioning: { agentId: "main", trajectoryId: "fixed-tool-policy", requestExecutionId: "fixed-tool-policy" },
-    enabledConnectorIds: [], toolPolicy: { allowed: ["mcp__signoff__check"] }, executePython: unused, executeShell: unused,
+    toolPolicy: { allowed: ["mcp__signoff__check"] }, executePython: unused, executeShell: unused,
   });
   await assert.rejects(handle.execute("Check the report"), /tool allowlists require its model gateway/);
 });
