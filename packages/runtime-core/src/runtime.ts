@@ -299,6 +299,13 @@ export interface AgentLoopOptions<TMessage extends RuntimeMessage, TModelInput, 
   /** Called only after the tool batch and its durable Step have committed. */
   suspendAfterTurn?: (input: { turn: number; history: TMessage[] }) => boolean | Promise<boolean>;
   /**
+   * User messages that arrived while this turn is running. Called before every
+   * context assembly; the caller builds the message shape and marks delivery.
+   * A steer that arrives just as a tool-free turn would complete keeps the run
+   * going instead of dropping the instruction.
+   */
+  steer?: () => TMessage[];
+  /**
    * How to add one turn's usage to the run's running total.
    *
    * `usage` on the result used to be the last turn's figure, overwritten every
@@ -370,6 +377,7 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
         // call themselves attempt 1 in the same turn.
         let recoveryAttempt = 0;
         this.raiseForAbort(signal);
+        this.ingestSteer();
         if (this.options.turnLifecycle) await this.options.turnLifecycle.beforeTurn({ turn, history: structuredClone(this.state.history) });
         this.raiseForAbort(signal);
         this.transition("assembling_context", turn);
@@ -394,6 +402,7 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
           this.transition("assembling_context", turn);
           recoveryAttempt += 1;
           this.emit({ type: "context_recovery", attempt: recoveryAttempt, reason: "model-input-overflow", turn });
+          this.ingestSteer();
           assembly = await this.options.contextAssembler.assemble({
             history: this.state.history,
             recovery: { attempt: recoveryAttempt, reason: "model-input-overflow" },
@@ -430,6 +439,7 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
             this.state.history.push(outputRecovery.feedback(recovered, recoveries));
             this.transition("assembling_context", turn);
             this.emit({ type: "context_recovery", attempt: recoveryAttempt, reason: "output-limit", turn });
+            this.ingestSteer();
             assembly = await this.options.contextAssembler.assemble({
               history: this.state.history,
               recovery: { attempt: recoveryAttempt, reason: "output-limit" },
@@ -463,6 +473,30 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
             && preamble.eligible({ history: this.state.history, turn: modelTurn, usedTool });
           const persisted = eligibleNow && preambleRecoveries > 0;
           if (!eligibleNow || preambleRecoveries >= maxRecoveries) {
+            // A steer that landed while this tool-free turn was being generated
+            // is not part of the answer the model just gave. Keep the run open:
+            // assemble again with the steer and ask the model once more.
+            if (this.ingestSteer().length > 0) {
+              this.raiseForAbort(signal);
+              this.transition("assembling_context", turn);
+              assembly = await this.options.contextAssembler.assemble({
+                history: this.state.history,
+                signal,
+                turn,
+                onProgress,
+              });
+              this.raiseForAbort(signal);
+              this.state.history = [...assembly.history];
+              if (this.options.turnLifecycle) await this.options.turnLifecycle.afterAssembly({ turn, assembly: structuredClone(assembly) });
+              this.raiseForAbort(signal);
+              this.transition("calling_model", turn);
+              modelTurn = await this.invokeModel(assembly.modelInput, signal, turn, onProgress);
+              if (modelTurn.usage !== undefined) recordUsage(modelTurn.usage);
+              this.raiseForAbort(signal);
+              onProgress();
+              modelTurn = await applyOutputRecovery(modelTurn);
+              continue;
+            }
             if (this.options.turnLifecycle) await this.options.turnLifecycle.afterTurn({ turn, history: structuredClone(this.state.history), modelTurn, results: [] });
             this.raiseForAbort(signal);
             this.transition("completed", turn);
@@ -480,6 +514,7 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
           this.state.history.push(preamble.feedback(modelTurn, preambleRecoveries));
           this.transition("assembling_context", turn);
           this.emit({ type: "context_recovery", attempt: recoveryAttempt, reason: "preamble", turn });
+          this.ingestSteer();
           assembly = await this.options.contextAssembler.assemble({
             history: this.state.history,
             recovery: { attempt: recoveryAttempt, reason: "preamble" },
@@ -571,6 +606,13 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
     this.emit({ type: "state_changed", state: phase, turn });
   }
 
+  /** Drain the run's pending steers into the history. */
+  private ingestSteer(): TMessage[] {
+    const messages = this.options.steer?.() ?? [];
+    if (messages.length) this.state.history.push(...messages);
+    return messages;
+  }
+
   private raiseForAbort(signal: AbortSignal): void {
     if (signal.aborted) throw new Error("Agent run cancelled");
   }
@@ -599,6 +641,7 @@ export class RuntimeBuilder<TMessage extends RuntimeMessage, TModelInput, TUsage
   private outputRecovery?: AgentLoopOptions<TMessage, TModelInput, TUsage>["outputRecovery"];
   private preambleRecovery?: AgentLoopOptions<TMessage, TModelInput, TUsage>["preambleRecovery"];
   private suspendAfterTurn?: AgentLoopOptions<TMessage, TModelInput, TUsage>["suspendAfterTurn"];
+  private steer?: AgentLoopOptions<TMessage, TModelInput, TUsage>["steer"];
   private accumulateUsage?: AgentLoopOptions<TMessage, TModelInput, TUsage>["accumulateUsage"];
 
   withContextAssembler(value: ContextAssembler<TMessage, TModelInput>): this { this.contextAssembler = value; return this; }
@@ -612,6 +655,7 @@ export class RuntimeBuilder<TMessage extends RuntimeMessage, TModelInput, TUsage
   withOutputRecovery(value: AgentLoopOptions<TMessage, TModelInput, TUsage>["outputRecovery"]): this { this.outputRecovery = value; return this; }
   withPreambleRecovery(value: AgentLoopOptions<TMessage, TModelInput, TUsage>["preambleRecovery"]): this { this.preambleRecovery = value; return this; }
   withSuspendAfterTurn(value: AgentLoopOptions<TMessage, TModelInput, TUsage>["suspendAfterTurn"]): this { this.suspendAfterTurn = value; return this; }
+  withSteer(value: AgentLoopOptions<TMessage, TModelInput, TUsage>["steer"]): this { this.steer = value; return this; }
   withAccumulateUsage(value: AgentLoopOptions<TMessage, TModelInput, TUsage>["accumulateUsage"]): this { this.accumulateUsage = value; return this; }
 
   build(): AgentLoop<TMessage, TModelInput, TUsage> {
@@ -634,6 +678,7 @@ export class RuntimeBuilder<TMessage extends RuntimeMessage, TModelInput, TUsage
       ...(this.outputRecovery ? { outputRecovery: this.outputRecovery } : {}),
       ...(this.preambleRecovery ? { preambleRecovery: this.preambleRecovery } : {}),
       ...(this.suspendAfterTurn ? { suspendAfterTurn: this.suspendAfterTurn } : {}),
+      ...(this.steer ? { steer: this.steer } : {}),
       ...(this.accumulateUsage ? { accumulateUsage: this.accumulateUsage } : {}),
     });
   }

@@ -863,6 +863,21 @@ class NativeAgent implements NativeAgentHandle {
           feedback: () => preambleFeedback(),
         },
         suspendAfterTurn: this.options.suspendAfterTurn,
+        // The native loop owns the history, so a steer is pushed once and then
+        // stays in context. `steerMessageId` lets the run omit it from the saved
+        // model context; the persisted message already carries it into the next
+        // run's prompt.
+        steer: this.options.steer === undefined ? undefined : () => {
+          const entries = this.options.steer!.pending();
+          if (entries.length === 0) return [];
+          this.options.steer!.applied(entries.map(({ message }) => message.id));
+          return entries.map(({ message }) => ({
+            role: "user",
+            content: message.content,
+            steer: true,
+            steerMessageId: message.id,
+          }));
+        },
         waitController: this.waitController,
       });
       const result = await loop.run(this.history, controller.signal, markProgress)

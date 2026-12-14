@@ -26,6 +26,7 @@ export interface RuntimeComposition<TMessage extends RuntimeMessage, TModelInput
   outputRecovery?: AgentLoopOptions<TMessage, TModelInput, TUsage>["outputRecovery"];
   preambleRecovery?: AgentLoopOptions<TMessage, TModelInput, TUsage>["preambleRecovery"];
   suspendAfterTurn?: AgentLoopOptions<TMessage, TModelInput, TUsage>["suspendAfterTurn"];
+  steer?: AgentLoopOptions<TMessage, TModelInput, TUsage>["steer"];
   accumulateUsage?: AgentLoopOptions<TMessage, TModelInput, TUsage>["accumulateUsage"];
 }
 
@@ -43,6 +44,7 @@ export function composeRuntime<TMessage extends RuntimeMessage, TModelInput, TUs
     .withOutputRecovery(composition.outputRecovery)
     .withPreambleRecovery(composition.preambleRecovery)
     .withSuspendAfterTurn(composition.suspendAfterTurn)
+    .withSteer(composition.steer)
     .withAccumulateUsage(composition.accumulateUsage)
     .withMaxModelTurns(composition.maxModelTurns)
     .withMaxParallelToolCalls(composition.maxParallelToolCalls)

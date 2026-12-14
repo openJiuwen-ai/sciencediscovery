@@ -879,3 +879,70 @@ test("a text-only turn with no tool does not trigger the preamble continuation",
   assert.equal(calls, 1);
   assert.equal(events.some((event) => event.type === "context_recovery" && event.reason === "preamble"), false);
 });
+
+test("a steer arriving during a tool batch is in the next model input", async () => {
+  let pending: RuntimeMessage[] = [];
+  const steer = (): RuntimeMessage[] => { const next = pending; pending = []; return next; };
+  const inputs: RuntimeMessage[][] = [];
+  let calls = 0;
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 3,
+    steer,
+    contextAssembler: {
+      async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; },
+    },
+    modelClient: {
+      async invoke(input) {
+        inputs.push(structuredClone(input.history));
+        calls += 1;
+        return calls === 1
+          ? { assistantMessage: { role: "assistant", tool_calls: [{ id: "probe", name: "probe" }] },
+            toolCalls: [{ id: "probe", name: "probe", args: {} }] }
+          : { assistantMessage: { role: "assistant", content: "done" }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: {
+      async execute() {
+        pending.push({ role: "user", content: "STEER: use the corrected direction" });
+        return { content: "ok", isError: false, message: { role: "tool", tool_call_id: "probe", content: "ok" } };
+      },
+    },
+  });
+  const result = await loop.run([{ role: "user", content: "start" }], new AbortController().signal, () => {});
+  assert.equal(calls, 2);
+  assert.ok(inputs[1]!.some((message) => message.content === "STEER: use the corrected direction"),
+    "the steer is assembled into the next turn");
+  assert.equal(result.history.at(-2)?.role, "user");
+  assert.equal(result.history.at(-2)?.content, "STEER: use the corrected direction");
+});
+
+test("a steer arriving while the final answer is generated keeps the run open", async () => {
+  let pending: RuntimeMessage[] = [];
+  const steer = (): RuntimeMessage[] => { const next = pending; pending = []; return next; };
+  const inputs: RuntimeMessage[][] = [];
+  let calls = 0;
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 3,
+    steer,
+    contextAssembler: {
+      async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; },
+    },
+    modelClient: {
+      async invoke(input) {
+        inputs.push(structuredClone(input.history));
+        calls += 1;
+        if (calls === 1) {
+          pending.push({ role: "user", content: "STEER: change direction before answering" });
+          return { assistantMessage: { role: "assistant", content: "first answer" }, toolCalls: [] };
+        }
+        return { assistantMessage: { role: "assistant", content: "second answer" }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { throw new Error("unused"); } },
+  });
+  const result = await loop.run([], new AbortController().signal, () => {});
+  assert.equal(calls, 2, "the terminal turn is followed by one more model call");
+  assert.ok(inputs[1]!.some((message) => message.content === "STEER: change direction before answering"));
+  assert.equal(result.history.at(-1)?.content, "second answer");
+  assert.equal(loop.snapshot().phase, "completed");
+});

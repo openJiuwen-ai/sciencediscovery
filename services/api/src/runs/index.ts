@@ -940,6 +940,12 @@ export function nativeConfigurationDecisionPrompt(store: SessionStore, sessionId
   return `${result} Any earlier tool result saying it is awaiting confirmation describes the past and is no longer current. Resume the original task from its committed checkpoint. Do not ask for this configuration need again (needKey=${record?.view.needKey ?? resume.requestId}) or repeat completed actions. If an external outcome is uncertain, ask the user. This is not a new user request.`;
 }
 
+/** A steer is persisted as its own message; keeping the runtime copy in the
+ *  saved model context would project the same text twice into the next run. */
+export function withoutSteerMessages(messages: AgentHistoryMessage[]): AgentHistoryMessage[] {
+  return messages.filter((message) => (message as { steerMessageId?: unknown }).steerMessageId === undefined);
+}
+
 async function executeAgentRun(
   store: SessionStore,
   runnerClient: RunnerClient,
@@ -3102,8 +3108,8 @@ async function executeAgentRun(
         message.role === "user" && message.content === promptUserMessage.content
       ));
     assistantModelContext = promptIndex >= 0
-      ? closedModelContext(initialResult.finalMessages.slice(promptIndex + 1))
-      : configurationResume ? closedModelContext(initialResult.finalMessages) : [];
+      ? closedModelContext(withoutSteerMessages(initialResult.finalMessages.slice(promptIndex + 1)))
+      : configurationResume ? closedModelContext(withoutSteerMessages(initialResult.finalMessages)) : [];
     const taskUsage = lastAgentUsage;
     assertRunActive();
     await flushWorkspaceRefresh();

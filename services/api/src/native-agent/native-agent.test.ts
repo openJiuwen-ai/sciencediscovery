@@ -22,6 +22,7 @@ import { join } from "node:path";
 
 import type { ContextContributorFactory } from "@sciencediscovery/context";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
+import type { ChatMessage } from "@sciencediscovery/schema";
 import type { AgentTool } from "@sciencediscovery/tools";
 import { Type } from "typebox";
 
@@ -34,6 +35,7 @@ import {
 } from "./index.js";
 import type { ModelTurn, WireToolSpec } from "@sciencediscovery/model";
 import { RunnerUnavailableError } from "@sciencediscovery/workspace";
+import { SteerInbox } from "../runs/steer.js";
 
 for (const shouldWait of [false, true]) {
   test(`Runner failure leaves the loop decision to the model (wait=${shouldWait})`, async () => {
@@ -1427,5 +1429,45 @@ test("native model input observations describe the actual client input", async (
     assert.equal(metrics[0]?.toolsSchemaBytes, Buffer.byteLength(JSON.stringify(calls[0]?.tools), "utf8"));
     assert.equal(metrics[0]?.systemPromptBytes, Buffer.byteLength(calls[0]?.systemPrompt ?? "", "utf8"));
     assert.equal(metrics[0]?.selectedSkillCount, 0);
+  } finally { restore(); }
+});
+
+test("a steer accepted during a tool call is carried into the next model turn", async () => {
+  const applied: string[] = [];
+  const inbox = new SteerInbox((messages) => applied.push(...messages.map((message) => message.id)));
+  const steer = {
+    content: "STEER from runtime",
+    createdAt: new Date().toISOString(),
+    id: "steer-1",
+    kind: "steer",
+    role: "user",
+    runId: "run-1",
+  } as ChatMessage;
+  let shells = 0;
+  const options = {
+    ...workspace(),
+    steer: inbox,
+    executeShell: async () => {
+      shells += 1;
+      inbox.push(steer);
+      return { createdFiles: [], exitCode: 0, kernelMode: "persistent" as const, stderr: "", stdout: "ok" };
+    },
+  } as unknown as NativeAgentOptions;
+  const { calls, streamer } = scriptStreamer([
+    () => toolTurn("run_shell", { command: "echo science" }),
+    call => {
+      assert.ok(call.history.some((message) => message.content === "STEER from runtime"),
+        `the steer is in the history the next turn sends: ${JSON.stringify(call.history)}`);
+      return textTurn("done");
+    },
+  ]);
+  const restore = setModelTurnStreamerForTest(streamer);
+  try {
+    const result = await createNativeAgent(options).execute("run the shell");
+    assert.equal(result.finalMessages.at(-1)?.content, "done");
+    assert.equal(calls.length, 2);
+    assert.equal(shells, 1, "the shell tool actually ran");
+    assert.deepEqual(applied, ["steer-1"], "the loop reports the steer it drained");
+    assert.equal(inbox.pending().length, 0);
   } finally { restore(); }
 });

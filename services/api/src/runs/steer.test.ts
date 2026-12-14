@@ -22,7 +22,7 @@ import type { ChatMessage, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ApiStatusError } from "../http/api-status-error.js";
 import { SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
-import { isSteerReplayable, rejectUndeliveredSteers, replayableMessages, steerSessionRun } from "./index.js";
+import { isSteerReplayable, rejectUndeliveredSteers, replayableMessages, steerSessionRun, withoutSteerMessages } from "./index.js";
 import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -336,4 +336,11 @@ test("a budget taken during appendMessage reports too_many, not run-ended", asyn
     release.resolve();
     releaseSteerInbox("run-1");
   }
+});
+
+test("a runtime steer copy is not repeated in the saved model context", () => {
+  const plain = { role: "user", content: "question" };
+  const steer = { role: "user", content: "steer", steerMessageId: "steer-message" };
+  assert.deepEqual(withoutSteerMessages([plain, steer]), [plain]);
+  assert.deepEqual(withoutSteerMessages([plain]), [plain]);
 });

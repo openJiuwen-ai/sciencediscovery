@@ -126,9 +126,7 @@ export function configuredAgentExecutor(
   const jiuwenswarm = jiuwenSwarmConfigFromEnv(env);
   return jiuwenswarm
     ? { name: "jiuwenswarm" as const, factory: createJiuwenSwarmAgentFactory(jiuwenswarm), steerSupported: true }
-    // The native loop gets its own steer path in a follow-up; until then the
-    // route must reject rather than accept a message it can never deliver.
-    : { name: "native" as const, factory: createNativeAgent, steerSupported: false };
+    : { name: "native" as const, factory: createNativeAgent, steerSupported: true };
 }
 
 export function createAgentRun(
