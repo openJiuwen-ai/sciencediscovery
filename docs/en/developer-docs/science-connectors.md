@@ -76,7 +76,7 @@ The bridge forwards every call unchanged to Stevin's own MCP server, [`stevin-mc
 Enablement has the same two layers as LLM Wiki: `mcpServers.stevin.enabled` in `extensions_config.json` (default `true`) only controls whether the bridge process is spawned, and the session data-source switch is off by default (`enabledByDefault: false`), so the Agent can call the tools only after **Stevin** is enabled in the session.
 To connect a Stevin installation on the same machine:
 
-1. Install and start Stevin ([Trying it](https://github.com/ThinkFlowLab/stevin#trying-it) in its README). `./stevinctl start` starts its MCP server, `stevin-mcp`, with its other services.
+1. Install and start Stevin 2026.12-rc3 or later ([Trying it](https://github.com/ThinkFlowLab/stevin#trying-it) in its README; [releases](https://github.com/ThinkFlowLab/stevin/releases)). `./stevinctl start` starts its MCP server, `stevin-mcp`, with its other services; earlier releases do not.
 2. In Stevin's gear (⚙), **Services** tab: tick **MCP**, then in the **MCP** section below it tick the boards ScienceDiscovery may reach (or **All boards**), and **New boards** if it may make boards of its own. Until then every tool is refused, or reaches no board.
 3. In the same section, on the computer that runs Stevin, use **Copy address** and **Copy token**. In a terminal in Stevin's checkout, `./stevinctl mcp url` and `./stevinctl mcp token` print the same.
 4. Set `SCIENCE_AGENT_STEVIN_URL` (the address, default `http://127.0.0.1:8620/mcp`) and `SCIENCE_AGENT_STEVIN_TOKEN` (the token) in the API process environment, for example in `.env`, and restart ScienceDiscovery. Keep both `$…` mappings in the config file, because Node validates file addresses against the URL and Python sends the requests.
