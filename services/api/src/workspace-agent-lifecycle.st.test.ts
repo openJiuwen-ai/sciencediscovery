@@ -38,15 +38,6 @@ async function tools(f: Fixture, ...calls: Tool[]) {
   return Promise.all(results.map(message => modelToolText(message.content)));
 }
 
-/** A `tool_search` answer: the one tool payload that carries a `tools` array. */
-function isDiscoveryAnswer(content: string): boolean {
-  try {
-    const parsed: unknown = JSON.parse(content);
-    return typeof parsed === "object" && parsed !== null
-      && Array.isArray((parsed as { tools?: unknown }).tools);
-  } catch { return false; }
-}
-
 const call = (name: string, args: Record<string, unknown>): Tool => ({ name, arguments: args });
 
 async function upload(f: Fixture, owner: string, filename: string, blob: Blob) {
