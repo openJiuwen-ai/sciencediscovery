@@ -22,7 +22,7 @@ import type { ChatMessage, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ApiStatusError } from "../http/api-status-error.js";
 import { SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
-import { isSteerReplayable, rejectUndeliveredSteers, steerSessionRun } from "./index.js";
+import { isSteerReplayable, rejectUndeliveredSteers, replayableMessages, steerSessionRun } from "./index.js";
 import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -216,6 +216,9 @@ test("a rejected steer is not replayed into the next run's prompt", () => {
   assert.equal(isSteerReplayable(rejected), false);
   assert.equal(isSteerReplayable(delivered), true);
   assert.equal(isSteerReplayable(question), true);
+  assert.deepEqual(replayableMessages([rejected, delivered, question]).map((entry) => entry.id),
+    [delivered.id, question.id], "both history readers use the same filtered list");
+  assert.deepEqual(replayableMessages([question]).map((entry) => entry.id), [question.id]);
 });
 
 test("a failed rejection mark does not abort teardown or ask for a queue fallback", async () => {
@@ -223,4 +226,35 @@ test("a failed rejection mark does not abort teardown or ask for a queue fallbac
   const entry: SteerEntry = { message: message("steer-1") };
   await rejectUndeliveredSteers(store, "session-1", "run-1", [entry]);
   assert.deepEqual(published, [], "no rejection notice when the mark failed");
+});
+
+test("a rejected steer survives the message store round trip", async () => {
+  const root = await mkdtemp(join(tmpdir(), "steer-replay-store-"));
+  const store = new SessionStore(root);
+  await store.load();
+  try {
+    const project = await store.createProject("Steer replay");
+    const session = await store.createSession(project.id, "Steer", {}, {}, { allowUnconfiguredModel: true });
+    const stored = await store.appendMessage(session.id, "user", "steer text", undefined, undefined,
+      undefined, "steer", undefined, undefined, "run-1");
+    await store.markSteerRejected(session.id, stored.id);
+    const reread = (await store.readMessages(session.id)).find((message) => message.id === stored.id);
+    assert.equal(reread?.steerStatus, "rejected", "the flag is durable, not just in memory");
+  } finally {
+    store.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("a delivered rejection marks the message and publishes the notice", async () => {
+  const { published, rejected, store } = fakeStore({});
+  const entry: SteerEntry = { message: message("steer-1") };
+  await rejectUndeliveredSteers(store, "session-1", "run-1", [entry]);
+  assert.deepEqual(rejected, ["steer-1"]);
+  assert.deepEqual(published, [{
+    content: "steer steer-1",
+    messageId: "steer-1",
+    reason: "run_ended",
+    type: "run.steer.rejected",
+  }]);
 });
