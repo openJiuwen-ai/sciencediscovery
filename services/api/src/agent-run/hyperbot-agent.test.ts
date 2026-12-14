@@ -2459,7 +2459,9 @@ test("the run records 10 dispositions for a 10-call mix, and each bridge answer 
     tools.recordNativeCall({ callId: "discover-2", tool: "tool_search", status: "complete" });
     tools.recordNativeCall({ callId: "denied-1", tool: "run_shell", status: "denied" });
 
-    // 3 pre-dispatch validation rejections, one millisecond past the bound.
+    // 3 pre-dispatch validation rejections, each `wait_ms` one millisecond past
+    // MAX_SHELL_FOREGROUND_WAIT_MS — named rather than written as a literal so
+    // a bound change cannot leave this comment behind.
     for (const index of [1, 2, 3]) {
       await tools.execute({ callId: `invalid-${index}`, modelToolCallId: `invalid-${index}`,
         name: "run_shell", parameters: { command: "printf x >> marker.txt", wait_ms: MAX_SHELL_FOREGROUND_WAIT_MS + 1 } });
