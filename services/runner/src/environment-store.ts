@@ -251,11 +251,17 @@ export interface ManagedProvisionerRetryOptions {
   sleep?: (delayMs: number) => Promise<void>;
 }
 
-export class ReadOnlyEnvironmentError extends Error {
-  readonly code = "ENVIRONMENT_READ_ONLY";
+/** A store error whose code survives the API boundary for a readable message. */
+export class CodedEnvironmentError extends Error {
+  constructor(message: string, readonly code: string) {
+    super(message);
+    this.name = "CodedEnvironmentError";
+  }
+}
 
+export class ReadOnlyEnvironmentError extends CodedEnvironmentError {
   constructor() {
-    super("Starter environments are read-only; create a task environment first");
+    super("Starter environments are read-only; create a task environment first", "ENVIRONMENT_READ_ONLY");
   }
 }
 
@@ -921,7 +927,7 @@ export class EnvironmentStore {
     const name = safeName(input.name, "Environment name");
     if ([...this.catalog.environments, ...this.externalEnvironments]
       .some((environment) => environment.name.toLowerCase() === name.toLowerCase())) {
-      throw new Error(`Environment name already exists: ${name}`);
+      throw new CodedEnvironmentError(`Environment name already exists: ${name}`, "ENVIRONMENT_NAME_TAKEN");
     }
     if (validation.status === "invalid") {
       throw new Error(validation.error ?? "External environment validation failed");
@@ -933,7 +939,7 @@ export class EnvironmentStore {
     if (this.externalEnvironments.some((environment) => environment.external
       && externalPathKey(environment.external.interpreterPath, environment.external.platform)
         === externalPathKey(interpreterPath, validation.platform))) {
-      throw new Error(`This interpreter is already registered: ${interpreterPath}`);
+      throw new CodedEnvironmentError(`This interpreter is already registered: ${interpreterPath}`, "ENVIRONMENT_ALREADY_REGISTERED");
     }
     const architecture = validation.architecture ?? process.arch;
     const packages = validation.packages ?? [];
@@ -1035,11 +1041,11 @@ export class EnvironmentStore {
     const details = environment.external;
     if (!details) throw new Error(`Environment ${id} is not an external environment`);
     if (!details.installAuthorized) {
-      throw new Error("Package installation is not authorized for this external environment; enable it in settings");
+      throw new CodedEnvironmentError("Package installation is not authorized for this external environment; enable it in settings", "ENVIRONMENT_NOT_AUTHORIZED");
     }
-    if (manager !== "pip") throw new Error("External environments support pip installs only");
+    if (manager !== "pip") throw new CodedEnvironmentError("External environments support pip installs only", "ENVIRONMENT_PIP_ONLY");
     if (packages.some(isLocalWheelPath)) {
-      throw new Error("External environments cannot install workspace wheel files; install them in the environment itself");
+      throw new CodedEnvironmentError("External environments cannot install workspace wheel files; install them in the environment itself", "ENVIRONMENT_LOCAL_WHEEL");
     }
     const inputs = uniqueSorted(packages.map(safePackage));
     if (!inputs.length) throw new Error("At least one package is required");
@@ -1097,7 +1103,7 @@ export class EnvironmentStore {
           timeout: 30_000,
         }).then(() => true, () => false);
         if (!hasSocks) {
-          throw new Error("External environments cannot install through a SOCKS proxy until PySocks is installed inside the environment; install PySocks there, or configure an HTTP proxy, and retry");
+          throw new CodedEnvironmentError("External environments cannot install through a SOCKS proxy until PySocks is installed inside the environment; install PySocks there, or configure an HTTP proxy, and retry", "ENVIRONMENT_SOCKS_UNSUPPORTED");
         }
       }
     }
@@ -1115,7 +1121,7 @@ export class EnvironmentStore {
       }].slice(-20);
       environment.updatedAt = new Date().toISOString();
       await this.saveExternalEnvironments();
-      throw error;
+      throw new CodedEnvironmentError(error instanceof Error ? error.message : String(error), "ENVIRONMENT_INSTALL_FAILED");
     }
     let inventory: Awaited<ReturnType<typeof externalEnvironmentInventory>>;
     try {
@@ -1137,7 +1143,7 @@ export class EnvironmentStore {
       }].slice(-20);
       environment.updatedAt = new Date().toISOString();
       await this.saveExternalEnvironments();
-      throw error;
+      throw new CodedEnvironmentError(error instanceof Error ? error.message : String(error), "ENVIRONMENT_INSTALL_FAILED");
     }
     details.architecture = inventory.architecture;
     details.pythonVersion = inventory.pythonVersion;
