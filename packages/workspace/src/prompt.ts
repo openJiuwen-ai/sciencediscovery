@@ -424,6 +424,8 @@ export interface WorkspaceAgentOptions {
     signal?: AbortSignal,
   ) => Promise<"allow_once" | "allow_matching" | "deny">;
   localRunnerAllowed?: boolean;
+  /** False when only external environments are usable; the managed base is not installed. */
+  managedEnvironmentsAvailable?: boolean;
   workflowInstructions?: string;
   pluginSettings?: import("@sciencediscovery/schema").RuntimeSettingsOverrides["plugins"];
   workspaceTransfers?: WorkspaceToolOptions["workspaceTransfers"];

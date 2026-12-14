@@ -1790,6 +1790,7 @@ async function executeAgentRun(
       turnId: runId,
     });
   const agentOptions: CreditBackedWorkspaceOptions = {
+    managedEnvironmentsAvailable: runnerHealth?.scientificEnvs?.available === true,
     workflowInstructions,
     pluginSettings: settingsSnapshot.plugins,
     config: agentConfig,

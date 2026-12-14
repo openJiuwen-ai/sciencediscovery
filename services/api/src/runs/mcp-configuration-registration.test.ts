@@ -16,7 +16,7 @@ import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "isolation:fresh"] });
 const headers = { authorization: "Bearer registration-fixture", "content-type": "application/json" };
-type AdapterRun = { runId: string; tools: Array<{ name: string; approval: string }>; bridge: { url: string; token: string } };
+type AdapterRun = { runId: string; systemPrompt?: string; tools: Array<{ name: string; approval: string }>; bridge: { url: string; token: string } };
 const health: RunnerHealth = {
   status: "ok", platform: "linux", runnerVersion: "fixture", sandbox: "bubblewrap", executionUser: "fixture",
   executionAuth: "bearer+hmac-sha256", executionTimeoutMs: 60_000, networkPolicy: "none", noNewPrivileges: true,
@@ -158,6 +158,8 @@ test("an external-only Runner registers the environment tools for the Agent", { 
   const names = registered.tools.map(tool => tool.name);
   assert.ok(names.includes("environment_list"), names.join(","));
   assert.ok(names.includes("environment_install"), names.join(","));
+  assert.match(registered.systemPrompt ?? "", /External scientific environments are available/u);
+  assert.match(registered.systemPrompt ?? "", /managed base is not installed/u);
 });
 
 for (const enabled of [false, true]) {

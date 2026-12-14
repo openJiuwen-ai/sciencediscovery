@@ -2256,7 +2256,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
 
     const environmentListParameters = Type.Object({ ...machineParameter });
     const environmentList: AgentTool<typeof environmentListParameters> = {
-      description: "List shared managed environments on the selected Runner. Choose an environment ID to execute its latest state with run_shell; revisions are audit-only, not execution choices. Use environment_setup to inspect unavailable setup or retry after resolving its cause.",
+      description: "List managed and external environments on the selected Runner. Choose an environment ID to execute its latest state with run_shell; revisions are audit-only, not execution choices. External environments can receive pip installs through environment_install when the user authorized installs for them. Use environment_setup to inspect unavailable setup or retry after resolving its cause.",
       execute: async (_toolCallId, _params, signal) => {
         const environments = options.environmentManagement
           ? await options.environmentManagement.list(signal, _params.runner_id)
