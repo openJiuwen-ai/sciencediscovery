@@ -780,11 +780,16 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
    * a card. Always Allow publishes sandbox egress this way; Auto publishes the
    * read-only decision it made, with its reason. Publishing the authorization
    * itself keeps those grants readable in the transcript after a reload; it
-   * never changes the approval policy and carries no credentials.
+   * never changes the approval policy. Auto's `command` carries the examined
+   * command or tool arguments after the same credential redaction the card
+   * uses, so it may still contain non-credential arguments.
    */
   | {
       /** The action, when the source distinguishes more than sandbox egress. */
       action?: PermissionAction;
+      /** Auto only: the command or tool arguments the policy examined, so the
+       *  transcript can name what was let through, not just why. */
+      command?: string;
       /** The Agent that asked: "main" or "subagent:<id>". */
       agentId: string;
       authorizationId: string;

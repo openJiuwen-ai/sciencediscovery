@@ -103,6 +103,8 @@ export interface AutoAuthorizedAction {
   action?: PermissionAction;
   agentId: string;
   authorizationId: string;
+  /** The command or arguments the policy examined, when the source recorded them. */
+  command?: string;
   executionId: string;
   hosts?: string[];
   purpose?: string;

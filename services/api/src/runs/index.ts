@@ -25,6 +25,7 @@ import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type 
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
 import { createSessionTitleTool } from "./session-title-tool.js";
+import { autoAuthorizedEvent } from "./auto-authorized-event.js";
 import { assertReportCitationContract, unverifiedReportCitations } from "./report-citations.js";
 import { ReportReferenceBuffer } from "./report-references.js";
 import { WebPageEvidenceGate } from "./webpage-evidence.js";
@@ -1616,22 +1617,7 @@ async function executeAgentRun(
       responseSink.emit({ request: permissionRequest, type: "permission.required" });
     },
     onAutoAuthorized: (authorization) => {
-      const description = authorization.description;
-      const subagentId = description?.kind === "shell" || description?.kind === "python"
-        ? description.subagentId
-        : undefined;
-      void emit({
-        action: authorization.action,
-        agentId: subagentId ? `subagent:${subagentId}` : "main",
-        authorizationId: authorization.id,
-        executionId: authorization.executionId ?? runId,
-        ...(authorization.reason ? { reason: authorization.reason } : {}),
-        resource: authorization.resource,
-        runId,
-        scope: "execution",
-        source: "auto",
-        type: "permission.auto_authorized",
-      });
+      void emit(autoAuthorizedEvent(authorization, runId));
     },
     readEpoch: () => store.getSessionPermissionEpoch(sessionId),
     readAuthorization: (authorizationId) => store.getPermissionAuthorization(authorizationId),

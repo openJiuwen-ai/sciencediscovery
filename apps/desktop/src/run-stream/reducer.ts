@@ -237,6 +237,7 @@ export function reduceRunStream(
         ...(event.action ? { action: event.action } : {}),
         agentId: event.agentId,
         authorizationId: event.authorizationId,
+        ...(event.command ? { command: event.command } : {}),
         executionId: event.executionId,
         ...(event.hosts ? { hosts: event.hosts } : {}),
         ...(event.purpose ? { purpose: event.purpose } : {}),
