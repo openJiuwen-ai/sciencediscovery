@@ -128,7 +128,7 @@ Wiki 被声明为私有来源，结果缓存关闭。记录使用 `curated-recor
 会话数据源开关默认关闭（`enabledByDefault: false`），需在会话中启用 **Stevin** 后 Agent 才能调用。
 连接同一台机器上的 Stevin 安装：
 
-1. 安装并启动 Stevin（见其 README 中的 [Trying it](https://github.com/ThinkFlowLab/stevin#trying-it)）。`./stevinctl start` 会连同其他服务一起启动其 MCP 服务 `stevin-mcp`。
+1. 安装并启动 Stevin 2026.12-rc3 或更新版本（见其 README 中的 [Trying it](https://github.com/ThinkFlowLab/stevin#trying-it)；[发布页](https://github.com/ThinkFlowLab/stevin/releases)）。`./stevinctl start` 会连同其他服务一起启动其 MCP 服务 `stevin-mcp`；更早的版本不会。
 2. 在 Stevin 的齿轮（⚙）**Services** 标签页中勾选 **MCP**，再在其下方的 **MCP** 一节中勾选 ScienceDiscovery 可以访问的看板（或 **All boards**）；
    如果允许它新建看板，再勾选 **New boards**。在此之前，所有工具都会被拒绝，或访问不到任何看板。
 3. 在同一节中，在运行 Stevin 的那台计算机上使用 **Copy address** 和 **Copy token**。在 Stevin 检出目录的终端中，
