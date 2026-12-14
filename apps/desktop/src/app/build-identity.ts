@@ -24,9 +24,9 @@
  *   3. Nothing. A browser that is not hosted by the shell gets no identity at
  *      all, and the page says so instead of printing a placeholder version.
  *
- * This module is the one owner of the normalisation and display rules, so the
- * About page, the offline screen's diagnostics and the feedback payload cannot
- * drift into three different answers. It never reads the bundle's
+ * This module is the one owner of the normalisation rules, so the About page,
+ * the offline screen's diagnostics and the feedback payload cannot drift into
+ * three different answers. It never reads the bundle's
  * `__SCIENCE_DISCOVERY_BUILD__` (that constant is the desktop package's own
  * `0.0.0`, not this installation's version).
  */
@@ -38,12 +38,9 @@ export type { BuildIdentity };
 
 /** The commit the packaged payload was assembled from, when it is a real Git
  *  SHA. `"unknown"` (assemble-backend's no-git fallback) and an empty string
- *  are not identities: linking either would produce a 404 and displaying it
- *  would claim a build nobody can point at. Seven characters is git's shortest
- *  unambiguous abbreviation. */
+ *  are not identities: displaying either would claim a build nobody can point
+ *  at. Seven characters is git's shortest unambiguous abbreviation. */
 const COMMIT_SHA = /^[0-9a-f]{7,40}$/i;
-
-export const COMMIT_BASE_URL = "https://github.com/openJiuwen-ai/sciencediscovery/commit/";
 
 function text(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -52,9 +49,9 @@ function text(value: unknown): string | undefined {
 }
 
 /** Turn an untyped bridge/health payload into an identity, or null when it
- *  carries no usable field. Keeping arbitrary strings here (rather than an
- *  empty object) is what lets the page say "unknown" per field instead of
- *  rendering an empty row. */
+ *  carries no usable field. Each field is kept only when it has real text, so
+ *  a reader can tell a known version from an unknown one instead of reading an
+ *  empty row as a value. */
 export function normalizeBuildIdentity(value: unknown): BuildIdentity | null {
   if (typeof value !== "object" || value === null) return null;
   const raw = value as Record<string, unknown>;
@@ -67,8 +64,8 @@ export function normalizeBuildIdentity(value: unknown): BuildIdentity | null {
   return Object.keys(identity).length > 0 ? identity : null;
 }
 
-/** A Git SHA worth showing/linking, or null for `"unknown"`, empty and any
- *  other string that is not hexadecimal. */
+/** A Git SHA worth showing, or null for `"unknown"`, empty and any other
+ *  string that is not hexadecimal. */
 export function validCommit(value: string | undefined | null): string | null {
   const commit = text(value);
   return commit !== undefined && COMMIT_SHA.test(commit) ? commit : null;
@@ -78,58 +75,6 @@ export function validCommit(value: string | undefined | null): string | null {
 export function shortCommit(value: string | undefined | null): string | null {
   const commit = validCommit(value);
   return commit === null ? null : commit.slice(0, 8);
-}
-
-/** The GitHub commit page for a valid SHA; null when there is no commit to
- *  open (the About page then draws plain text, never a dead link). */
-export function commitUrl(value: string | undefined | null): string | null {
-  const commit = validCommit(value);
-  return commit === null ? null : `${COMMIT_BASE_URL}${commit}`;
-}
-
-export interface FormattedBuildTime {
-  /** The instant in the reader's time zone, formatted for the interface
-   *  language. Null when the recorded value is not a date we can parse. */
-  local: string | null;
-  /** The manifest's own UTC text, shown verbatim so a bug report can quote a
-   *  value that does not depend on the reporter's clock. */
-  utc: string;
-}
-
-/** Format `builtAt` twice: local time for reading, the recorded UTC text for
- *  quoting. An unparseable value still returns its raw text instead of
- *  pretending the build had no time. */
-export function formatBuildTime(
-  builtAt: string | undefined | null,
-  languageTag: string,
-): FormattedBuildTime | null {
-  const raw = text(builtAt);
-  if (raw === undefined) return null;
-  const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) return { local: null, utc: raw };
-  return {
-    local: date.toLocaleString(languageTag, {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    }),
-    utc: raw,
-  };
-}
-
-/** The one-line answer a user can paste into an Issue:
- *  `ScienceDiscovery 0.4.0 (win32) · commit 44d09cd6 · built 2026-…Z`. Fields
- *  the payload does not carry use the caller's unknown label; nothing is
- *  invented to fill the shape. */
-export function buildSummaryLine(identity: BuildIdentity | null, unknown: string): string {
-  const version = text(identity?.appVersion) ?? unknown;
-  const platform = text(identity?.platform) ?? unknown;
-  const commit = shortCommit(identity?.repoCommit) ?? unknown;
-  const built = text(identity?.builtAt) ?? unknown;
-  return `ScienceDiscovery ${version} (${platform}) · commit ${commit} · built ${built}`;
 }
 
 /** The short version/build label used by the feedback diagnostics header and

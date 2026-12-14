@@ -141,24 +141,37 @@ describe("the settings rows that keep their explanation painted", () => {
     assert.equal(byFile("SandboxDirectSettings.tsx").length, 5, "the sandbox block's visible rows changed");
     assert.equal(byFile("WebSearchSettings.tsx").length, 2, "the web-search block's visible rows changed");
     assert.equal(byFile("IdeaTreeOverrideDialog.tsx").length, 5, "the override card's visible rows changed");
+    // 设置 › 关于 › 当前版本 is not on the list. It used to be, twice over: the
+    // sentence for a browser with no shell, and the result of a check, were
+    // both handed to the Row as a visible hint. Both now go on the row's own
+    // outcome line (a note under the row), which carries neither `hint=` nor
+    // `hintVisible`, so the row is no longer part of this allowance at all.
+    assert.equal(byFile("UpdateCheckRow.tsx").length, 0, "the update-check row went back to a visible hint");
     assert.equal(visible.length, 12, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
   });
 
   it("leaves every other hinted row behind the mark", () => {
     const rows = allRowTags().filter((row) => WITH_HINT(row.tag));
+    // 设置 › 关于 has no row with an explanation at all any more (design D4):
+    // its only row is the version line, whose outcomes go on a note, not a hint.
+    // The build-identity group that held the two it used to have is gone.
+    assert.equal(rows.filter((row) => row.file.endsWith("/AboutSettings.tsx")).length, 0,
+      "the About page drew a row with a hint again");
     // (The 33rd `hint=` the issue counted is `SettingsModal`'s title subtitle in
     // ModelSettings, which is a dialog's one-line purpose, not a row control's
-    // explanation — it is not a Row and stays where it is.) 设置 › 关于 adds
-    // two hidden `<Row>` tags: the shared value-row helper used by version,
-    // build time and platform, plus the commit row with its link. The native Web
+    // explanation — it is not a Row and stays where it is.) The native Web
     // matrix adds two hidden hints: the DeepSeek opt-in and its paid row's
     // inactive state. Its reader row keeps its line painted when the stored
     // choice cannot run (a prerequisite) and when DeepSeek fetch costs money
     // (the answer to "why is this different"), so it counts as a visible row.
-    // The Hyperbot connection and external-environment settings add hidden hints. The 12
-    // above stay painted; the rest must not.
-    assert.equal(rows.length, 51, "a Row gained or lost a hint");
+    // The Hyperbot connection and external-environment settings add hidden hints.
+    // 设置 › 关于 has no row with an explanation at all any more (design D4):
+    // its only row is the version line, whose outcomes go on a note, not a hint.
+    // The build-identity group that held the two it used to have is gone, so
+    // the count is two below main's.
+    // That is 49: the 12 above stay painted, the other 37 stay behind the mark.
+    assert.equal(rows.length, 49, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 39, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 37, "a hint escaped the mark without joining the allowance");
   });
 });

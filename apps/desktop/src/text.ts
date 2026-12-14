@@ -24,11 +24,16 @@
 
 import { LOCALE_STORAGE_KEY, readStoredText, writeStoredText } from "./state/storage.js";
 import { EN } from "./text/en.js";
-import { ZH, type Text } from "./text/zh.js";
+import { ZH, withV, type Text } from "./text/zh.js";
 
 export type Language = "zh-CN" | "en";
 
 const DICTIONARIES: Record<Language, Text> = { "zh-CN": ZH, en: EN };
+
+/** A version as the interface prints it (with a leading "v"). Both
+ *  dictionaries carry the same rule, because each builds its sentences from
+ *  the bare number the release feed carries. */
+export { withV };
 
 const DEFAULT_LANGUAGE: Language = "zh-CN";
 
