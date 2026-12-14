@@ -1,48 +1,57 @@
-/* 设置 › 关于: label on the left, the value and its copy control on the right.
-   Long SHAs and timestamps may wrap inside the value instead of pushing the
-   copy button out of the pane. */
-.about-value {
-  align-items: center;
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  min-width: 0;
+/* 设置 › 关于 › 当前版本: the page's one line (design D2 places 2, 5 and 6,
+   design D4). The label and the version sit on the left and the button on the
+   right. The outcome of a check goes on a line of its own OUTSIDE the card,
+   right under it (design D5).
+   The version follows the label the way a value follows its name: same size
+   as the label, in the muted colour, so the label is still what the eye lands
+   on first. */
+.about-update .settings-row { align-items: center; }
+.row-after { color: var(--muted); font-size: 13.5px; margin-left: 6px; white-space: nowrap; }
+.about-version { font-variant-numeric: tabular-nums; }
+.about-update-button { flex: 0 0 auto; }
+/* The outcome line sits under the card, flush with the card's left edge, and
+   hugs the card: no gap between the two, so they read as one piece. A card
+   carries an 8px bottom margin (the air before the next card). Here it would
+   fall between the card and the line, so the card gives it up and the line
+   carries it instead. The page has this one card, so no other row is touched. */
+.settings-group-detail .about-update .settings-row { margin-bottom: 0; }
+.about-update-note { margin: 0 0 8px; }
+/* The outcome is news, not a fixture: it is drawn once the answer arrives and
+   withdrawn a few seconds later. Its mark sits in a column of its own, so a
+   sentence long enough to wrap stays aligned under its first line. Good news
+   is the normal text colour with a green tick; everything else carries a dot
+   in the colour of its line: red for a failure, muted for "wait a moment".
+   The dot stands in for a cross, which in this app means "close". It is drawn
+   on the empty mark span, centred in the 14px column and on the sentence's
+   first line, so the sentence starts at the same x whatever the mark is. */
+.about-update-result {
+  column-gap: 6px;
+  display: grid;
+  font-size: 12.5px;
+  grid-template-columns: 14px minmax(0, 1fr);
+  line-height: 1.5;
 }
-.about-value > span,
-.about-value > a {
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+.about-update-result.is-ok { color: var(--text-heading); }
+.about-update-result.is-bad { color: var(--danger); }
+.about-update-result.is-neutral { color: var(--muted); }
+/* The dot is pinned to the top of the line, not centred in it: centring
+   would follow the sentence down as it wraps onto more lines, and leave the
+   dot beside its second line. The offset is half of (line box − dot), so the
+   dot's centre is the centre of the sentence's FIRST line, whatever comes
+   after it. 1.5em is the line box: the inherited font size times 1.5.
+   `currentColor` is the line's colour, set by the tone rules above, so one
+   rule serves both the red dot and the muted one. */
+.about-update-result.is-bad .about-update-sign,
+.about-update-result.is-neutral .about-update-sign {
+  align-self: start;
+  background: currentColor;
+  border-radius: 50%;
+  height: 6px;
+  justify-self: center;
+  margin-top: calc((1.5em - 6px) / 2);
+  width: 6px;
 }
-.about-value > a {
-  color: var(--primary);
-  text-decoration: none;
-}
-.about-value > a:hover,
-.about-value > a:focus-visible {
-  text-decoration: underline;
-}
-.about-copy {
-  flex: 0 0 auto;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--muted);
-  cursor: pointer;
-  font: inherit;
-  font-size: 11px;
-  line-height: 1;
-  padding: 5px 8px;
-}
-.about-copy:hover,
-.about-copy:focus-visible {
-  border-color: var(--primary);
-  color: var(--text-heading);
-  outline: none;
-}
-.about-copy:disabled {
-  cursor: not-allowed;
-  opacity: .55;
-}
-/* The no-shell state is a warning about what the reader cannot see, not a row
-   value: colour it like the other warn notes. */
-.settings-hint.is-warn { color: var(--warning-strong); }
+.about-update-result.is-ok .about-update-sign { color: var(--success); }
+.about-update-result.is-bad .about-update-sign { color: var(--danger); }
+.about-update-result.is-neutral .about-update-sign { color: var(--muted); }
+.about-update-sentence { overflow-wrap: anywhere; }

@@ -93,6 +93,24 @@ export class McpOAuthManager {
     for (const id of Object.keys(this.saved)) if (!this.current(id)) delete this.saved[id];
   }
 
+  /** [F2] Idempotent lazy key adoption for the write paths.
+   *
+   * CustomMcpServers.load() returns early when no custom-mcp-servers.enc
+   * exists (the W33-1 fresh-install fast path) and therefore never calls
+   * `load(key)` — previously the OAuth vault stayed keyless for the whole
+   * session, so the first save()/remove()/authorize() died in persist()
+   * with "MCP OAuth storage is not initialized" after the config had already
+   * been written. Every mutating caller instead funnels the key it resolved
+   * through here: a vault that already has its key is untouched (no
+   * mcp-oauth.enc re-read, no revision churn); a keyless vault adopts the
+   * key so its next persist() can create the file. `load(key)` remains the
+   * entry that READS existing credentials; this one only guarantees the
+   * vault is usable for writes. */
+  ensureKey(key: Buffer): void {
+    if (this.key) return;
+    this.key = key;
+  }
+
   private persist(): Promise<void> {
     const operation = this.queue.then(async () => {
       if (!this.key) throw new Error("MCP OAuth storage is not initialized");
