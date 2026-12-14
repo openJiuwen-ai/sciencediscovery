@@ -7,11 +7,11 @@ import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 import type { SessionDetail, SessionRun } from "../../packages/schema/src/index.js";
 import type { AgentTimer } from "../../services/api/src/agent-notifications.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { runnerProcess, runnerToken } from "../helpers/runner-process.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
@@ -31,7 +31,7 @@ async function json<T>(response: Response, status = 200): Promise<T> {
 
 async function setup(t: TestContext) {
   const runner = await runnerProcess(t, { sandboxProvider: "bubblewrap" }, undefined, undefined, { SD_ST_RECORD_HTTP: "1" });
-  const f = await nativeArtifactFixture(t, { dataDir: runner.root, runnerUrl: runner.origin, runnerToken });
+  const f = await swarmArtifactFixture(t, { dataDir: runner.root, runnerUrl: runner.origin, runnerToken });
   const root = `/api/sessions/${f.sessionId}`;
   await json(await f.api.json(root, { approvalMode: "always_allow" }, "PATCH"));
   const read = <T>(path: string) => f.api.request(root + path).then(response => json<T>(response));

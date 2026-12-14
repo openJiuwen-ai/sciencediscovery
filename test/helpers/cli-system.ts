@@ -13,6 +13,7 @@ import type { RunnerConfig } from "../../services/runner/src/server.js";
 import { observe, runnerProcess, runnerToken } from "./runner-process.js";
 import { repositoryPath, repositoryRoot, repositoryUrl } from "./repository.js";
 import { verifySwarmRuntime } from "../api/swarm-runtime.fixture.js";
+import { discoverOwnedModelTool } from "../../services/api/src/http.fixture.js";
 import { modelToolText } from "./swarm-model-result.fixture.js";
 
 const taskPrompt = "Owned local CLI task";
@@ -22,6 +23,8 @@ export async function cliSystem(t: TestContext, options: { tools?: number; hold?
   await verifySwarmRuntime();
   const runner = await runnerProcess(t);
   const wire: Array<Record<string, any>> = [];
+  const discoveryAttempts = new WeakSet<object>();
+  let pendingTool: { name: string; arguments: Record<string, unknown> } | undefined;
   let release!: () => void;
   const released = new Promise<void>(done => { release = done; });
   const provider = createServer(async (request, response) => {
@@ -36,11 +39,22 @@ export async function cliSystem(t: TestContext, options: { tools?: number; hold?
       const called = history.flatMap((message: any) => message.tool_calls ?? []).filter((call: any) => call.function?.name === "run_shell").length;
       const denied = history.some((message: any) => message.role !== "system"
         && /permission denied|denied by the user/iu.test(JSON.stringify(message.content) ?? ""));
-      const next = options.nextTool && input.tools?.some((tool: any) => tool.function?.name === "run_shell")
-        ? await options.nextTool({ ...input, messages: await Promise.all(input.messages.map(async (message: any) =>
-          message.role === "tool" && typeof message.content === "string"
-            ? { ...message, content: await modelToolText(message.content) } : message)) })
-        : undefined;
+      let next: { name: string; arguments: Record<string, unknown> } | undefined;
+      if (options.nextTool && input.tools?.some((tool: any) => tool.function?.name === "run_shell")) {
+        if (pendingTool) {
+          next = pendingTool;
+          pendingTool = undefined;
+        } else {
+          const planned = await options.nextTool({ ...input, messages: await Promise.all(input.messages.map(async (message: any) =>
+            message.role === "tool" && typeof message.content === "string"
+              ? { ...message, content: await modelToolText(message.content) } : message)) });
+          if (planned) {
+            const discovery = discoverOwnedModelTool(input, planned, discoveryAttempts);
+            if (discovery) { pendingTool = planned; next = discovery; }
+            else next = planned;
+          }
+        }
+      }
       const tool = options.nextTool ? Boolean(next) : !denied && called < (options.tools ?? 0);
       const callIndex = options.nextTool ? history.flatMap((message: any) => message.tool_calls ?? []).length : called;
       const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `owned-call-${callIndex}`, type: "function",

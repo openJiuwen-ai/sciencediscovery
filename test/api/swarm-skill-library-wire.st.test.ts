@@ -9,6 +9,7 @@ import type {
   CommitSkillLibraryVersionRequest, CommitSkillLibraryVersionResult, PromptSkillLibraryRef, SessionRun,
   SkillLibrary, SkillLibraryUpdateProposal, SkillLibraryVersion,
 } from "../../packages/schema/src/index.js";
+import { discoverOwnedModelTool } from "../../services/api/src/http.fixture.js";
 import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
@@ -60,6 +61,7 @@ async function json<T>(response: Response, status: number): Promise<T> {
 async function setup(t: TestContext) {
   const planned = new Map<string, ModelInvocation>();
   const receipts = new Map<string, ModelMessage>();
+  const discoveryAttempts = new WeakSet<object>();
   const f = await nativeArtifactFixture(t, {}, (request, response) => {
     if (!request.stream || !Array.isArray(request.messages)) return false;
     const messages = request.messages as ModelMessage[];
@@ -71,10 +73,14 @@ async function setup(t: TestContext) {
     if (receipt) receipts.set(invocation.id, receipt);
     if (invocation.sent) return false;
     const offered = request.tools as Array<{ function?: { name?: string } }> | undefined;
-    if (!offered?.some(tool => tool.function?.name === invocation.name)) return false;
-    invocation.sent = true;
-    const call = { id: invocation.id, index: 0, type: "function",
-      function: { name: invocation.name, arguments: JSON.stringify(invocation.args) } };
+    const discovery = !offered?.some(tool => tool.function?.name === invocation.name)
+      ? discoverOwnedModelTool(request, invocation, discoveryAttempts)
+      : undefined;
+    if (!discovery && !offered?.some(tool => tool.function?.name === invocation.name)) return false;
+    if (!discovery) invocation.sent = true;
+    const call = discovery
+      ? { id: `discover-${randomUUID()}`, index: 0, type: "function", function: { name: discovery.name, arguments: JSON.stringify(discovery.arguments) } }
+      : { id: invocation.id, index: 0, type: "function", function: { name: invocation.name, arguments: JSON.stringify(invocation.args) } };
     response.writeHead(200, { "content-type": "text/event-stream" });
     response.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: "assistant", tool_calls: [call] }, finish_reason: null }] })}\n\n`
       + `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`);

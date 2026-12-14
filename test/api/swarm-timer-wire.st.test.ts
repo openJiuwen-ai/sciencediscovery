@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import type { SessionDetail, SessionRun } from "../../packages/schema/src/index.js";
 import type { AgentTimer } from "../../services/api/src/agent-notifications.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
@@ -22,8 +22,8 @@ async function response<T>(reply: Response, status = 200): Promise<T> {
   return await reply.json() as T;
 }
 
-async function setup(t: Parameters<typeof nativeArtifactFixture>[0]) {
-  const f = await nativeArtifactFixture(t);
+async function setup(t: Parameters<typeof swarmArtifactFixture>[0]) {
+  const f = await swarmArtifactFixture(t);
   let calls = 0;
   const invoke = async (name: Tool, args: Record<string, unknown>, prompt: string, session = f.sessionId) => {
     const id = `owned-reminder-${++calls}`;
