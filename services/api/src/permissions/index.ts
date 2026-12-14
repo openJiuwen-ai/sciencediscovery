@@ -102,17 +102,40 @@ export async function waitForPermissionDecision(
    * claiming it did what it never did (#1765).
    */
   /**
-   * The cause the executor reported, either because its bridge already saw the
-   * pause close or because the request's own card is bounded by its expiry.
-   * It names the failure instead of leaving a bare "timed out" (#2516).
+   * The cause the executor reported. Only its own close — or a pause whose
+   * stated deadline has already passed — is attributed to the executor; a
+   * run-level limit that ends the wait first keeps the original wording (#2516).
    */
+  const pauseExpired = (): boolean => {
+    const expiresAt = externalWait?.expiresAt ? Date.parse(externalWait.expiresAt) : Number.NaN;
+    return Number.isFinite(expiresAt) && expiresAt <= Date.now();
+  };
   const externalClosure = (): string | undefined =>
-    externalWait?.closedReason ?? (externalWait?.expiresAt ? "action_expired" : undefined);
-  /** Re-read the executor before a decision is allowed to run anything. */
+    externalWait?.closedReason ?? (pauseExpired() ? "action_expired" : undefined);
+  /**
+   * Re-read the executor before a decision is allowed to run anything.
+   *
+   * A failed read keeps the wait open (it still ends on its own bounds), but it
+   * is recorded: a bridge that keeps failing must not be invisible. The clock is
+   * checked after the read because Hyperbot's expire sweep can lag the pause
+   * timestamps it issued, so a deadline that has passed is closed even when the
+   * executor still reports the wait (#2516 review).
+   */
   const recheckExternal = async (): Promise<string | undefined> => {
     if (!externalWait) return undefined;
     if (externalWait.closedReason) return externalWait.closedReason;
-    return externalWait.checkClosed ? await externalWait.checkClosed().catch(() => undefined) : undefined;
+    if (externalWait.checkClosed) {
+      try {
+        const checked = await externalWait.checkClosed();
+        if (checked) return checked;
+      } catch (error) {
+        runLog.warn("permission_wait_recheck_failed", {
+          errorMessage: shortErrorMessage(error instanceof Error ? error.message : String(error)),
+          requestId: request.id,
+        });
+      }
+    }
+    return pauseExpired() ? "action_expired" : undefined;
   };
   const expiredWait = (closedBy = externalClosure()) => new PermissionWaitExpiredError(
     { action: request.action, id: request.id, resource: request.resource, summary: request.summary },

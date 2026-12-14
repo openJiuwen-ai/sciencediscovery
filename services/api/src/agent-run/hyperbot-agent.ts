@@ -43,8 +43,10 @@ const runStates = new Set(["queued", "running", "waiting_user", "waiting_child",
 const transientStatuses = new Set([408, 429, 502, 503, 504]);
 const requestTimeoutMs = 10_000;
 const reconnectWindowMs = 25_000;
-/** How often a paused execution is re-read while its host tools are pending. */
+/** How often a paused execution is first re-read while its host tools are pending. */
 const hostWaitPollMs = 500;
+/** The longest a pending host tool goes without an execution read. */
+const maxHostWaitPollMs = 5_000;
 /** How often a waiting Bot action is re-read while its card is open. */
 const actionPausePollMs = 1_000;
 const reference = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -384,6 +386,21 @@ class HyperbotAgent implements NativeAgentHandle {
   }
 
   /**
+   * Hyperbot's expire sweep can lag the pause timestamps it issued, so a pause
+   * whose own deadline has passed is closed even when a read still reports it
+   * (#2516 review).
+   */
+  private pauseExpired(entry: ExternalPermissionWait): string | undefined {
+    const expiresAt = entry.expiresAt ? Date.parse(entry.expiresAt) : Number.NaN;
+    return Number.isFinite(expiresAt) && expiresAt <= Date.now() ? "action_expired" : undefined;
+  }
+
+  /** Mark every card whose executor pause is past its own deadline. */
+  private closeExpiredApprovalWaits(): void {
+    for (const entry of this.approvalWaits.values()) entry.closedReason ??= this.pauseExpired(entry);
+  }
+
+  /**
    * Why the host execution has already closed paused tool waits, if it has.
    *
    * The run state is authoritative. When the execution still reports waits, at
@@ -417,9 +434,14 @@ class HyperbotAgent implements NativeAgentHandle {
     const all = Promise.all(activeTools);
     let settled = false;
     all.then(() => { settled = true; }, () => { settled = true; });
+    // A 60-minute pause must not cost one GET every 500 ms: back off to one read
+    // every five seconds, which still bounds how late a close is noticed.
+    let pollMs = hostWaitPollMs;
     while (!settled) {
-      await delay(hostWaitPollMs, undefined, { signal });
+      await delay(pollMs, undefined, { signal });
       if (settled) break;
+      pollMs = Math.min(pollMs * 2, maxHostWaitPollMs);
+      this.closeExpiredApprovalWaits();
       const view = await this.client.getHostExecution(externalId, signal).then(object).catch(() => undefined);
       const closed = view ? this.hostWaitClosure(view, externalId, activeCalls) : undefined;
       if (closed) this.closeApprovalWaits(closed);
@@ -872,8 +894,13 @@ class HyperbotAgent implements NativeAgentHandle {
           throw new Error("Invalid claimed Hyperbot tool invocation");
         }
         // The pause can end while the card is open, and a late decision must not
-        // run the tool or send a receipt for a wait that is gone (#2516).
-        const closed = approval.closedReason ?? await approval.checkClosed?.().catch(() => undefined);
+        // run the tool or send a receipt for a wait that is gone (#2516). The
+        // clock is part of that read: Hyperbot's expire sweep lags its own
+        // timestamps, so a passed deadline is closed even if the host still says
+        // the wait is open.
+        const closed = approval.closedReason
+          ?? await approval.checkClosed?.().catch(() => undefined)
+          ?? this.pauseExpired(approval);
         if (closed) {
           this.closeApprovalWaits(closed);
           throw new Error(`Hyperbot closed this host tool wait (${closed}); ${invocation.name} was not executed.`);
@@ -975,7 +1002,9 @@ class HyperbotAgent implements NativeAgentHandle {
               summary,
               toolCallId: action.id,
             }, signal);
-            const closed = approval.closedReason ?? await approval.checkClosed?.().catch(() => undefined);
+            const closed = approval.closedReason
+              ?? await approval.checkClosed?.().catch(() => undefined)
+              ?? this.pauseExpired(approval);
             if (closed) {
               throw new Error(`Hyperbot closed this approval pause (${closed}) before the decision; ${action.toolName} was not resolved.`);
             }
