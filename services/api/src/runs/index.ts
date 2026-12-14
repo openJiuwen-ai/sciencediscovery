@@ -2036,7 +2036,8 @@ async function executeAgentRun(
       if (workflowContract) assertWorkflowDispatch(workflowContract, specialist?.id,
         workflowTasks, workflowScope, input.analysisPhase);
       input = prepareAnalysisPreflight(input, workflowContract, specialist?.id, id => store.getSubagent(sessionId, id), workflowScope,
-        workflowContract ? analysisPlanAttempts(workflowContract, workflowTasks, workflowScope, continuation?.id) : undefined);
+        workflowContract ? analysisPlanAttempts(workflowContract, workflowTasks, workflowScope, continuation?.id) : undefined,
+        workflowTasks.filter(task => task.input.analysisPhase === "review-plan").map(task => task.id));
       const subagentConfig = resolveSubagentConfig(input);
       if (continuation) subagentConfig.maxTurns = continuation.maxTurns;
       subagentConfig.tools = specialistToolAllowlist(specialist, subagentConfig.tools) ?? null;

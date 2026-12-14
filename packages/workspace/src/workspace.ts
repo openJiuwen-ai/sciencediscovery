@@ -2728,6 +2728,35 @@ const taskArgumentMessage = (missing: readonly string[]): string =>
   + "\"description\" is only a short label and never substitutes for it. "
   + "Re-issue this call with a complete prompt.";
 
+/** Host-owned routing hints keep recovery on the validated task references. */
+function analysisTaskHandoff(task: Subagent) {
+  const phase = task.input.analysisPhase;
+  if (!phase && !task.input.planReviewTaskId) return undefined;
+  const base = { task_id: task.id, phase: phase ?? "evaluate",
+    ...(task.input.planTaskId ? { planTaskId: task.input.planTaskId } : {}),
+    ...(task.input.planReviewTaskId ? { planReviewTaskId: task.input.planReviewTaskId } : {}) };
+  if (task.status !== "completed") return { ...base,
+    next_step: "Inspect retained files and repair this interrupted task; do not rebuild successful work." };
+  if (phase === "review-plan") {
+    const result = task.structuredResult;
+    const approved = task.resultValidation?.status === "passed" && task.input.planTaskId && result && typeof result === "object"
+      && "verdict" in result && result.verdict === "ACCEPT" && "checks" in result && result.checks
+      && typeof result.checks === "object" && Object.values(result.checks).length === 7
+      && Object.entries(result.checks).every(([key, check]) => check === "PASS"
+        && ["measure", "exposure", "population", "time_horizon", "units", "useful_statistics", "independence"].includes(key));
+    return { ...base, ...(approved ? { implementation_arguments: { analysisPhase: "implement", planReviewTaskId: task.id,
+      planTaskId: task.input.planTaskId } } : {}),
+      next_step: approved ? "Implement using these exact arguments. Do not repeat review of this unchanged plan."
+        : "Apply concrete scientific corrections to the plan, then review the corrected proposal; do not re-review unchanged inputs." };
+  }
+  if (!phase) return { ...base,
+    implementation_sources: task.handoff?.sourceSnapshots?.map(source => ({ subagentId: source.subagentId, paths: source.paths,
+      snapshotFromTaskId: task.id })) ?? [],
+    next_step: "If evaluation reports defects, repair the existing implementation package using its pinned data, code and summary, then evaluate the repaired outputs. Return to planning only if scientific grouping or evidence changes. Otherwise hand the evaluated package to the report writer." };
+  return { ...base, next_step: phase === "plan" ? "Obtain one independent review of this exact plan."
+    : "Evaluate the actual implementation outputs; plan approval does not replace full result evaluation." };
+}
+
 /** Default delegation preserves the established request/result and budget semantics. */
 export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "analysisPreflightEnabled" | "workflowProfiles">): AgentTool[] {
   const tools: AgentTool[] = [];
@@ -2871,7 +2900,9 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         const artifacts = (await options.listArtifacts?.() ?? [])
           .filter((artifact) => !artifact.deletedAt && artifact.originMeta?.subagentId === subagent.id)
           .map((artifact) => ({ artifact_id: artifact.id, name: artifact.name, version: artifact.currentVersion }));
+        const analysisHandoff = options.analysisPreflightEnabled ? analysisTaskHandoff(subagent) : undefined;
         const summary = { ...await summarizeSubagentResult(subagent, options.saveSubagentResult), artifacts,
+          ...(analysisHandoff ? { analysis_handoff: analysisHandoff } : {}),
           ...(subagent.handoff?.workspaceId ? { workspace_id: subagent.handoff.workspaceId } : {}),
           ...(subagent.handoff?.sourceSnapshots?.length ? { input_snapshots: subagent.handoff.sourceSnapshots.map(source => ({
             subagent_id: source.subagentId, snapshot_id: source.snapshot.digest, paths: source.paths,

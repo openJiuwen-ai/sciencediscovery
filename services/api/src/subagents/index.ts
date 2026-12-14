@@ -160,6 +160,32 @@ export function mentionsWorkspacePath(text: string, path: string): boolean {
   return new RegExp(`(^|${boundary})(?:(?:/workspace/)|(?:\\./))?${escapeRegExp(path)}($|${boundary})`).test(text);
 }
 
+function declaredOutputPath(line: string): string | undefined {
+  // Parse a leading filename, not every reference inside a requirement:
+  // "report.md (grounded in data.csv)" declares only report.md.
+  const match = line.match(/^\s*(?:(?:[-*]|\d+[.)])\s*)?(?:(?:write|save|produce|generate|create|publish|deliver|one file|file|path)\s*(?:(?:to|as)\s*)?[:：]?\s*)?[`"']?([A-Za-z0-9_./-]+\.[A-Za-z0-9_-]+)(?=$|[\s`"',;:)])/i);
+  const path = match?.[1];
+  return path ? normalizeSubagentInputPath(path) : undefined;
+}
+
+function subagentOutputPaths(input: SubagentInput | undefined): Set<string> {
+  const lines = [...(input?.brief?.outputRequirements ?? [])];
+  // Legacy callers may have no Brief. Only explicit output sections count;
+  // references in Methods, Inputs or arbitrary prompt prose remain inputs.
+  const sections = input?.prompt.matchAll(/(?:^|\n)#{1,6}\s+(?:deliverables?|outputs?|expected outputs?|交付物|输出|产出)\s*\n([\s\S]*?)(?=\n#{1,6}\s|$)/gi);
+  for (const section of sections ?? []) {
+    const content = section[1];
+    if (content !== undefined) lines.push(...content.split("\n"));
+  }
+  return new Set(lines.flatMap(line => [normalizeSubagentInputPath(line), declaredOutputPath(line)])
+    .filter((path): path is string => typeof path === "string" && path.length > 0));
+}
+
+function isOutputOnlyPath(input: SubagentInput | undefined, path: string, outputs: ReadonlySet<string>): boolean {
+  if (input?.brief?.inputRequirements?.some(required => normalizeSubagentInputPath(required) === path)) return false;
+  return outputs.has(path);
+}
+
 export function normalizeSubagentInputPath(path: string): string {
   return path.trim().replace(/^\/workspace\/+/, "").replace(/^\.\/+/, "");
 }
@@ -215,7 +241,9 @@ export function selectSubagentHandoffInputs(parentInputFiles: WorkspaceFile[], i
     const basename = file.path.split("/").at(-1)!;
     basenameCounts.set(basename, (basenameCounts.get(basename) ?? 0) + 1);
   }
+  const outputs = subagentOutputPaths(input);
   const referencedFiles = parentInputFiles.filter((file) => {
+    if (isOutputOnlyPath(input, file.path, outputs)) return false;
     if (mentionsWorkspacePath(referenceText, file.path)) return true;
     const basename = file.path.split("/").at(-1)!;
     return basenameCounts.get(basename) === 1 && mentionsWorkspacePath(referenceText, basename);
@@ -346,18 +374,15 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
       ...(source.snapshotFromTaskId ? { snapshotFromTaskId: source.snapshotFromTaskId } : {}) });
   }
   const requiredInputs = (input?.brief?.inputRequirements ?? []).map(normalizeSubagentInputPath);
-  // Explicit output-only paths can reuse a source filename without reading its
-  // old contents. A declared input requirement always takes precedence.
-  const outputOnlyPaths = new Set((input?.brief?.outputRequirements ?? [])
-    .map(normalizeSubagentInputPath).filter(path => !requiredInputs.includes(path)));
+  const outputs = subagentOutputPaths(input);
   const plannedInputs = new Set(files.flatMap(({ file }) => [file.path, `inputs/${file.path}`]));
   const referenceText = subagentInputReferenceText(input);
   for (const path of availableReferencedPaths) {
     if (path === "handoff.json" || path.startsWith("inputs/") || path.startsWith("tracks/") || isSubagentPrivateWorkspacePath(path)) continue;
-    if (outputOnlyPaths.has(path) || !mentionsWorkspacePath(referenceText, path)) continue;
+    if (isOutputOnlyPath(input, path, outputs) || !mentionsWorkspacePath(referenceText, path)) continue;
     requiredInputs.push(path);
     if (!plannedInputs.has(path)) {
-      throw new Error(`Required subagent input references an existing file that was not selected for delivery: ${path}. Add it to inputPaths or inputSources, preserving the required snapshot version. If it is only a new output, declare the bare path in brief.outputRequirements.`);
+      throw new Error(`Required subagent input references an existing file that was not selected for delivery: ${path}. Add it to inputPaths or inputSources, preserving the required snapshot version. If it is only a new output, declare the output path in brief.outputRequirements.`);
     }
   }
   for (const path of requiredInputs) {

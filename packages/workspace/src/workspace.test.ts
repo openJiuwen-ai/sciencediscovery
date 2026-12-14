@@ -2354,6 +2354,8 @@ test("subagent tools preserve structured governance inputs", async () => {
     artifact_read_hint: "Use read_artifact with artifact_id and version. Child workspace paths are not parent-local paths.",
     finalText: "Method A found a stable result.",
     id: "subagent-1",
+    analysis_handoff: { task_id: "subagent-1", phase: "implement", planTaskId: "grouping-plan", planReviewTaskId: "accepted-review",
+      next_step: "Evaluate the actual implementation outputs; plan approval does not replace full result evaluation." },
     status: "completed",
     stopReason: "completed",
     subagent_result_sha256: "dc9504f060f70663d4d4ea2b53542286e3bf97d0254c771bb899838d3842e4f5",
@@ -3445,4 +3447,32 @@ test("write_file and edit_file manage workspace scripts safely without run_shell
     await rm(root, { force: true, recursive: true });
     await rm(outside, { force: true, recursive: true });
   }
+});
+
+
+test("analysis handoffs provide exact implementation arguments and keep full evaluation repairs in the implementation phase", async () => {
+  const checks = Object.fromEntries(["measure", "exposure", "population", "time_horizon", "units", "useful_statistics", "independence"].map(key => [key, "PASS"]));
+  let current: Subagent = { id: "review-exact-id", sessionId: "session", parentTurnId: "request", createdAt: new Date().toISOString(),
+    status: "completed", turnCount: 1, maxTurns: 10, timeoutSeconds: 60, steps: [],
+    input: { description: "Review", prompt: "Check plan", analysisPhase: "review-plan", planTaskId: "plan-exact-id" },
+    structuredResult: { verdict: "ACCEPT", checks }, resultValidation: { status: "passed", errors: [], validatedAt: new Date().toISOString() } };
+  const task = createWorkspaceTools(process.cwd(), { analysisPreflightEnabled: true, enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); }, runSubagent: async () => current }).find(tool => tool.name === "task");
+  assert.ok(task);
+  const handoff = async () => {
+    const result = await task.execute("call", { description: "Task", prompt: "Complete task" });
+    assert.equal(result.content[0]?.type, "text");
+    return JSON.parse(result.content[0]?.type === "text" ? result.content[0].text : "{}").analysis_handoff;
+  };
+  assert.deepEqual((await handoff()).implementation_arguments, { analysisPhase: "implement", planReviewTaskId: "review-exact-id", planTaskId: "plan-exact-id" });
+  current = { ...current, structuredResult: { verdict: "REVISE", checks: { ...checks, exposure: "FAIL" } } };
+  assert.equal((await handoff()).implementation_arguments, undefined);
+  current = { ...current, id: "evaluation-task", input: { description: "Evaluate", prompt: "Check actual outputs", planReviewTaskId: "review-exact-id" },
+    handoff: { workspaceId: "evaluation", privateWorkspacePath: "subagents/evaluation", manifestPath: "handoff.json", inputPaths: ["inputs/results.csv"],
+      sourceSnapshots: [{ subagentId: "implementation", workspaceId: "impl", paths: ["results.csv"],
+        snapshot: { pool: "agent-state", digest: `sha256:${"a".repeat(64)}`, size: 1, mediaType: "application/json" } }] } };
+  const full = await handoff();
+  assert.equal(full.phase, "evaluate");
+  assert.match(full.next_step, /repair the existing implementation package/);
+  assert.deepEqual(full.implementation_sources, [{ subagentId: "implementation", paths: ["results.csv"], snapshotFromTaskId: "evaluation-task" }]);
 });

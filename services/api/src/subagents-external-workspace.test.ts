@@ -421,3 +421,40 @@ test("Hyperbot's host catalog discovers and executes the scoped task file recove
     assert.equal(denied.ok, false, "the leader's bridge cannot create a child's checkpoint");
   } finally { await tools.dispose(); }
 });
+
+
+test("prose output requirements do not require or copy stale files with the same name", async context => {
+  const { store, session, source, sourceRoot } = await retainedSource(context);
+  await writeFile(join(sourceRoot, "evidence_brief.md"), "old report\n");
+  await writeFile(join(store.workspacePath(session.id), "evidence_brief.md"), "parent old report\n");
+  const input = { description: "Write report", prompt: "Read data.csv and write evidence_brief.md from the evaluated results.",
+    inputSources: [{ subagentId: source.id, paths: ["data.csv"] }],
+    brief: { goal: "Publish report", constraints: ["Use delivered results"], collaborationRules: ["Publish artifacts"],
+      outputRequirements: ["Write `evidence_brief.md` and publish the completed report."] } };
+  const handoff = await prepareSubagentHandoff(store, session.id, "new-report", input);
+  assert.ok(handoff.inputPaths.includes("inputs/data.csv"));
+  await assert.rejects(access(join(store.agentWorkspacePath(session.id, "new-report"), "evidence_brief.md")), { code: "ENOENT" });
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "required-old-report", {
+    ...input, brief: { ...input.brief, inputRequirements: ["evidence_brief.md"] },
+  }), /not selected for delivery: evidence_brief.md/);
+  const parentOnly = await prepareSubagentHandoff(store, session.id, "parent-new-report", { ...input, inputSources: undefined });
+  assert.ok(!parentOnly.inputPaths.some(path => path.endsWith("evidence_brief.md")), "implicit input selection must not deliver the stale output");
+});
+
+
+test("legacy deliverable sections distinguish new reports from required input references", async context => {
+  const { store, session, source, sourceRoot } = await retainedSource(context);
+  await writeFile(join(sourceRoot, "evidence_brief.md"), "previous report");
+  const input = { description: "Write report", prompt: "Use data.csv.\n\n## Deliverable\nOne file: `evidence_brief.md` in your workspace root.\n\n## Inputs\nRead data.csv.",
+    inputSources: [{ subagentId: source.id, paths: ["data.csv"] }] };
+  await prepareSubagentHandoff(store, session.id, "legacy-report", input);
+  await assert.rejects(access(join(store.agentWorkspacePath(session.id, "legacy-report"), "evidence_brief.md")), { code: "ENOENT" });
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "missing-input", { ...input,
+    prompt: "Read evidence_brief.md and data.csv. Return findings.",
+  }), /not selected for delivery: evidence_brief.md/);
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "output-cites-input", { ...input,
+    prompt: "Read evidence_brief.md and data.csv. Return findings.",
+    brief: { goal: "Report", constraints: [], collaborationRules: [],
+      outputRequirements: ["new_report.md grounded in evidence_brief.md"] },
+  }), /not selected for delivery: evidence_brief.md/);
+});

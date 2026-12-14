@@ -111,9 +111,20 @@ test("the host plan-size limit is repaired before the task can count as a schema
   const planning: SubagentInput = { ...input, analysisPhase: "plan", brief: { ...brief, outputJsonSchema: {
     type: "object", properties: { description: { type: "string" } }, required: ["description"],
   } } };
-  const final = await finalizeStructuredResult({ ...defaults, input: planning, output: JSON.stringify({ description: "x".repeat(13_000) }), async repair(attempt) {
-    assert.match(attempt.prompt, /at most 12000 bytes/);
+  const final = await finalizeStructuredResult({ ...defaults, input: planning, output: JSON.stringify({ description: "x".repeat(17_000) }), async repair(attempt) {
+    assert.match(attempt.prompt, /at most 16000 bytes/);
     return { result, output: '{"description":"same scientific plan, shorter explanation"}' };
   } });
+  assert.equal(final.validation.resultValidation?.status, "passed");
+});
+
+
+test("a compact schema-valid proposal with modest size headroom needs no model repair", async () => {
+  const planning: SubagentInput = { ...input, analysisPhase: "plan", brief: { ...brief, outputJsonSchema: {
+    type: "object", properties: { description: { type: "string" } }, required: ["description"],
+  } } };
+  const output = JSON.stringify({ description: "x".repeat(13_292) });
+  const final = await finalizeStructuredResult({ ...defaults, input: planning, output, async repair() { assert.fail("no paid format repair"); } });
+  assert.equal(final.output, output);
   assert.equal(final.validation.resultValidation?.status, "passed");
 });

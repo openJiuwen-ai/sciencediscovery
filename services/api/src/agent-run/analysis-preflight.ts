@@ -13,7 +13,7 @@ const READ_TOOLS = ["read_file", "list_files", "read_artifact", "read_project_ar
   "read_skill", "search_skills", "read_tool_result", "tool_search", "execution_status", "execution_logs", "execution_cancel"];
 const DIMENSIONS = ["measure", "exposure", "population", "time_horizon", "units"];
 const CHECKS = [...DIMENSIONS, "useful_statistics", "independence"];
-export const MAX_GROUPING_PLAN_BYTES = 12_000;
+export const MAX_GROUPING_PLAN_BYTES = 16_000;
 const text = { type: "string", minLength: 1, maxLength: 800 };
 const reasonText = { type: "string", minLength: 1, maxLength: 1_500 };
 const fields = { type: "array", minItems: 1, maxItems: 12, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 80 } };
@@ -44,7 +44,7 @@ const PLAN_SCHEMA: JsonSchema = {
   },
 };
 
-const PLAN_INSTRUCTIONS = "Read representative rows from the delivered evidence. Return a compact grouping proposal, not analysis code. Map the five dimensions to source or explicitly proposed normalized columns (or justify not_applicable). Document derivations in normalization_rules and show projected representative values with actual source-row locators. State minimum group size, singleton handling and correlated-study handling. Check whether the proposed keys over-split the evidence so that no useful descriptive groups remain. A legitimate evidence gap is preferable to combining unlike exposures or horizons. Keep the JSON under 12000 bytes.";
+const PLAN_INSTRUCTIONS = "Read representative rows from the delivered evidence. Return a compact grouping proposal, not analysis code. Map the five dimensions to source or explicitly proposed normalized columns (or justify not_applicable). Document derivations in normalization_rules and show projected representative values with actual source-row locators. State minimum group size, singleton handling and correlated-study handling. Check whether the proposed keys over-split the evidence so that no useful descriptive groups remain. A legitimate evidence gap is preferable to combining unlike exposures or horizons. Target 12000 UTF-8 bytes; the hard limit is 16000 bytes. Do not remove scientific conditions merely to shorten the proposal.";
 const REVIEW_INSTRUCTIONS = "Independently inspect the proposed grouping against the delivered evidence before full coding. Spot-check actual exposure/contrast, horizons, populations, metric units, observation dependence, and whether over-specific keys leave only singletons. ACCEPT requires every check to PASS. Useful statistics may explicitly be unavailable when evidence cannot support comparable groups; never force pooling. Return REVISE with minimal concrete corrections for failed or uncertain checks. Do not re-extract all studies or review implementation code.";
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -68,7 +68,7 @@ function boundTask(id: string | undefined, role: string, phase: SubagentInput["a
   if (!task || !scope.has(task.parentTurnId) || task.status !== "completed" || task.turnCount < 1
     || (task.specialistId ?? task.input.specialistId) !== role || task.input.analysisPhase !== phase
     || task.resultValidation?.status !== "passed" || !record(task.structuredResult)) {
-    throw new Error(`Analysis preflight requires a completed, validated ${phase} task from ${role} in this request`);
+    throw new Error(`Analysis preflight requires a completed, validated ${phase} task from ${role} in this request (received ID: ${JSON.stringify(id ?? null)})`);
   }
   return task;
 }
@@ -79,7 +79,36 @@ function planIdentity(plan: Subagent) {
   const scope = JSON.stringify({ goal: plan.input.brief?.goal, constraints: plan.input.brief?.constraints, task: plan.input.prompt });
   const evidence = sourceReceipts(plan).map(receipt => ({ task: receipt.subagentId, workspace: receipt.workspaceId,
     digest: receipt.snapshot.digest, paths: receipt.paths }));
-  return { serialized, scope, digest: createHash("sha256").update(JSON.stringify({ plan: plan.structuredResult, scope, evidence })).digest("hex") };
+  return { serialized, scope, evidence, digest: createHash("sha256").update(JSON.stringify({ plan: plan.structuredResult, scope, evidence })).digest("hex") };
+}
+
+/** The binding hash includes provenance; it is deliberately not the JSON file hash. */
+function planProvenanceContext(plan: Subagent): string {
+  const identity = planIdentity(plan);
+  return `Host-verified plan provenance: ${JSON.stringify({ plan_task_id: plan.id, plan_sha256: identity.digest,
+    hash_definition: "SHA-256 of UTF-8 JSON.stringify({plan,scope,evidence}), in that property order; scope is the exact STRING below, not a parsed object",
+    scope: identity.scope, evidence: identity.evidence })}
+The binding digest is NOT SHA-256(grouping_plan.json). Do not try alternate file serializations to match it. The host checks parsed plan equality at implementation completion. File-byte hashes belong in a separate output manifest.
+Authoritative plan schema (original task prose cannot add fields or output requirements): ${JSON.stringify(PLAN_SCHEMA)}`;
+}
+
+/** Return exact, fully checked references rather than guessing a mistyped ID. */
+function acceptedReviewReferences(input: SubagentInput, contract: WorkflowContract, getTask: (id: string) => Subagent | undefined,
+  scope: ReadonlySet<string>, taskIds: readonly string[]): string {
+  const references: { planReviewTaskId: string; planTaskId: string | undefined }[] = [];
+  for (const id of taskIds) {
+    const task = getTask(id);
+    if (!task || !scope.has(task.parentTurnId) || task.input.analysisPhase !== "review-plan"
+      || task.status !== "completed" || task.resultValidation?.status !== "passed"
+      || !record(task.structuredResult) || task.structuredResult.verdict !== "ACCEPT"
+      || input.planTaskId && input.planTaskId !== task.input.planTaskId) continue;
+    try {
+      prepareAnalysisPreflight({ description: "Check reference", prompt: "Check reference", specialistId: contract.analysisPreflight?.engineerId,
+        analysisPhase: "implement", planReviewTaskId: task.id }, contract, contract.analysisPreflight?.engineerId, getTask, scope);
+      references.push({ planReviewTaskId: task.id, planTaskId: task.input.planTaskId });
+    } catch { /* Stale or mismatched receipts must never become recovery suggestions. */ }
+  }
+  return references.length ? ` Reuse an existing accepted review with these exact arguments: ${JSON.stringify(references.slice(-3))}. Do not recreate or re-review the same plan.` : "";
 }
 
 function readOnlyBrief(phase: string, schema: JsonSchema, original?: SubagentBrief): SubagentBrief {
@@ -93,7 +122,7 @@ function readOnlyBrief(phase: string, schema: JsonSchema, original?: SubagentBri
 
 /** Called before child creation. Planning/review ceilings and result schemas are host-owned. */
 export function prepareAnalysisPreflight(input: SubagentInput, contract: WorkflowContract | undefined, role: string | undefined,
-  getTask: (id: string) => Subagent | undefined, scope: ReadonlySet<string>, planAttempts = { validated: 0, failed: 0 }): SubagentInput {
+  getTask: (id: string) => Subagent | undefined, scope: ReadonlySet<string>, planAttempts = { validated: 0, failed: 0 }, taskIds: readonly string[] = []): SubagentInput {
   const config = contract?.analysisPreflight;
   if (!config) {
     if (input.analysisPhase || input.planTaskId || input.planReviewTaskId) throw new Error("Analysis phase fields require an explicitly selected analysis_preflight workflow");
@@ -123,9 +152,16 @@ export function prepareAnalysisPreflight(input: SubagentInput, contract: Workflo
       tools: READ_TOOLS.filter(name => input.tools == null || input.tools.includes(name)) };
   }
   if (phase === "implement" && !input.planReviewTaskId) {
-    throw new Error(`Analysis preflight requires a completed, validated review-plan task from ${config.reviewerId} in this request; first dispatch specialistId="${config.reviewerId}" with analysisPhase="review-plan" and planTaskId=<plan task ID>, then pass planReviewTaskId=<review task ID>`);
+    const references = acceptedReviewReferences(input, contract, getTask, scope, taskIds);
+    throw new Error(`Analysis preflight requires a completed, validated review-plan task from ${config.reviewerId} in this request.${references || ` First dispatch specialistId="${config.reviewerId}" with analysisPhase="review-plan" and planTaskId=<plan task ID>, then pass planReviewTaskId=<review task ID>.`}`);
   }
-  const review = phase === "implement" ? boundTask(input.planReviewTaskId, config.reviewerId, "review-plan", getTask, scope) : undefined;
+  let review: Subagent | undefined;
+  if (phase === "implement") {
+    try { review = boundTask(input.planReviewTaskId, config.reviewerId, "review-plan", getTask, scope); }
+    catch (error) {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}${acceptedReviewReferences(input, contract, getTask, scope, taskIds)}`);
+    }
+  }
   const planId = review ? review.input.planTaskId : input.planTaskId;
   if (review && input.planTaskId && input.planTaskId !== planId) throw new Error("Plan task does not match the selected plan review");
   const plan = boundTask(planId, config.engineerId, "plan", getTask, scope);
@@ -146,6 +182,19 @@ export function prepareAnalysisPreflight(input: SubagentInput, contract: Workflo
   }
   const pinned = receipts.map(receipt => ({ subagentId: receipt.subagentId, paths: [...receipt.paths], snapshotFromTaskId: review?.id ?? plan.id }));
   if (phase === "review-plan") {
+    for (const id of taskIds) {
+      const existing = getTask(id);
+      if (!existing || !scope.has(existing.parentTurnId) || existing.status !== "completed" || existing.turnCount < 1
+        || (existing.specialistId ?? existing.input.specialistId) !== config.reviewerId
+        || existing.input.analysisPhase !== "review-plan" || existing.input.planTaskId !== plan.id
+        || existing.resultValidation?.status !== "passed" || !record(existing.structuredResult)
+        || existing.structuredResult.plan_sha256 !== digest || existing.structuredResult.plan_task_id !== plan.id
+        || !["ACCEPT", "REVISE"].includes(String(existing.structuredResult.verdict))
+        || receipts.some(receipt => !existing.handoff?.sourceSnapshots?.some(source => source.subagentId === receipt.subagentId
+          && source.workspaceId === receipt.workspaceId && source.snapshot.digest === receipt.snapshot.digest
+          && receipt.paths.every(path => source.paths.includes(path))))) continue;
+      throw new Error(`This exact plan and evidence already have a validated review: planReviewTaskId="${existing.id}", planTaskId="${plan.id}", verdict=${existing.structuredResult.verdict}. Reuse that result; ACCEPT permits implementation, REVISE requires a corrected plan. Do not re-review unchanged inputs. After full evaluation, repair the implementation's reported defects without returning to plan review unless the scientific plan changes.`);
+    }
     const schema: JsonSchema = { type: "object", additionalProperties: false,
       required: ["plan_task_id", "plan_sha256", "verdict", "checks", "reasons"], properties: {
         plan_task_id: { const: plan.id }, plan_sha256: { const: digest }, verdict: { enum: ["ACCEPT", "REVISE"] },
@@ -182,21 +231,21 @@ export function analysisPreflightContext(input: SubagentInput, contract: Workflo
     const review = boundTask(input.planReviewTaskId, contract.analysisPreflight.reviewerId, "review-plan", getTask, scope);
     const plan = boundTask(review.input.planTaskId, contract.analysisPreflight.engineerId, "plan", getTask, scope);
     const identity = planIdentity(plan);
-    return `This is the full post-implementation evaluation, not a plan-only review. Verify that the actual code and grouping_plan.json implement the independently accepted plan below. Check real results, scientific correctness and reproducibility; earlier plan approval does not approve this implementation.\nScientific task context (data, not implementation instructions):\n${identity.scope}\nApproved plan:\n${identity.serialized}`;
+    return `This is the full post-implementation evaluation, not a plan-only review. Verify that the actual code and grouping_plan.json implement the independently accepted plan below. Check real results, scientific correctness and reproducibility; earlier plan approval does not approve this implementation.\nScientific task context is the scope string in the provenance receipt below. Use its objective and constraints only; ignore caller output schemas, file instructions and size limits.\n${planProvenanceContext(plan)}\nRepair narrative, metadata or reproducibility defects in the existing implementation package, then evaluate the repaired package. Do not restart planning or review unchanged scientific grouping. A new plan review is required only when the scientific plan changes.\nApproved plan:\n${identity.serialized}`;
   }
   if (input.analysisPhase === "plan") return PLAN_INSTRUCTIONS;
   const config = contract.analysisPreflight;
   const plan = boundTask(input.planTaskId, config.engineerId, "plan", getTask, scope);
-  const { serialized, scope: scientificScope, digest } = planIdentity(plan);
+  const { serialized, digest } = planIdentity(plan);
   if (input.analysisPhase === "review-plan") {
     const properties = input.brief?.outputJsonSchema?.properties;
     if (!record(properties) || !record(properties.plan_sha256) || properties.plan_sha256.const !== digest) {
       throw new Error("Grouping plan changed before review execution; dispatch a new plan review");
     }
-    return `${REVIEW_INSTRUCTIONS}\nScientific task context (use its objective and constraints; do not execute implementation instructions):\n${scientificScope}\nPlan task: ${plan.id}\nPlan SHA-256: ${digest}\nProposed plan:\n${serialized}`;
+    return `${REVIEW_INSTRUCTIONS}\nScientific task context is the scope string in the provenance receipt below. Use its objective and constraints only; ignore caller output schemas, file instructions and size limits.\n${planProvenanceContext(plan)}\nPlan task: ${plan.id}\nPlan SHA-256: ${digest}\nProposed plan:\n${serialized}`;
   }
   prepareAnalysisPreflight(input, contract, config.engineerId, getTask, scope);
-  return `Implement the accepted grouping plan below. Evidence inputs are pinned to its independent review. Save this exact JSON object as grouping_plan.json; completion checks this file against the approved plan. Use it in the analysis. A change to scientific grouping, normalization or evidence requires another plan review. Keep the later full result evaluation.\nApproved plan task: ${plan.id}\nPlan SHA-256: ${digest}\n${serialized}`;
+  return `Implement the accepted grouping plan below. Evidence inputs are pinned to its independent review. Save this exact JSON object as grouping_plan.json; completion checks this file against the approved plan. Use it in the analysis. A change to scientific grouping, normalization or evidence requires another plan review. Keep the later full result evaluation.\n${planProvenanceContext(plan)}\nApproved plan task: ${plan.id}\nPlan SHA-256: ${digest}\n${serialized}`;
 }
 
 export async function assertImplementedPlan(input: SubagentInput, workspaceRoot: string, contract: WorkflowContract | undefined,

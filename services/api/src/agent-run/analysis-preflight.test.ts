@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -177,4 +178,66 @@ test("implementation completion checks the actual plan file without following sy
   await writeFile(target, JSON.stringify(PLAN));
   await symlink(target, path);
   await assert.rejects(assertImplementedPlan(input, root, f.contract, f.get, SCOPE), /regular workspace file/);
+});
+
+
+test("mistyped and missing review references return exact admissible IDs without binding them silently", () => {
+  const f = fixture();
+  for (const id of [undefined, "reviex"]) {
+    assert.throws(() => prepareAnalysisPreflight({ ...f.implement, planReviewTaskId: id }, f.contract, "engineer", f.get, SCOPE,
+      undefined, [...f.tasks.keys()]), error => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /exact arguments/);
+      assert.match(error.message, /"planReviewTaskId":"review","planTaskId":"plan"/);
+      return true;
+    });
+  }
+  for (const kind of ["foreign", "stale", "rejected", "wrong-role", "mismatched-plan"]) {
+    const f = fixture();
+    if (kind === "foreign") f.review.parentTurnId = "other-request";
+    if (kind === "stale") { assert.ok(f.review.handoff?.sourceSnapshots?.[0]); f.review.handoff.sourceSnapshots[0].snapshot.digest = "sha256:stale"; }
+    if (kind === "rejected") f.review.structuredResult = { ...f.result, verdict: "REVISE" };
+    if (kind === "wrong-role") f.review.specialistId = "other";
+    if (kind === "mismatched-plan") f.plan.input.prompt = "Changed scientific scope";
+    assert.throws(() => prepareAnalysisPreflight({ ...f.implement, planReviewTaskId: "reviex" }, f.contract, "engineer", f.get, SCOPE,
+      undefined, [...f.tasks.keys()]), error => {
+      assert.ok(error instanceof Error);
+      assert.doesNotMatch(error.message, /exact arguments/);
+      return true;
+    });
+  }
+});
+
+test("the same plan and evidence reuse one validated review, including after a scientific rejection", () => {
+  for (const verdict of ["ACCEPT", "REVISE"]) {
+    const f = fixture();
+    f.review.structuredResult = { ...f.result, verdict };
+    assert.throws(() => prepareAnalysisPreflight(f.reviewing, f.contract, "evaluator", f.get, SCOPE,
+      undefined, [...f.tasks.keys()]), new RegExp(`already have a validated review.*planReviewTaskId="review".*verdict=${verdict}`));
+    f.review.status = "failed";
+    assert.doesNotThrow(() => prepareAnalysisPreflight(f.reviewing, f.contract, "evaluator", f.get, SCOPE,
+      undefined, [...f.tasks.keys()]));
+  }
+});
+
+test("review and full evaluation receive the authoritative schema and reproducible provenance hash definition", () => {
+  const f = fixture();
+  const impl = task("implementation", prepareAnalysisPreflight(f.implement, f.contract, "engineer", f.get, SCOPE));
+  f.tasks.set(impl.id, impl);
+  const evaluation = prepareAnalysisPreflight({ description: "Evaluate", prompt: "Check results", specialistId: "evaluator",
+    inputSources: [{ subagentId: impl.id, paths: ["results.json"] }] }, f.contract, "evaluator", f.get, SCOPE);
+  for (const input of [f.reviewing, impl.input, evaluation]) {
+    const context = analysisPreflightContext(input, f.contract, f.get, SCOPE) ?? "";
+    assert.match(context, /Authoritative plan schema/);
+    assert.match(context, /NOT SHA-256\(grouping_plan.json\)/);
+    const match = context.match(/Host-verified plan provenance: (.*)/);
+    const payload = match?.[1];
+    assert.ok(payload);
+    const receipt = JSON.parse(payload);
+    const recomputed = createHash("sha256").update(JSON.stringify({ plan: f.plan.structuredResult,
+      scope: receipt.scope, evidence: receipt.evidence })).digest("hex");
+    assert.equal(recomputed, receipt.plan_sha256);
+    assert.equal(recomputed, f.result.plan_sha256);
+  }
+  assert.match(analysisPreflightContext(evaluation, f.contract, f.get, SCOPE) ?? "", /Repair narrative, metadata or reproducibility defects in the existing implementation/);
 });
