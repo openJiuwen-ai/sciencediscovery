@@ -405,6 +405,7 @@ import {
   scheduleSessionRuns,
   sessionHasActiveRun,
   sessionHasActiveRunExceptConfigurationWait,
+  steerSessionRun,
   streamAgentRun,
   streamStoredRunEvents,
 } from "../runs/index.js";
@@ -1658,8 +1659,18 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const hyperbotConnection = agentExecutor === "hyperbot"
           ? currentHyperbotConnection({ dataDir: config.dataDir, enabled: true }).status
           : undefined;
+        // Read the live connection: saving a gateway connection must enable
+        // steering for the next message without a restart, and a fixed route
+        // must keep the desktop from offering an action the API would reject.
+        const steerSupported = agentExecutor === "jiuwenswarm"
+          || (agentExecutor === "hyperbot" && (() => {
+            try {
+              return hyperbotConfigFromEnv(resolveHyperbotConnection({ dataDir: config.dataDir, env: process.env }).env)?.mode === "gateway";
+            } catch { return false; }
+          })());
         sendJson(response, 200, {
           agentExecutor,
+          steerSupported,
           ...(hyperbotConnection ? {
             hyperbotConfigured: hyperbotConnection.configured,
             ...(hyperbotConnection.missing.length ? { hyperbotMissing: hyperbotConnection.missing } : {}),
@@ -5125,6 +5136,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (!Number.isFinite(after) || after < 0) return sendError(response, 400, "after must be a non-negative number");
         if (!await store.getSessionRun(sessionId, runId)) return sendError(response, 404, "Run not found");
         sendJson(response, 200, await store.listRunStreamEvents(sessionId, runId, runStreamEventsMatch[3]!, Math.floor(after)));
+        return;
+      }
+
+      const sessionRunSteerMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/steer$/);
+      if (sessionRunSteerMatch && request.method === "POST") {
+        const body = await readJson<{ message?: unknown }>(request);
+        sendJson(response, 202, {
+          message: await steerSessionRun(store, sessionRunSteerMatch[1]!, sessionRunSteerMatch[2]!, body.message),
+        });
         return;
       }
 

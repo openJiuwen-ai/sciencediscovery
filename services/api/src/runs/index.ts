@@ -20,6 +20,8 @@ import { ApiStatusError } from "../http/api-status-error.js";
 export { ApiStatusError };
 import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js";
 import { createNativeAgent } from "../native-agent/index.js";
+import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
+import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox } from "./steer.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
 import { createSessionTitleTool } from "./session-title-tool.js";
@@ -964,6 +966,17 @@ async function executeAgentRun(
   if (activeSessions.has(sessionId)) {
     throw new ApiStatusError(409, "A run is already active for this session");
   }
+  // The executor decides whether this run has anywhere to inject a steer.
+  // Registering the inbox is what makes the HTTP route accept one; without it
+  // the route reports the backend as unsupported instead of accepting a message
+  // that could never reach a model call.
+  const executor = configuredAgentExecutor(process.env, { dataDir: store.dataDir });
+  const steerInbox = executor.steerSupported
+    ? new SteerInbox((messages) => {
+      for (const message of messages) void emit({ type: "run.steer.applied", messageId: message.id });
+    })
+    : undefined;
+  if (steerInbox !== undefined) registerSteerInbox(runId, steerInbox);
   // Two different texts: `visibleContent` is what the user actually typed and is
   // the only thing the transcript records as theirs; `modelContent` re-attaches
   // the runtime records this turn carries. An automatic wake has no visible part.
@@ -1344,6 +1357,12 @@ async function executeAgentRun(
     ].join("\n\n"),
   };
   const promptMessages = [...manifestHistory, promptUserMessage];
+  /** What the model actually saw, including the steers that reached it. An
+   *  undelivered steer is not part of the run's input and is rejected at end. */
+  const manifestMessages = (): ChatMessage[] => [
+    ...promptMessages,
+    ...(steerInbox?.all().filter((entry) => entry.deliveredAt !== undefined).map((entry) => entry.message) ?? []),
+  ];
   if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
     await emit({
       files: await terminalWorkspaceFiles(store, sessionId),
@@ -1368,6 +1387,7 @@ async function executeAgentRun(
     model: { id: selectedModel.id, model: selectedModel.model, name: selectedModel.name },
     runId,
     settings: settingsSnapshot,
+    steerSupported: executor.steerSupported,
     type: "run.started",
   });
   // The post-persist snapshot frame lands here, after the start: the run
@@ -2980,6 +3000,7 @@ async function executeAgentRun(
       runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
       suspendAfterTurn: () => listConfigurationInteractions(store, sessionId).some((request) =>
         request.runId === runId && CONFIGURATION_PENDING_STATES.has(request.state)),
+      ...(steerInbox !== undefined ? { steer: steerInbox } : {}),
       workspace: agentOptions,
     },
     profile: mainProfile,
@@ -3089,7 +3110,7 @@ async function executeAgentRun(
     }
     promptManifest = await createPromptManifest({
       cas: provenanceRecorder.cas,
-      messages: promptMessages,
+      messages: manifestMessages(),
       model: selectedModel,
       response: assistantText,
       runtimeSettings: settingsSnapshot,
@@ -3170,7 +3191,7 @@ async function executeAgentRun(
           promptManifest = await createPromptManifest({
             cas: provenanceRecorder.cas,
             error: "Agent run cancelled",
-            messages: promptMessages,
+            messages: manifestMessages(),
             model: selectedModel,
             runtimeSettings: settingsSnapshot,
             sessionId,
@@ -3223,7 +3244,7 @@ async function executeAgentRun(
         promptManifest = await createPromptManifest({
           cas: provenanceRecorder.cas,
           error: error instanceof Error ? error.message : "Agent run failed",
-          messages: promptMessages,
+          messages: manifestMessages(),
           model: selectedModel,
           runtimeSettings: settingsSnapshot,
           sessionId,
@@ -3921,6 +3942,49 @@ async function computeQueuedSettingsSnapshot(
   return { ...snapshot, ...freezeIdeaTreeRunSelection({ configuredSkillIds: snapshot.enabledSkillIds, ideaTreeEnabled: false }) };
 }
 
+/**
+ * Inject one advisory user message into a running turn.
+ *
+ * The message is persisted first so a reload shows what the reader sent, then
+ * the live inbox carries it to the executor's next model request. The route
+ * only accepts a turn that is actually running and not parked on a decision:
+ * a steer must never be the thing that answers an approval or resumes a
+ * configuration wait.
+ */
+export async function steerSessionRun(
+  store: SessionStore,
+  sessionId: string,
+  runId: string,
+  message: unknown,
+): Promise<ChatMessage> {
+  const content = typeof message === "string" ? message.trim() : "";
+  if (content === "") throw new ApiStatusError(400, "Steer message is required", "STEER_INVALID");
+  if (content.length > 2_000) throw new ApiStatusError(400, "Steer message must be 2000 characters or fewer", "STEER_INVALID");
+  const session = store.assertSessionWritable(sessionId);
+  if (session.archivedAt) {
+    throw new ApiStatusError(409, "Session is archived and read-only", "STEER_NOT_ACCEPTED", { reason: "session_read_only" });
+  }
+  const run = await store.getSessionRun(sessionId, runId);
+  if (!run) throw new ApiStatusError(404, "Run not found");
+  if (run.status !== "running") {
+    throw new ApiStatusError(409, "This run is not running", "STEER_NOT_ACCEPTED", { reason: "not_running" });
+  }
+  const awaitingPermission = store.listPermissionRequests(sessionId).some((request) =>
+    request.state === "pending"
+    && permissionEventOwners.get(permissionEventKey(sessionId, request.id))?.runId === runId);
+  if (run.configurationWait || run.blockedReason !== undefined || awaitingPermission) {
+    throw new ApiStatusError(409, "This run is waiting for a decision", "STEER_NOT_ACCEPTED", { reason: "waiting" });
+  }
+  const inbox = getSteerInbox(runId);
+  if (inbox === undefined) {
+    throw new ApiStatusError(409, "This run's backend cannot be steered", "STEER_NOT_ACCEPTED", { reason: "unsupported_backend" });
+  }
+  const persisted = await store.appendMessage(sessionId, "user", content, undefined, undefined, undefined, "steer", undefined, undefined, runId);
+  inbox.push(persisted);
+  await publishRunEvent(store, sessionId, runId, { message: persisted, type: "run.steered" });
+  return persisted;
+}
+
 export async function createQueuedRun(
   store: SessionStore,
   skillCatalog: SkillCatalog,
@@ -4426,6 +4490,29 @@ export function scheduleSessionRuns(
             });
           }
           cancelledRuns.delete(next.id);
+          // A steer accepted while the run was alive but never carried by a
+          // model request is not part of the turn. Tell the client so it can
+          // queue the same text as a normal next turn; the message itself is
+          // already persisted and stays in the transcript.
+          for (const entry of releaseSteerInbox(next.id)) {
+            try {
+              await publishRunEvent(store, sessionId, next.id, {
+                content: entry.message.content,
+                messageId: entry.message.id,
+                reason: "run_ended",
+                type: "run.steer.rejected",
+              });
+            } catch (steerError) {
+              // The run still owes its terminal status even when this notice
+              // cannot be written; the message itself is already persisted.
+              runLog.warn("run_steer_rejection_unpublished", {
+                errorMessage: shortErrorMessage(runFailureMessage(steerError)),
+                messageId: entry.message.id,
+                runId: next.id,
+                sessionId,
+              });
+            }
+          }
           // The run parked for a configuration decision is the only non-terminal
           // exit from this loop. Read the checkpoint committed during execution
           // so the record names the request the user has to decide.

@@ -31,6 +31,7 @@ import {
   type NativeAgentHandle,
   type NativeAgentOptions,
 } from "../native-agent/index.js";
+import type { SteerControl } from "../runs/steer.js";
 
 export interface AgentRunBindings {
   prepareToolResultNotice?: NativeAgentOptions["prepareToolResultNotice"];
@@ -45,6 +46,8 @@ export interface AgentRunBindings {
   runIdleTimeoutMs?: number;
   readVersioningAuthorities?: () => Promise<unknown>;
   suspendAfterTurn?: () => boolean | Promise<boolean>;
+  /** The live turn's steer inbox, when its executor can carry one. */
+  steer?: SteerControl;
   workspace: WorkspaceAgentOptions;
 }
 
@@ -101,7 +104,13 @@ export function configuredAgentExecutor(
     connectionError = resolved.error;
   }
   const hyperbot = connectionError ? undefined : hyperbotConfigFromEnv(hyperbotEnv);
-  if (hyperbot) return { name: "hyperbot" as const, factory: createHyperbotAgentFactory(hyperbot) };
+  if (hyperbot) return {
+    name: "hyperbot" as const,
+    factory: createHyperbotAgentFactory(hyperbot),
+    // Only the gateway route exposes each model request to the API. A fixed
+    // route goes straight to the provider, so there is nowhere to append a steer.
+    steerSupported: hyperbot.mode === "gateway",
+  };
   if (selected === "hyperbot") {
     // Hyperbot selected without connection settings: keep reporting hyperbot
     // (never fall through to JiuwenSwarm/native) and fail only when a run is
@@ -111,12 +120,15 @@ export function configuredAgentExecutor(
       factory: (): NativeAgentHandle => {
         throw hyperbotUnconfiguredError(connectionError, hyperbotEnv);
       },
+      steerSupported: false,
     };
   }
   const jiuwenswarm = jiuwenSwarmConfigFromEnv(env);
   return jiuwenswarm
-    ? { name: "jiuwenswarm" as const, factory: createJiuwenSwarmAgentFactory(jiuwenswarm) }
-    : { name: "native" as const, factory: createNativeAgent };
+    ? { name: "jiuwenswarm" as const, factory: createJiuwenSwarmAgentFactory(jiuwenswarm), steerSupported: true }
+    // The native loop gets its own steer path in a follow-up; until then the
+    // route must reject rather than accept a message it can never deliver.
+    : { name: "native" as const, factory: createNativeAgent, steerSupported: false };
 }
 
 export function createAgentRun(
@@ -161,6 +173,7 @@ export function createAgentRun(
     runTimeoutMs: profile.budget.runTimeoutMs,
     ...(input.runContract ? { runContract: input.runContract } : {}),
     ...(bindings.suspendAfterTurn ? { suspendAfterTurn: bindings.suspendAfterTurn } : {}),
+    ...(bindings.steer ? { steer: bindings.steer } : {}),
     sessionId: profile.gatewayThreadId,
     toolPolicy: {
       ...(profile.toolPolicy.allowedToolNames

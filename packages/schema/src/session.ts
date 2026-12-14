@@ -277,7 +277,11 @@ export interface ChatMessage {
    *  evolve design forward. It holds the instruction the model reads, but it is
    *  not something a person typed, so the transcript draws it as a client
    *  notice rather than as the reader's own message. */
-  kind?: "message" | "review_notice" | "reviewer_checkpoint" | "timeout_notice" | "wake_notice" | "configuration_notice" | "auto_continue_notice";
+  kind?: "message" | "review_notice" | "reviewer_checkpoint" | "timeout_notice" | "wake_notice" | "configuration_notice" | "auto_continue_notice" | "steer";
+  /** The run this steer was injected into. Set only on `kind: "steer"`, so a
+   *  reload can place the message in the turn it guided rather than at the end
+   *  of the conversation. */
+  runId?: string;
   modelId?: string;
   modelName?: string;
   /** Canonical provider transcript for this assistant turn. It is replayed to
@@ -686,7 +690,15 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
       reasoningTokens?: number | null;
       totalTokens: number;
     } }
-  | { model: ModelRunInfo; runId: string; settings: EffectiveRuntimeSettings; type: "run.started" }
+  | { model: ModelRunInfo; runId: string; settings: EffectiveRuntimeSettings; steerSupported?: boolean; type: "run.started" }
+  /** A user message injected into the running turn. It is persisted before the
+   *  event, so a reload reads the message even if this frame is lost. */
+  | { message: ChatMessage; type: "run.steered" }
+  /** The model request actually carried the steer. */
+  | { messageId: string; type: "run.steer.applied" }
+  /** The run ended before the steer reached a model request; the client may
+   *  queue the same text as a normal next turn. */
+  | { content: string; messageId: string; reason: "run_ended" | "not_deliverable"; type: "run.steer.rejected" }
   | { session: Session; type: "session.updated" }
   /**
    * The Session's approval policy was switched while this run's timeline was the

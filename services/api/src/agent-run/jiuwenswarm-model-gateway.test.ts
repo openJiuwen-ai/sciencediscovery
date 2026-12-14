@@ -1848,3 +1848,49 @@ test("Hyperbot gateway attaches a registered image after the tool-result block",
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a steer follows the tool results of every task request and never reaches compression", async () => {
+  const controller = new AbortController();
+  const { calls, streamer } = fakeStreamer(answer());
+  const applied: string[] = [];
+  const observed: unknown[] = [];
+  const g = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, {
+    request: async ({ history }) => { observed.push(structuredClone(history)); },
+    completed: async () => {},
+  }, {
+    progress() {},
+    agentCoreCompaction: true,
+    steerHistory: () => [{ id: "steer-1", content: "STEER: change direction" }],
+    onSteerApplied: (ids) => applied.push(...ids),
+  });
+  try {
+    const task = { messages: [
+      { role: "user", content: "Run the tool." },
+      { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "probe", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "c1", content: "PROBE_OK" },
+    ] };
+    assert.equal((await post(g, task)).status, 200);
+    assert.deepEqual(calls[0]!.history.at(-1), { role: "user", content: "STEER: change direction" },
+      "the steer is appended after the tool result");
+    assert.deepEqual(applied, ["steer-1"], "the request reports the steer it carried");
+    assert.deepEqual((observed[0] as Array<{ content: string }>).at(-1),
+      { role: "user", content: "STEER: change direction" }, "the trajectory records the injected request");
+
+    const compression = await fetch(`${g.url}/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${g.token}`,
+        "content-type": "application/json",
+        "x-hyperbot-model-purpose": "context-compaction",
+      },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Compact this history." }] }),
+    });
+    assert.equal(compression.status, 200);
+    assert.equal(applied.length, 1, "compression does not mark the steer applied");
+    assert.ok(!(calls[1]!.history as Array<{ content?: unknown }>).some((message) => message.content === "STEER: change direction"),
+      "compression must not carry the steer");
+  } finally {
+    await g.close();
+    controller.abort();
+  }
+});

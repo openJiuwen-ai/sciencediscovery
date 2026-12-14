@@ -525,6 +525,12 @@ class HyperbotAgent implements NativeAgentHandle {
                 tools?.skillCount ?? 0, responseId, tools?.disclosedNames() ?? new Set<string>()),
             }),
             onUsage: (usage) => this.usage.record(usage),
+            // Hyperbot's own history cannot be written, so each task request
+            // re-attaches every steer the user sent during this run.
+            steerHistory: () => (this.options.steer?.all() ?? []).map(({ message }) => ({
+              id: message.id, content: message.content,
+            })),
+            onSteerApplied: (ids) => this.options.steer?.applied(ids),
           }, {
             request: async (request) => {
               // Remember what the model was offered: a deferred tool may run only after that.
