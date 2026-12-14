@@ -1366,11 +1366,11 @@ test("external environments reject duplicate paths and names", async (context) =
   await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
   await assert.rejects(
     () => store.createExternal({ interpreterPath: fixture.interpreter, name: "sci-copy" }),
-    /already registered/,
+    { code: "ENVIRONMENT_ALREADY_REGISTERED" },
   );
   await assert.rejects(
     () => store.createExternal({ interpreterPath: other.interpreter, name: "sci" }),
-    /name already exists/,
+    { code: "ENVIRONMENT_NAME_TAKEN" },
   );
 });
 
@@ -1452,6 +1452,23 @@ test("an external install with an offline cache passes --no-index --find-links",
   assert.doesNotMatch(log, /--index-url/u);
 });
 
+test("external install authorization and manager are coded for the API boundary", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+
+  await assert.rejects(
+    () => store.install(environment.id, ["numpy"], undefined, "pip"),
+    { code: "ENVIRONMENT_NOT_AUTHORIZED" },
+  );
+  await store.setExternalInstallAuthorization(environment.id, true);
+  await assert.rejects(
+    () => store.install(environment.id, ["numpy"], undefined, "conda"),
+    { code: "ENVIRONMENT_PIP_ONLY" },
+  );
+});
+
 test("a failed external pip install records an audit entry with the error", async (context) => {
   const fixture = await externalEnvironmentFixture(context);
   const store = externalStore(fixture.storeRoot);
@@ -1461,7 +1478,7 @@ test("a failed external pip install records an audit entry with the error", asyn
 
   await assert.rejects(
     () => store.install(environment.id, ["fail-pip"], undefined, "pip"),
-    /pip broke/u,
+    { code: "ENVIRONMENT_INSTALL_FAILED" },
   );
   const audit = store.getEnvironment(environment.id)?.external?.installAudit?.at(-1);
   assert.deepEqual(audit?.packages, ["fail-pip"]);

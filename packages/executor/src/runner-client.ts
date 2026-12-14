@@ -64,6 +64,13 @@ export type RunnerInstallEnvironmentRequest = InstallEnvironmentRequest & { work
  */
 const RUNNER_ERROR_CODE_MESSAGES: Readonly<Record<string, string>> = {
   ENVIRONMENT_READ_ONLY: "Starter environments are read-only. Use environment_create with the starter ID as baseEnvironmentId, then use the returned task environment ID for package changes and execution.",
+  ENVIRONMENT_NOT_AUTHORIZED: "Package installation is not authorized for this external environment; enable it in Settings, Runtime environments.",
+  ENVIRONMENT_PIP_ONLY: "External environments support pip installs only.",
+  ENVIRONMENT_INSTALL_FAILED: "The package installation failed; review the environment's install audit for the pip error.",
+  ENVIRONMENT_ALREADY_REGISTERED: "This interpreter is already registered.",
+  ENVIRONMENT_LOCAL_WHEEL: "External environments cannot install workspace wheel files.",
+  ENVIRONMENT_SOCKS_UNSUPPORTED: "External environments need PySocks in the environment before installing through a SOCKS proxy, or an HTTP proxy.",
+  ENVIRONMENT_NAME_TAKEN: "An environment with this name already exists.",
   RESULT_DIGEST_MISMATCH: "Runner execution result digest mismatch",
   EXECUTION_RESULT_CONFLICT: "Runner execution result conflict",
   EXECUTION_ID_CONFLICT: "Runner execution identity conflict",

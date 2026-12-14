@@ -86,6 +86,25 @@ test("allowlisted remote conflict codes survive classification but never carry r
   });
 });
 
+test("an external environment error keeps its allowlisted code and a fixed message", async t => {
+  const server = createServer((_request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.statusCode = 400;
+    response.end(JSON.stringify({ code: "ENVIRONMENT_NOT_AUTHORIZED", error: "SENTINEL_SECRET_XYZ" }));
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  t.after(() => new Promise<void>(done => { server.close(() => done()); server.closeAllConnections(); }));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const client = new RunnerClient(`http://127.0.0.1:${address.port}`, "fixture-token");
+  await assert.rejects(client.installEnvironment("ext", { packages: ["numpy"], manager: "pip" }), (error: unknown) => {
+    assert.equal((error as Error & { code?: string }).code, "ENVIRONMENT_NOT_AUTHORIZED");
+    assert.match((error as Error).message, /not authorized for this external environment/u);
+    assert.doesNotMatch((error as Error).message, /SENTINEL_SECRET_XYZ/u);
+    return true;
+  });
+});
+
 test("prototype-chain keys are never accepted as a remote code", async t => {
   for (const forged of ["constructor", "toString", "__proto__"]) {
     const server = createServer((_request, response) => {
