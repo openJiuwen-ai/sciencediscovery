@@ -241,3 +241,35 @@ test("review and full evaluation receive the authoritative schema and reproducib
   }
   assert.match(analysisPreflightContext(evaluation, f.contract, f.get, SCOPE) ?? "", /Repair narrative, metadata or reproducibility defects in the existing implementation/);
 });
+
+
+test("task-only plan bindings retain their original hash and parent evidence cannot be added after review", () => {
+  const f = fixture();
+  const scope = JSON.stringify({ goal: f.plan.input.brief?.goal, constraints: f.plan.input.brief?.constraints, task: f.plan.input.prompt });
+  const evidence = f.plan.handoff?.sourceSnapshots?.map(receipt => ({ task: receipt.subagentId, workspace: receipt.workspaceId,
+    digest: receipt.snapshot.digest, paths: receipt.paths }));
+  assert.equal(f.result.plan_sha256, createHash("sha256").update(JSON.stringify({ plan: f.plan.structuredResult, scope, evidence })).digest("hex"));
+  assert.ok(f.plan.handoff && f.review.handoff);
+  const parent = { workspaceId: "parent", paths: ["parent.csv"], snapshot: { pool: "agent-state" as const,
+    digest: `sha256:${"b".repeat(64)}` as const, size: 1, mediaType: "application/json" } };
+  f.plan.handoff.parentSnapshot = parent;
+  f.plan.handoff.inputPaths.push("inputs/parent.csv");
+  assert.throws(() => prepareAnalysisPreflight(f.implement, f.contract, "engineer", f.get, SCOPE), /not passed independent/);
+});
+
+
+test("parent-only planning records real parent evidence without inventing a task source", () => {
+  const f = fixture();
+  const prepared = prepareAnalysisPreflight({ ...f.planning, inputSources: undefined, inputPaths: ["parent.csv"] }, f.contract, "engineer", f.get, SCOPE);
+  assert.equal(prepared.analysisPhase, "plan");
+  const handoff = { workspaceId: "planner", privateWorkspacePath: "subagents/planner", manifestPath: "handoff.json", inputPaths: ["inputs/parent.csv"],
+    parentSnapshot: { workspaceId: "parent", paths: ["parent.csv"], snapshot: { pool: "agent-state" as const,
+      digest: `sha256:${"b".repeat(64)}` as const, size: 1, mediaType: "application/json" } } };
+  assert.doesNotThrow(() => assertPlanningInputs(prepared, handoff));
+  assert.equal(handoff.parentSnapshot.workspaceId, "parent");
+  assert.throws(() => assertPlanningInputs(prepared, { ...handoff, parentSnapshot: undefined }), /immutable delivery receipts/);
+  const tooMany = Array.from({ length: 51 }, (_, i) => `row-${i}.csv`);
+  assert.throws(() => assertPlanningInputs(prepared, { ...handoff, inputPaths: tooMany,
+    parentSnapshot: { ...handoff.parentSnapshot, paths: tooMany } }), /fit 50 file paths/);
+  assert.throws(() => normalizeSubagentAnalysisFields({ inputSnapshotFromTaskId: 7 }), /Invalid inputSnapshotFromTaskId/);
+});

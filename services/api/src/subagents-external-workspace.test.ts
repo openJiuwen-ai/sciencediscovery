@@ -22,8 +22,11 @@ import type { TestContext } from "node:test";
 import { ProvenanceRecorder } from "@sciencediscovery/provenance";
 
 import { SessionStore } from "./store.js";
-import { createSubagentFilesTool, prepareSubagentHandoff } from "./subagents/index.js";
+import { createSubagentFilesTool, prepareSubagentHandoff, validateSubagentStructuredResult } from "./subagents/index.js";
 import { normalizePersistedSubagent, normalizeSubagentInputSources } from "./store/subagents.js";
+import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs, prepareAnalysisPreflight } from "./agent-run/analysis-preflight.js";
+import { assertWorkflowDispatch, type WorkflowContract } from "./agent-run/workflow-contract.js";
+import type { SubagentInput } from "@sciencediscovery/schema";
 import { prepareHyperbotTools } from "./agent-run/hyperbot-tools.js";
 
 async function fixture(context: TestContext): Promise<{ store: SessionStore; outside: string }> {
@@ -457,4 +460,116 @@ test("legacy deliverable sections distinguish new reports from required input re
     brief: { goal: "Report", constraints: [], collaborationRules: [],
       outputRequirements: ["new_report.md grounded in evidence_brief.md"] },
   }), /not selected for delivery: evidence_brief.md/);
+});
+
+
+test("mixed parent and task evidence remains pinned through planning, review and implementation", async context => {
+  const { store, session, source, sourceRoot } = await retainedSource(context);
+  const parentRoot = store.workspacePath(session.id);
+  await writeFile(join(parentRoot, "parent.csv"), "value\n10\n");
+  const retained = store.getSubagent(session.id, source.id);
+  assert.ok(retained);
+  await store.updateSubagent({ ...retained, status: "completed", turnCount: 1, specialistId: "builtin-evidence-extractor" });
+  const scope = new Set(["run"]);
+  const contract: WorkflowContract = { required: ["builtin-evidence-extractor", "builtin-code-engineer", "builtin-result-evaluator"],
+    after: new Map([["builtin-code-engineer", ["builtin-evidence-extractor"]], ["builtin-result-evaluator", ["builtin-code-engineer"]]]),
+    analysisPreflight: { engineerId: "builtin-code-engineer", reviewerId: "builtin-result-evaluator" } };
+  const get = (id: string) => store.getSubagent(session.id, id);
+  async function dispatch(input: SubagentInput) {
+    assertWorkflowDispatch(contract, input.specialistId, store.listSubagentStates(session.id, scope), scope, input.analysisPhase);
+    const prepared = prepareAnalysisPreflight(input, contract, input.specialistId, get, scope);
+    const task = await store.createSubagent(session.id, "run", prepared);
+    const handoff = await prepareSubagentHandoff(store, session.id, task.id, prepared);
+    assertPlanningInputs(prepared, handoff);
+    return store.updateSubagent({ ...task, handoff });
+  }
+  const plan = await dispatch({ description: "Plan", prompt: "Inspect parent.csv and data.csv", specialistId: "builtin-code-engineer",
+    analysisPhase: "plan", inputPaths: ["parent.csv"], inputSources: [{ subagentId: source.id, paths: ["data.csv"] }] });
+  assert.deepEqual(plan.handoff?.parentSnapshot?.paths, ["parent.csv"]);
+  assert.deepEqual(plan.handoff?.sourceSnapshots?.[0]?.paths, ["data.csv"]);
+  const proposal = { group_by: ["metric"], comparability_fields: ["metric", "exposure", "population", "horizon", "units"],
+    dimensions: Object.fromEntries(["measure", "exposure", "population", "time_horizon", "units"].map(name => [name, { fields: [name] }])),
+    normalization_rules: ["Preserve unlike exposures and horizons"], representative_groups: [{ keys: { metric: "HR" }, source_rows: ["parent.csv:2", "data.csv:2"], rationale: "Inspect row comparability" }],
+    statistics: { minimum_group_size: 2, planned_summary: "Descriptive only", singleton_policy: "Report separately", independence_policy: "Count studies once" } };
+  await store.updateSubagent({ ...plan, status: "completed", turnCount: 1,
+    ...validateSubagentStructuredResult(plan.input.brief, JSON.stringify(proposal)) });
+  await writeFile(join(parentRoot, "parent.csv"), "value\n999\n");
+  await writeFile(join(sourceRoot, "data.csv"), "value\n999\n");
+  const review = await dispatch({ description: "Review", prompt: "Check the same evidence", specialistId: "builtin-result-evaluator",
+    analysisPhase: "review-plan", planTaskId: plan.id });
+  const reviewRoot = store.agentWorkspacePath(session.id, review.id);
+  assert.equal(await readFile(join(reviewRoot, "parent.csv"), "utf8"), "value\n10\n");
+  assert.equal(await readFile(join(reviewRoot, "data.csv"), "utf8"), "value\n44\n");
+  assert.equal(review.input.inputSnapshotFromTaskId, plan.id);
+  assert.equal(review.handoff?.parentSnapshot?.snapshot.digest, plan.handoff?.parentSnapshot?.snapshot.digest);
+  const digest = analysisPreflightContext(review.input, contract, get, scope)?.match(/Plan SHA-256: ([a-f0-9]{64})/)?.[1];
+  assert.ok(digest);
+  const verdict = { plan_task_id: plan.id, plan_sha256: digest, verdict: "ACCEPT",
+    checks: Object.fromEntries(["measure", "exposure", "population", "time_horizon", "units", "useful_statistics", "independence"].map(name => [name, "PASS"])), reasons: ["Synthetic approval exercises the handoff contract only"] };
+  const closed = await store.updateSubagent({ ...review, status: "completed", turnCount: 1,
+    ...validateSubagentStructuredResult(review.input.brief, JSON.stringify(verdict)) });
+  const restored = normalizePersistedSubagent(JSON.parse(JSON.stringify(closed)));
+  assert.ok(restored);
+  assert.equal(restored.input.inputSnapshotFromTaskId, plan.id);
+  assert.deepEqual(restored.handoff?.parentSnapshot, closed.handoff?.parentSnapshot);
+  await store.updateSubagent(restored);
+  const reloaded = new SessionStore(store.dataDir);
+  try {
+    await reloaded.load();
+    const loaded = reloaded.getSubagent(session.id, review.id);
+    assert.equal(loaded?.input.inputSnapshotFromTaskId, plan.id);
+    assert.deepEqual(loaded?.handoff?.parentSnapshot, closed.handoff?.parentSnapshot);
+    const loadedPlan = reloaded.getSubagent(session.id, plan.id);
+    assert.ok(loadedPlan);
+    assertPlanningInputs(loadedPlan.input, loadedPlan.handoff);
+  } finally { reloaded.close(); }
+  const implementing: SubagentInput = { description: "Implement", prompt: "Use the approved evidence", specialistId: "builtin-code-engineer",
+    analysisPhase: "implement", planReviewTaskId: review.id };
+  assert.ok(restored.handoff?.parentSnapshot);
+  await store.updateSubagent({ ...restored, handoff: { ...restored.handoff,
+    parentSnapshot: { ...restored.handoff.parentSnapshot, snapshot: { ...restored.handoff.parentSnapshot.snapshot, digest: `sha256:${"c".repeat(64)}` } } } });
+  assert.throws(() => prepareAnalysisPreflight(implementing, contract, implementing.specialistId, get, scope), /same evidence snapshot/);
+  await store.updateSubagent(restored);
+  assert.throws(() => prepareAnalysisPreflight({ ...implementing, inputPaths: ["unapproved.csv"] }, contract,
+    implementing.specialistId, get, scope), /parent evidence outside the approved plan/);
+  const implementation = await dispatch({ description: "Implement", prompt: "Use the approved evidence", specialistId: "builtin-code-engineer",
+    analysisPhase: "implement", planReviewTaskId: review.id });
+  const root = store.agentWorkspacePath(session.id, implementation.id);
+  assert.equal(await readFile(join(root, "parent.csv"), "utf8"), "value\n10\n");
+  assert.equal(await readFile(join(root, "data.csv"), "utf8"), "value\n44\n");
+  assert.equal(implementation.input.inputSnapshotFromTaskId, review.id);
+  await writeFile(join(root, "grouping_plan.json"), JSON.stringify(proposal));
+  await assertImplementedPlan(implementation.input, root, contract, get, scope);
+  await store.updateSubagent({ ...implementation, status: "completed", turnCount: 1 });
+  const evaluation = await dispatch({ description: "Evaluate", prompt: "Inspect implementation", specialistId: "builtin-result-evaluator",
+    inputSources: [{ subagentId: implementation.id, paths: ["parent.csv", "data.csv", "grouping_plan.json"] }] });
+  assert.equal(evaluation.input.planReviewTaskId, review.id);
+});
+
+test("parent snapshot reuse cannot widen a receipt, cross sessions or fall back to live files", async context => {
+  const { store, project, session, source } = await retainedSource(context);
+  await writeFile(join(store.workspacePath(session.id), "parent.csv"), "value\n10\n");
+  await writeFile(join(store.workspacePath(session.id), "private.csv"), "not selected");
+  const witness = await store.createSubagent(session.id, "run", { description: "Read", prompt: "Read parent.csv", inputPaths: ["parent.csv"] });
+  const handoff = await prepareSubagentHandoff(store, session.id, witness.id, witness.input);
+  const closed = await store.updateSubagent({ ...witness, handoff, status: "completed", turnCount: 1 });
+  const input = { description: "Reuse", prompt: "Use frozen parent.csv", inputPaths: ["parent.csv"], inputSnapshotFromTaskId: witness.id };
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "wider-parent", { ...input, inputPaths: ["private.csv"] }), /cannot widen/);
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "missing-parent-receipt", { ...input, inputSnapshotFromTaskId: source.id }), /no delivery receipt/);
+  await store.updateSubagent({ ...closed, status: "running" });
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "running-parent", input), /finished task/);
+  await store.updateSubagent(closed);
+  const other = await store.createSession(project.id, "Other", {}, {}, { allowUnconfiguredModel: true });
+  await assert.rejects(prepareSubagentHandoff(store, other.id, "foreign-parent", input), /finished task in this Session/);
+  await store.updateSubagent({ ...closed, handoff: { ...handoff, parentSnapshot: handoff.parentSnapshot
+    ? { ...handoff.parentSnapshot, workspaceId: "wrong-workspace" } : undefined } });
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "wrong-parent-workspace", input), /no delivery receipt/);
+});
+
+test("planning rejects missing parent evidence before creating a child workspace", async context => {
+  const { store, session } = await retainedSource(context);
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "missing-parent-evidence", {
+    description: "Plan", prompt: "Inspect absent.csv", analysisPhase: "plan", inputPaths: ["absent.csv"],
+  }), /not selected for delivery: absent.csv/);
+  await assert.rejects(access(store.agentWorkspacePath(session.id, "missing-parent-evidence")), { code: "ENOENT" });
 });

@@ -51,15 +51,27 @@ function record(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function sourceReceipts(task: Pick<Subagent, "handoff">) {
-  const receipts = task.handoff?.sourceSnapshots;
-  if (!receipts?.length || !task.handoff?.inputPaths.length || task.handoff.inputPaths.some(path => !receipts.some(receipt => receipt.paths.some(source => path === source || path === `inputs/${source}`)))) {
-    throw new Error("Analysis preflight requires task-sourced evidence inputs with immutable delivery receipts; use inputSources for the plan");
+type TaskReceipt = NonNullable<NonNullable<Subagent["handoff"]>["sourceSnapshots"]>[number];
+type EvidenceReceipt = TaskReceipt | NonNullable<NonNullable<Subagent["handoff"]>["parentSnapshot"]>;
+
+function sourceReceipts(task: Pick<Subagent, "handoff">): EvidenceReceipt[] {
+  const handoff = task.handoff;
+  const receipts: EvidenceReceipt[] = [...(handoff?.parentSnapshot ? [handoff.parentSnapshot] : []), ...(handoff?.sourceSnapshots ?? [])];
+  if (!receipts.length || !handoff?.inputPaths.length || handoff.inputPaths.some(path => !receipts.some(receipt => receipt.paths.some(source => path === source || path === `inputs/${source}`)))) {
+    throw new Error("Analysis preflight requires immutable delivery receipts for every parent or task evidence input; deliver files using inputPaths and/or inputSources");
   }
   if (receipts.reduce((count, receipt) => count + receipt.paths.length, 0) > 50) {
     throw new Error("Analysis preflight evidence must fit 50 file paths; provide compact evidence tables rather than whole workspaces");
   }
   return receipts;
+}
+
+function receivedEvidence(task: Pick<Subagent, "handoff">, receipt: EvidenceReceipt): boolean {
+  const observed = "subagentId" in receipt
+    ? task.handoff?.sourceSnapshots?.find(source => source.subagentId === receipt.subagentId)
+    : task.handoff?.parentSnapshot;
+  return !!observed && observed.workspaceId === receipt.workspaceId && observed.snapshot.digest === receipt.snapshot.digest
+    && receipt.paths.every(path => observed.paths.includes(path));
 }
 
 function boundTask(id: string | undefined, role: string, phase: SubagentInput["analysisPhase"],
@@ -77,7 +89,7 @@ function planIdentity(plan: Subagent) {
   const serialized = JSON.stringify(plan.structuredResult);
   if (Buffer.byteLength(serialized) > MAX_GROUPING_PLAN_BYTES) throw new Error(`Grouping plan must remain a compact proposal of at most ${MAX_GROUPING_PLAN_BYTES} bytes`);
   const scope = JSON.stringify({ goal: plan.input.brief?.goal, constraints: plan.input.brief?.constraints, task: plan.input.prompt });
-  const evidence = sourceReceipts(plan).map(receipt => ({ task: receipt.subagentId, workspace: receipt.workspaceId,
+  const evidence = sourceReceipts(plan).map(receipt => ({ ...("subagentId" in receipt ? { task: receipt.subagentId } : { parent: true }), workspace: receipt.workspaceId,
     digest: receipt.snapshot.digest, paths: receipt.paths }));
   return { serialized, scope, evidence, digest: createHash("sha256").update(JSON.stringify({ plan: plan.structuredResult, scope, evidence })).digest("hex") };
 }
@@ -147,7 +159,7 @@ export function prepareAnalysisPreflight(input: SubagentInput, contract: Workflo
   if (phase === "plan") {
     if (planAttempts.validated >= 3) throw new Error("Analysis preflight exhausted three validated planning attempts; report the unresolved grouping problem");
     if (planAttempts.failed >= 3) throw new Error("Analysis preflight exhausted three failed planning attempts; recover the retained task instead of repeating evidence inspection");
-    if (!input.inputSources?.length || input.inputPaths?.length) throw new Error("Grouping planning requires inputSources from finished evidence tasks, not parent-only data");
+    if (!input.inputSources?.length && !input.inputPaths?.length) throw new Error("Grouping planning requires evidence files in inputPaths and/or inputSources; parent and task inputs may be combined");
     return { ...input, analysisPhase: phase, brief: readOnlyBrief("grouping plan", PLAN_SCHEMA, input.brief),
       tools: READ_TOOLS.filter(name => input.tools == null || input.tools.includes(name)) };
   }
@@ -175,12 +187,13 @@ export function prepareAnalysisPreflight(input: SubagentInput, contract: Workflo
       throw new Error("Grouping plan has not passed independent scientific review; repair the plan and obtain a new review before implementation");
     }
     for (const receipt of receipts) {
-      const observed = review.handoff?.sourceSnapshots?.find(source => source.subagentId === receipt.subagentId);
-      if (!observed || observed.snapshot.digest !== receipt.snapshot.digest || observed.workspaceId !== receipt.workspaceId
-        || receipt.paths.some(path => !observed.paths.includes(path))) throw new Error("Plan review did not receive the same evidence snapshot as the planner");
+      if (!receivedEvidence(review, receipt)) throw new Error("Plan review did not receive the same evidence snapshot as the planner");
     }
   }
-  const pinned = receipts.map(receipt => ({ subagentId: receipt.subagentId, paths: [...receipt.paths], snapshotFromTaskId: review?.id ?? plan.id }));
+  const pinned = receipts.filter((receipt): receipt is TaskReceipt => "subagentId" in receipt)
+    .map(receipt => ({ subagentId: receipt.subagentId, paths: [...receipt.paths], snapshotFromTaskId: review?.id ?? plan.id }));
+  const parent = plan.handoff?.parentSnapshot;
+  const pinnedParent = parent ? { inputPaths: [...parent.paths], inputSnapshotFromTaskId: review?.id ?? plan.id } : undefined;
   if (phase === "review-plan") {
     for (const id of taskIds) {
       const existing = getTask(id);
@@ -190,9 +203,7 @@ export function prepareAnalysisPreflight(input: SubagentInput, contract: Workflo
         || existing.resultValidation?.status !== "passed" || !record(existing.structuredResult)
         || existing.structuredResult.plan_sha256 !== digest || existing.structuredResult.plan_task_id !== plan.id
         || !["ACCEPT", "REVISE"].includes(String(existing.structuredResult.verdict))
-        || receipts.some(receipt => !existing.handoff?.sourceSnapshots?.some(source => source.subagentId === receipt.subagentId
-          && source.workspaceId === receipt.workspaceId && source.snapshot.digest === receipt.snapshot.digest
-          && receipt.paths.every(path => source.paths.includes(path))))) continue;
+        || receipts.some(receipt => !receivedEvidence(existing, receipt))) continue;
       throw new Error(`This exact plan and evidence already have a validated review: planReviewTaskId="${existing.id}", planTaskId="${plan.id}", verdict=${existing.structuredResult.verdict}. Reuse that result; ACCEPT permits implementation, REVISE requires a corrected plan. Do not re-review unchanged inputs. After full evaluation, repair the implementation's reported defects without returning to plan review unless the scientific plan changes.`);
     }
     const schema: JsonSchema = { type: "object", additionalProperties: false,
@@ -202,8 +213,13 @@ export function prepareAnalysisPreflight(input: SubagentInput, contract: Workflo
           properties: Object.fromEntries(CHECKS.map(name => [name, { enum: ["PASS", "FAIL", "UNCERTAIN"] }])) },
         reasons: { type: "array", maxItems: 12, items: reasonText },
       } };
-    return { ...input, analysisPhase: phase, planTaskId: plan.id, inputPaths: [], inputSources: pinned,
+    return { ...input, analysisPhase: phase, planTaskId: plan.id, inputPaths: pinnedParent?.inputPaths ?? [],
+      inputSnapshotFromTaskId: pinnedParent?.inputSnapshotFromTaskId, inputSources: pinned,
       brief: readOnlyBrief("independent grouping-plan review", schema, input.brief), tools: READ_TOOLS.filter(name => input.tools == null || input.tools.includes(name)) };
+  }
+  if (parent && (input.inputPaths?.some(path => !parent.paths.includes(path.replace(/^\/workspace\/+/, "").replace(/^\.\/+/, "")))
+    || input.inputSnapshotFromTaskId && ![review?.id, plan.id].includes(input.inputSnapshotFromTaskId))) {
+    throw new Error("Implementation requests parent evidence outside the approved plan; create a new plan and review");
   }
   const pinnedIds = new Set(pinned.map(source => source.subagentId));
   for (const source of input.inputSources ?? []) {
@@ -214,7 +230,7 @@ export function prepareAnalysisPreflight(input: SubagentInput, contract: Workflo
     }
   }
   const extraSources = (input.inputSources ?? []).filter(source => !pinnedIds.has(source.subagentId));
-  return { ...input, analysisPhase: phase, planTaskId: plan.id, planReviewTaskId: review?.id,
+  return { ...input, analysisPhase: phase, planTaskId: plan.id, planReviewTaskId: review?.id, ...(pinnedParent ?? {}),
     inputSources: [...pinned, ...extraSources] };
 }
 

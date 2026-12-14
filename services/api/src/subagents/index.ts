@@ -267,9 +267,21 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
     throw new Error("Subagent handoff is not available for a Project whose workspace is a local folder: the folder is not versioned, so input files cannot be captured. Use a managed Project.");
   }
   const inputSources = normalizeSubagentInputSources(input?.inputSources) ?? [];
-  const sourceSnapshot = inputSources.length && !input?.inputPaths?.length
+  let parentReceipt: NonNullable<Subagent["handoff"]>["parentSnapshot"];
+  if (input?.inputSnapshotFromTaskId) {
+    const witness = store.getSubagent(sessionId, input.inputSnapshotFromTaskId);
+    if (!witness || witness.id === subagentId || !["completed", "failed", "cancelled", "timed_out"].includes(witness.status)) {
+      throw new Error("Parent snapshot source must be a finished task in this Session");
+    }
+    parentReceipt = witness.handoff?.parentSnapshot;
+    if (!parentReceipt || parentReceipt.workspaceId !== sourceWorkspaceId) throw new Error("Snapshot task has no delivery receipt for this parent Workspace");
+    if (!input.inputPaths?.length || input.inputPaths.some(path => !parentReceipt?.paths.includes(normalizeSubagentInputPath(path)))) {
+      throw new Error("Parent inputs must select explicit files delivered to the snapshot task; snapshot reuse cannot widen a delivery");
+    }
+  }
+  const sourceSnapshot = parentReceipt?.snapshot ?? (inputSources.length && !input?.inputPaths?.length
     ? await versions.putRecord("WorkspaceTree", { entries: [] })
-    : await committedWorkspaceSnapshot(versions, workspaceRoot);
+    : await committedWorkspaceSnapshot(versions, workspaceRoot));
   const sourceFiles = await workspaceSnapshotFiles(versions, sourceSnapshot);
   // The observation carries the file's own mtime, like every other registration
   // path (`papers.ts`, `recorder.ts`): a clock read after the committed snapshot
@@ -373,7 +385,8 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
       ...(source.checkpointId ? { checkpointId: source.checkpointId } : {}),
       ...(source.snapshotFromTaskId ? { snapshotFromTaskId: source.snapshotFromTaskId } : {}) });
   }
-  const requiredInputs = (input?.brief?.inputRequirements ?? []).map(normalizeSubagentInputPath);
+  const requiredInputs = [...(input?.brief?.inputRequirements ?? []),
+    ...(input?.analysisPhase === "plan" || input?.inputSnapshotFromTaskId ? input.inputPaths ?? [] : [])].map(normalizeSubagentInputPath);
   const outputs = subagentOutputPaths(input);
   const plannedInputs = new Set(files.flatMap(({ file }) => [file.path, `inputs/${file.path}`]));
   const referenceText = subagentInputReferenceText(input);
@@ -387,6 +400,9 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
   }
   for (const path of requiredInputs) {
     if (!plannedInputs.has(path)) throw new Error(`Required subagent input was not selected for delivery: ${path}. Add it to inputPaths or inputSources.`);
+  }
+  if (input?.analysisPhase === "plan" && files.length > 50) {
+    throw new Error("Analysis preflight evidence must fit 50 file paths; provide compact evidence tables rather than whole workspaces");
   }
   // Reject an oversized source package before copying any of it. A source is an
   // explicit required delivery, unlike optional parent files that can be skipped.
@@ -404,6 +420,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
   const owner = { sessionId, agentId: "main" };
   const inputPaths: string[] = [];
   const skippedInputPaths: NonNullable<NonNullable<Subagent["handoff"]>["skippedInputPaths"]> = [...selected.skippedInputPaths];
+  const deliveredParentPaths: string[] = [];
   let copiedBytes = 0;
   let copiedFiles = 0;
   const provenanceInputs: WorkspaceFileRevisionInput[] = [];
@@ -461,6 +478,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
       }
       if (result.state !== "completed") throw new Error(result.error ?? "Handoff transfer did not complete");
       inputPaths.push(copiedPath);
+      if (!sourceSubagentId) deliveredParentPaths.push(file.path);
       copiedBytes += file.size;
       copiedFiles += 1;
     } catch (error) {
@@ -477,11 +495,15 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
   for (const path of requiredInputs) {
     if (!deliveredPaths.has(path)) throw new Error(`Required subagent input could not be delivered: ${path}`);
   }
+  const parentSnapshot = deliveredParentPaths.length ? { workspaceId: sourceWorkspaceId, snapshot: sourceSnapshot, paths: deliveredParentPaths,
+    ...(input?.inputSnapshotFromTaskId ? { snapshotFromTaskId: input.inputSnapshotFromTaskId } : {}) } : undefined;
   const manifestTarget = resolveWorkspaceFile(childRoot, "handoff.json");
   await withWorkspaceMutation(versions, childRoot, () => writeFile(manifestTarget, `${JSON.stringify({
     createdAt: new Date().toISOString(),
     inputPaths,
     parentInputPaths: parentInputFiles.map((file) => file.path),
+    ...(parentSnapshot ? { parentSnapshot: { workspaceId: parentSnapshot.workspaceId, snapshotId: parentSnapshot.snapshot.digest,
+      paths: parentSnapshot.paths, ...(parentSnapshot.snapshotFromTaskId ? { snapshotFromTaskId: parentSnapshot.snapshotFromTaskId } : {}) } } : {}),
     ...(sourceSnapshots.length ? { sourceSnapshots: sourceSnapshots.map(({ snapshot, ...source }) => ({
       ...source, snapshotId: snapshot.digest,
     })) } : {}),
@@ -504,6 +526,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
   return {
     workspaceId,
     ...(sourceSnapshots.length ? { sourceSnapshots } : {}),
+    ...(parentSnapshot ? { parentSnapshot } : {}),
     inputPaths,
     manifestPath,
     privateWorkspacePath,

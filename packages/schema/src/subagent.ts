@@ -48,6 +48,8 @@ export interface SubagentInput {
   brief?: SubagentBrief;
   description: string;
   inputPaths?: string[];
+  /** Host-selected finished task whose parent-input receipt pins inputPaths. */
+  inputSnapshotFromTaskId?: string;
   /** Explicit files from finished tasks in this Session, copied from one committed snapshot per source. */
   inputSources?: Array<{
     subagentId: string;
@@ -67,6 +69,13 @@ export interface SubagentInput {
 }
 
 export interface SubagentHandoff {
+  /** Actual parent Workspace inputs, pinned to one committed snapshot; never a synthetic task source. */
+  parentSnapshot?: {
+    workspaceId: string;
+    snapshot: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string };
+    paths: string[];
+    snapshotFromTaskId?: string;
+  };
   /** Host-recorded input versions; a receipt of delivery, not scientific approval. */
   sourceSnapshots?: Array<{
     subagentId: string;
