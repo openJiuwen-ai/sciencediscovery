@@ -2552,8 +2552,10 @@ a.secondary-button {
 
 /* Scoped to the remote-hosts registration/credential form: the same
    `.settings-card.is-form` is also the Skills create form, which this PR does
-   not touch (review F2). */
-.remote-host-form {
+   not touch (review F2). Two classes are needed — `design.css` declares
+   `.settings-card` at the same (0,1,0) specificity and is imported after this
+   sheet, so a single-class rule would lose the surface. */
+.settings-card.remote-host-form {
   padding: 16px;
   border: 0;
   border-radius: 6px;
