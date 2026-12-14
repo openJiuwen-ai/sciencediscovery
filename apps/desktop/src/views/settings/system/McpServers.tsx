@@ -73,6 +73,24 @@ const STATUS_TONE: Record<CustomMcpServerDetails["status"], string> = {
   untested: "off",
 };
 
+function withKey(current: ReadonlySet<string>, key: string): ReadonlySet<string> {
+  const next = new Set(current);
+  next.add(key);
+  return next;
+}
+
+function withoutKey(current: ReadonlySet<string>, key: string): ReadonlySet<string> {
+  const next = new Set(current);
+  next.delete(key);
+  return next;
+}
+
+function withoutIntent(intent: Record<string, boolean>, key: string): Record<string, boolean> {
+  const next = { ...intent };
+  delete next[key];
+  return next;
+}
+
 interface ImportEntry { draft: Draft; saved?: boolean; error?: string; }
 
 /** Both the custom-server statuses and the catalog statuses are fixed
@@ -140,7 +158,20 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
   /** Track consent started here even when its callback wins the first catalog read. */
   const [authorizingUrls, setAuthorizingUrls] = useState<Record<string, string>>({});
   const authorizationTests = useRef(new Set<string>());
+  /** Blocking page-level work only: a form submit, an import read, a bulk run.
+   *  A row write never sets this; it marks the row it belongs to. */
   const [busy, setBusy] = useState(false);
+  /** A bulk run disables the bulk pair while it walks the rows. It is not
+   *  `busy`: every other control on the page stays exactly as it was. */
+  const [batchPending, setBatchPending] = useState(false);
+  /** A switch moves the moment it is pressed, on the intent the user expressed;
+   *  the server's answer replaces that intent, and a refusal puts the row back. */
+  const [selectionIntent, setSelectionIntent] = useState<Record<string, boolean>>({});
+  const [enabledIntent, setEnabledIntent] = useState<Record<string, boolean>>({});
+  /** Rows with a non-toggle write in flight (test, authorize, delete, try). */
+  const [rowPending, setRowPending] = useState<ReadonlySet<string>>(() => new Set());
+  /** Rows whose own switch is being saved; this is what the card draws inline. */
+  const [saving, setSaving] = useState<ReadonlySet<string>>(() => new Set());
   const [failure, setFailure] = useState<string>();
   const [discovery, setDiscovery] = useState<{ base: Page; servers: CustomMcpServerDetails[] }>();
   const servers = discovery?.base === loaded.value ? discovery?.servers : loaded.value?.custom;
@@ -158,6 +189,24 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
   const visibleServers = (servers ?? []).filter((server) => category !== "official" && matches(server.name, server.description));
   const visibleBuiltins = (loaded.value?.builtins ?? []).filter((source) => category !== "mine"
     && matches(source.manifest.displayName || source.manifest.id, source.manifest.description || ""));
+
+  // A fresh server answer is the truth: an intent it already agrees with is
+  // spent, and one it still disagrees with belongs to a write in flight (or to
+  // a row whose write failed, which was put back explicitly).
+  const pageValue = loaded.value;
+  useEffect(() => {
+    if (!pageValue) return;
+    setSelectionIntent((current) => Object.fromEntries(
+      Object.entries(current).filter(([id, value]) => pageValue.enabledConnectorIds.includes(id) !== value),
+    ));
+  }, [pageValue]);
+  useEffect(() => {
+    if (!servers) return;
+    setEnabledIntent((current) => Object.fromEntries(Object.entries(current).filter(([id, value]) => {
+      const row = servers.find((server) => server.id === id);
+      return row !== undefined && row.enabled !== value;
+    })));
+  }, [servers]);
 
   useMcpDiscoveryRefresh(client, servers, async (isCurrent) => {
     const base = loaded.value;
@@ -237,7 +286,8 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
    *  this click gesture (`opener` cleared), and the row link covers a blocked
    *  popup. Neither path may let the provider navigate this window. */
   const authorize = async (server: CustomMcpServerDetails) => {
-    setBusy(true);
+    if (busy || batchPending || rowPending.has(server.id)) return;
+    setRowPending((current) => withKey(current, server.id));
     setFailure(undefined);
     const delegated = canOpenExternalInShell();
     const popup = delegated || typeof window === "undefined" || typeof window.open !== "function"
@@ -255,12 +305,13 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
       if (popup !== null) popup.close();
       setFailure(reason instanceof Error ? reason.message : TEXT.errors.generic);
     } finally {
-      setBusy(false);
+      setRowPending((current) => withoutKey(current, server.id));
     }
   };
 
   const endAuthorization = async (server: CustomMcpServerDetails, operation: "cancel" | "clear") => {
-    setBusy(true);
+    if (busy || batchPending || rowPending.has(server.id)) return;
+    setRowPending((current) => withKey(current, server.id));
     setFailure(undefined);
     try {
       await (operation === "clear" ? clearMcpAuthorization(client, server.id) : cancelMcpAuthorization(client, server.id));
@@ -269,7 +320,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     } catch (reason) {
       setFailure(reason instanceof Error ? reason.message : TEXT.errors.generic);
     } finally {
-      setBusy(false);
+      setRowPending((current) => withoutKey(current, server.id));
     }
   };
 
@@ -298,51 +349,73 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
   /** Toggle whether a data source is selected by default for new sessions. */
   const toggleDefaultUse = async (id: string) => {
     const page = loaded.value;
-    if (!page) return;
-    setBusy(true);
+    if (!page || busy || batchPending || saving.has(id)) return;
+    const selected = new Set(page.enabledConnectorIds);
+    const currentlySelected = selectionIntent[id] ?? selected.has(id);
+    const nextSelected = !currentlySelected;
+    const next = nextSelected
+      ? [...page.enabledConnectorIds.filter((value) => value !== id), id]
+      : page.enabledConnectorIds.filter((value) => value !== id);
     setFailure(undefined);
+    setSelectionIntent((current) => ({ ...current, [id]: nextSelected }));
+    setSaving((current) => withKey(current, id));
     try {
-      const selected = new Set(page.enabledConnectorIds);
-      const next = selected.has(id)
-        ? page.enabledConnectorIds.filter((value) => value !== id)
-        : [...page.enabledConnectorIds, id];
       await putGlobalSettings(client, {
         ...page.overrides,
         enabledConnectorIds: next,
       });
-      loaded.reload();
     } catch (reason) {
+      setSelectionIntent((current) => withoutIntent(current, id));
       setFailure(reason instanceof Error ? reason.message : TEXT.settings.saveFailed);
     } finally {
-      setBusy(false);
+      setSaving((current) => withoutKey(current, id));
+      loaded.reload();
     }
   };
 
   // Use the same serializer as editing: stored secrets and legacy STDIO args survive.
   const toggleEnabled = async (server: CustomMcpServerDetails) => {
-    if (busy) return;
-    setBusy(true); setFailure(undefined);
-    try { await saveMcpServer(client, inputOf({ ...draftOf(server), enabled: !server.enabled }), server.id); }
-    catch (reason) { setFailure(reason instanceof Error ? reason.message : TEXT.settings.saveFailed); }
-    finally { loaded.reload(); setBusy(false); }
+    if (busy || batchPending || saving.has(server.id) || rowPending.has(server.id)) return;
+    const currentlyEnabled = enabledIntent[server.id] ?? server.enabled;
+    const enabled = !currentlyEnabled;
+    setFailure(undefined);
+    setEnabledIntent((current) => ({ ...current, [server.id]: enabled }));
+    setSaving((current) => withKey(current, server.id));
+    try { await saveMcpServer(client, inputOf({ ...draftOf(server), enabled }), server.id); }
+    catch (reason) {
+      setEnabledIntent((current) => withoutIntent(current, server.id));
+      setFailure(reason instanceof Error ? reason.message : TEXT.settings.saveFailed);
+    }
+    finally { setSaving((current) => withoutKey(current, server.id)); loaded.reload(); }
   };
   const setAllEnabled = async (enabled: boolean) => {
-    if (busy) return;
-    setBusy(true); setFailure(undefined);
+    if (busy || batchPending) return;
+    setFailure(undefined);
+    setBatchPending(true);
     const failed: string[] = [];
-    for (const server of visibleServers.filter((item) => item.enabled !== enabled)) {
+    const targets = visibleServers.filter((item) => (enabledIntent[item.id] ?? item.enabled) !== enabled);
+    for (const server of targets) {
+      // The intent and the row's progress are set one row at a time, so the
+      // list itself says how far the batch has got.
+      setEnabledIntent((current) => ({ ...current, [server.id]: enabled }));
+      setSaving((current) => withKey(current, server.id));
       try { await saveMcpServer(client, inputOf({ ...draftOf(server), enabled }), server.id); }
-      catch { failed.push(server.name); }
+      catch {
+        failed.push(server.name);
+        setEnabledIntent((current) => withoutIntent(current, server.id));
+      }
+      finally { setSaving((current) => withoutKey(current, server.id)); }
     }
-    loaded.reload(); setBusy(false);
+    loaded.reload(); setBatchPending(false);
     if (failed.length) setFailure(TEXT.settings.system.mcp.bulkFailed(failed.join(", ")));
   };
   const tryServer = async (id: string) => {
-    if (busy || !onTry) return;
-    setBusy(true); setFailure(undefined);
+    if (busy || batchPending || !onTry || rowPending.has(id)) return;
+    setRowPending((current) => withKey(current, id));
+    setFailure(undefined);
     try { await onTry(id); }
     catch (reason) { setFailure(reason instanceof Error ? reason.message : TEXT.errors.generic); }
-    finally { setBusy(false); }
+    finally { setRowPending((current) => withoutKey(current, id)); }
   };
 
   /** A server waiting on its consent page settles in the browser, not here: the
@@ -401,7 +474,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
   }, [authorizingKey, client, reloadServers]);
 
   const submit = async (form: HTMLFormElement) => {
-    if (!current || busy || importOpen && importError) return;
+    if (!current || busy || batchPending || importOpen && importError) return;
     if (current.name.trim() === "") { setFailure(TEXT.settings.system.mcp.nameRequired); return; }
     const secretRows = current.transport === "stdio" ? current.envRows : current.headerRows;
     const problem = secretProblem(secretRows);
@@ -471,8 +544,8 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
   };
 
   const testServer = (server: CustomMcpServerDetails) => {
-    if (busy) return;
-    setBusy(true);
+    if (busy || batchPending || rowPending.has(server.id) || saving.has(server.id)) return;
+    setRowPending((current) => withKey(current, server.id));
     setFailure(undefined);
     void testMcpServer(client, server.id)
       .then((next) => {
@@ -486,7 +559,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
       .catch((reason: unknown) => {
         setFailure(reason instanceof Error ? reason.message : TEXT.errors.generic);
       })
-      .finally(() => setBusy(false));
+      .finally(() => setRowPending((current) => withoutKey(current, server.id)));
   };
 
   const removeServer = (server: CustomMcpServerDetails) => onConfirm({
@@ -495,8 +568,8 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     eyebrow: TEXT.settings.system.mcp.heading,
     title: TEXT.settings.system.mcp.deleteTitle(server.name),
     onAccept: async () => {
-      if (busy) return;
-      setBusy(true);
+      if (busy || batchPending || rowPending.has(server.id) || saving.has(server.id)) return;
+      setRowPending((current) => withKey(current, server.id));
       setFailure(undefined);
       try {
         await deleteMcpServer(client, server.id);
@@ -505,10 +578,15 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
         onToast(TEXT.settings.system.mcp.deleted, "info");
       } catch (reason) {
         setFailure(reason instanceof Error ? reason.message : TEXT.errors.generic);
-      } finally { setBusy(false); }
+      } finally { setRowPending((current) => withoutKey(current, server.id)); }
     },
   });
   const detailServer = (servers ?? loaded.value?.custom)?.find((server) => server.id === detailId);
+  // The detail sheet draws the same row the list does, so it shows the same
+  // pressed intent until the server answers.
+  const detailServerView = detailServer && detailId !== undefined
+    ? { ...detailServer, enabled: enabledIntent[detailId] ?? detailServer.enabled }
+    : undefined;
   const detailSource = loaded.value?.builtins.find((source) => source.manifest.id === detailId);
 
   return (
@@ -528,9 +606,9 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
               </div>
               <div className="settings-catalog-actions">
                 <BulkToggles
-                  busy={busy}
-                  disableDisabled={!visibleServers.some(server => server.enabled)}
-                  enableDisabled={!visibleServers.some(server => !server.enabled)}
+                  busy={busy || batchPending}
+                  disableDisabled={!visibleServers.some(server => enabledIntent[server.id] ?? server.enabled)}
+                  enableDisabled={!visibleServers.some(server => !(enabledIntent[server.id] ?? server.enabled))}
                   onAll={next => void setAllEnabled(next)}
                   variant="toolbar"
                 />
@@ -554,12 +632,12 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                   status={server.authorization && server.authorization.state !== "authorized"
                     ? server.authorization.state === "expired" ? TEXT.settings.system.mcp.authorizationExpired : TEXT.settings.system.mcp.unauthorized
                     : statusLabel(server.status)} tone={server.authorization && server.authorization.state !== "authorized" ? "warn" : STATUS_TONE[server.status]} tools={server.tools.length}
-                  selected={server.enabled} busy={busy} onSelect={() => void toggleEnabled(server)} onTry={() => void tryServer(server.id)} tryDisabled={!server.enabled || !onTry}
+                  selected={enabledIntent[server.id] ?? server.enabled} saving={saving.has(server.id)} busy={rowPending.has(server.id)} onSelect={() => void toggleEnabled(server)} onTry={() => void tryServer(server.id)} tryDisabled={!(enabledIntent[server.id] ?? server.enabled) || !onTry}
                   onOpen={() => openDetails(server.id)} onEdit={() => openEdit(server)} onDelete={() => removeServer(server)} onTest={() => testServer(server)} />)}
                 {visibleBuiltins.map((source) => <McpServerCard key={source.manifest.id}
                   name={source.manifest.displayName || source.manifest.id} description={source.manifest.description || ""} builtin
                   status={statusLabel(source.status.status)} tone={catalogTone(source.status.status)} tools={Object.keys(source.manifest.tools ?? {}).length}
-                  selected={isSelected(source.manifest.id)} busy={busy} onSelect={() => void toggleDefaultUse(source.manifest.id)}
+                  selected={selectionIntent[source.manifest.id] ?? isSelected(source.manifest.id)} saving={saving.has(source.manifest.id)} busy={rowPending.has(source.manifest.id)} onSelect={() => void toggleDefaultUse(source.manifest.id)}
                   onOpen={() => openDetails(source.manifest.id)} onTry={() => void tryServer(source.manifest.id)} tryDisabled={source.status.status !== "ready" || !onTry} />)}
 
               </div>
@@ -568,19 +646,19 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
         )}
       </LoadGate>
 
-      {detailServer || detailSource ? <McpServerDetails server={detailServer} source={detailSource}
+      {detailServerView || detailSource ? <McpServerDetails server={detailServerView} source={detailSource}
         failure={failure}
-        onToggleEnabled={() => { if (detailServer) void toggleEnabled(detailServer); else if (detailSource) void toggleDefaultUse(detailSource.manifest.id); }}
+        onToggleEnabled={() => { if (detailServerView) void toggleEnabled(detailServerView); else if (detailSource) void toggleDefaultUse(detailSource.manifest.id); }}
         onToggleDefault={() => void toggleDefaultUse(detailId!)}
-        onTry={() => void tryServer(detailId!)} tryDisabled={!onTry || (detailServer ? !detailServer.enabled : detailSource?.status.status !== "ready")}
-        onDelete={() => { if (detailServer) { setDetailId(undefined); removeServer(detailServer); } }}
+        onTry={() => void tryServer(detailId!)} tryDisabled={!onTry || (detailServerView ? !detailServerView.enabled : detailSource?.status.status !== "ready")}
+        onDelete={() => { if (detailServerView) { setDetailId(undefined); removeServer(detailServerView); } }}
         returnFocus={detailFocus.current}
         status={statusLabel(detailServer?.status ?? detailSource?.status.status ?? "untested")}
-        selected={isSelected(detailId ?? "")} busy={busy} onClose={() => setDetailId(undefined)}
+        selected={selectionIntent[detailId ?? ""] ?? isSelected(detailId ?? "")} busy={busy || batchPending || (detailId !== undefined && (rowPending.has(detailId) || saving.has(detailId)))} onClose={() => setDetailId(undefined)}
         authorizationUrl={detailId ? authorizingUrls[detailId] : undefined}
-        onEdit={() => { if (detailServer) openEdit(detailServer); }} onTest={() => { if (detailServer) testServer(detailServer); }}
-        onAuthorize={() => { if (detailServer) void authorize(detailServer); }}
-        onEndAuthorization={(operation) => { if (detailServer) void endAuthorization(detailServer, operation); }} /> : null}
+        onEdit={() => { if (detailServerView) openEdit(detailServerView); }} onTest={() => { if (detailServerView) testServer(detailServerView); }}
+        onAuthorize={() => { if (detailServerView) void authorize(detailServerView); }}
+        onEndAuthorization={(operation) => { if (detailServerView) void endAuthorization(detailServerView, operation); }} /> : null}
 
       {draft || importOpen ? (
         <McpModal
