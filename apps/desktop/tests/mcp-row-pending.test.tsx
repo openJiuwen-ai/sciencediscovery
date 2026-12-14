@@ -49,17 +49,26 @@ type Call = { body?: unknown; method: string; path: string };
 
 /** A client whose row writes wait on gates the test opens, so the pending state
  *  can be observed in the middle of a request rather than after it. */
-function fakeClient(options: { servers: Array<Record<string, unknown>>; sources?: unknown[]; updateError?: string; settingsError?: string }) {
+function fakeClient(options: {
+  servers: Array<Record<string, unknown>>; sources?: unknown[]; updateError?: string; settingsError?: string;
+  settings?: string[]; testError?: string;
+}) {
   const calls: Call[] = [];
   const gates: Array<{ id: string; gate: Deferred<void> }> = [];
   const settingsGates: Deferred<void>[] = [];
+  const settingsReadGates: Deferred<void>[] = [];
+  const testGates: Deferred<void>[] = [];
+  let holdReads = false;
   let records = options.servers;
-  let settings: Record<string, unknown> = { effective: { enabledConnectorIds: [] }, overrides: {} };
+  let settings: Record<string, unknown> = { effective: { enabledConnectorIds: options.settings ?? [] }, overrides: {} };
   const api = {
     calls,
     currentSettings: () => settings,
     gates,
+    holdSettingsReads: () => { holdReads = true; },
     settingsGates,
+    settingsReadGates,
+    testGates,
     request: async (path: string, init?: { body?: string; method?: string }) => {
       const method = init?.method ?? "GET";
       const body = init?.body ? JSON.parse(init.body) as Record<string, unknown> : undefined;
@@ -67,7 +76,14 @@ function fakeClient(options: { servers: Array<Record<string, unknown>>; sources?
       calls.push({ body, method, path });
       if (path === "/api/mcp/servers" && method === "GET") return records;
       if (path === "/api/mcp/sources") return options.sources ?? [];
-      if (path === "/api/settings" && method === "GET") return settings;
+      if (path === "/api/settings" && method === "GET") {
+        if (holdReads) {
+          const gate = deferred<void>();
+          settingsReadGates.push(gate);
+          await gate.promise;
+        }
+        return settings;
+      }
       if (path === "/api/settings" && method === "PUT") {
         const gate = deferred<void>();
         settingsGates.push(gate);
@@ -75,6 +91,14 @@ function fakeClient(options: { servers: Array<Record<string, unknown>>; sources?
         if (options.settingsError) throw new Error(options.settingsError);
         settings = { effective: { enabledConnectorIds: body?.enabledConnectorIds }, overrides: {} };
         return settings;
+      }
+      if (path.endsWith("/test")) {
+        const gate = deferred<void>();
+        testGates.push(gate);
+        await gate.promise;
+        if (options.testError) throw new Error(options.testError);
+        const id = path.split("/").at(-2)!;
+        return { ...records.find((item) => item.id === id), status: "ready" };
       }
       if (method === "PUT" && path.startsWith("/api/mcp/servers/")) {
         const id = path.split("/").at(-1)!;
@@ -93,7 +117,10 @@ function fakeClient(options: { servers: Array<Record<string, unknown>>; sources?
     calls: Call[];
     currentSettings: () => Record<string, unknown>;
     gates: Array<{ gate: Deferred<void>; id: string }>;
+    holdSettingsReads: () => void;
     settingsGates: Deferred<void>[];
+    settingsReadGates: Deferred<void>[];
+    testGates: Deferred<void>[];
   };
 }
 
@@ -148,7 +175,7 @@ test("a single row toggle saves in place and leaves every other control untouche
     assert.equal(api.gates.length, 1, "one row write, one request");
     assert.equal(api.gates[0]!.id, "custom-a");
     assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], false, "the pressed row moves before the answer");
-    assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, undefined, "saving is not expressed as a disabled switch");
+    assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, false, "saving is not expressed as a disabled switch");
     assert.match(savingText(renderer.root, "Alpha"), new RegExp(t.saving));
     assert.equal(card(renderer.root, "Alpha").props["aria-busy"], true);
     assert.equal(card(renderer.root, "Alpha").findAll((node) => node.props.className === "mcp-card-controls")[0]!
@@ -200,7 +227,7 @@ test("bulk switching advances row by row and never turns the page busy as a whol
     assert.match(savingText(renderer.root, "Alpha"), new RegExp(t.saving));
     assert.equal(rowSwitch(renderer.root, "Beta").props["aria-checked"], true, "the second row has not been reached yet");
     assert.equal(savingText(renderer.root, "Beta"), "");
-    assert.equal(button(renderer.root, t.addServer).props.disabled, false, "the page's other actions stay as they were");
+    assert.equal(button(renderer.root, t.addServer).props.disabled, true, "the batch disables Add while it runs");
     assert.equal(button(renderer.root, TEXT.settings.enableAll).props.disabled, true, "the batch pair waits for the batch");
 
     await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
@@ -235,10 +262,10 @@ test("a built-in default-use switch saves only that row", async () => {
 
     assert.equal(api.settingsGates.length, 1);
     assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true, "the pressed default moves first");
-    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props.disabled, undefined);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props.disabled, false);
     assert.match(savingText(renderer.root, "Web"), new RegExp(t.saving));
     assert.equal(rowSwitch(renderer.root, "arXiv", t.useByDefault).props["aria-checked"], arxiv.props["aria-checked"]);
-    assert.equal(rowSwitch(renderer.root, "arXiv", t.useByDefault).props.disabled, undefined, "the other default keeps its focusability");
+    assert.equal(rowSwitch(renderer.root, "arXiv", t.useByDefault).props.disabled, false, "the other default keeps its focusability");
     assert.equal(button(renderer.root, t.addServer).props.disabled, false);
     assert.deepEqual(
       (api.calls.find((call) => call.method === "PUT")!.body as { enabledConnectorIds: string[] }).enabledConnectorIds,
@@ -323,5 +350,153 @@ test("bulk and a row save never write the same server concurrently", async () =>
     assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], false);
     assert.equal(rowSwitch(renderer.root, "Beta").props["aria-checked"], false);
     assert.equal(savingText(renderer.root, "Beta"), "");
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+function builtin(id: string, name: string) {
+  return { manifest: { description: `${name} source`, displayName: name, id, tools: {} }, status: { status: "ready" } };
+}
+
+function detailDialog(root: ReactTestInstance): ReactTestInstance {
+  return root.findAll((node) => node.props.role === "dialog" && node.props["aria-label"] === t.details)[0]!;
+}
+
+function menuTrigger(root: ReactTestInstance, name: string): ReactTestInstance {
+  return root.findByProps({ "aria-label": t.more(name) });
+}
+
+test("a held connection test disables that row's switch and menu but not its label", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha")] });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { button(renderer.root, t.test).props.onClick(); await flush(); });
+    assert.equal(api.testGates.length, 1);
+    assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, true, "the held test disables the row switch");
+    assert.equal(menuTrigger(renderer.root, "Alpha").props.disabled, true);
+    assert.equal(savingText(renderer.root, "Alpha"), "", "a test is not a save");
+
+    await act(async () => { api.testGates[0]!.resolve(); await flush(); });
+    assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, false);
+    assert.equal(menuTrigger(renderer.root, "Alpha").props.disabled, false);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a refused built-in deselect keeps the source for a follow-up toggle while the reload is held", async () => {
+  const api = fakeClient({ servers: [], sources: [builtin("web", "Web"), builtin("arxiv", "arXiv")], settings: ["web"] });
+  const renderer = await mount(api);
+  try {
+    api.holdSettingsReads();
+    await act(async () => { rowSwitch(renderer.root, "Web", t.useByDefault).props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1);
+    await act(async () => { api.settingsGates[0]!.reject(new Error("Default refused")); await flush(30); });
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true, "a refused deselect rolls back");
+    assert.equal(api.settingsReadGates.length, 1, "the reconciling read is held");
+
+    await act(async () => { rowSwitch(renderer.root, "arXiv", t.useByDefault).props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 2);
+    const second = (api.calls.filter((call) => call.method === "PUT").at(-1)!.body as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual([...second].sort(), ["arxiv", "web"], "the still-enabled Web source was not dropped");
+
+    // The held read is the old page state; resolving it must not win over the
+    // selection the user already asked for.
+    await act(async () => { api.settingsReadGates[0]!.resolve(); await flush(30); });
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true);
+    assert.equal(rowSwitch(renderer.root, "arXiv", t.useByDefault).props["aria-checked"], true);
+
+    await act(async () => { api.settingsGates[1]!.resolve(); await flush(30); });
+    for (const gate of api.settingsReadGates.splice(0)) gate.resolve();
+    await act(async () => { await flush(30); });
+    const effective = (api.currentSettings().effective as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual([...effective].sort(), ["arxiv", "web"]);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a refused built-in select does not resurrect itself in the next write", async () => {
+  const api = fakeClient({ servers: [], sources: [builtin("web", "Web"), builtin("arxiv", "arXiv")] });
+  const renderer = await mount(api);
+  try {
+    api.holdSettingsReads();
+    await act(async () => { rowSwitch(renderer.root, "Web", t.useByDefault).props.onClick(); await flush(); });
+    await act(async () => { api.settingsGates[0]!.reject(new Error("Default refused")); await flush(30); });
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], false);
+
+    await act(async () => { rowSwitch(renderer.root, "arXiv", t.useByDefault).props.onClick(); await flush(); });
+    const second = (api.calls.filter((call) => call.method === "PUT").at(-1)!.body as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual(second, ["arxiv"], "the refused source is not sent again");
+
+    await act(async () => { api.settingsReadGates[0]!.resolve(); await flush(30); });
+    await act(async () => { api.settingsGates[1]!.resolve(); await flush(30); });
+    for (const gate of api.settingsReadGates.splice(0)) gate.resolve();
+    await act(async () => { await flush(30); });
+    const effective = (api.currentSettings().effective as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual(effective, ["arxiv"]);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], false);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a batch disables Add, form submit and row actions without greying row switches", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha"), server("custom-b", "Beta")] });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { button(renderer.root, t.addServer).props.onClick(); await flush(); });
+    await act(async () => { button(renderer.root, t.manualEntry).props.onClick(); await flush(); });
+    const submit = renderer.root.findAll((node) => node.type === "button" && node.props.type === "submit")[0]!;
+    assert.equal(submit.props.disabled, false);
+
+    await act(async () => { button(renderer.root, TEXT.settings.disableAll).props.onClick(); await flush(); });
+    assert.equal(api.gates.length, 1);
+    assert.equal(button(renderer.root, t.addServer).props.disabled, true, "Add is genuinely disabled");
+    assert.equal(submit.props.disabled, true, "form submit is genuinely disabled");
+    assert.equal(button(renderer.root, TEXT.settings.cancel).props.disabled, false, "the form can still be closed");
+    assert.equal(rowSwitch(renderer.root, "Beta").props.disabled, false, "a row switch is not greyed by a batch");
+    assert.equal(button(renderer.root, t.test).props.disabled, true, "row actions wait for the batch");
+    assert.equal(menuTrigger(renderer.root, "Beta").props.disabled, true);
+
+    await act(async () => { button(renderer.root, TEXT.settings.cancel).props.onClick(); await flush(); });
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
+    assert.equal(api.gates.length, 2);
+    await act(async () => { api.gates[1]!.gate.resolve(); await flush(); });
+    assert.equal(button(renderer.root, t.addServer).props.disabled, false);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("the details sheet shows its row saving inline and stays closable", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha")] });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { renderer.root.findByProps({ "aria-label": t.openDetails("Alpha") }).props.onClick(); await flush(); });
+    const dialog = detailDialog(renderer.root);
+    const service = dialog.findAll((node) => node.type === "button" && node.props.role === "switch"
+      && node.props["aria-label"] === `Alpha · ${t.enableService}`)[0]!;
+    await act(async () => { service.props.onClick(); await flush(); });
+
+    assert.equal(api.gates.length, 1);
+    const updated = detailDialog(renderer.root);
+    const updatedService = updated.findAll((node) => node.type === "button" && node.props.role === "switch"
+      && node.props["aria-label"] === `Alpha · ${t.enableService}`)[0]!;
+    assert.equal(updatedService.props["aria-checked"], false);
+    assert.equal(updatedService.props.disabled, false, "the sheet switch is not used as a saving indicator");
+    assert.equal(updated.findAll((node) => node.props.className === "mcp-card-saving").length, 1);
+    assert.equal(updated.findByProps({ "aria-label": TEXT.dialog.close }).props.disabled, false, "a row save does not block closing");
+    assert.equal(button(updated, TEXT.settings.edit).props.disabled, true, "editing waits for the save");
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
+    assert.equal(detailDialog(renderer.root).findAll((node) => node.props.className === "mcp-card-saving").length, 0);
+    assert.equal(detailDialog(renderer.root).findByProps({ "aria-label": TEXT.dialog.close }).props.disabled, false);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a card's edit menu waits for that row's save", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha")] });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { rowSwitch(renderer.root, "Alpha").props.onClick(); await flush(); });
+    const trigger = menuTrigger(renderer.root, "Alpha");
+    assert.equal(trigger.props.disabled, true);
+    await act(async () => { trigger.props.onClick(); await flush(); });
+    assert.equal(renderer.root.findAll((node) => node.props.role === "menu").length, 0, "the stale edit menu cannot open");
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
+    assert.equal(menuTrigger(renderer.root, "Alpha").props.disabled, false);
   } finally { await act(async () => renderer.unmount()); }
 });
