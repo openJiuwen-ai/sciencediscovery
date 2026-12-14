@@ -1198,6 +1198,7 @@ describe("Auto approvals are one summary line", () => {
           action: "code",
           agentId: "main",
           authorizationId: "authorization-auto-1",
+          command: "ls",
           executionId: "r1",
           reason: "The command only reads files in the session workspace.",
         },
@@ -1214,7 +1215,25 @@ describe("Auto approvals are one summary line", () => {
     });
     assert.match(html, /class="status-strip auto-approved-strip"/u);
     assert.match(html, /自动审批已放行 2 次/u);
-    assert.match(html, /运行本地代码：The command only reads files/u);
+    assert.match(html, /运行本地代码 · ls：The command only reads files/u);
     assert.match(html, /使用连接器：Web search reads public results/u);
+  });
+
+  it("clips a long multi-line command to one line so the reason stays visible", () => {
+    const html = render({
+      autoAuthorizedActions: [{
+        action: "code",
+        agentId: "main",
+        authorizationId: "authorization-auto-long",
+        command: `ls\n${"y".repeat(200)}`,
+        executionId: "r1",
+        reason: "The command only reads files in the session workspace.",
+      }],
+      terminal: true,
+      turns: [turn({ responses: [{ content: "done", responseId: "a", settled: true, truncated: false }] })],
+    });
+    // The newline became a space, the command stopped at 120 characters and
+    // the reason is still on the same row.
+    assert.match(html, /运行本地代码 · ls y{117}…：The command only reads files/u);
   });
 });

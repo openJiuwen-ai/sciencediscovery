@@ -65,11 +65,24 @@ export function AssistantAvatar() {
 }
 
 /**
+ * The command on an Auto row is a label, not the payload. A shell command or
+ * tool-call argument block can be thousands of characters and contain
+ * newlines; one line here keeps the reason — the part that explains the
+ * decision — visible instead of pushing it below a wall of arguments.
+ */
+function autoCommandLabel(command: string | undefined): string | undefined {
+  if (!command) return undefined;
+  const oneLine = command.replace(/\r?\n/g, " ").trim();
+  if (!oneLine) return undefined;
+  return oneLine.length > 120 ? `${oneLine.slice(0, 120)}…` : oneLine;
+}
+
+/**
  * What the approval mode let through without a card.
  *
  * Sandbox egress keeps its per-execution line, because the hosts are what the
  * reader needs to see. Auto decisions are one collapsed line per turn: the
- * count, then the action and the reason once expanded.
+ * count, then the action, command and reason once expanded.
  */
 function AutoAuthorizedStrip({ entries }: { entries: AutoAuthorizedAction[] }) {
   const network = entries.filter((entry) => (entry.hosts?.length ?? 0) > 0);
@@ -90,14 +103,18 @@ function AutoAuthorizedStrip({ entries }: { entries: AutoAuthorizedAction[] }) {
         <details className="status-strip auto-approved-strip">
           <summary>{TEXT.conversation.autoApprovedCount(auto.length)}</summary>
           <ul>
-            {auto.map((entry) => (
-              <li key={entry.authorizationId}>
-                {TEXT.conversation.autoApprovedDetail({
-                  action: entry.action ? TEXT.permission.actions[entry.action] : (entry.resource ?? ""),
-                  reason: entry.reason ?? "",
-                })}
-              </li>
-            ))}
+            {auto.map((entry) => {
+              const command = autoCommandLabel(entry.command);
+              return (
+                <li key={entry.authorizationId}>
+                  {TEXT.conversation.autoApprovedDetail({
+                    action: entry.action ? TEXT.permission.actions[entry.action] : (entry.resource ?? ""),
+                    ...(command ? { command } : {}),
+                    reason: entry.reason ?? "",
+                  })}
+                </li>
+              );
+            })}
           </ul>
         </details>
       ) : null}

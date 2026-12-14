@@ -1050,7 +1050,8 @@ export const EN: Text = {
       `Full access auto-approved sandbox network access for this execution on ${runner}: ${hosts}. Purpose: ${purpose}. Scope: this execution only.`,
     autoApprovedCount: (count: number) =>
       `Auto approve allowed ${count} action${count === 1 ? "" : "s"} without a card`,
-    autoApprovedDetail: ({ action, reason }: { action: string; reason: string }) => `${action}: ${reason}`,
+    autoApprovedDetail: ({ action, command, reason }: { action: string; command?: string; reason: string }) =>
+      `${action}${command ? ` · ${command}` : ""}: ${reason}`,
     /** Updates the live run sent that could not be read. The run carried on
      *  without them, so the turn may be missing a part. Deliberately plain
      *  language: no protocol or format names reach the user. */

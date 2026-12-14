@@ -5736,6 +5736,18 @@
       ]
     },
     {
+      "source": "services/api/src/runs/auto-authorized-event.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/auto-authorized-event.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/runs/index.ts",
       "risk": "P1",
       "owner": "api",

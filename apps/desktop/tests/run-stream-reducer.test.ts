@@ -592,6 +592,25 @@ test("an auto-approved sandbox network grant is keyed and survives a replay", ()
   assert.equal(state.unknownEvents, 0, "the record is understood rather than counted as unknown");
 });
 
+test("an Auto decision keeps the command it approved", () => {
+  const event = {
+    action: "code",
+    agentId: "main",
+    authorizationId: "authorization-auto-1",
+    command: "ls notes.txt",
+    executionId: "r1",
+    reason: "The command only reads files in the session workspace.",
+    runId: "r1",
+    scope: "execution",
+    source: "auto",
+    type: "permission.auto_authorized",
+  } as RunStreamEvent;
+  const state = fold([event, event]);
+  assert.equal(state.autoAuthorizedActions.length, 1);
+  assert.equal(state.autoAuthorizedActions[0]!.command, "ls notes.txt");
+  assert.equal(state.unknownEvents, 0);
+});
+
 function toolStarted(
   id: string,
   name: string,

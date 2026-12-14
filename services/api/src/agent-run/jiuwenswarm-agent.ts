@@ -186,7 +186,8 @@ export const WEB_TOOLS_OURS_SECTION = [
 /**
  * ScienceDiscovery's tools JiuwenSwarm's permission engine asks the user about: those that needed approval before
  * (they execute, reach a host or a Runner, or download), and every custom MCP connector tool (`mcp__...`). The
- * others are allowed. JiuwenSwarm is given this per tool; what the user then chooses ("always") is kept there.
+ * others are allowed. JiuwenSwarm is given this per tool; a matching choice is stored in ScienceDiscovery, and the
+ * engine only receives `allow_once`, so it cannot cache the grant and skip the next policy check.
  */
 export const JIUWENSWARM_ASK_TOOLS: ReadonlySet<string> = new Set([
   "run_shell", "execute", "environment_setup", "run_npu_job", "execution_cancel", "workspace_transfer",
@@ -818,6 +819,12 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       }
       return "deny" as const;
     }).then(async (decision) => {
+      // ScienceDiscovery owns permission grants; the external engine must not
+      // cache one of its own. `allow_matching` would teach JiuwenSwarm's engine
+      // to answer the next matching call without asking SD — including a later
+      // high-risk command, which Auto must still put to the user. The grant is
+      // already stored here, so SD answers the next question silently anyway.
+      const forwardedDecision = decision === "allow_matching" ? "allow_once" : decision;
       for (let attempt = 0; ; attempt += 1) {
         this.controller.signal.throwIfAborted();
         let response: Response;
@@ -826,7 +833,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
             method: "POST",
             signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(10_000)]),
             headers: { "content-type": "application/json", ...(this.config.adapterToken ? { authorization: `Bearer ${this.config.adapterToken}` } : {}) },
-            body: JSON.stringify({ decision }),
+            body: JSON.stringify({ decision: forwardedDecision }),
           });
         } catch (error) {
           if (this.controller.signal.aborted || attempt >= 2) throw error;

@@ -2618,7 +2618,7 @@ test("each tool carries what JiuwenSwarm's permission engine does before a call:
   }
 });
 
-test("a JiuwenSwarm approval question is put to the user as ours and the answer goes back to the adapter", async () => {
+test("a JiuwenSwarm approval question is put to the user as ours and a matching grant stays in SD, not in the engine", async () => {
   let answered: any;
   const adapter = await fakeAdapter(async ({ body }, response) => {
     if (body.decision) {
@@ -2641,8 +2641,10 @@ test("a JiuwenSwarm approval question is put to the user as ours and the answer 
     // English sentence, and the tool name is absent from this question.
     assert.deepEqual(asked, [{ description: { kind: "tool-call" },
       resource: "run_shell: rm -rf out", summary: "run_shell: rm -rf out", toolCallId: "q1" }]);
-    assert.deepEqual(answered, { decision: "allow_matching" });
-    assert.equal(adapter.requests.at(-1).body.decision, "allow_matching");
+    // SD owns the grant. A matching grant must not be cached by JiuwenSwarm's
+    // engine: a later high-risk command would then skip SD's Auto check.
+    assert.deepEqual(answered, { decision: "allow_once" });
+    assert.equal(adapter.requests.at(-1).body.decision, "allow_once");
   } finally {
     await adapter.close();
   }
