@@ -57,6 +57,7 @@ function fakeClient(options: { servers: Array<Record<string, unknown>>; sources?
   let settings: Record<string, unknown> = { effective: { enabledConnectorIds: [] }, overrides: {} };
   const api = {
     calls,
+    currentSettings: () => settings,
     gates,
     settingsGates,
     request: async (path: string, init?: { body?: string; method?: string }) => {
@@ -90,6 +91,7 @@ function fakeClient(options: { servers: Array<Record<string, unknown>>; sources?
   };
   return api as unknown as ApiClient & {
     calls: Call[];
+    currentSettings: () => Record<string, unknown>;
     gates: Array<{ gate: Deferred<void>; id: string }>;
     settingsGates: Deferred<void>[];
   };
@@ -149,6 +151,10 @@ test("a single row toggle saves in place and leaves every other control untouche
     assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, undefined, "saving is not expressed as a disabled switch");
     assert.match(savingText(renderer.root, "Alpha"), new RegExp(t.saving));
     assert.equal(card(renderer.root, "Alpha").props["aria-busy"], true);
+    assert.equal(card(renderer.root, "Alpha").findAll((node) => node.props.className === "mcp-card-controls")[0]!
+      .findAll((node) => node.props.className === "mcp-card-saving").length, 0, "the indicator stays out of the switch row");
+    assert.equal(card(renderer.root, "Alpha").findAll((node) => node.props.className === "mcp-card-status")[0]!
+      .findAll((node) => node.props.className === "mcp-card-saving").length, 1, "the indicator lives in the status line");
 
     assert.equal(api.calls.filter((call) => call.method === "PUT").length, 1);
     assert.equal(api.calls.some((call) => call.method === "PUT" && call.path === "/api/settings"), false, "a row toggle is not a global write");
@@ -242,5 +248,80 @@ test("a built-in default-use switch saves only that row", async () => {
     await act(async () => { api.settingsGates[0]!.resolve(); await flush(); });
     assert.equal(savingText(renderer.root, "Web"), "");
     assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("two built-in default toggles in flight keep both selections", async () => {
+  const source = (id: string, name: string) => ({
+    manifest: { description: `${name} source`, displayName: name, id, tools: {} },
+    status: { status: "ready" },
+  });
+  const api = fakeClient({ servers: [], sources: [source("web", "Web"), source("arxiv", "arXiv")] });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { rowSwitch(renderer.root, "Web", t.useByDefault).props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1, "the first write is in flight");
+
+    // The second row starts from the intent, not from the old server list.
+    await act(async () => { rowSwitch(renderer.root, "arXiv", t.useByDefault).props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1, "the shared array is written one request at a time");
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true);
+    assert.equal(rowSwitch(renderer.root, "arXiv", t.useByDefault).props["aria-checked"], true);
+    assert.match(savingText(renderer.root, "Web"), new RegExp(t.saving));
+    assert.match(savingText(renderer.root, "arXiv"), new RegExp(t.saving));
+    assert.deepEqual(
+      (api.calls.find((call) => call.method === "PUT")!.body as { enabledConnectorIds: string[] }).enabledConnectorIds,
+      ["web"],
+    );
+
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(); });
+    assert.equal(api.settingsGates.length, 2, "the queued write runs after the first answer");
+    const writes = api.calls
+      .filter((call) => call.method === "PUT" && call.path === "/api/settings")
+      .map((call) => (call.body as { enabledConnectorIds: string[] }).enabledConnectorIds);
+    assert.deepEqual(writes[0], ["web"]);
+    assert.deepEqual([...writes[1]!].sort(), ["arxiv", "web"], "the second body carries the first row's selection");
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true);
+    assert.equal(rowSwitch(renderer.root, "arXiv", t.useByDefault).props["aria-checked"], true);
+
+    await act(async () => { api.settingsGates[1]!.resolve(); await flush(); });
+    const effective = (api.currentSettings().effective as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual([...effective].sort(), ["arxiv", "web"], "no selection was dropped");
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true);
+    assert.equal(rowSwitch(renderer.root, "arXiv", t.useByDefault).props["aria-checked"], true);
+    assert.equal(savingText(renderer.root, "Web"), "");
+    assert.equal(savingText(renderer.root, "arXiv"), "");
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("bulk and a row save never write the same server concurrently", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha"), server("custom-b", "Beta")] });
+  const renderer = await mount(api);
+  try {
+    // A row write is in flight: the bulk pair waits instead of racing it.
+    await act(async () => { rowSwitch(renderer.root, "Alpha").props.onClick(); await flush(); });
+    assert.equal(api.gates.length, 1);
+    assert.equal(api.gates[0]!.id, "custom-a");
+    assert.equal(button(renderer.root, TEXT.settings.disableAll).props.disabled, true);
+    await act(async () => { button(renderer.root, TEXT.settings.disableAll).props.onClick(); await flush(); });
+    assert.equal(api.gates.length, 1, "a guarded bulk press does not start a second write");
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
+    assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], false);
+    assert.equal(button(renderer.root, TEXT.settings.disableAll).props.disabled, false);
+
+    // The bulk run now reaches only the server that is still on; a switch press
+    // during the run is ignored rather than writing that server a second time.
+    await act(async () => { button(renderer.root, TEXT.settings.disableAll).props.onClick(); await flush(); });
+    assert.equal(api.gates.length, 2);
+    assert.equal(api.gates[1]!.id, "custom-b");
+    await act(async () => { rowSwitch(renderer.root, "Beta").props.onClick(); await flush(); });
+    assert.equal(api.gates.length, 2, "the batch holds the row still");
+    assert.equal(api.calls.filter((call) => call.method === "PUT" && call.path === "/api/mcp/servers/custom-b").length, 1);
+
+    await act(async () => { api.gates[1]!.gate.resolve(); await flush(); });
+    assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], false);
+    assert.equal(rowSwitch(renderer.root, "Beta").props["aria-checked"], false);
+    assert.equal(savingText(renderer.root, "Beta"), "");
   } finally { await act(async () => renderer.unmount()); }
 });
