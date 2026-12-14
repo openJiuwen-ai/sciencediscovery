@@ -36,9 +36,12 @@ async function fixture(t: TestContext) {
     copyTracked(root, "application/scripts/build.mjs"),
     copyTracked(root, "application/build/icon-256.png"),
     copyTracked(root, rendererMark),
-    copyTracked(root, "scripts/lib/hyperbot-connection.mjs"),
     cp(join(tracked, shell, "src"), join(app, "src"), { recursive: true }),
     cp(join(tracked, shell, "scripts", "lib"), join(app, "scripts", "lib"), { recursive: true }),
+    // bootstrap.ts reaches the shared connection helper with
+    // ../../scripts/lib/hyperbot-connection.mjs, i.e. the repository's
+    // two-level layout (application/src -> scripts/lib). Stage that level too.
+    copyTracked(root, "scripts/lib/hyperbot-connection.mjs"),
   ]);
   await symlink(join(tracked, shell, "node_modules"), join(app, "node_modules"), "junction");
   const run = (cwd = root) => {

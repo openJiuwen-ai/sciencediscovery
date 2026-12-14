@@ -151,7 +151,7 @@ test("directory packages remain pinned to delivered versions and cannot widen an
   const root = store.agentWorkspacePath(session.id, "pinned-package");
   assert.equal(await readFile(join(root, "scripts/run_all.sh"), "utf8"), "verified version\n");
   for (const path of ["scripts/private.py", "scripts/new.py"]) await assert.rejects(access(join(root, path)), { code: "ENOENT" });
-  assert.deepEqual(handoff.sourceSnapshots?.[0].paths, ["scripts/run_all.sh", "data.csv", "summary.md"]);
+  assert.deepEqual(handoff.sourceSnapshots?.[0]?.paths, ["scripts/run_all.sh", "data.csv", "summary.md"]);
   await assert.rejects(prepareSubagentHandoff(store, session.id, "outside-receipt", {
     description: "Repair", prompt: "Reuse package",
     inputSources: [{ subagentId: source.id, snapshotFromTaskId: review.id, paths: ["scripts/private.py"] }],
@@ -180,7 +180,6 @@ test("directory packages fail before transfer on overlapping versions or expande
     await assert.rejects(access(store.agentWorkspacePath(session.id, id)), { code: "ENOENT" });
   }
 });
-
 test("report inputs combine explicit parent knowledge with one pinned analysis revision", async (context) => {
   const { store, session, source, sourceRoot } = await retainedSource(context);
   await writeFile(join(store.workspacePath(session.id), "knowledge.md"), "Knowledge domain\n");

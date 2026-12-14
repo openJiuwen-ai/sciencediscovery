@@ -12,10 +12,11 @@ import { CasStore } from "../../packages/cas/src/index.js";
 import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.js";
 import type { McpInvocation, McpToolResult } from "../../packages/schema/src/index.js";
 import { ownedHttp } from "../../services/api/src/http.fixture.js";
+import { nativeArtifactFixture } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
 import { prepareResearchPython } from "./research-python-runtime.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
@@ -76,7 +77,7 @@ async function setup(t: TestContext, reply: (call: Call, response: ServerRespons
     await rm(dir, { recursive: true, force: true });
   });
   Object.assign(process.env, changed);
-  const f = await swarmArtifactFixture(t, {}, undefined, {
+  const f = await nativeArtifactFixture(t, {}, undefined, {
     mcpTransport: undefined,
     disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id).filter(id => id !== "connector.llm-wiki"),
   });
@@ -87,7 +88,11 @@ async function setup(t: TestContext, reply: (call: Call, response: ServerRespons
   await body(await f.api.json("/api/mcp/sources/reload", {}, "POST"));
   const turn = async (tool: WikiTool, args: Record<string, unknown>, prompt: string) => {
     const id = `owned-wiki-${f.modelRequests.length}`;
-    f.planned.push({ id, name: `mcp__llm-wiki__${tool}`, arguments: args });
+    // Promotion is scoped to one API run, so the run that calls a deferred tool
+    // must discover it first: `discover: true` makes this fixture emit the same
+    // `tool_search select:<name>` turn `discoverOwnedModelTool` does, before the
+    // planned call, without consuming the suite's planned queue.
+    f.planned.push({ id, name: `mcp__llm-wiki__${tool}`, arguments: args, discover: true });
     const run = await f.settle(await f.start(prompt));
     assert.equal(run.status, "completed", JSON.stringify(run));
     const messages = f.modelRequests.at(-1)?.messages as Array<{ role: string; content: string; tool_call_id?: string }>;
@@ -107,20 +112,16 @@ async function setup(t: TestContext, reply: (call: Call, response: ServerRespons
     return JSON.parse((await new CasStore(f.api.root).read(receipt.normalizedResult.hash)).toString("utf8")) as McpToolResult;
   };
   const offer = (index: number) => f.modelRequests[index]?.tools as OfferedTool[];
-  const discover = async (query: string) => {
+  const discover = async (query: string, prompt = "Discover the schema for the selected Wiki operation.") => {
     const index = f.modelRequests.length;
     const id = `owned-wiki-discovery-${index}`;
     f.planned.push({ id, name: "tool_search", arguments: { query } });
-    const run = await f.settle(await f.start("Discover the schema for the selected operation."));
+    const run = await f.settle(await f.start(prompt));
     assert.equal(run.status, "completed", run.error ?? "");
     const messages = f.modelRequests.at(-1)?.messages as Array<{ role: string; content: string; tool_call_id?: string }>;
     const receipt = messages.find(message => message.role === "tool" && message.tool_call_id === id);
     assert.ok(receipt);
-    return {
-      output: await modelToolText(receipt.content),
-      offeredBefore: offer(index),
-      offered: offer(f.modelRequests.length - 1),
-    };
+    return { output: await modelToolText(receipt.content), offered: offer(index) };
   };
   return { ...f, call, calls, readinessCalls, discover, normalized, offer, select, turn };
 }
@@ -299,31 +300,43 @@ test("a whitespace-only Wiki query reaches Swarm as an input diagnosis without o
   assert.deepEqual((await f.normalized(corrected.receipt)).records, []);
 });
 
-test("Swarm offers Wiki deferred schemas after discovery and explicit tool search returns each selected schema once", async t => {
+test("Swarm offers Wiki deferred schemas before its first call and explicit tool search returns each selected schema once", async t => {
   const f = await setup(t, (_call, response) => responseJson(response, { sources: [] }));
   const getPage = "mcp__llm-wiki__get_page";
   const searchWiki = "mcp__llm-wiki__search";
   const result = await f.discover(`select:${getPage},${getPage},unknown-discovery-tool,${searchWiki}`);
-  const offeredBefore = result.offeredBefore.map(row => row.function);
   const offered = result.offered.map(row => row.function);
-  assert.ok(offeredBefore.some(row => row.name === "tool_search"));
-  assert.deepEqual(offeredBefore.filter(row => row.name.startsWith("mcp__llm-wiki__")), []);
+  assert.ok(offered.some(row => row.name === "tool_search"));
   assert.deepEqual(new Set(offered.filter(row => row.name.startsWith("mcp__llm-wiki__")).map(row => row.name)),
-    new Set([getPage, searchWiki]));
-  const parsed = JSON.parse(result.output) as { unmatchedToolNames: string[]; tools: Array<{ name: string; parameters: unknown }> };
-  assert.deepEqual(parsed.unmatchedToolNames, ["unknown-discovery-tool"]);
-  assert.deepEqual(new Set(parsed.tools.map(row => row.name)), new Set([getPage, searchWiki]));
-  assert.equal(parsed.tools.length, 2);
-  for (const row of parsed.tools) assert.deepEqual(row.parameters, offered.find(tool => tool.name === row.name)?.parameters);
+    new Set([getPage, "mcp__llm-wiki__get_pages", searchWiki]));
+  // Any unmatched `select:` name switches the payload from a bare schema array
+  // to the partial-match object; the selected schemas still come back once each.
+  const selected = JSON.parse(result.output) as {
+    tools: Array<{ name: string; parameters: unknown }>;
+    alreadyVisibleToolNames: string[];
+    unmatchedQueryTerms: string[];
+    unmatchedToolNames: string[];
+    guidance: string;
+  };
+  assert.deepEqual(new Set(selected.tools.map(row => row.name)), new Set([getPage, searchWiki]));
+  assert.equal(selected.tools.length, 2);
+  assert.deepEqual(new Set(selected.alreadyVisibleToolNames), new Set([getPage, searchWiki]));
+  assert.deepEqual(selected.unmatchedQueryTerms, []);
+  assert.deepEqual(selected.unmatchedToolNames, ["unknown-discovery-tool"]);
+  assert.match(selected.guidance, /Already visible tools can be called directly/u);
+  for (const row of selected.tools) assert.deepEqual(row.parameters, offered.find(tool => tool.name === row.name)?.parameters);
   assert.deepEqual(f.calls, []);
 });
 
 test("a malformed deferred-tool search expression is treated as literal text and a later Wiki discovery still succeeds", async t => {
   const f = await setup(t, (_call, response) => responseJson(response, { sources: [] }));
-  const unmatched = await f.discover("[(");
+  const discoveryPrompt = "Find the available tool schemas for this operation.";
+  const unmatched = await f.discover("[(", discoveryPrompt);
   assert.match(unmatched.output, /No tools found matching:/u);
   assert.ok(unmatched.output.includes("[("));
-  const corrected = await f.discover("__GET_PAGE\\b");
+  const corrected = await f.discover("__GET_PAGE\\b", discoveryPrompt);
+  // Without a wiki routing keyword the schema is not promoted up front, so a
+  // pure regex match still returns the bare array of discovered schemas.
   const selected = JSON.parse(corrected.output) as Array<{ name: string }>;
   assert.deepEqual(selected.map(row => row.name), ["mcp__llm-wiki__get_page"]);
   assert.deepEqual(f.calls, []);
@@ -333,9 +346,15 @@ test("a scoped Swarm tool search ranks the batch Wiki schema ahead of the single
   const f = await setup(t, (_call, response) => responseJson(response, {
     pages: [{ path: "lab/review.md", content: "The variance check passed." }], missing: [],
   }));
-  const result = await f.discover("+llm-wiki__get_ token budget");
+  // A neutral prompt keeps the wiki tools unpromoted, so the scoped search has
+  // to rank them among the executor-owned `get_` tools the catalog also holds.
+  const result = await f.discover("+GET_ token budget", "Find the available tool schemas for this operation.");
   const ranked = JSON.parse(result.output) as Array<{ name: string }>;
-  assert.deepEqual(ranked.map(row => row.name), ["mcp__llm-wiki__get_pages", "mcp__llm-wiki__get_page"]);
+  // Measured catalog order: the batch schema wins on "token budget", then the
+  // zero-score `get_` tools (workspace provenance and executor-owned jobs)
+  // keep their catalog order around the single-page reader.
+  assert.deepEqual(ranked.map(row => row.name),
+    ["mcp__llm-wiki__get_pages", "get_file_provenance", "mcp__llm-wiki__get_page", "cron_get_job", "heartbeat_get_job"]);
   assert.equal(f.calls.length, 0);
   const batch = await f.call("get_pages", { paths: ["lab/review.md"] }, "Use the discovered batch schema to read the variance review.");
   assert.match(batch.output, /The variance check passed/u);
@@ -345,13 +364,15 @@ test("a scoped Swarm tool search ranks the batch Wiki schema ahead of the single
 test("removing the only deferred source withdraws Wiki discovery from the next Swarm turn and re-enabling restores it", async t => {
   const f = await setup(t, (_call, response) => responseJson(response, { sources: [] }));
   const before = await f.discover("select:mcp__llm-wiki__search");
-  assert.ok(before.offeredBefore.some(row => row.function.name === "tool_search"));
+  assert.ok(before.offered.some(row => row.function.name === "tool_search"));
   await f.select([]);
   const index = f.modelRequests.length;
   const detached = await f.settle(await f.start("Continue the calibration without an external source."));
   assert.equal(detached.status, "completed");
   const detachedOffer = f.offer(index);
-  assert.ok(detachedOffer.every(row => !row.function.name.startsWith("mcp__llm-wiki__")));
+  assert.ok(detachedOffer.every(row => !row.function.name.startsWith("mcp__llm-wiki__")), "the withdrawn source offers no Wiki tool");
+  // tool_search stays bound while the executor-owned deferred tools remain.
+  assert.ok(detachedOffer.some(row => row.function.name === "tool_search"));
   await f.select(["llm-wiki"]);
   const restored = await f.discover("select:mcp__llm-wiki__search");
   assert.deepEqual(JSON.parse(restored.output), JSON.parse(before.output));

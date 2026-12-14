@@ -37,9 +37,13 @@ async function setup(t: TestContext) {
     assert.equal(response.status, 200, await response.clone().text());
     return response.json() as Promise<SessionRunEvent[]>;
   };
+  // A monotonic counter, not `f.modelRequests.length`: a deferred tool now costs
+  // one extra `tool_search` turn, so request counts no longer make a stable id
+  // base. The counter keeps every tool-call id unique and deterministic.
+  let serial = 0;
   const commandFor = async (session: string, prompt: string, ...steps: ShellCall[]) => {
-    const serial = f.modelRequests.length;
-    const tools = steps.map(({ name, args }, index) => ({ name: name ?? "run_shell", arguments: args, id: `owned-shell-${serial}-${index}` }));
+    const base = ++serial;
+    const tools = steps.map(({ name, args }, index) => ({ name: name ?? "run_shell", arguments: args, id: `owned-shell-${base}-${index}` }));
     f.planned.push(...tools);
     const runs = `/api/sessions/${session}/runs`;
     const response = await f.api.json(runs, { content: prompt }, "POST");

@@ -419,23 +419,43 @@ test("sd-services.spec stages evaluator_support.py under sciencediscovery_evolve
     /datas \+= \[\(_evaluator_support, "sciencediscovery_evolve"\)\]/,
     'the destination must be the sciencediscovery_evolve DIRECTORY -- that is the _MEIPASS path the entry and script_domain.py read',
   );
-  // The module was already collected into the PYZ via the shared manifest; this
-  // change is about the readable source only, so the sweep must still resolve
-  // sciencediscovery_evolve from services-packages.json for every backend.
+  // The module was already collected into the PYZ; this change is about the
+  // readable source only. Since #2209 the first-party module list lives in
+  // services-packages.json: assemble-backend.mjs prunes it per backend and
+  // passes the surviving modules through SD_FREEZE_SERVICES_PACKAGES, while a
+  // manual/sandbox run resolves the same manifest here. A second hard-coded
+  // package list in this spec is exactly what that change removed, so assert
+  // the manifest-driven sweep instead of one literal module name -- keeping
+  // the two properties the old sweep protected.
   const manifest = JSON.parse(readFileSync(MANIFEST, "utf8")) as {
-    packages: Array<{ module: string; backends: string[] }>;
+    packages: { module: string; dist: string; backends: string[] }[];
   };
-  const evolvePkg = manifest.packages.find((pkg) => pkg.module === "sciencediscovery_evolve");
-  assert.ok(evolvePkg, "services-packages.json must include sciencediscovery_evolve");
-  assert.ok(evolvePkg.backends.includes("hyperbot") && evolvePkg.backends.includes("jiuwenswarm"));
-  assert.match(
-    spec,
-    /select_services_packages\(/,
-    "the spec must resolve first-party packages through select_services_packages",
+  assert.ok(
+    manifest.packages.some((pkg) => pkg.backends.includes("hyperbot") && pkg.module === "sciencediscovery_evolve"),
+    "the hyperbot backend must still freeze sciencediscovery_evolve -- the evaluator source rides in that package",
   );
   assert.match(
     spec,
-    /for _pkg in _selected_packages:\s*pkg = _pkg\["module"\]\s*mods = collect_submodules\(pkg\)/,
-    "the collect_submodules sweep itself must not be narrowed or removed",
+    /_manifest_packages = load_manifest\(_manifest_path\)/,
+    "the sweep must resolve its packages from the shared manifest, not a local list",
+  );
+  assert.match(
+    spec,
+    /_selected_packages = select_services_packages\(/,
+    "the sweep must iterate the backend-aware manifest selection",
+  );
+  // Property 1: collect_submodules still runs once per selected package, so no
+  // package can silently drop out of the PYZ.
+  assert.match(
+    spec,
+    /for _pkg in _selected_packages:\n\s*pkg = _pkg\["module"\]\n\s*mods = collect_submodules\(pkg\)\n\s*if not mods:/,
+    "each selected package must still get its own collect_submodules sweep with the empty check in the same loop",
+  );
+  // Property 2: a package that yields zero modules still aborts the freeze
+  // (the W13 silent-empty-collection incident) instead of building a hollow exe.
+  assert.match(
+    spec,
+    /raise SystemExit\(f"SD-D3: collect_submodules\(/,
+    "an empty collect_submodules sweep must still abort the freeze (W13), never build a hollow exe",
   );
 });
