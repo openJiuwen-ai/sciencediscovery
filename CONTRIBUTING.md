@@ -323,25 +323,37 @@ mirror: nothing runs there.
 | L2 / `pr` | Non-draft PR opened, updated, reopened or marked ready for review, after L1: hermetic UT/ST and Linux binary/Docker distribution gates; no E2E |
 | L3 / `merge` | Reviewed PR enters merge queue: rerun L1/UT/ST on group SHA, mocked E2E and basic real APIs; Linux binary, Windows desktop, macOS desktop and Docker jobs are skipped |
 | L4 / `daily` | Nightly at 00:00 UTC+8 or manual **Nightly** dispatch: L3 plus Linux external ST, Linux binary, Windows desktop installer, macOS ARM64 DMG/ZIP (signed and notarized on the scheduled night; ad-hoc unless the dispatch sets `sign-macos`) and Docker distribution gates and all ten previously eligible nightly cases (17 real cases total) |
-| L5 / `release` | Version tag push or manual **Release** dispatch. Runs L4 gates plus the active public BiomniBench-DA cases, with no historical baseline gate |
+| L5 / `release` | Version tag push or manual **Release** dispatch. Runs L4 gates plus the active public BiomniBench-DA cases, with no historical baseline gate. The macOS DMG is signed when a dispatch sets `sign-macos`, and the version is mirrored to GitCode when it sets `push-to-gitcode`; a tag push does neither by itself |
 | `package` | Manual Package workflow: L1 and builds for `linux-windows`, `macos`, or `all`; the `package-gate` check covers the selected builds |
 
 `nightly.yml`, `release.yml`, and `package.yml` reuse `ci.yml`. Nightly and Release
 also require the three groups in `external-st.yml`. The stable required
-check for PRs and merge groups is `merge-gate`. `package.yml` and `nightly.yml` mirror their packaged binaries to
-gitcode.com through `publish-gitcode.yml`: a Package dispatch does it when it
-names `gitcode-repo` and `gitcode-tag`, a scheduled Nightly always does it, and a
-Nightly dispatch does it when `push-to-gitcode` is set — in every case only after
-the gate and the external ST both passed, and always into the `daily` release.
-Both can write one date's release and an upload replaces a same-name asset, so
-the release of a date holds whichever of the two published last: both write the
-plain `ScienceDiscovery-<date>-<platform>` names and no caller prefixes them.
-That is deliberate — the nightly is the daily build nobody had to ask for, and a
-Package dispatch is the hand-run that puts a fixed build in place of a night's
-bad one. A
-Nightly signs its macOS DMG on the schedule and on a dispatch that sets
-`sign-macos`; only an ad-hoc signed one publishes as `-mac-arm64-unsigned.dmg`,
-so the download table never shows an unsigned build under the signed name. Queue
+check for PRs and merge groups is `merge-gate`. All three mirror their packaged
+binaries to gitcode.com through `publish-gitcode.yml`, but only two of them write
+the daily table: a Package dispatch does it when it names `gitcode-tag: daily`, a
+scheduled Nightly always does it, and a Nightly dispatch does it when
+`push-to-gitcode` is set — in every case only after the gate and the external
+ST both passed. Both can write one date's release and an upload replaces a
+same-name asset, so the release of a date holds whichever of the two published
+last: both write the plain `ScienceDiscovery-<date>-<platform>` names and no
+caller prefixes them. That is deliberate — the nightly is the daily build nobody
+had to ask for, and a Package dispatch is the hand-run that puts a fixed build in
+place of a night's bad one.
+
+Release is the third caller and never touches that table. A **Release** dispatch
+with `push-to-gitcode` set publishes the version the gate built into a release
+tagged with that version, named `v<version> Release Note`, with assets named
+`ScienceDiscovery-<version>-<platform>`; the uploader proves every artifact
+records that one version before it renames anything, and the job only runs after
+the gate and the external ST both passed. A version tag push publishes nothing to
+gitcode.com by itself — both switches start off and only a dispatch can turn
+them on.
+
+A Nightly signs its macOS DMG on the schedule and on a dispatch that sets
+`sign-macos`; a Release dispatch signs when `sign-macos` is set (the L5 gate
+builds the installer for both, so the signed chain is one input away). Only an
+ad-hoc signed DMG publishes as `-mac-arm64-unsigned.dmg`, so the download table
+never shows an unsigned build under the signed name. Queue
 success merges automatically,
 without Environment approval or a final approval job.
 
