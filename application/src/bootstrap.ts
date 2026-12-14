@@ -27,6 +27,34 @@ import { payloadCompileEnv, unpackedBytecodeVerdict } from "../scripts/lib/pyc-b
 // @ts-expect-error — plain .mjs helper shared with scripts/start-stack.mjs (no .d.mts in scope)
 import { loadHyperbotConnectionEnv } from "../../scripts/lib/hyperbot-connection.mjs";
 import { CURRENT_SHELL_PLATFORM, pythonMinorFromPyvenvCfg, venvLayoutFor, type ShellPlatform, type VenvLayout } from "./shell-platform.ts";
+// Type-only: frozen-verify.ts is loaded with a dynamic `import()` inside
+// bootstrapPackaged so it never sits on the shell's module graph. `import
+// type` is erased at compile time, so the class below can name the problem
+// shape without dragging the verifier in.
+import type { FrozenVerifyProblem } from "./frozen-verify.ts";
+
+/**
+ * [2506] The frozen payload disagreed with its install manifest.
+ *
+ * bootstrapPackaged has always failed closed here (a modified payload must
+ * not be executed), but it threw a bare `Error` carrying only the first
+ * problem's path: callers could not tell this failure from any other
+ * bootstrap error, and the expected/actual sizes frozen-verify already
+ * measured never reached shell.log or the window.
+ */
+export class FrozenPayloadIntegrityError extends Error {
+  readonly problems: readonly FrozenVerifyProblem[];
+
+  constructor(problems: readonly FrozenVerifyProblem[]) {
+    const first = problems[0];
+    super(
+      `frozen payload integrity check FAILED: ${first?.kind} ${first?.path}`
+      + ` (${problems.length} problem${problems.length === 1 ? "" : "s"}); reinstall ScienceDiscovery.`,
+    );
+    this.name = "FrozenPayloadIntegrityError";
+    this.problems = problems;
+  }
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -923,11 +951,11 @@ export async function bootstrapPackaged(
       requireManifest: true,
     });
     if (!verdict.ok) {
-      // Hard error: a broken frozen rail cannot be worked around.
-      throw new Error(
-        `frozen payload integrity check FAILED: ${verdict.problems[0]?.kind} ${verdict.problems[0]?.path}`
-        + ` (${verdict.problems.length} problem${verdict.problems.length === 1 ? "" : "s"}); reinstall ScienceDiscovery.`,
-      );
+      // Hard error: a broken frozen rail cannot be worked around. The typed
+      // error (not a bare string match) is what lets the shell surface WHICH
+      // files drifted — issue #2506: the loading page hung because the throw
+      // carried no structure for the caller to render.
+      throw new FrozenPayloadIntegrityError(verdict.problems);
     }
   }
 

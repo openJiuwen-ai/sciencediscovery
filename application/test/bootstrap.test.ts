@@ -11,6 +11,7 @@ import { join, sep, dirname, posix } from "node:path";
 import {
   bootstrapPackaged, compileallArgs, copyTreeConcurrent, countBytecode, dirWritable, frozenExeName, needsUnpack, packagedEnv, packagedPaths,
   precompileTargets, readPayloadBytecodeManifest, rewriteEditablePth, rewritePyvenvHome, stampPath, treeHasPycache,
+  FrozenPayloadIntegrityError,
 } from "../src/bootstrap.ts";
 import { resolveRepoRoot } from "../src/config.ts";
 import { pythonMinorFromPyvenvCfg, venvLayoutFor } from "../src/shell-platform.ts";
@@ -1404,4 +1405,49 @@ test("[F11] a packaged payload with a manifest unpacks (the fixture contract is 
   assert.ok(existsSync(join(dataDir, "envs", "sd-services")), "the copy landed in the data dir");
   assert.ok(!lines.some((l) => l.includes("frozen payload integrity check FAILED")),
     "no integrity failure may be reported for a valid manifest; got: " + JSON.stringify(lines));
+});
+
+// --- [2506] the integrity failure is a STRUCTURED error -----------------------
+//
+// The gate always failed closed, but it threw a bare `Error` carrying only the
+// first path — so the shell could neither tell this failure from any other
+// bootstrap error nor show the sizes frozen-verify had already measured, and
+// the loading page hung (issue #2506). This pins the contract main.ts now
+// relies on: the typed error, every problem, and the untouched message prefix.
+
+test("[2506] an integrity failure throws FrozenPayloadIntegrityError with every problem", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-2506-integrity-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resources = await makePayloadFixture(root, 2, 2);
+  // Stage ONE frozen file under the root writeFrozenFixtureManifest walks,
+  // snapshot it, then grow it: the field report's exact shape (a reshipped .py
+  // whose size no longer matches the build-time manifest).
+  const frozen = join(resources, "envs-template", "frozen", "sd-services", "sd-services", "vendor", "puct");
+  await mkdir(frozen, { recursive: true });
+  const target = join(frozen, "sandbox.py");
+  await writeFile(target, "x".repeat(100), "utf8");
+  await writeFrozenFixtureManifest(resources);
+  await writeFile(target, "x".repeat(160), "utf8");
+
+  const dataDir = join(root, "data");
+  const lines: string[] = [];
+  await assert.rejects(
+    () => bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l), "win32"),
+    (error: unknown) => {
+      assert.ok(error instanceof FrozenPayloadIntegrityError, "the throw must be the typed error");
+      assert.equal(error.problems.length, 1);
+      assert.equal(error.problems[0].kind, "size");
+      assert.match(error.problems[0].path, /vendor\/puct\/sandbox\.py$/);
+      // The measured sizes must survive: this is what the banner prints.
+      assert.equal(error.problems[0].expected, 100);
+      assert.equal(error.problems[0].actual, 160);
+      // The message contract the gate has always had (existing tests + logs).
+      assert.match(error.message, /frozen payload integrity check FAILED: size /);
+      assert.match(error.message, /reinstall ScienceDiscovery\.$/);
+      return true;
+    },
+    "a modified payload must fail the gate with the typed error",
+  );
+  // Still nothing unpacked: the gate runs before any payload copy.
+  assert.equal(existsSync(join(dataDir, "envs")), false);
 });
