@@ -1284,7 +1284,7 @@ async function executeAgentRun(
     version,
   }));
   let scientificEnvironments: Environment[] | undefined;
-  if (runnerHealth?.scientificEnvs?.available) {
+  if (environmentToolsAvailable(runnerHealth)) {
     await syncScientificEnvironmentCatalog(store, runnerClient, provenanceRecorder);
     scientificEnvironments = store.listEnvironments();
   }
@@ -5056,6 +5056,22 @@ export async function streamStoredRunEvents(
 export interface ExecutionGovernance {
   /** True when the current execution provider is a real sandbox (Provider B/C). */
   sandboxed(): Promise<boolean>;
+}
+
+/**
+ * Whether the Agent should receive the environment catalog and its tools.
+ *
+ * Every session may use the managed environment, but external environments are
+ * usable on their own: a Runner whose managed base is not installed still
+ * reports `external.supported`, and that is exactly the deployment this feature
+ * targets. Gating on `available` alone hid `environment_list` and
+ * `environment_install` from the Agent in that case (#2252).
+ */
+export function environmentToolsAvailable(
+  health: { scientificEnvs?: { available?: boolean; external?: { supported?: boolean } } } | undefined,
+): boolean {
+  const scientific = health?.scientificEnvs;
+  return Boolean(scientific?.available || scientific?.external?.supported);
 }
 
 export async function streamAgentRun(
