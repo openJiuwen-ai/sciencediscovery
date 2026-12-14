@@ -392,6 +392,9 @@ export function composeSystemPrompt(
     ...(visibleToolNames ? { visibleToolNames } : {}),
     ...(options.disclosedToolNames ? { disclosedToolNames: options.disclosedToolNames } : {}),
     localRunnerAllowed: options.localRunnerAllowed,
+    ...(options.managedEnvironmentsAvailable !== undefined
+      ? { managedEnvironmentsAvailable: options.managedEnvironmentsAvailable }
+      : {}),
     ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
     ...(options.memoryGraphEnabled ? { memoryGraphEnabled: options.memoryGraphEnabled } : {}),
     ...(options.remoteRunners?.length ? { remoteRunners: options.remoteRunners.map((runner) => `${runner.runnerId}: ${runner.description || runner.hostAlias}`) } : {}),
