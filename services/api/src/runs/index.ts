@@ -21,7 +21,7 @@ export { ApiStatusError };
 import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js";
 import { createNativeAgent } from "../native-agent/index.js";
 import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
-import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox } from "./steer.js";
+import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
 import { createSessionTitleTool } from "./session-title-tool.js";
@@ -840,6 +840,13 @@ export interface EvolveTurnContext {
   sessionId: string;
 }
 
+/** A rejected steer stays in the transcript but not in the next run's prompt:
+ *  the client queues the same words, and replaying both would give the model
+ *  the instruction twice. */
+export function isSteerReplayable(message: ChatMessage): boolean {
+  return !(message.kind === "steer" && message.steerStatus === "rejected");
+}
+
 /**
  * Whether a Session holds a conversation — something a Skill could be distilled
  * from. Messages are the only evidence here: a cancelled wake run can leave
@@ -851,13 +858,6 @@ export interface EvolveTurnContext {
  * would otherwise look like it had history. `firstUserAuthoredMessage` draws the
  * same line for the research objective.
  */
-/** A rejected steer stays in the transcript but not in the next run's prompt:
- *  the client queues the same words, and replaying both would give the model
- *  the instruction twice. */
-export function isSteerReplayable(message: ChatMessage): boolean {
-  return !(message.kind === "steer" && message.steerStatus === "rejected");
-}
-
 export function hasConversation(messages: readonly ChatMessage[]): boolean {
   return messages.some((message) =>
     (message.role === "user" || message.role === "assistant")
@@ -4253,6 +4253,42 @@ export async function createNotificationRun(store: SessionStore, skillLibraryCat
     ...(resume ? { wakeAttempt: resume.attempt, wakeAfterRunId: resume.runId } : {}) });
 }
 
+/**
+ * Best-effort rejection notices for steers the run never delivered.
+ *
+ * A failed mark must not abort run teardown or tell the client to re-queue:
+ * the message stays replayable, so the next run carries it once. A failed
+ * notice after a successful mark is logged; the message is rejected and the
+ * next prompt skips it.
+ */
+export async function rejectUndeliveredSteers(
+  store: SessionStore,
+  sessionId: string,
+  runId: string,
+  entries: readonly SteerEntry[],
+): Promise<void> {
+  for (const entry of entries) {
+    try {
+      await store.markSteerRejected(sessionId, entry.message.id);
+      await publishRunEvent(store, sessionId, runId, {
+        content: entry.message.content,
+        messageId: entry.message.id,
+        reason: "run_ended",
+        type: "run.steer.rejected",
+      });
+    } catch (steerError) {
+      // The run still owes its terminal status even when this notice cannot be
+      // written; the message itself is already persisted.
+      runLog.warn("run_steer_rejection_unpublished", {
+        errorMessage: shortErrorMessage(runFailureMessage(steerError)),
+        messageId: entry.message.id,
+        runId,
+        sessionId,
+      });
+    }
+  }
+}
+
 export function scheduleSessionRuns(
   store: SessionStore,
   runnerClient: RunnerClient,
@@ -4514,26 +4550,7 @@ export function scheduleSessionRuns(
           // model request is not part of the turn. Tell the client so it can
           // queue the same text as a normal next turn; the message itself is
           // already persisted and stays in the transcript.
-          for (const entry of releaseSteerInbox(next.id)) {
-            await store.markSteerRejected(sessionId, entry.message.id);
-            try {
-              await publishRunEvent(store, sessionId, next.id, {
-                content: entry.message.content,
-                messageId: entry.message.id,
-                reason: "run_ended",
-                type: "run.steer.rejected",
-              });
-            } catch (steerError) {
-              // The run still owes its terminal status even when this notice
-              // cannot be written; the message itself is already persisted.
-              runLog.warn("run_steer_rejection_unpublished", {
-                errorMessage: shortErrorMessage(runFailureMessage(steerError)),
-                messageId: entry.message.id,
-                runId: next.id,
-                sessionId,
-              });
-            }
-          }
+          await rejectUndeliveredSteers(store, sessionId, next.id, releaseSteerInbox(next.id));
           // The run parked for a configuration decision is the only non-terminal
           // exit from this loop. Read the checkpoint committed during execution
           // so the record names the request the user has to decide.
