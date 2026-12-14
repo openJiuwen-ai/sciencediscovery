@@ -2447,12 +2447,20 @@ test("health keeps egress available for a deep data directory when the socket di
 
 // --- External environments (#2252, PR1) ---------------------------------
 
-async function externalServerFixture(context: { after: (callback: () => Promise<void>) => void }) {
+async function externalServerFixture(
+  context: { after: (callback: () => Promise<void>) => void },
+  options: { baseOutsidePrefix?: boolean } = {},
+) {
   const { dataDir, workspaceRoot } = await workspaceFixture(context);
   const prefix = resolve(dataDir, "external", "envs", "sci");
   await mkdir(resolve(prefix, "bin"), { recursive: true });
   const interpreter = resolve(prefix, "bin", "python");
-  await writeFile(interpreter, [
+  // A normal venv keeps the stub inside the prefix; the base-outside variant
+  // has a link into a runtime tree the sandbox must mount too (#2252).
+  const base = resolve(dataDir, "external", "base-runtime");
+  const stub = options.baseOutsidePrefix ? resolve(base, "bin", "python3.12") : interpreter;
+  await mkdir(dirname(stub), { recursive: true });
+  await writeFile(stub, [
     "#!/bin/sh",
     "if [ \"$#\" -eq 2 ] && [ \"$1\" = \"-I\" ] && [ \"$2\" = \"-\" ]; then echo external-python-marker; exit 0; fi",
     "case \"$*\" in",
@@ -2468,8 +2476,9 @@ async function externalServerFixture(context: { after: (callback: () => Promise<
     "esac",
     "",
   ].join("\n"));
-  await chmod(interpreter, 0o755);
-  await writeFile(resolve(prefix, "pyvenv.cfg"), "home = /usr/bin\n");
+  await chmod(stub, 0o755);
+  if (options.baseOutsidePrefix) await symlink(stub, interpreter);
+  await writeFile(resolve(prefix, "pyvenv.cfg"), options.baseOutsidePrefix ? `home = ${resolve(base, "bin")}\n` : "home = /usr/bin\n");
   const store = new EnvironmentStore({
     allowedChannels: ["conda-forge"],
     bwrapPath: config(dataDir).bwrapPath,
@@ -2486,6 +2495,48 @@ async function externalServerFixture(context: { after: (callback: () => Promise<
   const headers = { authorization: "Bearer runner-test-token", "content-type": "application/json" };
   return { dataDir, headers, interpreter, origin, prefix, store, workspaceRoot };
 }
+
+test("an external execution follows a venv link into its base runtime", async (context) => {
+  const fixture = await externalServerFixture(context, { baseOutsidePrefix: true });
+  const validation = await (await fetch(`${fixture.origin}/environments/validate-external`, {
+    body: JSON.stringify({ interpreterPath: fixture.prefix }),
+    headers: fixture.headers,
+    method: "POST",
+  })).json() as import("@sciencediscovery/schema").ExternalEnvironmentValidationResult;
+  assert.equal(validation.status, "valid", validation.error ?? "");
+
+  const createdResponse = await fetch(`${fixture.origin}/environments`, {
+    body: JSON.stringify({ interpreterPath: fixture.interpreter, kind: "external", language: "python", name: "sci" }),
+    headers: fixture.headers,
+    method: "POST",
+  });
+  const created = await createdResponse.json() as import("@sciencediscovery/schema").Environment;
+  assert.equal(createdResponse.status, 201);
+
+  const shell = await fetch(`${fixture.origin}/execute-shell`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "python -c 'print(\"external-marker\")'",
+    environmentId: created.id,
+    executionId: "external-base-shell",
+    permissionEpoch: { ...epoch(), environmentRevisionId: created.currentRevisionId },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const shellText = await shell.text();
+  assert.equal(shell.status, 200, shellText);
+  assert.match((JSON.parse(shellText) as ShellExecutionResult).stdout, /external-marker/);
+
+  const python = await fetch(`${fixture.origin}/execute`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "print('host-python-ran')",
+    environmentRevisionId: created.currentRevisionId,
+    executionId: "external-base-python",
+    permissionEpoch: { ...epoch(), environmentRevisionId: created.currentRevisionId },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const pythonText = await python.text();
+  assert.equal(python.status, 200, pythonText);
+  assert.match((JSON.parse(pythonText) as PythonExecutionResult).stdout, /external-python-marker/);
+});
 
 test("Runner exposes, validates and executes an external environment without a managed starter", async (context) => {
   const fixture = await externalServerFixture(context);
