@@ -21,6 +21,8 @@ async function read<T>(response: Response, status = 200) {
   return await response.json() as T;
 }
 
+// Artifact materialization is a deferred tool: the model discovers it first,
+// then the planned call runs. The fixture's discovery seam emits that turn.
 async function tools(f: Fixture, ...calls: Tool[]) {
   const firstRequest = f.modelRequests.length;
   f.planned.push(...calls);
@@ -149,7 +151,7 @@ test("an unavailable version gives the model an explicit error and a later valid
 });
 
 test("materializing an immutable sibling artifact publishes exact bytes with a provenance link retained across restart", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await nativeArtifactFixture(t, {}, undefined, undefined, { discoverDeferredTools: true });
   const source = await sibling(f);
   const text = "Reference 替代\r\n";
   const item = await published(f, source.id, "reference.md", new Blob([text], { type: "text/markdown" }));
@@ -169,7 +171,7 @@ test("materializing an immutable sibling artifact publishes exact bytes with a p
 });
 
 test("reusing an identical materialized file preserves its exact stored content hash and modification time", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await nativeArtifactFixture(t, {}, undefined, undefined, { discoverDeferredTools: true });
   const source = await sibling(f);
   const item = await published(f, source.id, "repeatable.md", new Blob(["repeatable input"], { type: "text/markdown" }));
   const path = "repeat.md";
@@ -184,7 +186,7 @@ test("reusing an identical materialized file preserves its exact stored content 
 });
 
 test("a conflicting materialization preserves the user's existing file and permits a later copy to a free destination", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await nativeArtifactFixture(t, {}, undefined, undefined, { discoverDeferredTools: true });
   const source = await sibling(f);
   const item = await published(f, source.id, "proposed.md", new Blob(["Version from upstream"], { type: "text/markdown" }));
   const kept = await f.upload("keep.md", "User retained original");
@@ -199,7 +201,7 @@ test("a conflicting materialization preserves the user's existing file and permi
 });
 
 test("the Agent can copy binary artifact bytes without inlining those bytes into its next model request", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await nativeArtifactFixture(t, {}, undefined, undefined, { discoverDeferredTools: true });
   const source = await sibling(f);
   const bytes = Uint8Array.from([0, 254, 0, 13, 6, 97]);
   const item = await published(f, source.id, "source.bin", new Blob([bytes], { type: "application/octet-stream" }));
