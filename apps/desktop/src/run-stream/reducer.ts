@@ -53,6 +53,12 @@ const DEFERRED_EVENT_TYPES: ReadonlySet<string> = new Set([
   // tool / fallback path already surfaces the useful fact when it matters.
   "mcp.readiness",
   "skill.fallback",
+  // A deferred tool's schema was handed to the model inside a rejection
+  // (#2538). It is a capability observation kept for audit, not a transcript
+  // surface: `model.input` already reports the disclosure through
+  // `disclosedToolCount`, and the rejected call keeps its own card, so counting
+  // the record would only leave a permanent "1 event this build cannot draw".
+  "tool.schema_disclosed",
   "plan.updated",
   "remote_job.proposed",
   "reviewer_checkpoint.updated",

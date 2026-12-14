@@ -426,6 +426,27 @@ test("a deferred event type does not count as unknown", () => {
   assert.equal(state.unknownEvents, 0);
 });
 
+test("a disclosed deferred tool schema is understood, not an unknown event", () => {
+  // #2538: Hyperbot writes one record each time it hands a deferred tool's
+  // schema to the model inside a rejection. It is a capability audit record,
+  // not a transcript surface: `model.input` already reports it through
+  // disclosedToolCount and the rejected call keeps its own card, so counting
+  // it would leave a permanent "1 event this build cannot draw" note.
+  const state = reduceRunStream(
+    emptyRunStream(),
+    {
+      agentId: "main",
+      schemaBytes: 128,
+      toolCallId: "call-1",
+      toolName: "read_skill",
+      type: "tool.schema_disclosed",
+    } as RunStreamEvent,
+    7,
+  );
+  assert.equal(state.unknownEvents, 0);
+  assert.equal(state.lastSequence, 7, "the reconnect cursor still moves past it");
+});
+
 test("a persisted model.usage record is not an event this build cannot draw", () => {
   // #1109 writes one record per model turn into the main stream so a run's
   // spend can be recomputed from it. The transcript shows tokens through the
