@@ -6380,6 +6380,16 @@ export class SessionStore {
    * transcript renders [alias] tokens as clickable chips the same way the
    * report Artifact preview does. Persists immediately so chips survive
    * reloads. No-op when the message is gone or already carries references. */
+  /** Mark a steer that no model request carried. It remains in the
+   *  transcript, but the next run's prompt must not replay it: the client
+   *  queues the same words, and both copies would reach the model. */
+  async markSteerRejected(sessionId: string, messageId: string): Promise<void> {
+    await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (message?.kind === "steer" && message.steerStatus === undefined) message.steerStatus = "rejected";
+    });
+  }
+
   async updateMessageReferences(sessionId: string, messageId: string, references: ComposerReference[]): Promise<void> {
     if (!references.length) return;
     await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => {

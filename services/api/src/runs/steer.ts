@@ -39,11 +39,25 @@ export interface SteerControl {
 
 export class SteerInbox implements SteerControl {
   private readonly entries = new Map<string, SteerEntry>();
+  private closed = false;
 
   constructor(private readonly onApplied: (messages: readonly ChatMessage[]) => void) {}
 
-  push(message: ChatMessage): void {
+  /** `false` means the run has ended: the caller must not claim delivery. */
+  push(message: ChatMessage): boolean {
+    if (this.closed) return false;
     this.entries.set(message.id, { message });
+    return true;
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  /** Stop accepting steers and return the ones no model request carried. */
+  close(): readonly SteerEntry[] {
+    this.closed = true;
+    return this.pending();
   }
 
   all(): readonly SteerEntry[] {
@@ -86,5 +100,5 @@ export function releaseSteerInbox(runId: string): readonly SteerEntry[] {
   const inbox = liveInboxes.get(runId);
   if (inbox === undefined) return [];
   liveInboxes.delete(runId);
-  return inbox.pending();
+  return inbox.close();
 }

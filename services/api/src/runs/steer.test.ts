@@ -13,13 +13,16 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { ChatMessage, SessionRun } from "@sciencediscovery/schema";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ApiStatusError } from "../http/api-status-error.js";
-import type { SessionStore } from "../store.js";
-import { steerSessionRun } from "./index.js";
+import { SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
+import { isSteerReplayable, steerSessionRun } from "./index.js";
 import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox } from "./steer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -63,18 +66,31 @@ test("releasing an inbox stops accepting it and returns the undelivered steers",
   assert.equal(getSteerInbox("run-release"), undefined);
 });
 
-function fakeStore(run: Partial<SessionRun>, options: { archived?: boolean; pendingPermission?: boolean } = {}) {
+function fakeStore(run: Partial<SessionRun>, options: {
+  archived?: boolean;
+  closeInboxOnAppend?: boolean;
+  pendingPermission?: boolean;
+} = {}) {
   const appended: unknown[][] = [];
   const published: unknown[] = [];
+  const rejected: string[] = [];
+  const session = { archivedAt: options.archived ? "2026-12-14T00:00:00.000Z" : undefined };
   const store = {
     dataDir: "/tmp/steer-test",
-    assertSessionWritable: () => ({ archivedAt: options.archived ? "2026-12-14T00:00:00.000Z" : undefined }),
+    getSession: () => session,
+    assertSessionWritable: () => {
+      // The real store throws this bare 409 for an archived Session; the route
+      // must answer its own coded refusal before reaching it.
+      if (options.archived) throw new SessionStoreHttpError("Session is archived and read-only", 409);
+      return session;
+    },
     getSessionRun: async () => ({ id: "run-1", sessionId: "session-1", status: "running", ...run }),
     listPermissionRequests: () => options.pendingPermission
       ? [{ id: "permission-1", state: "pending", sessionId: "session-1" }]
       : [],
     appendMessage: async (...args: unknown[]) => {
       appended.push(args);
+      if (options.closeInboxOnAppend) releaseSteerInbox("run-1");
       return {
         content: String(args[2]),
         createdAt: new Date().toISOString(),
@@ -88,8 +104,11 @@ function fakeStore(run: Partial<SessionRun>, options: { archived?: boolean; pend
       published.push(event);
       return { createdAt: new Date().toISOString(), event, runId, sequence: 1, sessionId };
     },
+    markSteerRejected: async (_sessionId: string, messageId: string) => {
+      rejected.push(messageId);
+    },
   };
-  return { store: store as unknown as SessionStore, appended, published };
+  return { appended, published, rejected, store: store as unknown as SteerStore };
 }
 
 test("a steer is persisted, put on the run stream, and handed to the live inbox", async () => {
@@ -142,8 +161,57 @@ test("a steer is refused when the executor has no live inbox", async () => {
   assert.equal((failure.details as { reason?: string } | undefined)?.reason, "unsupported_backend");
 });
 
-test("a steer is refused when empty or too long", async () => {
+test("a steer is refused when empty", async () => {
   const { store } = fakeStore({});
   assert.equal((await refusal(steerSessionRun(store, "session-1", "run-1", "  "))).code, "STEER_INVALID");
-  assert.equal((await refusal(steerSessionRun(store, "session-1", "run-1", "x".repeat(2_001)))).code, "STEER_INVALID");
+});
+
+test("a long steer is accepted: the route has no arbitrary input ceiling", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const { store } = fakeStore({});
+  try {
+    const text = "x".repeat(5_000);
+    const persisted = await steerSessionRun(store, "session-1", "run-1", text);
+    assert.equal(persisted.content.length, 5_000);
+  } finally {
+    releaseSteerInbox("run-1");
+  }
+});
+
+test("a steer is refused when the inbox closes while the message is written", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const { rejected, store, published } = fakeStore({}, { closeInboxOnAppend: true });
+  const failure = await refusal(steerSessionRun(store, "session-1", "run-1", "late steer"));
+  assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+  assert.equal((failure.details as { reason?: string } | undefined)?.reason, "not_deliverable");
+  assert.deepEqual(rejected, ["steer-message"]);
+  assert.deepEqual(published, [], "a rejected steer is not announced as steered");
+});
+
+test("a real archived store answers the stable STEER_NOT_ACCEPTED reason", async () => {
+  const root = await mkdtemp(join(tmpdir(), "steer-store-"));
+  const store = new SessionStore(root);
+  await store.load();
+  try {
+    const project = await store.createProject("Steer store");
+    const session = await store.createSession(project.id, "Archived", {}, {}, { allowUnconfiguredModel: true });
+    await store.archiveSession(session.id);
+    const failure = await refusal(steerSessionRun(store, session.id, "run-1", "steer"));
+    assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "session_read_only");
+  } finally {
+    store.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("a rejected steer is not replayed into the next run's prompt", () => {
+  const rejected = { ...message("steer-1"), kind: "steer" as const, steerStatus: "rejected" as const };
+  const delivered = { ...message("steer-2"), kind: "steer" as const };
+  const question = { ...message("question"), kind: "message" as const };
+  assert.equal(isSteerReplayable(rejected), false);
+  assert.equal(isSteerReplayable(delivered), true);
+  assert.equal(isSteerReplayable(question), true);
 });
