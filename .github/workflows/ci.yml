@@ -1201,6 +1201,7 @@ jobs:
         env:
           SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+          SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
         run: |
           set -euo pipefail
           BINARY="$(ls dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }} | head -1)"

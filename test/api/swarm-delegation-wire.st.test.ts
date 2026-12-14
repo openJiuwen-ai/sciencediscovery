@@ -58,7 +58,8 @@ async function setup(t: TestContext, scenario: string, childReplies: Reply[], pa
     const messages = body.messages as ModelMessage[] | undefined;
     const user = messages?.findLast(message => message.role === "user")?.content;
     if (!messages || typeof user !== "string" || body.stream === false) return false;
-    if (user.includes(childPrompt) && user.includes("Workspace ID:")) {
+    if (messages.some(message => message.role === "user" && typeof message.content === "string"
+      && message.content.includes(childPrompt) && message.content.includes("Workspace ID:"))) {
       const tools = (body.tools as Array<{ function: { name: string } }> | undefined)?.map(tool => tool.function.name) ?? [];
       const reply = childReplies[childTurns.length];
       childTurns.push({ messages, tools });
@@ -108,7 +109,7 @@ test("a Swarm delegate's valid structured result reaches the parent model and th
 
 test("a Swarm delegate's schema-invalid JSON reaches the parent as validation feedback and retains its original output", async t => {
   const faulty = '{"measurement":"7.25","unit":"mL"}';
-  const f = await setup(t, "structured-refusal", [faulty], { brief: structured });
+  const f = await setup(t, "structured-refusal", [faulty, faulty, faulty], { brief: structured });
   const receipt = await f.finish(await f.begin());
   assert.equal(receipt.resultValidation?.status, "failed");
   assert.match(JSON.stringify(receipt.resultValidation), /measurement/);
@@ -121,7 +122,7 @@ test("a Swarm delegate's schema-invalid JSON reaches the parent as validation fe
 
 test("a JSON array from the actual Swarm child is rejected before object schema validation", async t => {
   const array = '[{"measurement":7.25,"unit":"mL"}]';
-  const f = await setup(t, "structured-array", [array], { brief: structured });
+  const f = await setup(t, "structured-array", [array, array, array], { brief: structured });
   const receipt = await f.finish(await f.begin());
   assert.equal(receipt.resultValidation?.status, "failed");
   assert.deepEqual(receipt.resultValidation?.errors, ["Subagent final text must be a single JSON object"]);
@@ -324,14 +325,22 @@ test("surrounding whitespace in a Swarm delegate's JSON reply does not alter the
   assert.deepEqual((await f.children())[0]?.structuredResult, value);
 });
 
-test("a fenced JSON response is kept as raw Swarm delegate output and never substituted for the required single object", async t => {
-  const fenced = ["```json", '{"measurement":7.25,"unit":"mL"}', "```"].join("\n");
-  const f = await setup(t, "structured-fence", [fenced], { brief: structured });
-  const receipt = await f.finish(await f.begin());
+test("standalone fenced JSON passes validation while prose-wrapped fenced JSON is kept raw and never extracted", async t => {
+  const value = { measurement: 7.25, unit: "mL" };
+  const fenced = ["```json", JSON.stringify(value), "```"].join("\n");
+  const passed = await setup(t, "structured-fence-pass", [fenced], { brief: structured });
+  const passedReceipt = await passed.finish(await passed.begin());
+  assert.equal(passedReceipt.resultValidation?.status, "passed");
+  assert.deepEqual(passedReceipt.structuredResult, value);
+  assert.equal(passedReceipt.rawStructuredResult, undefined);
+
+  const withProse = ["Measurement summary:", fenced].join("\n");
+  const rejected = await setup(t, "structured-fence-prose", [withProse, withProse, withProse], { brief: structured });
+  const receipt = await rejected.finish(await rejected.begin());
   assert.equal(receipt.resultValidation?.status, "failed");
-  assert.equal(receipt.rawStructuredResult, fenced);
+  assert.equal(receipt.rawStructuredResult, withProse);
   assert.equal(receipt.structuredResult, undefined);
-  assert.equal((await f.children())[0]?.rawStructuredResult, fenced);
+  assert.equal((await rejected.children())[0]?.rawStructuredResult, withProse);
 });
 
 test("cancelling the parent Swarm run also settles its live child without accepting the delayed reply", async t => {

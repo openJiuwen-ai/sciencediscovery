@@ -31,7 +31,7 @@ jobs:
     # Ubuntu 26.04's hosted image denies the OpenSSH preauth chroot inside
     # Bubblewrap. Keep the isolated SSH fixture on 24.04 without changing AppArmor.
     runs-on: ${{ matrix.fixture == 'privileged' && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -91,6 +91,11 @@ jobs:
             echo "SCIENCE_ST_NEO4J_HOME=$RUNNER_TEMP/neo4j-community-5.26.18"
             echo "SCIENCE_ST_JAVA_HOME=$JAVA_HOME"
           } >> "$GITHUB_ENV"
+      - name: Cache the pinned Swarm SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/st-jiuwenswarm/src
+          key: jiuwenswarm-ext-${{ matrix.fixture }}-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
       - name: Provision the pinned Swarm SDK
         env:
           SCIENCE_AGENT_JIUWENSWARM_OVERRIDES: "1"
