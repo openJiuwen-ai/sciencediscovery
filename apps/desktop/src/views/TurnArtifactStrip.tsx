@@ -47,6 +47,8 @@ import { memo } from "react";
 import type { ScientificArtifactKind } from "@sciencediscovery/schema";
 
 import type { FileKind } from "../app/turn-files.js";
+import { attachmentKind } from "../app/attachments.js";
+import { FileBadge } from "./FileBadge.js";
 
 import { formatBytes } from "../app/format-bytes.js";
 import type { TurnArtifact, TurnArtifacts } from "../app/turn-artifacts.js";
@@ -129,7 +131,9 @@ function Card({ onPreviewArtifact, row }: { onPreviewArtifact?: (row: TurnArtifa
   const name = row.artifact.title?.trim() || fileName(row);
   const meta = [t.kinds[row.artifact.kind], t.version(row.version.version), formatBytes(row.version.content.size)].join(" · ");
   // The sentence the model wrote when it declared the file says more about it
-  // than its kind and size do; where it wrote none, the facts stand.
+  // than its kind and size do; where it wrote none, the facts stand. The
+  // version stays on the card rather than only in the label, because the card
+  // is what names which revision it opens (#2392).
   const description = row.artifact.description?.trim() || meta;
   return (
     <button
@@ -140,15 +144,20 @@ function Card({ onPreviewArtifact, row }: { onPreviewArtifact?: (row: TurnArtifa
       title={`${name} · ${meta}`}
       type="button"
     >
-      <span aria-hidden="true" className={`turn-artifact-icon is-${row.artifact.kind}`}>
-        <KindIcon kind={row.artifact.kind} />
-      </span>
+      {attachmentKind(fileName(row)) === "markdown" ? (
+        <img alt="" aria-hidden="true" className="file-badge" src={new URL("../assets/icons/markdown-artifact.svg", import.meta.url).href} />
+      ) : <FileBadge kind={attachmentKind(fileName(row))} />}
       <span className="turn-artifact-text">
         <span className="turn-artifact-name">{name}</span>
         <span className="turn-artifact-meta">
           {row.updated ? <span className="turn-artifact-badge">{t.updated}</span> : null}
           <span className="turn-artifact-facts">{description}</span>
         </span>
+      </span>
+      <span aria-hidden="true" className="turn-artifact-chev">
+        <svg fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="16">
+          <path d="m9 6 6 6-6 6" />
+        </svg>
       </span>
     </button>
   );

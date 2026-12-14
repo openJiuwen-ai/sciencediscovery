@@ -987,6 +987,9 @@ export const AssistantTurns = memo(function AssistantTurns({
     : answer !== undefined && finalBody !== undefined
       ? { ...answer, content: finalBody, truncated: false }
       : answer;
+  // The reply's own actions close the turn under the files it handed over, so
+  // they are drawn once, after the artifact cards (#2392).
+  const reply = shown === undefined ? (showFinal ? finalBody : undefined) : shown.content;
   const decide = (request: PermissionRequest, decision: PermissionDecision) => {
     // An `allow_matching` answer decides every pending sibling, and it does so
     // server-side — recording the group key locks those cards in the same tick
@@ -1049,7 +1052,6 @@ export const AssistantTurns = memo(function AssistantTurns({
         {stalled}
         <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
         <RunDuration run={run} />
-        {!live && usage ? <div className="answer-tools">{usage}</div> : null}
         {run.terminal ? (
           <TurnArtifactStrip
             artifacts={artifacts}
@@ -1057,6 +1059,7 @@ export const AssistantTurns = memo(function AssistantTurns({
             onOpenArtifactPanel={onOpenArtifactPanel}
           />
         ) : null}
+        {!live && usage ? <div className="answer-tools">{usage}</div> : null}
         <AutoAuthorizedStrip entries={run.autoAuthorizedActions} />
         <PendingCards asked={asked} context={tools} requests={pending} />
         <RefusedPermissionRow requests={refused} />
@@ -1096,24 +1099,21 @@ export const AssistantTurns = memo(function AssistantTurns({
           {stalled}
           {shown === undefined ? null : (
             <AnswerBlock
-              actions={!live}
+              actions={false}
               answered={answered}
               content={shown.content}
-              onBranch={onBranch}
               live={live && !shown.settled}
               onReferenceClick={onReferenceClick}
               references={citations}
               truncated={shown.truncated}
-              usage={usage}
               workspaceMedia={workspaceMedia}
             />
           )}
           {showFinal ? (
             <AnswerBlock
-              actions
+              actions={false}
               answered={answered}
               content={finalBody}
-              usage={usage}
               onBranch={onBranch}
               onReferenceClick={onReferenceClick}
               references={citations}
@@ -1124,16 +1124,28 @@ export const AssistantTurns = memo(function AssistantTurns({
               per-execution line and Auto decisions share one summary. */}
           <AutoAuthorizedStrip entries={run.autoAuthorizedActions} />
         </div>
+        {!live && shown === undefined && !showFinal && usage ? <div className="answer-tools">{usage}</div> : null}
+        {/* What ended the run, then the files it wrote, then the whole
+            workspace: a stopped run names its files between the word that says
+            it stopped and the listing the run's line closes with. The line sits
+            inside the message so a reader that selects the message's own
+            controls finds them where they are drawn (#2392). */}
+        <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
+        {/* The artifacts the turn chose to hand over come after the files it
+            wrote, and the reply's own actions close the turn under them. */}
+        {(run.terminal && artifacts) || (!live && reply !== undefined) ? (
+          <div className="turn-artifact-footer">
+            {run.terminal ? (
+              <TurnArtifactStrip
+                artifacts={artifacts}
+                onPreviewArtifact={onPreviewArtifact}
+                onOpenArtifactPanel={onOpenArtifactPanel}
+              />
+            ) : null}
+            {!live && reply !== undefined ? <AnswerTools content={reply} onBranch={onBranch} usage={usage} /> : null}
+          </div>
+        ) : null}
       </div>
-      <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
-      {!live && shown === undefined && !showFinal && usage ? <div className="answer-tools">{usage}</div> : null}
-      {run.terminal ? (
-        <TurnArtifactStrip
-          artifacts={artifacts}
-          onPreviewArtifact={onPreviewArtifact}
-          onOpenArtifactPanel={onOpenArtifactPanel}
-        />
-      ) : null}
       <PendingCards asked={asked} context={tools} requests={pending} />
       <RefusedPermissionRow requests={refused} />
     </>
