@@ -36,6 +36,25 @@ test("[2506] the summary counts every kind but names at most three paths", () =>
   assert.match(text, /sandbox\.py（期望 15\.8 KB，实际 16\.7 KB）/);
 });
 
+test("[2506 F1] a drift smaller than the rounding step still shows two different sizes", () => {
+  // The field report's two 10 KB+ rows: 12786→12828 and 27710→27752 both
+  // collapse to one decimal (12.5 KB and 27.1 KB on each side), which would
+  // read as "no difference" inside a banner that claims 大小不符.
+  assert.equal(
+    describeProblem({ path: "program.cpython-312.pyc", kind: "size", expected: 12786, actual: 12828 }),
+    "program.cpython-312.pyc（期望 12786 B，实际 12828 B）",
+  );
+  assert.equal(
+    describeProblem({ path: "search.cpython-312.pyc", kind: "size", expected: 27710, actual: 27752 }),
+    "search.cpython-312.pyc（期望 27710 B，实际 27752 B）",
+  );
+  // A drift wide enough to survive rounding keeps the compact form.
+  assert.equal(
+    describeProblem({ path: "big.bin", kind: "size", expected: 1048576, actual: 2097152 }),
+    "big.bin（期望 1.0 MB，实际 2.0 MB）",
+  );
+});
+
 test("[2506] mixed kinds keep their own labels and order", () => {
   const text = summarizeIntegrityProblems([
     { path: "x", kind: "size", expected: 1, actual: 2 },
@@ -49,6 +68,10 @@ test("[2506] an integrity failure tells the user to reinstall, not to retry", ()
   const text = startupFailureText({ name: "FrozenPayloadIntegrityError", message: "frozen payload integrity check FAILED: size x", problems: fieldProblems });
   assert.match(text, /^安装文件校验未通过：5 个文件与安装清单不一致/);
   assert.match(text, /请重新安装 ScienceDiscovery/);
+  // [2506 F4] The log keeps a bounded detail list, so the copy must not
+  // promise a complete one.
+  assert.match(text, /最多记录前 50 条/);
+  assert.doesNotMatch(text, /完整清单/);
   assert.doesNotMatch(text, /点「重试」/);
 });
 
@@ -70,7 +93,7 @@ test("[2506] shell.log detail lists paths per line and caps the dump", () => {
   const many = Array.from({ length: 60 }, (_, i) => ({ path: `f${i}`, kind: "size", expected: 1, actual: 2 }));
   const capped = startupFailureLogLines({ problems: many });
   assert.equal(capped.length, 51); // 50 entries + the "… more" marker
-  assert.match(capped.at(-1)!, /more problem\(s\)$/);
+  assert.match(capped.at(-1)!, /60 total, 50 listed$/);
 
   // No problems → nothing extra to log.
   assert.deepEqual(startupFailureLogLines(new Error("plain")), []);

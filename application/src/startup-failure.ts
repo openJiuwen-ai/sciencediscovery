@@ -32,6 +32,9 @@ export interface StartupFailureProblem {
 /** How many concrete paths the banner names before it switches to a count. */
 const SAMPLE_LIMIT = 3;
 
+/** How many per-file lines the log detail carries; the banner says so. */
+export const LOG_DETAIL_LIMIT = 50;
+
 /** Kind → the words a user can act on ("大小不符" beats "size"). */
 const KIND_LABELS: Record<string, string> = {
   size: "大小不符",
@@ -54,7 +57,17 @@ function formatBytes(n: number): string {
 export function describeProblem(problem: StartupFailureProblem): string {
   const { path, kind, expected, actual } = problem;
   if (kind === "size" && typeof expected === "number" && typeof actual === "number") {
-    return `${path}（期望 ${formatBytes(expected)}，实际 ${formatBytes(actual)}）`;
+    // [2506 F1] Above 10 KB formatBytes rounds to one decimal, so a drift
+    // smaller than the rounding step (the field report's 12786 → 12828 and
+    // 27710 → 27752) would print the SAME string on both sides — a banner
+    // that says "大小不符" while showing equal sizes reads as broken. When
+    // the two renderings collapse, fall back to exact bytes for this pair.
+    const shownExpected = formatBytes(expected);
+    const shownActual = formatBytes(actual);
+    const [expectedText, actualText] = shownExpected === shownActual
+      ? [`${expected} B`, `${actual} B`]
+      : [shownExpected, shownActual];
+    return `${path}（期望 ${expectedText}，实际 ${actualText}）`;
   }
   return path;
 }
@@ -86,8 +99,11 @@ export function summarizeIntegrityProblems(
 export function startupFailureText(err: unknown): string {
   const problems = (err as { problems?: unknown } | null | undefined)?.problems;
   if (Array.isArray(problems) && problems.length > 0) {
+    // [2506 F4] Do not promise the "complete" list: startupFailureLogLines
+    // writes at most 50 entries (a 14k-file payload must not bloat shell.log),
+    // so the copy names that bound instead of overclaiming.
     return `安装文件校验未通过：${summarizeIntegrityProblems(problems as StartupFailureProblem[])}。`
-      + "请重新安装 ScienceDiscovery；点「打开日志」可查看完整清单。";
+      + `请重新安装 ScienceDiscovery；点「打开日志」可查看明细（最多记录前 ${LOG_DETAIL_LIMIT} 条）。`;
   }
   const message = err instanceof Error ? err.message : String(err);
   const trimmed = message.length > 240 ? `${message.slice(0, 240)}…` : message;
@@ -95,7 +111,7 @@ export function startupFailureText(err: unknown): string {
 }
 
 /** Full per-file detail for shell.log (bounded — the banner stays short). */
-export function startupFailureLogLines(err: unknown, limit: number = 50): string[] {
+export function startupFailureLogLines(err: unknown, limit: number = LOG_DETAIL_LIMIT): string[] {
   const problems = (err as { problems?: unknown } | null | undefined)?.problems;
   if (!Array.isArray(problems) || problems.length === 0) return [];
   const shown = (problems as StartupFailureProblem[]).slice(0, limit).map((p) => {
@@ -105,6 +121,6 @@ export function startupFailureLogLines(err: unknown, limit: number = 50): string
     return `  ${p.kind} ${p.path}${detail}`;
   });
   const rest = problems.length - shown.length;
-  if (rest > 0) shown.push(`  … ${rest} more problem(s)`);
+  if (rest > 0) shown.push(`  … ${rest} more problem(s) — ${problems.length} total, ${shown.length} listed`);
   return shown;
 }

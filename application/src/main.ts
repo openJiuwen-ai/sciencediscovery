@@ -1186,6 +1186,36 @@ ipcMain.handle("sd-shell:build-identity", () => buildIdentity(
   { appVersion: app.getVersion(), platform: process.platform },
 ));
 
+// One-click access to the shell log (first-run failures were undiagnosable
+// without it). Opens <install>\logs in packaged builds — shell.log and
+// install-diagnostics.log live there together. Service logs stay under
+// <dataDir>\logs.
+//
+// [2506] Registered at MODULE scope, not inside registerWizardIpc(): the
+// loading page shows this button on every "error" stage (preload.ts exposes
+// wizard.openLogs on every page), and the daily branch never calls
+// registerWizardIpc — so the integrity banner's "打开日志" was an inert
+// channel on exactly the failing start it was written for.
+ipcMain.handle("sd-shell:wizard-open-logs", async () => {
+  const dir = shellLogDir();
+  mkdirSync(dir, { recursive: true });
+  // openPath failures are silent (returns an error string instead of
+  // throwing), which once left a tester with zero feedback after clicking
+  // the open-logs button. Surface them: the message names the folder so
+  // the tester can still reach it by hand.
+  const err = await electronShell.openPath(dir);
+  if (err) {
+    log(`open logs folder FAILED: ${dir} (${err})`);
+    dialog.showErrorBox(
+      "打开日志失败",
+      `无法打开日志目录：\n${dir}\n\n${err}\n\n可手动打开上述路径查看 shell.log 与 install-diagnostics.log。`,
+    );
+    return dir;
+  }
+  logToDisk(`logs folder opened: ${dir} (service logs: ${join(effectiveDataDir(process.env, wizardData) ?? "?", "logs")})`);
+  return dir;
+});
+
 ipcMain.handle("sd-shell:retry-backend", () => {
   if (startupFlowInFlight || wizardMode) return;
   startupFlowInFlight = true;
@@ -1448,30 +1478,6 @@ function registerWizardIpc(proxyEnv: NodeJS.ProcessEnv | null): void {
   });
 
   ipcMain.handle("sd-shell:wizard-backend-status", () => wizardBackend);
-
-  // One-click access to the shell log (first-run failures were
-  // undiagnosable without it). Opens <install>\logs in packaged builds —
-  // shell.log and install-diagnostics.log live there together.
-  // Service logs stay under <dataDir>\logs.
-  ipcMain.handle("sd-shell:wizard-open-logs", async () => {
-    const dir = shellLogDir();
-    mkdirSync(dir, { recursive: true });
-    // openPath failures are silent (returns an error string instead of
-    // throwing), which once left a tester with zero feedback after clicking
-    // the open-logs button. Surface them: the message names the folder so
-    // the tester can still reach it by hand.
-    const err = await electronShell.openPath(dir);
-    if (err) {
-      log(`open logs folder FAILED: ${dir} (${err})`);
-      dialog.showErrorBox(
-        "打开日志失败",
-        `无法打开日志目录：\n${dir}\n\n${err}\n\n可手动打开上述路径查看 shell.log 与 install-diagnostics.log。`,
-      );
-      return dir;
-    }
-    logToDisk(`logs folder opened: ${dir} (service logs: ${join(effectiveDataDir(process.env, wizardData) ?? "?", "logs")})`);
-    return dir;
-  });
 
   ipcMain.handle("sd-shell:wizard-backend-retry", (_event, path: unknown) => {
     const dir = String(path ?? wizardData.dataDir ?? "").trim();
@@ -2687,7 +2693,13 @@ void app.whenReady().then(async () => {
   }
 
   app.on("activate", () => openMainWindow());
-});
+}).catch((err) => surfaceStartupFailure(err));
+// [2506 F2] The whole ready handler is covered, not just startupFlow: a throw
+// from the tray/window setup or the wizard IPC registration used to land in
+// the unhandledRejection net below with no reason surfaced. With this catch in
+// place that net is a last resort rather than the primary path — and it stays
+// log-only on purpose (Electron reports a main-process rejection without
+// exiting; the listener only routes it to shell.log instead of the console).
 
 app.on("window-all-closed", () => {
   // win32 convention: stay alive in tray until the user quits from the
