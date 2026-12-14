@@ -4,7 +4,7 @@ description: Answer a mathematical or theoretical question as a derivation in nu
 metadata:
   version: 1.0.0
   source: https://github.com/ThinkFlowLab/stevin
-  source-commit: 0f92d16397bd502486b8657eae187e8142e7fa05
+  source-commit: f94c95504267c89103d7775022bd070d45231c1d
   source-prompts: GENIUS GENIUS_QUICK GENIUS_IDEAS GENIUS_REVISE VERIFIER_PLAN
 ---
 
