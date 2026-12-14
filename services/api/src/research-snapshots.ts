@@ -39,6 +39,7 @@ function isExecutionLedgerPath(path: string): boolean {
   return /[\\/]execution-runs[\\/][^\\/]+\.json$/u.test(path);
 }
 import { SessionStoreHttpError, artifactNameKey } from "./store.js";
+import { RESEARCH_CASE_FORMAT } from "./research-cases.js";
 import { apiLog } from "./logging.js";
 import type { createPlatformServices } from "./bootstrap/platform.js";
 import { createContinuationOperations } from "./research-continuations.js";
@@ -795,6 +796,16 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     const availableMemoryGraph = memoryGraph?.nodes.length === 0 && inheritedMemorySummary ? undefined : memoryGraph;
 
     const artifactVersionIds = idSet(packagedArtifacts.flatMap((artifact) => artifact.versions.map((version) => version.id)));
+    // Complete session exports can omit another session's evidence. Preserve the
+    // chosen boundary and make this loss visible before the user downloads it.
+    for (const artifact of packagedArtifacts) {
+      if (artifact.originMeta?.kind !== RESEARCH_CASE_FORMAT) continue;
+      for (const version of artifact.versions) {
+        if (version.inputArtifactVersionIds.some((id) => !artifactVersionIds.has(id))) {
+          omissions.push(`research-case:${version.id}:缺少引用的产物版本，导入后此案例无法参与检索。请一并导出来源会话。`);
+        }
+      }
+    }
     const selectedArtifacts = packagedArtifacts.map((artifact) => ({ ...artifact, versions: artifact.versions.map((version) => ({ ...version,
       ...(level === "necessary" && version.baseVersionId && !artifactVersionIds.has(version.baseVersionId) ? { baseVersionId: undefined } : {}),
     })) }));

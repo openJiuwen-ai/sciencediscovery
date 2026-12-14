@@ -756,6 +756,65 @@ test("invalid workspace destinations are rejected before a target session is cha
   assert.deepEqual(detail.messages, []);
 });
 
+test("research cases retain pinned evidence across package import, restart and writable continuation", async (context) => {
+  const { request, rawRequest, project, restart } = await fixture(context, true);
+  const post = (body: unknown) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const cases = (id: string) => "/api/sessions/" + id + "/research-cases";
+  const recall = async (id: string, query = "") => (await request(cases(id) + query)).json() as Promise<{
+    hits: Array<{ caseId: string; evidence: Array<{ versionId: string; version: number; sha256: string }> }>;
+    total: number; unavailable: number;
+  }>;
+  const copy = async (id: string) => {
+    const path = "/api/sessions/" + id + "/research-continuations";
+    const task = await (await request(path, post({ requestId: "copy-cases-" + id }))).json() as ResearchContinuationOperation;
+    const completed = await settledContinuation(task, async () =>
+      await (await request(path + "/" + task.id)).json() as ResearchContinuationOperation);
+    assert.equal(completed.state, "ready", completed.error);
+    return completed.entrySessionId!;
+  };
+  const source = await project();
+  const original = source.firstSession.id;
+  await request("/api/projects/" + source.id + "/research-package/import?sessionId=" + original,
+    { method: "POST", body: Buffer.from(researchHistoryFixture().bytes) });
+  const writable = await copy(original);
+  const artifacts = await (await request("/api/sessions/" + writable + "/artifacts")).json() as { id: string }[];
+  const versions = await (await request("/api/sessions/" + writable + "/artifacts/" + artifacts[0]!.id + "/versions")).json() as { id: string }[];
+  const input = { goal: "复查清洗结果", action: "compare", conditions: "Batch A", outcome: "unchanged",
+    limitations: "one batch", evidenceVersionIds: [versions[0]!.id] };
+  assert.equal((await rawRequest(cases(original), post(input))).status, 409);
+  assert.equal((await rawRequest(cases(writable), post({ ...input, evidenceVersionIds: ["missing"] }))).status, 400);
+  await request(cases(writable), post(input));
+  await request(cases(writable), post(input));
+  const saved = await recall(writable, "?query=清洗%20COMPARE&conditions=batch%20a");
+  assert.equal(saved.total, 1);
+  assert.equal((await recall(writable, "?conditions=batch%20b")).total, 0);
+  assert.equal((await recall(original)).total, 0);
+  const expected = saved.hits[0]!;
+  assert.equal(expected.evidence[0]!.versionId, versions[0]!.id);
+  for (const level of ["necessary", "complete"]) {
+    const bytes = await (await request("/api/projects/" + source.id + "/research-package?sessionId=" + writable + "&level=" + level)).arrayBuffer();
+    const target = await project();
+    const snapshot = target.firstSession.id;
+    await request("/api/projects/" + target.id + "/research-package/import?sessionId=" + snapshot,
+      { method: "POST", body: Buffer.from(bytes) });
+    await restart();
+    const ids = new Set([versions[0]!.id]);
+    for (const sessionId of [snapshot, await copy(snapshot)]) {
+      const result = await recall(sessionId);
+      assert.equal(result.total, 1);
+      assert.equal(result.unavailable, 0);
+      assert.equal(result.hits[0]!.caseId, expected.caseId);
+      const reference = result.hits[0]!.evidence[0]!;
+      assert.equal(reference.version, 4);
+      assert.equal(reference.sha256, expected.evidence[0]!.sha256);
+      assert.ok(!ids.has(reference.versionId));
+      ids.add(reference.versionId);
+      const provenance = await (await request("/api/sessions/" + sessionId + "/artifact-versions/" + reference.versionId + "/provenance")).json() as ArtifactVersionProvenance;
+      assert.equal(provenance.version.content.hash, reference.sha256);
+    }
+  }
+});
+
 test("import restores provenance, task logs and graph routing through repeat export and API restart", async (context) => {
   const { request, project, snapshots, restart } = await fixture(context, true);
   const source = researchHistoryFixture();

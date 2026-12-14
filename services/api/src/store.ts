@@ -5788,7 +5788,7 @@ export class SessionStore {
     return artifact ? structuredClone(artifact) : undefined;
   }
 
-  private artifactSharesResearchScope(sessionId: string, ownerId: string): boolean {
+  artifactSharesResearchScope(sessionId: string, ownerId: string): boolean {
     const source = this.getSession(sessionId)?.researchSnapshot;
     const owner = this.getSession(ownerId)?.researchSnapshot;
     return !source && !owner || Boolean(source && owner && source.operationId === owner.operationId);

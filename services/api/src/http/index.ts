@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
+import { recallCases, saveResearchCase } from "../research-cases.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { handleExecutionReadiness } from "./execution-readiness.js";
@@ -4523,6 +4524,23 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
           ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
           config, memoryGraphClient, evolveRuntimeFactory);
+        return;
+      }
+
+      const casesMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-cases$/);
+      if (casesMatch && (request.method === "GET" || request.method === "POST")) {
+        const sessionId = casesMatch[1]!;
+        if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
+        if (request.method === "POST") {
+          sendJson(response, 201, await saveResearchCase(store, provenanceRecorder.cas, sessionId, await readJson(request)));
+        } else {
+          const params = url.searchParams;
+          sendJson(response, 200, await recallCases(store, provenanceRecorder.cas, sessionId, {
+            query: params.get("query") ?? "",
+            ...(params.has("conditions") ? { conditions: params.get("conditions") } : {}),
+            ...(params.has("limit") ? { limit: Number(params.get("limit")) } : {}),
+          }));
+        }
         return;
       }
 

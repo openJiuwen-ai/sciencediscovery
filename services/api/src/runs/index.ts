@@ -169,6 +169,7 @@ import { createIdeaTreeArtifactResolver } from "../idea-tree/artifact-resolver.j
 import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 
 import { SessionStore, SessionStoreHttpError } from "../store.js";
+import { researchCaseTools } from "../research-cases.js";
 import { RunnerClient } from "@sciencediscovery/executor";
 import { classifyRunFailure, runFailureMessage } from "../run-failure.js";
 import { runnerNpuBrokerEnabled } from "./runner-health.js";
@@ -2578,6 +2579,7 @@ async function executeAgentRun(
   // Register lazy configuration callbacks only after every captured tool dependency
   // is initialized. MCP construction above may synchronously emit readiness.
   const leadExtraTools = [
+    ...researchCaseTools(store, provenanceRecorder.cas, sessionId, runId, emit),
     ...ideaTreeTools,
     ...authorityTools,
     ...createConfigurationAgentTools({ store, sessionId, runId,
