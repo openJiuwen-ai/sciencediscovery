@@ -22,8 +22,8 @@ import type { ChatMessage, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ApiStatusError } from "../http/api-status-error.js";
 import { SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
-import { isSteerReplayable, steerSessionRun } from "./index.js";
-import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox } from "./steer.js";
+import { isSteerReplayable, rejectUndeliveredSteers, steerSessionRun } from "./index.js";
+import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 
@@ -69,6 +69,7 @@ test("releasing an inbox stops accepting it and returns the undelivered steers",
 function fakeStore(run: Partial<SessionRun>, options: {
   archived?: boolean;
   closeInboxOnAppend?: boolean;
+  markRejects?: boolean;
   pendingPermission?: boolean;
 } = {}) {
   const appended: unknown[][] = [];
@@ -105,6 +106,7 @@ function fakeStore(run: Partial<SessionRun>, options: {
       return { createdAt: new Date().toISOString(), event, runId, sequence: 1, sessionId };
     },
     markSteerRejected: async (_sessionId: string, messageId: string) => {
+      if (options.markRejects) throw new Error("message store unavailable");
       rejected.push(messageId);
     },
   };
@@ -214,4 +216,11 @@ test("a rejected steer is not replayed into the next run's prompt", () => {
   assert.equal(isSteerReplayable(rejected), false);
   assert.equal(isSteerReplayable(delivered), true);
   assert.equal(isSteerReplayable(question), true);
+});
+
+test("a failed rejection mark does not abort teardown or ask for a queue fallback", async () => {
+  const { published, store } = fakeStore({}, { markRejects: true });
+  const entry: SteerEntry = { message: message("steer-1") };
+  await rejectUndeliveredSteers(store, "session-1", "run-1", [entry]);
+  assert.deepEqual(published, [], "no rejection notice when the mark failed");
 });
