@@ -1010,6 +1010,11 @@ export const ZH = {
     noVisionModel: "没有已配置的模型能读取图像。请在“设置 → 模型”中打开一个支持图像输入的模型并开启“可读取图像”，或添加一个其服务商标明支持图像输入的模型。",
     result: "识别结果",
     kinds: { diagram: "图", expression: "公式", group: "多行" } as Record<string, string>,
+    /** The kinds of item the mathematics profile of `stevin-ink` lists; another kind is shown as the library names it. */
+    itemKinds: {
+      assumption: "假设", claim: "命题", definition: "定义", diagram: "图",
+      example: "例子", note: "备注", other: "其他", question: "问题",
+    } as Record<string, string>,
     shown: "模型看到的图像",
     textLabel: "文字（LaTeX 写在 $ 之间），插入前可以修改。",
     descriptionLabel: "描述",
