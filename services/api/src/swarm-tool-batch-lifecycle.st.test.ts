@@ -45,9 +45,7 @@ async function sourceArtifact(f: Fixture, name: string, text: string) {
 
 const file = (f: Fixture, path: string) => f.api.request(`/api/sessions/${f.sessionId}/file?` + new URLSearchParams({ path }));
 const copy = (source: ScientificArtifact, path: string, toolId?: string) =>
-  // `materialize_artifact` is a deferred tool on this base: the journey must
-  // discover it first, or every copy answers with the promotion prompt.
-  ({ ...call("materialize_artifact", { artifact_id: source.id, version: source.currentVersion, path }, toolId), discover: true });
+  call("materialize_artifact", { artifact_id: source.id, version: source.currentVersion, path }, toolId);
 
 function warningCounts(messages: ToolMessage[]): number[] {
   return messages.filter(row => row.content.includes('"REPEATED_TOOL_CALL"'))
