@@ -89,11 +89,16 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
   const [addingExternal, setAddingExternal] = useState(false);
   const [creationWrite, setCreationWrite] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
+  // While a setup refresh is in flight it replaces the pane's data, and a
+  // one-second poll keeps doing that under an open dialog: the form loses
+  // focus and partially typed values. Pause the poll while the user is in a
+  // dialog and resume when it closes (#2252).
+  const dialogOpen = addingExternal || creating || selectedId !== undefined;
   useEffect(() => {
-    if (loaded.value?.setup.state !== "installing") return;
+    if (loaded.value?.setup.state !== "installing" || dialogOpen) return;
     const timer = window.setInterval(loaded.reload, 1000);
     return () => window.clearInterval(timer);
-  }, [loaded.value?.setup.state, loaded.reload]);
+  }, [loaded.value?.setup.state, loaded.reload, dialogOpen]);
   const run = (operation: () => Promise<unknown>, creation = false) => {
     setCreationWrite(creation);
     return write.run(async () => { await operation(); loaded.reload(); });
