@@ -201,6 +201,13 @@ export interface RotatePermissionEpochRequest {
  * absorbs tool errors has no other way to tell "this tool failed" from "this
  * run cannot continue", and sniffing the sentence would bind the decision to
  * user-facing copy.
+ *
+ * Two wordings, one type: a wait ended by its own run-level limit keeps the
+ * original timeout sentence, while an executor that ended its pause names the
+ * cause instead. The second one deliberately does not say "timed out after N
+ * ms" — that sentence is what the API and the desktop turn into a
+ * `permission_wait` timeout notice, and an executor's close is not a timeout
+ * this run's settings produced (#2516 review).
  */
 export class PermissionWaitExpiredError extends Error {
   /** Read by the tool registry to rethrow instead of absorbing. */
@@ -215,7 +222,9 @@ export class PermissionWaitExpiredError extends Error {
      *  not the run-level one — is what ended this wait (#2516). */
     readonly closedBy?: string,
   ) {
-    super(`Permission wait timed out after ${timeoutMs} ms${closedBy ? ` (${closedBy})` : ""}: ${request.action} ${request.resource} (request ${request.id}). ${request.summary}`);
+    super(closedBy
+      ? `Permission wait ended by the executor before a decision (${closedBy}): ${request.action} ${request.resource} (request ${request.id}). ${request.summary}`
+      : `Permission wait timed out after ${timeoutMs} ms: ${request.action} ${request.resource} (request ${request.id}). ${request.summary}`);
     this.name = "PermissionWaitExpiredError";
   }
 }

@@ -24,7 +24,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { createMainAgentProfile, createSubagentProfile, DEFAULT_SUBAGENT_MAX_TURNS, type AgentEvent } from "@sciencediscovery/orchestration";
-import { effectivePermissionWaitMs, setModelCatalogSnapshot } from "@sciencediscovery/schema";
+import { effectivePermissionWaitMs, PermissionWaitExpiredError, setModelCatalogSnapshot } from "@sciencediscovery/schema";
 import type { ExternalPermissionWait, PermissionRequest } from "@sciencediscovery/schema";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
@@ -38,6 +38,7 @@ import { describeWithRules, NativeSkillReads, prepareHyperbotTools } from "./hyp
 import { composeSystemPrompt } from "../native-agent/index.js";
 import { configureApiLogging } from "../logging.js";
 import { waitForPermissionDecision } from "../permissions/index.js";
+import { timeoutFailure } from "../timeouts/index.js";
 import type { SessionStore } from "../store.js";
 import type { AgentStateSnapshot, ContextAssemblyRecord, ModelContextSnapshot } from "../native-agent/versioning.js";
 import type { TrajectoryStep } from "@sciencediscovery/cas";
@@ -1748,7 +1749,11 @@ test("Hyperbot terminates a blocked workflow instead of resolving it as an ordin
       reply("running");
       if (resolutions < 3) emit(resolutions + 1);
     } else {
-      reply("cancelled");
+      // A plain execution read happens before each tool runs (#2516's
+      // pre-execute guard). This fixture's run is still going, so report that
+      // rather than a terminal state; it lists no waits, which the guard reads
+      // as an older host that does not report them.
+      reply("running");
     }
   });
   context.after(async () => {
@@ -1905,6 +1910,7 @@ function hostApprovalServer() {
   let error: string | undefined;
   let expiresAt = new Date(Date.now() + 60_000).toISOString();
   let waitListed = true;
+  let readDelayMs = 0;
   let stream: ServerResponse | undefined;
   const claims: string[] = [];
   const resolutions: Array<{ content: string; ok: boolean }> = [];
@@ -1964,6 +1970,7 @@ function hostApprovalServer() {
         stream?.end();
         return;
       }
+      if (readDelayMs && request.method === "GET") await delay(readDelayMs);
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(execution()));
     })().catch((failure: unknown) => {
       if (!response.headersSent) response.writeHead(500);
@@ -1984,6 +1991,8 @@ function hostApprovalServer() {
       await new Promise<void>((resolve, reject) => server.close((failure) => failure ? reject(failure) : resolve()));
     },
     setExpiresAt(value: string) { expiresAt = value; },
+    /** Hold a read, so it answers only after the pause deadline has passed. */
+    setReadDelay(value: number) { readDelayMs = value; },
     /** End the paused run on Hyperbot's side and close the event stream. */
     endWithTerminal(nextState: string, reason?: string) {
       state = nextState;
@@ -2001,6 +2010,8 @@ function guardedApprovalAgent(options: {
   store: ReturnType<typeof pendingApprovalStore>;
   waits: Map<string, ExternalPermissionWait>;
   workspaceRoot: string;
+  /** The run-level permissionWaitTimeoutMs this run uses; 0 = unlimited. */
+  runLimitMs?: number;
 }) {
   const executed: string[] = [];
   const probe = {
@@ -2011,7 +2022,9 @@ function guardedApprovalAgent(options: {
     execute: async (toolCallId: string, _parameters: unknown, signal?: AbortSignal) => {
       const external = options.waits.get(toolCallId);
       const card = options.store.open(toolCallId);
-      await waitForPermissionDecision(options.store.store, card, effectivePermissionWaitMs(0, external), signal, undefined, external);
+      await waitForPermissionDecision(
+        options.store.store, card, effectivePermissionWaitMs(options.runLimitMs ?? 0, external), signal, undefined, external,
+      );
       executed.push(toolCallId);
       return { content: [{ text: "probe ran", type: "text" as const }] };
     },
@@ -2063,8 +2076,11 @@ test("a host tool approval expires with Hyperbot's pause and a late decision run
   const { executed, handle } = guardedApprovalAgent({ base, dataDir, store, waits, workspaceRoot });
   try {
     await assert.rejects(handle.execute("Run the guarded probe."), (failure: unknown) => {
-      assert.ok(failure instanceof Error);
-      assert.match(failure.message, /action_expired/);
+      assert.ok(failure instanceof PermissionWaitExpiredError);
+      // The pause's own deadline is the sooner bound, so the executor owns the cause.
+      assert.equal(failure.closedBy, "action_expired");
+      assert.doesNotMatch(failure.message, /timed out after/, "an executor close is not a run-level timeout");
+      assert.equal(timeoutFailure(failure), undefined, "no permission_wait timeout notice is recorded for it");
       return true;
     });
     const card = await waitForCard(store);
@@ -2075,6 +2091,37 @@ test("a host tool approval expires with Hyperbot's pause and a late decision run
     assert.equal(store.decide(card.id), false);
     assert.equal(store.cards.get(card.id)?.state, "expired");
     assert.deepEqual(executed, []);
+  } finally {
+    await fixture.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a shorter run-level limit ends the wait with the original timeout wording", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-approval-run-limit-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const fixture = hostApprovalServer();
+  // The pause is far away; this run's own setting is the sooner bound.
+  fixture.setExpiresAt(new Date(Date.now() + 60_000).toISOString());
+  const base = await fixture.listen();
+  const store = pendingApprovalStore();
+  const waits = new Map<string, ExternalPermissionWait>();
+  const { executed, handle } = guardedApprovalAgent({ base, dataDir, runLimitMs: 60, store, waits, workspaceRoot });
+  try {
+    await assert.rejects(handle.execute("Run the guarded probe."), (failure: unknown) => {
+      assert.ok(failure instanceof PermissionWaitExpiredError);
+      assert.equal(failure.closedBy, undefined, "the run-level limit, not the executor, ended this wait");
+      assert.match(failure.message, /^Permission wait timed out after \d+ ms: /);
+      assert.doesNotMatch(failure.message, /action_expired|host_tool_wait_closed/);
+      // The existing timeout notice still applies to a run-level timeout.
+      assert.equal(timeoutFailure(failure)?.kind, "permission_wait");
+      return true;
+    });
+    const card = await waitForCard(store);
+    assert.equal(card.state, "expired");
+    assert.deepEqual(executed, []);
+    assert.deepEqual(fixture.resolutions, []);
   } finally {
     await fixture.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -2123,13 +2170,18 @@ test("Hyperbot ending the paused run expires the pending card without executing 
     const card = await waitForCard(store);
     fixture.endWithTerminal("interrupted", "action_expired");
     await assert.rejects(run, (failure: unknown) => {
-      assert.ok(failure instanceof Error);
-      assert.match(failure.message, /action_expired/);
+      assert.ok(failure instanceof PermissionWaitExpiredError);
+      assert.equal(failure.closedBy, "action_expired");
+      assert.doesNotMatch(failure.message, /timed out after/);
       return true;
     });
     assert.equal(card.state, "expired");
     assert.deepEqual(executed, []);
     assert.deepEqual(fixture.resolutions, []);
+    // The reverse order: the close was observed first, so the late decision
+    // finds no open card and changes nothing.
+    assert.equal(store.decide(card.id), false);
+    assert.equal(store.cards.get(card.id)?.state, "expired");
   } finally {
     await fixture.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -2149,15 +2201,50 @@ test("a decision that races Hyperbot's terminal state is refused before the tool
   try {
     const run = handle.execute("Run the guarded probe.");
     const card = await waitForCard(store);
+    assert.equal(store.decide(card.id), true);
     fixture.endWithTerminal("interrupted", "action_expired");
-    store.decide(card.id);
     await assert.rejects(run, (failure: unknown) => {
-      assert.ok(failure instanceof Error);
+      assert.ok(failure instanceof PermissionWaitExpiredError);
       assert.match(failure.message, /action_expired|host_tool_wait_closed/);
       return true;
     });
+    // The person did answer, so the card keeps that decision even though the
+    // run fails closed because the executor closed the pause first.
+    assert.equal(card.state, "allowed");
     assert.deepEqual(executed, [], "a decision at the boundary must not execute the tool");
     assert.deepEqual(fixture.resolutions, [], "and must not send a receipt");
+  } finally {
+    await fixture.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a decision after the pause deadline is refused even when the host still reports the wait", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-approval-lagging-sweep-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const fixture = hostApprovalServer();
+  fixture.setExpiresAt(new Date(Date.now() + 300).toISOString());
+  const base = await fixture.listen();
+  const store = pendingApprovalStore();
+  const waits = new Map<string, ExternalPermissionWait>();
+  const { executed, handle } = guardedApprovalAgent({ base, dataDir, store, waits, workspaceRoot });
+  try {
+    const run = handle.execute("Run the guarded probe.");
+    const card = await waitForCard(store);
+    // The read made for the decision answers only after the pause deadline has
+    // passed, and still says the wait is open: Hyperbot's expire sweep lags the
+    // timestamps it issued.
+    fixture.setReadDelay(600);
+    assert.equal(store.decide(card.id), true, "the person answered before the pause deadline");
+    await assert.rejects(run, (failure: unknown) => {
+      assert.ok(failure instanceof PermissionWaitExpiredError);
+      assert.equal(failure.closedBy, "action_expired");
+      assert.doesNotMatch(failure.message, /timed out after/);
+      return true;
+    });
+    assert.deepEqual(executed, [], "a passed pause deadline is closed even when the host still lists it");
+    assert.deepEqual(fixture.resolutions, [], "and no receipt is sent");
   } finally {
     await fixture.close();
     await rm(dataDir, { recursive: true, force: true });
