@@ -112,3 +112,23 @@ test("a successful execution_status view of an unknown row is a dispatch, not an
     details: { executionId: "execution-1", state: "unknown", provenance: "unconfirmed" } });
   assert.equal(record.disposition, "dispatched", "the status read itself ran");
 });
+
+test("a primitive details payload is classified instead of throwing (#2468 F11)", () => {
+  // `details` is `unknown` at the boundary; `in` throws on a primitive, which
+  // used to fail the call instead of classifying it.
+  for (const details of ["boom", 42, true]) {
+    const record = classifyToolDisposition({ callId: "p1", tool: "run_shell", isError: true, details });
+    assert.equal(record.disposition, "dispatched",
+      "a primitive payload carries no admission evidence, and must not fail the classifier");
+  }
+});
+
+test("AUTHORIZATION_REVOKED on an execution that ran is not an admission refusal (#2468 F12)", () => {
+  // `failUnreadableResult` settles an *accepted* execution with this code; the
+  // call was dispatched, so it must not be reported as a refused admission.
+  const record = classifyToolDisposition({ callId: "r1", tool: "execution_status", isError: true,
+    details: { executionId: "execution-9", state: "failed",
+      error: { code: "AUTHORIZATION_REVOKED", message: "the result could not be read" } } });
+  assert.notEqual(record.disposition, "permission_rejected",
+    "an accepted execution whose result cannot be read was dispatched, not refused admission");
+});
