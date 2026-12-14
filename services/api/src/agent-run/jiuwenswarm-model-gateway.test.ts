@@ -820,6 +820,79 @@ test("recoverTruncatedTurns retries a truncated tool-argument turn inside the ga
   }
 });
 
+test("recoverTruncatedTurns retries non-truncated malformed tool arguments inside the gateway", async () => {
+  for (const stream of [false, true]) {
+    let calls = 0;
+    const g = await gatewayWithLifecycle(async (_endpoint, _system, history, _tools, _policy, _signal, callbacks) => {
+      calls += 1;
+      const recovering = history.some((message) => typeof message.content === "string"
+        && message.content.includes("Tool argument recovery"));
+      if (!recovering) {
+        callbacks?.onToolCallDelta?.({ index: 0, id: "call_bad", name: "edit_file", arguments: '{"path":"report.md","additional_edits":[{"new_text":"bad, "old_text": }' });
+        return answer({
+          truncated: false,
+          toolCalls: [{ id: "call_bad", name: "edit_file", args: {}, argsParseError: "Expected ',' or '}' in JSON" }],
+          assistantMessage: { role: "assistant", content: "", tool_calls: [
+            { id: "call_bad", type: "function", function: { name: "edit_file", arguments: '{"path":"report.md","additional_edits":[{"new_text":"bad, "old_text": }' } },
+          ] },
+        });
+      }
+      callbacks?.onToolCallDelta?.({ index: 0, id: "call_ok", name: "edit_file", arguments: '{"path":"report.md","old_text":"a","new_text":"b"}' });
+      return answer({
+        truncated: false,
+        toolCalls: [{ id: "call_ok", name: "edit_file", args: { path: "report.md", old_text: "a", new_text: "b" } }],
+        assistantMessage: { role: "assistant", content: "", tool_calls: [
+          { id: "call_ok", type: "function", function: { name: "edit_file", arguments: '{"path":"report.md","old_text":"a","new_text":"b"}' } },
+        ] },
+      });
+    }, { progress() {}, recoverTruncatedTurns: true, recoversWithheldCalls: false });
+    try {
+      const response = await post(g, {
+        stream,
+        messages: [{ role: "user", content: "edit" }],
+        tools: [{ type: "function", function: { name: "edit_file", parameters: { type: "object" } } }],
+      });
+      assert.equal(response.status, 200);
+      const wire = await response.text();
+      assert.equal(calls, 2);
+      assert.match(wire, /call_ok/);
+      assert.doesNotMatch(wire, /Model returned invalid tool arguments/);
+      assert.equal(g.lastFailure(), undefined);
+      assert.equal(g.lastTurn()?.recoveryAttempts, 1);
+      assert.equal(g.lastTurn()?.toolCalls, 1);
+    } finally {
+      await g.close();
+    }
+  }
+});
+
+test("recoverTruncatedTurns stops after MAX_RECOVERY_ATTEMPTS when malformed tool arguments persist", async () => {
+  let calls = 0;
+  const g = await gatewayWithLifecycle(async () => {
+    calls += 1;
+    return answer({
+      truncated: false,
+      toolCalls: [{ id: "call_bad", name: "edit_file", args: {}, argsParseError: "bad json" }],
+      assistantMessage: { role: "assistant", content: "", tool_calls: [
+        { id: "call_bad", type: "function", function: { name: "edit_file", arguments: "{" } },
+      ] },
+    });
+  }, { progress() {}, recoverTruncatedTurns: true, recoversWithheldCalls: false });
+  try {
+    const response = await post(g, {
+      stream: true,
+      messages: [{ role: "user", content: "edit" }],
+    });
+    const wire = await response.text();
+    assert.equal(calls, 3);
+    assert.match(wire, /Model returned invalid tool arguments/);
+    assert.deepEqual(g.lastFailure()?.tools, ["edit_file"]);
+    assert.equal(g.lastFailure()?.recoveryAttempts, 2);
+  } finally {
+    await g.close();
+  }
+});
+
 test("a finished response with unparseable arguments withholds ALL its calls for recovery, in streaming and unary modes", async () => {
   for (const stream of [false, true]) {
     let calls = 0;

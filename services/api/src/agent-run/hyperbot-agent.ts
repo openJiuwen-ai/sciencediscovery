@@ -491,7 +491,7 @@ class HyperbotAgent implements NativeAgentHandle {
           .catch(() => console.warn("[hyperbot-agent] could not initialize the trajectory"));
         // Hyperbot has no Swarm output-recovery boundary, so recoversWithheldCalls
         // stays false (a soft withhold would be taken as a final answer). Truncated
-        // tool-arg turns are retried inside the gateway via recoverTruncatedTurns.
+        // and malformed tool-arg turns are retried inside the gateway via recoverTruncatedTurns.
         unregisterGateway = registerHyperbotModelGateway(externalId, this.config.gatewayToken, endpoint, modelPolicy,
           signal, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
             toolPolicy: this.options.toolPolicy,
