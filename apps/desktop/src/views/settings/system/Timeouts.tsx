@@ -271,7 +271,7 @@ export function TimeoutSettings({ client }: { client: ApiClient }) {
       {(settings) => {
         const current = draft ?? settings;
         return (
-          <Group>
+          <Group className="is-row-panel">
             <p className="settings-note">{TEXT.settings.system.timeouts.help}</p>
             {fields().map(({ field, hint, label }) => {
               const unlimited = current[field] === 0;
