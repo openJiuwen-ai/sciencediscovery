@@ -184,13 +184,15 @@ if (jsonOut) {
   if (hangOnly) console.log("  mode: hang-only (no local baseline on this machine — regression layer skipped)");
   for (const [i, j] of judged.entries()) {
     const verdict = j.summary.hang > 0 ? "HANG" : j.summary.regression > 0 ? "REGRESSION" : "ok";
+    const skippedNote = j.summary.skipped > 0 ? `, skipped ${j.summary.skipped}` : "";
     console.log(
-      `  window ${i + 1}/${judged.length} [${j.kind}]: ${verdict}  (ok ${j.summary.ok}, regression ${j.summary.regression}, hang ${j.summary.hang})`,
+      `  window ${i + 1}/${judged.length} [${j.kind}]: ${verdict}  (ok ${j.summary.ok}, regression ${j.summary.regression}, hang ${j.summary.hang}${skippedNote})`,
     );
     for (const r of j.rows) {
       const ms = r.durationMs === null ? "missing" : `${r.durationMs}ms`;
       const line = `      ${r.component.padEnd(22)} ${String(ms).padStart(10)}  (budget ${r.budget}ms)`;
       if (r.verdict === "ok") console.log(r.note ? `${line}  <- ${r.note}` : line);
+      else if (r.verdict === "skipped") console.log(`  SKP ${line}  <- ${r.note}`);
       else if (r.verdict === "regression") console.log(`  REG ${line}`);
       else console.log(`  HANG ${line}${r.missing ? `  <- ${r.missing}` : ""}`);
     }

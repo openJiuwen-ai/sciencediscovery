@@ -1020,6 +1020,47 @@ test("non-Swarm first-chat accounting reconciles without adapter build markers",
   assert.equal(firstChatAccounting([...interruptedBuild, marker]).complete, false);
 });
 
+test("Hyperbot first-chat with agent-build and jw-skipped keeps agent-build, skips skills, and detects partial build hang", () => {
+  const warm = syntheticWarmSession();
+  const hyperbotWarm = warm
+    .filter((e) => !(
+      (e.domain === "jw")
+      || (e.domain === "api" && /^(skills-list|skills-import)-/.test(e.event))
+    ))
+    .concat([{
+      domain: "api",
+      event: "jw-skipped-mark",
+      atMs: warm[0]!.atMs,
+      offsetMs: 1,
+      raw: "2026-11-24T12:00:00.001Z INFO [api] event=sd-perf component=jw-skipped phase=mark elapsed=0ms",
+    }]);
+  const judged = judgeSession(hyperbotWarm);
+  assert.equal(judged.rows.find((r) => r.component === "agent-build")?.verdict, "ok");
+  assert.equal(judged.rows.find((r) => r.component === "skills-list")?.verdict, "skipped");
+  assert.equal(judged.rows.find((r) => r.component === "skills-import")?.verdict, "skipped");
+  assert.equal(judged.summary.hang, 0);
+  assert.equal(exitCode([judged]), 0);
+
+  const partialBuild = hyperbotWarm.filter((e) => !(e.domain === "api" && e.event === "agent-build-done"));
+  const judgedPartial = judgeSession(partialBuild);
+  assert.equal(judgedPartial.rows.find((r) => r.component === "agent-build")?.verdict, "hang");
+  assert.equal(exitCode([judgedPartial]), 1);
+
+  const first = syntheticFirstSession()
+    .filter((e) => !(e.domain === "api" && /^(skills-list|skills-import)-/.test(e.event)))
+    .concat([{
+      domain: "api",
+      event: "jw-skipped-mark",
+      atMs: 0,
+      offsetMs: 0,
+      raw: "2026-11-24T12:00:00.001Z INFO [api] event=sd-perf component=jw-skipped phase=mark elapsed=0ms",
+    }]);
+  const acct = firstChatAccounting(first);
+  assert.equal(acct.complete, true);
+  assert.equal(acct.residualMs, 0);
+  assert.deepEqual(acct.nested.map((n) => n.key), ["model-dispatch", "recording-done"]);
+});
+
 test("the e2e window is judged against its own budget line", () => {
   const judged = judgeSession(syntheticFirstSession());
   const row = judged.rows.find((r) => r.component === "first-chat-e2e");

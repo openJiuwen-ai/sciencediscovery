@@ -29,6 +29,7 @@ import { trackHyperbotRun } from "./hyperbot-run-recovery.js";
 import { prepareHyperbotTools } from "./hyperbot-tools.js";
 import { waitForRecording } from "./recording-wait.js";
 import { RunDeadlines } from "./run-deadlines.js";
+import { sdPerfApi } from "./sd-perf.js";
 import { UsageReporter } from "./usage-reporter.js";
 
 type JsonObject = Record<string, unknown>;
@@ -364,40 +365,57 @@ class HyperbotAgent implements NativeAgentHandle {
   async execute(text: string): ReturnType<NativeAgentHandle["execute"]> {
     if (this.started) throw new Error("Agent handle has already been executed");
     this.started = true;
-    const signal = this.controller.signal;
-    signal.throwIfAborted();
-    if (this.config.mode === "fixed" && this.options.config.model !== this.config.model) {
-      throw new Error("Select the ScienceDiscovery model configured for the Hyperbot fixed route");
-    }
-    if (this.config.mode === "fixed" && this.options.config.apiProtocol && this.options.config.apiProtocol !== "openai-chat-completions") {
-      throw new Error("A Hyperbot fixed route requires an OpenAI Chat Completions model");
-    }
-    const identities = this.options.versioning;
-    if (this.config.mode === "fixed" && this.options.toolPolicy?.allowed != null) {
-      throw new Error("Hyperbot tool allowlists require its model gateway; the fixed route cannot enforce native tool restrictions");
-    }
-    if (!identities) throw new Error("Hyperbot requires a ScienceDiscovery request and trajectory ID");
-    if (this.enforcedMaxModelTurns !== undefined && (!Number.isSafeInteger(this.enforcedMaxModelTurns) || this.enforcedMaxModelTurns < 0)) throw new Error("Invalid Hyperbot model budget");
-    const nativeWebTools = this.config.toolCatalog && (this.options.webFetch || this.options.webSearch)
-      ? await hyperbotWebTools(this.config)
-      : undefined;
-    const tools = this.config.toolCatalog ? await prepareHyperbotTools(
-      this.options, signal, (event) => this.emit(event), this.trajectory, nativeWebTools,
-      // Only the gateway sees each model request. A fixed route trusts Hyperbot's own rail.
-      this.config.mode === "gateway" ? (name: string) => this.modelVisibleTools.has(name) : undefined,
-    ) : undefined;
-    try { return await this.executeRun(text, identities, tools); }
-    finally {
-      try {
-        if (this.trajectory) {
-          const draining = this.trajectory.finish().catch(() => console.warn("[hyperbot-agent] could not commit the trajectory"));
-          await waitForRecording(draining, signal).catch(() => undefined);
-        }
-      } finally { await tools?.dispose(); }
+    // [SD-PERF] api agent-build enter: first-chat S5.3 (web tool probe,
+    // plugin scope, tool registry, prompt assembly, trajectory start, model
+    // gateway registration, run ownership tracking). Closed right before
+    // submitting the host execution, or in finally when setup throws so
+    // no dangling enter survives as a judged hang.
+    const sdPerfBuildStarted = Date.now();
+    sdPerfApi("agent-build", "enter", 0);
+    let agentBuildClosed = false;
+    const closeAgentBuild = (): void => {
+      if (agentBuildClosed) return;
+      agentBuildClosed = true;
+      sdPerfApi("agent-build", "done", Date.now() - sdPerfBuildStarted);
+    };
+    try {
+      const signal = this.controller.signal;
+      signal.throwIfAborted();
+      if (this.config.mode === "fixed" && this.options.config.model !== this.config.model) {
+        throw new Error("Select the ScienceDiscovery model configured for the Hyperbot fixed route");
+      }
+      if (this.config.mode === "fixed" && this.options.config.apiProtocol && this.options.config.apiProtocol !== "openai-chat-completions") {
+        throw new Error("A Hyperbot fixed route requires an OpenAI Chat Completions model");
+      }
+      const identities = this.options.versioning;
+      if (this.config.mode === "fixed" && this.options.toolPolicy?.allowed != null) {
+        throw new Error("Hyperbot tool allowlists require its model gateway; the fixed route cannot enforce native tool restrictions");
+      }
+      if (!identities) throw new Error("Hyperbot requires a ScienceDiscovery request and trajectory ID");
+      if (this.enforcedMaxModelTurns !== undefined && (!Number.isSafeInteger(this.enforcedMaxModelTurns) || this.enforcedMaxModelTurns < 0)) throw new Error("Invalid Hyperbot model budget");
+      const nativeWebTools = this.config.toolCatalog && (this.options.webFetch || this.options.webSearch)
+        ? await hyperbotWebTools(this.config)
+        : undefined;
+      const tools = this.config.toolCatalog ? await prepareHyperbotTools(
+        this.options, signal, (event) => this.emit(event), this.trajectory, nativeWebTools,
+        // Only the gateway sees each model request. A fixed route trusts Hyperbot's own rail.
+        this.config.mode === "gateway" ? (name: string) => this.modelVisibleTools.has(name) : undefined,
+      ) : undefined;
+      try { return await this.executeRun(text, identities, tools, closeAgentBuild); }
+      finally {
+        try {
+          if (this.trajectory) {
+            const draining = this.trajectory.finish().catch(() => console.warn("[hyperbot-agent] could not commit the trajectory"));
+            await waitForRecording(draining, signal).catch(() => undefined);
+          }
+        } finally { await tools?.dispose(); }
+      }
+    } finally {
+      closeAgentBuild();
     }
   }
 
-  private async executeRun(text: string, identities: NonNullable<NativeAgentOptions["versioning"]>, tools?: ToolScope) {
+  private async executeRun(text: string, identities: NonNullable<NativeAgentOptions["versioning"]>, tools?: ToolScope, onBuildDone?: () => void) {
     const signal = this.controller.signal;
     const hostedTools = new Set(tools?.catalog.map(tool => tool.name));
     const nativeCalls = new Map<string, NativeToolCall>();
@@ -597,6 +615,7 @@ class HyperbotAgent implements NativeAgentHandle {
       // even when a transport error hides an accepted receipt.
       releaseOwnership = await trackHyperbotRun(this.options.config.dataDir, this.config, externalId);
       this.submitted = { externalId };
+      onBuildDone?.();
       const submitted = await this.retryIdempotent(signal, async () =>
         decodeExecution(await this.client.submitHostExecution(submission), externalId));
       this.submitted.attempt = submitted.attempt;

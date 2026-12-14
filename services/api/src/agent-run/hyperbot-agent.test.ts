@@ -33,6 +33,7 @@ import { createHyperbotAgentFactory, hyperbotConfigFromEnv, hyperbotFetchResult 
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
 import { describeWithRules, NativeSkillReads, prepareHyperbotTools } from "./hyperbot-tools.js";
 import { composeSystemPrompt } from "../native-agent/index.js";
+import { configureApiLogging } from "../logging.js";
 import type { AgentStateSnapshot, ContextAssemblyRecord, ModelContextSnapshot } from "../native-agent/versioning.js";
 import type { TrajectoryStep } from "@sciencediscovery/cas";
 
@@ -1769,4 +1770,72 @@ test("Hyperbot terminates a blocked workflow instead of resolving it as an ordin
   await assert.rejects(handle.execute("Analyze"), error => error instanceof WorkflowDispatchBlocked && /Grouping planning requires/.test(error.message));
   assert.equal(claims, 3);
   assert.equal(resolutions, 2);
+});
+
+test("emits agent-build enter/done before host submission and closes on build failure", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-perf-build-"));
+  let buildDoneBeforeSubmit = false;
+  let logAtSubmit = "";
+  let submittedId: string | undefined;
+  const server = createServer(async (request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) { response.writeHead(401).end(); return; }
+    if (request.url === "/v1/host-executions") {
+      logAtSubmit = await readFile(join(dataDir, "logs", "api.log"), "utf8");
+      buildDoneBeforeSubmit = /component=agent-build phase=done/.test(logAtSubmit);
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as { externalId: string };
+      submittedId = body.externalId;
+      response.writeHead(202).end(JSON.stringify({
+        externalId: submittedId, run: { id: "host-run", state: "waiting_computer", attempt: 0, output: null },
+      }));
+      return;
+    }
+    if (request.url?.endsWith("/events")) {
+      response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" }).end();
+      return;
+    }
+    response.end(JSON.stringify({
+      externalId: submittedId, run: { id: "host-run", state: "waiting_computer", attempt: 0, output: null },
+    }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    configureApiLogging(dataDir);
+    const unused = async () => { throw new Error("unused"); };
+    const factory = createHyperbotAgentFactory({
+      url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`),
+      token, modelRoute: "science-text", mode: "fixed", model: "fixture",
+    });
+
+    // Validation failure before submission still closes the agent-build pair.
+    const invalidHandle = factory({
+      config: { baseUrl: "https://model.example/v1", model: "other-model", dataDir },
+      enabledConnectorIds: [], sessionId: "session-fail", workspaceRoot: dataDir, runTimeoutMs: 4_000,
+      versioning: { agentId: "main", trajectoryId: "traj-fail", requestExecutionId: "exec-fail" },
+      executePython: unused, executeShell: unused,
+    });
+    await assert.rejects(invalidHandle.execute("Hello"), /Select the ScienceDiscovery model/);
+
+    const validHandle = factory({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "session-ok", workspaceRoot: dataDir, runTimeoutMs: 4_000,
+      versioning: { agentId: "main", trajectoryId: "traj-ok", requestExecutionId: "exec-ok" },
+      executePython: unused, executeShell: unused,
+    });
+    await assert.rejects(validHandle.execute("Hello"), /waiting_computer/);
+
+    assert.equal(buildDoneBeforeSubmit, true, "agent-build must close before host submission");
+    assert.match(logAtSubmit, /component=agent-build phase=enter/);
+    assert.match(logAtSubmit, /component=agent-build phase=done/);
+    const lines = (await readFile(join(dataDir, "logs", "api.log"), "utf8"))
+      .split("\n")
+      .filter((line) => line.includes("component=agent-build "));
+    assert.equal(lines.filter((line) => line.includes("phase=enter")).length, 2);
+    assert.equal(lines.filter((line) => line.includes("phase=done")).length, 2);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });
