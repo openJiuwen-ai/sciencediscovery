@@ -1286,3 +1286,45 @@ test("the setup poll pauses while an environment dialog is open", async () => {
     Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: previousWindow });
   }
 });
+
+test("a reload that removes the selected environment resumes the setup poll", async () => {
+  const timers = new Map<number, () => void>();
+  let nextTimer = 1;
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: {
+    clearInterval: (id: number) => { timers.delete(id); },
+    setInterval: (fn: () => void) => { const id = nextTimer++; timers.set(id, fn); return id; },
+  } });
+  const installing = { ...setup, state: "installing", phase: "downloading-provisioner",
+    external: { readOnlyEnforced: true, supported: true } } as ScientificEnvironmentSetup;
+  const externalEnvironment = { id: "ext", name: "ext", kind: "external", language: "python",
+    currentRevisionId: "rev", createdAt: "", updatedAt: "", external: {
+      architecture: "x86_64", inputPath: "/tmp/ext", interpreterPath: "/tmp/ext/bin/python",
+      platform: "linux", prefixPath: "/tmp/ext", provenanceId: "ext", pythonVersion: "3.12.4",
+      installAuthorized: false, validation: { checkedAt: "", packages: [], status: "valid" },
+    } } as Environment;
+  let environments = [externalEnvironment];
+  const client = new Client(call => {
+    if (call.path === "/api/environment-source-settings") return { condaSource: "upstream", pipSource: "upstream" };
+    if (call.path.endsWith("environment-setup")) return installing;
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return environments;
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const runTimers = async () => { await act(async () => { for (const timer of [...timers.values()]) await timer(); }); };
+  try {
+    await act(async () => { handler(button(view, "ext"), "onClick"); });
+    assert.equal(timers.size, 0, "the details dialog pauses the poll");
+    environments = [];
+    await act(async () => { handler(button(view, TEXT.settings.system.migrated.common.refresh), "onClick"); });
+    await act(async () => { await Promise.resolve(); });
+    assert.equal(timers.size, 1, "a reload without the selection re-arms the poll");
+    const before = client.calls.filter(call => call.path.endsWith("/environments")).length;
+    await runTimers();
+    assert.ok(client.calls.filter(call => call.path.endsWith("/environments")).length > before);
+  } finally {
+    await close(view);
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: previousWindow });
+  }
+});

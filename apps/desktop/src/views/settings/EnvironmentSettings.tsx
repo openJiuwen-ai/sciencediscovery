@@ -93,7 +93,11 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
   // one-second poll keeps doing that under an open dialog: the form loses
   // focus and partially typed values. Pause the poll while the user is in a
   // dialog and resume when it closes (#2252).
-  const dialogOpen = addingExternal || creating || selectedId !== undefined;
+  // Resolve the id against the loaded catalog: a reload can remove the selected
+  // environment, which unmounts the details modal while selectedId stays set.
+  // Pausing on the rendered dialog rather than the raw id lets the poll resume.
+  const dialogOpen = addingExternal || creating
+    || loaded.value?.environments.some(item => item.id === selectedId) === true;
   useEffect(() => {
     if (loaded.value?.setup.state !== "installing" || dialogOpen) return;
     const timer = window.setInterval(loaded.reload, 1000);
