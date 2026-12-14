@@ -282,6 +282,12 @@ export interface ChatMessage {
    *  reload can place the message in the turn it guided rather than at the end
    *  of the conversation. */
   runId?: string;
+  /** `rejected` means the turn ended before a model request carried this
+   *  steer. It stays in the transcript as the record of the attempt, but the
+   *  next run's prompt skips it: the client queues the same words, and
+   *  replaying both would give the model the instruction twice. Absent means
+   *  delivered (or still in flight). */
+  steerStatus?: "rejected";
   modelId?: string;
   modelName?: string;
   /** Canonical provider transcript for this assistant turn. It is replayed to

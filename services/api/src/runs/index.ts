@@ -851,6 +851,13 @@ export interface EvolveTurnContext {
  * would otherwise look like it had history. `firstUserAuthoredMessage` draws the
  * same line for the research objective.
  */
+/** A rejected steer stays in the transcript but not in the next run's prompt:
+ *  the client queues the same words, and replaying both would give the model
+ *  the instruction twice. */
+export function isSteerReplayable(message: ChatMessage): boolean {
+  return !(message.kind === "steer" && message.steerStatus === "rejected");
+}
+
 export function hasConversation(messages: readonly ChatMessage[]): boolean {
   return messages.some((message) =>
     (message.role === "user" || message.role === "assistant")
@@ -1318,13 +1325,13 @@ async function executeAgentRun(
   }
   const promptHistory: AgentHistoryMessage[] = configurationResume && storedCheckpoint
     ? closedModelContext(checkpointHistory)
-    : previousMessages.flatMap((message) => {
+    : previousMessages.filter(isSteerReplayable).flatMap((message) => {
     if (message.role === "assistant" && message.modelContext?.length) {
       return closedModelContext(message.modelContext as AgentHistoryMessage[]);
     }
     return [{ role: message.role, content: messagePromptContent(message) }];
   });
-  const manifestHistory = previousMessages.map((message) => ({
+  const manifestHistory = previousMessages.filter(isSteerReplayable).map((message) => ({
     ...message,
     content: messagePromptContent(message),
   }));
@@ -3959,11 +3966,16 @@ export async function steerSessionRun(
 ): Promise<ChatMessage> {
   const content = typeof message === "string" ? message.trim() : "";
   if (content === "") throw new ApiStatusError(400, "Steer message is required", "STEER_INVALID");
-  if (content.length > 2_000) throw new ApiStatusError(400, "Steer message must be 2000 characters or fewer", "STEER_INVALID");
-  const session = store.assertSessionWritable(sessionId);
+  // Read the record before the writable assertion: the store's archive refusal
+  // is a bare SessionStoreHttpError, and this route promises a stable
+  // STEER_NOT_ACCEPTED reason instead. Other write-policy refusals (an evidence
+  // lock) still come from the assertion below.
+  const session = store.getSession(sessionId);
+  if (!session) throw new ApiStatusError(404, "Session not found");
   if (session.archivedAt) {
     throw new ApiStatusError(409, "Session is archived and read-only", "STEER_NOT_ACCEPTED", { reason: "session_read_only" });
   }
+  store.assertSessionWritable(sessionId);
   const run = await store.getSessionRun(sessionId, runId);
   if (!run) throw new ApiStatusError(404, "Run not found");
   if (run.status !== "running") {
@@ -3980,8 +3992,16 @@ export async function steerSessionRun(
     throw new ApiStatusError(409, "This run's backend cannot be steered", "STEER_NOT_ACCEPTED", { reason: "unsupported_backend" });
   }
   const persisted = await store.appendMessage(sessionId, "user", content, undefined, undefined, undefined, "steer", undefined, undefined, runId);
-  inbox.push(persisted);
-  await publishRunEvent(store, sessionId, runId, { message: persisted, type: "run.steered" });
+  if (!inbox.push(persisted)) {
+    // The run ended while the message was being written. Keep it as the record
+    // of the attempt, but do not claim a model request carried it; the client
+    // queues the same words from this refusal.
+    await store.markSteerRejected(sessionId, persisted.id);
+    throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
+  }
+  if (!inbox.isClosed()) {
+    await publishRunEvent(store, sessionId, runId, { message: persisted, type: "run.steered" });
+  }
   return persisted;
 }
 
@@ -4495,6 +4515,7 @@ export function scheduleSessionRuns(
           // queue the same text as a normal next turn; the message itself is
           // already persisted and stays in the transcript.
           for (const entry of releaseSteerInbox(next.id)) {
+            await store.markSteerRejected(sessionId, entry.message.id);
             try {
               await publishRunEvent(store, sessionId, next.id, {
                 content: entry.message.content,

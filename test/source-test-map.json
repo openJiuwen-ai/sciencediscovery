@@ -6411,18 +6411,6 @@
           "complexity": "C2"
         }
       ]
-    },
-    {
-      "source": "services/api/src/bootstrap/runtime.ts",
-      "risk": "P1",
-      "owner": "api",
-      "tests": [
-        {
-          "source": "services/api/src/native-agent/native-agent.test.ts",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
     }
   ]
 }
