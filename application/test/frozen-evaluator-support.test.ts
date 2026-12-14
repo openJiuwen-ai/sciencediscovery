@@ -448,7 +448,7 @@ test("sd-services.spec stages evaluator_support.py under sciencediscovery_evolve
   // package can silently drop out of the PYZ.
   assert.match(
     spec,
-    /for _pkg in _selected_packages:\n\s*pkg = _pkg\["module"\]\n\s*mods = collect_submodules\(pkg\)\n\s*if not mods:/,
+    /for _pkg in _selected_packages:\r?\n\s*pkg = _pkg\["module"\]\r?\n\s*mods = collect_submodules\(pkg\)\r?\n\s*if not mods:/,
     "each selected package must still get its own collect_submodules sweep with the empty check in the same loop",
   );
   // Property 2: a package that yields zero modules still aborts the freeze

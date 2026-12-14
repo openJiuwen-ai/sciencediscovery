@@ -3,7 +3,7 @@
 
 import { requireValue } from "../../../test/helpers/st-assertions.js";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ArtifactReadResult, ScientificArtifact, ScientificArtifactVersion, Session, WorkspaceFileProvenance } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { nativeArtifactFixture } from "./native-artifact.fixture.js";
@@ -23,14 +23,18 @@ async function read<T>(response: Response, status = 200) {
 
 async function tools(f: Fixture, ...calls: Tool[]) {
   const firstRequest = f.modelRequests.length;
-  f.planned.push(...calls);
+  const tagged = calls.map(entry => ({ ...entry, id: entry.id ?? randomUUID() }));
+  f.planned.push(...tagged);
   const run = await f.start("Inspect the owned workspace and report the visible evidence.");
   assert.equal((await f.settle(run)).status, "completed");
   assert.equal(f.planned.length, 0);
   const finalRequest = f.modelRequests.slice(firstRequest).at(-1);
   assert.ok(finalRequest);
-  const messages = finalRequest.messages as Array<{ role: string; content: string }>;
-  const results = messages.filter(message => message.role === "tool").slice(-calls.length);
+  const messages = finalRequest.messages as Array<{ role: string; content: string; tool_call_id?: string }>;
+  const results = tagged.map(entry => requireValue(
+    messages.find(message => message.role === "tool" && message.tool_call_id === entry.id),
+    `tool receipt for ${entry.name}`,
+  ));
   return Promise.all(results.map(message => modelToolText(message.content)));
 }
 
