@@ -102,6 +102,10 @@ export interface PermissionRequest {
    * back from the current settings: settings activate on the next run, so a
    * card rendered from today's value would state a limit this run never had.
    *
+   * A per-call bound an external executor owns (Hyperbot's own pause) narrows
+   * this value to the sooner of the two (#2516), so the card states the limit
+   * the wait actually has.
+   *
    * Absent means the limit was not recorded — **not** that the wait is
    * unlimited. Only the requests an agent run blocks on are filled in, at the
    * two call sites in `services/api/src/runs/index.ts`. The other creation
@@ -207,10 +211,55 @@ export class PermissionWaitExpiredError extends Error {
   constructor(
     readonly request: { action: string; id: string; resource: string; summary: string },
     readonly timeoutMs: number,
+    /** The external executor's own word for ending the pause, when its limit —
+     *  not the run-level one — is what ended this wait (#2516). */
+    readonly closedBy?: string,
   ) {
-    super(`Permission wait timed out after ${timeoutMs} ms: ${request.action} ${request.resource} (request ${request.id}). ${request.summary}`);
+    super(`Permission wait timed out after ${timeoutMs} ms${closedBy ? ` (${closedBy})` : ""}: ${request.action} ${request.resource} (request ${request.id}). ${request.summary}`);
     this.name = "PermissionWaitExpiredError";
   }
+}
+
+/**
+ * An external executor's own bound on a permission wait (#2516).
+ *
+ * Hyperbot pauses its run while a ScienceDiscovery approval card is open, on its
+ * own schedule and independently of `permissionWaitTimeoutMs`. The bridge hands
+ * this record to the wait so the card and the wait end at whichever limit comes
+ * first, and so a decision that raced the executor's close cannot execute the
+ * action. Fields are mutable on purpose: the bridge marks `closedReason` when it
+ * observes the executor end the paused run, and the wait reads it on its next
+ * turn.
+ */
+export interface ExternalPermissionWait {
+  /** ISO timestamp at which the executor's own pause ends. */
+  expiresAt?: string;
+  /** Set by the executor bridge once its pause is closed; names the cause. */
+  closedReason?: string;
+  /**
+   * Re-read the executor at the decision boundary. Returns the cause when the
+   * pause is already closed, so a late decision stays fail-closed.
+   */
+  checkClosed?: () => Promise<string | undefined>;
+}
+
+/**
+ * The limit a permission card and its wait share: the run-level setting, and the
+ * external pause when that ends sooner.
+ *
+ * `0` keeps its published meaning — the run-level limit is unlimited (#1765) —
+ * but an external expiry still bounds the wait. A pause that is already over is
+ * one millisecond, not a negative duration: the wait then retires the request as
+ * `expired` on its own next turn.
+ */
+export function effectivePermissionWaitMs(
+  runLimitMs: number,
+  external?: Pick<ExternalPermissionWait, "expiresAt">,
+): number {
+  const expiresAt = external?.expiresAt ? Date.parse(external.expiresAt) : Number.NaN;
+  if (!Number.isFinite(expiresAt)) return runLimitMs;
+  const remainingMs = Math.max(1, expiresAt - Date.now());
+  return runLimitMs > 0 ? Math.min(runLimitMs, remainingMs) : remainingMs;
 }
 
 /**

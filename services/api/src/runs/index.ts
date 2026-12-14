@@ -41,7 +41,8 @@ import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
-import { isEvidenceSessionReadOnly, isProvisionalSessionTitle, PermissionWaitExpiredError, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { effectivePermissionWaitMs, isEvidenceSessionReadOnly, isProvisionalSessionTitle, PermissionWaitExpiredError, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import type { ExternalPermissionWait } from "@sciencediscovery/schema";
 import { specialistToolAllowlist } from "../specialist-runtime/config.js";
 import { pluginEnabled } from "@sciencediscovery/plugin-sdk";
 import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
@@ -1583,18 +1584,29 @@ async function executeAgentRun(
   // pause in waiting_user and SD must show a permission card, then resolve the
   // Hyperbot action with a human owner token.
   const bridgeExternalApprovals = approvalsByJiuwenSwarm || process.env.SCIENCE_AGENT_EXECUTOR?.trim() === "hyperbot";
+  // Hyperbot pauses its own run while one of our cards is open, on a schedule of
+  // its own (#2516). The bridge registers each pause here by the tool call id the
+  // permission request carries; both approval call sites below narrow the wait to
+  // it, so the card and the wait end at whichever limit is sooner.
+  const externalApprovalWaits = new Map<string, ExternalPermissionWait>();
+  const approvalWait = (toolCallId: string | undefined): { external?: ExternalPermissionWait; timeoutMs: number } => {
+    const external = toolCallId ? externalApprovalWaits.get(toolCallId) : undefined;
+    return { ...(external ? { external } : {}), timeoutMs: effectivePermissionWaitMs(timeoutSettings.permissionWaitTimeoutMs, external) };
+  };
   // A call JiuwenSwarm's permission engine stopped, put to the user as one of ours.
   const requestApproval: NonNullable<WorkspaceAgentOptions["requestApproval"]> = async ({ description, resource, summary, toolCallId }, signal) => {
+    const wait = approvalWait(toolCallId);
     // With the run as its execution: an approval given before the run (a preflight) must not answer this question.
     const check = await store.requestPermission(sessionId, "code", resource, summary, {
       ...(description ? { description } : {}), executionId: runId, ...(toolCallId ? { toolCallId } : {}),
       // The limit this run waits under, so the card can state it rather than
-      // leaving the wait unexplained (#1765).
-      waitTimeoutMs: timeoutSettings.permissionWaitTimeoutMs,
+      // leaving the wait unexplained (#1765). An executor pause that ends sooner
+      // is that limit, so the card states the limit the wait actually has.
+      waitTimeoutMs: wait.timeoutMs,
     });
     if (check.allowed) return "allow_once";
     responseSink.emit({ request: check.request, type: "permission.required" });
-    const decided = await waitForPermissionDecision(store, check.request, timeoutSettings.permissionWaitTimeoutMs, signal, { emit, runId, sessionId });
+    const decided = await waitForPermissionDecision(store, check.request, wait.timeoutMs, signal, { emit, runId, sessionId }, wait.external);
     if (decided.state !== "allowed") return "deny";
     const grant = decided.grantId ? store.getPermissionGrant(decided.grantId) : undefined;
     return grant && grant.scope !== "once" ? "allow_matching" : "allow_once";
@@ -1604,9 +1616,10 @@ async function executeAgentRun(
    *  Settings activate on the next run, so the card has to state the limit the
    *  run actually ran under, not whatever the settings hold when it renders.
    *  The caller may omit the context entirely; the limit still applies, since
-   *  the wait is a property of the run and not of what the request described. */
-  const withWaitLimit = <T extends object>(context: T | undefined): T & { waitTimeoutMs: number } =>
-    ({ ...context, waitTimeoutMs: timeoutSettings.permissionWaitTimeoutMs }) as T & { waitTimeoutMs: number };
+   *  the wait is a property of the run and not of what the request described.
+   *  When an executor pause bounds the call, its remaining time is the limit. */
+  const withWaitLimit = <T extends { toolCallId?: string }>(context: T | undefined): T & { waitTimeoutMs: number } =>
+    ({ ...context, waitTimeoutMs: approvalWait(context?.toolCallId).timeoutMs }) as T & { waitTimeoutMs: number };
   const permissionRuntime = createAgentPermissionRuntime(initialPermissionEpoch, {
     beginExternalWait: (executionId) => {
       const begin = executionId ? externalWaitByExecution.get(executionId) : undefined;
@@ -1632,14 +1645,17 @@ async function executeAgentRun(
       (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
       externalSpecialistExecutions,
     ),
-    waitForDecision: (permissionRequest, signal) =>
-      waitForPermissionDecision(
+    waitForDecision: (permissionRequest, signal) => {
+      const wait = approvalWait(permissionRequest.toolCallId);
+      return waitForPermissionDecision(
         store,
         permissionRequest,
-        timeoutSettings.permissionWaitTimeoutMs,
+        wait.timeoutMs,
         signal,
         { emit, runId, sessionId },
-      ),
+        wait.external,
+      );
+    },
   });
   const requestExecution = createRequestExecutionContext({
     abortSignal: requestAbortController.signal,
@@ -1798,7 +1814,7 @@ async function executeAgentRun(
     workflowProfiles: workflowProfiles.map(workflow => ({ skillId: workflow.skillId, profiles: workflow.profiles.map(({ id, description }) => ({ id, description })) })),
     // A disclosure an earlier run of this Session already paid for stays paid.
     toolDisclosure: disclosureLedger(sessionId),
-    ...(bridgeExternalApprovals ? { requestApproval } : {}),
+    ...(bridgeExternalApprovals ? { requestApproval, externalApprovalWaits } : {}),
     ...(approvalsByJiuwenSwarm && reviewFeedbackContext ? { turnReviewFeedback: reviewFeedbackContext } : {}),
     memoryGraphEnabled: memoryGraphSink.enabled,
     seedModelContext: Boolean(session.researchSnapshot && promptHistory.length),
@@ -2376,7 +2392,7 @@ async function executeAgentRun(
             resolveModelToken: () => store.getModelApiToken(selectedModel.id),
             ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
             enabledConnectorIds: subagentConnectorIds,
-            ...(bridgeExternalApprovals ? { requestApproval } : {}),
+            ...(bridgeExternalApprovals ? { requestApproval, externalApprovalWaits } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
             managedEnvironmentsAvailable: runnerHealth?.scientificEnvs?.available === true,
             ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id,
