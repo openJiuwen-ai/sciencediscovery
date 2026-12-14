@@ -29,6 +29,8 @@ import {
   externalInterpreterCandidates,
   externalPrefixPath,
   externalPathKey,
+  externalRuntimeRoot,
+  externalRuntimeRoots,
   probeExternalEnvironment,
   RECOMMENDED_PYTHON,
   resolveExternalInterpreter,
@@ -225,6 +227,33 @@ test("the Windows path budget is reported before a long path is probed", () => {
   assert.equal(windowsPathExceedsLimit(`C:\\${"a".repeat(WINDOWS_MAX_PATH)}`), true);
 });
 
+test("a uv-style alias directory and its resolved runtime are both reachable", async (context) => {
+  const root = await mkdtemp(resolve(tmpdir(), "external-alias-"));
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const versioned = resolve(root, "python", "cpython-3.12.13-linux-x86_64-gnu");
+  await mkdir(resolve(versioned, "bin"), { recursive: true });
+  const basePython = resolve(versioned, "bin", "python3.12");
+  await writeFile(basePython, fakeInterpreter("3.12.13"));
+  await chmod(basePython, 0o755);
+  // uv keeps an unversioned alias that is itself a symlink to the versioned tree.
+  const alias = resolve(root, "python", "cpython-3.12-linux-x86_64-gnu");
+  await symlink(versioned, alias);
+  const prefix = resolve(root, "venv");
+  await mkdir(resolve(prefix, "bin"), { recursive: true });
+  await writeFile(resolve(prefix, "pyvenv.cfg"), "home = /usr/bin\n");
+  await symlink("python3.12", resolve(prefix, "bin", "python"));
+  const interpreter = resolve(prefix, "bin", "python");
+  await symlink(resolve(alias, "bin", "python3.12"), resolve(prefix, "bin", "python3.12"));
+
+  assert.deepEqual(new Set(externalRuntimeRoots(interpreter, prefix)), new Set([versioned, alias]));
+  const result = await probeExternalEnvironment(prefix, {
+    bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
+    platform: "linux",
+  });
+  assert.equal(result.status, "valid", result.error ?? "");
+  assert.equal(result.pythonVersion, "3.12.13");
+});
+
 test("provenance id is stable for one interpreter and changes with its version or packages", () => {
   const first = externalEnvironmentProvenanceId("/env/bin/python", "3.12.4", "linux", "x86_64", [{ name: "numpy", version: "1.26.0" }]);
   const same = externalEnvironmentProvenanceId("/env/bin/python", "3.12.4", "linux", "x86_64", [{ name: "numpy", version: "1.26.0" }]);
@@ -239,4 +268,38 @@ test("provenance id is stable for one interpreter and changes with its version o
 test("external runtimes are mounted read-only even when installs are authorized", () => {
   assert.deepEqual(environmentPrefixBindArguments("/env"), ["--ro-bind", "/env", "/opt/science-env", "--ro-bind", "/env", "/env"]);
   assert.deepEqual(environmentPrefixBindArguments("/env", false), ["--ro-bind", "/env", "/opt/science-env", "--ro-bind", "/env", "/env"]);
+  assert.deepEqual(environmentPrefixBindArguments("/env", false, ["/base"]), [
+    "--ro-bind", "/env", "/opt/science-env", "--ro-bind", "/env", "/env", "--ro-bind", "/base", "/base",
+  ]);
+});
+
+test("the runtime a venv interpreter links into is mounted read-only", async (context) => {
+  const root = await mkdtemp(resolve(tmpdir(), "external-base-"));
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const base = resolve(root, "base-runtime");
+  await mkdir(resolve(base, "bin"), { recursive: true });
+  const basePython = resolve(base, "bin", "python3.12");
+  await writeFile(basePython, fakeInterpreter("3.12.4"));
+  await chmod(basePython, 0o755);
+  const prefix = resolve(root, "envs", "sci");
+  await mkdir(resolve(prefix, "bin"), { recursive: true });
+  await writeFile(resolve(prefix, "pyvenv.cfg"), `home = ${resolve(base, "bin")}\n`);
+  const interpreter = resolve(prefix, "bin", "python");
+  await symlink(basePython, interpreter);
+
+  assert.equal(externalRuntimeRoot(interpreter, prefix), base);
+  assert.deepEqual(externalRuntimeRoots(interpreter, prefix), [base]);
+  assert.equal(externalRuntimeRoot("/usr/bin/python3", "/opt/venv"), undefined);
+  const insidePrefix = resolve(prefix, "bin", "python3");
+  await writeFile(insidePrefix, fakeInterpreter("3.12.4"));
+  await chmod(insidePrefix, 0o755);
+  assert.equal(externalRuntimeRoot(insidePrefix, prefix), undefined);
+
+  const result = await probeExternalEnvironment(prefix, {
+    bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
+    platform: "linux",
+  });
+  assert.equal(result.status, "valid");
+  assert.equal(result.interpreterPath, interpreter);
+  assert.equal(result.prefixPath, prefix);
 });

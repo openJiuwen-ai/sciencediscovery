@@ -14,9 +14,9 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, existsSync } from "node:fs";
+import { constants, existsSync, readlinkSync, realpathSync } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
-import { posix, resolve, win32 } from "node:path";
+import { dirname, isAbsolute, posix, resolve, sep, win32 } from "node:path";
 import { promisify } from "node:util";
 
 import {
@@ -120,6 +120,73 @@ export function externalPrefixPath(
     return paths.basename(directory).toLowerCase() === "scripts" ? paths.dirname(directory) : directory;
   }
   return paths.basename(directory) === "bin" ? paths.dirname(directory) : directory;
+}
+
+/**
+ * The runtime tree a venv's interpreter symlinks into.
+ *
+ * A venv keeps only `bin/python` as a link, so binding the environment prefix
+ * alone is not enough: `execve` resolves the link to a base interpreter and
+ * its standard library outside the prefix (uv, pyenv, asdf, a system Python).
+ * The sandbox must mount that tree too, read-only.
+ *
+ * Returns undefined when the base already lives where the sandbox mounts or
+ * reads (the prefix itself, /usr, /bin or the macOS toolchain roots), so
+ * managed and system-Python environments keep their existing bind set.
+ */
+export function externalRuntimeRoot(interpreterPath: string, prefixPath: string): string | undefined {
+  return externalRuntimeRoots(interpreterPath, prefixPath)[0];
+}
+
+/**
+ * Every runtime tree the sandbox has to reach for one external interpreter.
+ *
+ * Two paths can differ. `realpath` resolves uv's versioned directory, while
+ * the venv's `bin/python3.12` link literally names a sibling alias
+ * (`cpython-3.12-…`) that is itself a symlink. Binding only the resolved tree
+ * leaves the alias missing in the sandbox, so the link chain still breaks;
+ * bind both when they differ.
+ */
+export function externalRuntimeRoots(interpreterPath: string, prefixPath: string): string[] {
+  const roots = new Set<string>();
+  try {
+    const resolved = runtimeRootFrom(dirname(dirname(realpathSync(interpreterPath))), prefixPath);
+    if (resolved) roots.add(resolved);
+  } catch {
+    // A missing or unreadable interpreter is reported by the probe itself.
+  }
+  const linked = linkedRuntimeRoot(interpreterPath);
+  if (linked && !coveredRuntimeRoot(linked, prefixPath)) roots.add(linked);
+  return [...roots];
+}
+
+function linkedRuntimeRoot(interpreterPath: string): string | undefined {
+  let current = interpreterPath;
+  for (let depth = 0; depth < 8; depth++) {
+    let target: string;
+    try {
+      target = readlinkSync(current);
+    } catch {
+      return undefined;
+    }
+    if (isAbsolute(target)) return dirname(dirname(target));
+    current = resolve(dirname(current), target);
+  }
+  return undefined;
+}
+
+function runtimeRootFrom(root: string, prefixPath: string): string | undefined {
+  return coveredRuntimeRoot(root, prefixPath) ? undefined : root;
+}
+
+function coveredRuntimeRoot(root: string, prefixPath: string): boolean {
+  if (!root || root === "/") return true;
+  if (root === prefixPath || root.startsWith(prefixPath + sep) || prefixPath.startsWith(root + sep)) return true;
+  // Already mounted as /usr, or read by the macOS profile.
+  for (const covered of ["/usr", "/bin", "/opt/homebrew", "/System", "/Library"]) {
+    if (root === covered || root.startsWith(covered + sep)) return true;
+  }
+  return false;
 }
 
 /** True when Windows would refuse the path without long-path support. */
@@ -536,6 +603,7 @@ async function probeInSandbox(
   const path = [resolve(location.prefixPath, "bin"), "/usr/bin", "/bin"].join(":");
   const condaPrefix = await pathExists(resolve(location.prefixPath, "conda-meta"));
   const interpreterRealpath = await realpath(location.interpreterPath).catch(() => location.interpreterPath);
+  const runtimeRoots = externalRuntimeRoots(location.interpreterPath, location.prefixPath);
   const interpreterMasks = await hostInterpreterMaskArguments("/usr/bin", new Set([interpreterRealpath]));
   const hostFiles = ["/etc/passwd", "/etc/group", "/etc/ld.so.cache"]
     .filter((file) => existsSync(file))
@@ -556,6 +624,7 @@ async function probeInSandbox(
     "--dev", "/dev",
     "--tmpfs", "/tmp",
     "--ro-bind", location.prefixPath, location.prefixPath,
+    ...runtimeRoots.flatMap((root) => ["--ro-bind", root, root]),
     "--chdir", "/tmp",
     "--clearenv",
     "--setenv", "PATH", path,
@@ -591,7 +660,11 @@ async function probeInSeatbelt(
   timeoutMs: number,
   script: string,
 ): Promise<string> {
-  const profile = await buildSeatbeltProfile({ readPaths: [location.prefixPath], writePaths: [] });
+  const runtimeRoots = externalRuntimeRoots(location.interpreterPath, location.prefixPath);
+  const profile = await buildSeatbeltProfile({
+    readPaths: [location.prefixPath, ...runtimeRoots],
+    writePaths: [],
+  });
   const condaPrefix = await pathExists(resolve(location.prefixPath, "conda-meta"));
   try {
     const result = await execFileAsync(seatbeltPath, [

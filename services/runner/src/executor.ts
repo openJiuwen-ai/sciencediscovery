@@ -559,6 +559,7 @@ export async function resolveSandboxSkillRoots(
 
 export { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
 import { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
+import { externalRuntimeRoots } from "./external-environment.js";
 
 /**
  * Optional host resources the sandbox may use. Every one of them is absent on
@@ -681,13 +682,17 @@ export async function resolveHostRuntimeSupport(dataDir?: string): Promise<HostR
   return { bindArgs, env };
 }
 
-export function environmentPrefixBindArguments(prefixPath: string, writable = false): string[] {
+export function environmentPrefixBindArguments(prefixPath: string, writable = false, runtimeRoots: readonly string[] = []): string[] {
   // Conda packages may embed their installation prefix. Bind only this revision at
   // both the stable tool path and its original absolute path; no parent is exposed.
   const flag = writable ? "--bind" : "--ro-bind";
   return [
     flag, prefixPath, "/opt/science-env",
     flag, prefixPath, prefixPath,
+    // A venv only stores bin/python as a link; the base interpreter tree has to
+    // be reachable too or execve cannot follow it (#2252). uv's alias directory
+    // and its resolved version can be two different trees.
+    ...runtimeRoots.flatMap((root) => ["--ro-bind", root, root]),
   ];
 }
 
@@ -1977,6 +1982,9 @@ export async function executePython(
   const npu = await resolveExecutionNpu(config, request.npuDevices,
     async () => await sandboxLaunchProfile(config.bwrapPath));
   const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy);
+  const externalRoots = runtime?.revision.provisioner === "external"
+    ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
+    : [];
   const launch = sandbox === "none"
     ? buildDirectLaunch({
         chdir: workspaceRoot,
@@ -1995,10 +2003,11 @@ export async function executePython(
     chdir: await resolveProfileChdir(envProfile, workspaceBinds, workspaceRoot, readOnlyWorkspaceRoot),
     egress,
     environmentBinds: runtime
-      ? environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true)
+      ? environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true, externalRoots)
       : localPythonPackageBindArguments(localPythonPackages),
     environmentPaths: [
       ...(runtime ? [runtime.prefixPath] : []),
+      ...externalRoots,
       ...(localPythonPackages ? [localPythonPackages] : []),
       ...(hostPython ? [dirname(dirname(hostPython))] : []),
     ],
@@ -2176,13 +2185,17 @@ export async function executeShell(
   const shellPythonPrefix = shellPythonDirectoryPath === undefined
     ? undefined
     : dirname(shellPythonDirectoryPath);
+  const externalRoots = runtime?.revision.provisioner === "external"
+    ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
+    : [];
   const launch = await prepareSandboxLaunch(config, {
     npu,
     chdir,
     egress: await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy),
-    environmentBinds: runtime ? environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true) : localPythonPackageBindArguments(localPythonPackages),
+    environmentBinds: runtime ? environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true, externalRoots) : localPythonPackageBindArguments(localPythonPackages),
     environmentPaths: [
       ...(runtime ? [runtime.prefixPath] : []),
+      ...externalRoots,
       ...(runtime ? [] : localPythonPackages ? [localPythonPackages] : []),
       ...(shellPythonPrefix === undefined ? [] : [shellPythonPrefix]),
     ],
