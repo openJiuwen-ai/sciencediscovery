@@ -34,7 +34,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { componentDurations, sessionKind, API_DOMAIN_COMPONENTS } from "./parse-perf-timeline.mjs";
+import { componentDurations, sessionKind, hasJwSkippedMarker, API_DOMAIN_COMPONENTS } from "./parse-perf-timeline.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -97,9 +97,10 @@ const SKIPPABLE = {
   "skills-import":      { domain: "stack", event: "jw-skipped" },
 };
 
-function componentSkipped(session, component) {
+export function componentSkipped(session, component) {
   const spec = SKIPPABLE[component];
   if (!spec) return false;
+  if (spec.event === "jw-skipped") return hasJwSkippedMarker(session);
   return session.some((e) => e.domain === spec.domain && e.event === spec.event);
 }
 

@@ -49,7 +49,7 @@ import {
   firstChatAccounting,
   API_DOMAIN_COMPONENTS,
 } from "./lib/parse-perf-timeline.mjs";
-import { judgeComponent, accountingVerdict, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
+import { judgeComponent, accountingVerdict, componentSkipped, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OUT_FILE = "perf-5-first-chat-linux.json";
@@ -120,6 +120,16 @@ function judgeRows(window) {
     if (!API_DOMAIN_COMPONENTS.includes(d.component)) continue;
     const budget = table[d.component];
     if (!budget) continue; // unbudgeted: parser-only, not judged
+    if (componentSkipped(window, d.component) && d.durationMs === null) {
+      rows.push({
+        component: d.component,
+        verdict: "skipped",
+        durationMs: null,
+        budget: budget.hangMs,
+        note: "feature off (evidence: skipped marker)",
+      });
+      continue;
+    }
     rows.push(judgeComponent(d.component, d.durationMs, d.missing, budget, undefined, hangOnly));
   }
   return rows;

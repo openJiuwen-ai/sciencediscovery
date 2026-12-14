@@ -371,11 +371,19 @@ function apiSpanMs(session, from, to) {
  *   sumMs: number|null, residualMs: number|null, complete: boolean,
  *   missing: string[] }}
  */
+/** True when the session explicitly records that JiuwenSwarm did not run (stack or api marker). */
+export function hasJwSkippedMarker(session) {
+  return session.some(
+    (e) => (e.domain === "stack" && e.event === "jw-skipped")
+      || (e.domain === "api" && e.event === "jw-skipped-mark"),
+  );
+}
+
 export function firstChatAccounting(session) {
   const window = apiSpanMs(session, "run-enqueue-enter", "first-chat-run-end-mark");
-  // The non-Swarm path has no adapter-build span. An explicit stack marker
+  // The non-Swarm path has no adapter-build span. An explicit stack or api marker
   // authorizes joining those intervals, but a partial build still fails.
-  const withoutAgentBuild = session.some((e) => e.domain === "stack" && e.event === "jw-skipped")
+  const withoutAgentBuild = hasJwSkippedMarker(session)
     && !session.some((e) => e.domain === "api" && ["agent-build-enter", "agent-build-done"].includes(e.event));
   const partition = withoutAgentBuild ? FIRST_CHAT_WITHOUT_AGENT_BUILD : FIRST_CHAT_PARTITION;
   const parts = partition.map((p) => {
