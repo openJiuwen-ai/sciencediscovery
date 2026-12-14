@@ -1206,3 +1206,55 @@ test("shared package sources remain available when the Runner catalog fails", as
     assert.equal(view.root.findByProps({ "aria-label": TEXT.settings.system.migrated.environments.pip }).props.value, "upstream");
   } finally { await close(view); }
 });
+
+test("the setup poll pauses while an environment dialog is open", async () => {
+  const timers = new Map<number, () => void>();
+  let nextTimer = 1;
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: {
+    clearInterval: (id: number) => { timers.delete(id); },
+    setInterval: (fn: () => void) => {
+      const id = nextTimer++;
+      timers.set(id, fn);
+      return id;
+    },
+  } });
+  const installing = { ...setup, state: "installing", phase: "downloading-provisioner",
+    external: { readOnlyEnforced: true, supported: true } } as ScientificEnvironmentSetup;
+  const client = new Client(call => {
+    if (call.path === "/api/environment-source-settings") return { condaSource: "upstream", pipSource: "upstream" };
+    if (call.path.endsWith("environment-setup")) return installing;
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const environmentReads = () => client.calls.filter(call => call.path.endsWith("/environments")).length;
+  const runTimers = async () => {
+    await act(async () => {
+      for (const timer of [...timers.values()]) await timer();
+    });
+  };
+  try {
+    assert.equal(timers.size, 1, "installing setup polls");
+    const beforePoll = environmentReads();
+    await runTimers();
+    assert.ok(environmentReads() > beforePoll, "the poll refreshes the pane");
+
+    await act(async () => { handler(button(view, TEXT.settings.system.migrated.environments.externalAdd), "onClick"); });
+    assert.equal(timers.size, 0, "an open dialog clears the poll");
+    const paused = environmentReads();
+    await runTimers();
+    assert.equal(environmentReads(), paused, "nothing refreshes under the dialog");
+
+    const closeButton = view.root.findAllByProps({ "aria-label": TEXT.dialog.close })[0];
+    assert.ok(closeButton, "the dialog has a close control");
+    await act(async () => { handler(closeButton, "onClick"); });
+    assert.equal(timers.size, 1, "closing the dialog resumes the poll");
+    await runTimers();
+    assert.ok(environmentReads() > paused, "the resumed poll refreshes again");
+  } finally {
+    await close(view);
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: previousWindow });
+  }
+});
