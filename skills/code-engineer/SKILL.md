@@ -11,6 +11,8 @@ This skill writes and executes Python/R code to process, transform, and analyze 
 
 ## Core Capabilities
 
+When the host requires a file manifest, publish the requested artifacts and return only the specified JSON lists of workspace-relative files. Include scripts, inputs, structured results and a regenerated summary from the same successful run. Save a checkpoint before further edits. If retained work is supplied, repair and validate it before publication.
+
 When the host assigns a read-only grouping-plan phase, return only its compact JSON proposal. Inspect representative evidence rows and define source or explicitly proposed normalized fields, their derivations, comparable groups and the intended statistics. Skip environment setup, implementation and execution in this phase. The host unlocks implementation only after an independent plan review; use the accepted `grouping_plan.json` unchanged and retain the later full result evaluation.
 
 - Write and execute Python/R code for data processing, transformation, and statistical analysis

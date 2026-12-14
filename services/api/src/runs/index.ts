@@ -221,7 +221,8 @@ import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable } from "../agent-run/
 import { resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
-import { createAnalysisDispatcher } from "../agent-run/analysis-dispatch.js";
+import { assertDeliveryCheck, prepareAnalysisDelivery, researchRoleContext, sealAnalysisBundle } from "../agent-run/analysis-delivery.js";
+import { createAnalysisDispatcher, createDispatchFailureGuard } from "../agent-run/analysis-dispatch.js";
 import { selectedWorkflowContract, workflowCompletionFeedback, workflowRunIds } from "../agent-run/workflow-contract.js";
 import { finalizeStructuredResult } from "../agent-run/structured-finalization.js";
 import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs } from "../agent-run/analysis-preflight.js";
@@ -1237,6 +1238,7 @@ async function executeAgentRun(
   });
   let workflowContract = workflowActivation.contract;
   const dispatchAnalysis = createAnalysisDispatcher();
+  const rejectDelivery = createDispatchFailureGuard();
   if (skillPackagesRoot) {
     await prepareSkillSandbox(skillPackagesRoot, store.workspacePath(sessionId), activeSkills);
   }
@@ -1270,10 +1272,13 @@ async function executeAgentRun(
     ...(workflowProfiles.length ? ["For a requested team workflow, select only its needed profiles with the first task.workflow dispatch; repeat the declaration in an initial parallel batch. Follow the package descriptions. Availability does not activate a workflow, and ordinary standalone tasks do not need a team. Stages persist across continuations.",
       ...(workflowActivation.selection ? [`Retained workflow stages: ${JSON.stringify(workflowActivation.selection)}`] : [])] : []),
     ...(workflowContract ? [`Host-enforced workflow experts: ${JSON.stringify(workflowContract.required)}. Prerequisites: ${JSON.stringify(Object.fromEntries(workflowContract.after))}. Delegate these roles in prerequisite order; coordinator substitution does not satisfy completion. Reuse verified outputs and retained task files rather than rebuilding work.`] : []),
+    ...(workflowContract?.analysisPreflight || preflightProfiles.length ? [
+      "Under active analysis_preflight the host seals the engineer manifest and delivers the package to full evaluation, repair and reporting. Omit duplicate file sources. Follow analysis_handoff and disposition. Only ACCEPT authorizes reporting. REPAIR keeps the plan, REPLAN changes it, BLOCKED requires resolving a prerequisite.",
+    ] : []),
     ...(workflowContract?.analysisPreflight
-      ? [`The active contract requires analysis_preflight: first task(specialistId="${workflowContract.analysisPreflight.engineerId}", analysisPhase="plan", inputSources=<finished evidence tasks>) returns a read-only grouping proposal. Next task(specialistId="${workflowContract.analysisPreflight.reviewerId}", analysisPhase="review-plan", planTaskId=<plan task>) independently reviews scientific comparability. Only after ACCEPT with all checks PASS dispatch task(specialistId="${workflowContract.analysisPreflight.engineerId}", analysisPhase="implement", planReviewTaskId=<review task>). Evidence delivery is pinned automatically. Keep normal post-implementation result evaluation. Planning/review do not satisfy completed analysis roles; At most three schema-valid plan proposals and three failed planning tasks are allowed separately. Format-only repairs reuse the same task; they are not new scientific revisions. Use only declared specialistIds until required contributions finish.`]
+      ? [`The active contract requires analysis_preflight: first task(specialistId="${workflowContract.analysisPreflight.engineerId}", analysisPhase="plan", <inputPaths and/or inputSources>) returns a read-only grouping proposal. Next task(specialistId="${workflowContract.analysisPreflight.reviewerId}", analysisPhase="review-plan", planTaskId=<plan task>) independently reviews scientific comparability. Only after ACCEPT with all checks PASS dispatch task(specialistId="${workflowContract.analysisPreflight.engineerId}", analysisPhase="implement", planReviewTaskId=<review task>). Evidence delivery is pinned automatically. Keep normal post-implementation result evaluation. Planning/review do not satisfy completed analysis roles; At most three schema-valid plan proposals and three failed planning tasks are allowed separately. Format-only repairs reuse the same task; they are not new scientific revisions. Use only declared specialistIds until required contributions finish.`]
       : preflightProfiles.length
-        ? [`Profiles requiring analysis_preflight (${preflightProfiles.map(p => `${p.skillId}:${p.profileId} -> engineer=${p.engineerId}, reviewer=${p.reviewerId}`).join("; ")}): when activated, first call task(specialistId=<engineer>, analysisPhase="plan", inputSources=<finished evidence tasks>) for a read-only JSON grouping plan, then task(specialistId=<reviewer>, analysisPhase="review-plan", planTaskId=<plan task>), and only after ACCEPT with all checks PASS call task(specialistId=<engineer>, analysisPhase="implement", planReviewTaskId=<review task>), followed by normal full evaluation. Do not skip review-plan or substitute general/unrelated specialists. Format-only repairs reuse the same task, separately from scientific plan revisions.`]
+        ? [`Profiles requiring analysis_preflight (${preflightProfiles.map(p => `${p.skillId}:${p.profileId} -> engineer=${p.engineerId}, reviewer=${p.reviewerId}`).join("; ")}): when activated, first call task(specialistId=<engineer>, analysisPhase="plan", <inputPaths and/or inputSources>) for a read-only JSON grouping plan, then task(specialistId=<reviewer>, analysisPhase="review-plan", planTaskId=<plan task>), and only after ACCEPT with all checks PASS call task(specialistId=<engineer>, analysisPhase="implement", planReviewTaskId=<review task>), followed by normal full evaluation. Do not skip review-plan or substitute general/unrelated specialists. Format-only repairs reuse the same task, separately from scientific plan revisions.`]
         : []),
   ].filter(Boolean).join("\n\n");
   const systemPrompt = buildWorkspaceSystemPrompt(
@@ -2049,6 +2054,10 @@ async function executeAgentRun(
           return [...paths];
         },
       });
+      if (!continuation && workflowContract?.analysisPreflight) {
+        input = await prepareAnalysisDelivery(store, sessionId, input, specialist?.id, workflowContract, workflowTasks)
+          .catch(error => rejectDelivery(error, input, specialist?.id, workflowTasks));
+      }
       const subagentConfig = resolveSubagentConfig(input);
       if (continuation) subagentConfig.maxTurns = continuation.maxTurns;
       subagentConfig.tools = specialistToolAllowlist(specialist, subagentConfig.tools) ?? null;
@@ -2602,6 +2611,7 @@ async function executeAgentRun(
           }
         };
         const subagentExecutionPrompt = [formatSubagentExecutionPrompt(subagent.input, handoff),
+          researchRoleContext(specialist?.id, specialist?.allowedTools, workflowContract),
           analysisPreflightContext(subagent.input, workflowContract, id => store.getSubagent(sessionId, id), workflowScope)].filter(Boolean).join("\n\n");
         const versions = new VersionStore(store.dataDir);
         const history = continuation?.contextRef
@@ -2822,8 +2832,15 @@ async function executeAgentRun(
           finishedAt: new Date().toISOString(),
           steps,
         };
+        assertDeliveryCheck(specialist?.id, specialist?.allowedTools, workflowContract, steps);
         if (validation.resultValidation?.status !== "failed") await assertImplementedPlan(subagent.input, subagentWorkspaceRoot,
           workflowContract, id => store.getSubagent(sessionId, id), workflowScope);
+        if (workflowContract?.analysisPreflight && subagent.input.analysisPhase === "implement"
+          && validation.resultValidation?.status !== "failed" && (!continuation || continuation.handoff?.analysisBundle)) {
+          if (!subagent.handoff || validation.resultValidation?.status !== "passed") throw new Error("Missing implementation manifest or handoff");
+          const analysisBundle = await sealAnalysisBundle(store, subagent, validation.structuredResult);
+          subagent = { ...subagent, handoff: { ...subagent.handoff, analysisBundle } };
+        }
         childSignal.throwIfAborted();
         subagent = {
           ...subagent,

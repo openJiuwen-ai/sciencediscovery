@@ -90,6 +90,7 @@ export function workflowRunIds(runs: readonly Pick<SessionRun, "id" | "automatic
 
 export type WorkflowTask = Pick<Subagent, "id" | "specialistId" | "status" | "turnCount" | "parentTurnId"> & {
   input: Pick<Subagent["input"], "specialistId" | "analysisPhase" | "planReviewTaskId" | "planTaskId">;
+  delivery?: { digest?: string; implementationId?: string; disposition?: string; evaluationId?: string };
   resultValidation?: Pick<NonNullable<Subagent["resultValidation"]>, "status">;
 };
 
@@ -101,13 +102,22 @@ function completed(tasks: readonly WorkflowTask[], scope: ReadonlySet<string>) {
 function contributions(contract: WorkflowContract, tasks: readonly WorkflowTask[], scope: ReadonlySet<string>) {
   const finished = completed(tasks, scope);
   const config = contract.analysisPreflight;
-  const reviews = new Set(finished.filter(task => (task.specialistId ?? task.input.specialistId) === config?.engineerId
-    && task.input.analysisPhase === "implement").map(task => task.input.planReviewTaskId).filter(id => id !== undefined));
-  return finished.filter(task => {
+  const implementation = finished.filter(task => (task.specialistId ?? task.input.specialistId) === config?.engineerId
+    && task.input.analysisPhase === "implement").at(-1);
+  const evaluation = finished.filter(task => (task.specialistId ?? task.input.specialistId) === config?.reviewerId
+    && !task.input.analysisPhase && task.input.planReviewTaskId && task.input.planReviewTaskId === implementation?.input.planReviewTaskId
+    && (!implementation?.delivery?.digest || task.delivery?.implementationId === implementation.id
+      && task.delivery.digest === implementation.delivery.digest)).at(-1);
+  const writer = finished.findLast(task => (task.specialistId ?? task.input.specialistId) === "builtin-report-writer");
+  return finished.filter((task, index) => {
     if (task.input.analysisPhase === "plan" || task.input.analysisPhase === "review-plan") return false;
     const role = task.specialistId ?? task.input.specialistId;
     if (config && role === config.engineerId) return task.input.analysisPhase === "implement";
-    if (config && role === config.reviewerId) return task.input.planReviewTaskId !== undefined && reviews.has(task.input.planReviewTaskId);
+    if (config && role === config.reviewerId) return task === evaluation && (!implementation?.delivery?.digest || task.delivery?.disposition === "ACCEPT");
+    if (config && role === "builtin-report-writer" && implementation?.delivery?.digest) {
+      return task === writer && !!evaluation && task.delivery?.evaluationId === evaluation.id && task.delivery.digest === implementation.delivery.digest;
+    }
+    if (writer && role && contract.after.get(role)?.includes("builtin-report-writer")) return index > finished.indexOf(writer);
     return true;
   });
 }
@@ -144,7 +154,7 @@ export function workflowCompletionFeedback(contract: WorkflowContract, tasks: re
   const missing = contract.required.filter(id => !finished.some(task => (task.specialistId ?? task.input.specialistId) === id));
   if (!missing.length) return undefined;
   const existing = tasks.filter(task => scope.has(task.parentTurnId) && contract.required.includes(task.specialistId ?? task.input.specialistId ?? "")).slice(-32).map(task => ({
-    task_id: task.id, specialist_id: task.specialistId ?? task.input.specialistId, status: task.status, analysis_phase: task.input.analysisPhase,
+    task_id: task.id, specialist_id: task.specialistId ?? task.input.specialistId, status: task.status, analysis_phase: task.input.analysisPhase, disposition: task.delivery?.disposition,
   }));
   return `Workflow completion is not accepted. Required experts have not completed: ${missing.join(", ")}.\n`
     + `Recent workflow tasks (at most 32): ${JSON.stringify(existing)}\n`

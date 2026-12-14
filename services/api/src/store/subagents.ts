@@ -100,11 +100,18 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
   const finishedAt = typeof value.finishedAt === "string" ? value.finishedAt : recoveredAt;
   const rawHandoff = isRecord(value.handoff) ? value.handoff : undefined;
   const parentSnapshot = normalizeParentSnapshot(rawHandoff?.parentSnapshot);
+  const bundle = rawHandoff?.analysisBundle;
+  const analysisBundle = isRecord(bundle) && typeof bundle.checkpointId === "string" && /^[a-f0-9-]{36}$/.test(bundle.checkpointId)
+    && typeof bundle.digest === "string" && /^sha256:[a-f0-9]{64}$/.test(bundle.digest)
+    && Array.isArray(bundle.paths) && bundle.paths.length > 0 && bundle.paths.length <= 50
+    && bundle.paths.every((path): path is string => typeof path === "string" && path.length > 0 && path.length <= 2000)
+    ? { checkpointId: bundle.checkpointId, digest: bundle.digest, paths: [...bundle.paths] } : undefined;
   const handoff = rawHandoff
     && Array.isArray(rawHandoff.inputPaths)
     && typeof rawHandoff.manifestPath === "string"
     && typeof rawHandoff.privateWorkspacePath === "string"
     ? {
+        ...(analysisBundle ? { analysisBundle } : {}),
         ...(parentSnapshot ? { parentSnapshot } : {}),
         inputPaths: rawHandoff.inputPaths.filter((item): item is string => typeof item === "string"),
         manifestPath: rawHandoff.manifestPath,

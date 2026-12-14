@@ -157,6 +157,8 @@ Both distinct roles must appear in `required_specialist_ids`. Task arguments are
 
 For active preflight workflows, the host infers missing phases and unique task references within the request. When inputs are omitted, only one completed prerequisite or implementation with published files can supply them. Resolve ambiguity with explicit task IDs or file sources. The host stops a main execution on the third equivalent dispatch failure without analysis progress when no sibling is running. Continuations keep their original bindings.
 
+The engineer returns a manifest listing code, data, results, summary and optional supporting files. The host seals these files and the approved grouping plan in a single checkpoint. Evaluation receives the checkpoint. Only ACCEPT on that version authorizes the built-in writer to reuse the evaluator’s receipt. REPAIR restores the package, REPLAN requires a revised plan and BLOCKED signals a missing prerequisite. Interrupted work can resume from a saved checkpoint or bounded retained files. A checkpoint proves file identity. Independent evaluation still checks scientific consistency.
+
 Planning and plan review do not satisfy completed implementation/evaluation roles. The normal evaluator must receive outputs from a completed implementation, including its plan file. It still checks the code, results and reproducibility: matching a plan file does not prove that arbitrary code implements it correctly. Changes to the approved proposal or evidence require another plan review. These read-only phases require native Specialists; Hyperbot uses its model gateway to enforce the tool ceiling.
 
 ## 13. Request-scoped workflow stages

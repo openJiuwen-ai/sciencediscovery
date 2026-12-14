@@ -2749,10 +2749,21 @@ function analysisTaskHandoff(task: Subagent) {
       next_step: approved ? "Implement using these exact arguments. Do not repeat review of this unchanged plan."
         : "Apply concrete scientific corrections to the plan, then review the corrected proposal; do not re-review unchanged inputs." };
   }
-  if (!phase) return { ...base,
+  const evaluation = task.structuredResult;
+  const disposition = !phase && task.resultValidation?.status === "passed" && evaluation && typeof evaluation === "object"
+    && "disposition" in evaluation ? evaluation.disposition : undefined;
+  if (!phase) return { ...base, ...(disposition ? { disposition } : {}),
     implementation_sources: task.handoff?.sourceSnapshots?.map(source => ({ subagentId: source.subagentId, paths: source.paths,
       snapshotFromTaskId: task.id })) ?? [],
-    next_step: "If evaluation reports defects, repair the existing implementation package using its pinned data, code and summary, then evaluate the repaired outputs. Return to planning only if scientific grouping or evidence changes. Otherwise hand the evaluated package to the report writer." };
+    next_step: disposition === "ACCEPT" ? "Pass the accepted evaluation snapshot to the writer. Omit duplicate analysis sources."
+      : disposition === "REPLAN" ? "Revise the scientific plan and obtain a new independent review."
+      : disposition === "BLOCKED" ? "Report the missing prerequisite. Do not repeat this evaluation."
+      : disposition === "REPAIR" ? "Reuse planReviewTaskId and repair only the listed findings. The host restores the package. Evaluate the repaired version."
+      : "If evaluation reports defects, repair the existing implementation package using its pinned data, code and summary, then evaluate the repaired outputs. Return to planning only if scientific grouping or evidence changes. Otherwise hand the evaluated package to the report writer." };
+  if (phase === "implement" && task.handoff?.analysisBundle) {
+    return { ...base, snapshot_id: task.handoff.analysisBundle.digest,
+      next_step: "Dispatch the evaluator without duplicate file arguments. The host supplies the complete checkpoint for independent review." };
+  }
   return { ...base, next_step: phase === "plan" ? "Obtain one independent review of this exact plan."
     : "Evaluate the actual implementation outputs; plan approval does not replace full result evaluation." };
 }

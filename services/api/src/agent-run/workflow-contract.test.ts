@@ -118,3 +118,12 @@ test("workflow lifecycle projection excludes trajectories and cannot mutate reta
   state.input.specialistId = "changed";
   assert.equal(store.getSubagent(session.id, child.id)?.input.specialistId, "builtin-evidence-extractor");
 });
+
+test("a revised report requires a new downstream check", () => {
+  const writer = "builtin-report-writer";
+  const contract = { required: [writer, "checker"], after: new Map([["checker", [writer]]]) };
+  const tasks = [task("draft", writer), task("first", "checker"), task("revised", writer)];
+  const scope = new Set(["current"]);
+  assert.match(workflowCompletionFeedback(contract, tasks, scope) ?? "", /not completed: checker/);
+  assert.equal(workflowCompletionFeedback(contract, [...tasks, task("second", "checker")], scope), undefined);
+});

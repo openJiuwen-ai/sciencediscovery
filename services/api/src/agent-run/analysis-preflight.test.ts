@@ -11,6 +11,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { normalizeSubagentBrief } from "../subagent-brief.js";
 import { normalizePersistedSubagent, normalizeSubagentAnalysisFields } from "../store/subagents.js";
 import { formatSubagentExecutionPrompt, validateSubagentStructuredResult } from "../subagents/index.js";
+import { assertDeliveryCheck, researchRoleContext } from "./analysis-delivery.js";
 import { createAnalysisDispatcher, WorkflowDispatchBlocked } from "./analysis-dispatch.js";
 import { prepareHyperbotTools } from "./hyperbot-tools.js";
 import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs, prepareAnalysisPreflight } from "./analysis-preflight.js";
@@ -377,4 +378,40 @@ test("Hyperbot task tool stops repeated admission failures and lets a corrected 
   assert.equal((await call("bad4", "wrong")).ok, false);
   await assert.rejects(call("bad5", "wrong"), WorkflowDispatchBlocked);
   assert.equal(started, 1);
+});
+
+test("retrieval reuses matching scoped work and allows distinct coverage or a failed search retry", () => {
+  const role = "builtin-literature-searcher";
+  const contract = { required: [role], after: new Map() };
+  const input = { specialistId: role, description: "Search", prompt: "Study horizon A" };
+  const search = task("prior", input);
+  const dispatch = createAnalysisDispatcher();
+  const request = { role, input, tasks: [search], getTask: () => search, publishedPaths: () => [], scope: SCOPE, contract };
+  assert.throws(() => dispatch(request), /Identical literature search.*prior/);
+  assert.throws(() => dispatch({ ...request, tasks: [{ ...search, status: "running" }] }), /already running/);
+  assert.equal(dispatch({ ...request, tasks: [{ ...search, status: "failed" }] }), input);
+  assert.equal(dispatch({ ...request, tasks: [{ ...search, parentTurnId: "other" }] }), input);
+  assert.equal(dispatch({ ...request, input: { ...input, prompt: "Study horizon B" } }).prompt, "Study horizon B");
+  assert.match(researchRoleContext(role, undefined, contract) ?? "", /Deduplicate/);
+});
+
+test("a dedicated section checker needs its own successful tool call and cannot substitute a narrative approval", () => {
+  const role = "reviewer";
+  const allowed = ["mcp__signoff__deliverable_check"];
+  const contract = { required: [role], after: new Map([[role, ["builtin-report-writer"]]]) };
+  assert.match(researchRoleContext(role, allowed, contract) ?? "", /limited to section/);
+  assert.equal(researchRoleContext(role, [...allowed, "read_file"], contract), undefined);
+  const step = { kind: "tool" as const, toolName: allowed[0], id: "call", status: "completed" as const,
+    content: '{"ok":true}', createdAt: new Date().toISOString() };
+  assert.throws(() => assertDeliveryCheck(role, allowed, contract, []), /did not complete/);
+  assert.throws(() => assertDeliveryCheck(role, allowed, contract, [step, { ...step, content: '{"ok":false}' }]), /missing sections/);
+  assert.doesNotThrow(() => assertDeliveryCheck(role, allowed, contract, [step]));
+  const mcp = (ok: boolean) => ({ ...step, content: "{}", details: { data: { structuredContent: { ok, missing: ok ? [] : ["Methods"] } } } });
+  assert.throws(() => assertDeliveryCheck(role, allowed, contract, [mcp(false)]), /Methods/);
+  assert.doesNotThrow(() => assertDeliveryCheck(role, allowed, contract, [mcp(true)]));
+  assert.doesNotThrow(() => assertDeliveryCheck(role, allowed, contract, [
+    { ...step, content: "{}", details: { data: { content: [{ type: "text", text: step.content }] } } },
+  ]));
+  assert.throws(() => assertDeliveryCheck(role, allowed, contract, [{ ...step, content: "{}" }]), /no verifiable/);
+  assert.doesNotThrow(() => assertDeliveryCheck(role, allowed, undefined, []));
 });

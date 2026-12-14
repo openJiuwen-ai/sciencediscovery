@@ -128,3 +128,15 @@ test("a compact schema-valid proposal with modest size headroom needs no model r
   assert.equal(final.output, output);
   assert.equal(final.validation.resultValidation?.status, "passed");
 });
+
+test("format repair cannot upgrade an implementation evaluation to acceptance", async () => {
+  const evaluation = { ...input, planReviewTaskId: "review", brief: { ...brief, outputJsonSchema: {
+    type: "object", required: ["disposition", "findings"], properties: { disposition: { type: "string" }, findings: { type: "string" } },
+  } } };
+  for (const output of ['{"disposition":"REPAIR"}', "no result"]) {
+    const final = await finalizeStructuredResult({ ...defaults, input: evaluation, output, async repair() {
+      return { result, output: '{"disposition":"ACCEPT","findings":"ok"}' };
+    } });
+    assert.equal(final.validation.resultValidation?.status, "failed");
+  }
+});

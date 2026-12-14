@@ -69,6 +69,8 @@ export interface SubagentInput {
 }
 
 export interface SubagentHandoff {
+  /** Host checkpoint of the implementation manifest, pending independent evaluation. */
+  analysisBundle?: { checkpointId: string; digest: string; paths: string[] };
   /** Actual parent Workspace inputs, pinned to one committed snapshot; never a synthetic task source. */
   parentSnapshot?: {
     workspaceId: string;

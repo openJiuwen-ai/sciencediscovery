@@ -5589,8 +5589,23 @@ export class SessionStore {
   /** Workflow admission reads lifecycle fields, never copies full trajectories. */
   listSubagentStates(sessionId: string, parentTurnIds: ReadonlySet<string>) {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
-    return this.catalog.subagents.filter(task => task.sessionId === sessionId && parentTurnIds.has(task.parentTurnId))
-      .map(task => ({ id: task.id, createdAt: task.createdAt, parentTurnId: task.parentTurnId,
+    const tasks = this.catalog.subagents.filter(task => task.sessionId === sessionId && parentTurnIds.has(task.parentTurnId));
+    const bundles = new Map(tasks.flatMap(task => task.handoff?.analysisBundle
+      ? [[task.id, task.handoff.analysisBundle] as const] : []));
+    const delivery = (task: Subagent) => {
+      if (task.handoff?.analysisBundle) return { digest: task.handoff.analysisBundle.digest };
+      for (const receipt of task.handoff?.sourceSnapshots ?? []) {
+        const bundle = bundles.get(receipt.subagentId);
+        if (!bundle || receipt.snapshot.digest !== bundle.digest || !bundle.paths.every(path => receipt.paths.includes(path))) continue;
+        const result = task.structuredResult;
+        const disposition = task.resultValidation?.status === "passed" && result && typeof result === "object"
+          && "disposition" in result && typeof result.disposition === "string" ? result.disposition : undefined;
+        return { implementationId: receipt.subagentId, digest: bundle.digest, evaluationId: receipt.snapshotFromTaskId, disposition };
+      }
+      return undefined;
+    };
+    return tasks
+      .map(task => ({ id: task.id, delivery: delivery(task), createdAt: task.createdAt, parentTurnId: task.parentTurnId,
         specialistId: task.specialistId, input: { specialistId: task.input.specialistId, analysisPhase: task.input.analysisPhase, planTaskId: task.input.planTaskId, planReviewTaskId: task.input.planReviewTaskId },
         status: task.status, turnCount: task.turnCount,
         ...(task.resultValidation ? { resultValidation: { status: task.resultValidation.status } } : {}),

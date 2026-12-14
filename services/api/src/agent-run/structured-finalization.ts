@@ -33,6 +33,11 @@ function validate(input: SubagentInput, output: string) {
 
 /** A syntax/length repair is not permission to change a scientific decision or approve another plan. */
 function changesReviewDecision(input: SubagentInput, original: string, repaired: string): boolean {
+  if (!input.analysisPhase && input.planReviewTaskId) {
+    const prior = parsed(original)?.disposition;
+    const next = parsed(repaired)?.disposition;
+    return next !== undefined && prior !== next && (next === "ACCEPT" || prior !== undefined);
+  }
   if (input.analysisPhase !== "review-plan") return false;
   const before = parsed(original);
   const after = parsed(repaired);

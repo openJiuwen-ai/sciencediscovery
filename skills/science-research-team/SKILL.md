@@ -97,7 +97,7 @@ The team runs in 5 high-level steps. **You MUST read [references/workflow.md](re
 The team run is sound when:
 
 - [ ] Coarse intent parsing correctly identified which domains to activate and in what order.
-- [ ] Data iteration stopped at `ACCEPT_AND_PROCEED` or `max_engineer_evaluator_iterations`, whichever came first.
+- [ ] Data iteration stopped at host `ACCEPT`, an unresolved blocker, `ACCEPT_AND_PROCEED` or `max_engineer_evaluator_iterations`, whichever came first.
 - [ ] Analysis Summary carried no fabricated data, no off-scope analysis, no self-evaluation by code-engineer.
 - [ ] Report: every finding traces to its source role; no new claims introduced; contradictions surfaced verbatim.
 - [ ] No new scope was injected by you across iterations; only revision guidance changed between data rounds.

@@ -26,7 +26,8 @@ import { createSubagentFilesTool, prepareSubagentHandoff, validateSubagentStruct
 import { normalizePersistedSubagent, normalizeSubagentInputSources } from "./store/subagents.js";
 import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs, prepareAnalysisPreflight } from "./agent-run/analysis-preflight.js";
 import { createAnalysisDispatcher } from "./agent-run/analysis-dispatch.js";
-import { type WorkflowContract } from "./agent-run/workflow-contract.js";
+import { prepareAnalysisDelivery, sealAnalysisBundle } from "./agent-run/analysis-delivery.js";
+import { workflowCompletionFeedback, type WorkflowContract } from "./agent-run/workflow-contract.js";
 import type { SubagentInput } from "@sciencediscovery/schema";
 import { prepareHyperbotTools } from "./agent-run/hyperbot-tools.js";
 
@@ -483,8 +484,10 @@ test("mixed parent and task evidence remains pinned through planning, review and
     enabledConnectorIds: [], sessionId: session.id, workspaceRoot: parentRoot, analysisPreflightEnabled: true,
     executePython: unused, executeShell: unused,
     runSubagent: async input => {
-      const prepared = chooseDispatch({ input, role: input.specialistId, tasks: store.listSubagentStates(session.id, scope),
+      const tasks = store.listSubagentStates(session.id, scope);
+      const routed = chooseDispatch({ input, role: input.specialistId, tasks,
         scope, contract, getTask: get, publishedPaths: () => [] });
+      const prepared = await prepareAnalysisDelivery(store, session.id, routed, input.specialistId, contract, tasks);
       const task = await store.createSubagent(session.id, "run", prepared);
       const handoff = await prepareSubagentHandoff(store, session.id, task.id, prepared);
       assertPlanningInputs(prepared, handoff);
@@ -556,10 +559,67 @@ test("mixed parent and task evidence remains pinned through planning, review and
   assert.equal(implementation.input.inputSnapshotFromTaskId, review.id);
   await writeFile(join(root, "grouping_plan.json"), JSON.stringify(proposal));
   await assertImplementedPlan(implementation.input, root, contract, get, scope);
-  await store.updateSubagent({ ...implementation, status: "completed", turnCount: 1 });
-  const evaluation = await dispatch({ description: "Evaluate", prompt: "Inspect implementation", specialistId: "builtin-result-evaluator",
-    inputSources: [{ subagentId: implementation.id, paths: ["parent.csv", "data.csv", "grouping_plan.json"] }] });
+  const manifest = { code: ["analysis.py"], data: ["parent.csv", "data.csv"], results: ["results.csv"], summary: ["summary.md"] };
+  const engineer = { description: "Repair", prompt: "Repair the summary", specialistId: "builtin-code-engineer" };
+  const evaluator = { description: "Evaluate", prompt: "Inspect implementation", specialistId: "builtin-result-evaluator" };
+  const writer = { description: "Write", prompt: "Use the accepted results", specialistId: "builtin-report-writer" };
+  const states = () => store.listSubagentStates(session.id, scope);
+  const feedback = () => workflowCompletionFeedback(contract, states(), scope);
+  await writeFile(join(root, "analysis.py"), "print(44)");
+  await writeFile(join(root, "results.csv"), "count\n44");
+  await writeFile(join(root, "summary.md"), "45 columns");
+  await assert.rejects(sealAnalysisBundle(store, implementation, { ...manifest, summary: ["absent.md"] }), /absent/);
+  async function complete(task: typeof implementation) {
+    const validation = validateSubagentStructuredResult(task.input.brief, JSON.stringify(manifest));
+    assert.equal(validation.resultValidation?.status, "passed");
+    const analysisBundle = await sealAnalysisBundle(store, task, validation.structuredResult);
+    assert.ok(task.handoff);
+    const saved = await store.updateSubagent({ ...task, ...validation, status: "completed", turnCount: 1,
+      handoff: { ...task.handoff, analysisBundle } });
+    assert.deepEqual(normalizePersistedSubagent(JSON.parse(JSON.stringify(saved)))?.handoff?.analysisBundle, analysisBundle);
+    return analysisBundle;
+  }
+  const first = await complete(implementation);
+  await writeFile(join(root, "results.csv"), "corrupted");
+  const evaluation = await dispatch(evaluator);
   assert.equal(evaluation.input.planReviewTaskId, review.id);
+  assert.equal(evaluation.handoff?.sourceSnapshots?.[0]?.snapshot.digest, first.digest);
+  assert.equal(await readFile(join(store.agentWorkspacePath(session.id, evaluation.id), "results.csv"), "utf8"), "count\n44");
+  const decide = async (task: typeof evaluation, disposition: string) => store.updateSubagent({
+    ...task, status: "completed", turnCount: 1, ...validateSubagentStructuredResult(task.input.brief,
+      JSON.stringify({ disposition, findings: "Checked the column count" })) });
+  await decide(evaluation, "REPAIR");
+  await assert.rejects(prepareAnalysisDelivery(store, session.id, evaluation.input, evaluator.specialistId, contract, states()), /already has evaluation/);
+  assert.match(feedback() ?? "", /builtin-result-evaluator/);
+  await assert.rejects(prepareAnalysisDelivery(store, session.id, writer, writer.specialistId, contract, states()), /accepted evaluation/);
+  const interrupted = await dispatch(engineer);
+  const interruptedRoot = store.agentWorkspacePath(session.id, interrupted.id);
+  assert.equal(await readFile(join(interruptedRoot, "results.csv"), "utf8"), "count\n44");
+  await writeFile(join(interruptedRoot, "summary.md"), "44 columns");
+  await createSubagentFilesTool(store, session.id, interrupted.id).execute("save", { operation: "checkpoint", paths: first.paths });
+  await writeFile(join(interruptedRoot, "summary.md"), "broken after checkpoint");
+  await store.updateSubagent({ ...interrupted, status: "timed_out", turnCount: 1 });
+  const repaired = await dispatch(engineer);
+  const repairedRoot = store.agentWorkspacePath(session.id, repaired.id);
+  assert.equal(await readFile(join(repairedRoot, "summary.md"), "utf8"), "44 columns");
+  const second = await complete(repaired);
+  assert.notEqual(first.digest, second.digest);
+  assert.ok(feedback());
+  const accepted = await dispatch({ ...evaluator, description: "Recheck" });
+  await decide(accepted, "ACCEPT");
+  assert.equal(feedback(), undefined);
+  await assert.rejects(prepareAnalysisDelivery(store, session.id, { ...writer, inputPaths: ["old/summary.md"] },
+    writer.specialistId, contract, states()), /duplicate analysis inputs/);
+  await writeFile(join(repairedRoot, "summary.md"), "stale live summary");
+  const report = await dispatch(writer);
+  assert.equal(report.handoff?.sourceSnapshots?.[0]?.snapshot.digest, second.digest);
+  assert.equal(await readFile(join(store.agentWorkspacePath(session.id, report.id), "summary.md"), "utf8"), "44 columns");
+  await assert.rejects(prepareAnalysisDelivery(store, session.id, { ...writer, inputSources: [
+    { subagentId: implementation.id, paths: ["summary.md"] }] }, writer.specialistId, contract, states()), /stale/);
+  const newer = await dispatch({ ...engineer, description: "Further repair" });
+  await complete(newer);
+  assert.ok(feedback(), "an earlier ACCEPT cannot approve a new implementation");
+
 });
 
 test("parent snapshot reuse cannot widen a receipt, cross sessions or fall back to live files", async context => {
