@@ -16,10 +16,6 @@ export function McpServerCard({ name, description, builtin, status, tone, tools,
         <span className="mcp-card-name"><strong>{name}</strong><small className="mcp-kind">{builtin ? TEXT.settings.system.mcp.builtin : TEXT.settings.system.mcp.custom}</small></span>
       </button>
       <div className="mcp-card-controls">
-        {saving ? <span className="mcp-card-saving" role="status">
-          <span aria-hidden="true" className="mcp-saving-spinner" />
-          {TEXT.settings.system.mcp.saving}
-        </span> : null}
         <Switch label={`${name} · ${builtin ? TEXT.settings.system.mcp.useByDefault : TEXT.settings.system.mcp.enableService}`} value={selected} onChange={onSelect} />
         <McpActionMenu name={name} busy={busy} onTry={onTry} tryDisabled={tryDisabled} onEdit={onEdit} onDelete={onDelete} />
       </div>
@@ -28,6 +24,12 @@ export function McpServerCard({ name, description, builtin, status, tone, tools,
     <div className="mcp-card-status">
       <span className={`mcp-connection is-${tone}`}><span aria-hidden="true" />{status}</span>
       <small>{TEXT.settings.system.mcp.toolCount(tools)}</small>
+      {/* The status line, not the controls: a saving indicator before the
+          switch pushed the switch out from under the pointer. */}
+      {saving ? <span className="mcp-card-saving" role="status">
+        <span aria-hidden="true" className="mcp-saving-spinner" />
+        {TEXT.settings.system.mcp.saving}
+      </span> : null}
       {onTest ? <button className="link-button" disabled={busy} onClick={onTest} type="button">{TEXT.settings.system.mcp.test}</button> : null}
     </div>
   </article>;

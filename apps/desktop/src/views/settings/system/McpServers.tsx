@@ -164,6 +164,14 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
   /** A bulk run disables the bulk pair while it walks the rows. It is not
    *  `busy`: every other control on the page stays exactly as it was. */
   const [batchPending, setBatchPending] = useState(false);
+  /** The selection the user has asked for, including writes still queued.
+   *  `putGlobalSettings` replaces the whole array, so every queued body has to
+   *  be built from this rather than from the last server snapshot. */
+  const selectionRef = useRef<ConnectorId[] | undefined>(undefined);
+  /** Settings writes in flight or queued; while non-zero, a late page read must
+   *  not overwrite the selection the user already asked for. */
+  const settingsWrites = useRef(0);
+  const settingsQueue = useRef<Promise<void>>(Promise.resolve());
   /** A switch moves the moment it is pressed, on the intent the user expressed;
    *  the server's answer replaces that intent, and a refusal puts the row back. */
   const [selectionIntent, setSelectionIntent] = useState<Record<string, boolean>>({});
@@ -196,6 +204,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
   const pageValue = loaded.value;
   useEffect(() => {
     if (!pageValue) return;
+    if (settingsWrites.current === 0) selectionRef.current = pageValue.enabledConnectorIds;
     setSelectionIntent((current) => Object.fromEntries(
       Object.entries(current).filter(([id, value]) => pageValue.enabledConnectorIds.includes(id) !== value),
     ));
@@ -346,29 +355,42 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     setDraft(undefined); setImportOpen(false); resetImport(); setFailure(undefined);
   };
 
-  /** Toggle whether a data source is selected by default for new sessions. */
+  /** Toggle whether a data source is selected by default for new sessions.
+   *
+   *  Two built-in rows may be pressed while the first write is still in flight.
+   *  They share one array, so the writes are serialized and each body is built
+   *  from the latest intent when it runs; otherwise the second PUT would send
+   *  the old snapshot and drop the first selection. */
   const toggleDefaultUse = async (id: string) => {
     const page = loaded.value;
     if (!page || busy || batchPending || saving.has(id)) return;
-    const selected = new Set(page.enabledConnectorIds);
-    const currentlySelected = selectionIntent[id] ?? selected.has(id);
-    const nextSelected = !currentlySelected;
+    const current = selectionRef.current ?? page.enabledConnectorIds;
+    const nextSelected = !current.includes(id);
     const next = nextSelected
-      ? [...page.enabledConnectorIds.filter((value) => value !== id), id]
-      : page.enabledConnectorIds.filter((value) => value !== id);
+      ? [...current.filter((value) => value !== id), id]
+      : current.filter((value) => value !== id);
+    selectionRef.current = next;
     setFailure(undefined);
-    setSelectionIntent((current) => ({ ...current, [id]: nextSelected }));
-    setSaving((current) => withKey(current, id));
-    try {
+    setSelectionIntent((currentIntent) => ({ ...currentIntent, [id]: nextSelected }));
+    setSaving((currentSaving) => withKey(currentSaving, id));
+    settingsWrites.current += 1;
+    const write = settingsQueue.current.then(async () => {
+      const payload = selectionRef.current ?? next;
       await putGlobalSettings(client, {
         ...page.overrides,
-        enabledConnectorIds: next,
+        enabledConnectorIds: payload,
       });
+    });
+    settingsQueue.current = write.catch(() => undefined);
+    try {
+      await write;
     } catch (reason) {
-      setSelectionIntent((current) => withoutIntent(current, id));
+      selectionRef.current = (selectionRef.current ?? next).filter((value) => value !== id);
+      setSelectionIntent((currentIntent) => withoutIntent(currentIntent, id));
       setFailure(reason instanceof Error ? reason.message : TEXT.settings.saveFailed);
     } finally {
-      setSaving((current) => withoutKey(current, id));
+      settingsWrites.current -= 1;
+      setSaving((currentSaving) => withoutKey(currentSaving, id));
       loaded.reload();
     }
   };
@@ -389,7 +411,9 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     finally { setSaving((current) => withoutKey(current, server.id)); loaded.reload(); }
   };
   const setAllEnabled = async (enabled: boolean) => {
-    if (busy || batchPending) return;
+    // Bulk writes the same servers a row write does, so neither may start while
+    // the other is in flight.
+    if (busy || batchPending || saving.size > 0 || rowPending.size > 0) return;
     setFailure(undefined);
     setBatchPending(true);
     const failed: string[] = [];
@@ -606,7 +630,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
               </div>
               <div className="settings-catalog-actions">
                 <BulkToggles
-                  busy={busy || batchPending}
+                  busy={busy || batchPending || saving.size > 0 || rowPending.size > 0}
                   disableDisabled={!visibleServers.some(server => enabledIntent[server.id] ?? server.enabled)}
                   enableDisabled={!visibleServers.some(server => !(enabledIntent[server.id] ?? server.enabled))}
                   onAll={next => void setAllEnabled(next)}
