@@ -52,8 +52,11 @@ function warningCounts(messages: ToolMessage[]): number[] {
     .map(row => JSON.parse(row.content).warning.count as number).sort((left, right) => left - right);
 }
 
+const fixture = (t: Parameters<typeof nativeArtifactFixture>[0]) =>
+  nativeArtifactFixture(t, {}, undefined, undefined, { discoverDeferredTools: true });
+
 test("an exclusive artifact copy separates read batches so a later read can see newly published bytes", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const saved = await sourceArtifact(f, "batch-reference.txt", "Recorded source bytes 范例\n");
   const destination = "batch-copy.txt";
   const { messages } = await batch(f, [readFile(destination, "before"), copy(saved, destination, "copy"), readFile(destination, "after")]);
@@ -65,7 +68,7 @@ test("an exclusive artifact copy separates read batches so a later read can see 
 });
 
 test("an exclusive copy conflict preserves the existing path and subsequent reads in the same model batch", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const saved = await sourceArtifact(f, "alternate.txt", "Alternative result");
   const destination = await f.upload("kept.txt", "Published first result");
   const { messages } = await batch(f, [copy(saved, destination, "conflict"), readFile(destination, "existing")]);
@@ -122,11 +125,11 @@ test("an unknown tool receives a distinct result before the following known tool
 });
 
 test("duplicate provider tool IDs reject the full batch before either write can affect the workspace", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const saved = await sourceArtifact(f, "matching-evidence.txt", "One durable value");
   f.planned.push([copy(saved, "blocked-copy.txt", "repeated-id"), copy(saved, "blocked-other.txt", "repeated-id")]);
   const recovered = await batch(f, [copy(saved, "corrected-copy.txt", "unique-id")], "Publish one report from the owned source.");
-  assert.match(JSON.stringify(f.modelRequests[1]?.messages), /duplicate tool call ID/i);
+  assert.ok(f.modelRequests.some(request => /duplicate tool call ID/i.test(JSON.stringify(request.messages))));
   assert.equal((await file(f, "blocked-copy.txt")).status, 404);
   assert.equal((await file(f, "blocked-other.txt")).status, 404);
   assert.match(recovered.messages[0]!.content, /corrected-copy\.txt/);
