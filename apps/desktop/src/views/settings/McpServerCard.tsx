@@ -4,9 +4,9 @@ import { TEXT } from "../../text.js";
 import { Switch } from "./rows.js";
 import { McpActionMenu } from "./McpActionMenu.js";
 
-export function McpServerCard({ name, description, builtin, status, tone, tools, selected, saving, busy, onSelect, onOpen, onEdit, onDelete, onTry, tryDisabled, onTest }: {
+export function McpServerCard({ name, description, builtin, status, tone, tools, selected, saving, busy, switchDisabled, onSelect, onOpen, onEdit, onDelete, onTry, tryDisabled, onTest }: {
   name: string; description: string; builtin: boolean; status: string; tone: string; tools: number;
-  selected: boolean; saving: boolean; busy: boolean; onSelect: () => void; onOpen: () => void;
+  selected: boolean; saving: boolean; busy: boolean; switchDisabled: boolean; onSelect: () => void; onOpen: () => void;
   onEdit?: () => void; onDelete?: () => void; onTry: () => void; tryDisabled?: boolean; onTest?: () => void;
 }) {
   return <article aria-busy={saving || undefined} className="settings-card mcp-server-card">
@@ -16,7 +16,7 @@ export function McpServerCard({ name, description, builtin, status, tone, tools,
         <span className="mcp-card-name"><strong>{name}</strong><small className="mcp-kind">{builtin ? TEXT.settings.system.mcp.builtin : TEXT.settings.system.mcp.custom}</small></span>
       </button>
       <div className="mcp-card-controls">
-        <Switch label={`${name} · ${builtin ? TEXT.settings.system.mcp.useByDefault : TEXT.settings.system.mcp.enableService}`} value={selected} onChange={onSelect} />
+        <Switch disabled={switchDisabled} label={`${name} · ${builtin ? TEXT.settings.system.mcp.useByDefault : TEXT.settings.system.mcp.enableService}`} value={selected} onChange={onSelect} />
         <McpActionMenu name={name} busy={busy} onTry={onTry} tryDisabled={tryDisabled} onEdit={onEdit} onDelete={onDelete} />
       </div>
     </div>

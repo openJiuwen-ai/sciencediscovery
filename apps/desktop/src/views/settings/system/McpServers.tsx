@@ -385,7 +385,13 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     try {
       await write;
     } catch (reason) {
-      selectionRef.current = (selectionRef.current ?? next).filter((value) => value !== id);
+      // A refused OFF leaves the source enabled on the server, so it has to
+      // come back here: a later toggle built from this list plus the old page
+      // read would otherwise drop it.
+      const restored = selectionRef.current ?? next;
+      selectionRef.current = nextSelected
+        ? restored.filter((value) => value !== id)
+        : restored.includes(id) ? restored : [...restored, id];
       setSelectionIntent((currentIntent) => withoutIntent(currentIntent, id));
       setFailure(reason instanceof Error ? reason.message : TEXT.settings.saveFailed);
     } finally {
@@ -637,7 +643,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                   variant="toolbar"
                 />
                 <CatalogSearch label={TEXT.settings.system.mcp.searchMcp} value={query} onChange={setQuery} />
-                <McpAddMenu disabled={busy} onChoose={(source) => { if (source === "manual") openCreate(); else openImport(); }} />
+                <McpAddMenu disabled={busy || batchPending} onChoose={(source) => { if (source === "manual") openCreate(); else openImport(); }} />
               </div>
             </div>
             <p className="mcp-bulk-hint">{TEXT.settings.system.mcp.bulkHint}</p>
@@ -656,12 +662,12 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                   status={server.authorization && server.authorization.state !== "authorized"
                     ? server.authorization.state === "expired" ? TEXT.settings.system.mcp.authorizationExpired : TEXT.settings.system.mcp.unauthorized
                     : statusLabel(server.status)} tone={server.authorization && server.authorization.state !== "authorized" ? "warn" : STATUS_TONE[server.status]} tools={server.tools.length}
-                  selected={enabledIntent[server.id] ?? server.enabled} saving={saving.has(server.id)} busy={rowPending.has(server.id)} onSelect={() => void toggleEnabled(server)} onTry={() => void tryServer(server.id)} tryDisabled={!(enabledIntent[server.id] ?? server.enabled) || !onTry}
+                  selected={enabledIntent[server.id] ?? server.enabled} saving={saving.has(server.id)} busy={rowPending.has(server.id) || saving.has(server.id) || batchPending} switchDisabled={rowPending.has(server.id)} onSelect={() => void toggleEnabled(server)} onTry={() => void tryServer(server.id)} tryDisabled={!(enabledIntent[server.id] ?? server.enabled) || !onTry}
                   onOpen={() => openDetails(server.id)} onEdit={() => openEdit(server)} onDelete={() => removeServer(server)} onTest={() => testServer(server)} />)}
                 {visibleBuiltins.map((source) => <McpServerCard key={source.manifest.id}
                   name={source.manifest.displayName || source.manifest.id} description={source.manifest.description || ""} builtin
                   status={statusLabel(source.status.status)} tone={catalogTone(source.status.status)} tools={Object.keys(source.manifest.tools ?? {}).length}
-                  selected={selectionIntent[source.manifest.id] ?? isSelected(source.manifest.id)} saving={saving.has(source.manifest.id)} busy={rowPending.has(source.manifest.id)} onSelect={() => void toggleDefaultUse(source.manifest.id)}
+                  selected={selectionIntent[source.manifest.id] ?? isSelected(source.manifest.id)} saving={saving.has(source.manifest.id)} busy={rowPending.has(source.manifest.id) || saving.has(source.manifest.id) || batchPending} switchDisabled={rowPending.has(source.manifest.id)} onSelect={() => void toggleDefaultUse(source.manifest.id)}
                   onOpen={() => openDetails(source.manifest.id)} onTry={() => void tryServer(source.manifest.id)} tryDisabled={source.status.status !== "ready" || !onTry} />)}
 
               </div>
@@ -678,7 +684,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
         onDelete={() => { if (detailServerView) { setDetailId(undefined); removeServer(detailServerView); } }}
         returnFocus={detailFocus.current}
         status={statusLabel(detailServer?.status ?? detailSource?.status.status ?? "untested")}
-        selected={selectionIntent[detailId ?? ""] ?? isSelected(detailId ?? "")} busy={busy || batchPending || (detailId !== undefined && (rowPending.has(detailId) || saving.has(detailId)))} onClose={() => setDetailId(undefined)}
+        selected={selectionIntent[detailId ?? ""] ?? isSelected(detailId ?? "")} busy={busy || batchPending || (detailId !== undefined && rowPending.has(detailId))} saving={detailId !== undefined && saving.has(detailId)} onClose={() => setDetailId(undefined)}
         authorizationUrl={detailId ? authorizingUrls[detailId] : undefined}
         onEdit={() => { if (detailServerView) openEdit(detailServerView); }} onTest={() => { if (detailServerView) testServer(detailServerView); }}
         onAuthorize={() => { if (detailServerView) void authorize(detailServerView); }}
@@ -720,7 +726,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
             noValidate
             onSubmit={(event) => { event.preventDefault(); void submit(event.currentTarget); }}
           >
-            <fieldset disabled={busy || importEntries?.[importIndex]?.saved} className="settings-card-form mcp-form-fields">
+            <fieldset disabled={busy || batchPending || importEntries?.[importIndex]?.saved} className="settings-card-form mcp-form-fields">
               {current ? <>
               <Row title={TEXT.settings.system.mcp.name}>
                 <input
@@ -900,7 +906,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
             {failure ? <small id={errorId} className="row-note is-error" role="alert">{failure}</small> : null}
             <div className="settings-card-actions mcp-form-actions">
               <button className="secondary-button" disabled={busy} onClick={closeForm} type="button">{TEXT.settings.cancel}</button>
-              <button className="primary-button" disabled={busy || !current || importOpen && (!!importError || pending === 0)} type="submit">
+              <button className="primary-button" disabled={busy || batchPending || !current || importOpen && (!!importError || pending === 0)} type="submit">
                 {editing ? TEXT.settings.system.save : TEXT.settings.system.mcp.confirmAdd(importOpen ? pending : 1)}
               </button>
             </div>

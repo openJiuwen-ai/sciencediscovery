@@ -12,8 +12,8 @@ export function McpDialogHeading({ name, builtin = false }: { name: string; buil
 }
 
 /** Read-only view of the API record. Secret maps expose names, never values. */
-export function McpServerDetails({ server, source, status, selected, busy, authorizationUrl, returnFocus, onClose, onEdit, onTest, onAuthorize, onEndAuthorization, onToggleEnabled, onToggleDefault, onTry, tryDisabled, onDelete, failure }: {
-  server?: CustomMcpServerDetails; source?: McpSource; status: string; selected: boolean; busy: boolean;
+export function McpServerDetails({ server, source, status, selected, busy, saving, authorizationUrl, returnFocus, onClose, onEdit, onTest, onAuthorize, onEndAuthorization, onToggleEnabled, onToggleDefault, onTry, tryDisabled, onDelete, failure }: {
+  server?: CustomMcpServerDetails; source?: McpSource; status: string; selected: boolean; busy: boolean; saving: boolean;
   authorizationUrl?: string; onClose: () => void; onEdit: () => void; onTest: () => void;
   returnFocus?: HTMLElement | null;
   failure?: string;
@@ -21,6 +21,9 @@ export function McpServerDetails({ server, source, status, selected, busy, autho
   onToggleEnabled: () => void; onToggleDefault: () => void; onTry: () => void; tryDisabled: boolean; onDelete: () => void;
 }) {
   const t = TEXT.settings.system.mcp;
+  // A row save is not a page-wide block: the sheet stays closable and its
+  // switch stays usable, but its action buttons wait for the write.
+  const actionsDisabled = busy || saving;
   const name = server?.name ?? source?.manifest.displayName ?? source?.manifest.id ?? "";
   const tools = server?.tools.map((tool) => ({ name: tool.name, description: tool.description }))
     ?? Object.values(source?.manifest.tools ?? {}).map((tool) => ({ name: tool.id, description: tool.description }));
@@ -29,7 +32,7 @@ export function McpServerDetails({ server, source, status, selected, busy, autho
   const field = (label: string, value: ReactNode) => <div className="mcp-detail-field"><dt>{label}</dt><dd>{value || "—"}</dd></div>;
   const secrets = (map: Record<string, null>) => Object.keys(map).length
     ? Object.keys(map).map((key) => <span className="mcp-secret-name" key={key}><code>{key}</code><small>{t.storedValue}</small></span>) : "—";
-  return <McpModal label={t.details} heading={<div className="mcp-details-heading"><h2>{t.details}</h2><McpActionMenu name={name} busy={busy} onTry={onTry} tryDisabled={tryDisabled} onEdit={server ? onEdit : undefined} onDelete={server ? onDelete : undefined} /></div>} closeDisabled={busy} onClose={onClose}  returnFocus={returnFocus} className="mcp-details-modal">
+  return <McpModal label={t.details} heading={<div className="mcp-details-heading"><h2>{t.details}</h2><McpActionMenu name={name} busy={actionsDisabled} onTry={onTry} tryDisabled={tryDisabled} onEdit={server ? onEdit : undefined} onDelete={server ? onDelete : undefined} /></div>} closeDisabled={busy} onClose={onClose}  returnFocus={returnFocus} className="mcp-details-modal">
     {failure ? <p className="mcp-inline-error" role="alert">{failure}</p> : null}
     <div className="mcp-detail-body">
       <div className="mcp-detail-hero">
@@ -37,6 +40,10 @@ export function McpServerDetails({ server, source, status, selected, busy, autho
         <div className="mcp-detail-name"><h3>{name}</h3><Switch label={`${name} · ${source ? t.useByDefault : t.enableService}`} value={server?.enabled ?? selected} disabled={busy} onChange={onToggleEnabled} /></div>
         <small className="mcp-kind">{source ? t.builtin : t.custom}</small>
         <p>{server?.description || source?.manifest.description || t.noDescription}</p>
+        {saving ? <span className="mcp-card-saving" role="status">
+          <span aria-hidden="true" className="mcp-saving-spinner" />
+          {t.saving}
+        </span> : null}
       </div>
       <dl className="mcp-detail-fields">
         {field(t.transport, server ? server.transport === "http" ? "Streamable HTTP" : server.transport.toUpperCase() : source?.manifest.transport?.type)}
@@ -68,10 +75,10 @@ export function McpServerDetails({ server, source, status, selected, busy, autho
         <p>{server.authorization.state === "authorized" ? t.authorized : server.authorization.state === "expired" ? t.authorizationExpired : server.authorization.state === "authorizing" ? t.authorizing : t.unauthorized}</p>
         {server.authorization.error ? <p className="mcp-inline-error">{server.authorization.error}</p> : null}
         <div className="mcp-detail-actions">
-          <button className="secondary-button" disabled={busy || server.authorization.state === "authorizing"} onClick={() => { if (!busy && server.authorization?.state !== "authorizing") onAuthorize(); }} type="button">{t.authorize}</button>
-          {server.authorization.state === "authorizing" ? <button className="secondary-button" disabled={busy} onClick={() => onEndAuthorization("cancel")} type="button">{t.cancelAuthorization}</button> : null}
-          {authorizationUrl && server.authorization.state === "authorizing" ? <a className="secondary-button" aria-disabled={busy || undefined} tabIndex={busy ? -1 : undefined} onClick={(event) => { if (busy) event.preventDefault(); }} href={authorizationUrl} rel="noopener noreferrer" target="_blank">{t.openAuthorization}</a> : null}
-          <button className="link-button is-danger" disabled={busy} onClick={() => onEndAuthorization("clear")} type="button">{t.clearAuthorization}</button>
+          <button className="secondary-button" disabled={actionsDisabled || server.authorization.state === "authorizing"} onClick={() => { if (!actionsDisabled && server.authorization?.state !== "authorizing") onAuthorize(); }} type="button">{t.authorize}</button>
+          {server.authorization.state === "authorizing" ? <button className="secondary-button" disabled={actionsDisabled} onClick={() => onEndAuthorization("cancel")} type="button">{t.cancelAuthorization}</button> : null}
+          {authorizationUrl && server.authorization.state === "authorizing" ? <a className="secondary-button" aria-disabled={actionsDisabled || undefined} tabIndex={actionsDisabled ? -1 : undefined} onClick={(event) => { if (actionsDisabled) event.preventDefault(); }} href={authorizationUrl} rel="noopener noreferrer" target="_blank">{t.openAuthorization}</a> : null}
+          <button className="link-button is-danger" disabled={actionsDisabled} onClick={() => onEndAuthorization("clear")} type="button">{t.clearAuthorization}</button>
         </div>
       </section> : null}
       <section className="mcp-detail-tools"><h3>{t.tools} <span>{t.toolCount(tools.length)}</span></h3>
@@ -79,6 +86,6 @@ export function McpServerDetails({ server, source, status, selected, busy, autho
       </section>
       {source ? <p className="mcp-check-note">{t.builtinReadOnly}</p> : null}
     </div>
-    {server ? <div className="mcp-drawer-footer"><button type="button" className="secondary-button" disabled={busy} onClick={onTest}>{t.test}</button><button type="button" className="primary-button" disabled={busy} onClick={onEdit}>{TEXT.settings.edit}</button></div> : null}
+    {server ? <div className="mcp-drawer-footer"><button type="button" className="secondary-button" disabled={actionsDisabled} onClick={onTest}>{t.test}</button><button type="button" className="primary-button" disabled={actionsDisabled} onClick={onEdit}>{TEXT.settings.edit}</button></div> : null}
   </McpModal>;
 }
