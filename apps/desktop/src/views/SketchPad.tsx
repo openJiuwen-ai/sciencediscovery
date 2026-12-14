@@ -329,7 +329,7 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
                   <span>{t.itemsLabel}</span>
                   <ul>
                     {reading.items.map((item, index) => (
-                      <li key={`${item.kind}-${index}`}><span className="sketch-item-kind">{item.kind}</span> {item.text}</li>
+                      <li key={`${item.kind}-${index}`}><span className="sketch-item-kind">{t.itemKinds[item.kind] ?? item.kind}</span> {item.text}</li>
                     ))}
                   </ul>
                 </div>
