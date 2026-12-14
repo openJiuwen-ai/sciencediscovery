@@ -22,6 +22,17 @@
 # shared gate and all external ST groups to pass. A person with write access
 # reviews and publishes the draft from the Releases page.
 #
+# A Release run can also do the two things a version needs before anyone can
+# download it, both OFF unless a dispatch ticks them:
+#   push-to-gitcode  mirror the packaged binaries to gitcode.com, into a release
+#                    tagged with the version (never the `daily` table a Nightly
+#                    maintains, and never under a date-shaped name)
+#   sign-macos       Developer ID sign, notarize and staple the DMG (~35-45 min,
+#                    needs the SD_MAC_* secrets), which otherwise ships ad-hoc
+#                    signed and publishes as `-mac-arm64-unsigned.dmg`
+# A tag push carries no inputs, so it does neither: publishing binaries and
+# notarizing them are acts somebody asks for, not side effects of tagging.
+#
 # The binaries are not rebuilt for publication. They are the artifacts the
 # gate already smoke-tested, downloaded and checked against the SHA256SUMS the
 # build wrote — republishing from a fresh build would ship bytes nothing
@@ -54,6 +65,25 @@ on:
         type: choice
         options: ['1', '2', '4', '8']
         default: '2'
+      # Both of these are OFF by default, on purpose, and a version-tag push
+      # carries no inputs so it stays off there too: publishing a version is a
+      # visible act (binaries on a public download page) and signing costs
+      # ~35-45 minutes of notarization. A person who wants them ticks them on
+      # dispatch, exactly like the Nightly switches. The tag a publish writes is
+      # the version itself, never a date, so this workflow can only ever touch a
+      # versioned GitCode release — the `daily` table a Nightly fills is a
+      # different tag with a different name and body.
+      push-to-gitcode:
+        description: "Upload the packaged binaries to the GitCode release named after this version (off by default)"
+        type: boolean
+        default: false
+      # The signed chain needs the repo's Developer ID and notary secrets and
+      # adds ~35-45 min of codesign, notarization wait and stapling to the macOS
+      # job, which is why it only runs when asked.
+      sign-macos:
+        description: "Sign, notarize and staple the macOS DMG (needs SD_MAC_* secrets, ~35-45 min longer; off by default)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -66,6 +96,11 @@ jobs:
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       prerelease: ${{ steps.resolve.outputs.prerelease }}
+      # What this run does beyond building, decided once here instead of in each
+      # job's `if:` and `with:`, so there is one place that says what a release
+      # run ships. Both start off; only a dispatch can turn either on.
+      publish: ${{ steps.decide.outputs.publish }}
+      sign_macos: ${{ steps.decide.outputs.sign_macos }}
     steps:
       - uses: actions/checkout@v4
         if: github.event_name == 'workflow_dispatch'
@@ -106,6 +141,32 @@ jobs:
           fi
           echo "Release gate for version ${version} on ${GITHUB_REF}."
 
+      - id: decide
+        # A tag push and a plain dispatch both leave these off: an event that
+        # carries no inputs is not a request, and a version tag arriving from a
+        # maintainer's laptop is not consent to publish or to spend 45 minutes
+        # notarizing. Only an input set to true turns either on.
+        env:
+          INPUT_PUBLISH: ${{ inputs['push-to-gitcode'] }}
+          INPUT_SIGN: ${{ inputs['sign-macos'] }}
+        run: |
+          set -euo pipefail
+          publish="${INPUT_PUBLISH:-false}"
+          sign_macos="${INPUT_SIGN:-false}"
+          # GitHub renders a boolean input as `true`/`false`, but the empty
+          # string above is what a push event supplies. Anything else is a
+          # caller bug worth failing on rather than coercing: a typo must not
+          # silently publish under a version the gate never built.
+          for flag in "${publish}" "${sign_macos}"; do
+            case "${flag}" in
+              true|false) ;;
+              *) echo "::error::expected a boolean input, got '${flag}'"; exit 1 ;;
+            esac
+          done
+          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+          echo "sign_macos=${sign_macos}" >> "$GITHUB_OUTPUT"
+          echo "event ${GITHUB_EVENT_NAME}: push-to-gitcode=${publish} sign-macos=${sign_macos}"
+
   gate:
     name: Gate
     needs: version
@@ -128,11 +189,57 @@ jobs:
       backend: ${{ inputs.backend || 'hyperbot' }}
       e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(inputs.max-parallel || '2') }}
+      # Only the desktop installer job reads this, and ci.yml clamps it to a
+      # profile that builds one — release is such a profile, so a dispatch that
+      # asked for signing gets the signed chain and everything else stays as it
+      # was. A workflow_call boolean rejects a raw `needs.*.outputs.*` string, so
+      # compare it: the expression, not the output, is the boolean.
+      macos-signed: ${{ needs.version.outputs.sign_macos == 'true' }}
 
   st-external:
     name: External ST
     needs: version
     uses: ./.github/workflows/external-st.yml
+
+  # The GitCode mirror of this version. It runs only when the dispatch asked
+  # for it and only after both halves of the gate — the build, and the external
+  # ST that says its binaries are usable — because a public download page cannot
+  # take a binary back. The tag is the version itself, never a date: the files
+  # are named ScienceDiscovery-<version>-<platform> and land on a release called
+  # "v<version> Release Note", so this job cannot touch the `daily` table a
+  # Nightly maintains (different tag, different name, different body). The
+  # upload itself is publish-gitcode.yml, shared with Nightly and Package.
+  publish-gitcode:
+    name: Upload packages to GitCode
+    needs: [version, gate, st-external]
+    if: ${{ needs.version.outputs.publish == 'true' && needs.gate.result == 'success' && needs.st-external.result == 'success' }}
+    uses: ./.github/workflows/publish-gitcode.yml
+    permissions:
+      contents: read
+    secrets:
+      # One token, passed explicitly: the model and signing credentials this
+      # workflow also inherits have no business in a publishing job.
+      GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+    with:
+      gitcode-repo: openJiuwen/sciencediscovery
+      # The version, not a date. `require-unified-version` below then refuses
+      # the upload unless every artifact records that same version, which is
+      # what makes the name trustworthy.
+      gitcode-tag: ${{ needs.version.outputs.version }}
+      gitcode-version: ${{ needs.version.outputs.version }}
+      # The gated commit rather than a branch: the release must point at the
+      # bytes that passed, even when main moved on during the hour-long gate.
+      gitcode-target: ${{ github.sha }}
+      # The release profile packages Hyperbot (the Linux binary carries the
+      # -hyperbot suffix the uploader checks this input against); the dispatch's
+      # `backend` input only selects the E2E backend.
+      package-backend: hyperbot
+      # A release build stamps one version into every platform, so unlike a
+      # Nightly it can — and must — prove that before renaming anything.
+      require-unified-version: true
+      # An unsigned DMG publishes as mac-arm64-unsigned.dmg, which is the honest
+      # name for a build that skipped the notarization chain.
+      macos-dmg-unsigned: ${{ needs.version.outputs.sign_macos != 'true' }}
 
   publish:
     name: Publish the release
