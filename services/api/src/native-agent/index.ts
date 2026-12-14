@@ -125,6 +125,9 @@ export interface ToolResultNotice {
 }
 
 export interface NativeAgentOptions extends WorkspaceAgentOptions {
+  /** The live turn's steer inbox. External executors read it in their model
+   *  gateway; the native loop drains it before assembling each turn. */
+  steer?: import("../runs/steer.js").SteerControl;
   /** Owner-scoped completion notices piggyback on a model-visible tool result.
    * Acknowledgement occurs only when the complete notice survives bounding. */
   prepareToolResultNotice?: () => ToolResultNotice | undefined;

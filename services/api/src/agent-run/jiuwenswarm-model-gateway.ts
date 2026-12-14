@@ -337,6 +337,14 @@ export interface ModelGatewayLifecycle {
   onToolBatch?(calls: readonly ModelTurn["toolCalls"][number][]): void;
   turnReviewFeedback?: string;
   /**
+   * User messages steering the run while it is in flight. They are appended to
+   * each non-auxiliary request, after the tool results the executor already
+   * produced, so the next model call reads them without ending the run.
+   */
+  steerHistory?: () => readonly { id: string; content: string }[];
+  /** The steer ids this request carried. Task requests only. */
+  onSteerApplied?(ids: string[]): void;
+  /**
    * The run waits on something outside it, so its deadlines stand still until
    * the returned release is called. Waiting for the client to renew an expired
    * credential is such a wait: a run whose turn budget is nearly spent must not
@@ -500,6 +508,16 @@ export function prepareModelGateway(
       if (index >= 0) {
         const message = history[index]!;
         history[index] = { ...message, content: `${textOf(message.content)}\n\n${feedback}` };
+      }
+    }
+    // Steer goes last, on the wire only: the external executor's own history
+    // cannot be written, so every task request carries it again. Compaction and
+    // housekeeping never see it.
+    if (!auxiliary) {
+      const steers = lifecycle?.steerHistory?.() ?? [];
+      if (steers.length) {
+        history.push(...steers.map(({ content }) => ({ role: "user" as const, content })));
+        lifecycle?.onSteerApplied?.(steers.map(({ id }) => id));
       }
     }
     // The legacy default-model route selects the latest active endpoint, not

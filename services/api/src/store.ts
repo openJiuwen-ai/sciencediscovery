@@ -9154,6 +9154,7 @@ export class SessionStore {
     kind: ChatMessage["kind"] = "message",
     modelContext?: ChatMessage["modelContext"],
     runtimeNotice?: ChatMessage["runtimeNotice"],
+    runId?: string,
   ): Promise<ChatMessage> {
     const session = this.assertSessionWritable(sessionId);
     const message: ChatMessage = {
@@ -9166,6 +9167,7 @@ export class SessionStore {
       ...(references?.length ? { references: structuredClone(references) } : {}),
       role,
       ...(runtimeNotice ? { runtimeNotice: structuredClone(runtimeNotice) } : {}),
+      ...(runId ? { runId } : {}),
     };
     if (role === "user" && annotationIds?.length) {
       message.annotations = await this.attachArtifactAnnotations(sessionId, annotationIds, message.id);

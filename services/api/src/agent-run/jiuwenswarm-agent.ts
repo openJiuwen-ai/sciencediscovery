@@ -572,6 +572,12 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         onUsage: usage => this.usage.record(usage),
         onToolBatch: calls => announcements.registerBatch(calls.filter(call => tools.has(call.name))),
         ...(this.options.turnReviewFeedback ? { turnReviewFeedback: this.options.turnReviewFeedback } : {}),
+        // JiuwenSwarm's own history cannot be written, so each task request
+        // re-attaches every steer the user sent during this run.
+        steerHistory: () => (this.options.steer?.all() ?? []).map(({ message }) => ({
+          id: message.id, content: message.content,
+        })),
+        onSteerApplied: ids => this.options.steer?.applied(ids),
         // Holding a rejected request for the client's renewed token is a wait
         // outside the run, so a nearly spent turn budget cannot end it.
         beginExternalWait: () => this.beginExternalWait(),
