@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTest } from '../test/support/tagged/compat.mjs';
 import { planGroups } from '../test/support/tagged/scheduler.mjs';
-import { filterStIds, selectMainSt } from './st-selection.mjs';
+import { filterStIds, selectDesktopSt, selectMainSt } from './st-selection.mjs';
+import { buildDependencyGraph } from './dependency-graph.mjs';
 import { gate, route } from './tier-policy.mjs';
 
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
@@ -17,15 +18,16 @@ const smoke = entry('test/api/agent_loop_smoke.ts');
 const command = entry('test/support/tagged/checks.mjs', 'guard', 'command');
 const cases = Array.from({ length: 24 }, (_, index) => entry(`services/api/src/file-${index}.st.test.ts`));
 
-test('affected main ST caps worker groups and retains smoke and exact deferred identities', () => {
+test('affected main ST retains all high-priority groups without capping and keeps heuristic budget', () => {
   const entries = [smoke, command, ...cases];
   const sameProject = selectMainSt(entries, ['services/api/src/http/index.ts'], { entries: [] });
   assert.equal(sameProject.budget, 15);
   assert.equal(sameProject.groupCount, 15);
+  assert.equal(sameProject.deferred.length, 10);
   const direct = selectMainSt(entries, cases.map(test => test.source), { entries: [] });
-  assert.equal(direct.groupCount, 20);
-  assert.equal(planGroups(direct.entries).length, 20);
-  assert.equal(direct.deferred.length, 5);
+  assert.equal(direct.groupCount, 25);
+  assert.equal(planGroups(direct.entries).length, 25);
+  assert.equal(direct.deferred.length, 0);
   assert.ok(direct.entries.includes(smoke) && direct.entries.includes(command));
   assert.deepEqual(new Set([...direct.entries.map(test => test.key), ...direct.deferred]), new Set(entries.map(test => test.key)));
 });
@@ -121,4 +123,330 @@ test('Desktop gate selects system suites only when the suite files are installed
     const present = route(event, profile, 'jiuwenswarm', paths, undefined, desktopPresent);
     assert.deepEqual(JSON.parse(present.desktop_system).map(row => row.slice), ['main', 'git', 'skills']);
   }
+});
+
+test('static reverse import graph and domain routes select targeted STs without full-plan fallback', async (context) => {
+  const crossPackageSt = entry('services/api/src/agent-tools.st.test.ts');
+  const nonSwarmHyperbotSt = entry('services/launcher/src/serve-lifecycle.st.test.ts');
+  const swarmOnlySt = entry('services/api/src/swarm-tool-batch-lifecycle.st.test.ts', 'swarm-only', 'node', ['swarm:required']);
+  const unrelatedSt = entry('services/api/src/paper-review-bounds.st.test.ts');
+
+  const result = selectMainSt(
+    [smoke, crossPackageSt, nonSwarmHyperbotSt, unrelatedSt],
+    ['packages/tools/src/custom-helper.ts'],
+    { entries: [] },
+    {
+      dependencyGraph: {
+        reverseImports: new Map([['packages/tools/src/custom-helper.ts', new Set([crossPackageSt.source])]]),
+        workspaceDependents: new Map(),
+      },
+    },
+  );
+  assert.ok(result.entries.includes(crossPackageSt));
+  assert.ok(!result.entries.includes(unrelatedSt));
+
+  const hyperbotResult = selectMainSt(
+    [smoke, nonSwarmHyperbotSt, swarmOnlySt, unrelatedSt],
+    ['vendor/hyperbot/server.py'],
+    { entries: [] },
+  );
+  assert.ok(hyperbotResult.entries.includes(nonSwarmHyperbotSt));
+  assert.ok(!hyperbotResult.entries.includes(swarmOnlySt));
+  assert.ok(!hyperbotResult.entries.includes(unrelatedSt));
+
+  // Type-only imports, mixed type specifiers, and comment fake imports must not pull unrelated STs.
+  const tmp = await mkdtemp(join(tmpdir(), 'dep-graph-'));
+  context.after(() => rm(tmp, { recursive: true, force: true }));
+  await mkdir(join(tmp, 'packages/schema/src'), { recursive: true });
+  await mkdir(join(tmp, 'packages/tools/src'), { recursive: true });
+  await mkdir(join(tmp, 'services/api/src'), { recursive: true });
+  await mkdir(join(tmp, 'services/evolve/tests'), { recursive: true });
+  await mkdir(join(tmp, 'services/evolve/src/sub'), { recursive: true });
+  await writeFile(join(tmp, 'packages/schema/src/types.ts'), 'export interface Foo { id: string; }\n');
+  await writeFile(join(tmp, 'packages/schema/src/runtime.ts'), 'export const bar = 1;\n');
+  await writeFile(join(tmp, 'tsconfig.base.json'), JSON.stringify({
+    compilerOptions: {
+      paths: {
+        '@alias/*': ['packages/tools/src/*'],
+        '@fallback/*': ['packages/tools/src/primary/*', 'packages/tools/src/secondary/*'],
+      },
+    },
+  }));
+  await mkdir(join(tmp, 'packages/tools/src/secondary'), { recursive: true });
+  await writeFile(join(tmp, 'packages/tools/src/secondary/item.ts'), 'export const item = 1;\n');
+  await writeFile(join(tmp, 'packages/tools/src/data.json'), '{"version":1}\n');
+  await writeFile(join(tmp, 'packages/tools/src/a.ts'), 'export const toolA = 1;\n');
+  await writeFile(join(tmp, 'packages/tools/src/b.ts'), 'export const toolB = 2;\n');
+  await writeFile(join(tmp, 'packages/tools/src/sidefx.ts'), 'globalThis.__sidefx = true;\n');
+  await writeFile(join(tmp, 'packages/tools/src/sidefx-b.ts'), 'globalThis.__sidefxB = 1;\nexport const sidefxB = 1;\n');
+  await writeFile(join(tmp, 'packages/tools/src/sidefx-leaf.ts'), 'globalThis.__leaf = true;\n');
+  await writeFile(join(tmp, 'packages/tools/src/mid.ts'), "import './sidefx-leaf.ts';\n");
+  await writeFile(join(tmp, 'packages/tools/src/static-class.ts'), 'export class WithStatic { static { globalThis.__static = true; } }\n');
+  await writeFile(join(tmp, 'packages/tools/src/static-field.ts'), 'export class WithStaticField { static flag = (globalThis.__staticField = true); }\n');
+  await writeFile(join(tmp, 'packages/tools/src/cycle-a.ts'), "import './cycle-b.ts';\nexport const cycleA = 1;\n");
+  await writeFile(join(tmp, 'packages/tools/src/cycle-b.ts'), "import './cycle-a.ts';\nimport './sidefx-leaf.ts';\nexport const cycleB = 2;\n");
+  await writeFile(join(tmp, 'packages/tools/src/impl.ts'), 'export const marker = 1;\nexport function* chunks() { yield 1; }\n');
+  await writeFile(
+    join(tmp, 'packages/tools/src/index.ts'),
+    "export * from './a.ts';\nexport * from './b.ts';\nexport * from './sidefx.ts';\nexport { sidefxB } from './sidefx-b.ts';\nexport * from './mid.ts';\nexport * from './static-class.ts';\nexport * from './static-field.ts';\nexport * from './deleted-leaf.ts';\nexport * from '../../schema/src/types.ts';\nexport { chunks as renamedChunks } from './impl.ts';\nexport { default as barrelData } from './data.json';\n",
+  );
+  await writeFile(
+    join(tmp, 'packages/tools/src/cycle-barrel.ts'),
+    "export { cycleA } from './cycle-a.ts';\nexport { cycleB } from './cycle-b.ts';\n",
+  );
+  await writeFile(
+    join(tmp, 'services/api/src/cycle-only-a.st.test.ts'),
+    "import { cycleA } from '../../../packages/tools/src/cycle-barrel.ts';\n",
+  );
+  await writeFile(
+    join(tmp, 'services/api/src/cycle-only-b.st.test.ts'),
+    "import { cycleB } from '../../../packages/tools/src/cycle-barrel.ts';\n",
+  );
+  await writeFile(
+    join(tmp, 'services/api/src/alias-deleted.st.test.ts'),
+    "import { x } from '@alias/deleted-alias';\nimport { item } from '@fallback/item';\nimport data from '../../../packages/tools/src/data.json';\n",
+  );
+  await writeFile(
+    join(tmp, 'services/api/src/type-only.st.test.ts'),
+    "// import { bar } from '../../../packages/schema/src/runtime.ts';\nimport { type Foo } from '../../../packages/schema/src/types.ts';\n",
+  );
+  await writeFile(
+    join(tmp, 'services/api/src/runtime-dep.st.test.ts'),
+    "const glob = ['**/*.test.ts'];\nconst url = 'https://example.com//path';\nimport { type Foo, bar } from '../../../packages/schema/src/runtime.ts';\n",
+  );
+  await writeFile(
+    join(tmp, 'services/api/src/barrel-b.st.test.ts'),
+    "import { toolB } from '../../../packages/tools/src/index.ts';\n",
+  );
+  await writeFile(
+    join(tmp, 'services/api/src/barrel-multi-ab.st.test.ts'),
+    "import { toolA } from '../../../packages/tools/src/index.ts';\nimport { toolB } from '../../../packages/tools/src/index.ts';\n",
+  );
+  await writeFile(
+    join(tmp, 'services/api/src/barrel-multi-ba.st.test.ts'),
+    "import { toolB } from '../../../packages/tools/src/index.ts';\nimport { toolA } from '../../../packages/tools/src/index.ts';\n",
+  );
+  await writeFile(
+    join(tmp, 'services/api/src/barrel-renamed.st.test.ts'),
+    "import { renamedChunks, barrelData } from '../../../packages/tools/src/index.ts';\n",
+  );
+  await writeFile(join(tmp, 'services/evolve/tests/conftest.py'), 'from . import helper_fixture\n');
+  await writeFile(join(tmp, 'services/evolve/tests/helper_fixture.py'), 'VALUE = 1\n');
+  await writeFile(join(tmp, 'services/evolve/src/sub/__init__.py'), '');
+  await writeFile(join(tmp, 'services/evolve/src/sub/sibling.py'), 'SIB = 1\n');
+  await writeFile(join(tmp, 'services/evolve/src/sub/mod.py'), 'from . import sibling\n');
+  await writeFile(
+    join(tmp, 'services/evolve/tests/test_py_graph.py'),
+    'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from packages.schema.src import types\nfrom src.sub import mod\n',
+  );
+  const graph = buildDependencyGraph(tmp, [
+    'services/api/src/type-only.st.test.ts',
+    'services/api/src/runtime-dep.st.test.ts',
+    'services/api/src/barrel-b.st.test.ts',
+    'services/api/src/barrel-multi-ab.st.test.ts',
+    'services/api/src/barrel-multi-ba.st.test.ts',
+    'services/api/src/barrel-renamed.st.test.ts',
+    'services/api/src/alias-deleted.st.test.ts',
+    'services/evolve/tests/test_py_graph.py',
+  ], { requireBabel: true });
+  assert.equal(graph.stats.parserMode, 'babel');
+  assert.equal(graph.stats.jsFallbackCount, 0);
+  assert.equal(graph.stats.pythonStatus, 'ok');
+  assert.equal(graph.stats.pythonErrors, 0);
+  assert.ok(Array.isArray(graph.stats.unresolvedSamples));
+  // F1: clean ESM type-only file (`types.ts`) re-exported via `export *` must not fan out to `barrel-b`.
+  assert.equal(graph.reverseImports.has('packages/schema/src/types.ts'), false);
+  assert.equal(graph.transitiveImports.has('packages/schema/src/types.ts'), false);
+  // P0-1/P0-2: side-effectful `export *`, named re-export with side effects (`sidefx-b`),
+  // transitive side-effect-only module (`mid` -> `sidefx-leaf`), class `static {}`,
+  // deleted leaf (`deleted-leaf.ts`), and deleted `tsconfig paths` alias (`deleted-alias.ts`) are retained.
+  assert.ok(graph.transitiveImports.get('packages/tools/src/sidefx.ts')?.has('services/api/src/barrel-b.st.test.ts'));
+  assert.ok(graph.transitiveImports.get('packages/tools/src/sidefx-b.ts')?.has('services/api/src/barrel-b.st.test.ts'));
+  assert.ok(graph.transitiveImports.get('packages/tools/src/mid.ts')?.has('services/api/src/barrel-b.st.test.ts'));
+  assert.ok(graph.transitiveImports.get('packages/tools/src/sidefx-leaf.ts')?.has('services/api/src/barrel-b.st.test.ts'));
+  assert.ok(graph.transitiveImports.get('packages/tools/src/static-class.ts')?.has('services/api/src/barrel-b.st.test.ts'));
+  assert.ok(graph.transitiveImports.get('packages/tools/src/static-field.ts')?.has('services/api/src/barrel-b.st.test.ts'));
+  assert.ok(graph.transitiveImports.get('packages/tools/src/deleted-leaf.ts')?.has('services/api/src/barrel-b.st.test.ts'));
+  assert.ok(graph.directImports.get('packages/tools/src/deleted-alias.ts')?.has('services/api/src/alias-deleted.st.test.ts'));
+  assert.ok(graph.directImports.get('packages/tools/src/primary/item.ts')?.has('services/api/src/alias-deleted.st.test.ts'));
+  assert.ok(graph.directImports.get('packages/tools/src/data.json')?.has('services/api/src/alias-deleted.st.test.ts'));
+  // Cyclic module execution effect must be invariant to test enumeration order.
+  const orderAB = buildDependencyGraph(tmp, ['services/api/src/cycle-only-a.st.test.ts', 'services/api/src/cycle-only-b.st.test.ts'], { requireBabel: true });
+  const orderBA = buildDependencyGraph(tmp, ['services/api/src/cycle-only-b.st.test.ts', 'services/api/src/cycle-only-a.st.test.ts'], { requireBabel: true });
+  assert.deepEqual(
+    [...(orderAB.transitiveImports.get('packages/tools/src/cycle-b.ts') ?? [])].sort(),
+    [...(orderBA.transitiveImports.get('packages/tools/src/cycle-b.ts') ?? [])].sort(),
+  );
+  assert.equal(orderAB.transitiveImports.get('packages/tools/src/cycle-b.ts')?.size, 2);
+  // P1-2: single-file Babel syntax failure reports `mixed` mode + `jsFallbackCount`.
+  await writeFile(join(tmp, 'services/api/src/broken-syntax.st.test.ts'), "import { a } from '../../packages/tools/src/a.ts';\nconst x = ;\n");
+  const mixedGraph = buildDependencyGraph(tmp, ['services/api/src/barrel-b.st.test.ts', 'services/api/src/broken-syntax.st.test.ts']);
+  assert.equal(mixedGraph.stats.parserMode, 'mixed');
+  assert.equal(mixedGraph.stats.jsFallbackCount, 1);
+  assert.deepEqual(mixedGraph.stats.jsFallbackSamples, ['services/api/src/broken-syntax.st.test.ts']);
+  // P0-2: multi-import from the same barrel works regardless of statement order.
+  assert.ok(graph.transitiveImports.get('packages/tools/src/a.ts')?.has('services/api/src/barrel-multi-ab.st.test.ts'));
+  assert.ok(graph.transitiveImports.get('packages/tools/src/b.ts')?.has('services/api/src/barrel-multi-ab.st.test.ts'));
+  assert.ok(graph.transitiveImports.get('packages/tools/src/a.ts')?.has('services/api/src/barrel-multi-ba.st.test.ts'));
+  assert.ok(graph.transitiveImports.get('packages/tools/src/b.ts')?.has('services/api/src/barrel-multi-ba.st.test.ts'));
+  // F2: quote-aware comment/glob handling preserves `runtime.ts` edge.
+  assert.deepEqual([...(graph.reverseImports.get('packages/schema/src/runtime.ts') ?? [])], ['services/api/src/runtime-dep.st.test.ts']);
+  // Barrel filtering: `barrel-b` only imports `toolB`, so `a.ts` must not trigger it.
+  assert.equal(graph.transitiveImports.get('packages/tools/src/a.ts')?.has('services/api/src/barrel-b.st.test.ts') ?? false, false);
+  assert.ok(graph.transitiveImports.get('packages/tools/src/b.ts')?.has('services/api/src/barrel-b.st.test.ts'));
+  // F2: aliased re-export (`export { chunks as renamedChunks }`) + `export function*` reaches `impl.ts`, and barrel-reexported JSON reaches `data.json`.
+  assert.deepEqual([...(graph.transitiveImports.get('packages/tools/src/impl.ts') ?? [])], ['services/api/src/barrel-renamed.st.test.ts']);
+  assert.ok(graph.transitiveImports.get('packages/tools/src/data.json')?.has('services/api/src/barrel-renamed.st.test.ts'));
+  // Python `conftest.py` + `from . import` resolution:
+  assert.ok(graph.reverseImports.get('services/evolve/tests/helper_fixture.py')?.has('services/evolve/tests/test_py_graph.py'));
+  assert.ok(graph.reverseImports.get('services/evolve/src/sub/sibling.py')?.has('services/evolve/tests/test_py_graph.py'));
+});
+
+test('domainRoutes table-driven selection and bounded direct/transitive hub budget', () => {
+  const launcherSt = entry('services/launcher/src/serve-lifecycle.st.test.ts');
+  const apiLauncherSt = entry('services/api/src/launcher-run-input-lifecycle.st.test.ts');
+  const appSt = entry('application/test/startup.st.test.ts');
+  const unrelatedSt = entry('services/api/src/paper-review-bounds.st.test.ts');
+  const all = [smoke, launcherSt, apiLauncherSt, appSt, unrelatedSt];
+
+  const cases = [
+    { path: 'services/launcher/src/runtime-shim.mjs', expect: [launcherSt, apiLauncherSt], reject: [unrelatedSt] },
+    { path: 'application/scripts/lib/assemble-platform.mjs', expect: [appSt], reject: [unrelatedSt] },
+  ];
+  for (const row of cases) {
+    const res = selectMainSt(all, [row.path], { entries: [] });
+    for (const exp of row.expect) assert.ok(res.entries.includes(exp), `${row.path} should select ${exp.source}`);
+    for (const rej of row.reject) assert.ok(!res.entries.includes(rej), `${row.path} should not select ${rej.source}`);
+  }
+
+  // F3: both transitive and direct-import hubs stay bounded at <= 35 groups.
+  const manyHub = Array.from({ length: 60 }, (_, index) => entry(`services/api/src/hub-${index}.st.test.ts`));
+  const boundedTransitive = selectMainSt([smoke, ...manyHub], ['packages/tools/src/tool-visibility.ts'], { entries: [] }, {
+    dependencyGraph: {
+      directImports: new Map(),
+      transitiveImports: new Map([['packages/tools/src/tool-visibility.ts', new Set(manyHub.map(e => e.source))]]),
+      workspaceDependents: new Map(),
+    },
+  });
+  assert.ok(boundedTransitive.groupCount <= 35, `expected <= 35 transitive groups, got ${boundedTransitive.groupCount}`);
+  assert.ok(boundedTransitive.deferred.length > 0);
+
+  const boundedDirect = selectMainSt([smoke, ...manyHub], ['services/api/src/http.fixture.ts'], { entries: [] }, {
+    dependencyGraph: {
+      directImports: new Map([['services/api/src/http.fixture.ts', new Set(manyHub.map(e => e.source))]]),
+      transitiveImports: new Map(),
+      workspaceDependents: new Map(),
+    },
+  });
+  assert.ok(boundedDirect.groupCount <= 35, `expected <= 35 direct hub groups, got ${boundedDirect.groupCount}`);
+  assert.ok(boundedDirect.deferred.length > 0);
+
+  // P0-3: 1 smoke + 34 directImports + 1 explicit P0 mapping -> P0 mapping is never crowded out.
+  const direct34 = Array.from({ length: 34 }, (_, index) => entry(`services/api/src/direct-${index}.st.test.ts`));
+  const p0Mapped = entry('services/api/src/p0-critical.st.test.ts', 'p0-critical-case-id');
+  const p0Preserved = selectMainSt(
+    [smoke, ...direct34, p0Mapped],
+    ['packages/tools/src/tool-visibility.ts'],
+    { entries: [{ source: 'packages/tools/src/tool-visibility.ts', risk: 'P0', tests: [{ source: p0Mapped.source, layer: 'st' }] }] },
+    {
+      dependencyGraph: {
+        directImports: new Map([['packages/tools/src/tool-visibility.ts', new Set(direct34.map(e => e.source))]]),
+        transitiveImports: new Map(),
+        workspaceDependents: new Map(),
+      },
+    },
+  );
+  assert.equal(p0Preserved.groupCount, 35);
+  assert.ok(p0Preserved.entries.includes(p0Mapped), 'P0 mapped test must never be deferred by directImports');
+  assert.equal(p0Preserved.deferred.length, 1);
+  assert.ok(p0Preserved.selectedDetails.some(item => item.group === p0Mapped.source && item.reason === 'p0-map'));
+  assert.ok(p0Preserved.deferredDetails.every(item => item.reason === 'direct-import'));
+
+  // P1-1: file-level P0 mapping must beat identity-level P1 mapping when id !== source.
+  const p0AndP1 = selectMainSt(
+    [smoke, ...direct34, p0Mapped],
+    ['packages/tools/src/tool-visibility.ts', 'packages/tools/src/other.ts'],
+    {
+      entries: [
+        { source: 'packages/tools/src/tool-visibility.ts', risk: 'P0', tests: [{ source: p0Mapped.source, layer: 'st' }] },
+        { source: 'packages/tools/src/other.ts', risk: 'P1', tests: [{ source: p0Mapped.source, identity: p0Mapped.id, layer: 'st' }] },
+      ],
+    },
+    {
+      dependencyGraph: {
+        directImports: new Map([['packages/tools/src/tool-visibility.ts', new Set(direct34.map(e => e.source))]]),
+        transitiveImports: new Map(),
+        workspaceDependents: new Map(),
+      },
+    },
+  );
+  assert.equal(p0AndP1.groupCount, 35);
+  assert.ok(p0AndP1.entries.includes(p0Mapped));
+  assert.ok(p0AndP1.selectedDetails.some(item => item.group === p0Mapped.source && item.reason === 'p0-map'));
+});
+
+test('retains multi-hop barrel re-export edge when target is in changedPaths after removing side-effect import', async (context) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'removed-sidefx-'));
+  context.after(() => rm(tmp, { recursive: true, force: true }));
+  await mkdir(join(tmp, 'packages/tools/src'), { recursive: true });
+  await mkdir(join(tmp, 'services/api/src'), { recursive: true });
+  await writeFile(join(tmp, 'packages/tools/src/clean-b.ts'), 'export const cleanB = 1;\n');
+  await writeFile(join(tmp, 'packages/tools/src/clean-c.ts'), 'export const cleanC = 1;\n');
+  await writeFile(join(tmp, 'packages/tools/src/clean-mid.ts'), "export { cleanB } from './clean-b.ts';\n");
+  await writeFile(join(tmp, 'packages/tools/src/clean-index.ts'), "export * from './clean-mid.ts';\nexport { cleanC } from './clean-c.ts';\n");
+  await writeFile(join(tmp, 'services/api/src/clean-c-consumer.st.test.ts'), "import { cleanC } from '../../../packages/tools/src/clean-index.ts';\n");
+  const consumerEntry = entry('services/api/src/clean-c-consumer.st.test.ts');
+  const removedSidefx = selectMainSt(
+    [smoke, consumerEntry],
+    ['packages/tools/src/deleted-a.ts', 'packages/tools/src/clean-b.ts'],
+    { entries: [] },
+    { repositoryRoot: tmp },
+  );
+  assert.ok(removedSidefx.entries.includes(consumerEntry));
+
+  // Even when B has only `export {}` left after removing `import './A'`,
+  // changedSet propagation retains the execution edge through the barrel, while pure type-only files stay excluded.
+  await writeFile(join(tmp, 'packages/tools/src/empty-b.mjs'), 'export {};\n');
+  await writeFile(join(tmp, 'packages/tools/src/iface-b.mts'), 'export interface Marker { ok: boolean; }\n');
+  await writeFile(join(tmp, 'packages/tools/src/clean-mid.ts'), "export * from './empty-b.mjs';\nexport * from './iface-b.mts';\n");
+  const removedToEmpty = selectMainSt(
+    [smoke, consumerEntry],
+    ['packages/tools/src/deleted-a.ts', 'packages/tools/src/empty-b.mjs'],
+    { entries: [] },
+    { repositoryRoot: tmp },
+  );
+  assert.ok(removedToEmpty.entries.includes(consumerEntry));
+  const removedToIface = selectMainSt(
+    [smoke, consumerEntry],
+    ['packages/tools/src/iface-b.mts'],
+    { entries: [] },
+    { repositoryRoot: tmp },
+  );
+  assert.ok(!removedToIface.entries.includes(consumerEntry));
+});
+
+test('selectDesktopSt uses static dependency graph for mocked and system specs', async (context) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'desktop-graph-'));
+  context.after(() => rm(tmp, { recursive: true, force: true }));
+  await mkdir(join(tmp, 'apps/desktop/e2e'), { recursive: true });
+  await mkdir(join(tmp, 'packages/schema/src'), { recursive: true });
+  await writeFile(join(tmp, 'packages/schema/src/shared-helper.ts'), 'export const helper = 1;\n');
+  await writeFile(join(tmp, 'apps/desktop/e2e/custom-flow.spec.ts'), "import { helper } from '../../../packages/schema/src/shared-helper.ts';\n");
+  await writeFile(join(tmp, 'apps/desktop/e2e/system-flow.spec.ts'), "import { helper } from '../../../packages/schema/src/shared-helper.ts';\n");
+  await writeFile(join(tmp, 'apps/desktop/e2e/unrelated.spec.ts'), 'export const ok = true;\n');
+
+  const selected = selectDesktopSt(
+    ['packages/schema/src/shared-helper.ts'],
+    ['custom-flow.spec.ts', 'system-flow.spec.ts', 'unrelated.spec.ts'],
+    { repositoryRoot: tmp },
+  );
+  assert.deepEqual(JSON.parse(selected.mocked), ['apps/desktop/e2e/custom-flow.spec.ts']);
+  assert.deepEqual(JSON.parse(selected.system[0].specs), ['apps/desktop/e2e/system-flow.spec.ts']);
+
+  const apiServer = selectDesktopSt(
+    ['services/api/src/server.ts'],
+    ['system-readiness.spec.ts', 'system-mcp-oauth.spec.ts'],
+    { repositoryRoot: tmp },
+  );
+  assert.deepEqual(JSON.parse(apiServer.system[0].specs), ['apps/desktop/e2e/system-readiness.spec.ts']);
 });

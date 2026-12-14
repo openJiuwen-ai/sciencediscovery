@@ -1,12 +1,35 @@
 // Copyright (C) 2026 Huawei Technologies Co., Ltd
 // SPDX-License-Identifier: Apache-2.0
 import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { planGroups } from '../test/support/tagged/scheduler.mjs';
+import { buildDependencyGraph } from './dependency-graph.mjs';
 
 const targetGroups = 15;
 const maximumGroups = 20;
+const defaultMaximumSelectedGroups = 35;
+function maxSelectedGroups(envValue = process.env.CI_ST_MAX_GROUPS) {
+  if (!envValue?.trim()) return defaultMaximumSelectedGroups;
+  if (!/^[1-9][0-9]*$/u.test(envValue.trim())) throw new Error(`Invalid CI_ST_MAX_GROUPS: ${envValue}`);
+  return Number(envValue.trim());
+}
 const mainSmoke = 'test/api/agent_loop_smoke.ts';
-const sharedRuntime = /^(?:jiuwen_swarm\/|services\/adapter\/|scripts\/(?:jiuwenswarm\.mjs|swarm-patches\.py|with-jiuwenswarm\.sh)$)/u;
+const sharedRuntime = /^(?:jiuwen_swarm\/|services\/adapter\/|scripts\/(?:jiuwenswarm\.mjs|swarm-patches\.py|with-jiuwenswarm\.sh)$|scripts\/lib\/|packages\/tools\/src\/(?:tool-visibility|deferred-tools)\.ts$)/u;
+const domainRoutes = [
+  {
+    source: /^services\/launcher\/src\/(?!.*\.(?:test|st\.test)\.[cm]?[jt]sx?$).+\.[cm]?[jt]sx?$/u,
+    matches: entry => /^(?:services\/launcher\/src\/|services\/api\/src\/launcher-)/u.test(entry.source),
+  },
+  {
+    source: /^(?:application\/scripts\/lib\/|application\/src\/(?:bootstrap|main|stack|config|direct-execution|ports)\.[cm]?[jt]sx?$)/u,
+    matches: entry => /^(?:application\/test\/|services\/launcher\/src\/(?:payload-|serve-))/u.test(entry.source),
+  },
+  {
+    source: /^vendor\/hyperbot\//u,
+    matches: entry => !entry.tags.includes('swarm:required')
+      && /(?:hyperbot|agent_loop|launcher|serve|bootstrap)/u.test(entry.source),
+  },
+];
 const toolchain = /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|uv\.lock|tsconfig\.base\.json)$/u;
 const testSource = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|\/tests\/test_[^/]+\.py$|^test\/|^reports\/)/u;
 const featureNoise = new Set(['api', 'src', 'test', 'tests', 'system', 'swarm', 'index', 'types', 'config', 'fixture', 'fixtures', 'service', 'services', 'packages', 'utils', 'main']);
@@ -16,7 +39,7 @@ const overlaps = (left, right) => [...left].filter(word => right.has(word)).leng
 const under = (path, prefix) => path === prefix || path.startsWith(`${prefix}/`);
 const component = path => path.match(/^(?:(?:services|packages|apps)\/[^/]+|application)(?=\/)/u)?.[0];
 
-export function selectMainSt(entries, paths, sourceMap) {
+export function selectMainSt(entries, paths, sourceMap, { repositoryRoot, dependencyGraph } = {}) {
   const changed = new Set(paths);
   const mappings = new Map();
   for (const row of sourceMap.entries.filter(row => changed.has(row.source))) {
@@ -25,35 +48,96 @@ export function selectMainSt(entries, paths, sourceMap) {
       mappings.set(key, Math.min(mappings.get(key) ?? Infinity, row.risk === 'P0' ? 2 : 3));
     }
   }
+  const graph = dependencyGraph ?? (repositoryRoot ? buildDependencyGraph(repositoryRoot, [...new Set(entries.map(entry => entry.source))], { changedPaths: paths }) : null);
+  const directImportImpacted = new Set();
+  const transitiveImportImpacted = new Set();
+  if (graph) {
+    const directMap = graph.directImports ?? graph.reverseImports;
+    const transitiveMap = graph.transitiveImports;
+    for (const path of paths) {
+      for (const testSourcePath of directMap?.get(path) ?? []) directImportImpacted.add(testSourcePath);
+      for (const testSourcePath of transitiveMap?.get(path) ?? []) transitiveImportImpacted.add(testSourcePath);
+    }
+  }
   const touched = paths.filter(path => !testSource.test(path));
   const changedSources = touched.filter(path => component(path)).map(path => ({ component: component(path), words: features(path.split('/').slice(2).join('/')) }));
+  const dependentComponents = new Set();
+  if (graph?.workspaceDependents) {
+    for (const changedSource of changedSources) {
+      for (const depComp of graph.workspaceDependents.get(changedSource.component) ?? []) {
+        dependentComponents.add(depComp);
+      }
+    }
+  }
   const runtimeChanged = touched.some(path => sharedRuntime.test(path));
-  const harnessChanged = touched.some(path => toolchain.test(path) || /^\.ci\/(?:st-selection|run-layer|tier-policy)\.mjs$|^\.github\/workflows\/ci\.yml$/u.test(path))
+  const activeDomains = domainRoutes.filter(rule => paths.some(path => rule.source.test(path)));
+  const harnessChanged = touched.some(path => toolchain.test(path) || /^\.ci\/(?:st-selection|run-layer|tier-policy|dependency-graph)\.mjs$|^\.github\/workflows\/ci\.yml$/u.test(path))
     || paths.some(path => path.startsWith('test/support/tagged/'));
   const ranked = planGroups(entries).map((group, index) => {
     let rank = Infinity;
     let similarity = 0;
+    let reason = 'unrelated';
+    const consider = (candidateRank, candidateReason) => {
+      if (candidateRank < rank) {
+        rank = candidateRank;
+        reason = candidateReason;
+      }
+    };
     for (const entry of group.entries) {
-      const score = Math.max(0, ...changedSources.filter(changed => component(entry.source) === changed.component)
-        .map(changed => overlaps(features(entry.source.split('/').slice(2).join('/')), changed.words)));
-      similarity = Math.max(similarity, score);
-      rank = Math.min(rank, entry.source === mainSmoke ? 0 : changed.has(entry.source) ? 1
-        : mappings.get(entry.id) ?? mappings.get(entry.source) ?? (score ? 5
-          : runtimeChanged && group.resource ? 6
-          : changedSources.some(changed => component(entry.source) === changed.component) || harnessChanged ? 7 : Infinity));
+      const entryComp = component(entry.source);
+      const score = Math.max(0, ...changedSources.filter(changedSource => entryComp === changedSource.component)
+        .map(changedSource => overlaps(features(entry.source.split('/').slice(2).join('/')), changedSource.words)));
+      const depScore = dependentComponents.has(entryComp)
+        ? Math.max(0, ...changedSources.map(changedSource => overlaps(features(entry.source.split('/').slice(2).join('/')), changedSource.words)))
+        : 0;
+      similarity = Math.max(similarity, score, depScore);
+      const mappedRank = Math.min(mappings.get(entry.id) ?? Infinity, mappings.get(entry.source) ?? Infinity);
+      if (entry.source === mainSmoke) consider(0, 'smoke');
+      else if (changed.has(entry.source)) consider(1, 'changed-test');
+      else if (mappedRank === 2) consider(2, 'p0-map');
+      else if (directImportImpacted.has(entry.source)) consider(3, 'direct-import');
+      else if (mappedRank === 3) consider(3, 'mapped-test');
+      else if (transitiveImportImpacted.has(entry.source)) consider(4, 'transitive-import');
+      else if (activeDomains.some(rule => rule.matches(entry))) consider(4, 'domain-route');
+      else if (depScore > 0) consider(5, 'workspace-dep');
+      else if (score > 0) consider(6, 'feature-similarity');
+      else if ((runtimeChanged && group.resource) || dependentComponents.has(entryComp)) consider(7, runtimeChanged && group.resource ? 'shared-runtime' : 'workspace-dep');
+      else if (changedSources.some(changedSource => entryComp === changedSource.component) || harnessChanged) consider(8, harnessChanged ? 'harness' : 'same-component');
     }
-    return { group, rank, similarity, index };
+    return { group, rank, reason, similarity, index };
   }).filter(item => Number.isFinite(item.rank))
     .sort((a, b) => a.rank - b.rank || b.similarity - a.similarity || a.index - b.index);
 
-  const highPriority = ranked.filter(item => item.rank <= 3).length;
-  const budget = Math.min(maximumGroups, Math.max(targetGroups, highPriority));
-  const selected = new Set(ranked.slice(0, budget).flatMap(item => item.group.entries.map(entry => entry.key)));
+  const maximumSelectedGroups = maxSelectedGroups();
+  const requiredGroups = ranked.filter(item => item.rank <= 2).length;
+  const prioritizedGroups = ranked.filter(item => item.rank <= 4).length;
+  // Smoke, directly edited tests, and explicit P0 source-test-map entries (rank <= 2)
+  // are never dropped; direct/transitive imports, domains, and heuristics fill the
+  // remaining budget up to the configured ceiling (35 groups by default).
+  const heuristicBudget = Math.max(targetGroups, prioritizedGroups);
+  const budget = requiredGroups > maximumSelectedGroups
+    ? requiredGroups
+    : Math.min(maximumSelectedGroups, Math.max(Math.min(maximumGroups, heuristicBudget), requiredGroups, Math.min(prioritizedGroups, maximumSelectedGroups)));
+  const budgetReason = requiredGroups > maximumSelectedGroups ? 'required-groups-exceeded-ceiling' : 'within-ceiling';
+  const selectedItems = ranked.slice(0, budget);
+  const deferredItems = ranked.slice(budget);
+  const selected = new Set(selectedItems.flatMap(item => item.group.entries.map(entry => entry.key)));
   const planned = entries.filter(entry => selected.has(entry.key) || entry.runner === 'command');
   const groups = planGroups(planned);
-  const deferred = new Set(ranked.slice(budget).flatMap(({ group }) => group.entries.map(entry => entry.key)));
-  return { entries: planned, groupCount: groups.length, budget, affectedGroups: ranked.length, deferred: [...deferred],
-    unrelated: entries.filter(entry => !selected.has(entry.key) && entry.runner !== 'command' && !deferred.has(entry.key)).map(entry => entry.key) };
+  const deferred = new Set(deferredItems.flatMap(({ group }) => group.entries.map(entry => entry.key)));
+  return {
+    entries: planned,
+    groupCount: groups.length,
+    budget,
+    budgetReason,
+    requiredGroups,
+    affectedGroups: ranked.length,
+    selectedDetails: selectedItems.map(item => ({ group: item.group.name, rank: item.rank, reason: item.reason })),
+    deferredDetails: deferredItems.map(item => ({ group: item.group.name, rank: item.rank, reason: item.reason })),
+    deferred: [...deferred],
+    unrelated: entries.filter(entry => !selected.has(entry.key) && entry.runner !== 'command' && !deferred.has(entry.key)).map(entry => entry.key),
+    graphStats: graph?.stats ?? null,
+  };
 }
 
 export const stSuiteNames = {
@@ -69,7 +153,7 @@ const drivers = {
 function anchorPaths(anchor = '') {
   return anchor.replace(/([\w./-]+\/)\{([^{}]+)\}/gu, (_, prefix, names) =>
     names.split(',').map(name => prefix + name.trim()).join(';'))
-    .match(/(?:apps\/|services\/|packages\/|application\/|test\/|scripts\/|\.ci(?:\/|\b))[\w./-]*/gu) ?? [];
+    .match(/(?:apps\/|services\/|packages\/|application\/|vendor\/|test\/|scripts\/|\.ci(?:\/|\b))[\w./-]*/gu) ?? [];
 }
 
 export function selectLegacySt(paths, inventory, assignments) {
@@ -114,7 +198,11 @@ const desktopDomains = [
   /search|error.toast/iu, /panel|layout|navigation/iu, /memory/iu, /feedback/iu,
 ];
 
-export function selectDesktopSt(paths, availableSpecs = readdirSync(new URL(`../${desktopDir}`, import.meta.url))) {
+export function selectDesktopSt(
+  paths,
+  availableSpecs = readdirSync(new URL(`../${desktopDir}`, import.meta.url)),
+  { repositoryRoot = fileURLToPath(new URL('..', import.meta.url)), dependencyGraph } = {},
+) {
   const specFiles = availableSpecs.filter(name => /^(?!(?:native-|macos-|client-electron-manifest\.spec\.ts$))[\w-]+\.spec\.ts$/u.test(name)).sort();
   const hasSystemSpecs = specFiles.some(name => name.startsWith('system-'));
   const allSystem = hasSystemSpecs ? systemSlices.map(slice => ({ slice, specs: 'all' })) : [];
@@ -126,6 +214,15 @@ export function selectDesktopSt(paths, availableSpecs = readdirSync(new URL(`../
   const allSystemAffected = paths.some(path => [
     `${desktopDir}system-fixture.ts`, `${desktopDir}system.config.ts`, '.ci/run-desktop-e2e.mjs', 'test/sync-e2e.mjs',
   ].includes(path) || toolchain.test(path) || sharedRuntime.test(path));
+  const graph = dependencyGraph ?? (repositoryRoot && paths.length
+    ? buildDependencyGraph(repositoryRoot, specFiles.map(name => desktopDir + name), { requireBabel: false, changedPaths: paths })
+    : null);
+  const graphImpacted = new Set();
+  if (graph?.directImports) {
+    for (const path of paths) {
+      for (const specPath of graph.directImports.get(path) ?? []) graphImpacted.add(specPath);
+    }
+  }
   const direct = new Set(paths.filter(path => path.startsWith(desktopDir)));
   // Reviewer also opens Specialists through shared navigation. Its filename
   // cannot express that dependency on the rail/settings container.
@@ -134,7 +231,7 @@ export function selectDesktopSt(paths, availableSpecs = readdirSync(new URL(`../
     'apps/desktop/src/views/SystemSettingsDialog.tsx', `${desktopDir}capability-navigation.ts`,
   ].includes(path));
   const desktopSources = paths.filter(path => /^(?:apps\/desktop\/|application\/)/u.test(path) && !path.includes('/e2e') && !testSource.test(path));
-  const productSources = paths.filter(path => !testSource.test(path) && /^(?:services\/(?:api|runner|evolve|memory-graph)\/|packages\/)/u.test(path));
+  const productSources = paths.filter(path => !testSource.test(path) && /^(?:services\/(?:api|runner|evolve|memory-graph|launcher|gateway|paper|adapter)\/|packages\/|vendor\/hyperbot\/)/u.test(path));
   const impacted = (name, sources) => {
     const feature = name.replace(/^(?:system-)?(?:swarm-)?/u, '').replace(/\.spec\.ts$/u, '');
     return sources.some(source => {
@@ -144,15 +241,17 @@ export function selectDesktopSt(paths, availableSpecs = readdirSync(new URL(`../
     });
   };
   const mocked = specFiles.filter(name => !name.startsWith('system-') && (direct.has(desktopDir + name)
+    || graphImpacted.has(desktopDir + name)
     || (name === 'reviewer.spec.ts' && reviewerNavigationChanged)
     || impacted(name, desktopSources) || (name === 'ui-st-smoke.spec.ts' && desktopSources.length))).map(name => desktopDir + name);
   const system = specFiles.filter(name => name.startsWith('system-') && (direct.has(desktopDir + name)
+    || graphImpacted.has(desktopDir + name)
     || impacted(name, [...desktopSources, ...productSources])
     || (name.includes('git') && direct.has(`${desktopDir}git-protocol-fixture.ts`))
     || (name.includes('skill') && direct.has(`${desktopDir}skill-adapter.fixture.ts`))
     || (name.includes('evolve') && direct.has(`${desktopDir}evolve-history.fixture.ts`))
     || (name.includes('research') && direct.has(`${desktopDir}owned-research.fixture.ts`))
-    || (name === 'system-readiness.spec.ts' && desktopSources.length)));
+    || (name === 'system-readiness.spec.ts' && (desktopSources.length || paths.includes('services/api/src/server.ts')))));
   return { mocked: allMocked ? 'all' : mocked.length ? JSON.stringify(mocked) : 'none', system: allSystemAffected ? allSystem : systemSlices.flatMap(slice => {
     const specs = system.filter(name => slice === (name === 'system-git-swarm.spec.ts' ? 'git'
       : name === 'system-swarm-skill-editor.spec.ts' ? 'skills' : 'main')).map(name => desktopDir + name);
