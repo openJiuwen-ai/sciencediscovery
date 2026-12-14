@@ -1003,6 +1003,11 @@ export const EN: Text = {
     noVisionModel: "No configured model reads images. In Settings → Models, open a model that accepts images and turn on “Reads images”, or add one whose provider lists image input.",
     result: "What was read",
     kinds: { diagram: "Drawing", expression: "Formula", group: "Several lines" } as Record<string, string>,
+    /** The kinds of item the mathematics profile of `stevin-ink` lists; another kind is shown as the library names it. */
+    itemKinds: {
+      assumption: "Assumption", claim: "Claim", definition: "Definition", diagram: "Drawing",
+      example: "Example", note: "Note", other: "Other", question: "Question",
+    } as Record<string, string>,
     shown: "The image the model was shown",
     textLabel: "Text, with LaTeX between $ signs. Edit it before inserting.",
     descriptionLabel: "Description",

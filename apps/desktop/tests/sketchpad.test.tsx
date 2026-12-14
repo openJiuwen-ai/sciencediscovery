@@ -23,6 +23,8 @@ import type { InkReading, InkStatus, InkStroke, ModelProfile } from "@sciencedis
 
 import { defaultVisionModelId, visionModels } from "../src/api/ink.js";
 import { TEXT } from "../src/text.js";
+import { EN } from "../src/text/en.js";
+import { ZH } from "../src/text/zh.js";
 import { SketchPad, type SketchPadProps } from "../src/views/SketchPad.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
@@ -90,7 +92,7 @@ test("only models that read images are offered, the conversation's own first", (
 
 test("strokes are read, the text can be corrected, and Insert hands over the text and the drawing", async () => {
   const reading: InkReading = {
-    durationMs: 40, items: [{ kind: "claim", text: "x > 0" }], kind: "expression", modelId: "v1", modelName: "Vision model",
+    durationMs: 40, items: [{ kind: "claim", text: "x > 0" }, { kind: "lemma", text: "y > 0" }], kind: "expression", modelId: "v1", modelName: "Vision model",
     ok: true, png: Buffer.from("png").toString("base64"), profile: "mathematics", text: "$x>0$",
   };
   const fake = client(AVAILABLE, reading);
@@ -111,6 +113,8 @@ test("strokes are read, the text can be corrected, and Insert hands over the tex
     assert.equal(field.props.value, "$x>0$");
     await act(async () => { field.props.onChange({ target: { value: "$x > 0$" } }); });
     assert.ok(view.root.findAll((node) => node.type === "img" && node.props.alt === TEXT.sketch.shown).length === 1);
+    const kinds = view.root.findAll((node) => node.type === "span" && node.props.className === "sketch-item-kind").map((node) => node.children.join(""));
+    assert.deepEqual(kinds, [TEXT.sketch.itemKinds.claim, "lemma"], "a known kind in the interface's language, another as the library names it");
     await act(async () => { button(view, TEXT.sketch.insert)!.props.onClick(); });
     assert.equal(inserted[0]?.text, "$x > 0$");
     assert.equal(inserted[0]?.drawing?.type, "image/png");
@@ -165,4 +169,10 @@ test("an attached image is read at once, by its place in the files, and inserted
     assert.deepEqual(inserted, [{ text: "A right triangle." }]);
     await act(async () => { view.unmount(); });
   });
+});
+
+test("every kind of item the mathematics profile lists has a label in English and in Chinese", () => {
+  const kinds = ["assumption", "claim", "definition", "diagram", "example", "note", "other", "question"];
+  for (const text of [EN, ZH]) assert.deepEqual(Object.keys(text.sketch.itemKinds).sort(), kinds);
+  for (const kind of kinds) assert.notEqual(EN.sketch.itemKinds[kind], ZH.sketch.itemKinds[kind], `${kind} is translated`);
 });
