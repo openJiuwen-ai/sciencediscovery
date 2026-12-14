@@ -15,6 +15,77 @@ import { waitForRecording } from "./recording-wait.js";
 const DESCRIPTION_LIMIT = 5_000;
 const projectArtifactReadTool = "read_project_artifact";
 
+/** Track native Skill pages without copying their bodies into a second loader. */
+export class NativeSkillReads {
+  private readonly seen = new Set<string>();
+  private readonly pages = new Map<string, { name: string; offset: number }>();
+  private readonly roots = new Map<string, string>();
+
+  constructor(private readonly loaded: (name: string) => void) {}
+
+  start(id: string, tool: string | undefined, args: Record<string, unknown>): void {
+    if (tool === "read_skill" && args.path === undefined && typeof args.name === "string" && args.name && !this.seen.has(id)) {
+      this.roots.set(id, args.name);
+    }
+  }
+
+  observe(id: string, tool: string | undefined, args: Record<string, unknown>, output: string, status?: string): void {
+    if (this.seen.has(id) || (tool !== "read_skill" && tool !== "read_tool_result")) return;
+    this.seen.add(id);
+    this.roots.delete(id);
+    let receipt: Record<string, unknown> | undefined;
+    try {
+      const value: unknown = JSON.parse(output);
+      if (value && typeof value === "object" && !Array.isArray(value)) receipt = value as Record<string, unknown>;
+    } catch { /* Inline native Skill bodies are plain Markdown. */ }
+    const failed = status !== undefined && status !== "complete"
+      || receipt?.status === "error" || receipt?.status === "failed" || receipt?.ok === false || receipt?.error !== undefined
+      || output.includes("[Hyperbot read receipt: read failed.") || !output.trim();
+    if (tool === "read_skill") {
+      // Reading an attached script/resource does not load the Skill instructions.
+      if (args.path !== undefined || typeof args.name !== "string" || !args.name || failed) return;
+      if (receipt?.status === "partial") {
+        if (typeof receipt.result_id === "string" && typeof receipt.text === "string"
+          && receipt.text && Number.isSafeInteger(receipt.next_offset) && Number(receipt.next_offset) > 0) {
+          this.pages.set(receipt.result_id, { name: args.name, offset: Number(receipt.next_offset) });
+        }
+        return;
+      }
+      this.complete(args.name);
+      return;
+    }
+    if (typeof args.result_id !== "string") return;
+    const page = this.pages.get(args.result_id);
+    if (!page || args.offset !== page.offset) return;
+    // An unavailable/expired receipt must not strand the task behind a gate.
+    if (failed || !receipt || receipt.result_id !== args.result_id || typeof receipt.text !== "string" || !receipt.text) {
+      this.pages.delete(args.result_id);
+      return;
+    }
+    if (receipt.next_offset === null) this.complete(page.name);
+    else if (Number.isSafeInteger(receipt.next_offset) && Number(receipt.next_offset) > page.offset) {
+      page.offset = Number(receipt.next_offset);
+    } else this.pages.delete(args.result_id);
+  }
+
+  private complete(name: string): void {
+    for (const [id, page] of this.pages) if (page.name === name) this.pages.delete(id);
+    for (const [id, skill] of this.roots) if (skill === name) this.roots.delete(id);
+    this.loaded(name);
+  }
+
+  allows(tool: string): boolean {
+    return !this.pages.size && !this.roots.size
+      || ["read_tool_result", "tool_search", "execution_status", "execution_logs", "execution_cancel"].includes(tool);
+  }
+
+  continuation(): string | undefined {
+    if (!this.pages.size && !this.roots.size) return undefined;
+    const requests = [...this.pages].map(([result_id, page]) => ({ name: page.name, result_id, offset: page.offset }));
+    return `Skill instructions are incomplete. Wait for any pending read_skill reply, then continue with native read_tool_result until next_offset is null before other work. Do not reload the first page. Pending reads: ${JSON.stringify(requests)}`;
+  }
+}
+
 /**
  * Append a tool's own rules to its description, stopping before Hyperbot's
  * 5000-character description limit. A rule that would overflow is skipped whole.
@@ -109,7 +180,7 @@ export async function prepareHyperbotTools(
     ...(options.runContract ? { runContract: options.runContract } : {}) });
   // Hyperbot runs native read_skill itself, so its calls never reach the SD
   // registry. Share the set create_skill's guard reads with both the registry
-  // and the skill plugin, and mark it from the host tool events.
+  // and the skill plugin; mark a load only after its native pages are complete.
   const loadedSkillIds = options.loadedSkillIds ?? new Set<string>();
   const plugins = await startPluginScope({ ...options, loadedSkillIds }, durable, signal);
   try {
@@ -219,7 +290,9 @@ export async function prepareHyperbotTools(
     const agentId = options.versioning?.agentId ?? "";
     /** Deferred tools whose schema this Session already handed to the model. */
     const disclosed = new Set(options.toolDisclosure?.disclosed(agentId) ?? []);
+    const nativeSkillReads = new NativeSkillReads(name => loadedSkillIds.add(name));
     return {
+      nativeSkillReads,
       catalog: submitted, transcript, systemPrompt, ...(systemPromptTail ? { systemPromptTail } : {}),
       /** The deferred catalog this run submitted, for the run's model-input
        *  measurements. Native skill tools are left out: Hyperbot owns them. */
@@ -228,11 +301,19 @@ export async function prepareHyperbotTools(
        *  without ever entering `tools`, so the metrics count them apart. */
       disclosedNames: () => new Set(disclosed),
       skillCount: options.skills?.length ?? 0,
-      /** Record a Skill Hyperbot's native read_skill loaded for this run. */
-      markNativeSkillLoaded: (name: string) => { loadedSkillIds.add(name); },
       async execute(call: { callId: string; modelToolCallId: string; name: string; parameters: Record<string, unknown> }) {
         signal.throwIfAborted();
         if (!names.has(call.name)) throw new Error("Hyperbot requested a tool outside the execution catalog");
+        const continuation = nativeSkillReads.continuation();
+        if (continuation && !nativeSkillReads.allows(call.name)) {
+          emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
+          transcript.push({ role: "assistant", content: "", tool_calls: [{
+            id: call.callId, type: "function", function: { name: call.name, arguments: JSON.stringify(call.parameters) },
+          }] }, { role: "tool", tool_call_id: call.callId, name: call.name, content: continuation });
+          emit({ type: "tool_execution_end", toolCallId: call.callId, toolName: call.name, isError: true,
+            result: { content: [{ type: "text", text: continuation }], details: { incompleteSkill: true } } });
+          return { ok: false, content: continuation };
+        }
         const unconnected = placeholders.sources.get(call.name);
         if (unconnected) {
           // The connector is discoverable but not authorized: answer with the step

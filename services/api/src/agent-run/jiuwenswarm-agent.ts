@@ -547,7 +547,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         // call's record carries its own id even when another call is in flight (#1133).
         completed: (turn, history, call) => trajectory.modelCompleted(turn, history, call),
       } : undefined,
-      { exposeTools: (incoming, systemPrompt) => {
+      { toolPolicy: this.options.toolPolicy, exposeTools: (incoming, systemPrompt) => {
           // Swarm-native subagents and housekeeping do not have our discovery bridge.
           if (!incoming.some((tool) => tool.name === TOOL_SEARCH_NAME)) return { tools: incoming, systemPrompt };
           registry.discoverExternalTools(incoming.filter((tool) => !tools.has(tool.name) && !ALWAYS_VISIBLE_NATIVE_TOOLS.has(tool.name)));

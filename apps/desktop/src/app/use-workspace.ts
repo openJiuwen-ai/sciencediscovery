@@ -1670,6 +1670,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       const view = viewEpoch.current;
       setUploading(true);
       let target: string | undefined;
+      let result: Awaited<ReturnType<typeof uploadWorkspaceFiles>>;
       try {
         // Only now, after the local checks: a drop that is going to be refused
         // must not leave an empty session behind.
@@ -1679,34 +1680,37 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           commitAttachments((current) => failUpload(current, ids, TEXT.errors.generic));
           return false;
         }
-        const result = await uploadWorkspaceFiles(client, target, sent.map((item) => item.file));
+        result = await uploadWorkspaceFiles(client, target, sent.map((item) => item.file));
         // The server still owns the upload after navigation; its completion
         // must not change another view's cards, busy state, or open panel.
         if (viewEpoch.current !== view || sessionRef.current !== target) return false;
         commitAttachments((current) => mergeUpload(current, ids, result));
-        await refreshPanel(target);
-        if (viewEpoch.current !== view || sessionRef.current !== target) return false;
-        // The card carries the outcome, so the toast is only for what the card
-        // cannot say: the reason. A name already reported by its own entry is
-        // not repeated from `errors`, which lists the same failures.
-        const reported = new Set<string>();
-        for (const item of result.uploaded) {
-          if (item.status !== "failed") continue;
-          reported.add(item.originalName);
-          toast(TEXT.upload.failed(item.originalName, item.error ?? TEXT.errors.generic));
-        }
-        for (const entry of result.errors) {
-          if (!reported.has(entry.name)) toast(TEXT.upload.failed(entry.name, entry.error));
-        }
-        return result.uploaded.some((item) => item.status !== "failed");
       } catch (reason) {
         if (viewEpoch.current !== view) return false;
         commitAttachments((current) => failUpload(current, ids, errorMessage(reason)));
         report(reason);
         return false;
       } finally {
+        // Clear `uploading` alongside the attachment card state transition so a
+        // follow-up upload after `is-uploaded` cannot be rejected by the async
+        // side-panel refresh (and that refresh cannot clobber a newer upload).
         if (viewEpoch.current === view) setUploading(false);
       }
+      await refreshPanel(target);
+      if (viewEpoch.current !== view || sessionRef.current !== target) return false;
+      // The card carries the outcome, so the toast is only for what the card
+      // cannot say: the reason. A name already reported by its own entry is
+      // not repeated from `errors`, which lists the same failures.
+      const reported = new Set<string>();
+      for (const item of result.uploaded) {
+        if (item.status !== "failed") continue;
+        reported.add(item.originalName);
+        toast(TEXT.upload.failed(item.originalName, item.error ?? TEXT.errors.generic));
+      }
+      for (const entry of result.errors) {
+        if (!reported.has(entry.name)) toast(TEXT.upload.failed(entry.name, entry.error));
+      }
+      return result.uploaded.some((item) => item.status !== "failed");
     },
     [client, commitAttachments, ensureSession, refreshPanel, report, toast],
   );

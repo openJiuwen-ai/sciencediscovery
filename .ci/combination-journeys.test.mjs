@@ -81,4 +81,13 @@ test("combination product report requires a single passing result for each plann
   const missing = reconcileCombinationBrowserEvidence(journeys, { ...plan, entries: entries.slice(1) }, results);
   assert.equal(missing.status, "FAIL");
   assert.deepEqual(missing.evidence[0].specs[0].cases, []);
+
+  // Hyperbot plans drop swarm-task-only browser specs before execution;
+  // GJ-05 stays valid as long as its non-swarm-task specs pass.
+  const hyperbotEntries = sources
+    .filter((source) => source !== "test/swarm-specialist-mcp-mocked.spec.ts")
+    .map((source) => ({ source, key: source, runner: "playwright", target, backend: "hyperbot" }));
+  const hyperbotResults = hyperbotEntries.map(({ key }) => ({ key, outcome: "PASS", actualTarget: target, actualBackend: "hyperbot" }));
+  const hyperbotPlan = { entries: hyperbotEntries, execution: { backend: "hyperbot" }, revision: "candidate", digest: "plan" };
+  assert.equal(reconcileCombinationBrowserEvidence(journeys, hyperbotPlan, hyperbotResults).status, "PASS");
 });

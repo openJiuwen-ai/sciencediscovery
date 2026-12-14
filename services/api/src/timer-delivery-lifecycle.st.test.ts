@@ -65,13 +65,16 @@ function cancel(f: Fixture, timer: AgentTimer, sessionId = f.sessionId) {
   return f.api.request(`${session(f, sessionId)}/agent-activity/timers/${timer.id}/cancel`, { method: "POST" });
 }
 
+const fixture = (t: Parameters<typeof nativeArtifactFixture>[0]) =>
+  nativeArtifactFixture(t, {}, undefined, undefined, { discoverDeferredTools: true });
+
 async function reopen(f: Fixture) {
   await f.api.stop();
   await f.api.start();
 }
 
 test("a timer given a non-UTC absolute offset fires for the saved UTC instant and reaches the structured transcript", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const utc = Date.now() + 6500;
   const local = new Date(utc - 5 * 3_600_000).toISOString().replace(/Z$/u, "-05:00");
   const [timer] = await arm(f, [{ message: "Offset observation is ready", at: local }]);
@@ -85,7 +88,7 @@ test("a timer given a non-UTC absolute offset fires for the saved UTC instant an
 });
 
 test("two simultaneously due reminders reach one wake and preserve both source ids across API restart", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const at = new Date(Date.now() + 6500).toISOString();
   const [left, right] = await arm(f, [{ message: "First shared timestamp", at }, { message: "Second shared timestamp", at }]);
   assert.ok(left && right);
@@ -99,7 +102,7 @@ test("two simultaneously due reminders reach one wake and preserve both source i
 });
 
 test("a timer that comes due with the API offline fires once when the stored schedule reopens", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const [timer] = await arm(f, [{ message: "Recover after process downtime", after_ms: 3700 }]);
   assert.ok(timer && timer.state === "pending");
   await f.api.stop();
@@ -114,7 +117,7 @@ test("a timer that comes due with the API offline fires once when the stored sch
 });
 
 test("a fired timer waits behind a busy manual turn and wakes the same session after that turn completes", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const [timer] = await arm(f, [{ message: "Wait behind active analysis", after_ms: 4500 }]);
   assert.ok(timer);
   const originalCalls = f.modelRequests.length;
@@ -137,7 +140,7 @@ test("a fired timer waits behind a busy manual turn and wakes the same session a
 });
 
 test("cancelling one timer twice through HTTP keeps its due sibling as the only delivered notification", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const at = new Date(Date.now() + 6500).toISOString();
   const [drop, keep] = await arm(f, [{ message: "Retire this reminder", at }, { message: "Keep this reminder", at }]);
   assert.ok(drop && keep);
@@ -149,7 +152,7 @@ test("cancelling one timer twice through HTTP keeps its due sibling as the only 
 });
 
 test("a sibling session cannot cancel the owning session timer through its activity route", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const sibling = await body<Session>(await f.api.json(`/api/projects/${f.project.id}/sessions`, { title: "Other timer owner" }, "POST"), 201);
   const [timer] = await arm(f, [{ message: "Deliver to the owning session", after_ms: 3500 }]);
   assert.ok(timer);
@@ -162,7 +165,7 @@ test("a sibling session cannot cancel the owning session timer through its activ
 });
 
 test("restoring an archived session preserves cancelled reminder history without reviving the old timer", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const [old] = await arm(f, [{ message: "Retire on archive", after_ms: 5200 }]);
   assert.ok(old && old.state === "pending");
   await body(await f.api.request(session(f) + "/archive", { method: "POST" }));
@@ -178,7 +181,7 @@ test("restoring an archived session preserves cancelled reminder history without
 });
 
 test("a reminder referring to an unknown execution reports a real tool error and creates no timed work", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const [result] = await arm(f, [{ message: "Missing execution reminder", after_ms: 5200, execution_id: "owned-missing-execution" }]);
   assert.equal(result, undefined);
   assert.deepEqual((await activity(f)).timers, []);

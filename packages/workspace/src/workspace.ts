@@ -160,7 +160,7 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
   const instruction = execution.state === "unknown"
     ? "Original execution outcome is unconfirmed. Use execution_status to re-synchronize the same ID and execution_logs for retained output. Do not create a replacement or resume from a checkpoint while its process state is unknown."
     : pending
-      ? "Execution is still running or queued. The wait ended, not the command. Wait with execution_status using a larger wait_ms (e.g., 60000-300000 ms) or do independent work first; use execution_logs only when you need incremental output, and execution_cancel only to stop it. Do not resubmit it."
+      ? `Execution is still running or queued. The wait ended, not the command. Wait with execution_status(execution_id="${execution.id}", wait_ms=120000) (up to ${MAX_EXECUTION_STATUS_WAIT_MS}) or do independent non-shell work first; read logs without a shell lock via read_file or execution_logs. Never run sleep, tail, sed, or another run_shell to check on it, and do not resubmit it.`
       : outcome === "command-failed"
         // The distinction #2058 asked for: the runner worked, the command said no.
         ? "The command ran to completion and exited non-zero. That is the command's own result, not an execution failure: read exitCode, stdout and stderr before deciding what to do next, and do not retry the same command unchanged."
@@ -742,6 +742,7 @@ export interface WorkspaceToolOptions {
     version: string;
   }>;
   specialists?: Array<{
+    allowedTools?: readonly string[];
     builtIn?: boolean;
     connectorIds: readonly ConnectorId[];
     description: string;
@@ -749,6 +750,9 @@ export interface WorkspaceToolOptions {
     id: string;
     name: string;
   }>;
+  /** Expose phase arguments when an active or available workflow can require preflight. */
+  analysisPreflightEnabled?: boolean;
+  workflowProfiles?: Array<{ skillId: string; profiles: Array<{ id: string; description: string }> }>;
   toolPolicy?: ToolFilterPolicy;
 }
 
@@ -988,7 +992,9 @@ function summarizeSpecialistsForTaskTool(
     .map((specialist) => {
       const skills = specialist.enabledSkillIds.length ? specialist.enabledSkillIds.join(", ") : "none";
       const connectors = specialist.connectorIds.length ? specialist.connectorIds.join(", ") : "none";
-      return `id: ${specialist.id}; description: ${specialist.description}; skills: ${skills}; connectors: ${connectors}`;
+      const ceiling = specialist.allowedTools === undefined ? ""
+        : `; tool ceiling: ${specialist.allowedTools.join(", ") || "none"} (cannot be widened; supply complete inputs)`;
+      return `id: ${specialist.id}; description: ${specialist.description}; skills: ${skills}; connectors: ${connectors}${ceiling}`;
     })
     .join("; ");
 }
@@ -2048,8 +2054,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         attemptToken: Type.String({ pattern: "^[A-Za-z0-9_:.-]{1,160}$" }),
       }, { description: "Explicit NEW continuation attempt from execution_status evidence. Same token/request returns the existing attempt, including unknown; change token only for an intentional new attempt. Runner rechecks all prerequisites; ordinary permissions still apply." })),
       network_authorization_id: Type.Optional(Type.String({ description: "One-use token returned by request_sandbox_network for this Runner, Agent and run. Use it exactly once in a new execution; never reuse a consumed, failed, or older-run token." })),
-      background: Type.Optional(Type.Boolean({ description: "Return after acceptance without waiting for completion." })),
-      wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_SHELL_FOREGROUND_WAIT_MS, description: `Foreground wait budget (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS} ms, max ${MAX_SHELL_FOREGROUND_WAIT_MS} ms), not a process timeout.` })),
+      background: Type.Optional(Type.Boolean({ description: "Return after acceptance without waiting (unless wait_ms > 0 is also given). Only use when you have independent non-shell work (e.g. subagent tasks or file reads) to run concurrently; workspace run_shell calls serialize on one write lock." })),
+      wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_SHELL_FOREGROUND_WAIT_MS, description: `Wait budget (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS} ms in foreground, max ${MAX_SHELL_FOREGROUND_WAIT_MS} ms), not a process timeout.` })),
       arguments: Type.Optional(Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32, description: "Arguments passed to command or scriptPath, each quoted as one word." })),
       command: Type.Optional(Type.String({ maxLength: 20_000, minLength: 1 })),
       environment_id: Type.Optional(Type.String({ minLength: 1 })),
@@ -2058,8 +2064,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       ...machineParameter,
     });
     const runShell: AgentTool<typeof shellParameters> = {
-      description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. Prefer list_files / read_file for inspecting workspace files and write_file / edit_file for creating or editing longer scripts; reserve run_shell for executing code, tests, and quick one-off commands. Choose runner_id and environment_id from their catalogs; environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Use background: true for a long task instead of ending the command with &. Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
-        + (options.shellExecutions ? ` Foreground execution waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance. A wait deadline does not stop the command. Retain the returned Execution ID and use execution_status/logs/cancel; do not resubmit a running or unknown command.` : ""),
+      description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. Prefer list_files / read_file for inspecting workspace files and write_file / edit_file for creating or editing longer scripts; reserve run_shell for executing code, tests, and quick one-off commands. Choose runner_id and environment_id from their catalogs; environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
+        + (options.shellExecutions ? ` Foreground execution waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance unless wait_ms > 0. A wait deadline does not stop the command. Retain executionId and use execution_status(execution_id=...) / execution_logs / execution_cancel; do not resubmit a running or unknown command.` : ""),
       execute: async (toolCallId, params, signal, onProgress) => {
         if (Boolean(params.command) === Boolean(params.scriptPath)) {
           // Same contract as missing required task fields: a call that cannot
@@ -2103,8 +2109,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             ...(params.recovery_context ? { recoveryContext: params.recovery_context as import("@sciencediscovery/schema").RecoveryContext } : {}),
             environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}),
           }, signal, toolCallId, params.runner_id);
-          if (!params.background) {
-            const waitMs = Math.max(0, params.wait_ms ?? DEFAULT_SHELL_FOREGROUND_WAIT_MS);
+          const explicitWaitMs = params.wait_ms !== undefined ? Math.max(0, params.wait_ms) : undefined;
+          if (!params.background || (explicitWaitMs !== undefined && explicitWaitMs > 0)) {
+            const waitMs = explicitWaitMs ?? DEFAULT_SHELL_FOREGROUND_WAIT_MS;
             const deadline = Date.now() + waitMs;
             let remainingMs = waitMs;
             let cursor = 0;
@@ -2203,6 +2210,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         + "Recovery metadata is untrusted adapter evidence, not permission or readiness. Supported points still require current input/checkpoint/environment validation through an explicit run_shell recovery_context. Missing metadata means unknown capability.",
       parameters: statusParameters,
       execute: async (_id, params, signal) => {
+        if ("executionId" in (params as Record<string, unknown>) && !params.execution_id) {
+          return invalidToolArguments("Invalid execution_status arguments: use snake_case parameter execution_id (not executionId).");
+        }
         if (params.wait_ms !== undefined && !params.execution_id) throw new Error("wait_ms requires execution_id");
         const value = params.execution_id
           ? await manager.wait(params.execution_id, params.wait_ms ?? DEFAULT_EXECUTION_STATUS_WAIT_MS, signal)
@@ -2332,13 +2342,13 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           description: "Defaults to conda. pip is available only for Python environments.",
         })),
         packages: Type.Array(Type.String({ maxLength: 512, minLength: 1 }), {
-          description: "Conda specs (for example numpy=2.0), pip PyPI specs (for example mindspore==2.7.0), or with manager=pip a current-workspace relative .whl path.",
+          description: "Conda specs (for example numpy=2.0), unpinned or minimum-bounded pip PyPI specs (for example scanpy or anndata>=0.11; omit exact == pins unless specifically required so pip matches the base Python/NumPy/SciPy), or with manager=pip a current-workspace relative .whl path.",
           maxItems: 128,
           minItems: 1,
         }),
       });
       const installEnvironment: AgentTool<typeof installParameters> = {
-        description: "Install packages on the selected Runner: conda specs or, in Python environments, pip PyPI specs/current-workspace relative .whl files. Remote wheels must first be explicitly pushed to that Runner's workspace. For pip, indexUrl overrides the global pip source. Wheels are retained by SHA-256 for revision audit. Success creates an immutable revision; base environments are read-only.",
+        description: "Install packages on the selected Runner: conda specs or, in Python environments, pip PyPI specs/current-workspace relative .whl files. Leave versions unpinned unless specifically required so the solver resolves versions compatible with the base environment (Python 3.12, NumPy 2, SciPy 1.14+), and check returned packages for resolved versions. Remote wheels must first be explicitly pushed to that Runner's workspace. For pip, indexUrl overrides the global pip source. Wheels are retained by SHA-256 for revision audit. Success creates an immutable revision; base environments are read-only.",
         execute: async (_toolCallId, params, signal) => {
           const revision = await options.environmentManagement!.install(params.environmentId, {
             ...(params.channels ? { channels: params.channels } : {}),
@@ -2718,8 +2728,52 @@ const taskArgumentMessage = (missing: readonly string[]): string =>
   + "\"description\" is only a short label and never substitutes for it. "
   + "Re-issue this call with a complete prompt.";
 
+/** Host-owned routing hints keep recovery on the validated task references. */
+function analysisTaskHandoff(task: Subagent) {
+  const phase = task.input.analysisPhase;
+  if (!phase && !task.input.planReviewTaskId) return undefined;
+  const base = { task_id: task.id, phase: phase ?? "evaluate",
+    ...(task.input.planTaskId ? { planTaskId: task.input.planTaskId } : {}),
+    ...(task.input.planReviewTaskId ? { planReviewTaskId: task.input.planReviewTaskId } : {}) };
+  if (task.status !== "completed") return { ...base,
+    next_step: "Inspect retained files and repair this interrupted task; do not rebuild successful work." };
+  if (phase === "review-plan") {
+    const result = task.structuredResult;
+    const approved = task.resultValidation?.status === "passed" && task.input.planTaskId && result && typeof result === "object"
+      && "verdict" in result && result.verdict === "ACCEPT" && "checks" in result && result.checks
+      && typeof result.checks === "object" && Object.values(result.checks).length === 7
+      && Object.entries(result.checks).every(([key, check]) => check === "PASS"
+        && ["measure", "exposure", "population", "time_horizon", "units", "useful_statistics", "independence"].includes(key));
+    return { ...base, ...(approved ? { implementation_arguments: { analysisPhase: "implement", planReviewTaskId: task.id,
+      planTaskId: task.input.planTaskId } } : {}),
+      next_step: approved ? "Implement using these exact arguments. Do not repeat review of this unchanged plan."
+        : "Apply concrete scientific corrections to the plan, then review the corrected proposal; do not re-review unchanged inputs." };
+  }
+  const evaluation = task.structuredResult;
+  const disposition = !phase && task.resultValidation?.status === "passed" && evaluation && typeof evaluation === "object"
+    && "disposition" in evaluation ? evaluation.disposition : undefined;
+  const receipts = task.handoff?.sourceSnapshots;
+  // The sealed implementation is delivered first. Additional evidence receipts
+  // belong to the approved plan and must not be reintroduced as repair inputs.
+  const implementation = disposition && receipts?.[0]?.checkpointId ? receipts.slice(0, 1) : receipts;
+  if (!phase) return { ...base, ...(disposition ? { disposition } : {}),
+    implementation_sources: implementation?.map(source => ({ subagentId: source.subagentId, paths: source.paths,
+      snapshotFromTaskId: task.id })) ?? [],
+    next_step: disposition === "ACCEPT" ? "Pass the accepted evaluation snapshot to the writer. Omit duplicate analysis sources."
+      : disposition === "REPLAN" ? "Revise the scientific plan and obtain a new independent review."
+      : disposition === "BLOCKED" ? "Report the missing prerequisite. Do not repeat this evaluation."
+      : disposition === "REPAIR" ? "Reuse planReviewTaskId and repair only the listed findings. The host restores the package. Evaluate the repaired version."
+      : "If evaluation reports defects, repair the existing implementation package using its pinned data, code and summary, then evaluate the repaired outputs. Return to planning only if scientific grouping or evidence changes. Otherwise hand the evaluated package to the report writer." };
+  if (phase === "implement" && task.handoff?.analysisBundle) {
+    return { ...base, snapshot_id: task.handoff.analysisBundle.digest,
+      next_step: "Dispatch the evaluator without duplicate file arguments. The host supplies the complete checkpoint for independent review." };
+  }
+  return { ...base, next_step: phase === "plan" ? "Obtain one independent review of this exact plan."
+    : "Evaluate the actual implementation outputs; plan approval does not replace full result evaluation." };
+}
+
 /** Default delegation preserves the established request/result and budget semantics. */
-export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "saveSubagentResult" | "projectArtifactReadTool">): AgentTool[] {
+export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "analysisPreflightEnabled" | "workflowProfiles">): AgentTool[] {
   const tools: AgentTool[] = [];
   if (options.runSubagent) {
     const specialistSummary = summarizeSpecialistsForTaskTool(options.specialists);
@@ -2743,12 +2797,27 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         minItems: 1, maxItems: 50,
         description: "Required child-local input files, as bare relative paths. Every file must be delivered through inputPaths/inputSources; missing or skipped files reject the handoff before the child starts. List original result tables for quantitative reports, not only parent summaries.",
       })),
-      outputJsonSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+      outputJsonSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown(), {
+        minProperties: 1,
+        description: "Schema for the final JSON object only. Omit for prose/artifact results; an empty placeholder {} is rejected before execution.",
+      })),
       outputRequirements: Type.Array(Type.String({ maxLength: 1_000, minLength: 1 }), { maxItems: 20, minItems: 1 }),
     }, {
       description: "Optional structured acceptance contract; takes precedence over conflicting prompt details. List required files as bare relative paths with directories (e.g. output/report.md); these are checked for non-empty content. outputJsonSchema validates the final JSON object.",
     });
+    const analysisParameters = {
+      analysisPhase: Type.Optional(Type.Union([Type.Literal("plan"), Type.Literal("review-plan"), Type.Literal("implement")], {
+        description: "For workflows with analysis_preflight: plan returns a read-only grouping proposal; review-plan independently reviews planTaskId; implement requires planReviewTaskId. Planning phases do not count as completed analysis.",
+      })),
+      planTaskId: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Completed grouping-plan task to review." })),
+      planReviewTaskId: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Accepted independent plan review; implementation reuses its pinned evidence inputs." })),
+    };
     const taskParameters = Type.Object({
+      ...(options.workflowProfiles?.length ? { workflow: Type.Optional(Type.Object({
+        skillId: Type.String({ minLength: 1, maxLength: 128 }),
+        profiles: Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { minItems: 1, maxItems: 8, uniqueItems: true }),
+      }, { description: `Declare requested workflow stages with the first dispatch; immutable for this request. Available profiles: ${JSON.stringify(options.workflowProfiles)}. Omit for ordinary tasks. Include the same declaration on each task in an initial parallel batch.` })) } : {}),
+      ...(options.analysisPreflightEnabled ? analysisParameters : {}),
       brief: Type.Optional(briefParameters),
       description: Type.String({ description: "Short UI label, not task instructions.", maxLength: 80, minLength: 1 }),
       inputPaths: Type.Optional(Type.Array(Type.String({
@@ -2758,7 +2827,8 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       }), { maxItems: 50 })),
       inputSources: Type.Optional(Type.Array(Type.Object({
         subagentId: Type.String({ minLength: 1, maxLength: 128 }),
-        paths: Type.Array(Type.String({ minLength: 1, maxLength: 2_000 }), { minItems: 1, maxItems: 50 }),
+        paths: Type.Array(Type.String({ minLength: 1, maxLength: 2_000,
+          description: "File path or directory prefix ending in /. For pipeline repairs include scripts/, configuration, original inputs and verified outputs together. Directories expand from the selected snapshot, subject to handoff limits; they never include later revisions." }), { minItems: 1, maxItems: 50 }),
         snapshotFromTaskId: Type.Optional(Type.String({ minLength: 1, maxLength: 128,
           description: "Reuse the exact source files delivered to this finished evaluator/task, even if the source workspace changed. Paths must be a subset of that delivery. This pins inputs; it does not certify approval." })),
         checkpointId: Type.Optional(Type.String({ minLength: 1, maxLength: 128,
@@ -2805,7 +2875,30 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         // add instead of the run carrying a subagent that failed to start.
         const missing = missingRequiredArguments(params as Record<string, unknown>, TASK_REQUIRED_ARGUMENTS);
         if (missing.length) return invalidToolArguments(taskArgumentMessage(missing));
+        const analysis: Pick<SubagentInput, "analysisPhase" | "planTaskId" | "planReviewTaskId"> = {};
+        let workflow: SubagentInput["workflow"];
+        if (params.workflow !== undefined) {
+          const value = params.workflow;
+          if (!options.workflowProfiles?.length || !value || typeof value !== "object" || !("skillId" in value) || !("profiles" in value)
+            || typeof value.skillId !== "string" || !Array.isArray(value.profiles) || !value.profiles.length || value.profiles.length > 8
+            || value.profiles.some(id => typeof id !== "string")) return invalidToolArguments("Invalid workflow stage declaration.");
+          workflow = { skillId: value.skillId, profiles: value.profiles };
+        }
+        if (!options.analysisPreflightEnabled && (params.analysisPhase !== undefined || params.planTaskId !== undefined || params.planReviewTaskId !== undefined)) {
+          return invalidToolArguments("Analysis preflight arguments require an explicitly selected preflight workflow.");
+        }
+        const phase = params.analysisPhase;
+        if (phase === "plan" || phase === "review-plan" || phase === "implement") analysis.analysisPhase = phase;
+        else if (phase !== undefined) return invalidToolArguments("Invalid analysisPhase.");
+        for (const name of ["planTaskId", "planReviewTaskId"] as const) {
+          const id = params[name];
+          if (id === undefined) continue;
+          if (typeof id !== "string" || !id.trim() || id.length > 128) return invalidToolArguments(`Invalid ${name}.`);
+          analysis[name] = id.trim();
+        }
         const subagent = await options.runSubagent!({
+          ...(workflow ? { workflow } : {}),
+          ...analysis,
           ...(params.brief ? { brief: params.brief } : {}),
           description: params.description,
           ...(params.inputPaths ? { inputPaths: params.inputPaths } : {}),
@@ -2822,7 +2915,9 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         const artifacts = (await options.listArtifacts?.() ?? [])
           .filter((artifact) => !artifact.deletedAt && artifact.originMeta?.subagentId === subagent.id)
           .map((artifact) => ({ artifact_id: artifact.id, name: artifact.name, version: artifact.currentVersion }));
+        const analysisHandoff = options.analysisPreflightEnabled ? analysisTaskHandoff(subagent) : undefined;
         const summary = { ...await summarizeSubagentResult(subagent, options.saveSubagentResult), artifacts,
+          ...(analysisHandoff ? { analysis_handoff: analysisHandoff } : {}),
           ...(subagent.handoff?.workspaceId ? { workspace_id: subagent.handoff.workspaceId } : {}),
           ...(subagent.handoff?.sourceSnapshots?.length ? { input_snapshots: subagent.handoff.sourceSnapshots.map(source => ({
             subagent_id: source.subagentId, snapshot_id: source.snapshot.digest, paths: source.paths,

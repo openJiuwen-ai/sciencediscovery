@@ -34,7 +34,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { componentDurations, sessionKind, API_DOMAIN_COMPONENTS } from "./parse-perf-timeline.mjs";
+import { componentDurations, sessionKind, hasJwSkippedMarker, API_DOMAIN_COMPONENTS } from "./parse-perf-timeline.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -97,9 +97,18 @@ const SKIPPABLE = {
   "skills-import":      { domain: "stack", event: "jw-skipped" },
 };
 
-function componentSkipped(session, component) {
+const API_PAIR_SKIPPABLE = new Set(["agent-build", "skills-list", "skills-import"]);
+
+export function componentSkipped(session, component) {
   const spec = SKIPPABLE[component];
   if (!spec) return false;
+  // A started or partial api pair (e.g. Hyperbot emitting agent-build-enter
+  // without done) was NOT skipped — never let jw-skipped mask a real hang.
+  if (API_PAIR_SKIPPABLE.has(component)
+    && session.some((e) => e.domain === "api" && (e.event === `${component}-enter` || e.event === `${component}-done`))) {
+    return false;
+  }
+  if (spec.event === "jw-skipped") return hasJwSkippedMarker(session);
   return session.some((e) => e.domain === spec.domain && e.event === spec.event);
 }
 

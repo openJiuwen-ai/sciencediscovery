@@ -125,6 +125,8 @@ export interface ToolResultNotice {
 }
 
 export interface NativeAgentOptions extends WorkspaceAgentOptions {
+  /** Optional owner-scoped progress guidance for the next active model turn. */
+  takeResearchGuidance?: () => Promise<string | undefined>;
   /** The live turn's steer inbox. External executors read it in their model
    *  gateway; the native loop drains it before assembling each turn. */
   steer?: import("../runs/steer.js").SteerControl;
@@ -1091,6 +1093,8 @@ function toolOutputStoreFor(options: NativeAgentOptions): ToolOutputStore {
 
 export function buildTools(options: NativeAgentOptions): AgentTool[] {
   return createWorkspaceTools(options.workspaceRoot, {
+    analysisPreflightEnabled: options.analysisPreflightEnabled,
+    workflowProfiles: options.workflowProfiles,
     projectArtifactReadTool: options.projectArtifactReadTool,
     // An oversized child result is stored where `read_tool_output` can serve it,
     // so the handoff can publish a ref instead of only a cut body (#1107).

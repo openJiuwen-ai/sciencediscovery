@@ -146,6 +146,41 @@ const post = (g: { url: string; token: string }, body: unknown, token = g.token)
 const events = async (response: Response) => (await response.text()).split("\n\n").filter((part) => part.startsWith("data: ") && !part.includes("[DONE]"))
   .map((part) => JSON.parse(part.slice(6)));
 
+test("execution tool ceilings filter SDK-native tools and preserve the permitted checker route", async () => {
+  const checker = "mcp__signoff__deliverable_check";
+  const { calls, streamer } = fakeStreamer(answer({ toolCalls: [{ id: "check", name: checker, args: { report_text: "Full report" } }] }));
+  const batches: string[][] = [];
+  const g = await gatewayWithLifecycle(streamer, { progress() {}, toolPolicy: { allowed: [checker] },
+    onToolBatch(batch) { batches.push(batch.map(call => call.name)); } });
+  try {
+    const response = await post(g, { messages: [{ role: "user", content: "Run delivery signoff" }], tools:
+      [checker, "run_shell", "read_file", "fetch_webpage", "tool_search"].map(name => ({ type: "function", function: { name, parameters: { type: "object" } } })) });
+    assert.equal(response.status, 200);
+    assert.deepEqual(calls[0]?.tools.map(tool => (tool as { name: string }).name), [checker]);
+    assert.deepEqual(batches, [[checker]]);
+    assert.match(await response.text(), /mcp__signoff__deliverable_check/);
+  } finally { await g.close(); }
+});
+
+test("a model cannot bypass an execution ceiling by returning an unoffered native tool call", async () => {
+  for (const stream of [false, true]) {
+    for (const toolPolicy of [{ allowed: ["mcp__signoff__deliverable_check"] }, { allowed: null, disallowed: ["run_shell"] }, { allowed: [] }]) {
+      const { streamer } = fakeStreamer(answer({ toolCalls: [{ id: "forbidden", name: "run_shell", args: { command: "recompute all results" } }] }));
+      let published = false;
+      const g = await gatewayWithLifecycle(streamer, { progress() {}, toolPolicy,
+        onToolBatch() { published = true; } });
+      try {
+        const response = await post(g, { stream, messages: [{ role: "user", content: "Audit only" }],
+          tools: [{ type: "function", function: { name: "run_shell", parameters: { type: "object" } } }] });
+        const wire = await response.text();
+        assert.match(wire, /outside the execution policy/);
+        assert.doesNotMatch(wire, /"tool_calls"/, "the Worker must never receive an executable forbidden call");
+        assert.equal(published, false);
+      } finally { await g.close(); }
+    }
+  }
+});
+
 test("a run follows a model token rotated between its requests", async () => {
   // The credits model authenticates with a short-lived account token the
   // desktop rotates while a run is still going. The gateway must read the
@@ -780,6 +815,79 @@ test("recoverTruncatedTurns retries a truncated tool-argument turn inside the ga
     assert.doesNotMatch(wire, /output_limit:tool_calls_withheld/);
     assert.equal(g.lastTurn()?.truncated, false);
     assert.equal(g.lastTurn()?.toolCalls, 1);
+  } finally {
+    await g.close();
+  }
+});
+
+test("recoverTruncatedTurns retries non-truncated malformed tool arguments inside the gateway", async () => {
+  for (const stream of [false, true]) {
+    let calls = 0;
+    const g = await gatewayWithLifecycle(async (_endpoint, _system, history, _tools, _policy, _signal, callbacks) => {
+      calls += 1;
+      const recovering = history.some((message) => typeof message.content === "string"
+        && message.content.includes("Tool argument recovery"));
+      if (!recovering) {
+        callbacks?.onToolCallDelta?.({ index: 0, id: "call_bad", name: "edit_file", arguments: '{"path":"report.md","additional_edits":[{"new_text":"bad, "old_text": }' });
+        return answer({
+          truncated: false,
+          toolCalls: [{ id: "call_bad", name: "edit_file", args: {}, argsParseError: "Expected ',' or '}' in JSON" }],
+          assistantMessage: { role: "assistant", content: "", tool_calls: [
+            { id: "call_bad", type: "function", function: { name: "edit_file", arguments: '{"path":"report.md","additional_edits":[{"new_text":"bad, "old_text": }' } },
+          ] },
+        });
+      }
+      callbacks?.onToolCallDelta?.({ index: 0, id: "call_ok", name: "edit_file", arguments: '{"path":"report.md","old_text":"a","new_text":"b"}' });
+      return answer({
+        truncated: false,
+        toolCalls: [{ id: "call_ok", name: "edit_file", args: { path: "report.md", old_text: "a", new_text: "b" } }],
+        assistantMessage: { role: "assistant", content: "", tool_calls: [
+          { id: "call_ok", type: "function", function: { name: "edit_file", arguments: '{"path":"report.md","old_text":"a","new_text":"b"}' } },
+        ] },
+      });
+    }, { progress() {}, recoverTruncatedTurns: true, recoversWithheldCalls: false });
+    try {
+      const response = await post(g, {
+        stream,
+        messages: [{ role: "user", content: "edit" }],
+        tools: [{ type: "function", function: { name: "edit_file", parameters: { type: "object" } } }],
+      });
+      assert.equal(response.status, 200);
+      const wire = await response.text();
+      assert.equal(calls, 2);
+      assert.match(wire, /call_ok/);
+      assert.doesNotMatch(wire, /Model returned invalid tool arguments/);
+      assert.equal(g.lastFailure(), undefined);
+      assert.equal(g.lastTurn()?.recoveryAttempts, 1);
+      assert.equal(g.lastTurn()?.toolCalls, 1);
+    } finally {
+      await g.close();
+    }
+  }
+});
+
+test("recoverTruncatedTurns stops after MAX_RECOVERY_ATTEMPTS when malformed tool arguments persist", async () => {
+  let calls = 0;
+  const g = await gatewayWithLifecycle(async () => {
+    calls += 1;
+    return answer({
+      truncated: false,
+      toolCalls: [{ id: "call_bad", name: "edit_file", args: {}, argsParseError: "bad json" }],
+      assistantMessage: { role: "assistant", content: "", tool_calls: [
+        { id: "call_bad", type: "function", function: { name: "edit_file", arguments: "{" } },
+      ] },
+    });
+  }, { progress() {}, recoverTruncatedTurns: true, recoversWithheldCalls: false });
+  try {
+    const response = await post(g, {
+      stream: true,
+      messages: [{ role: "user", content: "edit" }],
+    });
+    const wire = await response.text();
+    assert.equal(calls, 3);
+    assert.match(wire, /Model returned invalid tool arguments/);
+    assert.deepEqual(g.lastFailure()?.tools, ["edit_file"]);
+    assert.equal(g.lastFailure()?.recoveryAttempts, 2);
   } finally {
     await g.close();
   }
@@ -1847,6 +1955,27 @@ test("Hyperbot gateway attaches a registered image after the tool-result block",
     controller.abort();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("research guidance reaches the next tool-enabled request without replacing a Worker final notice", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  let taken = 0;
+  const g = await gatewayWithLifecycle(streamer, { progress() {}, async takeResearchGuidance() { taken++; return "Verify outputs"; } });
+  const tools = [{ type: "function", function: { name: "run_shell" } }];
+  const messages = [{ role: "user", content: "Inspect data" }, { role: "assistant", content: "", tool_calls: [
+    { id: "shell", type: "function", function: { name: "run_shell", arguments: "{}" } },
+  ] }, { role: "tool", tool_call_id: "shell", content: "ok" }];
+  try {
+    const final = { role: "user", content: "Hyperbot turn budget: FINAL iteration" };
+    for (const body of [{ messages, tools: [] }, { messages: [...messages, final], tools }, { messages, tools }]) {
+      assert.equal((await post(g, body)).status, 200);
+    }
+    assert.equal(taken, 1);
+    assert.deepEqual(calls[0]?.tools, []);
+    assert.deepEqual(calls[1]?.history.at(-1), final);
+    assert.deepEqual(calls[2]?.history.at(-2), calls[0]?.history.at(-1));
+    assert.match(JSON.stringify(calls[2]?.history.at(-1)), /Verify outputs/);
+  } finally { await g.close(); }
 });
 
 test("a steer follows the tool results of every task request and never reaches compression", async () => {

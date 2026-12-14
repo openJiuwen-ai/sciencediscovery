@@ -7,7 +7,7 @@ import { skillPlugin } from "@sciencediscovery/skill/plugin";
 import { mcpPlugin } from "@sciencediscovery/mcp/plugin";
 import { schedulerPlugin } from "@sciencediscovery/scheduler/plugin";
 import type { RuntimeContribution } from "@sciencediscovery/plugin-sdk/runtime";
-import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
+import type { WorkspaceAgentOptions, WorkspaceToolOptions } from "@sciencediscovery/workspace";
 import type { PlanStore } from "@sciencediscovery/plan";
 import { createEvolveTools, type EvolveToolRuntime } from "@sciencediscovery/evolve";
 import type { AgentScope, DurableContextStore } from "@sciencediscovery/context";
@@ -16,7 +16,7 @@ import type { RuntimeMessage } from "@sciencediscovery/runtime-core";
 /** Build-time installation. Providers receive only their own domain ports. */
 export function runtimePluginDefinitions<M extends RuntimeMessage>(options: {
   scope: AgentScope;
-  workspace: WorkspaceAgentOptions;
+  workspace: WorkspaceAgentOptions & Pick<WorkspaceToolOptions, "projectArtifactReadTool">;
   durable: DurableContextStore;
   planStore?: PlanStore;
   evolve?: EvolveToolRuntime;
@@ -28,7 +28,15 @@ export function runtimePluginDefinitions<M extends RuntimeMessage>(options: {
       toolPolicy: options.workspace.toolPolicy, loadedSkillIds: options.workspace.loadedSkillIds,
       durable: options.durable, scope: options.scope }),
     mcpPlugin<M>({ mcpTools: options.workspace.mcpTools, toolPolicy: options.workspace.toolPolicy }),
-    schedulerPlugin<M>({ runSubagent: options.workspace.runSubagent, specialists: options.workspace.specialists, toolPolicy: options.workspace.toolPolicy, listArtifacts: options.workspace.listArtifacts }),
+    schedulerPlugin<M>({
+      runSubagent: options.workspace.runSubagent,
+      specialists: options.workspace.specialists,
+      toolPolicy: options.workspace.toolPolicy,
+      listArtifacts: options.workspace.listArtifacts,
+      analysisPreflightEnabled: options.workspace.analysisPreflightEnabled,
+      workflowProfiles: options.workspace.workflowProfiles,
+      projectArtifactReadTool: options.workspace.projectArtifactReadTool,
+    }),
     ...(options.planStore ? [planPlugin<M>(options.planStore, [options.scope])] : []),
     ...(options.evolve ? [{
       manifest: { id: "evolve", version: "0.1.0", apiVersion: 1 as const },

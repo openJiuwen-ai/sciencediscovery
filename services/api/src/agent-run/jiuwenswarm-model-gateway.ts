@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { randomUUID } from "node:crypto";
-import { stripVisionImageMarkers, visionImageDataUrl, visionImageMarkers } from "@sciencediscovery/workspace";
+import { filterTools, stripVisionImageMarkers, visionImageDataUrl, visionImageMarkers, type ToolFilterPolicy } from "@sciencediscovery/workspace";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { recordingStage, waitForRecording } from "./recording-wait.js";
@@ -318,6 +318,8 @@ export const MODEL_RESPONSE_ID_HEADER = "x-sciencediscovery-response-id";
 
 /** Run control is independent of optional, best-effort trajectory logging. */
 export interface ModelGatewayLifecycle {
+  /** Execution ceiling, applied to native SDK tools as well as host tools. */
+  toolPolicy?: ToolFilterPolicy;
   progress(): void;
   onTextDelta?(delta: string): void;
   onThinkingDelta?(delta: string): void;
@@ -327,7 +329,7 @@ export interface ModelGatewayLifecycle {
   historyPrefix?: readonly HistoryMessage[];
   agentCoreCompaction?: boolean;
   /** Applied before recording and dispatch; executor registration remains unchanged. */
-  exposeTools?(tools: WireToolSpec[], systemPrompt: string): { tools: WireToolSpec[]; systemPrompt: string; deferredToolNames?: readonly string[] };
+  exposeTools?(tools: WireToolSpec[], systemPrompt: string, history: readonly HistoryMessage[]): { tools: WireToolSpec[]; systemPrompt: string; deferredToolNames?: readonly string[] };
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
   onUsage?(usage: ModelUsage | undefined): void;
   /** Synchronous admission, before sending a task model request upstream. */
@@ -336,6 +338,7 @@ export interface ModelGatewayLifecycle {
   onRequest?(input: { tools: WireToolSpec[]; systemPrompt: string; responseId?: string; deferredToolNames: readonly string[] }): void;
   onToolBatch?(calls: readonly ModelTurn["toolCalls"][number][]): void;
   turnReviewFeedback?: string;
+  takeResearchGuidance?(): Promise<string | undefined>;
   /**
    * User messages steering the run while it is in flight. They are appended to
    * each non-auxiliary request, after the tool results the executor already
@@ -358,10 +361,10 @@ export interface ModelGatewayLifecycle {
    */
   recoversWithheldCalls?: boolean;
   /**
-   * When true, a truncated tool-argument turn is retried inside this gateway
-   * request (up to MAX_RECOVERY_ATTEMPTS) before the client sees a withheld
-   * finish. Hyperbot has no Swarm output-recovery boundary, so it uses this
-   * path instead of recoversWithheldCalls.
+   * When true, a truncated or malformed tool-argument turn is retried inside
+   * this gateway request (up to MAX_RECOVERY_ATTEMPTS) before the client sees
+   * a withheld finish or failure. Hyperbot has no Swarm output-recovery
+   * boundary, so it uses this path instead of recoversWithheldCalls.
    */
   recoverTruncatedTurns?: boolean;
   /**
@@ -494,8 +497,12 @@ export function prepareModelGateway(
     }
     const { history: requestHistory } = translated;
     const visionHistory = allowImages ? await attachRegisteredVisionImages(requestHistory) : requestHistory;
-    const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt);
-    const { systemPrompt, tools } = exposed ?? translated;
+    const permitted = (name: string) => !lifecycle?.toolPolicy?.disallowed?.includes(name)
+      && (lifecycle?.toolPolicy?.allowed == null || lifecycle.toolPolicy.allowed.includes(name));
+    translated.tools = filterTools(translated.tools, lifecycle?.toolPolicy);
+    const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt, requestHistory);
+    const systemPrompt = exposed?.systemPrompt ?? translated.systemPrompt;
+    const tools = filterTools(exposed?.tools ?? translated.tools, lifecycle?.toolPolicy);
     const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...visionHistory] : visionHistory;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body) ||
@@ -509,6 +516,11 @@ export function prepareModelGateway(
         const message = history[index]!;
         history[index] = { ...message, content: `${textOf(message.content)}\n\n${feedback}` };
       }
+    }
+    // Do not change the cached prefix, tool receipts, or Worker budget/finalization messages.
+    if (!auxiliary && tools.length && history.at(-1)?.role === "tool" && lifecycle?.takeResearchGuidance) {
+      const guidance = await lifecycle.takeResearchGuidance().catch(() => undefined);
+      if (guidance) history.push({ role: "user", content: `Research workflow progress (host guidance): ${guidance}` });
     }
     // Steer goes last, on the wire only: the external executor's own history
     // cannot be written, so every task request carries it again. Compaction and
@@ -572,7 +584,7 @@ export function prepareModelGateway(
       const required = lifecycle?.requiredArguments?.[call.name];
       return required?.length ? missingRequiredArguments(call.args, required) : [];
     };
-    const invalidCalls = (turn: ModelTurn): WithheldCall[] => {
+    const invalidCalls = (turn: ModelTurn, gatewayRecoveryAttempts = 0): WithheldCall[] => {
       const unparseable: WithheldCall[] = turn.toolCalls.filter(call => call.argsParseError)
         .map((call) => ({ call, reason: parserMessage(call.argsParseError) }));
       if (turn.streamDiagnostics?.unparseableSsePayloads && !turn.toolCalls.some(call => call.argsParseError)) throw new Error("Model stream contained malformed event payloads");
@@ -611,7 +623,7 @@ export function prepareModelGateway(
         .map((call) => ({ call, reason: `missing required argument: ${missingArgumentsOf(call).join(", ")}` }));
       if (!unsafe.length && !incomplete.length) return [];
       if (auxiliary) throw new Error("Model returned invalid tool arguments");
-      const recovery = recoveryAttemptOf(body);
+      const recovery = recoveryAttemptOf(body) ?? (gatewayRecoveryAttempts || undefined);
       // The last recovery attempt lets a call that only left out an argument
       // through: the tool answers it with its own invalid-arguments result, and
       // the run continues as it did before instead of ending on withheld calls.
@@ -635,6 +647,10 @@ export function prepareModelGateway(
     const withheldNotice = (turn: ModelTurn, invalid: readonly WithheldCall[]) =>
       `${textOf(turn.assistantMessage.content) ? "\n\n" : ""}${invalidNotice(invalid)}`;
     const publishToolBatch = (turn: ModelTurn, invalid: readonly WithheldCall[]) => {
+      if (!auxiliary && !turn.truncated && !invalid.length) {
+        const rejected = turn.toolCalls.filter(call => !permitted(call.name));
+        if (rejected.length) throw new Error(`Tools are outside the execution policy: ${rejected.map(call => call.name).join(", ")}`);
+      }
       if (!auxiliary && !turn.truncated && !invalid.length && turn.toolCalls.length) lifecycle?.onToolBatch?.(turn.toolCalls);
     };
     const streamStarted = Date.now();
@@ -781,6 +797,66 @@ export function prepareModelGateway(
         }
       }
     };
+    const bodyWithRecovery = (attempts: number, kind?: "output_limit" | "invalid_tool_arguments"): ChatRequest =>
+      attempts
+        ? {
+          ...body,
+          messages: [
+            ...(body.messages ?? []),
+            {
+              role: "user",
+              content: kind === "invalid_tool_arguments"
+                ? `[Tool argument recovery ${attempts}/${MAX_RECOVERY_ATTEMPTS}; invalid_tool_arguments] Re-issue.`
+                : `[Output limit recovery ${attempts}/${MAX_RECOVERY_ATTEMPTS}; tool_arguments] Re-issue.`,
+            },
+          ],
+        }
+        : body;
+    const streamTurnWithRecovery = async (
+      callbacks: ModelStreamRetryCallbacks,
+      visible: { text: boolean },
+    ): Promise<{ turn: ModelTurn; gatewayRecoveryAttempts: number; recoveryKind?: "output_limit" | "invalid_tool_arguments" }> => {
+      let turn = await streamTurn(callbacks, visible);
+      let turnHistory = history;
+      let gatewayRecoveryAttempts = 0;
+      let recoveryKind: "output_limit" | "invalid_tool_arguments" | undefined;
+      while (
+        lifecycle?.recoverTruncatedTurns
+        && !auxiliary
+        && turn.completionObserved !== false
+        && !turn.streamDiagnostics?.unparseableSsePayloads
+        && gatewayRecoveryAttempts < MAX_RECOVERY_ATTEMPTS
+      ) {
+        const unparseable = turn.toolCalls.filter((item) => item.argsParseError);
+        const truncatedTools = turn.truncated === true && turn.toolCalls.length > 0;
+        const invalidArgs = !turn.truncated && unparseable.length > 0;
+        if (!truncatedTools && !invalidArgs) break;
+        await recordInvalidArguments(turn, id);
+        gatewayRecoveryAttempts += 1;
+        recoveryKind = truncatedTools ? "output_limit" : "invalid_tool_arguments";
+        const marker = truncatedTools ? WITHHELD_TOOLS : INVALID_TOOLS;
+        const prompt = truncatedTools
+          ? `[Output limit recovery ${gatewayRecoveryAttempts}/${MAX_RECOVERY_ATTEMPTS}; tool_arguments] Re-issue the complete tool call with shorter arguments. Do not repeat the truncated call.`
+          : `[Tool argument recovery ${gatewayRecoveryAttempts}/${MAX_RECOVERY_ATTEMPTS}; invalid_tool_arguments] Re-issue the tool call with valid JSON arguments (${unparseable.map((item) => `${item.name}: ${parserMessage(item.argsParseError)}`).join("; ")}). Do not repeat the malformed call.`;
+        console.warn(`[output-recovery] ${JSON.stringify({
+          event: truncatedTools ? "model.output_limit" : "model.invalid_tool_arguments",
+          kind: "tool_arguments",
+          maxTokens: requestPolicy.maxTokens,
+          recoveryAttempts: gatewayRecoveryAttempts,
+          withheldToolCount: turn.toolCalls.length,
+          usage: turn.usage,
+          path: "gateway-internal",
+        })}`);
+        turnHistory = [
+          ...turnHistory,
+          { role: "assistant", content: `${textOf(turn.assistantMessage.content)}\n\n${marker}`.trim() },
+          { role: "user", content: prompt },
+        ];
+        visible.text = false;
+        turn = await streamTurn(callbacks, visible, turnHistory);
+      }
+      return { turn, gatewayRecoveryAttempts, recoveryKind };
+    };
     try {
       controller.signal.throwIfAborted();
       if (!auxiliary) { last = undefined; lifecycle?.beforeTurn?.(); }
@@ -842,41 +918,13 @@ export function prepareModelGateway(
           rejectEmptyTerminalTurn: !auxiliary,
           onWireDiagnostics: logWire,
         };
-        let turn = await streamTurn(streamCallbacks, visible);
-        let turnHistory = history;
-        let gatewayRecoveryAttempts = 0;
-        while (
-          lifecycle?.recoverTruncatedTurns
-          && !auxiliary
-          && turn.truncated
-          && turn.toolCalls.length
-          && gatewayRecoveryAttempts < MAX_RECOVERY_ATTEMPTS
-        ) {
-          gatewayRecoveryAttempts += 1;
-          console.warn(`[output-recovery] ${JSON.stringify({
-            event: "model.output_limit", kind: "tool_arguments", maxTokens: requestPolicy.maxTokens,
-            recoveryAttempts: gatewayRecoveryAttempts, withheldToolCount: turn.toolCalls.length,
-            usage: turn.usage, path: "gateway-internal",
-          })}`);
-          turnHistory = [
-            ...turnHistory,
-            { role: "assistant", content: `${textOf(turn.assistantMessage.content)}${turn.toolCalls.length ? `\n\n${WITHHELD_TOOLS}` : ""}`.trim() },
-            { role: "user", content: `[Output limit recovery ${gatewayRecoveryAttempts}/2; tool_arguments] Re-issue the complete tool call with shorter arguments. Do not repeat the truncated call.` },
-          ];
-          visible.text = false;
-          turn = await streamTurn(streamCallbacks, visible, turnHistory);
-        }
+        const { turn, gatewayRecoveryAttempts, recoveryKind } = await streamTurnWithRecovery(streamCallbacks, visible);
         controller.signal.throwIfAborted();
         await recordInvalidArguments(turn, id);
-        const invalid = invalidCalls(turn);
+        const invalid = invalidCalls(turn, gatewayRecoveryAttempts);
         publishToolBatch(turn, invalid);
         start();
-        if (!auxiliary) {
-          const recoveryBody = gatewayRecoveryAttempts
-            ? { ...body, messages: [...(body.messages ?? []), { role: "user", content: `[Output limit recovery ${gatewayRecoveryAttempts}/2; tool_arguments] Re-issue.` }] }
-            : body;
-          remember(turn, recoveryBody);
-        }
+        if (!auxiliary) remember(turn, bodyWithRecovery(gatewayRecoveryAttempts, recoveryKind));
         if (turn.truncated) {
           if (turn.toolCalls.length) writeDelta({ content: WITHHELD_TOOLS });
         } else if (invalid.length) {
@@ -895,7 +943,7 @@ export function prepareModelGateway(
       await prepare();
       controller.signal.throwIfAborted();
       const visible = { text: false };
-      const turn = await streamTurn({
+      const { turn, gatewayRecoveryAttempts, recoveryKind } = await streamTurnWithRecovery({
         onProgress: upstream,
         onTextDelta: (delta) => { if (delta.length > 0) visible.text = true; progress(); },
         onThinkingDelta: progress,
@@ -905,9 +953,9 @@ export function prepareModelGateway(
       }, visible);
       controller.signal.throwIfAborted();
       await recordInvalidArguments(turn, id);
-      const invalid = invalidCalls(turn);
+      const invalid = invalidCalls(turn, gatewayRecoveryAttempts);
       publishToolBatch(turn, invalid);
-      if (!auxiliary) remember(turn, body);
+      if (!auxiliary) remember(turn, bodyWithRecovery(gatewayRecoveryAttempts, recoveryKind));
       if (!auxiliary) {
         const content = textOf(turn.assistantMessage.content);
         if (content) lifecycle?.onTextDelta?.(content);

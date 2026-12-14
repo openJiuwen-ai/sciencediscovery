@@ -43,29 +43,44 @@ export function runMainRequestExecution(options: {
   bindings: AgentRunBindings;
   profile: MainAgentProfile;
   requestExecutionId: string;
+  completionCheck?: () => string | undefined | Promise<string | undefined>;
+  onCompletionRejected?: (feedback: string) => void | Promise<void>;
 }): MainRequestExecutionScope {
   let activeRun: AgentRunHandle | undefined;
   let originalUserPrompt: string | undefined;
+  let executing = false;
   return {
     beginExternalWait() {
       if (!activeRun) throw new Error("No AgentRun is active");
       return activeRun.beginExternalWait();
     },
     async executeAgentRun(input) {
-      if (activeRun) throw new Error("An AgentRun is already active");
+      if (executing) throw new Error("An AgentRun is already active");
+      executing = true;
       if (input.purpose === "initial" && originalUserPrompt === undefined) {
         originalUserPrompt = input.prompt;
       }
-      activeRun = createAgentRun(options.profile, options.bindings, {
-        ...input,
-        agentRunId: randomUUID(),
-        requestExecutionId: options.requestExecutionId,
-        ...(originalUserPrompt ? { runContract: originalUserPrompt } : {}),
-      });
       try {
-        return await activeRun.execute();
+        let next = input;
+        for (let correction = 0; ; correction += 1) {
+          options.bindings.abortSignal?.throwIfAborted();
+          activeRun = createAgentRun(options.profile, options.bindings, {
+            ...next, agentRunId: randomUUID(), requestExecutionId: options.requestExecutionId,
+            ...(originalUserPrompt ? { runContract: originalUserPrompt } : {}),
+          });
+          let result: AgentRunResult;
+          try { result = await activeRun.execute(); }
+          finally { activeRun = undefined; }
+          if (result.suspended) return result;
+          const feedback = await options.completionCheck?.();
+          if (!feedback) return result;
+          if (correction >= 2) throw new Error(`Workflow completion requirements remain unmet after 2 corrections: ${feedback}`);
+          await options.onCompletionRejected?.(feedback);
+          next = { history: result.finalMessages, prompt: feedback, purpose: "reviewer_correction" };
+        }
       } finally {
         activeRun = undefined;
+        executing = false;
       }
     },
   };

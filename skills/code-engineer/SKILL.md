@@ -11,24 +11,9 @@ This skill writes and executes Python/R code to process, transform, and analyze 
 
 ## Core Capabilities
 
-- Write and execute Python/R code for data processing, transformation, and statistical analysis
-- Inspect data file structure (sheets, columns, types, row counts) before analysis
-- Generate reproducible computational results with method justification
-- Document code-level methodology (libraries, data transformations, key function calls)
-- Adjust analysis per feedback and document changes
-- Specify data traceability (file name, sheet name, field/column name, row count)
-- Support both Python and R execution environments
-- Export execution output to CSV, JSON, or Markdown (supports both raw text and structured DataFrame export)
+When the host requires a file manifest, publish the requested artifacts and return only the host JSON manifest. Every summary item must be an existing relative file path. Put any requested prose, validation counts or artifact IDs in notes, never in the path lists. Include scripts, inputs, structured results and a regenerated summary from the same successful run. Save a checkpoint before further edits. If retained work is supplied, repair and validate it before publication.
 
-## When to Use This Skill
-
-**Always load this skill when:**
-
-- User asks for data processing, transformation, or statistical analysis that must be executed as Python or R code 
-- User wants reproducible computational results with documented libraries, methods, and assumptions
-- User provides a data file (Excel/CSV/Parquet/etc.) and asks to inspect its schema, run analyses on it, or export structured results
-- User asks for code-level methodology documentation alongside results (method justification, data traceability, key function calls, limitations)
-- User wants a multi-step analysis pipeline with re-runnable code (Python or R scripts) rather than ad-hoc one-off answers
+When the host assigns a read-only grouping-plan phase, return only its compact JSON proposal. Inspect representative evidence rows and define source or explicitly proposed normalized fields, their derivations, comparable groups and the intended statistics. Skip environment setup, implementation and execution in this phase. The host unlocks implementation only after an independent plan review; use the accepted `grouping_plan.json` unchanged and retain the later full result evaluation.
 
 ## Python Package Installation
 
@@ -130,11 +115,11 @@ python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
 
 ### Step 5: Document and Return Results
 
-Structure your output per the Output Schema below. Ensure every result includes method justification, data traceability, assumptions, and code-level documentation.
+Follow the assigned output contract. Ensure every result includes method justification, data traceability, assumptions, and code-level documentation.
 When the task requires declared artifacts, call `declare_artifact` for the verified deliverables while tool calls remain available and return their actual artifact/version IDs. If work is interrupted, report existing file paths, completed checks, and the specific unfinished step so a successor can repair or publish the existing work instead of rebuilding it.
 Keep the generated summary synchronized with the delivered data and results, including row/column counts, grouping rules and metric labels. In a revision task, inspect the delivered existing script, outputs and execution log first; preserve usable work and apply the requested corrections. Return the exact paths of code, data, results, log and updated summary together so the coordinator can transfer that revision using `inputSources`.
 
-When results may be evaluated downstream (e.g., by the `result-evaluator` skill), present a **Result Package** that includes both structured data AND methodology documentation. The `--output-file` exports only tabular data; the agent must also provide the following in conversation:
+When results may be evaluated downstream (e.g., by the `result-evaluator` skill), present a **Result Package** that includes both structured data AND methodology documentation. The `--output-file` exports only tabular data; include the following in the delivered package. Use chat only when no file handoff is available.
 
 - **Methodology**: libraries used, statistical methods, key function calls, and justification for method choices
 - **Data traceability**: source file names, sheet/column names, row counts, and any filtering or transformation applied
@@ -163,60 +148,6 @@ When using `--files`, each data file is automatically loaded into the execution 
 - **CSV files**: The variable name is derived from the filename without extension (e.g., `data.csv` → `data`), loaded via `pd.read_csv()` in Python or `read.csv()` in R
 - **Special characters**: Filenames with spaces or special characters are auto-sanitized (spaces → underscores). Names starting with digits are prefixed with `t_` (e.g., `2024_data.csv` → `t_2024_data`)
 - **Multiple files**: Each file creates a separate variable, enabling cross-file analysis
-
-## Complete Example
-
-Task: "Analyze the correlation between variable X and Y in dataset.csv, and test whether the correlation is statistically significant."
-
-### Step 1: Inspect the data file
-
-```bash
-python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
-  --action inspect \
-  --files /path/to/dataset.csv
-```
-
-### Step 2: Write analysis code and execute
-
-```bash
-python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
-  --action run \
-  --language python \
-  --code-file /path/to/workspace/correlation_analysis.py \
-  --files /path/to/dataset.csv \
-  --output-file /path/to/outputs/correlation_results.json
-```
-
-Where `correlation_analysis.py` contains:
-
-```python
-import pandas as pd
-from scipy import stats
-
-data = pd.read_csv('/path/to/dataset.csv')
-corr, p_value = stats.pearsonr(data['X'], data['Y'])
-
-print(f"Pearson correlation: r={corr:.4f}, p={p_value:.6f}")
-print(f"Sample size: n={len(data)}")
-print(f"X stats: mean={data['X'].mean():.2f}, std={data['X'].std():.2f}")
-print(f"Y stats: mean={data['Y'].mean():.2f}, std={data['Y'].std():.2f}")
-```
-
-### Step 3: Document results per Output Schema
-
-Return structured results with method justification, assumptions, limitations, and code documentation.
-
-## Output Handling
-
-After code execution:
-
-- Present key findings directly in conversation — highlight the most important results, not just raw output
-- For large or multi-step results, export to file and share via `present_files` tool
-- Always explain computational findings in plain language with actionable takeaways
-- When code produces tables or statistics, format them clearly for readability
-- Suggest follow-up analyses or refinements when patterns are interesting or inconclusive
-- Offer to export results if the user wants to keep them
-- If execution fails, explain the error context (e.g., missing library, data schema mismatch) and suggest a corrected approach
 
 ## Structured Export
 
@@ -253,16 +184,6 @@ When the analysis needs nonlinear least-squares fits or parameter **confidence i
 - Or `conf_interval(minimizer, result)` after `Minimizer.minimize()` — minimizer first.
 - Do not guess alternate signatures; wrong calls fail under 1.3.4 and produce opaque failed cards before a later self-repair.
 - Never swallow fit/CI exceptions or invent confidence-interval numbers.
-
-## Quality Assurance （optional but highly recommended）
-
-For analyses where result quality matters, use the `result-evaluator` skill to evaluate output reliability and methodological rigor. This is especially recommended when:
-
-- Results inform decisions or will be presented to stakeholders
-- Statistical analyses where methodology correctness is critical
-- Complex multi-step analyses where errors can compound
-
-To evaluate: load `result-evaluator` using the runtime's Skill loader and provide the full Result Package (structured data + methodology documentation + data traceability + analysis code) as evaluation input. Do not guess a mounted Skill path. When the coordinator runs independent evaluation, return the package for that dispatch rather than duplicating its review.
 
 ## Notes
 

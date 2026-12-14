@@ -33,6 +33,7 @@ async function stage(t: TestContext) {
   // real script's deploy-path guard. Every path is private to the case.
   const shell = join(root, "shell & boundary");
   const scripts = join(shell, "scripts");
+  const repo = join(root, "staged input");
   await mkdir(scripts, { recursive: true });
   const script = join(scripts, "assemble-backend.mjs");
   // bundle-hyperbot.mjs reaches the shared platform helper with
@@ -44,7 +45,6 @@ async function stage(t: TestContext) {
     cp(repositoryPath("application/scripts/lib"), join(scripts, "lib"), { recursive: true }),
     copyFile(repositoryPath("scripts/lib/stack-platform.mjs"), join(root, "scripts", "lib", "stack-platform.mjs")),
   ]);
-  const repo = join(root, "staged input");
   const data = join(root, "staged data");
   const out = join(root, "payload");
   const previous = join(out, "previous-manifest.txt");
@@ -68,14 +68,14 @@ async function stage(t: TestContext) {
     put(join(data, sidecarCfg), "home = /builder/python\nversion_info = 3.12.11\n"),
     put(join(data, venvRelative, "pyvenv.cfg"), "home = /builder/python\nversion_info = 3.12.10\n"),
   ]);
-  const run = (args = hostLayout) => {
-    // This fixture stages a Swarm checkout (jiuwenswarm/src/.venv plus its
-    // patched uv.lock). Since Hyperbot became the default backend the swarm
-    // venv ABI gate and the jw lock preflight only run when that backend is
-    // selected explicitly, so select it here.
+  // This fixture stages a Swarm checkout (jiuwenswarm/src/.venv plus its
+  // patched uv.lock). Since Hyperbot became the default backend the swarm
+  // venv ABI gate and the jw lock preflight only run when that backend is
+  // selected explicitly, so default to it here while allowing overrides.
+  const run = (args = hostLayout, env?: NodeJS.ProcessEnv) => {
     const result = spawnSync(process.execPath, [script, "--repo", repo, "--data", data, "--out", out, ...args], {
       cwd: root, encoding: "utf8", timeout: 20_000, windowsHide: true,
-      env: { ...process.env, SD_PACKAGE_BACKEND: "jiuwenswarm" },
+      env: { ...process.env, SD_PACKAGE_BACKEND: "jiuwenswarm", ...env },
     });
     assert.ifError(result.error);
     assert.equal(result.signal, null);
@@ -169,7 +169,7 @@ test("a missing shared sidecar venv is named separately from the Swarm checkout 
 test("a minor ABI mismatch stops the actual build with both detected Python versions", async t => {
   const fixture = await stage(t);
   await put(join(fixture.data, venvRelative, "pyvenv.cfg"), "home = /builder/python\nversion_info = 3.11.10\n");
-  const result = fixture.run();
+  const result = fixture.run(hostLayout, { SD_PACKAGE_BACKEND: "jiuwenswarm" });
   assert.match(result.stderr, /venv jiuwenswarm is Python 3\.11 but the bundled interpreter is 3\.12/u);
   assert.doesNotMatch(result.stdout, /sanity checks passed/u);
   await fixture.retained();
@@ -201,7 +201,7 @@ test("newer test and fixture sources leave a matching runtime build eligible for
   const fixture = await stage(t);
   await sourceAndDist(fixture, "packages", "model", "client.st.test.ts", true);
   await sourceAndDist(fixture, "services", "api", "model.fixture.ts", true);
-  const result = fixture.run();
+  const result = fixture.run(hostLayout, { SD_PACKAGE_BACKEND: "jiuwenswarm" });
   assert.match(result.stdout, /stale-dist gate passed/u);
   assert.match(result.stdout, /jw venv preflight skipped/u);
   assert.match(result.stderr, /deploy path contains shell metacharacters/u);
@@ -212,7 +212,7 @@ test("an installed distribution mismatch is discovered through real venv metadat
   const fixture = await stage(t);
   await provisionPython(fixture, [["Owned_Scientific.Analysis", "1.4.0"]]);
   await put(join(fixture.data, lockRelative), pin("owned-scientific-analysis", "1.5.0"));
-  const result = fixture.run();
+  const result = fixture.run(hostLayout, { SD_PACKAGE_BACKEND: "jiuwenswarm" });
   assert.match(result.stderr, /owned-scientific-analysis 1\.4\.0 \(uv\.lock requires 1\.5\.0\)/u);
   assert.match(result.stderr, /jiuwenswarm\.mjs setup/u);
   await fixture.retained();
@@ -224,7 +224,7 @@ test("a real installed version matching an alternate lock pin and missing option
   await put(join(fixture.data, lockRelative), [
     pin("owned-matrix", "2.4.5"), pin("owned-matrix", "3.0.0"), pin("owned-optional", "1.0.0"),
   ].join("\n"));
-  const result = fixture.run();
+  const result = fixture.run(hostLayout, { SD_PACKAGE_BACKEND: "jiuwenswarm" });
   assert.match(result.stdout, /jw venv matches the swarm patch set/u);
   assert.match(result.stderr, /deploy path contains shell metacharacters/u);
   await fixture.built();
@@ -235,7 +235,7 @@ test("an existing but unusable Python executable reports the snapshot failure an
   const executable = join(fixture.data, venvRelative, windows ? "Scripts" : "bin", windows ? "python.exe" : "python");
   await mkdir(executable, { recursive: true });
   await put(join(fixture.data, lockRelative), pin("owned-fallback", "1.0.0"));
-  const result = fixture.run();
+  const result = fixture.run(hostLayout, { SD_PACKAGE_BACKEND: "jiuwenswarm" });
   assert.match(result.stderr, /cannot list the installed distributions/u);
   assert.match(result.stderr, /jiuwenswarm\.mjs setup/u);
   assert.doesNotMatch(result.stdout, /deploying prod closure/u);

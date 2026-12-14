@@ -315,6 +315,44 @@ configure_endpoints() {
 # after uv_sync_project has returned, when a local would be out of scope.
 stack_lockfile_target=""
 stack_lockfile_backup=""
+stack_lockfile_mutex=""
+
+# Cross-process mutex over the backup/restore window. Every launcher in one
+# checkout shares the single workspace-root uv.lock and its one fixed backup
+# path, so two stacks syncing against a mirror at once either collide on the
+# backup (cp: File exists) or snapshot a lockfile the other has already
+# dirtied. A mkdir lock is portable (macOS has no flock) and its pid file lets a
+# waiter break the lock of a process that was killed outright. The .mjs twin
+# uses the same directory and pid file, so the two launchers exclude each other.
+acquire_stack_lockfile_mutex() { # <mutex-dir>
+  local dir="$1" waited=0 limit="${SCIENCE_STACK_LOCK_TIMEOUT_SECONDS:-900}" owner
+  until mkdir "$dir" 2>/dev/null; do
+    owner="$(cat "$dir/pid" 2>/dev/null || true)"
+    if [[ -n "$owner" ]]; then
+      if ! kill -0 "$owner" 2>/dev/null; then rm -rf "$dir"; continue; fi
+    elif [[ -d "$dir" && -z "$(find "$dir" -maxdepth 0 -mmin -1 2>/dev/null)" ]]; then
+      # No pid file and older than a minute: its creator died between mkdir and write.
+      rm -rf "$dir"; continue
+    fi
+    if (( waited >= limit )); then
+      echo "ERROR: timed out waiting for another stack to finish syncing against $dir" >&2
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  printf '%s\n' "$$" > "$dir/pid"
+  stack_lockfile_mutex="$dir"
+}
+
+release_stack_lockfile_mutex() {
+  if [[ -n "$stack_lockfile_mutex" ]]; then
+    if [[ "$(cat "$stack_lockfile_mutex/pid" 2>/dev/null || true)" == "$$" ]]; then
+      rm -rf "$stack_lockfile_mutex"
+    fi
+    stack_lockfile_mutex=""
+  fi
+}
 
 restore_stack_lockfile() {
   trap - EXIT INT TERM
@@ -326,6 +364,8 @@ restore_stack_lockfile() {
     fi
   fi
   stack_lockfile_backup=""
+  # Released only after the restore, so a waiter never snapshots a dirty lock.
+  release_stack_lockfile_mutex
 }
 
 # INT/TERM need the restore AND an exit. A trap on INT does not terminate the
@@ -338,6 +378,23 @@ interrupt_stack_lockfile() { # <signal>
   restore_stack_lockfile
   [[ "$1" == TERM ]] && exit 143
   exit 130
+}
+
+# True when SCIENCE_AGENT_PYPI_INDEX names a mirror, i.e. something other than
+# the official index uv.lock already records. Pointing at the official index
+# (CI sets it on hosted runners) re-resolves nothing, so `--locked` still holds
+# and the lockfile never needs a backup. Backing it up anyway made concurrent
+# stacks sharing one checkout race on the fixed uv.lock.stack-backup path: the
+# second `cp` hit an existing file and, under set -e, killed that stack.
+# Keep the literal in step with package_indexes.pypi_simple in
+# config/external-urls.json.
+stack_pypi_index_is_mirror() {
+  local index="${SCIENCE_AGENT_PYPI_INDEX:-}"
+  index="${index#"${index%%[![:space:]]*}"}"
+  index="${index%"${index##*[![:space:]]}"}"
+  while [[ "$index" == */ ]]; do index="${index%/}"; done
+  index="$(printf '%s' "$index" | tr '[:upper:]' '[:lower:]')"
+  [[ -n "$index" && "$index" != "https://pypi.org/simple" ]]
 }
 
 # Sync one uv project into its service environment. With a custom PyPI index
@@ -356,13 +413,22 @@ interrupt_stack_lockfile() { # <signal>
 # same trap over the same pair of paths.
 uv_sync_project() { # <project-dir> <env-dir> <locked: 0|1>
   local project_dir="$1" env_dir="$2" locked="$3"
-  if [[ -n "${SCIENCE_AGENT_PYPI_INDEX:-}" ]]; then
+  if stack_pypi_index_is_mirror; then
     stack_lockfile_target="$repository_root/uv.lock"
-    stack_lockfile_backup="$repository_root/uv.lock.stack-backup"
-    cp "$stack_lockfile_target" "$stack_lockfile_backup"
+    local backup="$repository_root/uv.lock.stack-backup"
     trap restore_stack_lockfile EXIT
     trap 'interrupt_stack_lockfile INT' INT
     trap 'interrupt_stack_lockfile TERM' TERM
+    acquire_stack_lockfile_mutex "$repository_root/uv.lock.stack-lock" || return 1
+    # Holding the mutex, any backup still on disk belongs to a dead run: put the
+    # pristine lock back before snapshotting, or its dirt becomes the baseline.
+    if [[ -f "$backup" ]]; then
+      cp "$backup" "$stack_lockfile_target" && rm -f "$backup"
+    fi
+    # Published only now: the EXIT trap restores whatever this names, and until
+    # the mutex is held that file may be another live stack's backup.
+    stack_lockfile_backup="$backup"
+    cp "$stack_lockfile_target" "$stack_lockfile_backup"
     local sync_failed=0
     (cd "$project_dir" && UV_PROJECT_ENVIRONMENT="$env_dir" uv sync) || sync_failed=1
     restore_stack_lockfile

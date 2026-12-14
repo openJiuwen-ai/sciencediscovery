@@ -52,7 +52,9 @@ function maxJsonDepth(value: unknown, seen = new WeakSet<object>()): number {
   if (seen.has(value)) throw new Error("Subagent output JSON schema must be serializable JSON");
   seen.add(value);
   const children = Array.isArray(value) ? value : Object.values(value);
-  return 1 + Math.max(0, ...children.map((child) => maxJsonDepth(child, seen)));
+  const depth = 1 + Math.max(0, ...children.map((child) => maxJsonDepth(child, seen)));
+  seen.delete(value);
+  return depth;
 }
 
 export function assertValidSubagentOutputSchema(value: unknown): asserts value is JsonSchema {

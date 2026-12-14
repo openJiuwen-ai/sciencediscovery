@@ -25,6 +25,9 @@ export function runnerBlockedModelText(result: RunnerBlockedResult): string {
   const shellAvailable = runner.readyFor?.shell ?? runner.capability?.shell?.available;
   const suggestions = [...new Set(runner.suggestions.map(suggestion => {
     const text = suggestion.trim();
+    // When the framework already collected a recovery decision, this
+    // operation_id is settled; do not suggest calling wait_for_runner on it.
+    if (result.recovery && /\bwait_for_runner\b/.test(text)) return "";
     // Existing readiness producers prefix repair advice with the same detail
     // already used as the reason. Remove only that exact duplicate prefix.
     if (text === reason) return "";

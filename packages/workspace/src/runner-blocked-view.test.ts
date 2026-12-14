@@ -120,6 +120,10 @@ test("run_shell does not turn unrelated exceptions into readiness failures", asy
 for (const action of ["cancel", "retry", "switch"] as const) {
   test(`Runner result carries the framework's ${action} decision without implying dispatch`, () => {
     const blocked = shellBlock();
+    blocked.runner.suggestions = [
+      ...blocked.runner.suggestions,
+      "After repair use check_runner, or explicitly request user help with wait_for_runner.",
+    ];
     const runner = { ...blocked.runner, runnerId: action === "switch" ? "remote" : "local", ready: true };
     blocked.recovery = { action, operationId: blocked.operationId, dispatched: false,
       ...(action === "cancel" ? {} : { runner }), instruction: action === "cancel"
@@ -130,7 +134,7 @@ for (const action of ["cancel", "retry", "switch"] as const) {
     assert.deepEqual(JSON.parse(text.split("\n")[0]!).recovery,
       { action, ...(action === "cancel" ? {} : { runnerId: runner.runnerId, ready: true }) });
     assert.match(text, action === "cancel" ? /cancelled.*Do not resubmit/ : /No code was executed.*NEW execution/);
-    assert.doesNotMatch(text, /call wait_for_runner\(operation_id\)/);
+    assert.doesNotMatch(text, /\bwait_for_runner\b/);
     assert.deepEqual(blocked, original);
   });
 }

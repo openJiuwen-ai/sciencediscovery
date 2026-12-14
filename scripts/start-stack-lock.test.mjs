@@ -13,7 +13,7 @@
 // real function with a fake uv, so the failure mode is reproduced rather than
 // described.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,12 +70,13 @@ exit 0
   return root;
 }
 
-function runHarness(root, { body, call }) {
+function runHarness(root, { body, call, index = "https://mirror.invalid/pypi/simple", extraEnv = {} }) {
   const env = {
     ...process.env,
     PATH: `${join(root, "bin")}:${process.env.PATH}`,
-    SCIENCE_AGENT_PYPI_INDEX: "https://mirror.invalid/pypi/simple",
+    SCIENCE_AGENT_PYPI_INDEX: index,
     TRACE: join(root, "trace"),
+    ...extraEnv,
   };
   const script = [
     // The launcher's own shell options: set -e is what turned a missing
@@ -365,4 +366,124 @@ test("the .mjs twin's finally restores through the idempotent helper, not a clea
     "the finally clears activeLockRestore itself again, re-opening the window where a signal finds the pair forgotten but unrestored");
   assert.ok(!/finally \{[^}]*await copyFile/s.test(fn),
     "the finally awaits copyFile again: an awaited restore can be abandoned by the process.exit a signal handler calls");
+});
+
+test("the official index variants sync --locked without touching the lockfile backup", () => {
+  // CI exports the official index on hosted runners. Backing the lock up there
+  // made concurrent stacks race on one fixed uv.lock.stack-backup path; a
+  // pre-existing backup stands in for the stack that got there first.
+  for (const index of ["https://pypi.org/simple", "https://pypi.org/simple/", " HTTPS://PyPI.org/simple "]) {
+    const root = fakeWorkspace();
+    try {
+      writeFileSync(join(root, "uv.lock.stack-backup"), "OTHER-STACKS-BACKUP\n");
+      const out = runHarness(root, {
+        index,
+        body: uvSyncProjectSource(),
+        call: `uv_sync_project services/paper "${join(root, "envs", "paper")}" 1`,
+      });
+      assert.match(out, /SURVIVED/, `the official-index path aborted for ${JSON.stringify(index)}`);
+      assert.match(readFileSync(join(root, "trace"), "utf8"), /args=sync --locked/);
+      assert.equal(readFileSync(join(root, "uv.lock.stack-backup"), "utf8"), "OTHER-STACKS-BACKUP\n");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+// Concurrent stacks in one checkout share the root uv.lock and its single backup
+// path. These pin the mutex that serializes the mirror backup/restore window.
+const syncCall = (root) => `uv_sync_project services/paper "${join(root, "envs", "paper")}" 1`;
+
+test("a backup left by a dead run is restored under the mutex instead of failing the next stack", () => {
+  const root = fakeWorkspace();
+  try {
+    // The dead run's snapshot is pristine; the lock it was killed over is dirty.
+    writeFileSync(join(root, "uv.lock"), "DIRTY-FROM-THE-DEAD-RUN\n");
+    writeFileSync(join(root, "uv.lock.stack-backup"), "PRISTINE\n");
+    mkdirSync(join(root, "uv.lock.stack-lock"));
+    writeFileSync(join(root, "uv.lock.stack-lock", "pid"), "2147483646\n");
+    const out = runHarness(root, { body: uvSyncProjectSource(), call: syncCall(root) });
+    assert.match(out, /SURVIVED/);
+    assert.equal(readFileSync(join(root, "uv.lock"), "utf8"), "PRISTINE\n");
+    assert.ok(!existsSync(join(root, "uv.lock.stack-backup")), "the backup was left behind");
+    assert.ok(!existsSync(join(root, "uv.lock.stack-lock")), "the mutex was not released");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a stack waits out a live owner and, on timeout, neither runs uv nor touches the owner's backup", () => {
+  const root = fakeWorkspace();
+  try {
+    writeFileSync(join(root, "uv.lock.stack-backup"), "OWNERS-BACKUP\n");
+    mkdirSync(join(root, "uv.lock.stack-lock"));
+    writeFileSync(join(root, "uv.lock.stack-lock", "pid"), `${process.pid}\n`);
+    assert.throws(
+      () => runHarness(root, {
+        body: uvSyncProjectSource(),
+        call: syncCall(root),
+        extraEnv: { SCIENCE_STACK_LOCK_TIMEOUT_SECONDS: "1" },
+      }),
+      /timed out waiting for another stack/,
+    );
+    assert.ok(!existsSync(join(root, "trace")), "uv ran without holding the mutex");
+    assert.equal(readFileSync(join(root, "uv.lock.stack-backup"), "utf8"), "OWNERS-BACKUP\n");
+    assert.equal(readFileSync(join(root, "uv.lock"), "utf8"), "PRISTINE\n");
+    assert.ok(existsSync(join(root, "uv.lock.stack-lock")), "the live owner's mutex was removed");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("two stacks syncing a mirror at once are serialized and leave the root lock pristine", async () => {
+  const root = fakeWorkspace();
+  try {
+    // A uv that takes long enough for the second stack to arrive mid-sync.
+    writeFileSync(join(root, "bin", "uv"), `#!/usr/bin/env bash
+printf 'start\\n' >> "$TRACE"
+sleep 1
+printf 'REWRITTEN-BY-THE-MIRROR\\n' > "$REPO_ROOT/uv.lock"
+printf 'end\\n' >> "$TRACE"
+`, { mode: 0o755 });
+    const run = () => new Promise((resolveRun) => {
+      const script = [
+        "set -euo pipefail",
+        `repository_root="${root}"`,
+        uvSyncProjectSource(),
+        syncCall(root),
+        "echo SURVIVED",
+      ].join("\n");
+      const child = spawn("bash", ["-ec", script], {
+        cwd: root,
+        env: {
+          ...process.env,
+          PATH: `${join(root, "bin")}:${process.env.PATH}`,
+          SCIENCE_AGENT_PYPI_INDEX: "https://mirror.invalid/pypi/simple",
+          TRACE: join(root, "trace"),
+          REPO_ROOT: root,
+        },
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (chunk) => { out += chunk; });
+      child.stderr.on("data", (chunk) => { err += chunk; });
+      child.on("close", (code) => resolveRun({ code, out, err }));
+    });
+    const results = await Promise.all([run(), run()]);
+    for (const result of results) {
+      assert.equal(result.code, 0, `a stack died: ${result.err}`);
+      assert.match(result.out, /SURVIVED/);
+    }
+    assert.deepEqual(readFileSync(join(root, "trace"), "utf8").trim().split("\n"), ["start", "end", "start", "end"]);
+    assert.equal(readFileSync(join(root, "uv.lock"), "utf8"), "PRISTINE\n");
+    assert.ok(!existsSync(join(root, "uv.lock.stack-backup")), "the backup was left behind");
+    assert.ok(!existsSync(join(root, "uv.lock.stack-lock")), "the mutex was left behind");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the .mjs twin syncs against the root lock under the same mutex", () => {
+  const source = readFileSync(join(repo, "scripts/start-stack.mjs"), "utf8");
+  assert.match(source, /const lockfile = join\(repositoryRoot, "uv\.lock"\);/);
+  assert.match(source, /const mutex = join\(repositoryRoot, "uv\.lock\.stack-lock"\);/);
+  assert.ok(
+    !/join\(projectDir, "uv\.lock/.test(source.replace(/^\s*\/\/.*$/gm, "")),
+    "the mirror sync names a member-level lockfile again",
+  );
+  // Same directory name and pid file as the bash launcher, or they would not exclude each other.
+  assert.match(readFileSync(join(repo, "scripts/start-stack.sh"), "utf8"), /uv\.lock\.stack-lock/);
+  assert.match(source, /acquireLockfileMutex\(mutex\)/);
 });

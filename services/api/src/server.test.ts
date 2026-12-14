@@ -172,7 +172,7 @@ test("closing an API during startup waits for evolution initialization", async (
     release();
     EvolutionStore.prototype.initialize = originalInitialize;
     if (server) await (closing ?? closeApiServer(server));
-    await rm(root, { force: true, recursive: true });
+    await rm(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1940,6 +1940,7 @@ async function startSubagentModel(
     pauseSubagent?: boolean;
     requireConcurrentSubagents?: boolean;
     structuredSubagentOutput?: string;
+    structuredSubagentOutputs?: string[];
     structuredSubagentResult?: boolean;
     subagentPythonCode?: string;
     taskTimeoutSeconds?: number;
@@ -2033,7 +2034,7 @@ async function startSubagentModel(
         }]
       : isSubagent && options.structuredSubagentResult
         ? [{
-          choices: [{ delta: { content: options.structuredSubagentOutput ?? "{\"summary\":\"Structured inspection\",\"confidence\":\"high\"}", role: "assistant" }, finish_reason: null, index: 0 }],
+          choices: [{ delta: { content: options.structuredSubagentOutputs?.[Math.min(subagentCompletion - 1, options.structuredSubagentOutputs.length - 1)] ?? options.structuredSubagentOutput ?? "{\"summary\":\"Structured inspection\",\"confidence\":\"high\"}", role: "assistant" }, finish_reason: null, index: 0 }],
           created: 1,
           id: completionId,
           model: "subagent-test-model",
@@ -6496,6 +6497,51 @@ test("API preserves raw subagent structured output when final JSON parsing fails
     assert.equal(taskResult.status, "failed");
     assert.equal(taskResult.rawStructuredResult, "analysis complete but no final json");
   }
+});
+
+test("API repairs failed subagent structured JSON output in-turn when subsequent response satisfies schema", { tags: ["status:unreviewed"] }, async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `api-subagent-brief-repair-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+  const fixture = await startSubagentModel(context, {
+    structuredSubagentOutputs: [
+      "Here is prose that breaks raw JSON parsing",
+      "{\"summary\":\"Structured inspection\",\"confidence\":\"high\"}",
+    ],
+    structuredSubagentResult: true,
+  });
+  const model = await createTestModel(origin, {
+    baseUrl: fixture.baseUrl,
+    model: "subagent-brief-repair-model",
+    name: "Subagent Brief repair model",
+  });
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Subagent Brief repair project" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ approvalMode: "always_allow", modelId: model.id, title: "Subagent Brief repair session" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+
+  const run = await fetch(`${origin}/api/sessions/${session.body.id}/messages`, {
+    body: JSON.stringify({ content: "Delegate structured workspace inspection." }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(run.status, 200);
+  await run.text();
+  const subagents = await jsonRequest<Subagent[]>(
+    `${origin}/api/sessions/${session.body.id}/subagents`,
+    { headers: authorization },
+  );
+  assert.equal(subagents.body.length, 1);
+  assert.equal(subagents.body[0]?.status, "completed");
+  assert.equal(subagents.body[0]?.resultValidation?.status, "passed");
+  assert.deepEqual(subagents.body[0]?.structuredResult, { confidence: "high", summary: "Structured inspection" });
 });
 
 test("API PATCH endpoint updates a non-running subagent brief and rejects running updates", { tags: ["status:unreviewed"] }, async (context) => {
@@ -12275,7 +12321,7 @@ async function cleanUpExternalEnvironmentFixture(
   }
   if (errors.length === 1) throw errors[0];
   if (errors.length > 1) throw new AggregateError(errors, "External environment fixture shutdown failed");
-  await rm(root, { force: true, recursive: true });
+  await rm(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 50 });
 }
 
 test("external environment fixture keeps its data until API and Runner shutdown complete", async (context) => {

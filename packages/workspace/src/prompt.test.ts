@@ -59,7 +59,7 @@ test("system prompt shows produced images by path and links produced files", () 
   assert.match(prompt, /save it as an image file such as PNG/);
   assert.match(prompt, /Declare the useful ones as artifacts/);
   assert.ok(prompt.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
-  assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.6");
+  assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.8");
 });
 
 test("the file-reference guidance reaches the main agent, not a subagent", () => {
@@ -87,6 +87,8 @@ test("managed environment prompt directs mutations through governed tools", () =
   assert.match(prompt, /shared base is read-only/i);
   assert.match(prompt, /pip supports package specs or explicitly staged local wheel files/i);
   assert.match(prompt, /managed prefixes are read-only in the sandbox; use environment_create\/install\/uninstall\/delete/i);
+  assert.match(prompt, /omit unnecessary exact == pins/i);
+  assert.match(prompt, /upgrade or align packages with environment_install/i);
   assert.doesNotMatch(prompt, /only the user can create, install, delete/);
 });
 

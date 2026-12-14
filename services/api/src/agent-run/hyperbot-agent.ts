@@ -19,7 +19,7 @@ import type { HostExecutionRequest } from "@hyperbot/contracts";
 import type { ExternalWebResult } from "@sciencediscovery/data-source";
 import { resolveModelClientPolicy } from "@sciencediscovery/model";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
-import { lookupModelCatalog } from "@sciencediscovery/schema";
+import { isFatalToolError, lookupModelCatalog } from "@sciencediscovery/schema";
 
 import { formatRunContract, modelEndpointFor, type NativeAgentHandle, type NativeAgentOptions } from "../native-agent/index.js";
 import { measureModelInput } from "./capability-observations.js";
@@ -29,6 +29,7 @@ import { trackHyperbotRun } from "./hyperbot-run-recovery.js";
 import { prepareHyperbotTools } from "./hyperbot-tools.js";
 import { waitForRecording } from "./recording-wait.js";
 import { RunDeadlines } from "./run-deadlines.js";
+import { sdPerfApi } from "./sd-perf.js";
 import { UsageReporter } from "./usage-reporter.js";
 
 type JsonObject = Record<string, unknown>;
@@ -364,37 +365,57 @@ class HyperbotAgent implements NativeAgentHandle {
   async execute(text: string): ReturnType<NativeAgentHandle["execute"]> {
     if (this.started) throw new Error("Agent handle has already been executed");
     this.started = true;
-    const signal = this.controller.signal;
-    signal.throwIfAborted();
-    if (this.config.mode === "fixed" && this.options.config.model !== this.config.model) {
-      throw new Error("Select the ScienceDiscovery model configured for the Hyperbot fixed route");
-    }
-    if (this.config.mode === "fixed" && this.options.config.apiProtocol && this.options.config.apiProtocol !== "openai-chat-completions") {
-      throw new Error("A Hyperbot fixed route requires an OpenAI Chat Completions model");
-    }
-    const identities = this.options.versioning;
-    if (!identities) throw new Error("Hyperbot requires a ScienceDiscovery request and trajectory ID");
-    if (this.enforcedMaxModelTurns !== undefined && (!Number.isSafeInteger(this.enforcedMaxModelTurns) || this.enforcedMaxModelTurns < 0)) throw new Error("Invalid Hyperbot model budget");
-    const nativeWebTools = this.config.toolCatalog && (this.options.webFetch || this.options.webSearch)
-      ? await hyperbotWebTools(this.config)
-      : undefined;
-    const tools = this.config.toolCatalog ? await prepareHyperbotTools(
-      this.options, signal, (event) => this.emit(event), this.trajectory, nativeWebTools,
-      // Only the gateway sees each model request. A fixed route trusts Hyperbot's own rail.
-      this.config.mode === "gateway" ? (name: string) => this.modelVisibleTools.has(name) : undefined,
-    ) : undefined;
-    try { return await this.executeRun(text, identities, tools); }
-    finally {
-      try {
-        if (this.trajectory) {
-          const draining = this.trajectory.finish().catch(() => console.warn("[hyperbot-agent] could not commit the trajectory"));
-          await waitForRecording(draining, signal).catch(() => undefined);
-        }
-      } finally { await tools?.dispose(); }
+    // [SD-PERF] api agent-build enter: first-chat S5.3 (web tool probe,
+    // plugin scope, tool registry, prompt assembly, trajectory start, model
+    // gateway registration, run ownership tracking). Closed right before
+    // submitting the host execution, or in finally when setup throws so
+    // no dangling enter survives as a judged hang.
+    const sdPerfBuildStarted = Date.now();
+    sdPerfApi("agent-build", "enter", 0);
+    let agentBuildClosed = false;
+    const closeAgentBuild = (): void => {
+      if (agentBuildClosed) return;
+      agentBuildClosed = true;
+      sdPerfApi("agent-build", "done", Date.now() - sdPerfBuildStarted);
+    };
+    try {
+      const signal = this.controller.signal;
+      signal.throwIfAborted();
+      if (this.config.mode === "fixed" && this.options.config.model !== this.config.model) {
+        throw new Error("Select the ScienceDiscovery model configured for the Hyperbot fixed route");
+      }
+      if (this.config.mode === "fixed" && this.options.config.apiProtocol && this.options.config.apiProtocol !== "openai-chat-completions") {
+        throw new Error("A Hyperbot fixed route requires an OpenAI Chat Completions model");
+      }
+      const identities = this.options.versioning;
+      if (this.config.mode === "fixed" && this.options.toolPolicy?.allowed != null) {
+        throw new Error("Hyperbot tool allowlists require its model gateway; the fixed route cannot enforce native tool restrictions");
+      }
+      if (!identities) throw new Error("Hyperbot requires a ScienceDiscovery request and trajectory ID");
+      if (this.enforcedMaxModelTurns !== undefined && (!Number.isSafeInteger(this.enforcedMaxModelTurns) || this.enforcedMaxModelTurns < 0)) throw new Error("Invalid Hyperbot model budget");
+      const nativeWebTools = this.config.toolCatalog && (this.options.webFetch || this.options.webSearch)
+        ? await hyperbotWebTools(this.config)
+        : undefined;
+      const tools = this.config.toolCatalog ? await prepareHyperbotTools(
+        this.options, signal, (event) => this.emit(event), this.trajectory, nativeWebTools,
+        // Only the gateway sees each model request. A fixed route trusts Hyperbot's own rail.
+        this.config.mode === "gateway" ? (name: string) => this.modelVisibleTools.has(name) : undefined,
+      ) : undefined;
+      try { return await this.executeRun(text, identities, tools, closeAgentBuild); }
+      finally {
+        try {
+          if (this.trajectory) {
+            const draining = this.trajectory.finish().catch(() => console.warn("[hyperbot-agent] could not commit the trajectory"));
+            await waitForRecording(draining, signal).catch(() => undefined);
+          }
+        } finally { await tools?.dispose(); }
+      }
+    } finally {
+      closeAgentBuild();
     }
   }
 
-  private async executeRun(text: string, identities: NonNullable<NativeAgentOptions["versioning"]>, tools?: ToolScope) {
+  private async executeRun(text: string, identities: NonNullable<NativeAgentOptions["versioning"]>, tools?: ToolScope, onBuildDone?: () => void) {
     const signal = this.controller.signal;
     const hostedTools = new Set(tools?.catalog.map(tool => tool.name));
     const nativeCalls = new Map<string, NativeToolCall>();
@@ -409,12 +430,6 @@ class HyperbotAgent implements NativeAgentHandle {
       const terminal = ["complete", "failed", "denied", "unknown"].includes(status);
       if (status !== "executing" && !terminal || projectedTools.get(callId) === "terminal") return;
       const call = typeof modelToolCallId === "string" ? nativeCalls.get(modelToolCallId) : undefined;
-      // Hyperbot loads Skills natively, so this call never reaches the SD
-      // registry. Record it so create_skill's "read skill-creator first" guard
-      // sees the same load on this backend.
-      if (name === "read_skill" && typeof call?.args.name === "string" && call.args.name) {
-        tools?.markNativeSkillLoaded(call.args.name);
-      }
       if (!projectedTools.has(callId)) {
         this.emit({ type: "tool_execution_start", toolCallId: callId, toolName: name, args: call?.args ?? {} });
         projectedTools.set(callId, "running");
@@ -494,10 +509,25 @@ class HyperbotAgent implements NativeAgentHandle {
           .catch(() => console.warn("[hyperbot-agent] could not initialize the trajectory"));
         // Hyperbot has no Swarm output-recovery boundary, so recoversWithheldCalls
         // stays false (a soft withhold would be taken as a final answer). Truncated
-        // tool-arg turns are retried inside the gateway via recoverTruncatedTurns.
+        // and malformed tool-arg turns are retried inside the gateway via recoverTruncatedTurns.
         unregisterGateway = registerHyperbotModelGateway(externalId, this.config.gatewayToken, endpoint, modelPolicy,
           signal, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
+            toolPolicy: this.options.toolPolicy,
             recoverTruncatedTurns: true,
+            takeResearchGuidance: this.options.takeResearchGuidance,
+            exposeTools: (visible, systemPrompt, history) => {
+              // Consume the current replies before choosing this request's tool
+              // set, so a final page immediately reopens normal execution.
+              for (const message of history) {
+                if (message.role !== "tool" || typeof message.tool_call_id !== "string" || typeof message.content !== "string") continue;
+                const call = nativeCalls.get(message.tool_call_id);
+                if (call) tools?.nativeSkillReads.observe(message.tool_call_id, call.name, call.args, message.content, call.completion?.status);
+              }
+              const continuation = tools?.nativeSkillReads.continuation();
+              if (!continuation) return { tools: visible, systemPrompt };
+              return { tools: visible.filter(tool => tools?.nativeSkillReads.allows(tool.name)),
+                systemPrompt: `${systemPrompt}\n\n${continuation}` };
+            },
             beforeTurn: () => {
               taskModelTurns += 1;
               modelGatewayFailure = undefined;
@@ -549,12 +579,6 @@ class HyperbotAgent implements NativeAgentHandle {
                   const result = hyperbotFetchResult(call.name, call.args, call.output);
                   if (record && result) void record(message.tool_call_id, result).catch(() => undefined);
                 }
-                // The Worker reports a native read_skill result in the next model
-                // request. Record the load here even when the SSE stream carried
-                // no state event for it.
-                if (call.name === "read_skill" && typeof call.args.name === "string" && call.args.name) {
-                  tools?.markNativeSkillLoaded(call.args.name);
-                }
                 if (call.completion) {
                   finishNativeTool(call.completion, call.output);
                   nativeCalls.delete(message.tool_call_id);
@@ -575,6 +599,7 @@ class HyperbotAgent implements NativeAgentHandle {
               if (!turn.truncated) {
                 for (const tool of turn.toolCalls) {
                   if (!hostedTools.has(tool.name)) nativeCalls.set(tool.id, { args: tool.args, name: tool.name });
+                  tools?.nativeSkillReads.start(tool.id, tool.name, tool.args);
                 }
               }
               // A length finish is a valid provider response. Hyperbot may fail the
@@ -597,6 +622,7 @@ class HyperbotAgent implements NativeAgentHandle {
       // even when a transport error hides an accepted receipt.
       releaseOwnership = await trackHyperbotRun(this.options.config.dataDir, this.config, externalId);
       this.submitted = { externalId };
+      onBuildDone?.();
       const submitted = await this.retryIdempotent(signal, async () =>
         decodeExecution(await this.client.submitHostExecution(submission), externalId));
       this.submitted.attempt = submitted.attempt;
@@ -725,7 +751,8 @@ class HyperbotAgent implements NativeAgentHandle {
         try {
           result = await tools.execute({ callId, name: invocation.name, modelToolCallId: invocation.modelToolCallId,
             parameters: object(invocation.parameters) });
-        } catch {
+        } catch (error) {
+          if (isFatalToolError(error)) throw error;
           signal.throwIfAborted();
           result = { ok: false, content: "ScienceDiscovery tool execution could not be confirmed. Inspect its state before attempting it again." };
         }
