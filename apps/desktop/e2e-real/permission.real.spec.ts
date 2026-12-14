@@ -90,7 +90,7 @@ test("approving a real tool call lets the same run finish", { tag: [...REAL_TAGS
 
     const card = page.locator(".permission-card");
     await expect(card.first()).toBeVisible({ timeout: 90_000 });
-    await expect(card.first()).toContainText("需要权限");
+    await expect(card.first().locator(".permission-eyebrow")).toHaveText("操作授权");
     await card.first().getByRole("button", { name: "仅允许一次" }).click();
 
     const terminal = await waitForRun(page, fixture.session.id, run.id);
