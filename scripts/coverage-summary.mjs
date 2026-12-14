@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { readFile, writeFile } from "node:fs/promises";
+import { open, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -156,11 +156,55 @@ export function sourceTotals(records) {
   })).sort((left, right) => left.path.localeCompare(right.path));
 }
 
-export async function writeCoverageSummary({ input, lcovOutput, jsonOutput, metadata = {} }) {
-  const records = parseLcov(await readFile(input, "utf8"));
+/**
+ * How much text one write may carry. A group's `.node.lcov` and the merged
+ * lcov both grow with the corpus, and the whole gate's LCOV passes V8's maximum
+ * string length (536,870,888 characters on a 64-bit build), so a corpus is
+ * never joined into one string: it is written out in chunks of this size.
+ */
+export const WRITE_CHUNK_CHARS = 4 * 1024 * 1024;
+
+/**
+ * Write `chunks` to `path` in order, holding at most one chunk plus
+ * `chunkChars` characters before flushing. `onWrite` reports each write's size;
+ * it is the seam a test uses to assert the bound without allocating a corpus
+ * large enough to need it, and production passes nothing.
+ */
+export async function writeTextChunks(path, chunks, { chunkChars = WRITE_CHUNK_CHARS, onWrite } = {}) {
+  const handle = await open(path, "w");
+  let pending = [];
+  let pendingChars = 0;
+  const flush = async () => {
+    if (pending.length === 0) return;
+    const text = pending.join("");
+    await handle.writeFile(text);
+    onWrite?.({ path, chars: text.length });
+    pending = [];
+    pendingChars = 0;
+  };
+  try {
+    for (const chunk of chunks) {
+      if (pendingChars > 0 && pendingChars + chunk.length > chunkChars) await flush();
+      pending.push(chunk);
+      pendingChars += chunk.length;
+      if (pendingChars >= chunkChars) await flush();
+    }
+    await flush();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Summarise records the caller already has in memory. The coverage report
+ * builds the aggregate from these records rather than reading it back: the
+ * aggregate is hundreds of megabytes, and `readFile` would hit the same string
+ * limit that made the write fail.
+ */
+export async function writeCoverageSummaryFromRecords({ records, lcovOutput, jsonOutput, metadata = {}, chunkChars, onWrite }) {
   const summary = summarizeCoverage(records);
   await Promise.all([
-    writeFile(lcovOutput, summary.records.map((record) => record.text).join("")),
+    writeTextChunks(lcovOutput, summary.records.map((record) => record.text), { chunkChars, onWrite }),
     writeFile(jsonOutput, `${JSON.stringify({
       schema_version: 1,
       ...metadata,
@@ -171,6 +215,17 @@ export async function writeCoverageSummary({ input, lcovOutput, jsonOutput, meta
     }, null, 2)}\n`),
   ]);
   return summary;
+}
+
+export async function writeCoverageSummary({ input, lcovOutput, jsonOutput, metadata = {}, chunkChars, onWrite }) {
+  return writeCoverageSummaryFromRecords({
+    records: parseLcov(await readFile(input, "utf8")),
+    lcovOutput,
+    jsonOutput,
+    metadata,
+    chunkChars,
+    onWrite,
+  });
 }
 
 async function main() {
