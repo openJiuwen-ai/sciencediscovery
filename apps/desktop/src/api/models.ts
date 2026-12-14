@@ -56,6 +56,8 @@ export interface HealthReport {
   hyperbotMissing?: string[];
   /** A malformed connection file, so the guide can show what to fix. */
   hyperbotError?: string;
+  /** Whether the live executor can carry a mid-turn steer. */
+  steerSupported?: boolean;
   liveness?: string;
   memoryGraph?: string;
   // Present only for authenticated callers. The runner's own health body

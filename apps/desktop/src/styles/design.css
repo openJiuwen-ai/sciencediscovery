@@ -1109,6 +1109,19 @@ button.upload-card:focus-visible {
   display: none;
 }
 
+/* The mark a guided message carries. It sits above the bubble's text, on the
+   same right edge as the words, so the row still reads as the reader's turn. */
+.message.user .steer-label {
+  align-self: flex-end;
+  margin-bottom: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 16px;
+}
+
 /* The mark and the name sit on a line of their own; the answer starts below
  *  them at the column's left edge, not indented past the avatar. */
 .message.assistant {
@@ -2385,6 +2398,31 @@ button.upload-card:focus-visible {
 }
 
 .send-queue-label {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Steer is the secondary key beside the queue pill: the same words-as-key
+   shape, but outlined so the default action stays the filled one. */
+.send-button-icon.is-steer {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+}
+
+.send-button-icon.is-steer:hover:not(:disabled) {
+  background: var(--surface-soft);
+}
+
+.send-button-icon.is-steer .send-steer-label {
   display: inline-block;
   font-size: 12px;
   font-weight: 600;

@@ -242,6 +242,9 @@ export interface RunStreamState {
    *  dropped without the turn ever appearing twice. */
   userMessageId?: string;
   runId?: string;
+  /** Whether the executor of this run can take a steer. `run.started` carries
+   *  it; absent means the server build predates the capability. */
+  steerSupported?: boolean;
   startedAt?: number;
   status?: SessionRunStatus;
   /** True once a terminal `run.status` arrived, or the stream ended. */

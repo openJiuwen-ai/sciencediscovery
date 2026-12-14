@@ -15,6 +15,7 @@
 import { ApiRequestError, type ApiClient } from "./client.js";
 import type {
   ArtifactVersionProvenance,
+  ChatMessage,
   CreateSessionRequest,
   Environment,
   Project,
@@ -213,6 +214,19 @@ export function cancelRun(client: ApiClient, sessionId: string, runId: string): 
   return client.request<SessionRun>(
     `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/cancel`,
     { method: "POST" },
+  );
+}
+
+/** Send one message into the running turn instead of queueing it behind it. */
+export function steerRun(
+  client: ApiClient,
+  sessionId: string,
+  runId: string,
+  message: string,
+): Promise<{ message: ChatMessage }> {
+  return client.request<{ message: ChatMessage }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/steer`,
+    { method: "POST", body: JSON.stringify({ message }) },
   );
 }
 

@@ -193,6 +193,10 @@ interface Props {
    *  while a send prepares an account session; `false` means the send was
    *  dropped and the draft stays. */
   onSend: (content: string, command?: string, direction?: EvolveDirectionInput) => boolean | void | Promise<boolean | void>;
+  /** Send the draft into the running turn instead of queueing it. */
+  onSteer?: (content: string) => boolean | void | Promise<boolean | void>;
+  /** Whether the live executor takes a steer; absent or false hides the key. */
+  steerSupported?: boolean;
   /** Reports the whole draft, not only whether the field has text: the shell
    *  keeps it under this surface's key, so leaving the page and coming back
    *  restores the sentence (and the command token) the reader was holding.
@@ -1121,6 +1125,8 @@ export function Composer({
   onSelectProject,
   onSelectSpecialist,
   onSend,
+  onSteer,
+  steerSupported,
   onDraftChange,
   onSeedRefused,
   onStop,
@@ -1467,6 +1473,25 @@ export function Composer({
     setDirection(undefined);
   };
 
+  /** The same draft mechanics as a send; the difference is which request the
+   *  shell makes. `false` keeps the text where the reader left it. */
+  const steerDraft = async () => {
+    if (onSteer === undefined) return;
+    const steered = onSteer(text);
+    if (steered === false) return;
+    if (steered instanceof Promise) {
+      setSending(true);
+      try {
+        if (await steered === false) return;
+      } finally {
+        setSending(false);
+      }
+    }
+    setText("");
+    setCommand(undefined);
+    setDirection(undefined);
+  };
+
   const submit = () => {
     if (!canSend) return;
     // The token and the sentence are one message; the parameters the dialog
@@ -1802,6 +1827,18 @@ export function Composer({
             type="button"
           >
             <img alt="" aria-hidden="true" className="send-stop-icon" src={stopIcon} />
+          </button>
+        ) : null}
+        {running && steerSupported === true ? (
+          <button
+            aria-label={TEXT.composer.steer}
+            className="send-button-icon is-steer"
+            disabled={!canSend}
+            onClick={() => void steerDraft()}
+            title={TEXT.composer.steerHint}
+            type="button"
+          >
+            <span className="send-steer-label">{TEXT.composer.steer}</span>
           </button>
         ) : null}
         <button

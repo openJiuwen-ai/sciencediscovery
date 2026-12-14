@@ -662,6 +662,10 @@ export const ZH = {
     /** 一轮回答进行中时的发送键：消息不等待本轮结束，而是排到它后面的队列里。
      *  停止按钮仍在旁边，取消和排队都只需一次点击。 */
     queue: "加入队列",
+    /** 运行中把消息送进这一轮，而不是排到它后面。 */
+    steer: "引导本轮",
+    steerHint: "不结束当前回合；模型下一次调用就会读到。",
+    steerQueued: "这一轮已无法接收引导，已改为排队。",
     /** 设计命令上的 ✕：对话框给的是建议，改主意的人要能把它去掉再说话。 */
     clearCommand: "移除指令",
     modelSelect: "选择模型",
@@ -957,6 +961,8 @@ export const ZH = {
       loading: "正在读取用量…", failed: "用量读取失败。", retry: "重试",
     },
     copied: "已复制",
+    /** 用户自己写下、注入运行中回合的那条消息的标记。 */
+    steerLabel: "引导",
     /** The system-notice kinds the transcript can carry. */
     notices: {
       timeout_notice: "超时",

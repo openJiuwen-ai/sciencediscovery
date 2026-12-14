@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 
 import { act, create } from "./support/dom-renderer.js";
-import type { ApiClient } from "../src/api/client.js";
+import { ApiRequestError, type ApiClient } from "../src/api/client.js";
 import { TEXT } from "../src/text.js";
 import { useWorkspace } from "../src/app/use-workspace.js";
 
@@ -125,7 +125,7 @@ function queuedRun(id: string, prompt: string, queueOrder: number) {
  * `token` is empty on purpose: that is what keeps `useWorkspace` from booting,
  * so the case drives the actions directly.
  */
-function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { recordQueued: (run: { id: string; status: string }) => void }, index: number) => Response> } = {}) {
+function queueBackend(options: { runs?: unknown[]; steerRefusal?: boolean; streams?: Array<(server: { recordQueued: (run: { id: string; status: string }) => void }, index: number) => Response> } = {}) {
   const streams = options.streams ?? [];
   const seen: string[] = [];
   /** The body of every message wire opened, in order: what the client actually
@@ -153,6 +153,22 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
         return Promise.resolve([...runs]);
       }
       if (/^\/api\/sessions\/[^/]+$/.test(path)) return Promise.resolve(detail([]));
+      if (path.endsWith("/steer") && init?.method === "POST") {
+        if (options.steerRefusal === true) {
+          return Promise.reject(new ApiRequestError("This run is not running", 409, "STEER_NOT_ACCEPTED", { reason: "not_running" }));
+        }
+        const body = JSON.parse(init.body ?? "{}") as { message?: string };
+        return Promise.resolve({
+          message: {
+            content: body.message ?? "",
+            createdAt: new Date().toISOString(),
+            id: "steer-1",
+            kind: "steer",
+            role: "user",
+            runId: "live",
+          },
+        });
+      }
       if (path.endsWith("/cancel") && init?.method === "POST") {
         // The cancel answer says the run left the queue as asked.
         const run = runs.find((entry) => path.includes(`/runs/${(entry as { id: string }).id}/`));
@@ -1029,5 +1045,62 @@ test("the pencil seeds the composer only on the cancel's own answer (F22)", asyn
   });
   assert.equal(answer, "completed", "the action returned the server's answer");
 
+  close();
+});
+
+test("a steer goes to the live run's own route instead of the queue", async () => {
+  const backend = queueBackend({
+    streams: [() => liveSse([{ run: queuedRun("live", "first", 1), type: "run.queued" }]).response],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  void harness.workspace.actions.send("first");
+  await act(async () => { await tick(); });
+  assert.equal(harness.workspace.state.running, true);
+  assert.equal(harness.workspace.state.run.runId, "live");
+
+  let accepted = false;
+  await act(async () => { accepted = await harness.workspace.actions.steer("  correct the direction  "); });
+  assert.equal(accepted, true);
+  assert.ok(backend.seen.includes("POST /api/sessions/s/runs/live/steer"));
+  assert.equal(harness.workspace.state.queuedRuns.length, 0, "a steer is not a queued run");
+  assert.equal(harness.workspace.state.run.runId, "live", "the live run is untouched");
+
+  backend.runs = [];
+  closeWires();
+  await act(async () => { await tick(); });
+  close();
+});
+
+test("a refused steer queues the same words instead of losing them", async () => {
+  const backend = queueBackend({
+    steerRefusal: true,
+    streams: [
+      () => liveSse([{ run: queuedRun("live", "first", 1), type: "run.queued" }]).response,
+      (server) => {
+        server.recordQueued({ id: "queued", status: "queued" });
+        return sse([{ run: queuedRun("queued", "second", 2), type: "run.queued" }]);
+      },
+    ],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  void harness.workspace.actions.send("first");
+  await act(async () => { await tick(); });
+  assert.equal(harness.workspace.state.run.runId, "live");
+
+  let accepted = false;
+  await act(async () => {
+    accepted = await harness.workspace.actions.steer("keep this sentence");
+    await tick();
+  });
+  assert.equal(accepted, true, "the text was handled by the queue fallback");
+  assert.match(backend.bodies.at(-1) ?? "", /keep this sentence/);
+  assert.equal(harness.workspace.state.queuedRuns.length, 1);
+  assert.equal(harness.workspace.state.toasts.at(-1)?.message, TEXT.composer.steerQueued);
+
+  backend.runs = [];
+  closeWires();
+  await act(async () => { await tick(); });
   close();
 });

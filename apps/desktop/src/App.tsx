@@ -1312,6 +1312,15 @@ export function App({ initialToken }: Props) {
     return sendAfterRefresh(content, undefined, undefined, () => actions.send(content, clientOrigin));
   };
 
+  /** Steer is a different request from a send: no command, no Idea Tree
+   *  detour, and no draft seed when the shell refuses. The read-only checks
+   *  are the same because the server refuses those writes too. */
+  const steerMessage = (content: string): boolean | Promise<boolean> => {
+    if (isEvidenceSessionReadOnly(state.detail)) { actions.toast(TEXT.researchPackage.readOnly, "error"); return true; }
+    if (state.detail?.archivedAt !== undefined) { actions.toast(TEXT.errors.archivedComposer, "error"); return true; }
+    return actions.steer(content);
+  };
+
   /** The current `sendMessage`, read at press time. Holding it in a ref is
    *  what lets the provider's value stay stable while a run streams: a value
    *  rebuilt on every event would re-render every checkpoint card in the
@@ -1998,6 +2007,8 @@ export function App({ initialToken }: Props) {
     onSelectProject: (projectId) => actions.selectProject(projectId),
     onSelectSpecialist: (specialistId) => void actions.selectSpecialist(specialistId),
     onSend: sendMessage,
+    onSteer: steerMessage,
+    steerSupported: state.steerSupported,
     onDraftChange: reportDraft,
     // An `onlyIfEmpty` seed the composer refused never landed (F35): the
     // keystroke outran the shell's report, and the sentence the seed carried

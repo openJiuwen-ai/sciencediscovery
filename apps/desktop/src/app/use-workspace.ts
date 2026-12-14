@@ -49,7 +49,7 @@ import {
   type PreviewSlot,
   type TabState,
 } from "./preview-tabs.js";
-import { ApiClient, isAbortError, isAuthFailure } from "../api/client.js";
+import { ApiClient, ApiRequestError, isAbortError, isAuthFailure } from "../api/client.js";
 import { getHealth, getSettings, listModels, listProviders, setGlobalModel } from "../api/models.js";
 import {
   cancelCurrentRun,
@@ -76,6 +76,7 @@ import {
   readRunFileDiff,
   readWorkspaceFile,
   restoreSession as restoreSessionRequest,
+  steerRun,
   type DocumentBytes,
   renameProject as renameProjectRequest,
   updateProjectWorkspace,
@@ -286,6 +287,9 @@ export interface WorkspaceState {
   /** The Hyperbot connection state `/api/health` reported. Present only on the
    *  Hyperbot backend: `configured === false` is what opens the setup guide. */
   hyperbot?: { configured: boolean; error?: string; missing: string[] };
+  /** Whether the live run takes a steer. Health answers for the backend; the
+   *  run's own `run.started` snapshot is more specific once it exists. */
+  steerSupported: boolean;
   /** True while a batch of files is being sent, so the composer can say so and
    *  a second drop cannot start a second upload. */
   uploading: boolean;
@@ -402,6 +406,8 @@ export interface WorkspaceActions {
   stopReview: () => Promise<void>;
   selectModel: (modelId: string) => Promise<void>;
   send: (content: string, clientOrigin?: ClientTurnOrigin) => Promise<void>;
+  /** Send one message into the live turn. `false` keeps the draft. */
+  steer: (content: string) => Promise<boolean>;
   /** Cancel one queued run of the open session. The server refuses it once
    *  the run has started, so the answer's status decides the notice: a
    *  cancelled queue slot is quiet, anything else tells the reader to use
@@ -521,6 +527,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [attempt, setAttempt] = useState(0);
   const [connection, setConnection] = useState<Connection>("online");
   const [hyperbot, setHyperbot] = useState<WorkspaceState["hyperbot"]>();
+  const [steerSupported, setSteerSupported] = useState<boolean | undefined>(undefined);
+  /** `applyEvent` is built before `send`; the ref lets a rejected steer queue
+   *  its words without making the two callbacks depend on each other. */
+  const sendRef = useRef<(content: string) => Promise<void> | void>(undefined);
   const [activeProjectId, setActiveProjectId] = useState<string>();
   const [projects, setProjects] = useState<Project[]>([]);
   const [inboxProject, setInboxProject] = useState<Project>();
@@ -948,6 +958,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (cancelled) return;
         // Only the Hyperbot backend includes this field; another backend leaves
         // the guide closed rather than guessing from an absent setting.
+        setSteerSupported(health.steerSupported);
         setHyperbot(health.hyperbotConfigured === undefined ? undefined : {
           configured: health.hyperbotConfigured,
           missing: health.hyperbotMissing ?? [],
@@ -1869,13 +1880,30 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
             return { ...current, messages };
           });
         }
+        if (event?.type === "run.steered") {
+          // The persisted message is the one row to draw. A replay from cursor
+          // 0 can deliver the same message again, so match by id.
+          const incoming = event.message;
+          setDetail((current) => {
+            if (current === undefined || current.id !== target) return current;
+            if (current.messages.some((message) => message.id === incoming.id)) return current;
+            return { ...current, messages: [...current.messages, incoming] };
+          });
+        }
+        if (event?.type === "run.steer.rejected") {
+          // The run ended before a model request carried it. The words are not
+          // lost: they become an ordinary queued message, and the steer bubble
+          // stays in the transcript as the record of the attempt.
+          toast(TEXT.composer.steerQueued, "info");
+          void sendRef.current?.(event.content);
+        }
         if (event?.type === "artifact_review.completed") {
           const review = event.review;
           setReviews((current) => [...current.filter((item) => item.id !== review.id), review]);
           void refreshReviewer(target);
         }
       },
-    [commitQueuedRuns, noteSessionRun, refreshReviewer, refreshSessionLists, updateRun],
+    [commitQueuedRuns, noteSessionRun, refreshReviewer, refreshSessionLists, toast, updateRun],
   );
 
   /** Follow an already-existing run. `live` marks it as unfinished, which is
@@ -2388,6 +2416,29 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       }
     },
     [applyEvent, client, commitAttachments, ensureSession, onAuthRejected, report, resetRun, settle, settleQueued, toast, updateRun],
+  );
+  useEffect(() => { sendRef.current = send; }, [send]);
+
+  const steer = useCallback(
+    async (content: string): Promise<boolean> => {
+      const text = content.trim();
+      const target = sessionRef.current;
+      const runId = runRef.current.runId;
+      if (text === "" || !runningRef.current || target === undefined || runId === undefined) return false;
+      try {
+        await steerRun(client, target, runId, text);
+        return true;
+      } catch (reason) {
+        if (reason instanceof ApiRequestError && reason.code === "STEER_NOT_ACCEPTED") {
+          toast(TEXT.composer.steerQueued, "info");
+          void send(text);
+          return true;
+        }
+        report(reason);
+        return false;
+      }
+    },
+    [client, report, send, toast],
   );
 
   /** Put a recalled queue sentence back the way it came — behind the live
@@ -3924,6 +3975,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       selectProject,
       selectSpecialist,
       send,
+      steer,
       setApprovalMode,
       setAutomaticReview,
       setDefaultModel,
@@ -3978,6 +4030,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       selectProject,
       selectSpecialist,
       send,
+      steer,
       setApprovalMode,
       setAutomaticReview,
       setDefaultModel,
@@ -4021,6 +4074,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     reviewerTasks,
     run,
     running,
+    steerSupported: run.steerSupported ?? steerSupported ?? false,
     selectedModelId,
     searchQuery,
     searchResults,

@@ -653,6 +653,10 @@ export const EN: Text = {
      *  it instead of waiting for the turn to end. The stop button stays beside
      *  it, so cancelling and queueing are both one click. */
     queue: "Add to queue",
+    /** Sends the draft into the running turn instead of behind it. */
+    steer: "Steer",
+    steerHint: "Does not end this turn; the model reads it on its next call.",
+    steerQueued: "This turn could not take the steer; it was queued instead.",
     /** The ✕ on the design command token; the dialog only suggested it. */
     clearCommand: "Remove command",
     modelSelect: "Choose a model",
@@ -950,6 +954,8 @@ export const EN: Text = {
       loading: "Loading usage…", failed: "Could not load usage.", retry: "Retry",
     },
     copied: "Copied",
+    /** Marks a message the reader injected into the running turn. */
+    steerLabel: "Steer",
     notices: {
       timeout_notice: "Timeout",
       configuration_notice: "Configuration update",
