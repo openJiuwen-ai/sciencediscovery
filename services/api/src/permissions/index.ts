@@ -17,7 +17,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 import { PermissionWaitExpiredError } from "@sciencediscovery/schema";
-import type { PermissionRequest, RemoteJob, RunStreamEvent } from "@sciencediscovery/schema";
+import type { ExternalPermissionWait, PermissionRequest, RemoteJob, RunStreamEvent } from "@sciencediscovery/schema";
 
 import { GovernedDownloadManager } from "@sciencediscovery/artifact-manager";
 import { ProvenanceRecorder } from "@sciencediscovery/provenance";
@@ -31,6 +31,8 @@ export { PermissionDecisionQueue } from "@sciencediscovery/governance";
 export async function waitForPermissionDecision(
   store: SessionStore,
   request: PermissionRequest,
+  /** The effective limit: the run-level setting, already narrowed to an
+   *  external executor's remaining pause when one bounds it (#2516). */
   timeoutMs: number,
   signal?: AbortSignal,
   runWait?: {
@@ -38,6 +40,7 @@ export async function waitForPermissionDecision(
     runId: string;
     sessionId: string;
   },
+  externalWait?: ExternalPermissionWait,
 ): Promise<PermissionRequest> {
   const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : undefined;
   let blocked = false;
@@ -98,11 +101,27 @@ export async function waitForPermissionDecision(
    * returns "deny", the model continues, and the turn can complete while
    * claiming it did what it never did (#1765).
    */
-  const expiredWait = () => new PermissionWaitExpiredError(
+  /**
+   * The cause the executor reported, either because its bridge already saw the
+   * pause close or because the request's own card is bounded by its expiry.
+   * It names the failure instead of leaving a bare "timed out" (#2516).
+   */
+  const externalClosure = (): string | undefined =>
+    externalWait?.closedReason ?? (externalWait?.expiresAt ? "action_expired" : undefined);
+  /** Re-read the executor before a decision is allowed to run anything. */
+  const recheckExternal = async (): Promise<string | undefined> => {
+    if (!externalWait) return undefined;
+    if (externalWait.closedReason) return externalWait.closedReason;
+    return externalWait.checkClosed ? await externalWait.checkClosed().catch(() => undefined) : undefined;
+  };
+  const expiredWait = (closedBy = externalClosure()) => new PermissionWaitExpiredError(
     { action: request.action, id: request.id, resource: request.resource, summary: request.summary },
     timeoutMs,
+    closedBy,
   );
   let expiredElsewhere = false;
+  /** A decision the person made; the external re-check runs before returning it. */
+  let decided: PermissionRequest | undefined;
   try {
     while (deadline === undefined || Date.now() < deadline) {
       const current = store.getPermissionRequest(request.id);
@@ -125,9 +144,18 @@ export async function waitForPermissionDecision(
           break;
         }
         await resumeBlockedRun("Permission decision received");
-        if (current.state === "cancelled" || current.state === "denied") return current;
-        if (current.decisionEpochId && store.getPermissionEpoch(current.decisionEpochId)) return current;
+        if (current.state === "cancelled" || current.state === "denied") {
+          decided = current;
+          break;
+        }
+        if (current.decisionEpochId && store.getPermissionEpoch(current.decisionEpochId)) {
+          decided = current;
+          break;
+        }
       }
+      // The executor ended its pause before the run-level limit did (or while
+      // that limit is unlimited). Its close is the effective end of this wait.
+      if (externalWait?.closedReason) break;
       if (!blocked && runWait) {
         const blockedRun = await store.updateSessionRunStatusIfCurrent(runWait.sessionId, runWait.runId, "running", "blocked", {
           blockedReason: { kind: "permission", requestId: request.id },
@@ -150,6 +178,14 @@ export async function waitForPermissionDecision(
   // another exit is not touched again — re-retiring it would move `decidedAt`
   // forward and make the record read as if this wait had run out later than it
   // did.
+  if (decided) {
+    // The person answered, but the executor may have ended its pause while the
+    // card was open. Re-read it before returning `allowed`, so nothing runs on a
+    // wait that is already closed (#2516).
+    const closedBy = decided.state === "allowed" ? await recheckExternal() : undefined;
+    if (closedBy) throw expiredWait(closedBy);
+    return decided;
+  }
   if (!expiredElsewhere) await expireAbandonedWait().catch(reportCleanupFailure);
   throw expiredWait();
 }

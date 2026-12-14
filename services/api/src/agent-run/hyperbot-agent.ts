@@ -20,6 +20,7 @@ import type { ExternalWebResult } from "@sciencediscovery/data-source";
 import { resolveModelClientPolicy } from "@sciencediscovery/model";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
 import { isFatalToolError, lookupModelCatalog } from "@sciencediscovery/schema";
+import type { ExternalPermissionWait } from "@sciencediscovery/schema";
 
 import { formatRunContract, modelEndpointFor, type NativeAgentHandle, type NativeAgentOptions } from "../native-agent/index.js";
 import { measureModelInput } from "./capability-observations.js";
@@ -42,6 +43,10 @@ const runStates = new Set(["queued", "running", "waiting_user", "waiting_child",
 const transientStatuses = new Set([408, 429, 502, 503, 504]);
 const requestTimeoutMs = 10_000;
 const reconnectWindowMs = 25_000;
+/** How often a paused execution is re-read while its host tools are pending. */
+const hostWaitPollMs = 500;
+/** How often a waiting Bot action is re-read while its card is open. */
+const actionPausePollMs = 1_000;
 const reference = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 /** Hyperbot write/user-input tools SD can surface through its permission cards. */
 const bridgedApprovalTools = new Set(["propose_bot_memory", "revise_bot_memory"]);
@@ -279,6 +284,8 @@ type HyperbotAction = {
   toolName: string;
   status: string;
   parameters: JsonObject;
+  /** The pause Hyperbot ends this action at, when it states one. */
+  expiresAt?: string;
 };
 
 function decodeAction(value: unknown): HyperbotAction {
@@ -287,7 +294,9 @@ function decodeAction(value: unknown): HyperbotAction {
     || typeof row.kind !== "string" || typeof row.toolName !== "string" || typeof row.status !== "string") {
     throw new Error("Invalid Hyperbot action");
   }
-  return { id: row.id, kind: row.kind, toolName: row.toolName, status: row.status, parameters: object(row.parameters ?? {}) };
+  const expiresAt = typeof row.expiresAt === "string" && Number.isFinite(Date.parse(row.expiresAt)) ? row.expiresAt : undefined;
+  return { id: row.id, kind: row.kind, toolName: row.toolName, status: row.status, parameters: object(row.parameters ?? {}),
+    ...(expiresAt ? { expiresAt } : {}) };
 }
 
 function decodeExecution(value: unknown, externalId: string): { id: string; state: string; attempt: number; output: string | null; error?: string } {
@@ -321,6 +330,8 @@ class HyperbotAgent implements NativeAgentHandle {
   /** Every tool name a model request offered this run (gateway mode only). */
   private readonly modelVisibleTools = new Set<string>();
   private readonly usage = new UsageReporter((event) => this.emit(event));
+  /** The pauses this agent opened, so only its own waits are closed here. */
+  private readonly approvalWaits = new Map<string, ExternalPermissionWait>();
 
   constructor(private readonly config: HyperbotAgentConfig, private readonly options: NativeAgentOptions) {
     this.client = new HyperbotClient(config.url.href, config.token, { requestTimeoutMs });
@@ -339,6 +350,101 @@ class HyperbotAgent implements NativeAgentHandle {
   }
 
   beginExternalWait(): () => void { return this.deadlines.beginWait(); }
+
+  /**
+   * Publish the Hyperbot pause a ScienceDiscovery approval answers (#2516).
+   *
+   * `expiresAt` bounds the card and the wait that follows it; `checkClosed`
+   * re-reads Hyperbot at the decision boundary, so a decision that raced the
+   * pause's end cannot execute the tool. The record is registered before the
+   * card is asked for and withdrawn when the host tool settles.
+   */
+  private openApprovalWait(
+    callId: string,
+    expiresAt: string | undefined,
+    checkClosed?: () => Promise<string | undefined>,
+  ): ExternalPermissionWait {
+    const entry: ExternalPermissionWait = {
+      ...(expiresAt && Number.isFinite(Date.parse(expiresAt)) ? { expiresAt } : {}),
+      ...(checkClosed ? { checkClosed } : {}),
+    };
+    this.approvalWaits.set(callId, entry);
+    this.options.externalApprovalWaits?.set(callId, entry);
+    return entry;
+  }
+
+  private closeApprovalWait(callId: string): void {
+    this.approvalWaits.delete(callId);
+    this.options.externalApprovalWaits?.delete(callId);
+  }
+
+  /** Hyperbot ended its paused run: every card waiting on it must expire. */
+  private closeApprovalWaits(reason: string): void {
+    for (const entry of this.approvalWaits.values()) entry.closedReason ??= reason;
+  }
+
+  /**
+   * Why the host execution has already closed paused tool waits, if it has.
+   *
+   * The run state is authoritative. When the execution still reports waits, at
+   * least one watched call must be among them; an older host that reports none
+   * leaves the question open rather than claiming a closure it never stated.
+   */
+  private hostWaitClosure(view: JsonObject, externalId: string, callIds: ReadonlySet<string>): string | undefined {
+    const execution = decodeExecution(view, externalId);
+    if (terminalStates.has(execution.state)) {
+      return execution.error === "action_expired" ? "action_expired" : "host_tool_wait_closed";
+    }
+    if (!callIds.size) return undefined;
+    const reported = [view.wait, ...(Array.isArray(view.waits) ? view.waits : [])]
+      .filter((wait): wait is JsonObject => Boolean(wait && typeof wait === "object"));
+    if (!reported.length) return undefined;
+    const open = new Set(reported.flatMap((wait) => typeof wait.callId === "string" ? [wait.callId] : []));
+    return [...callIds].some((callId) => open.has(callId)) ? undefined : "host_tool_wait_closed";
+  }
+
+  /**
+   * Wait for pending host tools while watching the execution itself.
+   *
+   * A host tool can be parked on an approval after Hyperbot already expired or
+   * cancelled the paused run, and the event stream can end before this side saw
+   * a terminal state. Re-read the execution so the wait is closed instead of
+   * blocking the run here until someone answers the card (#2516).
+   */
+  private async awaitHostTools(
+    externalId: string, activeTools: Set<Promise<void>>, activeCalls: ReadonlySet<string>, signal: AbortSignal,
+  ): Promise<void> {
+    const all = Promise.all(activeTools);
+    let settled = false;
+    all.then(() => { settled = true; }, () => { settled = true; });
+    while (!settled) {
+      await delay(hostWaitPollMs, undefined, { signal });
+      if (settled) break;
+      const view = await this.client.getHostExecution(externalId, signal).then(object).catch(() => undefined);
+      const closed = view ? this.hostWaitClosure(view, externalId, activeCalls) : undefined;
+      if (closed) this.closeApprovalWaits(closed);
+    }
+    await all;
+  }
+
+  /**
+   * Keep watching a Bot action while its card waits. The action inbox is
+   * Hyperbot's own state for the pause, so a pause it expires or cancels closes
+   * the card even before the `expiresAt` deadline would (#2516).
+   */
+  private async watchActionPause(
+    entry: ExternalPermissionWait, check: () => Promise<string | undefined>, stop: AbortSignal,
+  ): Promise<void> {
+    for (;;) {
+      await delay(actionPausePollMs, undefined, { signal: stop }).catch(() => undefined);
+      if (stop.aborted) return;
+      const closed = await check().catch(() => undefined);
+      if (closed) {
+        entry.closedReason ??= closed;
+        return;
+      }
+    }
+  }
 
   abort(): void {
     this.controller.abort();
@@ -631,6 +737,8 @@ class HyperbotAgent implements NativeAgentHandle {
       this.deadlines.progress();
       let cursor = 0;
       const activeTools = new Set<Promise<void>>();
+      /** The host-tool call ids those promises are still waiting on. */
+      const activeCalls = new Set<string>();
       const reconnect = new HyperbotReconnect(signal);
       let settled = submitted;
       let sawTerminal = terminalStates.has(submitted.state);
@@ -645,7 +753,13 @@ class HyperbotAgent implements NativeAgentHandle {
             if (event.id <= cursor) continue;
             if (attempt < submitted.attempt) { cursor = event.id; continue; }
             this.deadlines.progress();
-            if (event.type === "run.state_changed" && typeof event.state === "string") sawTerminal ||= terminalStates.has(event.state);
+            if (event.type === "run.state_changed" && typeof event.state === "string" && terminalStates.has(event.state)) {
+              sawTerminal = true;
+              // The pause ended with the run. Retire the cards that were waiting
+              // on it now, instead of leaving them pending until someone answers
+              // a question the host has already withdrawn (#2516).
+              this.closeApprovalWaits(event.error === "action_expired" ? "action_expired" : "host_tool_wait_closed");
+            }
             if (event.type === "tool.waiting") {
               const wait = object(event.wait);
               if (!tools || wait.requiresClaim !== true || typeof wait.callId !== "string" || !reference.test(wait.callId)) {
@@ -654,12 +768,15 @@ class HyperbotAgent implements NativeAgentHandle {
               // Keep consuming the ordered event stream while one host tool is
               // waiting for user approval. A Worker can emit sibling waits in
               // the same turn; serially awaiting here hides every later card.
-              const running = this.runTool(externalId, wait.callId, tools).catch((error: unknown) => {
+              const expiresAt = typeof wait.expiresAt === "string" ? wait.expiresAt : undefined;
+              const callId = wait.callId;
+              const running = this.runTool(externalId, callId, tools, expiresAt).catch((error: unknown) => {
                 toolFailure ??= error;
                 this.controller.abort();
               });
               activeTools.add(running);
-              void running.finally(() => activeTools.delete(running));
+              activeCalls.add(callId);
+              void running.finally(() => { activeTools.delete(running); activeCalls.delete(callId); });
             } else if (event.type === "tool.state_changed") {
               if (!tools) throw new Error("Enable the ScienceDiscovery Hyperbot tool catalog to handle host tool requests");
               publishNativeTool(event);
@@ -669,7 +786,7 @@ class HyperbotAgent implements NativeAgentHandle {
             cursor = event.id;
             reconnect.reset();
           }
-          if (activeTools.size) await Promise.all(activeTools);
+          if (activeTools.size) await this.awaitHostTools(externalId, activeTools, activeCalls, signal);
           if (toolFailure !== undefined) throw toolFailure;
           settled = decodeExecution(await this.client.getHostExecution(externalId, signal), externalId);
           reconnect.reset();
@@ -737,9 +854,15 @@ class HyperbotAgent implements NativeAgentHandle {
     }
   }
 
-  private async runTool(externalId: string, callId: string, tools: ToolScope): Promise<void> {
+  private async runTool(externalId: string, callId: string, tools: ToolScope, expiresAt?: string): Promise<void> {
     const signal = this.controller.signal;
     const endWait = this.deadlines.beginWait();
+    // Registered before the tool can ask for approval, so the card and its wait
+    // learn Hyperbot's own expiry and its closure (#2516).
+    const approval = this.openApprovalWait(callId, expiresAt, async () => {
+      const view = object(await this.client.getHostExecution(externalId, signal));
+      return this.hostWaitClosure(view, externalId, new Set([callId]));
+    });
     try {
       let result = this.receipts.get(callId);
       if (!result) {
@@ -748,10 +871,21 @@ class HyperbotAgent implements NativeAgentHandle {
         if (invocation.callId !== callId || typeof invocation.name !== "string" || typeof invocation.modelToolCallId !== "string") {
           throw new Error("Invalid claimed Hyperbot tool invocation");
         }
+        // The pause can end while the card is open, and a late decision must not
+        // run the tool or send a receipt for a wait that is gone (#2516).
+        const closed = approval.closedReason ?? await approval.checkClosed?.().catch(() => undefined);
+        if (closed) {
+          this.closeApprovalWaits(closed);
+          throw new Error(`Hyperbot closed this host tool wait (${closed}); ${invocation.name} was not executed.`);
+        }
         try {
           result = await tools.execute({ callId, name: invocation.name, modelToolCallId: invocation.modelToolCallId,
             parameters: object(invocation.parameters) });
         } catch (error) {
+          // An approval wait that ended as expired is fatal: turning it into a
+          // tool result would let the model carry on as if it had run, and would
+          // send Hyperbot a receipt for a closed wait (#2516). One rethrow only;
+          // main added the same guard independently.
           if (isFatalToolError(error)) throw error;
           signal.throwIfAborted();
           result = { ok: false, content: "ScienceDiscovery tool execution could not be confirmed. Inspect its state before attempting it again." };
@@ -766,7 +900,7 @@ class HyperbotAgent implements NativeAgentHandle {
       const receipt = { ...result, claimant: this.claimant };
       await this.retryIdempotent(signal, () => this.client.resolveHostTool(externalId, callId, receipt, signal));
       this.receipts.delete(callId);
-    } finally { endWait(); }
+    } finally { endWait(); this.closeApprovalWait(callId); }
   }
 
   private projectEvent(event: JsonObject): void {
@@ -822,14 +956,36 @@ class HyperbotAgent implements NativeAgentHandle {
           const summary = action.toolName === "revise_bot_memory"
             ? "Approve revising Hyperbot Bot memory"
             : "Approve saving Hyperbot Bot memory";
-          const decision = await ask({
-            description: { kind: "tool-call", toolName: action.toolName, ...(text ? { detail: text } : {}) },
-            resource: `hyperbot:${action.toolName}`,
-            summary,
-            toolCallId: action.id,
-          }, signal);
-          const resolution = decision === "deny" ? "deny" : "approve";
-          await owner.resolveAction(action.id, { decision: resolution }, signal);
+          // Hyperbot ends this pause on its own schedule, sooner than an unlimited
+          // SD wait would run out. Bound the card by it, watch the inbox while it
+          // waits, and re-read the action at the decision boundary (#2516).
+          const actionClosed = async () => {
+            const current = (await owner.listActions(runId, signal)).map(decodeAction)
+              .find((candidate) => candidate.id === action.id);
+            if (!current) return "action_expired";
+            return current.status === "expired" ? "action_expired" : undefined;
+          };
+          const approval = this.openApprovalWait(action.id, action.expiresAt, actionClosed);
+          const stopWatching = new AbortController();
+          const watching = this.watchActionPause(approval, actionClosed, stopWatching.signal);
+          try {
+            const decision = await ask({
+              description: { kind: "tool-call", toolName: action.toolName, ...(text ? { detail: text } : {}) },
+              resource: `hyperbot:${action.toolName}`,
+              summary,
+              toolCallId: action.id,
+            }, signal);
+            const closed = approval.closedReason ?? await approval.checkClosed?.().catch(() => undefined);
+            if (closed) {
+              throw new Error(`Hyperbot closed this approval pause (${closed}) before the decision; ${action.toolName} was not resolved.`);
+            }
+            const resolution = decision === "deny" ? "deny" : "approve";
+            await owner.resolveAction(action.id, { decision: resolution }, signal);
+          } finally {
+            stopWatching.abort();
+            await watching;
+            this.closeApprovalWait(action.id);
+          }
           continue;
         }
         if (action.kind === "clarification" && bridgedClarificationTools.has(action.toolName)) {

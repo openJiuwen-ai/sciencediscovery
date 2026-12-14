@@ -16,13 +16,16 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import type { ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { createMainAgentProfile, createSubagentProfile, DEFAULT_SUBAGENT_MAX_TURNS, type AgentEvent } from "@sciencediscovery/orchestration";
-import { setModelCatalogSnapshot } from "@sciencediscovery/schema";
+import { effectivePermissionWaitMs, setModelCatalogSnapshot } from "@sciencediscovery/schema";
+import type { ExternalPermissionWait, PermissionRequest } from "@sciencediscovery/schema";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
 import { createAnalysisDispatcher, WorkflowDispatchBlocked } from "./analysis-dispatch.js";
@@ -34,11 +37,15 @@ import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
 import { describeWithRules, NativeSkillReads, prepareHyperbotTools } from "./hyperbot-tools.js";
 import { composeSystemPrompt } from "../native-agent/index.js";
 import { configureApiLogging } from "../logging.js";
+import { waitForPermissionDecision } from "../permissions/index.js";
+import type { SessionStore } from "../store.js";
 import type { AgentStateSnapshot, ContextAssemblyRecord, ModelContextSnapshot } from "../native-agent/versioning.js";
 import type { TrajectoryStep } from "@sciencediscovery/cas";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 const token = "science-hyperbot-fixture-token";
+/** The human owner token the Bot-action bridge needs for its inbox. */
+const ownerToken = "science-hyperbot-owner-fixture-token";
 
 test("Hyperbot fixed mode refuses a tool ceiling it cannot enforce before submitting work", async context => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-fixed-tool-policy-"));
@@ -1836,6 +1843,464 @@ test("emits agent-build enter/done before host submission and closes on build fa
     assert.equal(lines.filter((line) => line.includes("phase=done")).length, 2);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * The parts of `SessionStore` a permission wait touches, so the expiry and
+ * late-decision cases run through the real `waitForPermissionDecision` (#2516).
+ */
+function pendingApprovalStore() {
+  const cards = new Map<string, PermissionRequest>();
+  const store = {
+    cancelPendingPermissionRequest: async (id: string) => {
+      const card = cards.get(id);
+      if (!card || card.state !== "pending") return undefined;
+      card.state = "cancelled";
+      return card;
+    },
+    expirePendingPermissionRequest: async (id: string) => {
+      const card = cards.get(id);
+      if (!card || card.state !== "pending") return undefined;
+      card.state = "expired";
+      card.decidedAt = new Date().toISOString();
+      return card;
+    },
+    // An allowed decision is only read back once its epoch still exists.
+    getPermissionEpoch: (id: string) => ({ id }) as never,
+    getPermissionRequest: (id: string) => cards.get(id),
+  };
+  return {
+    cards,
+    store: store as unknown as SessionStore,
+    open(toolCallId: string, resource = "workspace-code", summary = `Run ${toolCallId}`): PermissionRequest {
+      const card = {
+        action: "code", createdAt: new Date().toISOString(), id: `permission-${toolCallId}`, resource,
+        state: "pending", summary, toolCallId,
+      } as PermissionRequest;
+      cards.set(card.id, card);
+      return card;
+    },
+    /** The person clicking the card; returns false when it is no longer open. */
+    decide(id: string): boolean {
+      const card = cards.get(id);
+      if (!card || card.state !== "pending") return false;
+      card.state = "allowed";
+      card.decision = "allowed";
+      card.decisionEpochId = "epoch-1";
+      return true;
+    },
+  };
+}
+
+/**
+ * A Hyperbot host execution that pauses one claimable tool, with the pause's
+ * expiry, its eventual terminal state and the receipt all under test control.
+ */
+function hostApprovalServer() {
+  let base: URL;
+  let externalId = "";
+  let state = "running";
+  let error: string | undefined;
+  let expiresAt = new Date(Date.now() + 60_000).toISOString();
+  let waitListed = true;
+  let stream: ServerResponse | undefined;
+  const claims: string[] = [];
+  const resolutions: Array<{ content: string; ok: boolean }> = [];
+  const execution = () => ({
+    externalId,
+    run: { attempt: 0, id: "host-run", output: state === "succeeded" ? "Probe finished." : null, state,
+      ...(error ? { error } : {}) },
+    ...(waitListed ? { wait: { callId: "host-call-1", expiresAt, kind: "job", reference: "job-1", requiresClaim: true } } : {}),
+  });
+  const event = (id: number, entry: Record<string, unknown>) =>
+    `id: ${id}\ndata: ${JSON.stringify({ attempt: 0, id, runId: "host-run", ...entry })}\n\n`;
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (request.method === "POST" && url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        ({ externalId } = JSON.parse(Buffer.concat(chunks).toString()) as { externalId: string });
+        response.writeHead(202, { "content-type": "application/json" }).end(JSON.stringify(execution()));
+        return;
+      }
+      if (url.pathname.endsWith("/events")) {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(event(1, { type: "tool.waiting", wait: {
+          callId: "host-call-1", expiresAt, kind: "job", reference: "job-1", requiresClaim: true,
+        } }));
+        stream = response;
+        return;
+      }
+      if (/\/tools\/[^/]+\/claim$/u.test(url.pathname)) {
+        const callId = /\/tools\/([^/]+)\/claim$/u.exec(url.pathname)![1]!;
+        claims.push(callId);
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+          callId, modelToolCallId: "model-probe", name: "probe_guarded", parameters: {},
+        }));
+        return;
+      }
+      if (/\/tools\/[^/]+\/resolve$/u.test(url.pathname)) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const resolution = JSON.parse(Buffer.concat(chunks).toString()) as { content: string; ok: boolean };
+        // Hyperbot's own guard for a wait that expired or whose run ended.
+        if (state !== "running" || !waitListed || Date.parse(expiresAt) <= Date.now()) {
+          response.writeHead(409, { "content-type": "application/json" })
+            .end(JSON.stringify({ code: "host_tool_wait_closed" }));
+          return;
+        }
+        resolutions.push(resolution);
+        waitListed = false;
+        state = "succeeded";
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+          callId: "host-call-1", expiresAt, kind: "job", reference: "job-1", requiresClaim: true,
+        }));
+        stream?.write(event(2, { type: "tool.wait_resolved", callId: "host-call-1", ok: resolution.ok }));
+        stream?.write(event(3, { callId: "model-1", executionId: "exec", modelId: "fixture", purpose: "agent", type: "model.call_started" }));
+        stream?.write(event(4, { state: "succeeded", type: "run.state_changed" }));
+        stream?.end();
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(execution()));
+    })().catch((failure: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(failure));
+    });
+  });
+  return {
+    claims,
+    resolutions,
+    async listen(): Promise<URL> {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+      return base;
+    },
+    async close(): Promise<void> {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((failure) => failure ? reject(failure) : resolve()));
+    },
+    setExpiresAt(value: string) { expiresAt = value; },
+    /** End the paused run on Hyperbot's side and close the event stream. */
+    endWithTerminal(nextState: string, reason?: string) {
+      state = nextState;
+      error = reason;
+      stream?.write(event(9, { state: nextState, type: "run.state_changed", ...(reason ? { error: reason } : {}) }));
+      stream?.end();
+    },
+  };
+}
+
+/** A guarded probe whose SD permission wait is the real one the run would use. */
+function guardedApprovalAgent(options: {
+  base: URL;
+  dataDir: string;
+  store: ReturnType<typeof pendingApprovalStore>;
+  waits: Map<string, ExternalPermissionWait>;
+  workspaceRoot: string;
+}) {
+  const executed: string[] = [];
+  const probe = {
+    description: "Run a guarded probe.",
+    label: "Guarded probe",
+    name: "probe_guarded",
+    parameters: { properties: {}, type: "object" },
+    execute: async (toolCallId: string, _parameters: unknown, signal?: AbortSignal) => {
+      const external = options.waits.get(toolCallId);
+      const card = options.store.open(toolCallId);
+      await waitForPermissionDecision(options.store.store, card, effectivePermissionWaitMs(0, external), signal, undefined, external);
+      executed.push(toolCallId);
+      return { content: [{ text: "probe ran", type: "text" as const }] };
+    },
+  };
+  const handle = createHyperbotAgentFactory({
+    mode: "fixed", model: "fixture", modelRoute: "science-text", token,
+    toolCatalog: { id: "science-tools", version: "1" },
+    url: options.base,
+  })({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: options.dataDir },
+    enabledConnectorIds: [], externalApprovalWaits: options.waits, extraTools: [probe],
+    sessionId: "session", workspaceRoot: options.workspaceRoot,
+    versioning: { agentId: "main", requestExecutionId: "exec-approval", trajectoryId: "traj-approval" },
+    executePython: async () => { throw new Error("local tools were invoked"); },
+    executeShell: async () => { throw new Error("local tools were invoked"); },
+  });
+  return { executed, handle };
+}
+
+async function waitForCard(store: ReturnType<typeof pendingApprovalStore>): Promise<PermissionRequest> {
+  while (!store.cards.size) await delay(20);
+  return [...store.cards.values()][0]!;
+}
+
+test("the effective approval wait is the sooner of the run limit and Hyperbot's remaining pause", () => {
+  const inTenSeconds = new Date(Date.now() + 10_000).toISOString();
+  // The published default stays unlimited; Hyperbot's own pause still bounds it.
+  const bounded = effectivePermissionWaitMs(0, { expiresAt: inTenSeconds });
+  assert.ok(bounded > 9_000 && bounded <= 10_000, `expected the pause's remainder, got ${bounded}`);
+  // A shorter run-level limit wins, a longer one cannot extend the pause.
+  assert.equal(effectivePermissionWaitMs(500, { expiresAt: inTenSeconds }), 500);
+  assert.ok(Math.abs(effectivePermissionWaitMs(600_000, { expiresAt: inTenSeconds }) - bounded) <= 5);
+  // Without an executor pause the run-level value is unchanged, zero included.
+  assert.equal(effectivePermissionWaitMs(0), 0);
+  assert.equal(effectivePermissionWaitMs(1_234), 1_234);
+  // An already-expired pause is one millisecond, never a negative duration.
+  assert.equal(effectivePermissionWaitMs(0, { expiresAt: new Date(Date.now() - 5_000).toISOString() }), 1);
+});
+
+test("a host tool approval expires with Hyperbot's pause and a late decision runs nothing", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-approval-expiry-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const fixture = hostApprovalServer();
+  fixture.setExpiresAt(new Date(Date.now() + 400).toISOString());
+  const base = await fixture.listen();
+  const store = pendingApprovalStore();
+  const waits = new Map<string, ExternalPermissionWait>();
+  const { executed, handle } = guardedApprovalAgent({ base, dataDir, store, waits, workspaceRoot });
+  try {
+    await assert.rejects(handle.execute("Run the guarded probe."), (failure: unknown) => {
+      assert.ok(failure instanceof Error);
+      assert.match(failure.message, /action_expired/);
+      return true;
+    });
+    const card = await waitForCard(store);
+    assert.equal(card.state, "expired", "the card ends expired, not cancelled or pending");
+    assert.deepEqual(executed, [], "the tool never ran for the expired wait");
+    assert.deepEqual(fixture.resolutions, [], "no receipt was sent for a closed wait");
+    // The person clicking after the pause ended finds nothing to decide.
+    assert.equal(store.decide(card.id), false);
+    assert.equal(store.cards.get(card.id)?.state, "expired");
+    assert.deepEqual(executed, []);
+  } finally {
+    await fixture.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a decision before Hyperbot's pause expires still executes the tool and resolves the wait", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-approval-in-time-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const fixture = hostApprovalServer();
+  fixture.setExpiresAt(new Date(Date.now() + 60_000).toISOString());
+  const base = await fixture.listen();
+  const store = pendingApprovalStore();
+  const waits = new Map<string, ExternalPermissionWait>();
+  const { executed, handle } = guardedApprovalAgent({ base, dataDir, store, waits, workspaceRoot });
+  try {
+    const run = handle.execute("Run the guarded probe.");
+    const card = await waitForCard(store);
+    assert.equal(store.decide(card.id), true);
+    const result = await run;
+    assert.equal(result.finalMessages.at(-1)?.content, "Probe finished.");
+    assert.deepEqual(executed, ["host-call-1"]);
+    assert.equal(fixture.resolutions.length, 1, "the receipt is sent once the tool ran");
+    assert.equal(fixture.resolutions[0]?.ok, true);
+    assert.equal(card.state, "allowed");
+    assert.equal(waits.size, 0, "the pause record is withdrawn once the host tool settles");
+  } finally {
+    await fixture.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Hyperbot ending the paused run expires the pending card without executing the tool", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-approval-terminal-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const fixture = hostApprovalServer();
+  fixture.setExpiresAt(new Date(Date.now() + 60_000).toISOString());
+  const base = await fixture.listen();
+  const store = pendingApprovalStore();
+  const waits = new Map<string, ExternalPermissionWait>();
+  const { executed, handle } = guardedApprovalAgent({ base, dataDir, store, waits, workspaceRoot });
+  try {
+    const run = handle.execute("Run the guarded probe.");
+    const card = await waitForCard(store);
+    fixture.endWithTerminal("interrupted", "action_expired");
+    await assert.rejects(run, (failure: unknown) => {
+      assert.ok(failure instanceof Error);
+      assert.match(failure.message, /action_expired/);
+      return true;
+    });
+    assert.equal(card.state, "expired");
+    assert.deepEqual(executed, []);
+    assert.deepEqual(fixture.resolutions, []);
+  } finally {
+    await fixture.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a decision that races Hyperbot's terminal state is refused before the tool runs", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-approval-race-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const fixture = hostApprovalServer();
+  fixture.setExpiresAt(new Date(Date.now() + 60_000).toISOString());
+  const base = await fixture.listen();
+  const store = pendingApprovalStore();
+  const waits = new Map<string, ExternalPermissionWait>();
+  const { executed, handle } = guardedApprovalAgent({ base, dataDir, store, waits, workspaceRoot });
+  try {
+    const run = handle.execute("Run the guarded probe.");
+    const card = await waitForCard(store);
+    fixture.endWithTerminal("interrupted", "action_expired");
+    store.decide(card.id);
+    await assert.rejects(run, (failure: unknown) => {
+      assert.ok(failure instanceof Error);
+      assert.match(failure.message, /action_expired|host_tool_wait_closed/);
+      return true;
+    });
+    assert.deepEqual(executed, [], "a decision at the boundary must not execute the tool");
+    assert.deepEqual(fixture.resolutions, [], "and must not send a receipt");
+  } finally {
+    await fixture.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * A Hyperbot run waiting for one Bot memory action, with the action's own
+ * expiry/status and its resolution under test control.
+ */
+function memoryApprovalServer() {
+  let base: URL;
+  let submitted: Record<string, unknown> | undefined;
+  let actionStatus = "pending";
+  let actionExpiresAt = new Date(Date.now() - 5_000).toISOString();
+  const resolves: string[] = [];
+  const runView = () => ({ externalId: submitted?.externalId, run: {
+    attempt: 0, id: "host-run", output: null, state: "waiting_user",
+  } });
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        submitted = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+        response.writeHead(202, { "content-type": "application/json" }).end(JSON.stringify(runView()));
+        return;
+      }
+      if (url.pathname.endsWith("/events")) {
+        response.writeHead(200, { "content-type": "text/event-stream" }).end();
+        return;
+      }
+      if (url.pathname === "/v1/actions") {
+        if (request.headers.authorization !== `Bearer ${ownerToken}`) { response.writeHead(403).end(); return; }
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify([{
+          botId: "bot-1",
+          expiresAt: actionExpiresAt,
+          id: "action-memory-1",
+          kind: "approval",
+          parameters: { text: "Prefer Japanese replies." },
+          resolution: null,
+          runId: "host-run",
+          status: actionStatus,
+          toolName: "propose_bot_memory",
+        }]));
+        return;
+      }
+      if (url.pathname === "/v1/actions/action-memory-1/resolve") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        resolves.push(JSON.parse(Buffer.concat(chunks).toString()).decision);
+        actionStatus = "approved";
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "action-memory-1" }));
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(runView()));
+    })().catch((failure: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(failure));
+    });
+  });
+  return {
+    resolves,
+    setActionExpiresAt(value: string) { actionExpiresAt = value; },
+    setActionStatus(value: string) { actionStatus = value; },
+    async listen(): Promise<URL> {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+      return base;
+    },
+    async close(): Promise<void> {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((failure) => failure ? reject(failure) : resolve()));
+    },
+  };
+}
+
+/** The production bridge's two steps: bound the wait, then decide the card. */
+function memoryApprovalAgent(base: URL, dataDir: string, store: ReturnType<typeof pendingApprovalStore>, waits: Map<string, ExternalPermissionWait>) {
+  const unused = async () => { throw new Error("local tools were invoked"); };
+  return createHyperbotAgentFactory({
+    mode: "fixed", model: "fixture", modelRoute: "science-text", ownerToken, token, url: base,
+  })({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+    enabledConnectorIds: [], externalApprovalWaits: waits, sessionId: "session", workspaceRoot: dataDir,
+    versioning: { agentId: "main", requestExecutionId: "exec-memory", trajectoryId: "traj-memory" },
+    executePython: unused, executeShell: unused,
+    requestApproval: async ({ resource, summary, toolCallId }, signal) => {
+      const external = toolCallId ? waits.get(toolCallId) : undefined;
+      const card = store.open(toolCallId ?? "memory", resource, summary);
+      await waitForPermissionDecision(store.store, card, effectivePermissionWaitMs(0, external), signal, undefined, external);
+      return "allow_once";
+    },
+  });
+}
+
+test("an already-expired Bot memory action closes the card as expired without resolving it", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-memory-expired-"));
+  const fixture = memoryApprovalServer();
+  const base = await fixture.listen();
+  const store = pendingApprovalStore();
+  const waits = new Map<string, ExternalPermissionWait>();
+  try {
+    const handle = memoryApprovalAgent(base, dataDir, store, waits);
+    await assert.rejects(handle.execute("Please remember that I prefer Japanese."), (failure: unknown) => {
+      assert.ok(failure instanceof Error);
+      assert.match(failure.message, /action_expired/);
+      return true;
+    });
+    const card = await waitForCard(store);
+    assert.equal(card.state, "expired");
+    assert.deepEqual(fixture.resolves, [], "an expired action is not resolved after the fact");
+  } finally {
+    await fixture.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a Bot memory pause Hyperbot ends while the card is open closes it as expired", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-memory-cancelled-"));
+  const fixture = memoryApprovalServer();
+  // The action states a far-away expiry, so only the inbox watch can close it.
+  fixture.setActionExpiresAt(new Date(Date.now() + 60_000).toISOString());
+  const base = await fixture.listen();
+  const store = pendingApprovalStore();
+  const waits = new Map<string, ExternalPermissionWait>();
+  try {
+    const handle = memoryApprovalAgent(base, dataDir, store, waits);
+    const run = handle.execute("Please remember that I prefer Japanese.");
+    const card = await waitForCard(store);
+    fixture.setActionStatus("expired");
+    await assert.rejects(run, (failure: unknown) => {
+      assert.ok(failure instanceof Error);
+      assert.match(failure.message, /action_expired/);
+      return true;
+    });
+    assert.equal(card.state, "expired");
+    assert.deepEqual(fixture.resolves, [], "the expired action is never resolved");
+    assert.equal(waits.size, 0);
+  } finally {
+    await fixture.close();
     await rm(dataDir, { recursive: true, force: true });
   }
 });

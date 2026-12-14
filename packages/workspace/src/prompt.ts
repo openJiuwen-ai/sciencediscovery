@@ -423,6 +423,13 @@ export interface WorkspaceAgentOptions {
     request: { description?: import("@sciencediscovery/schema").PermissionDescription; resource: string; summary: string; toolCallId?: string },
     signal?: AbortSignal,
   ) => Promise<"allow_once" | "allow_matching" | "deny">;
+  /**
+   * Pauses an external executor owns, keyed by the tool call id the permission
+   * request carries. The executor's bridge registers one before it asks for a
+   * decision and the approval wait reads it, so the card ends at the executor's
+   * own expiry as well (#2516). Absent for executors that do not pause runs.
+   */
+  externalApprovalWaits?: Map<string, import("@sciencediscovery/schema").ExternalPermissionWait>;
   localRunnerAllowed?: boolean;
   /** False when only external environments are usable; the managed base is not installed. */
   managedEnvironmentsAvailable?: boolean;
