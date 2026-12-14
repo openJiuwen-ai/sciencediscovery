@@ -413,12 +413,12 @@ jobs:
         if: ${{ always() && needs.policy.outputs.profile != 'pr' }}
         run: node .ci/run-combination-journeys.mjs
       - name: Verify production Runner restart and resume
-        if: ${{ success() && needs.policy.outputs.profile == 'daily' }}
+        if: ${{ success() && needs.policy.outputs.profile != 'pr' }}
         env:
           E2E_REPORT_DIR: ${{ github.workspace }}/.ci-results/runner-restart
         run: node test/recovery-runner-journey.mjs
       - name: Verify remote sandbox approval and artifact provenance
-        if: ${{ success() && needs.policy.outputs.profile == 'daily' }}
+        if: ${{ success() && needs.policy.outputs.profile != 'pr' }}
         env:
           E2E_REPORT_DIR: ${{ github.workspace }}/.ci-results/runner-remote-artifact
         run: node test/api/runner-location-journey.mjs --governed-only

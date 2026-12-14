@@ -409,7 +409,7 @@ export async function main(args=process.argv.slice(2)) {
     const paths = JSON.parse(process.env.CI_ST_PATHS);
     if (paths !== null) {
       if (!Array.isArray(paths) || paths.some(path => typeof path !== 'string')) throw new Error('Invalid CI_ST_PATHS');
-      const { entries, ...selection } = selectMainSt(plan.entries, paths, await loadSourceTestMap(root));
+      const { entries, ...selection } = selectMainSt(plan.entries, paths, await loadSourceTestMap(root), { repositoryRoot: root });
       json(join(outputDir, 'affected-selection.json'), { paths, selected: entries.map(entry => entry.key), ...selection });
       plan = subplan(plan, entries);
       console.log(`Affected ST: ${selection.groupCount}/${selection.budget} worker groups; ${selection.deferred.length} affected identities deferred to full ST`);
