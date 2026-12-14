@@ -2266,6 +2266,9 @@ test("a Bot memory pause Hyperbot ends while the card is open closes it as expir
   } finally {
     await fixture.close();
     await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("the run records 10 dispositions for a 10-call mix, and each bridge answer carries its own (#2468 A10-01/F1)", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-dispositions-"));
   let shells = 0;
