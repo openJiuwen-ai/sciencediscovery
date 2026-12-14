@@ -2378,6 +2378,7 @@ async function executeAgentRun(
             enabledConnectorIds: subagentConnectorIds,
             ...(bridgeExternalApprovals ? { requestApproval } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
+            managedEnvironmentsAvailable: runnerHealth?.scientificEnvs?.available === true,
             ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id,
               memoryGraphSink.enabled && specialist?.enabledSkillIds?.includes("report-writer") === true),
             ...createWorkspaceExecutionBindings({
