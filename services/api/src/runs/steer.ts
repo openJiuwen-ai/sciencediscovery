@@ -37,15 +37,31 @@ export interface SteerControl {
   applied(ids: readonly string[]): void;
 }
 
+/** A steer is re-attached to every later task request, so the run's total is
+ *  what a provider pays repeatedly. The limits bound that total, not one
+ *  message: a single long correction is allowed while the run can afford it. */
+export const MAX_STEERS_PER_RUN = 8;
+export const MAX_STEER_CHARS_PER_RUN = 16_000;
+
+export type SteerRefusal = "too_many" | "too_large";
+
 export class SteerInbox implements SteerControl {
   private readonly entries = new Map<string, SteerEntry>();
   private closed = false;
 
   constructor(private readonly onApplied: (messages: readonly ChatMessage[]) => void) {}
 
-  /** `false` means the run has ended: the caller must not claim delivery. */
+  /** Why this text cannot join the run, or `undefined` when it can. */
+  acceptance(content: string): SteerRefusal | undefined {
+    if (this.entries.size >= MAX_STEERS_PER_RUN) return "too_many";
+    const attached = [...this.entries.values()].reduce((total, entry) => total + entry.message.content.length, 0);
+    return attached + content.length > MAX_STEER_CHARS_PER_RUN ? "too_large" : undefined;
+  }
+
+  /** `false` means the run ended or its budget filled before the write landed:
+   *  the caller must not claim delivery. */
   push(message: ChatMessage): boolean {
-    if (this.closed) return false;
+    if (this.closed || this.acceptance(message.content) !== undefined) return false;
     this.entries.set(message.id, { message });
     return true;
   }
