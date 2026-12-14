@@ -10,7 +10,9 @@ import {
 } from "../config/hyperbot/stage-native-skills.mjs";
 import { BUILTIN_SPECIALISTS, validateBuiltinSpecialistSkills } from "../packages/specialist/src/builtins.js";
 import { BUNDLED_SKILL_IDS } from "../packages/specialist/src/bundled-skills.js";
-import { markdownResourceTargets, validateSkillMarkdown, validateSkillSourceMetadata } from "../packages/specialist/src/skill-markdown.js";
+import {
+  markdownResourceTargets, validateMathematicsSkillSource, validateSkillMarkdown, validateSkillSourceMetadata,
+} from "../packages/specialist/src/skill-markdown.js";
 
 /**
  * Re-derive what the native catalog will serve, independently of the planner.
@@ -57,6 +59,8 @@ for (const id of directories) {
   const main = files.get("SKILL.md");
   if (!main) throw new Error(`${id}: missing SKILL.md`);
   validateSkillSourceMetadata(main, id);
+  // The mathematics Skills restate a pinned upstream; their package records it.
+  validateMathematicsSkillSource(main, id);
   const errors = validateSkillMarkdown(files);
   if (errors.length) throw new Error(`${id}: ${errors.join("; ")}`);
 

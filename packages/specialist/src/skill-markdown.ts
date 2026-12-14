@@ -5,6 +5,8 @@ import { posix } from "node:path";
 import MarkdownIt from "markdown-it";
 import { parse as parseYaml } from "yaml";
 
+import { STEVIN_MATHEMATICS_SKILLS } from "./bundled-skills.js";
+
 const markdown = new MarkdownIt({ html: true });
 type Token = ReturnType<typeof markdown.parse>[number];
 
@@ -122,5 +124,32 @@ export function validateSkillSourceMetadata(bytes: Buffer, directoryName: string
   }
   if (!("description" in value) || typeof value.description !== "string" || !value.description.trim() || value.description.length > 1024) {
     throw new Error(`${directoryName}: description must contain 1-1024 characters`);
+  }
+}
+
+/**
+ * A package that restates a pinned upstream records that upstream's license,
+ * source and exact commit in its own frontmatter, so a reader can tell which
+ * prose the method was written against and bring it up to date deliberately
+ * instead of drifting away from it. Only the mathematics Skills are pinned;
+ * every other package returns immediately. The pin itself lives in
+ * `STEVIN_MATHEMATICS_SKILLS`, so the gate, the package tests and the Skills
+ * cannot disagree about which commit is current.
+ */
+export function validateMathematicsSkillSource(bytes: Buffer, directoryName: string): void {
+  if (!(STEVIN_MATHEMATICS_SKILLS.ids as readonly string[]).includes(directoryName)) return;
+  const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const header = source.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u);
+  if (!header) throw new Error(`${directoryName}: missing YAML frontmatter`);
+  const value = parseYaml(header[1] ?? "", { maxAliasCount: 20 }) as Record<string, unknown> | null;
+  const metadata = (value?.metadata ?? {}) as Record<string, unknown>;
+  if (value?.license !== STEVIN_MATHEMATICS_SKILLS.license) {
+    throw new Error(`${directoryName}: license must be ${STEVIN_MATHEMATICS_SKILLS.license}`);
+  }
+  if (metadata.source !== STEVIN_MATHEMATICS_SKILLS.source) {
+    throw new Error(`${directoryName}: metadata.source must be ${STEVIN_MATHEMATICS_SKILLS.source}`);
+  }
+  if (metadata.commit !== STEVIN_MATHEMATICS_SKILLS.commit) {
+    throw new Error(`${directoryName}: metadata.commit must pin ${STEVIN_MATHEMATICS_SKILLS.commit}`);
   }
 }

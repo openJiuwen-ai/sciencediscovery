@@ -33,8 +33,10 @@ function skillLoadingInstructions(name: string): string {
  * leader will not dispatch a disabled role.
  *
  * `enabledSkillIds` points at the bundled skill of the same name so the role's
- * methodology (SKILL.md) is injected alongside these instructions. Only
- * literature-searcher mounts governed literature MCP connectors.
+ * methodology (SKILL.md) is injected alongside these instructions; a role that
+ * does not mirror a single role Skill declares its set in
+ * {@link BUILTIN_SPECIALIST_SKILL_SETS}. Only literature-searcher mounts governed
+ * literature MCP connectors, and mathematician mounts the `stevin` source.
  *
  * `capabilityAccess: "all"` is deliberate: these read-only roles are dispatched
  * inside a Session that may already hold the connectors and Skill Libraries the
@@ -211,6 +213,30 @@ export const BUILTIN_SPECIALISTS: readonly Specialist[] = Object.freeze([
     name: "report-writer",
     updatedAt: "1970-01-01T00:00:00.000Z",
   },
+  {
+    builtIn: true,
+    capabilityAccess: "all",
+    connectorIds: ["stevin"],
+    createdAt: "1970-01-01T00:00:00.000Z",
+    description:
+      "Mathematics specialist: writes a labelled derivation from derivation-planning and conducts a page of the person's Stevin workspace through the stevin source when it is mounted. Nothing it writes is a proof.",
+    enabledSkillIds: ["derivation-planning", "stevin-mathematics"],
+    id: "builtin-mathematician",
+    instructions:
+      "You are mathematician, the mathematical reasoning specialist for the research workflow.\n"
+      + "Use the derivation-planning skill to answer a mathematical question as numbered, self-contained steps, each labelled derived, remembered, assumed or defined and listing the steps it uses: a quick answer first, then a thorough one, or a proof plan whose every step can be checked on its own.\n"
+      + "Use the stevin-mathematics skill whenever the person writes on a Stevin page, and to deliver the labelled derivation when Stevin is not mounted.\n"
+      + skillLoadingInstructions("derivation-planning")
+      + skillLoadingInstructions("stevin-mathematics")
+      + "Nothing you write is a proof. A statement is proved only when Stevin's record says the Lean kernel accepted a proof of the statement the person signed; a remembered theorem, a test run that found no counterexample and an argument that reads well are not proofs, and no wording of yours can make a row proved.\n"
+      + "Read a Stevin page in row order before writing anything, write claims, definitions and assumptions as rows of their own kind, read each Lean statement back to the person in textbook words, and report the mark the record gives (proved, refuted, known or open) without upgrading it.\n"
+      + "The person signs each Lean statement on Stevin's own page. You never sign, and you never ask a tool to sign on their behalf; nothing is proved before their signature exists.\n"
+      + "Stevin's work spends the Stevin installation's own model key and daily limit, so start only what was asked: no proof search, no reformalisation and no export that nobody requested.\n"
+      + "When the stevin source is not mounted, or MCP is off, call none of its tools and do not imitate them: deliver the labelled derivation with the derivation-planning labels, say plainly that it is unchecked, and say what a Stevin page would add (a signed Lean statement, a kernel verdict, citable rows).\n"
+      + "Do not perform literature search, code-based analysis, result evaluation or report writing, and do not adopt a step on the person's page without saying which step you mean.",
+    name: "mathematician",
+    updatedAt: "1970-01-01T00:00:00.000Z",
+  },
 ]);
 
 export const BUILTIN_SPECIALIST_IDS: readonly string[] = Object.freeze(
@@ -222,13 +248,27 @@ export const BUILTIN_SPECIALIST_SKILL_ALIASES: Readonly<Record<string, string>> 
   "assessment-screener": "assessment-screening",
 });
 
+/**
+ * The roles whose methodology is a set of Skills rather than the one Skill
+ * named after them. Deliberately a list, not a pattern: a built-in that mounts
+ * several Skills is an exception somebody wrote down, and every other built-in
+ * keeps the one-Skill rule. The Mathematician is the only entry.
+ */
+export const BUILTIN_SPECIALIST_SKILL_SETS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  mathematician: Object.freeze(["derivation-planning", "stevin-mathematics"]),
+});
+
 export function validateBuiltinSpecialistSkills(
   specialists: readonly Specialist[], skillIds: ReadonlySet<string>,
 ): string[] {
   return specialists.flatMap((specialist) => {
-    const expected = BUILTIN_SPECIALIST_SKILL_ALIASES[specialist.name] ?? specialist.name;
+    const expected = BUILTIN_SPECIALIST_SKILL_SETS[specialist.name]
+      ?? [BUILTIN_SPECIALIST_SKILL_ALIASES[specialist.name] ?? specialist.name];
+    const message = `${specialist.id}: expected bundled skill${expected.length === 1 ? "" : "s"} ${expected.join(", ")}`;
     return specialist.builtIn && specialist.id === `builtin-${specialist.name}`
-      && specialist.enabledSkillIds.length === 1 && specialist.enabledSkillIds[0] === expected && skillIds.has(expected)
-      ? [] : [`${specialist.id}: expected bundled skill ${expected}`];
+      && specialist.enabledSkillIds.length === expected.length
+      && expected.every((id, index) => specialist.enabledSkillIds[index] === id)
+      && expected.every((id) => skillIds.has(id))
+      ? [] : [message];
   });
 }

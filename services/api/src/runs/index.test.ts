@@ -20,6 +20,7 @@ import { resolve } from "node:path";
 
 
 import type { PermissionRequest, RunStreamEvent, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
+import { BUILTIN_SPECIALISTS } from "@sciencediscovery/specialist";
 
 import { installApiTestModelCatalog } from "../model-catalog.fixture.js";
 import { SessionStore } from "../store.js";
@@ -642,6 +643,52 @@ test("delegated child capabilities follow the target Specialist mode", () => {
   }, inherited, { installedConnectorIds, installedSkillIds });
   assert.deepEqual(stale.connectorIds, ["pubmed"], "an uninstalled connector is not granted by a stored list");
   assert.deepEqual(stale.skillIds, [], "an uninstalled skill is not granted by a stored list");
+});
+
+test("the Mathematician keeps both Skills while its Stevin source is unavailable", () => {
+  const mathematician = BUILTIN_SPECIALISTS.find(({ id }) => id === "builtin-mathematician");
+  assert.ok(mathematician, "the built-in Mathematician exists");
+  const inherited = { connectorIds: ["pubmed"], skillIds: ["code-engineer"] };
+  const installedSkillIds = new Set(["code-engineer", "derivation-planning", "stevin-mathematics"]);
+  const bothSkills = ["code-engineer", "derivation-planning", "stevin-mathematics"];
+
+  // The stevin source is not installed: its tools are not mounted, the Skills are.
+  const noSource = resolveSpecialistCapabilities(mathematician, inherited, {
+    installedConnectorIds: new Set(["pubmed"]),
+    installedSkillIds,
+  });
+  assert.deepEqual(noSource.connectorIds, ["pubmed"], "an uninstalled stevin source is not granted by being listed");
+  assert.deepEqual(noSource.skillIds, bothSkills, "a Skill is not an MCP source: both Skills stay mounted");
+
+  // The source is installed but MCP is off: a Skill stays available when its
+  // connector is off, because the four other mathematics Skills work without it.
+  const mcpOff = resolveSpecialistCapabilities(mathematician, inherited, {
+    installedConnectorIds: new Set(["pubmed", "stevin"]),
+    installedSkillIds,
+    plugins: { mcp: { enabled: false } },
+  });
+  assert.deepEqual(mcpOff.connectorIds, [], "the MCP master switch clears the Stevin source");
+  assert.deepEqual(mcpOff.skillIds, bothSkills, "Skills survive the MCP master switch");
+
+  const sourceOff = resolveSpecialistCapabilities(mathematician, inherited, {
+    installedConnectorIds: new Set(["pubmed", "stevin"]),
+    installedSkillIds,
+    plugins: { "connector.stevin": { enabled: false } },
+  });
+  assert.deepEqual(sourceOff.connectorIds, ["pubmed"], "a globally disabled source is not granted to the role");
+  assert.deepEqual(sourceOff.skillIds, bothSkills, "the Skills stay mounted when their connector is off");
+
+  // With the source on, the role adds it beside the Session's own connectors.
+  const mounted = resolveSpecialistCapabilities(mathematician, { connectorIds: [], skillIds: [] }, {
+    installedConnectorIds: new Set(["stevin"]),
+    installedSkillIds,
+  });
+  assert.deepEqual(mounted.connectorIds, ["stevin"]);
+  assert.deepEqual(mounted.skillIds, ["derivation-planning", "stevin-mathematics"]);
+
+  // The Skills switch is separate, and still switches them off.
+  const skillsOff = resolveSpecialistCapabilities(mathematician, inherited, { installedSkillIds, skillsEnabled: false });
+  assert.deepEqual(skillsOff.skillIds, []);
 });
 
 test("computeSettingsSnapshot rejects a session whose effective model was deleted", async (context) => {

@@ -157,7 +157,51 @@ The version-package routes are read-only: the package is resolved from the hash 
 
 Use schema and route handlers as the exact request/response authority.
 
-## 10. When modifying this subsystem
+## 10. Bundled mathematics Skills and the Stevin pin
+
+Five Skills — `derivation-planning`, `adversarial-review`, `verbatim-citation`, `claim-testing`
+and `stevin-mathematics` — restate the method of the agents of the
+[Stevin](https://github.com/ThinkFlowLab/stevin) workspace (Apache-2.0). They are ordinary
+bundled Skills: registered in `BUNDLED_SKILL_IDS` and `BUILT_IN_VERSIONS`, seeded read-only like
+the rest, and enabled by default (they are absent from `DEFAULT_DISABLED_BUNDLED_SKILL_IDS`).
+
+Three things carry the pin, and a change moves them together:
+
+- each `skills/<id>/SKILL.md` frontmatter records `license: Apache-2.0` and
+  `metadata: {source, commit}`, the exact Stevin commit whose prose it was read at;
+- `STEVIN_MATHEMATICS_SKILLS` in `packages/specialist/src/bundled-skills.ts` holds the same
+  source and commit;
+- `scripts/check-builtin-skills.ts` (`pnpm skills:check`, part of `pnpm docs:check`) and
+  `packages/specialist/src/mathematics-skills.test.ts` compare every package against it.
+
+The prose is the deliverable, so neither check reads it. They check what a reader can verify: the
+frontmatter, and that every `references/` file a SKILL.md links exists and is not empty.
+
+### Updating the mathematics Skills when Stevin's prompts change
+
+1. Read the new prompts at a real Stevin commit: `agents/prompts.py` (answers and attacks),
+   `agents/workspace.md` (the page, its marks and verbs) and `agents/skills/tutor.md` as needed.
+   Note the commit sha you read; never guess one.
+2. Rewrite the affected `SKILL.md` prose and its `references/` files, keeping the structure the
+   review can check: the four derivation labels, the enumerated attacks, quote plus locator plus
+   restatement plus second reading, and the machine-readable verdict.
+3. Set `metadata.commit` in all five SKILL.md files and `STEVIN_MATHEMATICS_SKILLS.commit` to the
+   new sha, and raise `metadata.version` together with `BUILT_IN_VERSIONS` when the prose changes.
+4. Run `pnpm skills:check`, `pnpm docs:check`, `pnpm --filter @sciencediscovery/specialist test`
+   and `pnpm ci:ut`.
+5. Say in the pull request which Stevin commit the prose was read at and what changed upstream.
+
+### Multi-Skill built-in Specialists
+
+`validateBuiltinSpecialistSkills` keeps the one-Skill rule: a built-in Specialist mounts the one
+Skill named after it, or the one named by its entry in `BUILTIN_SPECIALIST_SKILL_ALIASES`. A role
+whose method is a set of Skills must be listed in `BUILTIN_SPECIALIST_SKILL_SETS`;
+`builtin-mathematician` is the only entry, mounting `derivation-planning` and
+`stevin-mathematics` plus the `stevin` connector. An unlisted role with two Skills fails
+validation, and `builtin-mathematician` is the check's positive and negative case in
+`packages/specialist/src/builtins.test.ts`.
+
+## 11. When modifying this subsystem
 
 Check:
 
@@ -167,6 +211,8 @@ Check:
 - built-in proposal read-only rule;
 - runtime freezing to concrete version/content hash;
 - Skill plugin context/tool behavior remains aligned with selection;
+- a bundled mathematics Skill keeps its pinned Stevin commit, and a built-in Specialist whose
+  method is a set has its entry in `BUILTIN_SPECIALIST_SKILL_SETS`;
 - API/UI changes include tests.
 
 ## Related docs
