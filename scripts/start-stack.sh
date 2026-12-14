@@ -324,15 +324,57 @@ stack_lockfile_mutex=""
 # dirtied. A mkdir lock is portable (macOS has no flock) and its pid file lets a
 # waiter break the lock of a process that was killed outright. The .mjs twin
 # uses the same directory and pid file, so the two launchers exclude each other.
+
+# True when the process recorded in a lock directory's pid file is alive.
+# kill -0 fails with EPERM for a live process owned by another user, so fall
+# back to ps -p before declaring the owner dead.
+stack_lock_owner_is_alive() { # <pid>
+  local owner="$1"
+  kill -0 "$owner" 2>/dev/null && return 0
+  ps -p "$owner" >/dev/null 2>&1
+}
+
+# True when a mkdir lock directory (the mutex or its .reclaim guard) is
+# abandoned: its recorded owner is dead, or it has no pid file yet (creator
+# died between mkdir and write) and is older than a minute — the same one-minute
+# fallback the .mjs twin uses. A directory that no longer exists is not stale.
+stack_lockfile_mutex_is_stale() { # <mutex-or-reclaim-dir>
+  local dir="$1" owner
+  owner="$(cat "$dir/pid" 2>/dev/null || true)"
+  if [[ -n "$owner" ]]; then
+    ! stack_lock_owner_is_alive "$owner"
+    return $?
+  fi
+  [[ -d "$dir" && -z "$(find "$dir" -maxdepth 0 -mmin -1 2>/dev/null)" ]]
+}
+
+try_break_stale_stack_lockfile_mutex() { # <mutex-dir>
+  local dir="$1" reclaim="${1}.reclaim"
+  if ! mkdir "$reclaim" 2>/dev/null; then
+    # Judge another breaker by its recorded pid, not by age: an .mjs holder
+    # that is slow but alive must not be evicted, a dead one is cleared at once.
+    if stack_lockfile_mutex_is_stale "$reclaim"; then
+      rm -rf "$reclaim"
+    fi
+    return 1
+  fi
+  printf '%s\n' "$$" > "$reclaim/pid"
+  # Re-check inside .reclaim so a waiter that raced past the outer check
+  # cannot delete a fresh lock just created by the winner.
+  if stack_lockfile_mutex_is_stale "$dir"; then
+    rm -rf "$dir"
+    rm -rf "$reclaim"
+    return 0
+  fi
+  rm -rf "$reclaim"
+  return 1
+}
+
 acquire_stack_lockfile_mutex() { # <mutex-dir>
-  local dir="$1" waited=0 limit="${SCIENCE_STACK_LOCK_TIMEOUT_SECONDS:-900}" owner
+  local dir="$1" waited=0 limit="${SCIENCE_STACK_LOCK_TIMEOUT_SECONDS:-900}"
   until mkdir "$dir" 2>/dev/null; do
-    owner="$(cat "$dir/pid" 2>/dev/null || true)"
-    if [[ -n "$owner" ]]; then
-      if ! kill -0 "$owner" 2>/dev/null; then rm -rf "$dir"; continue; fi
-    elif [[ -d "$dir" && -z "$(find "$dir" -maxdepth 0 -mmin -1 2>/dev/null)" ]]; then
-      # No pid file and older than a minute: its creator died between mkdir and write.
-      rm -rf "$dir"; continue
+    if stack_lockfile_mutex_is_stale "$dir" && try_break_stale_stack_lockfile_mutex "$dir"; then
+      continue
     fi
     if (( waited >= limit )); then
       echo "ERROR: timed out waiting for another stack to finish syncing against $dir" >&2

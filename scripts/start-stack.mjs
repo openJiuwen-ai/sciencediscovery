@@ -22,7 +22,7 @@
 // stays usable, which is what the launcher (services/launcher) does too. The
 // bash entry point is left untouched for Linux/macOS and Docker users.
 
-import { existsSync, copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, copyFileSync, rmSync } from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -32,6 +32,9 @@ import {
   loadDotEnv, portAvailability, portOccupant, probeTcp, spawnService, killTree, venvPython, waitHealthy,
 } from "./lib/stack-platform.mjs";
 import { applyHyperbotConnectionEnv } from "./lib/hyperbot-connection.mjs";
+import {
+  acquireLockfileMutex, lockfileMutexIsStale, releaseLockfileMutex,
+} from "./lib/stack-lockfile-mutex.mjs";
 
 const scriptDir = fileURLToPath(new URL(".", import.meta.url));
 const repositoryRoot = resolve(scriptDir, "..");
@@ -390,56 +393,6 @@ let activeLockRestore = null;
 // the two launchers exclude each other too.
 const LOCKFILE_MUTEX_TIMEOUT_MS = Number(process.env.SCIENCE_STACK_LOCK_TIMEOUT_SECONDS || 900) * 1000;
 
-function lockfileMutexIsStale(dir) {
-  try {
-    const pid = Number.parseInt(readFileSync(join(dir, "pid"), "utf8"), 10);
-    if (Number.isInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, 0);
-        return false;
-      } catch (error) {
-        return error?.code !== "EPERM";
-      }
-    }
-  } catch {
-    // No pid file yet: its creator may be between mkdir and the write.
-  }
-  try {
-    return Date.now() - statSync(dir).mtimeMs > 10_000;
-  } catch {
-    return true;
-  }
-}
-
-async function acquireLockfileMutex(dir) {
-  const deadline = Date.now() + LOCKFILE_MUTEX_TIMEOUT_MS;
-  for (;;) {
-    try {
-      mkdirSync(dir);
-      writeFileSync(join(dir, "pid"), String(process.pid));
-      return;
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-    }
-    if (lockfileMutexIsStale(dir)) {
-      rmSync(dir, { recursive: true, force: true });
-      continue;
-    }
-    if (Date.now() > deadline) fail(`timed out waiting for another stack to finish syncing against ${dir}`);
-    await delay(500);
-  }
-}
-
-function releaseLockfileMutex(dir) {
-  try {
-    if (readFileSync(join(dir, "pid"), "utf8").trim() === String(process.pid)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  } catch {
-    // Already gone: nothing to release.
-  }
-}
-
 function restoreActiveLockfile() {
   const pending = activeLockRestore;
   if (!pending) return;
@@ -509,7 +462,7 @@ async function uvSyncProject(projectDir, envDir, { locked, extraArgs = [] }) {
     const lockfile = join(repositoryRoot, "uv.lock");
     const backup = join(repositoryRoot, "uv.lock.stack-backup");
     const mutex = join(repositoryRoot, "uv.lock.stack-lock");
-    await acquireLockfileMutex(mutex);
+    await acquireLockfileMutex(mutex, { timeoutMs: LOCKFILE_MUTEX_TIMEOUT_MS, onTimeout: fail });
     // Holding the mutex, any backup still on disk belongs to a dead run: put the
     // pristine lock back before snapshotting, or its dirt becomes the baseline.
     if (existsSync(backup)) {

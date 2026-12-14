@@ -14,11 +14,15 @@
 // described.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createTest } from "../test/support/tagged/compat.mjs";
+import {
+  LOCKFILE_MUTEX_STALE_MS, acquireLockfileMutex, lockfileMutexIsStale,
+  releaseLockfileMutex, tryBreakStaleLockfileMutex,
+} from "./lib/stack-lockfile-mutex.mjs";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"],
@@ -390,6 +394,22 @@ test("the official index variants sync --locked without touching the lockfile ba
 
 // Concurrent stacks in one checkout share the root uv.lock and its single backup
 // path. These pin the mutex that serializes the mirror backup/restore window.
+// A pid that bash itself can see as alive on every host. Windows Git Bash
+// numbers MSYS processes differently from Windows pids, so node's own
+// process.pid is not visible to the bash launcher's kill -0 / ps -p.
+function liveBashPid() {
+  const pid = Number.parseInt(
+    execFileSync("bash", ["-c", "sleep 30 >/dev/null 2>&1 & echo $!"], { encoding: "utf8" }).trim(),
+    10,
+  );
+  assert.ok(Number.isInteger(pid) && pid > 0, "could not start a live process for the bash launcher");
+  return pid;
+}
+
+function stopPid(pid) {
+  try { execFileSync("bash", ["-c", `kill ${pid} 2>/dev/null || true`]); } catch { /* already gone */ }
+}
+
 const syncCall = (root) => `uv_sync_project services/paper "${join(root, "envs", "paper")}" 1`;
 
 test("a backup left by a dead run is restored under the mutex instead of failing the next stack", () => {
@@ -475,8 +495,209 @@ printf 'end\\n' >> "$TRACE"
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("two stacks racing to take over a stale lock still serialize and leave the root lock pristine", async () => {
+  const root = fakeWorkspace();
+  try {
+    writeFileSync(join(root, "uv.lock"), "DIRTY-FROM-THE-DEAD-RUN\n");
+    writeFileSync(join(root, "uv.lock.stack-backup"), "PRISTINE\n");
+    mkdirSync(join(root, "uv.lock.stack-lock"));
+    writeFileSync(join(root, "uv.lock.stack-lock", "pid"), "2147483646\n");
+    writeFileSync(join(root, "bin", "uv"), `#!/usr/bin/env bash
+printf 'start\\n' >> "$TRACE"
+sleep 1
+printf 'REWRITTEN-BY-THE-MIRROR\\n' > "$REPO_ROOT/uv.lock"
+printf 'end\\n' >> "$TRACE"
+`, { mode: 0o755 });
+    const run = () => new Promise((resolveRun) => {
+      const script = [
+        "set -euo pipefail",
+        `repository_root="${root}"`,
+        uvSyncProjectSource(),
+        syncCall(root),
+        "echo SURVIVED",
+      ].join("\n");
+      const child = spawn("bash", ["-ec", script], {
+        cwd: root,
+        env: {
+          ...process.env,
+          PATH: `${join(root, "bin")}:${process.env.PATH}`,
+          SCIENCE_AGENT_PYPI_INDEX: "https://mirror.invalid/pypi/simple",
+          TRACE: join(root, "trace"),
+          REPO_ROOT: root,
+        },
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (chunk) => { out += chunk; });
+      child.stderr.on("data", (chunk) => { err += chunk; });
+      child.on("close", (code) => resolveRun({ code, out, err }));
+    });
+    const results = await Promise.all([run(), run()]);
+    for (const result of results) {
+      assert.equal(result.code, 0, `a stack died: ${result.err}`);
+      assert.match(result.out, /SURVIVED/);
+    }
+    assert.deepEqual(readFileSync(join(root, "trace"), "utf8").trim().split("\n"), ["start", "end", "start", "end"]);
+    assert.equal(readFileSync(join(root, "uv.lock"), "utf8"), "PRISTINE\n");
+    assert.ok(!existsSync(join(root, "uv.lock.stack-backup")), "the backup was left behind");
+    assert.ok(!existsSync(join(root, "uv.lock.stack-lock")), "the mutex was left behind");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the .mjs mutex treats a vanished lock as not stale and never breaks it", () => {
+  const root = mkdtempSync(join(tmpdir(), "sd-stack-lock-mjs-"));
+  try {
+    const missing = join(root, "uv.lock.stack-lock");
+    assert.equal(lockfileMutexIsStale(missing), false, "a missing lock directory was reported as stale");
+    assert.equal(tryBreakStaleLockfileMutex(missing), false, "a break acted on a lock directory that did not exist");
+    assert.ok(!existsSync(missing), "the break created the lock directory");
+    assert.ok(!existsSync(`${missing}.reclaim`), "the break left its .reclaim guard behind");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the .mjs mutex takes over a dead owner's lock and leaves a live owner's alone", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sd-stack-lock-mjs-"));
+  try {
+    const dir = join(root, "uv.lock.stack-lock");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "pid"), "2147483646\n");
+    assert.equal(lockfileMutexIsStale(dir), true);
+    assert.equal(tryBreakStaleLockfileMutex(dir), true);
+    assert.ok(!existsSync(dir), "the dead owner's lock survived the takeover");
+    assert.ok(!existsSync(`${dir}.reclaim`), "the .reclaim guard was left behind");
+
+    mkdirSync(dir);
+    writeFileSync(join(dir, "pid"), `${process.pid}\n`);
+    assert.equal(lockfileMutexIsStale(dir), false);
+    assert.equal(tryBreakStaleLockfileMutex(dir), false);
+    assert.ok(existsSync(dir), "a live owner's lock was removed");
+
+    // acquire/release against a stale lock is the executable twin of the bash
+    // takeover case: it replaces the dead pid and cleans up on release.
+    writeFileSync(join(dir, "pid"), "2147483646\n");
+    await acquireLockfileMutex(dir, { timeoutMs: 1000, retryDelayMs: 10 });
+    assert.equal(readFileSync(join(dir, "pid"), "utf8").trim(), String(process.pid));
+    releaseLockfileMutex(dir);
+    assert.ok(!existsSync(dir), "release left the mutex behind");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the .mjs mutex times out on a live owner without removing its lock", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sd-stack-lock-mjs-"));
+  try {
+    const dir = join(root, "uv.lock.stack-lock");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "pid"), `${process.pid}\n`);
+    await assert.rejects(
+      acquireLockfileMutex(dir, { timeoutMs: 50, retryDelayMs: 10 }),
+      /timed out waiting for another stack/,
+    );
+    assert.equal(readFileSync(join(dir, "pid"), "utf8").trim(), String(process.pid));
+    assert.ok(!existsSync(`${dir}.reclaim`), "the .reclaim guard was left behind");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an old .reclaim held by a live process is not evicted; a dead holder's is", () => {
+  const root = mkdtempSync(join(tmpdir(), "sd-stack-lock-mjs-"));
+  try {
+    const dir = join(root, "uv.lock.stack-lock");
+    const reclaim = `${dir}.reclaim`;
+    mkdirSync(dir);
+    writeFileSync(join(dir, "pid"), "2147483646\n");
+
+    mkdirSync(reclaim);
+    writeFileSync(join(reclaim, "pid"), `${process.pid}\n`);
+    const old = new Date(Date.now() - LOCKFILE_MUTEX_STALE_MS - 60_000);
+    utimesSync(reclaim, old, old);
+    assert.equal(tryBreakStaleLockfileMutex(dir), false);
+    assert.ok(existsSync(reclaim), "a live .reclaim holder was evicted purely because it was slow");
+    assert.ok(existsSync(dir), "the lock was removed while another breaker held .reclaim");
+
+    writeFileSync(join(reclaim, "pid"), "2147483646\n");
+    const fresh = new Date();
+    utimesSync(reclaim, fresh, fresh);
+    assert.equal(tryBreakStaleLockfileMutex(dir), false);
+    assert.ok(!existsSync(reclaim), "a dead .reclaim holder was not cleared");
+    assert.ok(existsSync(dir), "the lock was removed by the call that only cleared a dead .reclaim");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the bash launcher treats a ps-visible owner as alive when kill -0 is denied", () => {
+  const root = fakeWorkspace();
+  try {
+    writeFileSync(join(root, "bin", "ps"), `#!/usr/bin/env bash
+if [[ "$1" == "-p" && "$2" == "2147483646" ]]; then exit 0; fi
+exit 1
+`, { mode: 0o755 });
+    mkdirSync(join(root, "uv.lock.stack-lock"));
+    writeFileSync(join(root, "uv.lock.stack-lock", "pid"), "2147483646\n");
+    assert.throws(
+      () => runHarness(root, {
+        body: uvSyncProjectSource(),
+        call: syncCall(root),
+        extraEnv: { SCIENCE_STACK_LOCK_TIMEOUT_SECONDS: "1" },
+      }),
+      /timed out waiting for another stack/,
+      "kill -0 failed and the launcher declared the ps-visible owner dead",
+    );
+    assert.ok(!existsSync(join(root, "trace")), "uv ran without holding the mutex");
+    assert.ok(existsSync(join(root, "uv.lock.stack-lock")), "the live owner's mutex was removed");
+    assert.ok(!existsSync(join(root, "uv.lock.stack-lock.reclaim")), "the .reclaim guard was left behind");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the bash launcher does not evict an old .reclaim whose recorded owner is alive", () => {
+  const root = fakeWorkspace();
+  const owner = liveBashPid();
+  try {
+    const dir = join(root, "uv.lock.stack-lock");
+    const reclaim = `${dir}.reclaim`;
+    mkdirSync(dir);
+    writeFileSync(join(dir, "pid"), "2147483646\n");
+    mkdirSync(reclaim);
+    writeFileSync(join(reclaim, "pid"), `${owner}\n`);
+    const old = new Date(Date.now() - LOCKFILE_MUTEX_STALE_MS - 60_000);
+    utimesSync(reclaim, old, old);
+    assert.throws(
+      () => runHarness(root, {
+        body: uvSyncProjectSource(),
+        call: syncCall(root),
+        extraEnv: { SCIENCE_STACK_LOCK_TIMEOUT_SECONDS: "1" },
+      }),
+      /timed out waiting for another stack/,
+      "the launcher evicted a .reclaim held by a live process",
+    );
+    assert.ok(!existsSync(join(root, "trace")), "uv ran while another breaker held .reclaim");
+    assert.ok(existsSync(reclaim), "the live .reclaim holder was evicted");
+    assert.equal(readFileSync(join(reclaim, "pid"), "utf8").trim(), String(owner));
+    assert.ok(existsSync(dir), "the stale lock was removed while .reclaim was held");
+  } finally { stopPid(owner); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the bash launcher clears a .reclaim left by a dead breaker and still syncs", () => {
+  const root = fakeWorkspace();
+  try {
+    const dir = join(root, "uv.lock.stack-lock");
+    const reclaim = `${dir}.reclaim`;
+    mkdirSync(dir);
+    writeFileSync(join(dir, "pid"), "2147483646\n");
+    mkdirSync(reclaim);
+    writeFileSync(join(reclaim, "pid"), "2147483646\n");
+    const out = runHarness(root, {
+      body: uvSyncProjectSource(),
+      call: syncCall(root),
+      extraEnv: { SCIENCE_STACK_LOCK_TIMEOUT_SECONDS: "5" },
+    });
+    assert.match(out, /SURVIVED/);
+    assert.ok(!existsSync(reclaim), "the dead .reclaim was left behind");
+    assert.ok(!existsSync(dir), "the stale lock was not taken over");
+    assert.match(readFileSync(join(root, "trace"), "utf8"), /args=sync/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("the .mjs twin syncs against the root lock under the same mutex", () => {
   const source = readFileSync(join(repo, "scripts/start-stack.mjs"), "utf8");
+  const mutexModule = readFileSync(join(repo, "scripts/lib/stack-lockfile-mutex.mjs"), "utf8");
   assert.match(source, /const lockfile = join\(repositoryRoot, "uv\.lock"\);/);
   assert.match(source, /const mutex = join\(repositoryRoot, "uv\.lock\.stack-lock"\);/);
   assert.ok(
@@ -485,5 +706,7 @@ test("the .mjs twin syncs against the root lock under the same mutex", () => {
   );
   // Same directory name and pid file as the bash launcher, or they would not exclude each other.
   assert.match(readFileSync(join(repo, "scripts/start-stack.sh"), "utf8"), /uv\.lock\.stack-lock/);
-  assert.match(source, /acquireLockfileMutex\(mutex\)/);
+  assert.match(source, /acquireLockfileMutex\(mutex\b/);
+  assert.match(source, /from "\.\/lib\/stack-lockfile-mutex\.mjs"/);
+  assert.match(mutexModule, /function tryBreakStaleLockfileMutex\(dir\)/);
 });
