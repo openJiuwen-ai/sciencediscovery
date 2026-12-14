@@ -687,12 +687,12 @@ export function environmentPrefixBindArguments(prefixPath: string, writable = fa
   // both the stable tool path and its original absolute path; no parent is exposed.
   const flag = writable ? "--bind" : "--ro-bind";
   return [
+    // A venv only stores bin/python as a link; the base interpreter tree has to
+    // be reachable too or execve cannot follow it (#2252). Bind ancestors
+    // before the prefix so a nested pyenv-virtualenv prefix is not shadowed.
+    ...runtimeRoots.flatMap((root) => ["--ro-bind", root, root]),
     flag, prefixPath, "/opt/science-env",
     flag, prefixPath, prefixPath,
-    // A venv only stores bin/python as a link; the base interpreter tree has to
-    // be reachable too or execve cannot follow it (#2252). uv's alias directory
-    // and its resolved version can be two different trees.
-    ...runtimeRoots.flatMap((root) => ["--ro-bind", root, root]),
   ];
 }
 

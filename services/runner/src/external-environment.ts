@@ -14,7 +14,7 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, existsSync, readlinkSync, realpathSync } from "node:fs";
+import { constants, existsSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, posix, resolve, sep, win32 } from "node:path";
 import { promisify } from "node:util";
@@ -155,9 +155,32 @@ export function externalRuntimeRoots(interpreterPath: string, prefixPath: string
   } catch {
     // A missing or unreadable interpreter is reported by the probe itself.
   }
-  const linked = linkedRuntimeRoot(interpreterPath);
-  if (linked && !coveredRuntimeRoot(linked, prefixPath)) roots.add(linked);
+  for (const linked of [linkedRuntimeRoot(interpreterPath), ...pyvenvRuntimeRoots(prefixPath)]) {
+    if (linked && !coveredRuntimeRoot(linked, prefixPath)) roots.add(linked);
+  }
   return [...roots];
+}
+
+/**
+ * The base a venv records in `pyvenv.cfg`. A `--copies` venv has a regular
+ * file at `bin/python`, so there is no link to follow; `home` and
+ * `executable` still name the base, and they also give uv's alias without
+ * relying on the link chain.
+ */
+function pyvenvRuntimeRoots(prefixPath: string): string[] {
+  let config: string;
+  try {
+    config = readFileSync(resolve(prefixPath, "pyvenv.cfg"), "utf8");
+  } catch {
+    return [];
+  }
+  const value = (name: string) => config.match(new RegExp(`^${name}\\s*=\\s*(.+)$`, "mu"))?.[1]?.trim();
+  const roots: string[] = [];
+  const home = value("home");
+  if (home) roots.push(dirname(home));
+  const executable = value("executable");
+  if (executable) roots.push(dirname(dirname(executable)));
+  return roots;
 }
 
 function linkedRuntimeRoot(interpreterPath: string): string | undefined {
@@ -181,7 +204,9 @@ function runtimeRootFrom(root: string, prefixPath: string): string | undefined {
 
 function coveredRuntimeRoot(root: string, prefixPath: string): boolean {
   if (!root || root === "/") return true;
-  if (root === prefixPath || root.startsWith(prefixPath + sep) || prefixPath.startsWith(root + sep)) return true;
+  // A root that merely contains the prefix is not covered: the ancestors of a
+  // pyenv-virtualenv prefix are exactly the tree its link points into.
+  if (root === prefixPath || root.startsWith(prefixPath + sep)) return true;
   // Already mounted as /usr, or read by the macOS profile.
   for (const covered of ["/usr", "/bin", "/opt/homebrew", "/System", "/Library"]) {
     if (root === covered || root.startsWith(covered + sep)) return true;
@@ -623,8 +648,8 @@ async function probeInSandbox(
     "--proc", "/proc",
     "--dev", "/dev",
     "--tmpfs", "/tmp",
-    "--ro-bind", location.prefixPath, location.prefixPath,
     ...runtimeRoots.flatMap((root) => ["--ro-bind", root, root]),
+    "--ro-bind", location.prefixPath, location.prefixPath,
     "--chdir", "/tmp",
     "--clearenv",
     "--setenv", "PATH", path,

@@ -254,6 +254,51 @@ test("a uv-style alias directory and its resolved runtime are both reachable", a
   assert.equal(result.pythonVersion, "3.12.13");
 });
 
+test("a pyenv-virtualenv nested under its base mounts the ancestor before the prefix", async (context) => {
+  const root = await mkdtemp(resolve(tmpdir(), "external-nested-"));
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const base = resolve(root, "versions", "3.12.13");
+  await mkdir(resolve(base, "bin"), { recursive: true });
+  const basePython = resolve(base, "bin", "python3.12");
+  await writeFile(basePython, fakeInterpreter("3.12.13"));
+  await chmod(basePython, 0o755);
+  const prefix = resolve(base, "envs", "myenv");
+  await mkdir(resolve(prefix, "bin"), { recursive: true });
+  await writeFile(resolve(prefix, "pyvenv.cfg"), `home = ${resolve(base, "bin")}\n`);
+  const interpreter = resolve(prefix, "bin", "python");
+  await symlink(basePython, interpreter);
+
+  assert.ok(externalRuntimeRoots(interpreter, prefix).includes(base));
+  const result = await probeExternalEnvironment(prefix, {
+    bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
+    platform: "linux",
+  });
+  assert.equal(result.status, "valid", result.error ?? "");
+});
+
+test("a --copies venv uses pyvenv.cfg to reach the base it has no link to", async (context) => {
+  const root = await mkdtemp(resolve(tmpdir(), "external-copies-"));
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const base = resolve(root, "base-runtime");
+  await mkdir(resolve(base, "bin"), { recursive: true });
+  const basePython = resolve(base, "bin", "python3.12");
+  await writeFile(basePython, fakeInterpreter("3.12.13"));
+  await chmod(basePython, 0o755);
+  const prefix = resolve(root, "envs", "copies");
+  await mkdir(resolve(prefix, "bin"), { recursive: true });
+  const interpreter = resolve(prefix, "bin", "python");
+  await writeFile(interpreter, fakeInterpreter("3.12.13"));
+  await chmod(interpreter, 0o755);
+  await writeFile(resolve(prefix, "pyvenv.cfg"), `home = ${resolve(base, "bin")}\nexecutable = ${basePython}\n`);
+
+  assert.deepEqual(externalRuntimeRoots(interpreter, prefix), [base]);
+  const result = await probeExternalEnvironment(prefix, {
+    bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
+    platform: "linux",
+  });
+  assert.equal(result.status, "valid", result.error ?? "");
+});
+
 test("provenance id is stable for one interpreter and changes with its version or packages", () => {
   const first = externalEnvironmentProvenanceId("/env/bin/python", "3.12.4", "linux", "x86_64", [{ name: "numpy", version: "1.26.0" }]);
   const same = externalEnvironmentProvenanceId("/env/bin/python", "3.12.4", "linux", "x86_64", [{ name: "numpy", version: "1.26.0" }]);
@@ -269,7 +314,7 @@ test("external runtimes are mounted read-only even when installs are authorized"
   assert.deepEqual(environmentPrefixBindArguments("/env"), ["--ro-bind", "/env", "/opt/science-env", "--ro-bind", "/env", "/env"]);
   assert.deepEqual(environmentPrefixBindArguments("/env", false), ["--ro-bind", "/env", "/opt/science-env", "--ro-bind", "/env", "/env"]);
   assert.deepEqual(environmentPrefixBindArguments("/env", false, ["/base"]), [
-    "--ro-bind", "/env", "/opt/science-env", "--ro-bind", "/env", "/env", "--ro-bind", "/base", "/base",
+    "--ro-bind", "/base", "/base", "--ro-bind", "/env", "/opt/science-env", "--ro-bind", "/env", "/env",
   ]);
 });
 
@@ -293,7 +338,9 @@ test("the runtime a venv interpreter links into is mounted read-only", async (co
   const insidePrefix = resolve(prefix, "bin", "python3");
   await writeFile(insidePrefix, fakeInterpreter("3.12.4"));
   await chmod(insidePrefix, 0o755);
-  assert.equal(externalRuntimeRoot(insidePrefix, prefix), undefined);
+  // A venv keeps its base in pyvenv.cfg even when bin/python is a copy inside
+  // the prefix (--copies), so the base is still required.
+  assert.equal(externalRuntimeRoot(insidePrefix, prefix), base);
 
   const result = await probeExternalEnvironment(prefix, {
     bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
