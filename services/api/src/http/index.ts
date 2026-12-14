@@ -6034,7 +6034,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         && (requestPath.endsWith("/environments/validate-external")
           || requestPath.endsWith("/authorization")
           || (request.method === "POST" && /^\/api\/environments(?:\/[^/]+\/(?:install|uninstall))?$/.test(requestPath))
-          || (request.method === "DELETE" && /^\/api\/environments\/[^/]+$/.test(requestPath)))) {
+          || (request.method === "POST" && /^\/api\/(?:runners|remote-hosts)\/[^/]+\/environments(?:\/[^/]+\/(?:install|uninstall))?$/.test(requestPath))
+          || (request.method === "DELETE" && /^\/api\/environments\/[^/]+$/.test(requestPath))
+          || (request.method === "DELETE" && /^\/api\/(?:runners|remote-hosts)\/[^/]+\/environments\/[^/]+$/.test(requestPath)))) {
         sendError(response, error.statusCode, message);
       }
       // A path segment that is not valid percent-encoding is the caller's own

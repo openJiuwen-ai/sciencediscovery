@@ -1275,7 +1275,7 @@ async function externalEnvironmentFixture(context: { after: (callback: () => Pro
     "  *\"fail-pip\"*) echo \"pip broke\" >&2; exit 1 ;;",
     `  *"-m pip"*) printf '%s\\n' "$*" >> ${JSON.stringify(resolve(root, "interpreter.log"))}; env >> ${JSON.stringify(resolve(root, "pip-env.log"))}; exit 0 ;;`,
     "  *\"print('ok')\"*) echo ok ;;",
-    `  *) if [ -n "$SCIENCE_AGENT_RUNNER_TOKEN" ]; then env >> ${JSON.stringify(resolve(root, "inventory-env.log"))}; fi; printf '%s\\n' '${JSON.stringify({
+    `  *) if [ -e ${JSON.stringify(resolve(root, "inventory-fail"))} ]; then echo "inventory broke" >&2; exit 1; fi; if [ -n "$SCIENCE_AGENT_RUNNER_TOKEN" ]; then env >> ${JSON.stringify(resolve(root, "inventory-env.log"))}; fi; printf '%s\\n' '${JSON.stringify({
       version,
       platform: "linux",
       machine: "x86_64",
@@ -1483,6 +1483,24 @@ test("a failed external pip install records an audit entry with the error", asyn
   const audit = store.getEnvironment(environment.id)?.external?.installAudit?.at(-1);
   assert.deepEqual(audit?.packages, ["fail-pip"]);
   assert.match(audit?.error ?? "", /pip broke/u);
+  assert.deepEqual(audit?.after, []);
+});
+
+test("a post-install inventory failure has its own code", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  await writeFile(resolve(fixture.root, "inventory-fail"), "");
+
+  await assert.rejects(
+    () => store.install(environment.id, ["numpy"], undefined, "pip"),
+    { code: "ENVIRONMENT_INVENTORY_FAILED" },
+  );
+  const audit = store.getEnvironment(environment.id)?.external?.installAudit?.at(-1);
+  assert.deepEqual(audit?.packages, ["numpy"]);
+  assert.match(audit?.error ?? "", /inventory broke/u);
   assert.deepEqual(audit?.after, []);
 });
 

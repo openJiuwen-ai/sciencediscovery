@@ -1143,7 +1143,7 @@ export class EnvironmentStore {
       }].slice(-20);
       environment.updatedAt = new Date().toISOString();
       await this.saveExternalEnvironments();
-      throw new CodedEnvironmentError(error instanceof Error ? error.message : String(error), "ENVIRONMENT_INSTALL_FAILED");
+      throw new CodedEnvironmentError(error instanceof Error ? error.message : String(error), "ENVIRONMENT_INVENTORY_FAILED");
     }
     details.architecture = inventory.architecture;
     details.pythonVersion = inventory.pythonVersion;
