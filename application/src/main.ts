@@ -14,6 +14,7 @@ import { createConnection, createServer } from "node:net";
 import { dirname, isAbsolute, join, basename, relative, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { bootstrapPackaged, buildIdentity, needsUnpack, packagedEnv, packagedPaths, readBuildManifest, type PackagedPaths } from "./bootstrap.ts";
+import { startupFailureCopy } from "./startup-failure.ts";
 import { healthUrl, resolveDataDir, resolveRepoRoot, tokenFilePath, uiUrl, usesJiuwenAdapter } from "./config.ts";
 import {
   darwinRoleMenu, IS_DARWIN, shellLogDirFor, shouldInstallRoleMenu, shouldQuitOnAllWindowsClosed, wantsTray,
@@ -573,6 +574,26 @@ function estimateText(sec: number): string {
   return `约还需 ${Math.round(sec / 60)} 分钟`;
 }
 
+/** Log a startup failure and, unless we are quitting, put it on the loading
+ *  page as an error stage with a bounded reason and the existing retry /
+ *  open-logs entries. Shared by startupFlow and the whenReady chain so a
+ *  rejection can no longer reach only the console (Issue #2506). */
+async function surfaceStartupFailure(err: unknown): Promise<void> {
+  const failure = startupFailureCopy(err);
+  for (const line of failure.detailLines) log(`startup failed: ${line}`);
+  if (quitConfirmed) return;
+  // showLoading starts an async loadFile; wait for the fresh loading page to
+  // register its listener before pushing the error, or the stage is sent to
+  // the outgoing document and dropped — leaving no failure reason or retry.
+  try {
+    await showLoading();
+  } catch {
+    // loadFile rejects if the loading page itself fails to load; still push
+    // the stage below.
+  }
+  pushStage("error", failure.summary);
+}
+
 /**
  * Wrap a log sink so stack/bootstrap output lines both log (console) and drive
  * the loading page's stage text. Pure parsing lives in loading-stage.ts.
@@ -1083,6 +1104,20 @@ let startupFlowInFlight = false;
 let startupFlowEnteredAt: number | null = null;
 
 async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
+  // Catch the WHOLE body: a frozen-payload integrity failure throws out of
+  // bootstrapPackaged (fail-closed — nothing spawns), and without this catch
+  // it rejected every caller below with no shell.log line and no error stage,
+  // leaving the loading page on "正在连接后端…" forever (Issue #2506). One
+  // catch here also covers the recovery restart, the retry IPC, the wizard
+  // confirm and the daily whenReady boot, since they all await this function.
+  try {
+    await startupFlowBody(proxyEnv);
+  } catch (err) {
+    await surfaceStartupFailure(err);
+  }
+}
+
+async function startupFlowBody(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
   // [perf base fix] stamp the moment the startup work actually begins; the
   // wizard park-time before this moment is user think-time, not startup.
   startupFlowEnteredAt ??= Date.now();
@@ -2632,6 +2667,11 @@ void app.whenReady().then(async () => {
   }
 
   app.on("activate", () => openMainWindow());
+}).catch((err) => {
+  // The ready chain is the outermost async entry point: without this catch a
+  // throw here rejected into the void (no shell.log, no stage). startupFlow
+  // handles its own failure; this covers everything else on the chain.
+  void surfaceStartupFailure(err);
 });
 
 app.on("window-all-closed", () => {

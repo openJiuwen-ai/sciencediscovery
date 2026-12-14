@@ -1405,3 +1405,59 @@ test("[F11] a packaged payload with a manifest unpacks (the fixture contract is 
   assert.ok(!lines.some((l) => l.includes("frozen payload integrity check FAILED")),
     "no integrity failure may be reported for a valid manifest; got: " + JSON.stringify(lines));
 });
+
+// --- [Issue #2506] integrity failures carry the structured problem list -------
+//
+// The loading page cannot show what disagrees with the manifest if the only
+// channel is a sentence naming problems[0].kind + problems[0].path. This drives
+// the real packaged entry point with a drifted payload (one resized file, one
+// deleted file) and pins the error shape main.ts consumes: count, per-file
+// path/kind, and the expected/actual size for the resize.
+
+test("[#2506] an integrity failure throws FrozenPayloadIntegrityError with path/expected/actual", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-2506-integrity-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resources = await makePayloadFixture(root, 4, 4);
+  const staging = join(resources, "envs-template", "frozen", "sd-services", "sd-services");
+  const resized = join(staging, "services", "_internal", "domain.cpython-312.pyc");
+  const deleted = join(staging, "services", "sandbox.cpython-312.pyc");
+  await mkdir(dirname(resized), { recursive: true });
+  await writeFile(resized, "0123456789", "utf8");
+  await writeFile(deleted, "abcdef", "utf8");
+  await writeFrozenFixtureManifest(resources);
+  // The field shape: AV rewrite / partial extraction / manual hotfix. The
+  // manifest above is valid by construction, so these two edits are the only
+  // drift the verify can report.
+  await writeFile(resized, "0123456789ABCDE", "utf8");
+  await rm(deleted);
+
+  const dataDir = join(root, "data");
+  const lines: string[] = [];
+  let caught: unknown;
+  try {
+    await bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l));
+  } catch (err) {
+    caught = err;
+  }
+
+  assert.ok(caught instanceof Error, "a broken payload must still fail closed");
+  assert.equal((caught as Error).name, "FrozenPayloadIntegrityError");
+  assert.match((caught as Error).message, /reinstall ScienceDiscovery/);
+  const problems = (caught as { problems?: Array<{ path: string; kind: string; expected?: number | string; actual?: number | string }> }).problems;
+  assert.ok(Array.isArray(problems), "the thrown error must carry the structured problem list");
+  assert.equal(problems.length, 2, "both drifted files must be reported, not only the first");
+  const byPath = new Map(problems.map((problem) => [problem.path, problem]));
+  const resizedProblem = byPath.get("sd-services/services/_internal/domain.cpython-312.pyc");
+  const deletedProblem = byPath.get("sd-services/services/sandbox.cpython-312.pyc");
+  assert.ok(resizedProblem, "the resized file must be named by its manifest path");
+  assert.equal(resizedProblem.kind, "size");
+  assert.equal(resizedProblem.expected, 10, "expected size must come from the manifest");
+  assert.equal(resizedProblem.actual, 15, "actual size must come from the installed file");
+  assert.ok(deletedProblem, "the deleted file must be named by its manifest path");
+  assert.equal(deletedProblem.kind, "missing");
+  // Nothing was unpacked or spawned from a payload that failed the gate.
+  assert.equal(existsSync(join(dataDir, "envs")), false,
+    "a failed integrity gate must keep the fail-closed order (no unpack)");
+  assert.ok(lines.some((l) => l.includes("frozen integrity: FAILED")),
+    "the verify verdict must still reach the bootstrap log; got: " + JSON.stringify(lines));
+});

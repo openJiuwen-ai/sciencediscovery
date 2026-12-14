@@ -27,6 +27,7 @@ import { payloadCompileEnv, unpackedBytecodeVerdict } from "../scripts/lib/pyc-b
 // @ts-expect-error — plain .mjs helper shared with scripts/start-stack.mjs (no .d.mts in scope)
 import { loadHyperbotConnectionEnv } from "../../scripts/lib/hyperbot-connection.mjs";
 import { CURRENT_SHELL_PLATFORM, pythonMinorFromPyvenvCfg, venvLayoutFor, type ShellPlatform, type VenvLayout } from "./shell-platform.ts";
+import { FrozenPayloadIntegrityError } from "./startup-failure.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -923,11 +924,12 @@ export async function bootstrapPackaged(
       requireManifest: true,
     });
     if (!verdict.ok) {
-      // Hard error: a broken frozen rail cannot be worked around.
-      throw new Error(
-        `frozen payload integrity check FAILED: ${verdict.problems[0]?.kind} ${verdict.problems[0]?.path}`
-        + ` (${verdict.problems.length} problem${verdict.problems.length === 1 ? "" : "s"}); reinstall ScienceDiscovery.`,
-      );
+      // Hard error: a broken frozen rail cannot be worked around (fail-closed:
+      // no spawn happens below). The structured error carries every problem so
+      // main.ts can log the expected/actual detail to shell.log and show a
+      // bounded summary on the loading page instead of leaving it waiting
+      // forever (Issue #2506).
+      throw new FrozenPayloadIntegrityError(verdict.problems);
     }
   }
 
