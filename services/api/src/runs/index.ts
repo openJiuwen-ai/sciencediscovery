@@ -3997,16 +3997,37 @@ export async function steerSessionRun(
   if (inbox === undefined) {
     throw new ApiStatusError(409, "This run's backend cannot be steered", "STEER_NOT_ACCEPTED", { reason: "unsupported_backend" });
   }
+  if (inbox.isClosed()) {
+    throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
+  }
+  const refusal = inbox.acceptance(content);
+  if (refusal !== undefined) {
+    throw new ApiStatusError(409, refusal === "too_many"
+      ? "This run has reached its steer count"
+      : "This run's steer budget is full", "STEER_NOT_ACCEPTED", { reason: refusal });
+  }
   const persisted = await store.appendMessage(sessionId, "user", content, undefined, undefined, undefined, "steer", undefined, undefined, runId);
   if (!inbox.push(persisted)) {
-    // The run ended while the message was being written. Keep it as the record
-    // of the attempt, but do not claim a model request carried it; the client
-    // queues the same words from this refusal.
+    // The run ended (or its budget filled) while the message was being written.
+    // Keep it as the record of the attempt, but do not claim a model request
+    // carried it; the client queues the same words from this refusal.
     await store.markSteerRejected(sessionId, persisted.id);
     throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
   }
   if (!inbox.isClosed()) {
-    await publishRunEvent(store, sessionId, runId, { message: persisted, type: "run.steered" });
+    try {
+      await publishRunEvent(store, sessionId, runId, { message: persisted, type: "run.steered" });
+    } catch (steerError) {
+      // The message is already persisted and in the live inbox, so the next
+      // model request will carry it. A missing live frame is recoverable from
+      // the transcript; reporting 500 would invite a duplicate retry.
+      runLog.warn("run_steered_unpublished", {
+        errorMessage: shortErrorMessage(runFailureMessage(steerError)),
+        messageId: persisted.id,
+        runId,
+        sessionId,
+      });
+    }
   }
   return persisted;
 }
