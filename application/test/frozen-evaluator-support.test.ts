@@ -38,6 +38,24 @@ const MANIFEST = join(APP, "scripts", "freeze", "services-packages.json");
 const REPO = join(APP, "..");
 const SOURCE = join(REPO, "services", "evolve", "src", "sciencediscovery_evolve", "evaluator_support.py");
 
+/** The same text with every line ending collapsed to `\n`. A multi-line regex
+ * is written against `\n`, but the bytes on disk are not: Git for Windows
+ * checks out a file with no `eol` rule in .gitattributes as CRLF, and
+ * .gitattributes has no `*.spec` rule (only *.sh/*.bash/*.patch/*.yml/*.yaml).
+ * Package run 49197403450 lost the Windows desktop installer to exactly that,
+ * so the spec assertions below must not observe the checkout's line endings.
+ * Same precedent as mac-keychain-lock.test.ts's `uncommented()`. */
+function normalizeEol(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+/** A packaging text file, read the one way the assertions below accept it:
+ * `path` defaults to the shipped spec, and the CRLF regression case passes a
+ * temp copy through this same function so it guards the real read path. */
+function readSpecText(path = SPEC): string {
+  return normalizeEol(readFileSync(path, "utf8"));
+}
+
 const src = readFileSync(ENTRY, "utf8");
 
 /** Interpreter probe, same order every python-spawning test in this repo uses:
@@ -407,8 +425,17 @@ test("unfrozen dispatch ignores SD_EXEC_TREE: the bare-checkout command always c
 // 5. the spec ships that file as data, and nothing was widened
 // ---------------------------------------------------------------------------
 
+/** Property 1 of the manifest-driven sweep: collect_submodules still runs once
+ * per selected package, with the empty-collection check in the SAME loop, so
+ * no package can silently drop out of the PYZ. One constant because two cases
+ * assert it -- the shipped spec and the CRLF checkout regression -- so they
+ * cannot drift apart. Written against `\n`: both cases read through
+ * readSpecText(), never the raw checkout bytes. */
+const SELECTED_PACKAGE_SWEEP =
+  /for _pkg in _selected_packages:\n\s*pkg = _pkg\["module"\]\n\s*mods = collect_submodules\(pkg\)\n\s*if not mods:/;
+
 test("sd-services.spec stages evaluator_support.py under sciencediscovery_evolve", () => {
-  const spec = readFileSync(SPEC, "utf8");
+  const spec = readSpecText();
   assert.match(
     spec,
     /"services",\s*"evolve",\s*"src",\s*"sciencediscovery_evolve",\s*"evaluator_support\.py"/,
@@ -448,7 +475,7 @@ test("sd-services.spec stages evaluator_support.py under sciencediscovery_evolve
   // package can silently drop out of the PYZ.
   assert.match(
     spec,
-    /for _pkg in _selected_packages:\n\s*pkg = _pkg\["module"\]\n\s*mods = collect_submodules\(pkg\)\n\s*if not mods:/,
+    SELECTED_PACKAGE_SWEEP,
     "each selected package must still get its own collect_submodules sweep with the empty check in the same loop",
   );
   // Property 2: a package that yields zero modules still aborts the freeze
@@ -457,5 +484,34 @@ test("sd-services.spec stages evaluator_support.py under sciencediscovery_evolve
     spec,
     /raise SystemExit\(f"SD-D3: collect_submodules\(/,
     "an empty collect_submodules sweep must still abort the freeze (W13), never build a hollow exe",
+  );
+});
+
+test("the four-line package sweep assertion holds for a CRLF checkout of the spec", (t) => {
+  // The Windows desktop installer (`pnpm --dir application test`) checks the
+  // spec out with CRLF, so the bytes there are `_selected_packages:\r\n` while
+  // the pattern above is written against `\n`. The assertion is about what the
+  // spec says, not how the checkout stores it, so a CRLF copy has to satisfy
+  // it. This case runs the temp copy through readSpecText(), i.e. the exact
+  // read path the shipped spec uses -- dropping the normalization there makes
+  // this case fail, which is what makes it a guard and not a mirror.
+  const lf = normalizeEol(readFileSync(SPEC, "utf8"));
+  const crlf = lf.replace(/\n/g, "\r\n");
+  assert.match(crlf, /_selected_packages:\r\n/, "the fixture must be a real CRLF copy of the spec");
+  // The bytes the pre-fix `readFileSync(SPEC, "utf8")` handed to assert.match:
+  // they must not satisfy the pattern, or a CRLF checkout would pass for the
+  // wrong reason and this case would guard nothing. A pattern made CRLF
+  // tolerant instead of the read normalized would have to revisit this line.
+  assert.doesNotMatch(
+    crlf,
+    SELECTED_PACKAGE_SWEEP,
+    "the raw CRLF spec must reproduce the Windows failure, or this case cannot guard it",
+  );
+  const copy = join(scratch(t, "crlf-spec"), "sd-services.spec");
+  writeFileSync(copy, crlf);
+  assert.match(
+    readSpecText(copy),
+    SELECTED_PACKAGE_SWEEP,
+    "a CRLF checkout of sd-services.spec must satisfy the same four-line assertion (Git for Windows)",
   );
 });
