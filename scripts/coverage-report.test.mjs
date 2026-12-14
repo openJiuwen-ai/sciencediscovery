@@ -149,12 +149,13 @@ test("the aggregate is the group files concatenated, written in bounded chunks",
   try {
     await withOutput(async (output) => {
       const writes = [];
+      // The seam: production writes 4 MiB at a time, which no synthetic
+      // corpus reaches, so the test lowers the bound to observe it.
+      const chunkChars = 4096;
       const report = await buildCoverageReport({
         layers: [{ layer: "ut", input: ut, producer: "success" }],
         output,
-        // The seam: production writes 4 MiB at a time, which no synthetic
-        // corpus reaches, so the test lowers the bound to observe it.
-        chunkChars: 4096,
+        chunkChars,
         onWrite: ({ path, chars }) => writes.push({ path, chars }),
       });
       const groups = ["packages/cas", "services/api"];
@@ -180,9 +181,18 @@ test("the aggregate is the group files concatenated, written in bounded chunks",
       // largest single group, which itself already fits under the limit.
       const largestGroup = Math.max(...groupTexts.map((text) => text.length));
       assert.ok(aggregate.length > largestGroup, "the corpus is larger than any one group");
+      // Every aggregate character must travel through the bounded writer, so
+      // the writes for that exact path add up to the file and each stays within
+      // the bound. A join-based write bypasses `onWrite` entirely — the exact
+      // Nightly wall — so it would leave this file with no aggregate writes.
+      const aggregatePath = join(output, ".node.lcov");
+      const aggregateWrites = writes.filter((write) => write.path === aggregatePath);
+      assert.ok(aggregateWrites.length > 1, `expected several aggregate writes, got ${aggregateWrites.length}`);
+      assert.equal(aggregateWrites.reduce((sum, write) => sum + write.chars, 0), aggregate.length,
+        "the aggregate writes add up to the file");
       const lcovWrites = writes.filter(({ path }) => path.endsWith(".node.lcov"));
-      assert.ok(lcovWrites.length > 1, `expected several writes, got ${lcovWrites.length}`);
       for (const { path, chars } of lcovWrites) {
+        assert.ok(chars <= chunkChars, `${path}: wrote ${chars} characters, more than the ${chunkChars} chunk bound`);
         assert.ok(chars <= largestGroup, `${path}: wrote ${chars} characters, more than the largest group (${largestGroup})`);
       }
     });
