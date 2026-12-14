@@ -56,10 +56,15 @@ const VALIDATION_CODES = new Set([
  *  dispatched 403/EACCES is a failed dispatch, and must stay one (#2468 F2). */
 const DENIAL = /denied by (?:the )?user|user (?:has )?denied|user denied|permission request (?:was )?denied|approval denied|the user declined/i;
 
-/** Whether the payload says anything about an execution having happened. */
+/** Whether the payload says anything about an execution having happened.
+ *
+ *  `details` is `unknown` at the boundary, so it is narrowed before the `in`
+ *  checks: `in` throws on a primitive, which would fail the call instead of
+ *  classifying it (#2468 F11). A primitive carries no execution evidence. */
 const executionEvidence = (details: Json): boolean =>
-  details !== undefined && !("error" in details)
-  || (details !== undefined && ["executionId", "exitCode", "state", "outcome"].some((key) => key in details));
+  details !== undefined && typeof details === "object" && details !== null
+  && (!("error" in details)
+    || ["executionId", "exitCode", "state", "outcome"].some((key) => key in details));
 
 /** Where a call stopped, from the result the tool returned. */
 export function classifyToolDisposition(input: {
@@ -70,7 +75,7 @@ export function classifyToolDisposition(input: {
   /** The tool that answers Hyperbot's own discovery query. */
   discoveryTool?: string;
 }): ToolDispositionRecord {
-  const details = (input.details ?? undefined) as Json;
+  const details = (typeof input.details === "object" && input.details !== null ? input.details : undefined) as Json;
   const code = codeOf(details);
   const message = messageOf(details);
   const record = (disposition: ToolDisposition, reason?: string): ToolDispositionRecord => ({
@@ -82,7 +87,11 @@ export function classifyToolDisposition(input: {
   }
   // Structured admission evidence comes first: a result that reports its own
   // phase or dispatch state is never re-read through its message text (#2468 F2).
-  if (details?.error?.["phase"] === "permission" || code === "PERMISSION_DENIED" || code === "AUTHORIZATION_REVOKED") {
+  // `AUTHORIZATION_REVOKED` is only an admission refusal while nothing shows an
+  // execution: `failUnreadableResult` uses the same code for an *accepted*
+  // execution whose result cannot be read, and that call was dispatched (#2468 F12).
+  if (details?.error?.["phase"] === "permission" || code === "PERMISSION_DENIED"
+    || (code === "AUTHORIZATION_REVOKED" && !executionEvidence(details))) {
     return record("permission_rejected", message || code);
   }
   if (details?.error?.["phase"] === "validation" || (code !== undefined && VALIDATION_CODES.has(code))) {
