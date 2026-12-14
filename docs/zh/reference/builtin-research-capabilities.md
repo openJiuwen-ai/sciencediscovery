@@ -30,6 +30,7 @@
 | 自主研究与产物改进 | `idea-tree-team`、`evolve-design` | 准备 Idea Tree 输入、设计和发起产物演进 |
 | 结构与抗体工作流 | `structure-pocket-inspection`、`antibody-design` | 检查结构并组织抗体设计流程 |
 | 方法沉淀 | `skill-creator` | 起草可审核的 Skill 包 |
+| 数学推理 | `derivation-planning`、`adversarial-review`、`verbatim-citation`、`claim-testing`、`stevin-mathematics` | 以带标签的步骤作答、尝试击破答案、逐字引用并核对、用程序检验主张，并在挂载该来源时主持 Stevin 工作区页面 |
 
 Skill 是否安装或可用，不等于模型本次一定读取或执行。应以执行记录和最终产物为准。
 
@@ -45,8 +46,11 @@ Skill 是否安装或可用，不等于模型本次一定读取或执行。应�
 | `creative-material-design` | 提出材料候选方案 | 候选材料设计 |
 | `assessment-screener` | 按指定视角评价材料候选 | 分维度评价和验证建议 |
 | `insight-aggregator` | 比较多个评估结果 | 共识、分歧与改进洞察 |
+| `mathematician` | 以带标签的步骤推导答案、攻击它、用程序检验主张，并在挂载 `stevin` 来源时主持用户的 Stevin 工作区页面 | 标明已核查或未核查的带标签推导，以及 Stevin 页面记录给出的结论 |
 
 预置角色名称不代表专业资格，也不意味着多个角色提供独立科学验证。
+
+`stevin` 来源是另一项提案，默认关闭；没有它时 Mathematician 仍交付带标签的推导，并说明它未经核查。五个数学 Skill 不依赖该来源；来源关闭时 Skill 仍然保留。
 
 ## 审查结论的四种状态
 

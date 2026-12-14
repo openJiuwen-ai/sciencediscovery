@@ -20,6 +20,12 @@ export const BUNDLED_SKILL_IDS = [
   "science-research-team",
   "skill-creator",
   "structure-pocket-inspection",
+  // Mathematics-method Skills, restating the agents of the Stevin workspace.
+  "derivation-planning",
+  "adversarial-review",
+  "verbatim-citation",
+  "claim-testing",
+  "stevin-mathematics",
 ] as const;
 
 /** Legacy role packages remain loadable only after explicit enablement. */
@@ -54,4 +60,29 @@ export const BUILT_IN_VERSIONS: Record<(typeof BUNDLED_SKILL_IDS)[number], strin
   "science-research-team": "1.1.0",
   "skill-creator": "1.3.0",
   "structure-pocket-inspection": "1.0.0",
+  "derivation-planning": "1.0.0",
+  "adversarial-review": "1.0.0",
+  "verbatim-citation": "1.0.0",
+  "claim-testing": "1.0.0",
+  "stevin-mathematics": "1.0.0",
 };
+
+/**
+ * The mathematics-method Skills restate the agents of the Stevin workspace,
+ * which is Apache-2.0. Each package records that license and the exact commit
+ * whose prompts it was written against, so a reader can tell which upstream
+ * prose the method came from and when it was read. Bumping the commit is a
+ * change to the five SKILL.md files together (see the developer docs).
+ */
+export const STEVIN_MATHEMATICS_SKILLS = Object.freeze({
+  commit: "f94c95504267c89103d7775022bd070d45231c1d",
+  ids: Object.freeze([
+    "adversarial-review",
+    "claim-testing",
+    "derivation-planning",
+    "stevin-mathematics",
+    "verbatim-citation",
+  ] as const),
+  license: "Apache-2.0",
+  source: "https://github.com/ThinkFlowLab/stevin",
+});

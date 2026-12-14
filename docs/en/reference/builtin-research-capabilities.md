@@ -30,6 +30,7 @@ Bundled integration does not guarantee service availability, unrestricted downlo
 | Autonomous research and artifact improvement | `idea-tree-team`, `evolve-design` | Prepare Idea Tree inputs and design/launch artifact evolution |
 | Structures and antibody workflows | `structure-pocket-inspection`, `antibody-design` | Inspect structures and organize antibody-design workflows |
 | Reusable methods | `skill-creator` | Draft reviewable Skill packages |
+| Mathematical reasoning | `derivation-planning`, `adversarial-review`, `verbatim-citation`, `claim-testing`, `stevin-mathematics` | Answer as labelled steps, try to break an answer, cite a passage word for word, test a claim by program, and conduct a page of a Stevin workspace when that source is mounted |
 
 A Skill being installed or available does not mean the model used it in a particular run. Inspect execution records and outputs.
 
@@ -45,8 +46,13 @@ A Skill being installed or available does not mean the model used it in a partic
 | `creative-material-design` | Propose material candidates | Candidate material designs |
 | `assessment-screener` | Assess material candidates from specified perspectives | Dimension-level evaluation and verification notes |
 | `insight-aggregator` | Compare assessment results | Agreements, disagreements, and improvement insights |
+| `mathematician` | Derive an answer in labelled steps, attack it, test a claim by program, and conduct a page of the person's Stevin workspace when the `stevin` source is mounted | A labelled derivation marked checked or unchecked, and the record a Stevin page gives |
 
 Preset role names do not imply professional qualifications or independent scientific validation.
+
+The `stevin` source is a separate proposal and is off by default; without it the Mathematician
+delivers the labelled derivation and says it is unchecked. The five mathematics Skills work
+without it, and a Skill stays mounted when the connector it can use is off.
 
 ## The four review outcomes
 
