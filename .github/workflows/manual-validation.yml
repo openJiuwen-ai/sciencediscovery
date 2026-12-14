@@ -122,6 +122,7 @@ jobs:
       CI_ALLOW_REAL: "1"
       CI_PROFILE: l5
       CI_E2E_BACKEND: ${{ inputs.backend }}
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
       CI_REAL_SHARD: ${{ matrix.shard }}
       # Same filter as real-plan so workers apply before realShards (research-N on filtered list).
       CI_BIOMNI_CASE_FILTER: ${{ inputs.biomni-cases }}

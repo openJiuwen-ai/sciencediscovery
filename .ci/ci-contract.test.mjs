@@ -213,6 +213,107 @@ fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
   });
 }
 
+test("select-pypi-index picks official PyPI for hosted runners, probes domestic mirrors for self-hosted, and honors presets", async (t) => {
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(join(testRoot, "pypi-select-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const urls = JSON.parse(await readFile(join(defaultRepositoryRoot, "config", "external-urls.json"), "utf8"));
+  const official = urls.package_indexes.pypi_simple;
+  const tsinghua = urls.package_source_presets.tsinghua.pip_index;
+  const ustc = urls.package_source_presets.ustc.pip_index;
+  const huawei = urls.package_source_presets.huawei.pip_index;
+  const probeLog = join(root, "probes.log");
+  const githubEnv = join(root, "github.env");
+  const stubDir = join(root, "bin");
+  await mkdir(stubDir, { recursive: true });
+  await writeFile(join(stubDir, "curl"), `#!/usr/bin/env bash
+set -eu
+url="\${@: -1}"
+printf '%s\\n' "$url" >> "$PROBE_LOG"
+for bad in \${PROBE_UNREACHABLE:-}; do
+  case "$url" in
+    "$bad"*) exit 22 ;;
+  esac
+done
+exit 0
+`, { mode: 0o755 });
+
+  const runSelect = async (extraEnv) => {
+    await writeFile(probeLog, "");
+    await writeFile(githubEnv, "");
+    const res = spawnSync("bash", [join(defaultRepositoryRoot, ".ci/select-pypi-index.sh")], {
+      cwd: defaultRepositoryRoot,
+      env: {
+        ...process.env,
+        PATH: `${stubDir}:${process.env.PATH}`,
+        PROBE_LOG: probeLog,
+        GITHUB_ENV: githubEnv,
+        SCIENCE_AGENT_PYPI_INDEX: "",
+        CI_SELF_HOSTED: "false",
+        PROBE_UNREACHABLE: "",
+        ...extraEnv,
+      },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+    const probes = (await readFile(probeLog, "utf8")).trim().split("\n").filter(Boolean);
+    const envLines = (await readFile(githubEnv, "utf8")).trim().split("\n").filter(Boolean);
+    return { stdout: res.stdout.trim(), probes, envLines };
+  };
+
+  const preset = await runSelect({ SCIENCE_AGENT_PYPI_INDEX: "https://preset.example/simple", CI_SELF_HOSTED: "true" });
+  assert.equal(preset.stdout, "https://preset.example/simple");
+  assert.deepEqual(preset.probes, []);
+  assert.deepEqual(preset.envLines, ["SCIENCE_AGENT_PYPI_INDEX=https://preset.example/simple"]);
+
+  const hosted = await runSelect({ CI_SELF_HOSTED: "false" });
+  assert.equal(hosted.stdout, official);
+  assert.deepEqual(hosted.probes, []);
+  assert.deepEqual(hosted.envLines, [`SCIENCE_AGENT_PYPI_INDEX=${official}`]);
+
+  const selfHostedTuna = await runSelect({ CI_SELF_HOSTED: "true" });
+  assert.equal(selfHostedTuna.stdout, tsinghua);
+  assert.deepEqual(selfHostedTuna.probes, [`${tsinghua}/uv/`]);
+  assert.deepEqual(selfHostedTuna.envLines, [`SCIENCE_AGENT_PYPI_INDEX=${tsinghua}`]);
+
+  const selfHostedUstc = await runSelect({ CI_SELF_HOSTED: "true", PROBE_UNREACHABLE: tsinghua });
+  assert.equal(selfHostedUstc.stdout, ustc);
+  assert.deepEqual(selfHostedUstc.probes, [`${tsinghua}/uv/`, `${ustc}/uv/`]);
+
+  const selfHostedHuawei = await runSelect({ CI_SELF_HOSTED: "true", PROBE_UNREACHABLE: `${tsinghua} ${ustc}` });
+  assert.equal(selfHostedHuawei.stdout, huawei);
+  assert.deepEqual(selfHostedHuawei.probes, [`${tsinghua}/uv/`, `${ustc}/uv/`, `${huawei}/uv/`]);
+
+  const selfHostedOfficial = await runSelect({ CI_SELF_HOSTED: "true", PROBE_UNREACHABLE: `${tsinghua} ${ustc} ${huawei}` });
+  assert.equal(selfHostedOfficial.stdout, official);
+  assert.deepEqual(selfHostedOfficial.probes, [`${tsinghua}/uv/`, `${ustc}/uv/`, `${huawei}/uv/`, `${official}/uv/`]);
+
+  const selfHostedAllDown = await runSelect({ CI_SELF_HOSTED: "true", PROBE_UNREACHABLE: `${tsinghua} ${ustc} ${huawei} ${official}` });
+  assert.equal(selfHostedAllDown.stdout, official);
+});
+
+test("CI workflows set official PyPI for fixed hosted jobs and run select-pypi-index for routed jobs", async () => {
+  const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
+  const realE2e = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "real-e2e.yml"), "utf8");
+  const externalSt = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "external-st.yml"), "utf8");
+  const ciJobs = workflowJobs(ci);
+  const realJobs = workflowJobs(realE2e);
+  const extJobs = workflowJobs(externalSt);
+
+  for (const name of ["binary", "docker", "windows-desktop", "macos-desktop", "desktop-system", "st-real", "st-legacy"]) {
+    assert.match(ciJobs[name], /SCIENCE_AGENT_PYPI_INDEX:\s*https:\/\/pypi\.org\/simple/, `ci.yml:${name}`);
+  }
+  assert.match(extJobs["st-external"], /SCIENCE_AGENT_PYPI_INDEX:\s*https:\/\/pypi\.org\/simple/);
+
+  for (const name of ["ut", "st", "e2e"]) {
+    assert.match(ciJobs[name], /run:\s*bash \.ci\/select-pypi-index\.sh/, `ci.yml:${name}`);
+  }
+  for (const name of ["real-e2e", "desktop-real"]) {
+    assert.match(realJobs[name], /run:\s*bash \.ci\/select-pypi-index\.sh/, `real-e2e.yml:${name}`);
+  }
+});
+
 /** A structured clone of the real catalog that a test can then break. */
 function mutableCatalog() {
   return {

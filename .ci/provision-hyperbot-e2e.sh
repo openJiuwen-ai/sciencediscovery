@@ -31,5 +31,6 @@ ln -s "$checkout/packages" "$home/packages"
 
 venv_dir="$home/.venv"
 uv venv --python 3.12 "$venv_dir"
+[[ -n "${SCIENCE_AGENT_PYPI_INDEX:-}" ]] && export UV_DEFAULT_INDEX="$SCIENCE_AGENT_PYPI_INDEX"
 uv pip install --python "$python" -r "$checkout/packages/agent-core/worker/requirements.txt"
 printf 'Hyperbot E2E deployment ready at %s\n' "$home"
