@@ -81,6 +81,7 @@ interface Props {
   detail?: SessionDetail;
   loading: boolean;
   onDecidePermission: (request: PermissionRequest, decision: PermissionDecision) => Promise<void>;
+  permissionHost?: HTMLDivElement | null;
   /** Open one subagent's execution in the workspace panel. The transcript
    *  itself only ever draws its line. */
   onOpenSubagent?: (id: string) => void;
@@ -599,6 +600,7 @@ export function Conversation({
   detail,
   loading,
   onDecidePermission,
+  permissionHost,
   onOpenSubagent,
   onOpenTool,
   onOpenArtifactPanel,
@@ -1173,6 +1175,7 @@ export function Conversation({
         {liveRun && leadingQuestion !== undefined ? <UserRow content={leadingQuestion} /> : null}
         {liveRun ? (
           <AssistantTurns
+            permissionHost={permissionHost}
             usage={usageFor(visibleRun.runId)}
             artifacts={artifactsByRun.get(visibleRun.runId ?? "")}
             files={filesByRun.get(visibleRun.runId ?? "")}

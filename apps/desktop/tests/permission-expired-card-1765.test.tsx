@@ -41,6 +41,21 @@ import { PermissionCard } from "../src/views/PermissionCard.js";
 // file the runner loads.
 afterEach(() => setLanguage("zh-CN"));
 
+test("two pending asks omit title counts while retaining their request sequence", () => {
+  for (const language of ["zh-CN", "en"] as const) {
+    setLanguage(language);
+    const html = renderToStaticMarkup(<>
+      {[1, 2].map(count => <PermissionCard key={count} busy={false} interactive count={count}
+        onDecision={() => {}} request={request({ id: `permission-${count}` })} />)}
+    </>);
+    const titles = [...html.matchAll(/<summary[^>]*>(.*?)<\/summary>/g)].map(match => match[1]);
+    assert.equal(titles.length, 2);
+    assert.equal(titles[0], titles[1]);
+    assert.doesNotMatch(titles.join(""), /[12]/);
+    assert.match(html, language === "zh-CN" ? /第 2 次请求/ : /Request 2/);
+  }
+});
+
 function request(overrides: Partial<PermissionRequest> = {}): PermissionRequest {
   const description: PermissionDescription = { kind: "shell" };
   return {
@@ -117,7 +132,7 @@ test("an expired card stays on screen but answers to nothing", () => {
 
 test("a pending card is untouched: it still asks for a decision and keeps its buttons", () => {
   const html = card(request({ waitTimeoutMs: 1500 }));
-  assert.match(html, /需要权限/);
+  assert.match(html, /操作授权/);
   assert.doesNotMatch(html, /授权已超时/);
   assert.doesNotMatch(html, /permission-card-expired/);
   const buttons = html.match(/<button[^>]*>/g) ?? [];
@@ -131,15 +146,11 @@ test("a decided card renders nothing: only pending and expired keep a card", () 
   }
 });
 
-test("the card states the limit this run had, and 0 reads as unlimited", () => {
-  // The run's own limit, not the current setting: settings activate on the next
-  // run, so today's value would describe a wait this request never had.
-  assert.match(card(request({ waitTimeoutMs: 1500 })), /最多等待 2 秒，超时后该操作不会执行/);
-  assert.match(card(request({ waitTimeoutMs: 0 })), /授权等待不限时/);
-  // Absent means the request predates the field: no limit can be claimed.
-  const legacy = card(request());
-  assert.doesNotMatch(legacy, /最多等待/);
-  assert.doesNotMatch(legacy, /不限时/);
+test("pending cards omit wait notices while expired cards retain their explanation", () => {
+  for (const waitTimeoutMs of [undefined, 0, 1500]) {
+    const html = card(request({ waitTimeoutMs }));
+    assert.doesNotMatch(html, /permission-wait|最多等待|不限时/);
+  }
   // An expired request that predates the field still explains itself.
   assert.match(card(request({ state: "expired" })), /等待超时，本次授权已失效/);
 });
@@ -149,7 +160,6 @@ test("a sub-second limit rounds up, so the card never promises less than was gra
   assert.equal(waitSeconds(1500), 2);
   assert.equal(waitSeconds(1000), 1);
   assert.equal(waitSeconds(1), 1);
-  assert.match(card(request({ waitTimeoutMs: 1500 })), /2 秒/);
 });
 
 test("the expired card is translated rather than left in the source language", () => {
