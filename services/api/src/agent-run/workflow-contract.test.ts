@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { SessionStore } from "../store.js";
-import { assertWorkflowDispatch, selectedWorkflowContract, workflowCompletionFeedback, workflowRunIds } from "./workflow-contract.js";
+import { analysisPlanAttempts, assertWorkflowDispatch, selectedWorkflowContract, workflowCompletionFeedback, workflowRunIds } from "./workflow-contract.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
@@ -47,9 +47,30 @@ test("workflow admission refuses premature engineering and ignores failed or unr
   }
   assert.doesNotThrow(() => assertWorkflowDispatch(contract, "engineer", [task("valid", "extractor")], scope));
   assert.throws(() => assertWorkflowDispatch(contract, undefined, [task("valid", "extractor")], scope),
-    /explicit specialistId while upstream experts are incomplete: engineer/);
-  assert.doesNotThrow(() => assertWorkflowDispatch(contract, undefined, [task("valid", "extractor"), task("done", "engineer")], scope));
+    /declared specialistId.*engineer, reviewer/);
+  assert.throws(() => assertWorkflowDispatch(contract, "unrelated-expert", [task("valid", "extractor")], scope), /General or unrelated/);
+  assert.throws(() => assertWorkflowDispatch(contract, undefined, [task("valid", "extractor"), task("done", "engineer")], scope), /incomplete: reviewer/);
+  assert.doesNotThrow(() => assertWorkflowDispatch(contract, undefined, [task("a", "extractor"), task("b", "engineer"), task("c", "reviewer")], scope));
   assert.doesNotThrow(() => assertWorkflowDispatch(undefined, "engineer", [], scope));
+});
+
+test("leaf-only workflows cannot be bypassed with general or unrelated specialists", () => {
+  const contract = selectedWorkflowContract(selection({ version: 1, required_specialist_ids: ["reviewer"] }));
+  for (const role of [undefined, "another-reviewer"]) {
+    assert.throws(() => assertWorkflowDispatch(contract, role, [], new Set(["current"])), /incomplete: reviewer/);
+  }
+  assert.doesNotThrow(() => assertWorkflowDispatch(contract, "reviewer", [], new Set(["current"])));
+});
+
+test("plan format failures have a separate bounded retry allowance from scientific revisions", () => {
+  const contract = selectedWorkflowContract(selection({ ...declaration, analysis_preflight: { engineer_id: "engineer", reviewer_id: "reviewer" } }));
+  assert.ok(contract);
+  const plan = (id: string, valid: boolean) => ({ ...task(id, "engineer", valid ? "completed" : "failed"),
+    input: { specialistId: "engineer", analysisPhase: "plan" as const }, resultValidation: { status: valid ? "passed" as const : "failed" as const } });
+  const plans = [plan("bad-json", false), plan("extra-key", false), plan("accepted-shape", true)];
+  assert.deepEqual(analysisPlanAttempts(contract, plans, new Set(["current"])), { validated: 1, failed: 2 });
+  assert.deepEqual(analysisPlanAttempts(contract, plans, new Set(["current"]), "bad-json"), { validated: 1, failed: 1 });
+  assert.deepEqual(analysisPlanAttempts(contract, plans, new Set(["another-request"])), { validated: 0, failed: 0 });
 });
 
 test("completion feedback requests only missing contributions and carries retained task identities", () => {

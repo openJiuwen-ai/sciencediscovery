@@ -112,26 +112,24 @@ function contributions(contract: WorkflowContract, tasks: readonly WorkflowTask[
   });
 }
 
-function gatedRolesBeforeGeneralDelegation(contract: WorkflowContract): string[] {
-  const gated = new Set<string>();
-  for (const deps of contract.after.values()) {
-    for (const id of deps) gated.add(id);
-  }
-  if (contract.analysisPreflight) {
-    gated.add(contract.analysisPreflight.engineerId);
-    gated.add(contract.analysisPreflight.reviewerId);
-  }
-  return [...gated];
+/** Formatting/execution failures cannot consume scientific revision slots or retry indefinitely. */
+export function analysisPlanAttempts(contract: WorkflowContract, tasks: readonly WorkflowTask[], scope: ReadonlySet<string>, excludeId?: string) {
+  const plans = tasks.filter(task => task.id !== excludeId && scope.has(task.parentTurnId) && task.turnCount > 0
+    && task.status !== "running" && task.input.analysisPhase === "plan"
+    && (task.specialistId ?? task.input.specialistId) === contract.analysisPreflight?.engineerId);
+  const validated = plans.filter(task => task.status === "completed" && task.resultValidation?.status === "passed").length;
+  return { validated, failed: plans.length - validated };
 }
 
 export function assertWorkflowDispatch(contract: WorkflowContract | undefined, role: string | undefined,
   tasks: readonly WorkflowTask[], scope: ReadonlySet<string>, phase?: Subagent["input"]["analysisPhase"]): void {
   if (!contract) return;
-  if (!role) {
+  if (!role || !contract.required.includes(role)) {
     const completedRoles = new Set(contributions(contract, tasks, scope).map(task => task.specialistId ?? task.input.specialistId));
-    const pendingUpstream = gatedRolesBeforeGeneralDelegation(contract).filter(id => !completedRoles.has(id));
-    if (pendingUpstream.length) {
-      throw new Error(`Workflow contract requires delegating via explicit specialistId while upstream experts are incomplete: ${pendingUpstream.join(", ")}. Complete those roles with specialistId instead of an un-specialisted subagent.`);
+    const pending = contract.required.filter(id => !completedRoles.has(id));
+    if (pending.length) {
+      const ready = pending.filter(id => (contract.after.get(id) ?? []).every(dependency => completedRoles.has(dependency)));
+      throw new Error(`Workflow contract requires a declared specialistId while required experts are incomplete: ${pending.join(", ")}. General or unrelated specialists cannot replace them. Next eligible roles: ${ready.join(", ")}. Reuse retained task outputs.`);
     }
     return;
   }

@@ -13,6 +13,7 @@ const READ_TOOLS = ["read_file", "list_files", "read_artifact", "read_project_ar
   "read_skill", "search_skills", "read_tool_result", "tool_search", "execution_status", "execution_logs", "execution_cancel"];
 const DIMENSIONS = ["measure", "exposure", "population", "time_horizon", "units"];
 const CHECKS = [...DIMENSIONS, "useful_statistics", "independence"];
+export const MAX_GROUPING_PLAN_BYTES = 12_000;
 const text = { type: "string", minLength: 1, maxLength: 800 };
 const reasonText = { type: "string", minLength: 1, maxLength: 1_500 };
 const fields = { type: "array", minItems: 1, maxItems: 12, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 80 } };
@@ -74,7 +75,7 @@ function boundTask(id: string | undefined, role: string, phase: SubagentInput["a
 
 function planIdentity(plan: Subagent) {
   const serialized = JSON.stringify(plan.structuredResult);
-  if (Buffer.byteLength(serialized) > 12_000) throw new Error("Grouping plan must remain a compact proposal of at most 12000 bytes");
+  if (Buffer.byteLength(serialized) > MAX_GROUPING_PLAN_BYTES) throw new Error(`Grouping plan must remain a compact proposal of at most ${MAX_GROUPING_PLAN_BYTES} bytes`);
   const scope = JSON.stringify({ goal: plan.input.brief?.goal, constraints: plan.input.brief?.constraints, task: plan.input.prompt });
   const evidence = sourceReceipts(plan).map(receipt => ({ task: receipt.subagentId, workspace: receipt.workspaceId,
     digest: receipt.snapshot.digest, paths: receipt.paths }));
@@ -92,7 +93,7 @@ function readOnlyBrief(phase: string, schema: JsonSchema, original?: SubagentBri
 
 /** Called before child creation. Planning/review ceilings and result schemas are host-owned. */
 export function prepareAnalysisPreflight(input: SubagentInput, contract: WorkflowContract | undefined, role: string | undefined,
-  getTask: (id: string) => Subagent | undefined, scope: ReadonlySet<string>, planAttempts = 0): SubagentInput {
+  getTask: (id: string) => Subagent | undefined, scope: ReadonlySet<string>, planAttempts = { validated: 0, failed: 0 }): SubagentInput {
   const config = contract?.analysisPreflight;
   if (!config) {
     if (input.analysisPhase || input.planTaskId || input.planReviewTaskId) throw new Error("Analysis phase fields require an explicitly selected analysis_preflight workflow");
@@ -115,7 +116,8 @@ export function prepareAnalysisPreflight(input: SubagentInput, contract: Workflo
   if ((phase === "review-plan" ? role !== config.reviewerId : role !== config.engineerId)
     || !["plan", "review-plan", "implement"].includes(phase)) throw new Error("Analysis phase does not match the configured Specialist");
   if (phase === "plan") {
-    if (planAttempts >= 3) throw new Error("Analysis preflight exhausted three planning attempts; report the unresolved grouping problem");
+    if (planAttempts.validated >= 3) throw new Error("Analysis preflight exhausted three validated planning attempts; report the unresolved grouping problem");
+    if (planAttempts.failed >= 3) throw new Error("Analysis preflight exhausted three failed planning attempts; recover the retained task instead of repeating evidence inspection");
     if (!input.inputSources?.length || input.inputPaths?.length) throw new Error("Grouping planning requires inputSources from finished evidence tasks, not parent-only data");
     return { ...input, analysisPhase: phase, brief: readOnlyBrief("grouping plan", PLAN_SCHEMA, input.brief),
       tools: READ_TOOLS.filter(name => input.tools == null || input.tools.includes(name)) };
