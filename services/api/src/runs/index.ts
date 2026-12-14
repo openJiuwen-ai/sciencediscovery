@@ -847,6 +847,12 @@ export function isSteerReplayable(message: ChatMessage): boolean {
   return !(message.kind === "steer" && message.steerStatus === "rejected");
 }
 
+/** The stored messages a later run may replay. Both prompt and manifest
+ *  history go through this one filter, so the two cannot drift. */
+export function replayableMessages(messages: readonly ChatMessage[]): ChatMessage[] {
+  return messages.filter(isSteerReplayable);
+}
+
 /**
  * Whether a Session holds a conversation — something a Skill could be distilled
  * from. Messages are the only evidence here: a cancelled wake run can leave
@@ -1325,13 +1331,13 @@ async function executeAgentRun(
   }
   const promptHistory: AgentHistoryMessage[] = configurationResume && storedCheckpoint
     ? closedModelContext(checkpointHistory)
-    : previousMessages.filter(isSteerReplayable).flatMap((message) => {
+    : replayableMessages(previousMessages).flatMap((message) => {
     if (message.role === "assistant" && message.modelContext?.length) {
       return closedModelContext(message.modelContext as AgentHistoryMessage[]);
     }
     return [{ role: message.role, content: messagePromptContent(message) }];
   });
-  const manifestHistory = previousMessages.filter(isSteerReplayable).map((message) => ({
+  const manifestHistory = replayableMessages(previousMessages).map((message) => ({
     ...message,
     content: messagePromptContent(message),
   }));
