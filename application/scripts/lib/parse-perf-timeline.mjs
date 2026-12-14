@@ -371,18 +371,35 @@ function apiSpanMs(session, from, to) {
  *   sumMs: number|null, residualMs: number|null, complete: boolean,
  *   missing: string[] }}
  */
+/** True when the session explicitly records that JiuwenSwarm did not run (stack or api marker). */
+export function hasJwSkippedMarker(session) {
+  return session.some(
+    (e) => (e.domain === "stack" && e.event === "jw-skipped")
+      || (e.domain === "api" && e.event === "jw-skipped-mark"),
+  );
+}
+
 export function firstChatAccounting(session) {
   const window = apiSpanMs(session, "run-enqueue-enter", "first-chat-run-end-mark");
-  // The non-Swarm path has no adapter-build span. An explicit stack marker
-  // authorizes joining those intervals, but a partial build still fails.
-  const withoutAgentBuild = session.some((e) => e.domain === "stack" && e.event === "jw-skipped")
-    && !session.some((e) => e.domain === "api" && ["agent-build-enter", "agent-build-done"].includes(e.event));
+  const jwSkipped = hasJwSkippedMarker(session);
+  const hasApiEvent = (event) => session.some((e) => e.domain === "api" && e.event === event);
+  // A non-Swarm path without its own agent-build (e.g. native) joins
+  // run-schedule-done -> first-byte-enter directly. Hyperbot emits its own
+  // agent-build pair while still carrying jw-skipped, so it keeps the full
+  // partition and only omits the Jiuwen-only skills nested segments.
+  const withoutAgentBuild = jwSkipped
+    && !hasApiEvent("agent-build-enter")
+    && !hasApiEvent("agent-build-done");
   const partition = withoutAgentBuild ? FIRST_CHAT_WITHOUT_AGENT_BUILD : FIRST_CHAT_PARTITION;
   const parts = partition.map((p) => {
     const span = apiSpanMs(session, p.from, p.to);
     return { key: p.key, kind: p.kind, ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
   });
-  const nested = FIRST_CHAT_NESTED.filter((p) => !withoutAgentBuild || p.inside !== "agent-build").map((p) => {
+  const nested = FIRST_CHAT_NESTED.filter((p) => {
+    if (withoutAgentBuild && p.inside === "agent-build") return false;
+    if (jwSkipped && p.inside === "agent-build" && !hasApiEvent(p.from) && !hasApiEvent(p.to)) return false;
+    return true;
+  }).map((p) => {
     const span = apiSpanMs(session, p.from, p.to);
     return { key: p.key, inside: p.inside, ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
   });

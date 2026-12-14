@@ -213,6 +213,28 @@ fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
   });
 }
 
+test("CI uses official PyPI on fixed hosted jobs and preserves runner settings on routed jobs", async () => {
+  const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
+  const realE2e = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "real-e2e.yml"), "utf8");
+  const externalSt = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "external-st.yml"), "utf8");
+  const ciJobs = workflowJobs(ci);
+  const realJobs = workflowJobs(realE2e);
+  const extJobs = workflowJobs(externalSt);
+
+  for (const name of ["binary", "docker", "windows-desktop", "macos-desktop", "desktop-system", "st-real", "st-legacy"]) {
+    assert.match(ciJobs[name], /SCIENCE_AGENT_PYPI_INDEX:\s*https:\/\/pypi\.org\/simple/, `ci.yml:${name}`);
+  }
+  assert.match(extJobs["st-external"], /SCIENCE_AGENT_PYPI_INDEX:\s*https:\/\/pypi\.org\/simple/);
+
+  const indexOverride = /SCIENCE_AGENT_PYPI_INDEX|UV_DEFAULT_INDEX|select-pypi-index\.sh/;
+  for (const name of ["ut", "st", "e2e", "desktop-mocked"]) {
+    assert.doesNotMatch(ciJobs[name], indexOverride, `ci.yml:${name}`);
+  }
+  for (const name of ["real-e2e", "desktop-real"]) {
+    assert.doesNotMatch(realJobs[name], indexOverride, `real-e2e.yml:${name}`);
+  }
+});
+
 /** A structured clone of the real catalog that a test can then break. */
 function mutableCatalog() {
   return {

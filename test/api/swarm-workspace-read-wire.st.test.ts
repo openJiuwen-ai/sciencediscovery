@@ -111,7 +111,7 @@ test("a multi-byte character crossing the workspace sniff window still reaches t
 
 test("a NUL byte in a PNG workspace file returns only typed binary metadata to the Swarm model", async t => {
   const f = await setup(t);
-  const path = await f.upload("calibration-tile.PNG", [137, 80, 78, 71, 13, 10, 26, 10, 0, 88, 89, 90]);
+  const path = await f.upload("calibration-tile.PNG", [0, 80, 78, 71, 13, 10, 26, 10, 0, 88, 89, 90]);
   const result = JSON.parse(await f.read({ path }));
   assert.deepEqual({ path: result.path, size: result.size, mediaType: result.mediaType, binary: result.binary }, {
     path, size: 12, mediaType: "image/png", binary: true,

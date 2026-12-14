@@ -424,7 +424,7 @@ export async function main(args=process.argv.slice(2)) {
   }
   if (combinationBrowser) {
     if (slice !== 'e2e' || (webUiSt && webUiSt !== 'none')) throw new Error('--combination-browser requires the mocked e2e slice');
-    plan = subplan({ ...plan, suite: 'combination-browser' }, await combinationBrowserEntries(plan.entries));
+    plan = subplan({ ...plan, suite: 'combination-browser' }, await combinationBrowserEntries(plan.entries, execution.backend));
   }
   if (slice === 'e2e' && webUiSt && webUiSt !== 'none') {
     plan = subplan({ ...plan, suite: 'web-ui-st' }, webUiStEntries(plan.entries, webUiSt));

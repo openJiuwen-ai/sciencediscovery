@@ -103,11 +103,9 @@ async function served(t: import("node:test").TestContext, system: Awaited<Return
   const apiPort = await unusedPort(), runnerPort = await unusedPort();
   const extensions = resolve(system.root, "empty-extensions.json"); await writeFile(extensions, '{"mcpServers":{}}');
   const exitFile = resolve(system.root, "exit-api");
-  // The fixture archive contains API and Runner only. Those packaged processes
-  // use the tagged runner's real SDK and Adapter instead of spawning a second pair.
+  // The fixture archive contains API and Runner only, so serve uses --no-jiuwenswarm
+  // to run the packaged API in native mode on apiPort without embedded JiuwenSwarm.
   const child = system.invoke({ SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH: extensions, SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE: "0",
-    SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: process.env.SCIENCE_AGENT_ADAPTER_URL,
-    SCIENCE_AGENT_ADAPTER_TOKEN: process.env.SCIENCE_AGENT_ADAPTER_TOKEN,
     SCIENCE_AGENT_AUTH_TOKEN: "owned-payload-token", SCIENCE_AGENT_RUNNER_TOKEN: "owned-payload-token", SD_OWNED_API_EXIT_FILE: exitFile },
     ["serve", "--no-jiuwenswarm", "--no-scientific-envs", "--data-dir", resolve(system.root, "data"), "--port", String(apiPort), "--runner-port", String(runnerPort)]);
   t.after(async () => { if (child.child.exitCode === null && child.child.signalCode === null) { child.child.kill("SIGTERM"); await child.done; } });
@@ -119,7 +117,7 @@ async function served(t: import("node:test").TestContext, system: Awaited<Return
   });
   assert.equal(settings.status, 200, await settings.clone().text());
   const webSettings = await settings.json() as { backend?: string };
-  assert.equal(webSettings.backend, "jiuwenswarm");
+  assert.equal(webSettings.backend, "native");
   return { ...child, apiPort, runnerPort, exitFile };
 }
 

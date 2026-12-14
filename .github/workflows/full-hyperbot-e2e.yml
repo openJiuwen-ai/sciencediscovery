@@ -19,6 +19,7 @@ jobs:
       CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results-full-e2e
       CI_RUNTIME_DIR: ${{ github.workspace }}/.ci-runtime-full-e2e
       CI_E2E_BACKEND: hyperbot
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
       CI_E2E_GREP_INVERT: ${{ matrix.os == 'macos-latest' && '@sandbox:bubblewrap' || '' }}
       E2E_COMMIT_SHA: ${{ github.sha }}
       SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime-full-e2e/hyperbot-home
@@ -155,6 +156,7 @@ jobs:
       CI_PROFILE: release
       CI_E2E_BACKEND: hyperbot
       CI_REAL_SHARD: ${{ matrix.shard }}
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
       CI_ALLOW_REAL: "1"
       CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results-full-real-e2e
       CI_RUNTIME_DIR: ${{ github.workspace }}/.ci-runtime-full-real-e2e/${{ matrix.shard }}

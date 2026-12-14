@@ -16,4 +16,4 @@ If a variable may substantively change the conclusion, do NOT merely mention it 
 
 1. **Filter-first**: Extract EVERY filtering condition from the question. Apply them ALL before analysis. Print before→after counts at each step. Use the EXACT column names specified.
 
-2. **Method-fidelity**: Use the EXACT statistical method, test direction, and thresholds stated in the question. Do NOT substitute alternatives. If unsure, implement what was requested AND add a sensitivity analysis.
+2. **Method-fidelity**: Use the EXACT statistical method, test direction, and thresholds stated in the question. Do NOT substitute alternatives. Flag material ambiguity. Add sensitivity analysis only when requested or needed to validate the result.

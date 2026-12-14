@@ -30,7 +30,7 @@ test("native read capacity is enabled only for a compatible server capability", 
     { documentBytes: 32_768, resourceBytes: 16_384 }, "a server cannot make SD stage unlimited documents");
 });
 
-test("capable servers receive full research Skills while old servers keep their split documents", async t => {
+test("capable servers receive full research Skills while old servers split only oversized documents", async t => {
   const cacheDir = await mkdtemp(join(tmpdir(), "sd-skill-capacity-"));
   t.after(() => rm(cacheDir, { recursive: true, force: true }));
   const readLimits = nativeSkillReadLimits(capability);
@@ -40,7 +40,7 @@ test("capable servers receive full research Skills while old servers keep their 
     const document = documents.find(document => document.name === name);
     assert.ok(document);
     const original = await readFile(join(root, "skills", name, "SKILL.md"));
-    assert.equal(planNativeSkill(name, new Map([["SKILL.md", original]])).split, true);
+    assert.equal(planNativeSkill(name, new Map([["SKILL.md", original]])).split, original.byteLength > NATIVE_SKILL_MAX_BYTES, name);
     assert.equal(planNativeSkill(name, new Map([["SKILL.md", original]]), readLimits).split, false);
     assert.deepEqual(await readFile(document.file), original, "the native loader gets the complete original file");
     assert.deepEqual(document.readLimits, readLimits);
@@ -235,13 +235,20 @@ test("planNativeSkill keeps a split body, its resources and the slot budget cons
 });
 
 test("native first-page packing preserves every builtin body and Unicode without an index-only read", async () => {
-  const names = ["literature-searcher", "code-engineer", "result-evaluator", "report-writer"];
+  const names = ["literature-searcher", "evidence-extractor", "code-engineer", "result-evaluator", "report-writer"];
   const cases = await Promise.all(names.map(async name => ({ name,
     text: await readFile(join(root, "skills", name, "SKILL.md"), "utf8") })));
   cases.push({ name: "unicode", text: `---\nname: unicode\ndescription: Unicode.\n---\n${"分组🧪と比較\n".repeat(1000)}` });
   for (const { name, text } of cases) {
     const plan = planNativeSkill(name, new Map([["SKILL.md", Buffer.from(text)]]));
     assert.equal(plan.truncated, false, name);
+    if (Buffer.byteLength(text) <= NATIVE_SKILL_MAX_BYTES) {
+      assert.equal(plan.split, false, name);
+      assert.equal(plan.guide, undefined, name);
+      assert.deepEqual(plan.staged, [], name);
+      continue;
+    }
+    assert.equal(plan.split, true, name);
     const first = plan.guide.split("<!-- /native-skill-continuation -->\n")[1];
     const rest = plan.staged.filter(file => /^references\/part-\d\d\.md$/.test(file.path));
     assert.equal(first + rest.map(file => file.content).join(""), text.slice(text.indexOf("\n---\n") + 5), name);

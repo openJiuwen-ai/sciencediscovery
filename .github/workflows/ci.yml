@@ -315,6 +315,7 @@ jobs:
           CI_ALLOW_REAL: "1"
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/real-st
+          SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
           SCIENCE_AGENT_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
           SCIENCE_AGENT_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
           SCIENCE_AGENT_LLM_API_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
@@ -827,6 +828,8 @@ jobs:
     if: ${{ success() && needs.policy.outputs.st_suites != '[]' && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
     strategy:
       fail-fast: false
       matrix:
@@ -972,6 +975,7 @@ jobs:
         include: ${{ fromJSON(needs.policy.outputs.desktop_system) }}
     env:
       CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -1042,6 +1046,7 @@ jobs:
       # local API instead of the account service. Scoped to this job so test
       # jobs never inherit a production endpoint.
       VITE_ACCOUNTS_API: https://sciencediscovery.openjiuwen.com/accounts
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
     strategy:
       # One architecture failing must not cancel the other: which of the two
       # broke is the first thing worth knowing.
@@ -1466,6 +1471,7 @@ jobs:
       # The documented default. Kept in a variable so the same commands can be
       # replayed against a spare port on a machine that already runs a stack.
       SD_PORT: "4310"
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
     steps:
       - uses: actions/checkout@v4
 
@@ -1650,6 +1656,7 @@ jobs:
         shell: pwsh
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
       # The packager copies the base interpreter behind the shared venv.
       # Use the same uv-managed Windows distribution as the local installer.
       UV_MANAGED_PYTHON: "1"
@@ -2147,6 +2154,7 @@ jobs:
     env:
       UV_MANAGED_PYTHON: "1"
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
       SD_MAC_SIGN: ${{ needs.policy.outputs.macos_signed == 'true' && '1' || '0' }}
       # Signed + notarized mode (package profile, package-platform:
       # macos-signed or all). Credentials are repo secrets — a fork PR cannot

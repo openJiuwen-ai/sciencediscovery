@@ -26,6 +26,7 @@ import type { PlanStore } from "@sciencediscovery/plan";
 import { createJiuwenSwarmAgentFactory, jiuwenSwarmConfigFromEnv } from "./jiuwenswarm-agent.js";
 import { createHyperbotAgentFactory, hyperbotConfigFromEnv } from "./hyperbot-agent.js";
 import { hyperbotConnectionMissing, resolveHyperbotConnection } from "./hyperbot-connection.js";
+import { sdPerfApiMark } from "./sd-perf.js";
 import {
   createNativeAgent,
   type NativeAgentHandle,
@@ -34,6 +35,7 @@ import {
 import type { SteerControl } from "../runs/steer.js";
 
 export interface AgentRunBindings {
+  takeResearchGuidance?: NativeAgentOptions["takeResearchGuidance"];
   prepareToolResultNotice?: NativeAgentOptions["prepareToolResultNotice"];
   pluginSettings?: import("@sciencediscovery/plugin-sdk").PluginSettingsMap;
   disabledPlugins?: readonly string[];
@@ -137,8 +139,10 @@ export function createAgentRun(
   input: AgentRunInput,
 ): AgentRunHandle {
   const gatewayHistory = structuredClone(input.history);
-  const agent = (bindings.createAgent ?? configuredAgentExecutor().factory)({
+  const resolvedExecutor = bindings.createAgent ? undefined : configuredAgentExecutor();
+  const agent = (bindings.createAgent ?? resolvedExecutor!.factory)({
     ...bindings.workspace,
+    ...(bindings.takeResearchGuidance ? { takeResearchGuidance: bindings.takeResearchGuidance } : {}),
     ...(bindings.prepareToolResultNotice ? { prepareToolResultNotice: bindings.prepareToolResultNotice } : {}),
     ...(bindings.pluginSettings ? { pluginSettings: structuredClone(bindings.pluginSettings) } : {}),
     ...(bindings.disabledPlugins ? { disabledPlugins: bindings.disabledPlugins } : {}),
@@ -215,6 +219,9 @@ export function createAgentRun(
     async execute() {
       if (executed) throw new Error(`AgentRun ${input.agentRunId} has already been executed`);
       executed = true;
+      if (profile.kind === "main" && resolvedExecutor && resolvedExecutor.name !== "jiuwenswarm") {
+        sdPerfApiMark("jw-skipped", 0);
+      }
       try {
         const result = await agent.execute(input.prompt);
         return {

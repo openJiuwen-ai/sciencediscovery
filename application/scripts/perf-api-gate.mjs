@@ -49,7 +49,7 @@ import {
   firstChatAccounting,
   API_DOMAIN_COMPONENTS,
 } from "./lib/parse-perf-timeline.mjs";
-import { judgeComponent, accountingVerdict, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
+import { judgeComponent, accountingVerdict, componentSkipped, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OUT_FILE = "perf-5-first-chat-linux.json";
@@ -120,6 +120,16 @@ function judgeRows(window) {
     if (!API_DOMAIN_COMPONENTS.includes(d.component)) continue;
     const budget = table[d.component];
     if (!budget) continue; // unbudgeted: parser-only, not judged
+    if (componentSkipped(window, d.component) && d.durationMs === null) {
+      rows.push({
+        component: d.component,
+        verdict: "skipped",
+        durationMs: null,
+        budget: budget.hangMs,
+        note: "feature off (evidence: skipped marker)",
+      });
+      continue;
+    }
     rows.push(judgeComponent(d.component, d.durationMs, d.missing, budget, undefined, hangOnly));
   }
   return rows;
@@ -174,13 +184,15 @@ if (jsonOut) {
   if (hangOnly) console.log("  mode: hang-only (no local baseline on this machine — regression layer skipped)");
   for (const [i, j] of judged.entries()) {
     const verdict = j.summary.hang > 0 ? "HANG" : j.summary.regression > 0 ? "REGRESSION" : "ok";
+    const skippedNote = j.summary.skipped > 0 ? `, skipped ${j.summary.skipped}` : "";
     console.log(
-      `  window ${i + 1}/${judged.length} [${j.kind}]: ${verdict}  (ok ${j.summary.ok}, regression ${j.summary.regression}, hang ${j.summary.hang})`,
+      `  window ${i + 1}/${judged.length} [${j.kind}]: ${verdict}  (ok ${j.summary.ok}, regression ${j.summary.regression}, hang ${j.summary.hang}${skippedNote})`,
     );
     for (const r of j.rows) {
       const ms = r.durationMs === null ? "missing" : `${r.durationMs}ms`;
       const line = `      ${r.component.padEnd(22)} ${String(ms).padStart(10)}  (budget ${r.budget}ms)`;
       if (r.verdict === "ok") console.log(r.note ? `${line}  <- ${r.note}` : line);
+      else if (r.verdict === "skipped") console.log(`  SKP ${line}  <- ${r.note}`);
       else if (r.verdict === "regression") console.log(`  REG ${line}`);
       else console.log(`  HANG ${line}${r.missing ? `  <- ${r.missing}` : ""}`);
     }

@@ -12,6 +12,7 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -24,18 +25,190 @@ import { createMainAgentProfile, createSubagentProfile, DEFAULT_SUBAGENT_MAX_TUR
 import { setModelCatalogSnapshot } from "@sciencediscovery/schema";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
+import { createAnalysisDispatcher, WorkflowDispatchBlocked } from "./analysis-dispatch.js";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { configuredAgentExecutor, createAgentRun } from "./create-agent-run.js";
 import { ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { createHyperbotAgentFactory, hyperbotConfigFromEnv, hyperbotFetchResult } from "./hyperbot-agent.js";
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
-import { describeWithRules, prepareHyperbotTools } from "./hyperbot-tools.js";
+import { describeWithRules, NativeSkillReads, prepareHyperbotTools } from "./hyperbot-tools.js";
 import { composeSystemPrompt } from "../native-agent/index.js";
+import { configureApiLogging } from "../logging.js";
 import type { AgentStateSnapshot, ContextAssemblyRecord, ModelContextSnapshot } from "../native-agent/versioning.js";
 import type { TrajectoryStep } from "@sciencediscovery/cas";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 const token = "science-hyperbot-fixture-token";
+
+test("Hyperbot fixed mode refuses a tool ceiling it cannot enforce before submitting work", async context => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-fixed-tool-policy-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const unused = async () => { throw new Error("unexpected tool execution"); };
+  const handle = createHyperbotAgentFactory({ url: new URL("http://127.0.0.1:1"), token, mode: "fixed", model: "fixture", modelRoute: "fixture" })({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir }, sessionId: "fixed-tool-policy", workspaceRoot: dataDir,
+    versioning: { agentId: "main", trajectoryId: "fixed-tool-policy", requestExecutionId: "fixed-tool-policy" },
+    enabledConnectorIds: [], toolPolicy: { allowed: ["mcp__signoff__check"] }, executePython: unused, executeShell: unused,
+  });
+  await assert.rejects(handle.execute("Check the report"), /tool allowlists require its model gateway/);
+});
+
+test("native Skill completion requires every page and does not accept failed or resource reads", () => {
+  const loaded: string[] = [];
+  const reads = new NativeSkillReads(name => loaded.push(name));
+  reads.observe("failed", "read_skill", { name: "skill-creator" }, "Denied", "denied");
+  reads.observe("resource", "read_skill", { name: "skill-creator", path: "scripts/helper.py" }, "print('resource')", "complete");
+  assert.deepEqual(loaded, []);
+  reads.observe("root", "read_skill", { name: "skill-creator" }, JSON.stringify({
+    status: "partial", result_id: "skill-result", text: "first page", next_offset: 12000,
+  }));
+  assert.match(reads.continuation() ?? "", /"offset":12000/);
+  assert.equal(reads.allows("run_shell"), false);
+  assert.equal(reads.allows("execution_cancel"), true, "incomplete instructions must not block management of existing work");
+  reads.observe("skipped-page", "read_tool_result", { result_id: "skill-result", offset: 24000 }, JSON.stringify({
+    result_id: "skill-result", text: "last page", next_offset: null,
+  }));
+  assert.deepEqual(loaded, [], "reading the last page without its predecessor is not a complete load");
+  reads.observe("middle", "read_tool_result", { result_id: "skill-result", offset: 12000 }, JSON.stringify({
+    result_id: "skill-result", text: "second page", next_offset: 24000,
+  }));
+  assert.match(reads.continuation() ?? "", /"offset":24000/);
+  reads.observe("last", "read_tool_result", { result_id: "skill-result", offset: 24000 }, JSON.stringify({
+    result_id: "skill-result", text: "last page", next_offset: null,
+  }));
+  assert.deepEqual(loaded, ["skill-creator"]);
+  assert.equal(reads.continuation(), undefined);
+  reads.observe("root", "read_skill", { name: "skill-creator" }, JSON.stringify({
+    status: "partial", result_id: "skill-result", text: "first page", next_offset: 12000,
+  }));
+  assert.equal(reads.continuation(), undefined, "history replay must not reopen a completed read");
+  reads.observe("inline", "read_skill", { name: "code-engineer" }, "Complete inline Skill instructions.", "complete");
+  assert.deepEqual(loaded, ["skill-creator", "code-engineer"]);
+});
+
+test("failed Skill continuations release the gate without marking the Skill loaded", () => {
+  for (const output of ["The result is no longer available.", JSON.stringify({ status: "error" }),
+    JSON.stringify({ result_id: "other-result", text: "wrong result", next_offset: null })]) {
+    const loaded: string[] = [];
+    const reads = new NativeSkillReads(name => loaded.push(name));
+    reads.observe("root", "read_skill", { name: "literature-searcher" }, JSON.stringify({
+      status: "partial", result_id: "result", text: "first page", next_offset: 12000,
+    }));
+    reads.observe("failed", "read_tool_result", { result_id: "result", offset: 12000 }, output);
+    assert.equal(reads.continuation(), undefined);
+    assert.deepEqual(loaded, []);
+  }
+});
+
+test("partial native Skill reads block host work until complete without invoking another loader", async context => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-skill-pages-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  let executions = 0;
+  const tools = await prepareHyperbotTools({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir }, enabledConnectorIds: [], sessionId: "skill-pages", workspaceRoot: dataDir,
+    executePython: async () => { throw new Error("unused"); }, executeShell: async () => { throw new Error("unused"); },
+    mcpTools: [{ name: "mcp__fixture__lookup", displayName: "Lookup", description: "Lookup evidence", inputSchema: { type: "object", properties: {} },
+      sourceId: "fixture", toolId: "lookup", routing: { keywords: [], mode: "off", priority: 0 },
+      execute: async () => { executions += 1; return { content: [{ type: "text", text: "evidence" }] }; } }],
+  }, new AbortController().signal, () => {});
+  assert.ok(tools);
+  context.after(() => tools.dispose());
+  const call = { callId: "lookup", modelToolCallId: "lookup", name: "mcp__fixture__lookup", parameters: {} };
+  tools.nativeSkillReads.start("root", "read_skill", { name: "literature-searcher" });
+  assert.equal((await tools.execute(call)).ok, false, "same-batch work waits for the initial native Skill reply too");
+  tools.nativeSkillReads.observe("root", "read_skill", { name: "literature-searcher" }, JSON.stringify({
+    status: "partial", result_id: "native-result", text: "first page", next_offset: 12000,
+  }));
+  const blocked = await tools.execute(call);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.content, /read_tool_result/);
+  assert.equal(executions, 0);
+  tools.nativeSkillReads.observe("last", "read_tool_result", { result_id: "native-result", offset: 12000 }, JSON.stringify({
+    result_id: "native-result", text: "last page", next_offset: null,
+  }));
+  // The normal discovery gate may disclose a deferred tool before its first execution.
+  await tools.execute(call);
+  if (!executions) await tools.execute({ ...call, callId: "retry", modelToolCallId: "retry" });
+  assert.equal(executions, 1);
+});
+
+test("gateway keeps native Skill continuations visible and reopens normal tools on the final page", async context => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-skill-gateway-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const gatewayToken = randomUUID();
+  const loaded = new Set<string>();
+  const names = ["read_skill", "read_tool_result", "tool_search", "run_shell"];
+  const nativeTools = names.map(name => ({ type: "function", function: { name, description: name, parameters: { type: "object", properties: {} } } }));
+  const calls = [
+    { id: "skill-root", name: "read_skill", args: { name: "literature-searcher" }, output: { status: "partial", result_id: "pages", text: "page one", next_offset: 12000 } },
+    { id: "skill-middle", name: "read_tool_result", args: { result_id: "pages", offset: 12000 }, output: { result_id: "pages", text: "page two", next_offset: 24000 } },
+    { id: "skill-last", name: "read_tool_result", args: { result_id: "pages", offset: 24000 }, output: { result_id: "pages", text: "page three", next_offset: null } },
+  ];
+  let base: URL;
+  let externalId = "";
+  let state = "queued";
+  let modelCalls = 0;
+  const execution = () => ({ externalId, run: { id: "host-run", state, output: state === "succeeded" ? "Done." : null } });
+  const wireCall = (call: typeof calls[number]) => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } });
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/chat/completions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString());
+        const visible = body.tools.map((tool: { function: { name: string } }) => tool.function.name);
+        assert.deepEqual(visible, modelCalls === 1 || modelCalls === 2 ? ["read_tool_result", "tool_search"] : names);
+        assert.equal(loaded.has("literature-searcher"), modelCalls === 3);
+        const call = calls[modelCalls++];
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        const delta = call ? { tool_calls: [{ index: 0, ...wireCall(call) }] } : { content: "Done." };
+        response.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: call ? "tool_calls" : "stop" }] })}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        ({ externalId } = JSON.parse(Buffer.concat(chunks).toString()));
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        const history: unknown[] = [{ role: "user", content: "Load the research Skill." }];
+        for (let i = 0; i <= calls.length; i += 1) {
+          const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+            method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+            body: JSON.stringify({ model: "fixture", messages: [{ role: "system", content: "Fixture" }, ...history], tools: nativeTools, stream: true }),
+            signal: AbortSignal.timeout(6000),
+          });
+          assert.equal(result.status, 200);
+          assert.match(await result.text(), /data: \[DONE\]/);
+          const call = calls[i];
+          if (call) history.push({ role: "assistant", content: "", tool_calls: [wireCall(call)] },
+            { role: "tool", tool_call_id: call.id, content: JSON.stringify(call.output) });
+        }
+        state = "succeeded";
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(`id: 1\ndata: ${JSON.stringify({ id: 1, runId: "host-run", attempt: 0, type: "run.state_changed", state })}\n\n`);
+      } else response.end(JSON.stringify(execution()));
+    })().catch(error => { if (!response.headersSent) response.writeHead(500); response.end(String(error)); });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  context.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const unused = async () => { throw new Error("unexpected host execution"); };
+  const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken,
+    toolCatalog: { id: "science-tools", version: "1" } })({
+    config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir },
+    enabledConnectorIds: [], sessionId: "skill-gateway", workspaceRoot, runTimeoutMs: 8000,
+    versioning: { agentId: "main", trajectoryId: "skill-gateway", requestExecutionId: "skill-gateway-request" },
+    loadedSkillIds: loaded, executePython: unused, executeShell: unused,
+  });
+  await handle.execute("Load the research Skill.");
+  assert.equal(modelCalls, 4);
+  assert.deepEqual([...loaded], ["literature-searcher"]);
+});
 
 test("Hyperbot records the final input checkpoint without scanning a discarded before-state", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-input-state-"));
@@ -1530,6 +1703,137 @@ test("names waiting_computer instead of the generic cannot-handle error", async 
       assert.doesNotMatch(error.message, /cannot handle/);
       return true;
     });
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Hyperbot terminates a blocked workflow instead of resolving it as an ordinary tool error", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-block-"));
+  const workspaceRoot = join(root, "workspace");
+  await mkdir(workspaceRoot);
+  let externalId = "";
+  let claims = 0;
+  let resolutions = 0;
+  let emit: (id: number) => void;
+  const server = createServer((request, response) => {
+    const path = request.url ?? "";
+    const reply = (state: string) => response.writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ externalId, run: { id: "host-run", state } }));
+    if (path === "/v1/host-executions") {
+      let body = "";
+      request.on("data", chunk => { body += chunk; });
+      request.on("end", () => { externalId = JSON.parse(body).externalId; reply("queued"); });
+    } else if (path.includes("/events")) {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      emit = id => response.write(`id: ${id}\ndata: ${JSON.stringify({ id, runId: "host-run", attempt: 0, type: "tool.waiting",
+        wait: { callId: `host-call-${id}`, requiresClaim: true } })}\n\n`);
+      emit(1);
+    } else if (path.endsWith("/claim")) {
+      claims++;
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+        callId: `host-call-${claims}`, modelToolCallId: `model-call-${claims}`, name: "task",
+        parameters: { description: "Analyze", prompt: "Analyze", specialistId: "engineer" },
+      }));
+    } else if (path.endsWith("/resolve")) {
+      resolutions++;
+      reply("running");
+      if (resolutions < 3) emit(resolutions + 1);
+    } else {
+      reply("cancelled");
+    }
+  });
+  context.after(async () => {
+    server.closeAllConnections();
+    server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  const unused = async () => { throw new Error("unused"); };
+  const dispatch = createAnalysisDispatcher();
+  const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway",
+    gatewayToken: crypto.randomUUID(), toolCatalog: { id: "science-tools", version: "1" } })({
+    config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir: root, contextWindow: 32_768 },
+    enabledConnectorIds: [], sessionId: "session", workspaceRoot, runTimeoutMs: 5000,
+    versioning: { agentId: "main", trajectoryId: "trajectory", requestExecutionId: "execution" },
+    executePython: unused, executeShell: unused, analysisPreflightEnabled: true,
+    runSubagent: async input => {
+      dispatch({ input, role: input.specialistId, contract: { required: ["engineer", "reviewer"], after: new Map(),
+        analysisPreflight: { engineerId: "engineer", reviewerId: "reviewer" } },
+        scope: new Set(["run"]), tasks: [], getTask: () => undefined, publishedPaths: () => [] });
+      throw new Error("A child cannot start without evidence");
+    },
+  });
+  await assert.rejects(handle.execute("Analyze"), error => error instanceof WorkflowDispatchBlocked && /Grouping planning requires/.test(error.message));
+  assert.equal(claims, 3);
+  assert.equal(resolutions, 2);
+});
+
+test("emits agent-build enter/done before host submission and closes on build failure", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-perf-build-"));
+  let buildDoneBeforeSubmit = false;
+  let logAtSubmit = "";
+  let submittedId: string | undefined;
+  const server = createServer(async (request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) { response.writeHead(401).end(); return; }
+    if (request.url === "/v1/host-executions") {
+      logAtSubmit = await readFile(join(dataDir, "logs", "api.log"), "utf8");
+      buildDoneBeforeSubmit = /component=agent-build phase=done/.test(logAtSubmit);
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as { externalId: string };
+      submittedId = body.externalId;
+      response.writeHead(202).end(JSON.stringify({
+        externalId: submittedId, run: { id: "host-run", state: "waiting_computer", attempt: 0, output: null },
+      }));
+      return;
+    }
+    if (request.url?.endsWith("/events")) {
+      response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" }).end();
+      return;
+    }
+    response.end(JSON.stringify({
+      externalId: submittedId, run: { id: "host-run", state: "waiting_computer", attempt: 0, output: null },
+    }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    configureApiLogging(dataDir);
+    const unused = async () => { throw new Error("unused"); };
+    const factory = createHyperbotAgentFactory({
+      url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`),
+      token, modelRoute: "science-text", mode: "fixed", model: "fixture",
+    });
+
+    // Validation failure before submission still closes the agent-build pair.
+    const invalidHandle = factory({
+      config: { baseUrl: "https://model.example/v1", model: "other-model", dataDir },
+      enabledConnectorIds: [], sessionId: "session-fail", workspaceRoot: dataDir, runTimeoutMs: 4_000,
+      versioning: { agentId: "main", trajectoryId: "traj-fail", requestExecutionId: "exec-fail" },
+      executePython: unused, executeShell: unused,
+    });
+    await assert.rejects(invalidHandle.execute("Hello"), /Select the ScienceDiscovery model/);
+
+    const validHandle = factory({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "session-ok", workspaceRoot: dataDir, runTimeoutMs: 4_000,
+      versioning: { agentId: "main", trajectoryId: "traj-ok", requestExecutionId: "exec-ok" },
+      executePython: unused, executeShell: unused,
+    });
+    await assert.rejects(validHandle.execute("Hello"), /waiting_computer/);
+
+    assert.equal(buildDoneBeforeSubmit, true, "agent-build must close before host submission");
+    assert.match(logAtSubmit, /component=agent-build phase=enter/);
+    assert.match(logAtSubmit, /component=agent-build phase=done/);
+    const lines = (await readFile(join(dataDir, "logs", "api.log"), "utf8"))
+      .split("\n")
+      .filter((line) => line.includes("component=agent-build "));
+    assert.equal(lines.filter((line) => line.includes("phase=enter")).length, 2);
+    assert.equal(lines.filter((line) => line.includes("phase=done")).length, 2);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await rm(dataDir, { recursive: true, force: true });

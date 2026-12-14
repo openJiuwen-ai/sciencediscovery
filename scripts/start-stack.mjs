@@ -22,7 +22,7 @@
 // stays usable, which is what the launcher (services/launcher) does too. The
 // bash entry point is left untouched for Linux/macOS and Docker users.
 
-import { existsSync, copyFileSync, rmSync } from "node:fs";
+import { existsSync, copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -380,6 +380,66 @@ async function runStep(label, command, args, extraEnv = {}, cwd) {
 // stray uv.lock.stack-backup — exactly the failure the bash twin's trap closes.
 let activeLockRestore = null;
 
+// Cross-process mutex over the backup/restore window. Every launcher in one
+// checkout shares the single workspace-root uv.lock and its one fixed backup
+// path, so two stacks syncing against a mirror at once either collide on the
+// backup (cp: File exists) or snapshot a lockfile the other has already
+// dirtied. A mkdir lock is portable (no flock on macOS/Windows) and its pid
+// file lets a waiter break the lock of a process that was killed outright. The
+// bash twin (scripts/start-stack.sh) uses the same directory and pid file, so
+// the two launchers exclude each other too.
+const LOCKFILE_MUTEX_TIMEOUT_MS = Number(process.env.SCIENCE_STACK_LOCK_TIMEOUT_SECONDS || 900) * 1000;
+
+function lockfileMutexIsStale(dir) {
+  try {
+    const pid = Number.parseInt(readFileSync(join(dir, "pid"), "utf8"), 10);
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        return error?.code !== "EPERM";
+      }
+    }
+  } catch {
+    // No pid file yet: its creator may be between mkdir and the write.
+  }
+  try {
+    return Date.now() - statSync(dir).mtimeMs > 10_000;
+  } catch {
+    return true;
+  }
+}
+
+async function acquireLockfileMutex(dir) {
+  const deadline = Date.now() + LOCKFILE_MUTEX_TIMEOUT_MS;
+  for (;;) {
+    try {
+      mkdirSync(dir);
+      writeFileSync(join(dir, "pid"), String(process.pid));
+      return;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    }
+    if (lockfileMutexIsStale(dir)) {
+      rmSync(dir, { recursive: true, force: true });
+      continue;
+    }
+    if (Date.now() > deadline) fail(`timed out waiting for another stack to finish syncing against ${dir}`);
+    await delay(500);
+  }
+}
+
+function releaseLockfileMutex(dir) {
+  try {
+    if (readFileSync(join(dir, "pid"), "utf8").trim() === String(process.pid)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } catch {
+    // Already gone: nothing to release.
+  }
+}
+
 function restoreActiveLockfile() {
   const pending = activeLockRestore;
   if (!pending) return;
@@ -392,6 +452,9 @@ function restoreActiveLockfile() {
   } catch {
     // Best effort: an unreadable backup must not mask the real shutdown. The
     // working tree keeps whatever uv wrote; that is recoverable with a checkout.
+  } finally {
+    // Released only after the restore, so a waiter never snapshots a dirty lock.
+    releaseLockfileMutex(pending.mutex);
   }
 }
 
@@ -400,10 +463,14 @@ function restoreActiveLockfile() {
 // same. Entry is then the only place that can undo the interrupted sync: the
 // backup is pristine by construction (uvSyncProject copies the committed
 // lockfile into it before uv starts), so restoring it is always the right move.
-function recoverLeftoverLockfile(projectDir) {
-  const lockfile = join(projectDir, "uv.lock");
-  const backup = join(projectDir, "uv.lock.stack-backup");
+function recoverLeftoverLockfile(root) {
+  const lockfile = join(root, "uv.lock");
+  const backup = join(root, "uv.lock.stack-backup");
   if (!existsSync(backup)) return false;
+  // A live stack in this checkout owns the backup right now; only a backup whose
+  // owner is gone is a leftover.
+  const mutex = join(root, "uv.lock.stack-lock");
+  if (existsSync(mutex) && !lockfileMutexIsStale(mutex)) return false;
   try {
     copyFileSync(backup, lockfile);
     rmSync(backup, { force: true });
@@ -417,6 +484,15 @@ if (recoverLeftoverLockfile(repositoryRoot)) {
   say("[lockfile] restored uv.lock from a sync that a previous run did not finish");
 }
 
+// True only for a mirror: the official index is what uv.lock already records, so
+// `--locked` holds and no backup is needed (mirrors the bash twin's
+// stack_pypi_index_is_mirror). Keep the literal in step with
+// package_indexes.pypi_simple in config/external-urls.json.
+function pypiIndexIsMirror() {
+  const index = (process.env.SCIENCE_AGENT_PYPI_INDEX ?? "").trim().replace(/\/+$/, "").toLowerCase();
+  return index !== "" && index !== "https://pypi.org/simple";
+}
+
 async function uvSyncProject(projectDir, envDir, { locked, extraArgs = [] }) {
   const env = { UV_PROJECT_ENVIRONMENT: envDir };
   if (process.env.SCIENCE_AGENT_PYPI_INDEX) env.UV_DEFAULT_INDEX = process.env.SCIENCE_AGENT_PYPI_INDEX;
@@ -425,9 +501,21 @@ async function uvSyncProject(projectDir, envDir, { locked, extraArgs = [] }) {
   // the working tree (same semantics as the bash uv_sync_project). The bash
   // version cds into the project directory in a subshell before syncing
   // (`uv sync` resolves by cwd).
-  if (process.env.SCIENCE_AGENT_PYPI_INDEX && locked) {
-    const lockfile = join(projectDir, "uv.lock");
-    const backup = join(projectDir, "uv.lock.stack-backup");
+  if (pypiIndexIsMirror() && locked) {
+    // The workspace root's lock, not one under projectDir: one root uv.lock
+    // resolves every member and `uv sync` run inside a member rewrites THAT
+    // lock. Naming projectDir/uv.lock pointed at a file this repository no
+    // longer has, so a locked mirror sync died in copyFile before reaching uv.
+    const lockfile = join(repositoryRoot, "uv.lock");
+    const backup = join(repositoryRoot, "uv.lock.stack-backup");
+    const mutex = join(repositoryRoot, "uv.lock.stack-lock");
+    await acquireLockfileMutex(mutex);
+    // Holding the mutex, any backup still on disk belongs to a dead run: put the
+    // pristine lock back before snapshotting, or its dirt becomes the baseline.
+    if (existsSync(backup)) {
+      copyFileSync(backup, lockfile);
+      rmSync(backup, { force: true });
+    }
     // Copy, not rename: a rename parks the lockfile away, so a hard kill
     // outside the finally (power loss, taskkill) would leave the tree without
     // a lockfile at all. With a copy the original stays in place and the
@@ -435,11 +523,12 @@ async function uvSyncProject(projectDir, envDir, { locked, extraArgs = [] }) {
     // Windows a rename onto an existing target fails if uv still holds a
     // handle to the rewritten lockfile, while an overwrite copy degrades
     // gracefully.
-    await copyFile(lockfile, backup);
-    // Publish the pair so the signal handlers' cleanup() can restore it if the
-    // process is torn down before the finally below runs.
-    activeLockRestore = { lockfile, backup };
+    // Publish the triple BEFORE the copy so a teardown at any later point
+    // releases the mutex; cleanup() restores it if the process is torn down
+    // before the finally below runs.
+    activeLockRestore = { lockfile, backup, mutex };
     try {
+      await copyFile(lockfile, backup);
       await runStep(`uv sync ${projectDir}`, "uv", ["sync", ...extraArgs], env, projectDir);
     } finally {
       // Synchronous and idempotent, and it clears the global as its first step:

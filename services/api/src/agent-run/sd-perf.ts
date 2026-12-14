@@ -55,7 +55,7 @@ export function sdPerfApi(segment: SdPerfApiSegment, phase: "enter" | "done", el
  * would invent a segment with no boundary of its own, so the marker names
  * only the closing instant and the parser pairs it with that start.
  */
-export type SdPerfApiMarker = "first-chat-run-end";
+export type SdPerfApiMarker = "first-chat-run-end" | "jw-skipped";
 
 /** Records one instant for the timeline to pair against another event.
  *

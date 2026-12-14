@@ -3,7 +3,7 @@
 
 import { requireValue } from "../../../test/helpers/st-assertions.js";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ArtifactReadResult, ScientificArtifact, ScientificArtifactVersion, Session, WorkspaceFileProvenance } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { nativeArtifactFixture } from "./native-artifact.fixture.js";
@@ -23,14 +23,18 @@ async function read<T>(response: Response, status = 200) {
 
 async function tools(f: Fixture, ...calls: Tool[]) {
   const firstRequest = f.modelRequests.length;
-  f.planned.push(...calls);
+  const tagged = calls.map(entry => ({ ...entry, id: entry.id ?? randomUUID() }));
+  f.planned.push(...tagged);
   const run = await f.start("Inspect the owned workspace and report the visible evidence.");
   assert.equal((await f.settle(run)).status, "completed");
   assert.equal(f.planned.length, 0);
   const finalRequest = f.modelRequests.slice(firstRequest).at(-1);
   assert.ok(finalRequest);
-  const messages = finalRequest.messages as Array<{ role: string; content: string }>;
-  const results = messages.filter(message => message.role === "tool").slice(-calls.length);
+  const messages = finalRequest.messages as Array<{ role: string; content: string; tool_call_id?: string }>;
+  const results = tagged.map(entry => requireValue(
+    messages.find(message => message.role === "tool" && message.tool_call_id === entry.id),
+    `tool receipt for ${entry.name}`,
+  ));
   return Promise.all(results.map(message => modelToolText(message.content)));
 }
 
@@ -66,13 +70,16 @@ function file(f: Fixture, path: string) {
   return f.api.request(`/api/sessions/${f.sessionId}/file?` + new URLSearchParams({ path }));
 }
 
+const fixture = (t: Parameters<typeof nativeArtifactFixture>[0]) =>
+  nativeArtifactFixture(t, {}, undefined, undefined, { discoverDeferredTools: true });
+
 function provenance(f: Fixture, path: string) {
   return f.api.request(`/api/sessions/${f.sessionId}/workspace/provenance?` + new URLSearchParams({ path }))
     .then(response => read<WorkspaceFileProvenance>(response));
 }
 
 test("a whole small text file reaches the Native Agent's next model request with its original mixed line endings and Unicode", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const source = "first\r\n实验\nlast no terminator";
   const path = await f.upload("line-endings.txt", source);
   const [model] = await tools(f, call("read_file", { path }));
@@ -83,7 +90,7 @@ test("a whole small text file reaches the Native Agent's next model request with
 });
 
 test("a paginated workspace read tells the model exactly where to resume and an EOF page omits a next request", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const path = await f.upload("ordered.txt", "owned line one\nowned line two\nowned line three\nowned line four");
   const [first, last] = await tools(f, call("read_file", { path, limit: 2 }), call("read_file", { path, offset: 3 }));
   assert.match(first ?? "", /lines 1-2.*\nContinue with read_file.*offset=3/s);
@@ -94,7 +101,7 @@ test("a paginated workspace read tells the model exactly where to resume and an 
 });
 
 test("reading an uploaded binary through the Native Agent sends a typed size summary while the user's download retains the bytes", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const bytes = Uint8Array.from([0, 1, 2, 3, 255, 0, 65]);
   const path = "opaque.bin";
   await upload(f, f.sessionId, path, new Blob([bytes], { type: "application/octet-stream" }));
@@ -108,7 +115,7 @@ test("reading an uploaded binary through the Native Agent sends a typed size sum
 });
 
 test("an unreadable workspace directory gives the model a corrective error and the next read of the real file succeeds", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const path = await f.upload("real.txt", "corrected workspace read");
   const [wrong, right] = await tools(f, call("read_file", { path: "." }), call("read_file", { path }));
   assert.match(wrong ?? "", /Not a readable file/i);
@@ -116,7 +123,7 @@ test("an unreadable workspace directory gives the model a corrective error and t
 });
 
 test("the same Project agent obtains both an explicitly selected old artifact version and the newer default version from CAS", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const source = await sibling(f);
   const name = "shared-versions.md";
   const first = await published(f, source.id, name, new Blob(["old reference measurements"], { type: "text/markdown" }));
@@ -135,7 +142,7 @@ test("the same Project agent obtains both an explicitly selected old artifact ve
 });
 
 test("an unavailable version gives the model an explicit error and a later valid cross-session read keeps its CAS identity", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const source = await sibling(f);
   const item = await published(f, source.id, "lookup.md", new Blob(["Owned metadata"], { type: "text/markdown" }));
   const [missing, recovered] = await tools(f,
@@ -149,7 +156,7 @@ test("an unavailable version gives the model an explicit error and a later valid
 });
 
 test("materializing an immutable sibling artifact publishes exact bytes with a provenance link retained across restart", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const source = await sibling(f);
   const text = "Reference 替代\r\n";
   const item = await published(f, source.id, "reference.md", new Blob([text], { type: "text/markdown" }));
@@ -169,7 +176,7 @@ test("materializing an immutable sibling artifact publishes exact bytes with a p
 });
 
 test("reusing an identical materialized file preserves its exact stored content hash and modification time", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const source = await sibling(f);
   const item = await published(f, source.id, "repeatable.md", new Blob(["repeatable input"], { type: "text/markdown" }));
   const path = "repeat.md";
@@ -184,7 +191,7 @@ test("reusing an identical materialized file preserves its exact stored content 
 });
 
 test("a conflicting materialization preserves the user's existing file and permits a later copy to a free destination", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const source = await sibling(f);
   const item = await published(f, source.id, "proposed.md", new Blob(["Version from upstream"], { type: "text/markdown" }));
   const kept = await f.upload("keep.md", "User retained original");
@@ -199,7 +206,7 @@ test("a conflicting materialization preserves the user's existing file and permi
 });
 
 test("the Agent can copy binary artifact bytes without inlining those bytes into its next model request", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const source = await sibling(f);
   const bytes = Uint8Array.from([0, 254, 0, 13, 6, 97]);
   const item = await published(f, source.id, "source.bin", new Blob([bytes], { type: "application/octet-stream" }));
@@ -213,7 +220,7 @@ test("the Agent can copy binary artifact bytes without inlining those bytes into
 });
 
 test("a UTF-8 character split by the sniff boundary survives the workspace-to-model round trip", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const text = `${"x".repeat(8191)}🧪\r\nMeasured value`;
   const path = await f.upload("split-codepoint.log", text);
   const [result] = await tools(f, call("read_file", { path }));
@@ -222,7 +229,7 @@ test("a UTF-8 character split by the sniff boundary survives the workspace-to-mo
 });
 
 test("the byte budget defers a whole subsequent line even when the requested line count allows it", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const firstLine = `${"abc".repeat(12_000)}\r\n`;
   const second = `${"é".repeat(4000)}\n`;
   const path = await f.upload("byte-budget.txt", `${firstLine}${second}tail`);
@@ -234,7 +241,7 @@ test("the byte budget defers a whole subsequent line even when the requested lin
 });
 
 test("a wide workspace line ends at a full Unicode character and a later line is still addressable", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const firstLine = `${"a".repeat(40_958)}🧪hidden-suffix\n`;
   const path = await f.upload("wide-line.txt", `${firstLine}independent second line\n`);
   const [first, next] = await tools(f, call("read_file", { path }), call("read_file", { path, offset: 2 }));
@@ -247,7 +254,7 @@ test("a wide workspace line ends at a full Unicode character and a later line is
 });
 
 test("a line ending exactly at the workspace byte budget needs no pagination envelope", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const text = `${"界".repeat(13_653)}\n`;
   const path = await f.upload("exact-byte-limit.txt", text);
   const [result] = await tools(f, call("read_file", { path }));
@@ -256,7 +263,7 @@ test("a line ending exactly at the workspace byte budget needs no pagination env
 });
 
 test("a later page can consist of a blank row with its original Windows line terminator", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const path = await f.upload("blank-in-middle.log", "first\n\r\nfinal");
   const [blank, final] = await tools(f, call("read_file", { path, limit: 1, offset: 2 }), call("read_file", { path, offset: 3 }));
   assert.match(blank ?? "", /lines 2-2 .*2 bytes shown\)/);
@@ -266,7 +273,7 @@ test("a later page can consist of a blank row with its original Windows line ter
 });
 
 test("a file with a text extension and embedded NUL is reported as binary on the model wire", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const bytes = new TextEncoder().encode("owned sample\0with trailing bytes");
   const path = "corrupt-metrics.CSV";
   await upload(f, f.sessionId, path, new Blob([bytes], { type: "text/csv" }));
@@ -280,7 +287,7 @@ test("a file with a text extension and embedded NUL is reported as binary on the
 });
 
 test("a request far beyond EOF returns a terminal workspace page without exposing earlier rows", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const path = await f.upload("before-offset.txt", "earlier only\r\n");
   const [result] = await tools(f, call("read_file", { path, offset: 90 }));
   assert.match(result ?? "", /of 1 .*0 bytes shown\)\./);
@@ -289,7 +296,7 @@ test("a request far beyond EOF returns a terminal workspace page without exposin
 });
 
 test("a workspace page reread after replacing the uploaded file uses the current bytes", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await fixture(t);
   const path = await f.upload("live-observations.txt", "base\noriginal reading\n");
   const [before] = await tools(f, call("read_file", { path, offset: 2 }));
   await upload(f, f.sessionId, path, new Blob(["base\ncorrected reading\nadded reading"], { type: "text/plain" }));

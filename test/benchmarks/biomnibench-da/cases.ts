@@ -36,7 +36,7 @@ export function selectedCases(value = process.env.E2E_BIOMNI_CASE_IDS) {
 
 export function analysisPrompt(id: string, instruction: string, input = "data/") {
   const incrementalDelivery = id === "da-11-1"
-    ? "\nWrite trace.md and answer.txt incrementally as the analysis progresses. Append one small section per write command, aiming for less than 2000 characters of document text per call. Preserve the full scientific analysis and required outputs across sections. If a write call is withheld or interrupted, inspect the existing file before appending only the missing content; do not replay successful writes."
+    ? "\nWrite trace.md and answer.txt incrementally in substantive sections as major analytical stages complete (aiming for roughly 4000-6000 characters per section write or append, rather than tiny per-paragraph edits), and batch independent artifact declarations in parallel. Preserve the full scientific analysis and required outputs across sections. If a write call is withheld or interrupted, inspect the existing file before appending only the missing content; do not replay successful writes."
     : "";
   return [instruction,
     `<platform_delivery>\nThe original task above defines the scientific scope and required outputs. The provided data directory is in this session workspace: ${input}. Preserve its nested paths. Resolve paths using the actual workspace; /app/data in the original instruction maps to workspace data/ and /app outputs map to workspace-relative outputs. Save and declare the required trace.md and answer.txt artifacts with those exact logical names.${incrementalDelivery}\n</platform_delivery>`,

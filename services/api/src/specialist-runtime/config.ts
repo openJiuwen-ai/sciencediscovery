@@ -1,6 +1,23 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import type { SpecialistRuntime } from "@sciencediscovery/schema";
+import type { Specialist, SpecialistRuntime } from "@sciencediscovery/schema";
+
+export function normalizeSpecialistAllowedTools(value: unknown): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 128
+    || value.some(name => typeof name !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,199}$/.test(name))) {
+    throw new Error("Specialist allowedTools must contain at most 128 exact tool names");
+  }
+  return [...new Set(value)];
+}
+
+/** A task caller may narrow the selected role's ceiling, never widen it. */
+export function specialistToolAllowlist(specialist: Pick<Specialist, "allowedTools"> | undefined,
+  requested?: readonly string[] | null): string[] | undefined {
+  const ceiling = specialist?.allowedTools;
+  if (ceiling === undefined) return requested == null ? undefined : [...requested];
+  return requested == null ? [...ceiling] : ceiling.filter(name => requested.includes(name));
+}
 
 export class SpecialistRuntimeConfigError extends Error {
   readonly code = "SPECIALIST_RUNTIME_INVALID";

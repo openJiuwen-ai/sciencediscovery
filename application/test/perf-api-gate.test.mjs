@@ -269,7 +269,120 @@ test("hang-only judges the hang layer and says it has no baseline", () => {
   }
 });
 
-// --- 8. usage ---------------------------------------------------------------
+// --- 8. hyperbot/native jw-skipped marker -----------------------------------
+test("an api jw-skipped marker skips Jiuwen-only build segments and reconciles", () => {
+  const hyperbotLog = [
+    "2026-11-24T12:07:56.400Z INFO [api] event=sd-perf component=run-enqueue phase=enter elapsed=0ms",
+    "2026-11-24T12:07:56.500Z INFO [api] event=sd-perf component=run-enqueue phase=done elapsed=100ms",
+    "2026-11-24T12:07:56.600Z INFO [api] event=sd-perf component=run-schedule phase=enter elapsed=0ms",
+    "2026-11-24T12:07:56.700Z INFO [api] event=sd-perf component=run-schedule phase=done elapsed=100ms",
+    "2026-11-24T12:07:56.800Z INFO [api] event=sd-perf component=jw-skipped phase=mark elapsed=0ms",
+    "2026-11-24T12:07:58.400Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
+    "2026-11-24T12:07:58.500Z INFO [api] event=sd-perf component=model-dispatch phase=enter elapsed=0ms",
+    "2026-11-24T12:08:00.900Z INFO [api] event=sd-perf component=model-dispatch phase=done elapsed=2400ms",
+    "2026-11-24T12:08:01.400Z INFO [api] event=sd-perf component=first-byte phase=done elapsed=3000ms",
+    "2026-11-24T12:08:02.000Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms",
+    "2026-11-24T12:08:03.000Z INFO [api] event=sd-perf component=recording-done phase=done elapsed=1000ms",
+    "2026-11-24T12:08:08.300Z INFO [api] event=sd-perf component=first-chat-run-end phase=mark elapsed=11900ms",
+  ].join("\n") + "\n";
+  const log = tmpLog(hyperbotLog);
+  try {
+    const res = run([log.path, "--json", "--hang-only"]);
+    assert.equal(res.status, 0, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    const doc = JSON.parse(res.stdout);
+    const s = doc.sessions[0];
+    assert.equal(s.summary.hang, 0);
+    assert.equal(s.summary.skipped, 3);
+    for (const seg of ["agent-build", "skills-list", "skills-import"]) {
+      assert.equal(s.rows.find((r) => r.component === seg)?.verdict, "skipped");
+    }
+    assert.equal(s.firstChat.complete, true);
+    assert.equal(s.firstChat.residualMs, 0);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("hyperbot with agent-build judges agent-build, skips skills, and reconciles", () => {
+  const hyperbotBuildLog = [
+    "2026-11-24T12:07:56.400Z INFO [api] event=sd-perf component=run-enqueue phase=enter elapsed=0ms",
+    "2026-11-24T12:07:56.500Z INFO [api] event=sd-perf component=run-enqueue phase=done elapsed=100ms",
+    "2026-11-24T12:07:56.600Z INFO [api] event=sd-perf component=run-schedule phase=enter elapsed=0ms",
+    "2026-11-24T12:07:56.700Z INFO [api] event=sd-perf component=run-schedule phase=done elapsed=100ms",
+    "2026-11-24T12:07:56.750Z INFO [api] event=sd-perf component=jw-skipped phase=mark elapsed=0ms",
+    "2026-11-24T12:07:56.800Z INFO [api] event=sd-perf component=agent-build phase=enter elapsed=0ms",
+    "2026-11-24T12:07:57.200Z INFO [api] event=sd-perf component=agent-build phase=done elapsed=400ms",
+    "2026-11-24T12:07:58.400Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
+    "2026-11-24T12:07:58.500Z INFO [api] event=sd-perf component=model-dispatch phase=enter elapsed=0ms",
+    "2026-11-24T12:08:00.900Z INFO [api] event=sd-perf component=model-dispatch phase=done elapsed=2400ms",
+    "2026-11-24T12:08:01.400Z INFO [api] event=sd-perf component=first-byte phase=done elapsed=3000ms",
+    "2026-11-24T12:08:02.000Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms",
+    "2026-11-24T12:08:03.000Z INFO [api] event=sd-perf component=recording-done phase=done elapsed=1000ms",
+    "2026-11-24T12:08:08.300Z INFO [api] event=sd-perf component=first-chat-run-end phase=mark elapsed=11900ms",
+  ].join("\n") + "\n";
+  const log = tmpLog(hyperbotBuildLog);
+  try {
+    const res = run([log.path, "--json", "--hang-only"]);
+    assert.equal(res.status, 0, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    const doc = JSON.parse(res.stdout);
+    const s = doc.sessions[0];
+    assert.equal(s.summary.hang, 0);
+    assert.equal(s.summary.skipped, 2);
+    assert.equal(s.summary.ok, 7);
+    const buildRow = s.rows.find((r) => r.component === "agent-build");
+    assert.equal(buildRow?.verdict, "ok");
+    assert.equal(buildRow?.durationMs, 400);
+    for (const seg of ["skills-list", "skills-import"]) {
+      assert.equal(s.rows.find((r) => r.component === seg)?.verdict, "skipped");
+    }
+    assert.equal(s.firstChat.complete, true);
+    assert.equal(s.firstChat.residualMs, 0);
+    assert.equal(s.firstChat.parts.find((p) => p.key === "agent-build")?.ms, 400);
+    assert.deepEqual(
+      s.firstChat.nested.map((n) => n.key),
+      ["model-dispatch", "recording-done"],
+    );
+
+    const textRes = run([log.path, "--hang-only"]);
+    assert.equal(textRes.status, 0);
+    assert.match(textRes.stdout, /skipped 2/);
+    assert.match(textRes.stdout, /^\s*SKP\s+skills-list/m);
+    assert.doesNotMatch(textRes.stdout, /^\s*HANG\b/m);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("jw-skipped never hides an incomplete hyperbot agent-build pair", () => {
+  const brokenBuildLog = [
+    "2026-11-24T12:07:56.400Z INFO [api] event=sd-perf component=run-enqueue phase=enter elapsed=0ms",
+    "2026-11-24T12:07:56.500Z INFO [api] event=sd-perf component=run-enqueue phase=done elapsed=100ms",
+    "2026-11-24T12:07:56.600Z INFO [api] event=sd-perf component=run-schedule phase=enter elapsed=0ms",
+    "2026-11-24T12:07:56.700Z INFO [api] event=sd-perf component=run-schedule phase=done elapsed=100ms",
+    "2026-11-24T12:07:56.750Z INFO [api] event=sd-perf component=jw-skipped phase=mark elapsed=0ms",
+    "2026-11-24T12:07:56.800Z INFO [api] event=sd-perf component=agent-build phase=enter elapsed=0ms",
+    "2026-11-24T12:07:58.400Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
+    "2026-11-24T12:07:58.500Z INFO [api] event=sd-perf component=model-dispatch phase=enter elapsed=0ms",
+    "2026-11-24T12:08:00.900Z INFO [api] event=sd-perf component=model-dispatch phase=done elapsed=2400ms",
+    "2026-11-24T12:08:01.400Z INFO [api] event=sd-perf component=first-byte phase=done elapsed=3000ms",
+    "2026-11-24T12:08:02.000Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms",
+    "2026-11-24T12:08:03.000Z INFO [api] event=sd-perf component=recording-done phase=done elapsed=1000ms",
+    "2026-11-24T12:08:08.300Z INFO [api] event=sd-perf component=first-chat-run-end phase=mark elapsed=11900ms",
+  ].join("\n") + "\n";
+  const log = tmpLog(brokenBuildLog);
+  try {
+    const res = run([log.path, "--json", "--hang-only"]);
+    assert.equal(res.status, 1);
+    const doc = JSON.parse(res.stdout);
+    const s = doc.sessions[0];
+    assert.equal(s.rows.find((r) => r.component === "agent-build")?.verdict, "hang");
+    assert.equal(s.firstChat.complete, false);
+  } finally {
+    log.cleanup();
+  }
+});
+
+// --- 9. usage ---------------------------------------------------------------
 test("a missing path is a usage error, not a verdict", () => {
   const res = run([]);
   assert.equal(res.status, 2);

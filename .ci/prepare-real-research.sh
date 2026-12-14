@@ -18,6 +18,7 @@ mkdir -p "$runtime"
 uv venv --python "${SCIENCE_RESEARCH_PYTHON:-3.14}" "$runtime/benchmark-venv"
 python="$runtime/benchmark-venv/bin/python"
 # Fail at resolution if wheels are unavailable, before any native build or model call.
+[[ -n "${SCIENCE_AGENT_PYPI_INDEX:-}" ]] && export UV_DEFAULT_INDEX="$SCIENCE_AGENT_PYPI_INDEX"
 uv pip install --python "$python" --only-binary :all: -r .ci/research-requirements.txt
 upstream="$runtime/DeepResearchBench"
 if [[ -n "${CI_BIOMNI_CASE_ID:-}" ]]; then
