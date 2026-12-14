@@ -1,4 +1,4 @@
-// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+﻿// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 import type { HostToolSpec } from "@hyperbot/contracts";
@@ -356,7 +356,7 @@ export async function prepareHyperbotTools(
           const content = unconnectedConnectorNotice(unconnected, call.name);
           // A connector the user never authorized is a permission refusal that
           // never dispatched; the ledger keeps it apart from a tool failure.
-          const refusal = classifyToolDisposition({ callId: call.callId, tool: call.name, isError: true,
+          const refusal = classifyToolDisposition({ callId: call.modelToolCallId, tool: call.name, isError: true,
             details: { error: { code: "PERMISSION_DENIED", dispatched: false, message: content, phase: "permission" } } });
           dispositions.record(refusal);
           emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
@@ -376,7 +376,7 @@ export async function prepareHyperbotTools(
           options.toolDisclosure?.record(agentId, call.name);
           const { content, schemaBytes } = deferredSchemaDisclosure(submitted.find((item) => item.name === call.name)
             ?? { description: "", name: call.name, parameters: {} });
-          const disclosure = classifyToolDisposition({ callId: call.callId, tool: call.name, isError: true,
+          const disclosure = classifyToolDisposition({ callId: call.modelToolCallId, tool: call.name, isError: true,
             details: { error: { code: "DEFERRED_TOOL_NOT_PROMOTED", dispatched: false, message: content, phase: "validation" } } });
           dispositions.record(disclosure);
           emit({ type: "tool_schema_disclosed", toolCallId: call.callId, toolName: call.name, schemaBytes });
@@ -398,7 +398,7 @@ export async function prepareHyperbotTools(
         // the admission fact without a second tool record or a second usage
         // event (#2468 A10-01).
         const disposition = classifyToolDisposition({
-          callId: call.callId, tool: call.name, isError: result.isError, details: result.details,
+          callId: call.modelToolCallId, tool: call.name, isError: result.isError, details: result.details,
         });
         dispositions.record(disposition);
         // A creation refused before dispatch — by validation or by a human/policy
