@@ -46,7 +46,6 @@ function isDiscoveryAnswer(content: string): boolean {
       && Array.isArray((parsed as { tools?: unknown }).tools);
   } catch { return false; }
 }
-}
 
 const call = (name: string, args: Record<string, unknown>): Tool => ({ name, arguments: args });
 
