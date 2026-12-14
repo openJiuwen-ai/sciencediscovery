@@ -2538,6 +2538,31 @@ test("an external execution follows a venv link into its base runtime", async (c
   assert.match((JSON.parse(pythonText) as PythonExecutionResult).stdout, /external-python-marker/);
 });
 
+test("Runner attaches external environment codes to its error body", async (context) => {
+  const fixture = await externalServerFixture(context);
+  const create = async (name: string) => fetch(`${fixture.origin}/environments`, {
+    body: JSON.stringify({ interpreterPath: fixture.interpreter, kind: "external", language: "python", name }),
+    headers: fixture.headers,
+    method: "POST",
+  });
+  const createdResponse = await create("sci");
+  const created = await createdResponse.json() as import("@sciencediscovery/schema").Environment;
+  assert.equal(createdResponse.status, 201);
+
+  const unauthorized = await fetch(`${fixture.origin}/environments/${encodeURIComponent(created.id)}/install`, {
+    body: JSON.stringify({ manager: "pip", packages: ["numpy"] }),
+    headers: fixture.headers,
+    method: "POST",
+  });
+  assert.equal(unauthorized.status, 400);
+  assert.equal((await unauthorized.json() as { code?: string }).code, "ENVIRONMENT_NOT_AUTHORIZED");
+
+  const duplicate = await create("sci-copy");
+  assert.equal(duplicate.status, 400);
+  assert.equal((await duplicate.json() as { code?: string }).code, "ENVIRONMENT_ALREADY_REGISTERED");
+});
+
+
 test("Runner exposes, validates and executes an external environment without a managed starter", async (context) => {
   const fixture = await externalServerFixture(context);
   const health = await (await fetch(`${fixture.origin}/health`, {

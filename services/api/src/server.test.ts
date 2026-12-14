@@ -1177,6 +1177,9 @@ async function startScientificTestApi(
       if (!environment) return send(404, { error: "not found" });
       const failure = installAuthFailure?.();
       if (failure) return send(failure, { error: "Runner credentials rejected" });
+      if ((body.packages as string[] | undefined)?.includes("denied-package")) {
+        return send(400, { code: "ENVIRONMENT_NOT_AUTHORIZED", error: "SENTINEL_SECRET_XYZ" });
+      }
       onInstall?.(body);
       const revision = addRevision(environment.id, environment.language);
       environment.currentRevisionId = revision.id;
@@ -4331,6 +4334,15 @@ test("authenticated environment catalog routes proxy create, install, uninstall,
   });
   assert.equal(created.response.status, 201);
   assert.equal(created.body.kind, "task");
+  const denied = await fetch(`${origin}/api/runners/local/environments/${created.body.id}/install`, {
+    body: JSON.stringify({ manager: "pip", packages: ["denied-package"] }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const deniedText = await denied.text();
+  assert.equal(denied.status, 400, deniedText);
+  assert.match(deniedText, /not authorized for this external environment/u);
+  assert.doesNotMatch(deniedText, /SENTINEL_SECRET_XYZ/u);
   const installed = await jsonRequest<EnvironmentInstallStatus>(`${origin}/api/environments/${created.body.id}/install`, {
     body: JSON.stringify({ packages: ["scanpy=1.10"] }),
     headers: { ...authorization, "content-type": "application/json" },
