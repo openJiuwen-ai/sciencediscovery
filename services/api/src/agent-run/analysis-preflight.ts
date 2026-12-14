@@ -13,7 +13,8 @@ const READ_TOOLS = ["read_file", "list_files", "read_artifact", "read_project_ar
   "read_skill", "search_skills", "read_tool_result", "tool_search", "execution_status", "execution_logs", "execution_cancel"];
 const DIMENSIONS = ["measure", "exposure", "population", "time_horizon", "units"];
 const CHECKS = [...DIMENSIONS, "useful_statistics", "independence"];
-const text = { type: "string", minLength: 1, maxLength: 600 };
+const text = { type: "string", minLength: 1, maxLength: 800 };
+const reasonText = { type: "string", minLength: 1, maxLength: 1_500 };
 const fields = { type: "array", minItems: 1, maxItems: 12, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 80 } };
 const dimension = { oneOf: [
   { type: "object", additionalProperties: false, required: ["fields"], properties: { fields } },
@@ -85,8 +86,8 @@ function readOnlyBrief(phase: string, schema: JsonSchema, original?: SubagentBri
     ...(original?.inputRequirements ? { inputRequirements: [...original.inputRequirements] } : {}),
     constraints: original?.constraints ?? ["Read only the delivered evidence. Do not implement or execute the analysis, edit files, or search for additional literature.",
       "Keep different exposures, units, populations and time horizons separate. Do not invent comparability to obtain statistics."],
-    collaborationRules: original?.collaborationRules ?? ["Return only the specified JSON object; report uncertainty and evidence gaps explicitly."],
-    outputRequirements: ["For this read-only phase, return only the compact plan or plan review JSON. Do not implement code, edit files, run scripts, search literature or declare artifacts."], outputJsonSchema: structuredClone(schema) };
+    collaborationRules: original?.collaborationRules ?? ["Return ONLY a single raw JSON object matching outputJsonSchema (no prose, markdown fences, or extra keys); report uncertainty and evidence gaps inside the schema fields."],
+    outputRequirements: ["Read-only preflight phase: return ONLY a single raw JSON object matching outputJsonSchema with no extra keys, prose, or markdown fences. Do not write plan files, implement code, edit files, run scripts, search literature, or declare artifacts, even if other prompt text mentions them."], outputJsonSchema: structuredClone(schema) };
 }
 
 /** Called before child creation. Planning/review ceilings and result schemas are host-owned. */
@@ -119,6 +120,9 @@ export function prepareAnalysisPreflight(input: SubagentInput, contract: Workflo
     return { ...input, analysisPhase: phase, brief: readOnlyBrief("grouping plan", PLAN_SCHEMA, input.brief),
       tools: READ_TOOLS.filter(name => input.tools == null || input.tools.includes(name)) };
   }
+  if (phase === "implement" && !input.planReviewTaskId) {
+    throw new Error(`Analysis preflight requires a completed, validated review-plan task from ${config.reviewerId} in this request; first dispatch specialistId="${config.reviewerId}" with analysisPhase="review-plan" and planTaskId=<plan task ID>, then pass planReviewTaskId=<review task ID>`);
+  }
   const review = phase === "implement" ? boundTask(input.planReviewTaskId, config.reviewerId, "review-plan", getTask, scope) : undefined;
   const planId = review ? review.input.planTaskId : input.planTaskId;
   if (review && input.planTaskId && input.planTaskId !== planId) throw new Error("Plan task does not match the selected plan review");
@@ -145,7 +149,7 @@ export function prepareAnalysisPreflight(input: SubagentInput, contract: Workflo
         plan_task_id: { const: plan.id }, plan_sha256: { const: digest }, verdict: { enum: ["ACCEPT", "REVISE"] },
         checks: { type: "object", additionalProperties: false, required: CHECKS,
           properties: Object.fromEntries(CHECKS.map(name => [name, { enum: ["PASS", "FAIL", "UNCERTAIN"] }])) },
-        reasons: { type: "array", maxItems: 12, items: text },
+        reasons: { type: "array", maxItems: 12, items: reasonText },
       } };
     return { ...input, analysisPhase: phase, planTaskId: plan.id, inputPaths: [], inputSources: pinned,
       brief: readOnlyBrief("independent grouping-plan review", schema, input.brief), tools: READ_TOOLS.filter(name => input.tools == null || input.tools.includes(name)) };

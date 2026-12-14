@@ -130,7 +130,10 @@ test("delegated prompt preserves execution details and gives the brief acceptanc
   assert.match(prompt, /parent Workspace is not mounted or readable/);
   assert.match(prompt, /not automatically verified/);
   assert.match(prompt, /single JSON object that satisfies this JSON Schema/);
+  assert.match(prompt, /no markdown code fences/);
   assert.equal(validateSubagentStructuredResult(brief, '{"rows":3}').resultValidation?.status, "passed");
+  assert.equal(validateSubagentStructuredResult(brief, "```json\n{\"rows\":3}\n```").resultValidation?.status, "passed");
+  assert.equal(validateSubagentStructuredResult(brief, 'Here is prose\n{"rows":3}').resultValidation?.status, "failed");
   const invalid = validateSubagentStructuredResult(brief, '{"rows":"three"}');
   assert.equal(invalid.resultValidation?.status, "failed");
   assert.equal(invalid.structuredResult, undefined);

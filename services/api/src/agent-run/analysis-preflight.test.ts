@@ -56,7 +56,8 @@ function fixture() {
   const digest = context?.match(/Plan SHA-256: ([a-f0-9]{64})/)?.[1];
   assert.ok(digest);
   const result = { plan_task_id: plan.id, plan_sha256: digest, verdict: "ACCEPT",
-    checks: Object.fromEntries(["measure", "exposure", "population", "time_horizon", "units", "useful_statistics", "independence"].map(name => [name, "PASS"])), reasons: [] };
+    checks: Object.fromEntries(["measure", "exposure", "population", "time_horizon", "units", "useful_statistics", "independence"].map(name => [name, "PASS"])),
+    reasons: [`[audit] ${"Verified row-level comparability across R05-E1, R10-E1, R07-E1, R08-E3, and R11-E1. ".repeat(8)}`.trim()] };
   const review = { ...task("review", reviewing), ...validateSubagentStructuredResult(reviewing.brief, JSON.stringify(result)), handoff: structuredClone(plan.handoff) };
   assert.equal(review.resultValidation?.status, "passed");
   tasks.set(review.id, review);

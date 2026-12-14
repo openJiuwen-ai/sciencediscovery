@@ -112,9 +112,29 @@ function contributions(contract: WorkflowContract, tasks: readonly WorkflowTask[
   });
 }
 
+function gatedRolesBeforeGeneralDelegation(contract: WorkflowContract): string[] {
+  const gated = new Set<string>();
+  for (const deps of contract.after.values()) {
+    for (const id of deps) gated.add(id);
+  }
+  if (contract.analysisPreflight) {
+    gated.add(contract.analysisPreflight.engineerId);
+    gated.add(contract.analysisPreflight.reviewerId);
+  }
+  return [...gated];
+}
+
 export function assertWorkflowDispatch(contract: WorkflowContract | undefined, role: string | undefined,
   tasks: readonly WorkflowTask[], scope: ReadonlySet<string>, phase?: Subagent["input"]["analysisPhase"]): void {
-  if (!contract || !role) return;
+  if (!contract) return;
+  if (!role) {
+    const completedRoles = new Set(contributions(contract, tasks, scope).map(task => task.specialistId ?? task.input.specialistId));
+    const pendingUpstream = gatedRolesBeforeGeneralDelegation(contract).filter(id => !completedRoles.has(id));
+    if (pendingUpstream.length) {
+      throw new Error(`Workflow contract requires delegating via explicit specialistId while upstream experts are incomplete: ${pendingUpstream.join(", ")}. Complete those roles with specialistId instead of an un-specialisted subagent.`);
+    }
+    return;
+  }
   const finished = phase === "review-plan" ? completed(tasks, scope) : contributions(contract, tasks, scope);
   const roles = new Set(finished.map(task => task.specialistId ?? task.input.specialistId));
   const missing = (contract.after.get(role) ?? []).filter(id => !roles.has(id));

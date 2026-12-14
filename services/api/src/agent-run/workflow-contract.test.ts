@@ -46,6 +46,9 @@ test("workflow admission refuses premature engineering and ignores failed or unr
     assert.throws(() => assertWorkflowDispatch(contract, "engineer", tasks, scope), /requires completed experts: extractor/);
   }
   assert.doesNotThrow(() => assertWorkflowDispatch(contract, "engineer", [task("valid", "extractor")], scope));
+  assert.throws(() => assertWorkflowDispatch(contract, undefined, [task("valid", "extractor")], scope),
+    /explicit specialistId while upstream experts are incomplete: engineer/);
+  assert.doesNotThrow(() => assertWorkflowDispatch(contract, undefined, [task("valid", "extractor"), task("done", "engineer")], scope));
   assert.doesNotThrow(() => assertWorkflowDispatch(undefined, "engineer", [], scope));
 });
 

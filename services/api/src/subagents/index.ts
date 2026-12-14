@@ -518,14 +518,19 @@ export function formatSubagentExecutionPrompt(input: SubagentInput, handoff: Non
       : "",
     brief?.outputJsonSchema ? [
       "Final output requirement:",
-      "End your response with a single JSON object that satisfies this JSON Schema.",
+      "Return ONLY a single JSON object that satisfies this JSON Schema (raw JSON only, no markdown code fences, no text before or after the JSON object, and no extra properties when additionalProperties is false).",
       JSON.stringify(brief.outputJsonSchema),
     ].join("\n") : "",
   ].filter(Boolean).join("\n\n");
 }
 
+function unwrapJsonCodeFence(text: string): string {
+  const match = text.match(/^```(?:json|JSON)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/);
+  return match ? match[1]!.trim() : text;
+}
+
 export function parseFinalJsonObject(text: string): unknown {
-  const trimmed = text.trim();
+  const trimmed = unwrapJsonCodeFence(text.trim());
   if (!trimmed) throw new Error("Subagent produced no final text to validate");
   const parsed = JSON.parse(trimmed) as unknown;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
