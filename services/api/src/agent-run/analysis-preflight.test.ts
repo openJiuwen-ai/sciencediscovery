@@ -11,6 +11,8 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { normalizeSubagentBrief } from "../subagent-brief.js";
 import { normalizePersistedSubagent, normalizeSubagentAnalysisFields } from "../store/subagents.js";
 import { formatSubagentExecutionPrompt, validateSubagentStructuredResult } from "../subagents/index.js";
+import { createAnalysisDispatcher, WorkflowDispatchBlocked } from "./analysis-dispatch.js";
+import { prepareHyperbotTools } from "./hyperbot-tools.js";
 import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs, prepareAnalysisPreflight } from "./analysis-preflight.js";
 import { assertWorkflowDispatch, selectedWorkflowContract, workflowCompletionFeedback } from "./workflow-contract.js";
 
@@ -272,4 +274,107 @@ test("parent-only planning records real parent evidence without inventing a task
   assert.throws(() => assertPlanningInputs(prepared, { ...handoff, inputPaths: tooMany,
     parentSnapshot: { ...handoff.parentSnapshot, paths: tooMany } }), /fit 50 file paths/);
   assert.throws(() => normalizeSubagentAnalysisFields({ inputSnapshotFromTaskId: 7 }), /Invalid inputSnapshotFromTaskId/);
+});
+
+test("host infers phase and unique bindings from scoped tasks, preserving explicit IDs and continuations", () => {
+  const f = fixture();
+  const dispatch = createAnalysisDispatcher();
+  const request = { contract: f.contract, scope: SCOPE, getTask: f.get, publishedPaths: () => ["data/evidence.csv"],
+    input: { description: "Analyze", prompt: "Use evidence", specialistId: "engineer" }, role: "engineer" };
+  const extract = f.get("extract");
+  assert.ok(extract);
+  const first = dispatch({ ...request, tasks: [extract] });
+  assert.equal(first.analysisPhase, "plan");
+  assert.deepEqual(first.inputSources, [{ subagentId: "extract", paths: ["data/evidence.csv"] }]);
+  const reviewer = { ...request, role: "evaluator", input: { ...request.input, specialistId: "evaluator" } };
+  const pending = [extract, f.plan];
+  assert.throws(() => dispatch({ ...request, tasks: pending }), /review-plan.*planTaskId="plan"/);
+  const review = dispatch({ ...reviewer, tasks: pending });
+  assert.equal(review.analysisPhase, "review-plan");
+  assert.equal(review.planTaskId, f.plan.id);
+  const approved = [...pending, f.review];
+  const implementation = dispatch({ ...request, tasks: approved });
+  assert.equal(implementation.analysisPhase, "implement");
+  assert.equal(implementation.planReviewTaskId, f.review.id);
+  assert.equal(implementation.inputSources?.[0]?.snapshotFromTaskId, f.review.id);
+  assert.throws(() => dispatch({ ...request, input: { ...request.input, planReviewTaskId: "reviex" }, tasks: approved }), /exact arguments/);
+  const impl = task("implementation", implementation);
+  f.tasks.set(impl.id, impl);
+  const full = dispatch({ ...reviewer, tasks: [...approved, impl], publishedPaths: () => ["results.json"] });
+  assert.equal(full.analysisPhase, undefined);
+  assert.deepEqual(full.inputSources, [{ subagentId: impl.id, paths: ["results.json", "grouping_plan.json"] }]);
+  assert.equal(full.planReviewTaskId, f.review.id);
+  assert.throws(() => dispatch({ ...reviewer, tasks: [...approved, impl],
+    input: { ...reviewer.input, inputSources: full.inputSources, planReviewTaskId: "wrong" } }), /must match/);
+  assert.throws(() => dispatch({ ...request, tasks: approved,
+    input: { ...request.input, analysisPhase: "plan", planReviewTaskId: f.review.id } }), /cannot reuse/);
+  assert.throws(() => dispatch({ ...request, tasks: approved,
+    input: { ...request.input, inputSources: [{ subagentId: "extract", paths: ["other.csv"] }] } }), /outside the approved plan/);
+  assert.throws(() => dispatch({ ...request, tasks: approved, continuationId: "old" }), /validated review-plan/);
+  assert.equal(dispatch({ ...request, tasks: [extract, { ...f.plan, parentTurnId: "foreign" }] }).analysisPhase, "plan");
+  assert.deepEqual(dispatch({ ...request, contract: undefined, tasks: [] }), request.input);
+});
+
+test("ambiguous references, rejected proposals and missing published files cannot silently select an input", () => {
+  const f = fixture();
+  const dispatch = createAnalysisDispatcher();
+  const request = { contract: f.contract, scope: SCOPE, getTask: f.get, publishedPaths: () => ["data.csv"],
+    input: { description: "Analyze", prompt: "Use evidence", specialistId: "engineer" }, role: "engineer" };
+  const extract = f.get("extract");
+  assert.ok(extract);
+  assert.throws(() => dispatch({ ...request, tasks: [extract, { ...extract, id: "another" }] }), /Multiple eligible evidence/);
+  assert.throws(() => dispatch({ ...request, tasks: [extract], publishedPaths: () => [] }), /explicit inputSources/);
+  const other = { ...f.review, id: "other" };
+  f.tasks.set(other.id, other);
+  const tasks = [...f.tasks.values()];
+  assert.throws(() => dispatch({ ...request, tasks }), /Multiple eligible accepted review/);
+  assert.equal(dispatch({ ...request, tasks, input: { ...request.input, planReviewTaskId: other.id } }).planReviewTaskId, other.id);
+  const revised = { ...f.plan, id: "new-plan" };
+  const rejected = { ...f.review, id: "rejected", input: { ...f.review.input, planTaskId: revised.id },
+    structuredResult: { ...f.result, plan_task_id: revised.id, verdict: "REVISE" } };
+  f.tasks.set(revised.id, revised);
+  f.tasks.set(rejected.id, rejected);
+  const history = [extract, f.plan, f.review, revised, rejected];
+  assert.throws(() => dispatch({ ...request, tasks: history }), /Latest plan has no eligible approval/);
+  assert.equal(dispatch({ ...request, tasks: history, input: { ...request.input, planReviewTaskId: f.review.id } }).planTaskId, f.plan.id);
+  f.review.structuredResult = { ...f.result, verdict: "REVISE" };
+  assert.throws(() => dispatch({ ...request, tasks: [extract, f.plan, f.review] }), /No eligible approval/);
+  assert.throws(() => dispatch({ ...request, tasks: [extract, { ...f.plan, status: "running" }] }), /running/);
+});
+
+test("Hyperbot task tool stops repeated admission failures and lets a corrected dispatch proceed", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-routing-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const f = fixture();
+  const dispatch = createAnalysisDispatcher();
+  const unused = async () => { throw new Error("unused"); };
+  const tasks = [...f.tasks.values()];
+  let started = 0;
+  const tools = await prepareHyperbotTools({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: root },
+    sessionId: "session", workspaceRoot: root, enabledConnectorIds: [], analysisPreflightEnabled: true,
+    executePython: unused, executeShell: unused,
+    runSubagent: async input => {
+      const prepared = dispatch({ input, role: input.specialistId, contract: f.contract, scope: SCOPE,
+        getTask: f.get, tasks, publishedPaths: () => [] });
+      started++;
+      return task("implemented", prepared);
+    },
+  }, new AbortController().signal, () => {});
+  context.after(() => tools.dispose());
+  const call = (id: string, review?: string) => tools.execute({ callId: id, modelToolCallId: id, name: "task",
+    parameters: { description: "Analyze", prompt: "Use approved plan", specialistId: "engineer",
+      ...(review ? { planReviewTaskId: review } : {}) } });
+  assert.equal((await call("bad1", "wrong")).ok, false);
+  assert.equal((await call("bad2", "wrong")).ok, false);
+  assert.equal(started, 0);
+  const corrected = await call("corrected");
+  assert.equal(corrected.ok, true);
+  assert.equal(JSON.parse(corrected.content).analysis_handoff.planReviewTaskId, f.review.id);
+  assert.equal(started, 1);
+  tasks.push(task("implemented", { ...f.implement, analysisPhase: "implement" }));
+  assert.equal((await call("bad3", "wrong")).ok, false);
+  assert.equal((await call("bad4", "wrong")).ok, false);
+  await assert.rejects(call("bad5", "wrong"), WorkflowDispatchBlocked);
+  assert.equal(started, 1);
 });

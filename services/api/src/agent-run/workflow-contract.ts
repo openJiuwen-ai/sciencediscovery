@@ -88,8 +88,8 @@ export function workflowRunIds(runs: readonly Pick<SessionRun, "id" | "automatic
   return scope;
 }
 
-type WorkflowTask = Pick<Subagent, "id" | "specialistId" | "status" | "turnCount" | "parentTurnId"> & {
-  input: Pick<Subagent["input"], "specialistId" | "analysisPhase" | "planReviewTaskId">;
+export type WorkflowTask = Pick<Subagent, "id" | "specialistId" | "status" | "turnCount" | "parentTurnId"> & {
+  input: Pick<Subagent["input"], "specialistId" | "analysisPhase" | "planReviewTaskId" | "planTaskId">;
   resultValidation?: Pick<NonNullable<Subagent["resultValidation"]>, "status">;
 };
 

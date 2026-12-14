@@ -221,9 +221,10 @@ import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable } from "../agent-run/
 import { resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
-import { analysisPlanAttempts, assertWorkflowDispatch, selectedWorkflowContract, workflowCompletionFeedback, workflowRunIds } from "../agent-run/workflow-contract.js";
+import { createAnalysisDispatcher } from "../agent-run/analysis-dispatch.js";
+import { selectedWorkflowContract, workflowCompletionFeedback, workflowRunIds } from "../agent-run/workflow-contract.js";
 import { finalizeStructuredResult } from "../agent-run/structured-finalization.js";
-import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs, prepareAnalysisPreflight } from "../agent-run/analysis-preflight.js";
+import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs } from "../agent-run/analysis-preflight.js";
 import { availableWorkflowProfiles, createWorkflowActivation, type WorkflowProfiles } from "../agent-run/workflow-profiles.js";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { EvolveRunProposal } from "@sciencediscovery/schema";
@@ -1235,6 +1236,7 @@ async function executeAgentRun(
     persist: async selection => { await store.updateSessionRun(sessionId, runId, { workflowSelection: selection }); },
   });
   let workflowContract = workflowActivation.contract;
+  const dispatchAnalysis = createAnalysisDispatcher();
   if (skillPackagesRoot) {
     await prepareSkillSandbox(skillPackagesRoot, store.workspacePath(sessionId), activeSkills);
   }
@@ -2033,11 +2035,20 @@ async function executeAgentRun(
       }
       const specialist = resolveSubagentSpecialist(store, session.specialistId, input);
       const workflowTasks = workflowContract ? store.listSubagentStates(sessionId, workflowScope) : [];
-      if (workflowContract) assertWorkflowDispatch(workflowContract, specialist?.id,
-        workflowTasks, workflowScope, input.analysisPhase);
-      input = prepareAnalysisPreflight(input, workflowContract, specialist?.id, id => store.getSubagent(sessionId, id), workflowScope,
-        workflowContract ? analysisPlanAttempts(workflowContract, workflowTasks, workflowScope, continuation?.id) : undefined,
-        workflowTasks.filter(task => task.input.analysisPhase === "review-plan").map(task => task.id));
+      input = dispatchAnalysis({
+        input, contract: workflowContract, role: specialist?.id, tasks: workflowTasks, scope: workflowScope,
+        getTask: id => store.getSubagent(sessionId, id), continuationId: continuation?.id,
+        publishedPaths: id => {
+          const prefix = `subagents/${id}/`;
+          const paths = new Set<string>();
+          for (const artifact of store.listArtifacts(sessionId)) {
+            if (artifact.deletedAt || artifact.originMeta?.subagentId !== id) continue;
+            const version = store.listArtifactVersions(sessionId, artifact.id).find(item => item.version === artifact.currentVersion);
+            if (version?.sourcePath?.startsWith(prefix)) paths.add(version.sourcePath.slice(prefix.length));
+          }
+          return [...paths];
+        },
+      });
       const subagentConfig = resolveSubagentConfig(input);
       if (continuation) subagentConfig.maxTurns = continuation.maxTurns;
       subagentConfig.tools = specialistToolAllowlist(specialist, subagentConfig.tools) ?? null;

@@ -5591,7 +5591,7 @@ export class SessionStore {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
     return this.catalog.subagents.filter(task => task.sessionId === sessionId && parentTurnIds.has(task.parentTurnId))
       .map(task => ({ id: task.id, createdAt: task.createdAt, parentTurnId: task.parentTurnId,
-        specialistId: task.specialistId, input: { specialistId: task.input.specialistId, analysisPhase: task.input.analysisPhase, planReviewTaskId: task.input.planReviewTaskId },
+        specialistId: task.specialistId, input: { specialistId: task.input.specialistId, analysisPhase: task.input.analysisPhase, planTaskId: task.input.planTaskId, planReviewTaskId: task.input.planReviewTaskId },
         status: task.status, turnCount: task.turnCount,
         ...(task.resultValidation ? { resultValidation: { status: task.resultValidation.status } } : {}),
       })).toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));

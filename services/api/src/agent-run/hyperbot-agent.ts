@@ -19,7 +19,7 @@ import type { HostExecutionRequest } from "@hyperbot/contracts";
 import type { ExternalWebResult } from "@sciencediscovery/data-source";
 import { resolveModelClientPolicy } from "@sciencediscovery/model";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
-import { lookupModelCatalog } from "@sciencediscovery/schema";
+import { isFatalToolError, lookupModelCatalog } from "@sciencediscovery/schema";
 
 import { formatRunContract, modelEndpointFor, type NativeAgentHandle, type NativeAgentOptions } from "../native-agent/index.js";
 import { measureModelInput } from "./capability-observations.js";
@@ -725,7 +725,8 @@ class HyperbotAgent implements NativeAgentHandle {
         try {
           result = await tools.execute({ callId, name: invocation.name, modelToolCallId: invocation.modelToolCallId,
             parameters: object(invocation.parameters) });
-        } catch {
+        } catch (error) {
+          if (isFatalToolError(error)) throw error;
           signal.throwIfAborted();
           result = { ok: false, content: "ScienceDiscovery tool execution could not be confirmed. Inspect its state before attempting it again." };
         }

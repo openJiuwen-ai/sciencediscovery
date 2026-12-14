@@ -25,7 +25,8 @@ import { SessionStore } from "./store.js";
 import { createSubagentFilesTool, prepareSubagentHandoff, validateSubagentStructuredResult } from "./subagents/index.js";
 import { normalizePersistedSubagent, normalizeSubagentInputSources } from "./store/subagents.js";
 import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs, prepareAnalysisPreflight } from "./agent-run/analysis-preflight.js";
-import { assertWorkflowDispatch, type WorkflowContract } from "./agent-run/workflow-contract.js";
+import { createAnalysisDispatcher } from "./agent-run/analysis-dispatch.js";
+import { type WorkflowContract } from "./agent-run/workflow-contract.js";
 import type { SubagentInput } from "@sciencediscovery/schema";
 import { prepareHyperbotTools } from "./agent-run/hyperbot-tools.js";
 
@@ -475,16 +476,31 @@ test("mixed parent and task evidence remains pinned through planning, review and
     after: new Map([["builtin-code-engineer", ["builtin-evidence-extractor"]], ["builtin-result-evaluator", ["builtin-code-engineer"]]]),
     analysisPreflight: { engineerId: "builtin-code-engineer", reviewerId: "builtin-result-evaluator" } };
   const get = (id: string) => store.getSubagent(session.id, id);
+  const chooseDispatch = createAnalysisDispatcher();
+  const unused = async () => { throw new Error("unused"); };
+  const tools = await prepareHyperbotTools({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: store.dataDir },
+    enabledConnectorIds: [], sessionId: session.id, workspaceRoot: parentRoot, analysisPreflightEnabled: true,
+    executePython: unused, executeShell: unused,
+    runSubagent: async input => {
+      const prepared = chooseDispatch({ input, role: input.specialistId, tasks: store.listSubagentStates(session.id, scope),
+        scope, contract, getTask: get, publishedPaths: () => [] });
+      const task = await store.createSubagent(session.id, "run", prepared);
+      const handoff = await prepareSubagentHandoff(store, session.id, task.id, prepared);
+      assertPlanningInputs(prepared, handoff);
+      return store.updateSubagent({ ...task, handoff });
+    },
+  }, new AbortController().signal, () => {});
+  context.after(() => tools.dispose());
   async function dispatch(input: SubagentInput) {
-    assertWorkflowDispatch(contract, input.specialistId, store.listSubagentStates(session.id, scope), scope, input.analysisPhase);
-    const prepared = prepareAnalysisPreflight(input, contract, input.specialistId, get, scope);
-    const task = await store.createSubagent(session.id, "run", prepared);
-    const handoff = await prepareSubagentHandoff(store, session.id, task.id, prepared);
-    assertPlanningInputs(prepared, handoff);
-    return store.updateSubagent({ ...task, handoff });
+    const result = await tools.execute({ name: "task", callId: input.description, modelToolCallId: input.description, parameters: { ...input } });
+    assert.equal(result.ok, true, result.content.slice(0, 500));
+    const child = get(JSON.parse(result.content).id);
+    assert.ok(child);
+    return child;
   }
   const plan = await dispatch({ description: "Plan", prompt: "Inspect parent.csv and data.csv", specialistId: "builtin-code-engineer",
-    analysisPhase: "plan", inputPaths: ["parent.csv"], inputSources: [{ subagentId: source.id, paths: ["data.csv"] }] });
+    inputPaths: ["parent.csv"], inputSources: [{ subagentId: source.id, paths: ["data.csv"] }] });
   assert.deepEqual(plan.handoff?.parentSnapshot?.paths, ["parent.csv"]);
   assert.deepEqual(plan.handoff?.sourceSnapshots?.[0]?.paths, ["data.csv"]);
   const proposal = { group_by: ["metric"], comparability_fields: ["metric", "exposure", "population", "horizon", "units"],
@@ -495,8 +511,8 @@ test("mixed parent and task evidence remains pinned through planning, review and
     ...validateSubagentStructuredResult(plan.input.brief, JSON.stringify(proposal)) });
   await writeFile(join(parentRoot, "parent.csv"), "value\n999\n");
   await writeFile(join(sourceRoot, "data.csv"), "value\n999\n");
-  const review = await dispatch({ description: "Review", prompt: "Check the same evidence", specialistId: "builtin-result-evaluator",
-    analysisPhase: "review-plan", planTaskId: plan.id });
+  const review = await dispatch({ description: "Review", prompt: "Check the same evidence", specialistId: "builtin-result-evaluator" });
+  assert.equal(review.input.planTaskId, plan.id);
   const reviewRoot = store.agentWorkspacePath(session.id, review.id);
   assert.equal(await readFile(join(reviewRoot, "parent.csv"), "utf8"), "value\n10\n");
   assert.equal(await readFile(join(reviewRoot, "data.csv"), "utf8"), "value\n44\n");
@@ -532,8 +548,8 @@ test("mixed parent and task evidence remains pinned through planning, review and
   await store.updateSubagent(restored);
   assert.throws(() => prepareAnalysisPreflight({ ...implementing, inputPaths: ["unapproved.csv"] }, contract,
     implementing.specialistId, get, scope), /parent evidence outside the approved plan/);
-  const implementation = await dispatch({ description: "Implement", prompt: "Use the approved evidence", specialistId: "builtin-code-engineer",
-    analysisPhase: "implement", planReviewTaskId: review.id });
+  const implementation = await dispatch({ description: "Implement", prompt: "Use the approved evidence", specialistId: "builtin-code-engineer" });
+  assert.equal(implementation.input.planReviewTaskId, review.id);
   const root = store.agentWorkspacePath(session.id, implementation.id);
   assert.equal(await readFile(join(root, "parent.csv"), "utf8"), "value\n10\n");
   assert.equal(await readFile(join(root, "data.csv"), "utf8"), "value\n44\n");

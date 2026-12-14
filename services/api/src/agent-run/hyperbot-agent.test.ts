@@ -25,6 +25,7 @@ import { createMainAgentProfile, createSubagentProfile, DEFAULT_SUBAGENT_MAX_TUR
 import { setModelCatalogSnapshot } from "@sciencediscovery/schema";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
+import { createAnalysisDispatcher, WorkflowDispatchBlocked } from "./analysis-dispatch.js";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { configuredAgentExecutor, createAgentRun } from "./create-agent-run.js";
 import { ExternalAgentTrajectory } from "./external-agent-trajectory.js";
@@ -1705,4 +1706,67 @@ test("names waiting_computer instead of the generic cannot-handle error", async 
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await rm(dataDir, { recursive: true, force: true });
   }
+});
+
+test("Hyperbot terminates a blocked workflow instead of resolving it as an ordinary tool error", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-block-"));
+  const workspaceRoot = join(root, "workspace");
+  await mkdir(workspaceRoot);
+  let externalId = "";
+  let claims = 0;
+  let resolutions = 0;
+  let emit: (id: number) => void;
+  const server = createServer((request, response) => {
+    const path = request.url ?? "";
+    const reply = (state: string) => response.writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ externalId, run: { id: "host-run", state } }));
+    if (path === "/v1/host-executions") {
+      let body = "";
+      request.on("data", chunk => { body += chunk; });
+      request.on("end", () => { externalId = JSON.parse(body).externalId; reply("queued"); });
+    } else if (path.includes("/events")) {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      emit = id => response.write(`id: ${id}\ndata: ${JSON.stringify({ id, runId: "host-run", attempt: 0, type: "tool.waiting",
+        wait: { callId: `host-call-${id}`, requiresClaim: true } })}\n\n`);
+      emit(1);
+    } else if (path.endsWith("/claim")) {
+      claims++;
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+        callId: `host-call-${claims}`, modelToolCallId: `model-call-${claims}`, name: "task",
+        parameters: { description: "Analyze", prompt: "Analyze", specialistId: "engineer" },
+      }));
+    } else if (path.endsWith("/resolve")) {
+      resolutions++;
+      reply("running");
+      if (resolutions < 3) emit(resolutions + 1);
+    } else {
+      reply("cancelled");
+    }
+  });
+  context.after(async () => {
+    server.closeAllConnections();
+    server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  const unused = async () => { throw new Error("unused"); };
+  const dispatch = createAnalysisDispatcher();
+  const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway",
+    gatewayToken: crypto.randomUUID(), toolCatalog: { id: "science-tools", version: "1" } })({
+    config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir: root, contextWindow: 32_768 },
+    enabledConnectorIds: [], sessionId: "session", workspaceRoot, runTimeoutMs: 5000,
+    versioning: { agentId: "main", trajectoryId: "trajectory", requestExecutionId: "execution" },
+    executePython: unused, executeShell: unused, analysisPreflightEnabled: true,
+    runSubagent: async input => {
+      dispatch({ input, role: input.specialistId, contract: { required: ["engineer", "reviewer"], after: new Map(),
+        analysisPreflight: { engineerId: "engineer", reviewerId: "reviewer" } },
+        scope: new Set(["run"]), tasks: [], getTask: () => undefined, publishedPaths: () => [] });
+      throw new Error("A child cannot start without evidence");
+    },
+  });
+  await assert.rejects(handle.execute("Analyze"), error => error instanceof WorkflowDispatchBlocked && /Grouping planning requires/.test(error.message));
+  assert.equal(claims, 3);
+  assert.equal(resolutions, 2);
 });
