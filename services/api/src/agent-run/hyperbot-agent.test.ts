@@ -2330,3 +2330,42 @@ test("the run records 10 dispositions for a 10-call mix, and each bridge answer 
     await tools.dispose();
   }
 });
+
+test("the disposition ledger keys the model call ID while the events keep the host call ID (#2468 F4)", async () => {
+  // In production the Worker's claim ID and the model's call ID differ
+  // (`host-call-1` vs `model-call-1`). The ledger is what a reader joins to
+  // model-completion and usage records, so it must carry the model ID; the
+  // emitted events describe the host call and keep the host ID. The other
+  // fixtures set both to the same string, which hides the mistake.
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-disposition-ids-"));
+  const shellResult = {
+    cgroupMode: "none" as const, createdFiles: [], environmentRevisionId: "test", environmentVariables: {},
+    executionId: "execution", exitCode: 0, finishedAt: new Date().toISOString(), kernelId: "ephemeral:execution",
+    kernelMode: "ephemeral" as const, language: "shell" as const, modifiedFiles: [], networkPolicy: "none" as const,
+    runnerVersion: "test", sandbox: "none" as const, startedAt: new Date().toISOString(), stderr: "", stdout: "ok",
+    workingDirectory: dataDir,
+  };
+  const events: Array<{ type: string; toolCallId?: string }> = [];
+  const tools = await prepareHyperbotTools({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+    enabledConnectorIds: [], sessionId: "disposition-ids", workspaceRoot: dataDir,
+    executeShell: async () => shellResult as never,
+    executePython: async () => { throw new Error("not used"); },
+  }, new AbortController().signal, (event) => { events.push(event as never); });
+  try {
+    await tools.execute({ callId: "host-call-1", modelToolCallId: "model-call-1",
+      name: "run_shell", parameters: { command: "echo ok" } });
+
+    const records = tools.dispositions();
+    assert.equal(records.length, 1);
+    assert.equal(records[0]!.callId, "model-call-1", "the ledger joins on the model's call ID");
+    assert.equal(records[0]!.disposition, "dispatched");
+
+    const started = events.find((event) => event.type === "tool_execution_start");
+    assert.equal(started?.toolCallId, "host-call-1", "the event describes the host call, so it keeps the host ID");
+    assert.equal(events.some((event) => event.toolCallId === "model-call-1"), false,
+      "no event should be relabelled with the model ID");
+  } finally {
+    await tools.dispose();
+  }
+});
