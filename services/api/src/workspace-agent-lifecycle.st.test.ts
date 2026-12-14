@@ -38,6 +38,16 @@ async function tools(f: Fixture, ...calls: Tool[]) {
   return Promise.all(results.map(message => modelToolText(message.content)));
 }
 
+/** A `tool_search` answer: the one tool payload that carries a `tools` array. */
+function isDiscoveryAnswer(content: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(content);
+    return typeof parsed === "object" && parsed !== null
+      && Array.isArray((parsed as { tools?: unknown }).tools);
+  } catch { return false; }
+}
+}
+
 const call = (name: string, args: Record<string, unknown>): Tool => ({ name, arguments: args });
 
 async function upload(f: Fixture, owner: string, filename: string, blob: Blob) {
@@ -63,7 +73,9 @@ async function sibling(f: Fixture) {
 }
 
 function materialize(artifact: ScientificArtifact, version: ScientificArtifactVersion, path: string) {
-  return call("materialize_artifact", { artifact_id: artifact.id, version: version.version, path });
+  // `materialize_artifact` is deferred on this base: the planned call has to
+  // discover it first, or the bridge answers with the promotion prompt.
+  return { ...call("materialize_artifact", { artifact_id: artifact.id, version: version.version, path }), discover: true };
 }
 
 function file(f: Fixture, path: string) {
