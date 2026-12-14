@@ -1323,6 +1323,13 @@ test("a reload that removes the selected environment resumes the setup poll", as
     const before = client.calls.filter(call => call.path.endsWith("/environments")).length;
     await runTimers();
     assert.ok(client.calls.filter(call => call.path.endsWith("/environments")).length > before);
+    // The cleared id must stay cleared: a later catalog that contains it again
+    // does not re-open the details dialog on its own.
+    environments = [externalEnvironment];
+    await act(async () => { handler(button(view, TEXT.settings.system.migrated.common.refresh), "onClick"); });
+    await act(async () => { await Promise.resolve(); });
+    assert.equal(view.root.findAllByProps({ role: "dialog" }).length, 0, "no ghost dialog");
+    assert.equal(timers.size, 1, "the poll stays armed");
   } finally {
     await close(view);
     Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: previousWindow });

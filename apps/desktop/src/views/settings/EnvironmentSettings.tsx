@@ -98,6 +98,14 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
   // Pausing on the rendered dialog rather than the raw id lets the poll resume.
   const dialogOpen = addingExternal || creating
     || loaded.value?.environments.some(item => item.id === selectedId) === true;
+  // The id is also the modal's identity: once the catalog no longer resolves
+  // it, clear it so a later reload cannot re-open a dialog the user never
+  // asked for.
+  useEffect(() => {
+    if (selectedId && loaded.value && !loaded.value.environments.some(item => item.id === selectedId)) {
+      setSelectedId(undefined);
+    }
+  }, [loaded.value, selectedId]);
   useEffect(() => {
     if (loaded.value?.setup.state !== "installing" || dialogOpen) return;
     const timer = window.setInterval(loaded.reload, 1000);
