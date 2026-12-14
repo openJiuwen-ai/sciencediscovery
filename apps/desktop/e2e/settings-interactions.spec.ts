@@ -873,6 +873,27 @@ test.describe("a row's explanation opens where it can be read", () => {
     const count = await marks.count();
     expect(count, "the page carries hinted rows").toBeGreaterThan(0);
     const last = marks.nth(count - 1);
+    // The page height is not a contract: after this page opted into the shared
+    // row panel (#2401) it got shorter, and at 520px the last mark regained room
+    // below itself. Put the mark at the pane's bottom deterministically: scroll
+    // to the end, then shrink the window while the mark still has room under it.
+    const pane = dialog.locator(".settings-group-detail");
+    // At 1280x520 the last mark is already visible; only the room below it has
+    // to go. Scrolling to the end is wrong here — the trailing content (bottom
+    // padding, meta line) moves the mark up with it. Shrink the window until
+    // the mark has no room under it, then hover.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const mark = await last.boundingBox();
+      const box = await pane.boundingBox();
+      const viewport = page.viewportSize();
+      if (mark === null || box === null || viewport === null) break;
+      const room = box.y + box.height - (mark.y + mark.height);
+      if (room <= 8) break;
+      await page.setViewportSize({
+        width: viewport.width,
+        height: Math.max(320, viewport.height - Math.ceil(room) + 4),
+      });
+    }
     const markBox = await last.boundingBox();
     if (markBox === null) throw new Error("the mark has no box");
 
@@ -884,7 +905,6 @@ test.describe("a row's explanation opens where it can be read", () => {
     if (tipBox === null) throw new Error("the tooltip has no box");
     expect(tipBox.y + tipBox.height, "the text ends above the mark").toBeLessThanOrEqual(markBox.y);
 
-    const pane = dialog.locator(".settings-group-detail");
     const paneBox = await pane.boundingBox();
     if (paneBox === null) throw new Error("the pane has no box");
     expect(tipBox.y, "and it starts inside the pane").toBeGreaterThanOrEqual(paneBox.y);
