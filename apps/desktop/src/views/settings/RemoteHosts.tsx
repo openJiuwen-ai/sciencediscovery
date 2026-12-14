@@ -699,7 +699,7 @@ function AddHostForm({
   };
 
   return (
-    <div className="settings-card is-form">
+    <div className="settings-card is-form remote-host-form">
       <div aria-label={TEXT.settings.runtime.runner.kindLabel} className="seg-pills" role="group">
         <button aria-pressed={ssh} className={ssh ? "active" : ""} onClick={() => onKind("ssh")} type="button">
           {TEXT.settings.runtime.runner.kind.ssh}

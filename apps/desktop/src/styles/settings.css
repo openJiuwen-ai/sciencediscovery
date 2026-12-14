@@ -2511,7 +2511,10 @@ a.secondary-button {
    the same panel colour, 6px corners, 16px inset and 1px separators the
    settings batch uses. This is the page-scoped hook only; the form grid, the
    connection log and the field order are unchanged. */
-.remote-host-card {
+/* The `.settings-card` base rule in design.css has one class and loads later;
+   this selector carries the list scope (and `:has`) so the panel surface
+   actually wins for the host cards. */
+.settings-list:has(> .remote-host-card) > .remote-host-card {
   padding: 16px;
   border: 0;
   border-radius: 6px;
@@ -2547,7 +2550,10 @@ a.secondary-button {
   border-top: 1px solid #ededed;
 }
 
-.settings-card.is-form {
+/* Scoped to the remote-hosts registration/credential form: the same
+   `.settings-card.is-form` is also the Skills create form, which this PR does
+   not touch (review F2). */
+.remote-host-form {
   padding: 16px;
   border: 0;
   border-radius: 6px;
