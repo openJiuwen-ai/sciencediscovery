@@ -332,8 +332,9 @@ export function createWorkspaceExecutionBindings(
       if (decision.action === "cancel") return { action: "cancel", operationId, dispatched: false,
         // No fresh check runs on this branch, so naming `check_runner` as
         // the way to recheck a blocker it cannot report would send the
-        // caller in a circle (#1108 criterion 7).
-        instruction: "This operation was cancelled or the wait expired. Do not resubmit it without a new user request. You may continue unrelated work." };
+        // caller in a circle (#1108 criterion 7). Also forbid waiting again
+        // because this operationId has already been removed.
+        instruction: "This operation was cancelled or the wait expired. The decision is final: do not call wait_for_runner or resubmit it without a new user request. You may continue unrelated work." };
       const runner = await checkRunner(decision.action === "switch" ? decision.runnerId : operation.runner.runnerId,
         signal, true, operation.requiresShell);
       operation.runner = runner;
