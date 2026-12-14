@@ -1316,6 +1316,7 @@ async function executeAgentRun(
       approvalMode: session.approvalMode,
       memoryGraphEnabled: memoryGraphSink.enabled,
       localRunnerAllowed: store.effectiveRunnerIds(sessionId).includes("local"),
+      managedEnvironmentsAvailable: runnerHealth?.scientificEnvs?.available === true,
       ...(allowedRemoteHosts.length ? { remoteRunners: allowedRemoteHosts.map((host) => `${host.id}: ${host.description || host.runnerName || host.alias}`) } : {}),
       ...(sessionSpecialist ? { specialist: { description: sessionSpecialist.description, instructions: sessionSpecialist.instructions, name: sessionSpecialist.name } } : {}),
       ...(enabledBuiltinSpecialists.length

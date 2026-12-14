@@ -38,7 +38,7 @@ import type { ToolFilterPolicy, WorkspaceToolOptions } from "./workspace.js";
 // results) survive replay; the prompt layer only forwards them to the runtime.
 type AgentHistoryMessage = Record<string, unknown> & { role?: string };
 
-export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.9.8";
+export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.9.9";
 // Bump when the workspace prompt contract changes, including subagent orchestration or skill disclosure rules.
 /** How a declaration says what the file holds. Shared by every agent: a
  *  subagent's artifacts are read in the parent, and a report-writer answers
@@ -264,6 +264,8 @@ export interface WorkspacePromptGovernance {
   approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   memoryGraphEnabled?: boolean;
   localRunnerAllowed?: boolean;
+  /** False when only external environments are usable; the managed base is not installed. */
+  managedEnvironmentsAvailable?: boolean;
   /** Additional locations selected for this Session. */
   remoteRunners?: string[];
   specialist?: { description: string; instructions: string; name: string };
@@ -329,7 +331,9 @@ function buildWorkspacePromptValues(
       ? 'Runner local is not selected for this Session. Pass an allowed runner_id explicitly for execution. Workspace file access remains available; never silently change execution location.'
       : 'Runner local: sandbox on this machine and this Agent workspace. Execute Shell/Python/R only through Runner tools. Independent SSH/SLURM jobs are not supported.',
     scientificEnvsAvailable
-      ? "\nManaged scientific environments can contain Python, R, and other tools. Use environment_list/environment_create/environment_delete/environment_install/environment_uninstall for managed environments. The list also includes external environments; when the user has authorized installs for one, environment_install with manager=pip writes into it, otherwise it is read-only reuse. Select an environment ID with run_shell to run its latest state; revisions are audit-only. Every Shell call starts fresh without retained cd/export or interpreter memory. Managed prefixes are read-only in the sandbox; use environment_create/install/uninstall/delete for dependency changes. environment_install accepts conda, pip, CRAN and Bioconductor; pip supports package specs or explicitly staged local wheel files. Its optional HTTPS indexUrl overrides the configured package source for that installation. Create a named environment to customize dependencies; the shared base is read-only. Inspect base versions from environment_list/environment_install output and omit unnecessary exact == pins from memory unless a specific legacy release is required (older pins often break on the Python 3.12 / NumPy 2 / SciPy 1.14+ base); when an API or ABI mismatch happens, upgrade or align packages with environment_install instead of writing monkeypatch shims."
+      ? governance?.managedEnvironmentsAvailable === false
+        ? "\nExternal scientific environments are available from environment_list. Select an environment ID with run_shell to run its latest state; revisions are audit-only. When the user has authorized installs for one, environment_install with manager=pip writes into it; otherwise it is read-only reuse. The managed base is not installed on this Runner, so environment_create and environment_uninstall are unavailable; environment_setup reports its state. run_shell without environment_id uses the system Shell sandbox. Every Shell call starts fresh without retained cd/export or interpreter memory. External prefixes are read-only in the sandbox."
+        : "\nManaged scientific environments can contain Python, R, and other tools. Use environment_list/environment_create/environment_delete/environment_install/environment_uninstall for managed environments. The list also includes external environments; when the user has authorized installs for one, environment_install with manager=pip writes into it, otherwise it is read-only reuse. Select an environment ID with run_shell to run its latest state; revisions are audit-only. Every Shell call starts fresh without retained cd/export or interpreter memory. Managed prefixes are read-only in the sandbox; use environment_create/install/uninstall/delete for dependency changes. environment_install accepts conda, pip, CRAN and Bioconductor; pip supports package specs or explicitly staged local wheel files. Its optional HTTPS indexUrl overrides the configured package source for that installation. Create a named environment to customize dependencies; the shared base is read-only. Inspect base versions from environment_list/environment_install output and omit unnecessary exact == pins from memory unless a specific legacy release is required (older pins often break on the Python 3.12 / NumPy 2 / SciPy 1.14+ base); when an API or ABI mismatch happens, upgrade or align packages with environment_install instead of writing monkeypatch shims."
       : "\nLocal managed environments are unavailable. run_shell without environment_id uses the system Shell sandbox. Check environment_setup on the selected Runner; local readiness does not determine remote readiness.",
     governance?.remoteRunners?.length
       ? "\nScientific environments belong to their Runner. Use the same runner_id for environment_list/create/install/uninstall/delete and code execution. environment_setup reads that Runner's setup status; retry=true requests governed initialization/retry. Do not infer remote readiness from local readiness or change managed environments via raw shell. For remote wheel installation explicitly push the wheel first."

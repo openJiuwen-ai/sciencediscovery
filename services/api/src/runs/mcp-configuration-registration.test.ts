@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { TestContext } from "node:test";
-import type { ModelProfile, PermissionRequest, Project, RunnerHealth, Session, SessionRun } from "@sciencediscovery/schema";
+import type { Environment, ModelProfile, PermissionRequest, Project, RunnerHealth, Session, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { createApiServer, closeApiServer } from "../http/index.js";
 import type { ServerConfig } from "../bootstrap/config.js";
@@ -48,7 +48,11 @@ async function until<T>(read: () => Promise<T | undefined>, label: string): Prom
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-async function fixture(context: TestContext, enabled: boolean) {
+async function fixture(
+  context: TestContext,
+  enabled: boolean,
+  options: { environments?: Environment[]; externalOnly?: boolean } = {},
+) {
   const root = await mkdtemp(resolve(tmpdir(), "mcp-registration-"));
   const captured: AdapterRun[] = [];
   let bridgeResult: { isError: boolean; text: string } | undefined;
@@ -81,10 +85,22 @@ async function fixture(context: TestContext, enabled: boolean) {
       response.end(JSON.stringify({ done: { finalText: "Registration checked." } }) + "\n");
     })().catch(error => { adapterError = error; response.destroy(); });
   });
-  // Only health is used: no Runner execution, external model, or MCP server.
+  const runnerHealth: RunnerHealth = options.externalOnly ? {
+    ...health,
+    scientificEnvs: { ...health.scientificEnvs, external: { readOnlyEnforced: true, supported: true } },
+  } : health;
+  // Only health and the environment catalog are used: no Runner execution,
+  // external model, or MCP server.
   const runner = createServer((request, response) => {
-    request.resume(); response.writeHead(request.url === "/health" ? 200 : 404, { "content-type": "application/json" });
-    response.end(JSON.stringify(request.url === "/health" ? health : { error: "Unexpected Runner execution" }));
+    request.resume();
+    const path = request.url;
+    const body = path === "/health" ? runnerHealth
+      : path === "/environments" ? options.environments ?? []
+        : path === "/environment-revisions" ? []
+          : { error: "Unexpected Runner execution" };
+    response.writeHead(path === "/health" || path === "/environments" || path === "/environment-revisions" ? 200 : 404,
+      { "content-type": "application/json" });
+    response.end(JSON.stringify(body));
   });
   const adapterUrl = await listen(adapter), runnerUrl = await listen(runner);
   const overrides = { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: adapterUrl,
@@ -124,6 +140,25 @@ async function fixture(context: TestContext, enabled: boolean) {
     approvalMode: "ask_for_dangerous", settingsOverrides: { enabledConnectorIds: [], plugins: { mcp: { enabled } } } });
   return { origin, api, session, captured, result: () => bridgeResult, error: () => adapterError, invocations: () => invocations };
 }
+
+test("an external-only Runner registers the environment tools for the Agent", { timeout: 30_000 }, async context => {
+  const external: Environment = {
+    id: "external-fixture", name: "Reused environment", kind: "external", language: "python",
+    currentRevisionId: "external-rev-fixture", createdAt: "2026-02-01T02:03:04.000Z", updatedAt: "2026-02-01T02:03:04.000Z",
+    external: { architecture: "x86_64", inputPath: "/tmp/ext", interpreterPath: "/tmp/ext/bin/python",
+      installAuthorized: false, platform: "linux", prefixPath: "/tmp/ext", provenanceId: "external-fixture",
+      pythonVersion: "3.12.4", validation: { checkedAt: "2026-02-01T02:03:04.000Z", packages: [], status: "valid" } },
+  };
+  const f = await fixture(context, false, { environments: [external], externalOnly: true });
+  const response = await fetch(`${f.origin}/api/sessions/${f.session.id}/messages`, { method: "POST", headers,
+    body: JSON.stringify({ content: "List the available environments without running a command." }), signal: AbortSignal.timeout(20_000) });
+  assert.equal(response.status, 200);
+  void response.text().catch(() => undefined);
+  const registered = await until(async () => f.captured[0], "the API's adapter registration");
+  const names = registered.tools.map(tool => tool.name);
+  assert.ok(names.includes("environment_list"), names.join(","));
+  assert.ok(names.includes("environment_install"), names.join(","));
+});
 
 for (const enabled of [false, true]) {
   test(`API run registration ${enabled ? "exposes" : "omits"} configuration recovery for frozen MCP ${enabled ? "on" : "off"}`, { timeout: 30_000 }, async context => {

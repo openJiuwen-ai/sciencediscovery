@@ -2332,14 +2332,14 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           description: "Conda channels only; every channel must be allowed by system policy. Omit for pip.",
           maxItems: 16,
         })),
-        environmentId: Type.String({ minLength: 1, description: "Writable task environment ID returned by environment_create. To use a starter, pass its ID to environment_create as baseEnvironmentId first." }),
+        environmentId: Type.String({ minLength: 1, description: "Task environment ID from environment_create, or an external environment ID from environment_list. External IDs accept manager=pip only, and only when the user authorized installs for that environment." }),
         indexUrl: Type.Optional(Type.String({
           description: "HTTPS pip index URL for this installation (equivalent to pip --index-url). Valid only with manager=pip and overrides the global pip source.",
           maxLength: 2_048,
           minLength: 1,
         })),
         manager: Type.Optional(Type.Union([Type.Literal("conda"), Type.Literal("pip")], {
-          description: "Defaults to conda. pip is available only for Python environments.",
+          description: "Defaults to conda. pip is available only for Python environments; external environments require pip.",
         })),
         packages: Type.Array(Type.String({ maxLength: 512, minLength: 1 }), {
           description: "Conda specs (for example numpy=2.0), unpinned or minimum-bounded pip PyPI specs (for example scanpy or anndata>=0.11; omit exact == pins unless specifically required so pip matches the base Python/NumPy/SciPy), or with manager=pip a current-workspace relative .whl path.",
