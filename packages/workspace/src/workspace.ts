@@ -2220,7 +2220,11 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}),
           }, signal, toolCallId, params.runner_id);
           const explicitWaitMs = waitMs !== undefined ? Math.max(0, waitMs) : undefined;
-          if (!params.background) {
+          // `background: true` returns on acceptance, except when the caller also
+          // gave a non-zero `wait_ms`: then it waits that budget. This is `main`'s
+          // current contract (the parameter description and the tool description
+          // both say so), and the A8 rejection path does not change it.
+          if (!params.background || (explicitWaitMs !== undefined && explicitWaitMs > 0)) {
             const waitBudgetMs = explicitWaitMs ?? DEFAULT_SHELL_FOREGROUND_WAIT_MS;
             const deadline = Date.now() + waitBudgetMs;
             let remainingMs = waitBudgetMs;
