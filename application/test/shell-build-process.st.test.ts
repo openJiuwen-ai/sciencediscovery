@@ -36,6 +36,7 @@ async function fixture(t: TestContext) {
     copyTracked(root, "application/scripts/build.mjs"),
     copyTracked(root, "application/build/icon-256.png"),
     copyTracked(root, rendererMark),
+    copyTracked(root, "scripts/lib/hyperbot-connection.mjs"),
     cp(join(tracked, shell, "src"), join(app, "src"), { recursive: true }),
     cp(join(tracked, shell, "scripts", "lib"), join(app, "scripts", "lib"), { recursive: true }),
   ]);

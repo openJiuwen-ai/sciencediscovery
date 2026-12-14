@@ -172,7 +172,7 @@ test("closing an API during startup waits for evolution initialization", async (
     release();
     EvolutionStore.prototype.initialize = originalInitialize;
     if (server) await (closing ?? closeApiServer(server));
-    await rm(root, { force: true, recursive: true });
+    await rm(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -12275,7 +12275,7 @@ async function cleanUpExternalEnvironmentFixture(
   }
   if (errors.length === 1) throw errors[0];
   if (errors.length > 1) throw new AggregateError(errors, "External environment fixture shutdown failed");
-  await rm(root, { force: true, recursive: true });
+  await rm(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 50 });
 }
 
 test("external environment fixture keeps its data until API and Runner shutdown complete", async (context) => {

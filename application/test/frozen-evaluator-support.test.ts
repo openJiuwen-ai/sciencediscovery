@@ -34,6 +34,7 @@ import { fileURLToPath } from "node:url";
 const APP = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ENTRY = join(APP, "scripts", "freeze", "sd_exec_entry.py");
 const SPEC = join(APP, "scripts", "freeze", "sd-services.spec");
+const MANIFEST = join(APP, "scripts", "freeze", "services-packages.json");
 const REPO = join(APP, "..");
 const SOURCE = join(REPO, "services", "evolve", "src", "sciencediscovery_evolve", "evaluator_support.py");
 
@@ -418,16 +419,23 @@ test("sd-services.spec stages evaluator_support.py under sciencediscovery_evolve
     /datas \+= \[\(_evaluator_support, "sciencediscovery_evolve"\)\]/,
     'the destination must be the sciencediscovery_evolve DIRECTORY -- that is the _MEIPASS path the entry and script_domain.py read',
   );
-  // The module was already collected into the PYZ; this change is about the
-  // readable source only, so the sweep must stay exactly as it was.
+  // The module was already collected into the PYZ via the shared manifest; this
+  // change is about the readable source only, so the sweep must still resolve
+  // sciencediscovery_evolve from services-packages.json for every backend.
+  const manifest = JSON.parse(readFileSync(MANIFEST, "utf8")) as {
+    packages: Array<{ module: string; backends: string[] }>;
+  };
+  const evolvePkg = manifest.packages.find((pkg) => pkg.module === "sciencediscovery_evolve");
+  assert.ok(evolvePkg, "services-packages.json must include sciencediscovery_evolve");
+  assert.ok(evolvePkg.backends.includes("hyperbot") && evolvePkg.backends.includes("jiuwenswarm"));
   assert.match(
     spec,
-    /for pkg in \(\s*"sciencediscovery_evolve",/,
-    'the first-party sweep must still name sciencediscovery_evolve -- the change is about the readable source, not the collected modules',
+    /select_services_packages\(/,
+    "the spec must resolve first-party packages through select_services_packages",
   );
   assert.match(
     spec,
-    /mods = collect_submodules\(pkg\)/,
+    /for _pkg in _selected_packages:\s*pkg = _pkg\["module"\]\s*mods = collect_submodules\(pkg\)/,
     "the collect_submodules sweep itself must not be narrowed or removed",
   );
 });
