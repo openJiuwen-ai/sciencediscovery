@@ -206,16 +206,14 @@ test("the Agent can copy binary artifact bytes without inlining those bytes into
   const bytes = Uint8Array.from([0, 254, 0, 13, 6, 97]);
   const item = await published(f, source.id, "source.bin", new Blob([bytes], { type: "application/octet-stream" }));
   const path = "materialized.bin";
-  const results = await tools(f, call("read_artifact", { artifact_id: item.artifact.id }), materialize(item.artifact, item.version, path));
-  // The discovery turn for materialize_artifact sits between the two calls, so
-  // pick each receipt by shape rather than by position.
-  const parsed = results.map(value => JSON.parse(value ?? "{}") as Record<string, unknown>);
-  const result = parsed.find(value => "binary" in value) as ArtifactReadResult | undefined;
-  const copied = parsed.find(value => typeof value.sha256 === "string") as { sha256?: string } | undefined;
-  assert.ok(result);
+  // Keep the read and the deferred materialization in separate model runs so
+  // the discovery turn cannot shift which receipts this call returns.
+  const [asText] = await tools(f, call("read_artifact", { artifact_id: item.artifact.id }));
+  const result = JSON.parse(asText ?? "{}") as ArtifactReadResult;
   assert.equal(result.binary, true);
   assert.equal(result.content, undefined);
-  assert.equal(copied?.sha256, item.version.content.hash);
+  const [copied] = await tools(f, materialize(item.artifact, item.version, path));
+  assert.equal(JSON.parse(copied ?? "{}").sha256, item.version.content.hash);
   assert.deepEqual(new Uint8Array(await (await file(f, path)).arrayBuffer()), bytes);
 });
 
