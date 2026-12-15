@@ -524,6 +524,6 @@ test('CI_REAL_CASE_FILTER selects named research cases such as DRB-59', t => {
   assert.deepEqual(rewritten.realCaseFilter, ['DRB-59']);
   assert.equal(rewritten.entries.length, 1);
   const scriptMatrix = JSON.parse(readFileSync(githubOutput, 'utf8').trim().slice('matrix='.length));
-  assert.deepEqual(scriptMatrix.include, [{ shard: 'research-1', timeout: 240, biomni_case: '' }]);
+  assert.deepEqual(scriptMatrix.include, [{ shard: 'research-1', timeout: 300, biomni_case: '' }]);
   assert.equal(evaluateSuite(rewritten, [], { mode: 'temporary', baseline: null }), undefined);
 });

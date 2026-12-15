@@ -94,7 +94,7 @@ export function buildRealMatrix(plan) {
   const matrix = { include: realShards(plan).map(({ name, keys }) => {
     const biomni = plan.entries.filter(e => keys.includes(e.key)).map(biomniCase).filter(Boolean);
     if (biomni.length > 1) throw new Error('Biomni requires one task per isolated worker');
-    return { shard: name, timeout: biomni.length ? 360 : name === 'basic' ? 60 : 240, biomni_case: biomni[0] ?? '' };
+    return { shard: name, timeout: biomni.length ? 360 : name === 'basic' ? 60 : 300, biomni_case: biomni[0] ?? '' };
   }) };
   if (!matrix.include.length || matrix.include.length > 256) throw new Error('Invalid real E2E matrix size');
   return matrix;

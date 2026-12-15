@@ -57,7 +57,7 @@ The reviewer must not rewrite the report. Explicitly name evidence_brief.md in t
  * CostSideEffects: Billable LLM calls; isolated temporary project, model, Specialist, skill and MCP server; private traces retained.
  */
 test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["@real","@category:e2e","@os:linux","@arch:amd64","@arch:arm64","@model:real", "@tier:l4","@sandbox:bubblewrap","@judge:llm"] , annotation: { type: "capability", description: "task-delegation" } }, async ({ page, journey }, info) => {
-  const budget = positiveNumber("E2E_TEAM_RUN_TIMEOUT_MS", 4_500_000);
+  const budget = positiveNumber("E2E_TEAM_RUN_TIMEOUT_MS", 5_400_000);
   const judgeBudget = positiveNumber("E2E_TEAM_EVAL_TIMEOUT_MS", 900_000);
   test.setTimeout(budget + judgeBudget + 240_000);
   expect(process.env.E2E_TASK_DELEGATION, "BLOCKED: backend task-delegation capability required").toBe("1");

@@ -33,6 +33,11 @@ export function isSubagentPrivateWorkspacePath(path: string): boolean {
   return path.startsWith(SUBAGENT_PRIVATE_WORKSPACE_PREFIX);
 }
 
+/** Host-owned child paths that a parent input must never copy over or deliver. */
+export function isReservedSubagentInputPath(path: string): boolean {
+  return path === "handoff.json" || isSubagentPrivateWorkspacePath(path) || path.startsWith("tracks/");
+}
+
 const MAX_SUBAGENT_HANDOFF_FILES = 100;
 
 /** Per-file cap for parent→child handoff copies (Biomni inputs can exceed 30MB). */
@@ -226,6 +231,12 @@ export function selectSubagentHandoffInputs(parentInputFiles: WorkspaceFile[], i
   const skippedInputPaths: NonNullable<NonNullable<Subagent["handoff"]>["skippedInputPaths"]> = [];
   if (explicitPaths.length) {
     const files = explicitPaths.flatMap((path) => {
+      // The host writes handoff.json in every child workspace; copying a parent
+      // file with that name would collide with the manifest and abort the handoff.
+      if (isReservedSubagentInputPath(path)) {
+        skippedInputPaths.push({ path, reason: "reserved handoff path" });
+        return [];
+      }
       const file = available.get(path);
       if (!file) {
         skippedInputPaths.push({ path, reason: "handoff requested input not found" });
@@ -243,6 +254,7 @@ export function selectSubagentHandoffInputs(parentInputFiles: WorkspaceFile[], i
   }
   const outputs = subagentOutputPaths(input);
   const referencedFiles = parentInputFiles.filter((file) => {
+    if (isReservedSubagentInputPath(file.path)) return false;
     if (isOutputOnlyPath(input, file.path, outputs)) return false;
     if (mentionsWorkspacePath(referenceText, file.path)) return true;
     const basename = file.path.split("/").at(-1)!;
@@ -303,7 +315,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
   // Selection, byte limits and both delivery aliases describe the same committed
   // source even if the parent starts another write during this handoff.
   const availableParentInputFiles: WorkspaceFile[] = sourceFiles
-    .filter((file) => !isSubagentPrivateWorkspacePath(file.path) && !file.path.startsWith("tracks/"))
+    .filter((file) => !isReservedSubagentInputPath(file.path))
     .map((file) => {
       const revision = store.getWorkspaceFileProvenance(sessionId, file.path)?.currentRevision;
       return { path: file.path, size: file.content.size, modifiedAt: new Date().toISOString(),

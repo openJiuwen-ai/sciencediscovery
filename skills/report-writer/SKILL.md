@@ -174,7 +174,7 @@ Verdict section is always included regardless of format.
 
 Self-check before delivery:
 
-- **Numeric/source consistency**: compare the completed report's key numbers, denominators, statistic labels and ratio directions to the evaluated tables and generated summary. Record the source path and supporting row/field for each key quantitative claim in a compact handoff; distinguish copied results from interpretation. Check the final written text, not only the input summaries. Fix discrepancies before publication and return the final artifact/version IDs for the focused independent consistency check.
+- **Numeric/source consistency**: compare the completed report's key numbers, denominators, statistic labels and ratio directions to the evaluated tables and generated summary. Record the source path and supporting row/field for each key quantitative claim in a compact handoff; distinguish copied results from interpretation. Check the final written text, not only the input summaries. Fix discrepancies before publication and return the final artifact/version IDs.
 - **Traceability**: every finding traces to originating sub-agent — no unattributed claims
 - **Contradiction preservation**: all contradictions surfaced verbatim — none resolved, merged, or dropped
 - **No invention**: no claims beyond input Domain Summaries — Recommendations derive from findings only
