@@ -168,7 +168,9 @@ the rest, and enabled by default (they are absent from `DEFAULT_DISABLED_BUNDLED
 Three things carry the pin, and a change moves them together:
 
 - each `skills/<id>/SKILL.md` frontmatter records `license: Apache-2.0` and
-  `metadata: {source, commit}`, the exact Stevin commit whose prose it was read at;
+  `metadata: {source, commit}`, the exact Stevin commit whose prose it was read at, and what it
+  was written from: `source-prompts` (prompts of `agents/prompts.py`), and for
+  `stevin-mathematics` also `source-files` and `source-tools` (the MCP tools it names);
 - `STEVIN_MATHEMATICS_SKILLS` in `packages/specialist/src/bundled-skills.ts` holds the same
   source and commit;
 - `scripts/check-builtin-skills.ts` (`pnpm skills:check`, part of `pnpm docs:check`) and
@@ -179,9 +181,17 @@ frontmatter, and that every `references/` file a SKILL.md links exists and is no
 
 ### Updating the mathematics Skills when Stevin's prompts change
 
-1. Read the new prompts at a real Stevin commit: `agents/prompts.py` (answers and attacks),
-   `agents/workspace.md` (the page, its marks and verbs) and `agents/skills/tutor.md` as needed.
-   Note the commit sha you read; never guess one.
+1. Find what moved, without a model. In a Stevin checkout, for each Skill:
+
+   ```bash
+   uv run python scripts/prompt-drift.py --since <commit> --until <new> <source-prompts…> --tool <source-tools…>
+   git diff <commit> <new> -- <source-files…>
+   ```
+
+   The script compares each prompt as Stevin's agents receive it and each tool as `tools/list`
+   lists it; it exits 0 when nothing named moved. When it exits 0 and the diff is empty, the
+   Skill's prose stays and only its `commit` moves (step 3). Otherwise read the diffs, and the
+   new prompts at that real commit where needed. Note the commit sha you read; never guess one.
 2. Rewrite the affected `SKILL.md` prose and its `references/` files, keeping the structure the
    review can check: the four derivation labels, the enumerated attacks, quote plus locator plus
    restatement plus second reading, and the machine-readable verdict.

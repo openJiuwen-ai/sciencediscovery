@@ -201,7 +201,9 @@ POST      /api/skill-library-proposals/publish
 版本钉由三处共同承担，变更时需同步修改：
 
 - 每个 `skills/<id>/SKILL.md` 的 frontmatter 记录 `license: Apache-2.0` 与
-  `metadata: {source, commit}`，即写作时读取到的那一个 Stevin commit；
+  `metadata: {source, commit}`，即写作时读取到的那一个 Stevin commit，以及写作依据：
+  `source-prompts`（`agents/prompts.py` 中的提示词），`stevin-mathematics` 另有 `source-files` 与
+  `source-tools`（它提到的 MCP 工具）；
 - `packages/specialist/src/bundled-skills.ts` 中的 `STEVIN_MATHEMATICS_SKILLS` 保存同一来源与 commit；
 - `scripts/check-builtin-skills.ts`（`pnpm skills:check`，包含在 `pnpm docs:check` 中）与
   `packages/specialist/src/mathematics-skills.test.ts` 逐个包与之比对。
@@ -211,8 +213,16 @@ POST      /api/skill-library-proposals/publish
 
 ### Stevin 提示词变更时如何更新数学 Skill
 
-1. 在真实的 Stevin commit 上读取新提示词：`agents/prompts.py`（作答与攻击）、`agents/workspace.md`
-   （页面、标记与动词），必要时还包括 `agents/skills/tutor.md`。记下实际读取到的 commit sha，不要猜。
+1. 先不借助模型找出变化。在 Stevin 的代码目录中，对每个 Skill 执行：
+
+   ```bash
+   uv run python scripts/prompt-drift.py --since <commit> --until <new> <source-prompts…> --tool <source-tools…>
+   git diff <commit> <new> -- <source-files…>
+   ```
+
+   该脚本按 Stevin 的 agent 实际收到的形式比较每个提示词，按 `tools/list` 列出的形式比较每个工具；
+   所列内容都未变化时退出码为 0。退出码为 0 且 diff 为空时，Skill 正文不变，只改其 `commit`（第 3 步）。
+   否则阅读这些 diff，必要时在该真实 commit 上阅读新提示词。记下实际读取到的 commit sha，不要猜。
 2. 修改受影响的 `SKILL.md` 正文及其 `references/` 文件，并保留评审可核验的结构：四种推导标签、
    枚举的攻击顺序、引用与定位与复述与二次阅读，以及机器可读的裁定。
 3. 把五个 SKILL.md 的 `metadata.commit` 与 `STEVIN_MATHEMATICS_SKILLS.commit` 一并改为新 sha；
