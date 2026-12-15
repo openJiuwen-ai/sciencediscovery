@@ -78,10 +78,8 @@ export interface InkReading {
   ok: boolean;
   why?: string;
   kind?: InkReadingKind;
-  /** Text with LaTeX between `$` delimiters, as it would be written in a message. */
+  /** Text with LaTeX between `$` delimiters, as it would be written in a message; a drawing described in words. */
   text?: string;
-  /** A drawing described in words. */
-  description?: string;
   /** The image the model was shown, base64 PNG. */
   png?: string;
   items?: InkItem[];

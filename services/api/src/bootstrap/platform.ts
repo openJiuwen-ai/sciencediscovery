@@ -349,7 +349,7 @@ export function createPlatformServices(
   const inkModelTokens = new RunTokenRegistry();
   const inkService = new InkService({
     apiOrigin: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}`,
-    python: () => config.inkPythonPath ?? resolveMcpPython(process.env, config.dataDir),
+    python: () => resolveMcpPython(process.env, config.dataDir),
     stagingRoot: resolve(config.dataDir, "ink-staging"),
     store,
     tokens: inkModelTokens,

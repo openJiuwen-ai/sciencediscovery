@@ -991,8 +991,6 @@ export const ZH = {
   },
 
   sketch: {
-    /** The composer's pen button. */
-    open: "手写或草图",
     title: "手写或草图",
     hint: "用手写笔、手指或鼠标书写。由能读图的模型识别，插入消息前你可以先核对文字。",
     canvas: "绘图区",

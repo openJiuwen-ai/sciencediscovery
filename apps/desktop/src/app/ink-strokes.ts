@@ -178,15 +178,15 @@ export function appendToDraft(draft: string, inserted: string): string {
 }
 
 /**
- * What a reading puts into the message: the text as read (LaTeX between `$`),
- * or for a drawing its description; then, when the person kept them, the
- * items, one line each with its kind.
+ * What a reading puts into the message: the text as read (LaTeX between `$`,
+ * a drawing described in words); then, when the person kept them, the items,
+ * one line each with its kind.
  */
 export function readingText(
-  reading: { description?: string; items?: ReadonlyArray<{ kind: string; text: string }>; kind?: string; text?: string },
+  reading: { items?: ReadonlyArray<{ kind: string; text: string }>; kind?: string; text?: string },
   options: { body?: string; withItems?: boolean } = {},
 ): string {
-  const body = (options.body ?? (reading.kind === "diagram" ? reading.description ?? reading.text : reading.text ?? reading.description) ?? "").trim();
+  const body = (options.body ?? reading.text ?? "").trim();
   const items = options.withItems ? (reading.items ?? []) : [];
   const lines = items.map((item) => `- ${item.kind.charAt(0).toUpperCase()}${item.kind.slice(1)}: ${item.text.trim()}`);
   return [body, lines.join("\n")].filter(Boolean).join("\n\n");

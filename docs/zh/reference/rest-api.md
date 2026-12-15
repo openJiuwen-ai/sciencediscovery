@@ -120,7 +120,7 @@ curl -X POST http://127.0.0.1:4310/api/projects \
 | `GET /api/ink` | 无 | `200`，`InkStatus`：`available`、可选的 `profiles`，以及未安装时说明原因的 `why` |
 | `POST /api/sessions/:sessionId/ink/read` | `InkReadRequest` | `200`，`InkReading`；模型的回答无法读出时为 `ok: false` 并附 `why` |
 
-`InkReadRequest` 为 `{ modelId, profile?, items?, source }`，其中 `source` 是 `{ kind: "strokes", strokes }`（最多 400 笔、每笔 4000 个点、总计 40 000 个点；每个点为 `[x, y, pressure, tiltX, tiltY, dt]`），或 `{ kind: "workspace-file", path }`（Session 工作区内不超过 5 MB 的 PNG 或 JPEG）。所选模型必须标记为可读取图像（`vision`）且已保存密钥。拒绝时附带 `code`：`400 INK_REQUEST_INVALID`；`404 INK_MODEL_NOT_FOUND` 或 `INK_FILE_NOT_FOUND`；`409 INK_MODEL_NOT_VISION`、`INK_MODEL_NO_TOKEN` 或 `INK_BUSY`（每个 Session 同时只识别一项）；`413 INK_IMAGE_TOO_LARGE`；`502 INK_WORKER_FAILED`；`503 INK_UNAVAILABLE`（未安装识别库）；`504 INK_TIMEOUT`（两分钟）。模型消耗记入该 Session 的用量，类型为 `ink-reading`。
+`InkReadRequest` 为 `{ modelId, profile?, items?, language?, source }`，其中 `language`（`zh-CN` 或 `en`）是描述图和书写条目所用的语言， `source` 是 `{ kind: "strokes", strokes }`（最多 400 笔、每笔 4000 个点、总计 40 000 个点；每个点为 `[x, y, pressure, tiltX, tiltY, dt]`），或 `{ kind: "workspace-file", path }`（Session 工作区内不超过 5 MB 的 PNG 或 JPEG）。所选模型必须标记为可读取图像（`vision`）且已保存密钥。拒绝时附带 `code`：`400 INK_REQUEST_INVALID`；`404 INK_MODEL_NOT_FOUND` 或 `INK_FILE_NOT_FOUND`；`409 INK_MODEL_NOT_VISION`、`INK_MODEL_NO_TOKEN` 或 `INK_BUSY`（每个 Session 同时只识别一项）；`413 INK_IMAGE_TOO_LARGE`；`502 INK_WORKER_FAILED`；`503 INK_UNAVAILABLE`（未安装识别库）；`504 INK_TIMEOUT`（两分钟）。模型消耗记入该 Session 的用量，类型为 `ink-reading`。
 
 ## 演进搜索
 

@@ -59,7 +59,7 @@ async function answerInk(page: Page, status: Record<string, unknown> = { availab
     return json(route, 200, {
       durationMs: 900, kind: image ? "diagram" : "expression", modelId: VISION.id, modelName: VISION.name, ok: true,
       png: PNG.toString("base64"), profile: "mathematics",
-      ...(image ? { description: "A right triangle with legs a and b." } : { text: "$a^2 + b^2 = c^2$" }),
+      text: image ? "A right triangle with legs a and b." : "$a^2 + b^2 = c^2$",
     });
   });
   return recorded;
