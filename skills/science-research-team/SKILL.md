@@ -6,21 +6,21 @@ metadata:
     version: 1
     profiles:
       knowledge:
-        description: Literature retrieval and structured evidence extraction; omit when supplied data suffices.
+        description: Retrieve literature and extract evidence; omit if supplied data suffices.
         execution_contract:
           version: 1
           required_specialist_ids: [builtin-literature-searcher, builtin-evidence-extractor]
           after:
             builtin-evidence-extractor: [builtin-literature-searcher]
       data:
-        description: Code-based analysis with independent result evaluation; no preliminary scientific grouping review.
+        description: Analyze with code and independently evaluate results, without a grouping review.
         execution_contract:
           version: 1
           required_specialist_ids: [builtin-code-engineer, builtin-result-evaluator]
           after:
             builtin-result-evaluator: [builtin-code-engineer]
       comparative-data:
-        description: Compare or summarize study estimates across exposure, population, metric, units or time horizon; independently review comparable grouping before coding. Choose instead of data.
+        description: Compare or summarize estimates across exposure, population, metric, units or time; independently review grouping before coding. Replaces data.
         execution_contract:
           version: 1
           required_specialist_ids: [builtin-evidence-extractor, builtin-code-engineer, builtin-result-evaluator]
@@ -30,7 +30,7 @@ metadata:
             engineer_id: builtin-code-engineer
             reviewer_id: builtin-result-evaluator
       report:
-        description: Produce requested final reports from the active upstream stages; omit when no report is requested.
+        description: Write a report from active upstream stages only when requested.
         execution_contract:
           version: 1
           required_specialist_ids: [builtin-report-writer]
