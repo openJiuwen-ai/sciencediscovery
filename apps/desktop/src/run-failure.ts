@@ -75,15 +75,13 @@ export type RunFailureSettings = "hyperbot" | "models" | "proxies" | "timeouts";
  * disagree with the words above it. Classes whose sentence names no in-app
  * place — a provider quota, the technical details, a plain retry — stay here
  * with no entry, because a button that opens an unrelated pane is worse than no
- * button.
+ * button. The same rule keeps the classes that say "switch models" out: the
+ * chooser is the composer's model pill, not the profile registry the Settings
+ * pane manages, and opening that pane cannot complete the sentence's step.
  */
 const SETTINGS_GROUP_BY_RUN_FAILURE: Readonly<Record<string, RunFailureSettings>> = {
-  SESSION_MODEL_UNAVAILABLE: "models",
   "hyperbot-unconfigured": "hyperbot",
-  "invalid-tool-call": "models",
   "model-credential-missing": "models",
-  "server-error": "models",
-  "stream-unreadable": "models",
   timeout: "timeouts",
   "transport-error": "proxies",
   unauthorized: "models",
