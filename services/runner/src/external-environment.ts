@@ -224,10 +224,21 @@ export function externalPathKey(interpreterPath: string, platform: ExternalEnvir
   return platform === "windows" ? interpreterPath.toLowerCase() : interpreterPath;
 }
 
+/**
+ * An App Execution Alias lives under WindowsApps. When Store Python is not
+ * installed the alias points at nothing, so `stat` fails before the size and
+ * reparse-point checks can see it; this test runs on the path alone.
+ */
+function isWindowsStoreAliasPath(interpreterPath: string): boolean {
+  return interpreterPath.replace(/\//gu, "\\").toLowerCase().includes("\\microsoft\\windowsapps\\");
+}
+
+const WINDOWS_STORE_ALIAS_MESSAGE = "This looks like the Microsoft Store python.exe alias, not a real interpreter; "
+  + "choose the environment's python.exe instead";
+
 /** The Microsoft Store's app-execution alias rather than a real interpreter. */
 function isWindowsStoreAlias(interpreterPath: string, size: number): boolean {
-  const normalized = interpreterPath.replace(/\//gu, "\\").toLowerCase();
-  return size === 0 || normalized.includes("\\microsoft\\windowsapps\\");
+  return size === 0 || isWindowsStoreAliasPath(interpreterPath);
 }
 
 interface HostProbeOutput {
@@ -292,6 +303,9 @@ export async function resolveExternalInterpreter(
       + "move the environment to a shorter directory",
     );
   }
+  if (platformName === "windows" && isWindowsStoreAliasPath(interpreterPath)) {
+    throw new Error(WINDOWS_STORE_ALIAS_MESSAGE);
+  }
   const inputStats = await stat(interpreterPath).catch(() => undefined);
   if (!inputStats) throw new Error(`Interpreter path does not exist: ${inputPath}`);
   if (inputStats.isDirectory()) {
@@ -321,7 +335,7 @@ export async function resolveExternalInterpreter(
   }
   if (platformName === "windows"
     && (isWindowsStoreAlias(interpreterPath, interpreterStats.size) || isReparsePoint(interpreterStats))) {
-    throw new Error("This looks like the Microsoft Store python.exe alias, not a real interpreter");
+    throw new Error(WINDOWS_STORE_ALIAS_MESSAGE);
   }
   if (platformName !== "windows") {
     try {
