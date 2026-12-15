@@ -186,9 +186,12 @@ export async function prepareHyperbotTools(
   try {
     const nativePageReader = Boolean(options.webFetch && nativeWebTools?.has("fetch_webpage"));
     const nativeSearch = nativeWebTools?.has("web_search");
+    // Mirror the page reader: only a native grant replaces the host tool, so a
+    // Bot without native web_search (or a failed grant read) still submits the
+    // product web_search the Session enabled.
     const registry = createToolRegistry({
       ...options, projectArtifactReadTool, loadedSkillIds,
-      webSearch: undefined, ...(nativePageReader && { webFetch: undefined }),
+      webSearch: nativeSearch ? undefined : options.webSearch, ...(nativePageReader && { webFetch: undefined }),
     }, plugins, durable, {
       deferTool: isDeferredToolName,
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),

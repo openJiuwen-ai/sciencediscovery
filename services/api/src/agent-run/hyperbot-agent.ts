@@ -178,12 +178,20 @@ async function hyperbotWebTools(config: HyperbotAgentConfig, fetcher: typeof fet
   try {
     const client = new HyperbotClient(config.url.href, config.token, { fetch: fetcher, requestTimeoutMs: 3_000 });
     const tools = await client.listBotTools(config.botId);
-    if (!Array.isArray(tools)) return new Set();
+    if (!Array.isArray(tools)) {
+      console.warn(`[hyperbot-agent] could not read the Bot's native web tools (botId=${config.botId}): invalid response`);
+      return new Set();
+    }
     return new Set(tools.flatMap(tool => {
       const row = object(tool);
       return row?.enabled === true && typeof row.name === "string" ? [row.name] : [];
     }));
-  } catch { return new Set(); }
+  } catch (error) {
+    // Falling back to the product web tools is correct, but a silent empty set
+    // would hide a rejected token or an unreachable Hyperbot service.
+    console.warn(`[hyperbot-agent] could not read the Bot's native web tools (botId=${config.botId}): ${error instanceof Error ? error.message : "unknown error"}`);
+    return new Set();
+  }
 }
 
 export async function hyperbotWebSearchAvailable(config: HyperbotAgentConfig, fetcher: typeof fetch = fetch): Promise<boolean> {
