@@ -133,6 +133,8 @@ The catalog omits `name` when it equals `id` and omits the default `skill_tool` 
 
 ## Tool ownership and discovery decision
 
+### JiuwenSwarm
+
 | Capability | JiuwenSwarm default owner | Rationale and alternative |
 | --- | --- | --- |
 | Web | `free_search` / `paid_search`, `fetch_webpage` | Reuse SDK retrieval; native or `TOOLS=ours` uses product `web_search` / `web_fetch`. Disabling session Web access removes both. |
@@ -142,6 +144,18 @@ The catalog omits `name` when it equals `id` and omits the default `skill_tool` 
 | Blocked SDK host tools | `bash`, `read_file`, `write_file`, `edit_file`, `glob`, `list_files`, `grep`, `read_pdf` | Prevent host access outside product workspace/sandbox policy. Product handlers still own product `read_file` / `list_files`. |
 
 Abbreviated variables have the `SCIENCE_AGENT_JIUWENSWARM_` prefix. Discovery grants no permission: promoted tools retain existing scope, approval, execution and audit paths.
+
+### Hyperbot
+
+The Hyperbot backend has none of the environment switches above; the Bot's grants decide ownership.
+
+| Capability | Hyperbot default owner | Rationale and alternative |
+| --- | --- | --- |
+| Web | Hyperbot native `web_search`, `fetch_webpage` (when the Bot is granted them) | Reuse the executor's web search and page reader. Product `web_search` is never submitted; product `web_fetch` is kept only when the Bot is not granted `fetch_webpage`. A Bot without native `web_search` leaves the run with no search tool. |
+| Planning | Product `update_plan` | Keeps the run-scoped plan snapshot and `plan.updated` events. Hyperbot has no todo tool, so there is no alternative. |
+| Delegation | Product `task` | Preserve workspace, approvals, handoff and audit. Hyperbot private runs also offer native `spawn_agent`, `fork_agent`, `wait_agent` and the other specialist tools; the profile leaves them enabled and the product has no switch to turn them off. |
+| Visibility | Hyperbot's own `tool_search` | SD submits the complete permitted catalog and marks deferred tools; Hyperbot decides the first-turn set. SD's `tool_search` is not submitted. In gateway mode SD checks whether a model request was offered the tool. |
+| Product tools dropped or renamed in the host catalog | `web_search`, `web_fetch`, `read_skill`, `read_skill_resource`, `tool_search` are not submitted; `read_artifact` is renamed `read_project_artifact` | A name that collides with a native tool breaks the run (Skill reading), or the native tool owns the capability (web, tool discovery); `read_artifact` is left to Hyperbot's native task-attachment reader. `web_fetch` is submitted only when the Bot is not granted `fetch_webpage`. Every other product tool is submitted under its own name. |
 
 The Hyperbot path uses the executor's own `tool_search`: ScienceDiscovery submits the complete permitted catalog, Hyperbot decides which tools are visible on the first turn, and discovered tools are called by their original names. In gateway mode ScienceDiscovery runs only tools that a model request of this run was offered; rejecting a deferred tool that was never offered returns that tool's schema with the rejection, so the disclosure itself counts as the offer and the retry runs without a second `tool_search`. Each disclosure is recorded as its own `tool.schema_disclosed` run-stream event, and `model.input` reports `disclosedToolCount` alongside `visibleToolCount` and `deferredToolCount`, so the three counts partition the catalog without counting one tool twice. Disclosures are remembered per agent identity for the Session, so a later run of the same Session inherits them instead of paying the same rejection again; a reviewer has a different catalog, so its disclosures never reach the lead agent. That memory is in-process only: losing it after a restart costs one repeated rejection and nothing else. A fixed route bypasses the product model gateway, so the input cannot be checked and Hyperbot's own rail is trusted. The system prompt is fixed at submission, so the rules that belong to a deferred tool travel with that tool's description; the prompt carries only always-on rules and those of first-turn tools. A tool the prompt names explicitly stays eager: deferring `task` or `read_tool_output` while the prompt tells the model to call them only buys a rejection and a retry, which costs more than the schema bytes it saves. Hyperbot provides the deferred tool catalog. Use `list:all` to browse names and `select:<name>` to load a known schema. A connector the user mounted stays visible on the first turn, because mounting it already expressed the choice. A connector that is enabled but not authorized contributes deferred placeholders for its declared tools, so the model can find it, learn that it needs access, and ask for it: calling a placeholder returns that guidance and never executes.
 

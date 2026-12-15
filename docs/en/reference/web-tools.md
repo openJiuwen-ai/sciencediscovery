@@ -1,6 +1,6 @@
 # Web Search and Web Fetch
 
-This page documents the **product-owned** `web_search` and `web_fetch` tools. They are the default on both backends: under JiuwenSwarm they replace its `free_search`/`paid_search` and `fetch_webpage`, which `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=jiuwenswarm` restores. `SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours` selects the whole product tool list. The permission, provider, cache, audit, and slash-command details below describe product Web calls; do not assume they apply to Swarm's Web tools. See [Agent backends](agent-backends.md).
+This page documents the **product-owned** `web_search` and `web_fetch` tools. They are the default on the native and JiuwenSwarm backends: under JiuwenSwarm they replace its `free_search`/`paid_search` and `fetch_webpage`, which `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=jiuwenswarm` restores. `SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours` selects the whole product tool list. The Hyperbot backend never submits product `web_search` and uses its native page reader when the Bot is granted `fetch_webpage`; otherwise product `web_fetch` is kept. The permission, provider, cache, audit, and slash-command details below describe product Web calls; do not assume they apply to Hyperbot's or Swarm's Web tools. See [Agent backends](agent-backends.md).
 
 ## Boundary
 
