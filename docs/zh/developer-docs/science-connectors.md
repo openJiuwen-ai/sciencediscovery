@@ -145,6 +145,8 @@ Docker Compose 会转发这两个变量。`stevin-mcp` 监听运行 Stevin 的�
 桥接服务自行声明工具，而不是镜像 Stevin 的 `tools/list`，因此 Stevin 未运行时来源仍为 `ready`，调用会返回一句 Agent 可以直接转述的话：
 `Stevin is not running at <url>; start it with ./stevinctl start in Stevin's checkout, which starts its MCP server too`。
 令牌缺失或错误时同样返回一句话，指出需要设置的变量以及令牌在哪里。
+因此对这个来源而言，`ready` 表示桥接服务在运行，而不表示 Stevin 在运行。Stevin 是使用者在 ScienceDiscovery 运行期间随时启动和停止的应用，
+所以 Stevin 稍后启动时，来源无需重启，也无需重新加载目录；Stevin 已停止或令牌错误，任何状态界面都不会事先提示，只有调用才会给出。
 
 程序能访问什么，由 Stevin 的使用者在 Stevin 的设置中决定（齿轮中的 Services 标签页，MCP 一节）：是否开启 MCP 本身，
 逐个开放给程序的看板或全部看板（**All boards**），以及是否允许程序新建看板（**New boards**）。
@@ -199,6 +201,8 @@ ScienceDiscovery 的模型提供方不会交给它。
 因此读到的每一行都会成为记忆图谱中的 DbRecord 节点，Agent 在 `declare_claim` 中用
 `cites_dbrecord_aliases: {"dbrecord1": "stevin:<board>/<page>/<ref>"}` 引用它。
 `proved` 的行就是证据；`open` 的行不支撑任何主张；`refuted` 的行支撑的是该主张的否定。
+这条规则是清单告诉 Agent 的，并没有任何机制强制执行：读到的每一行无论标记如何都是可引用的记录，`declare_claim` 把每条被引用的 DbRecord
+都记为 `supports`，图谱中也没有表示记录与主张相矛盾的关系。被引用行的标记保存在其记录的 `abstract` 和 `structuredData` 中。
 DbRecord 节点保留首次读取时的标题和摘要，因此一行先以 `open` 被读到，在被证明之后图谱中仍是最初的描述；工具结果始终是最新的。
 图谱还会按论文链接的规则规范化该行的链接（改为 `https` 并去掉查询串），这样的链接打不开 Stevin 页面；工具结果和引用中的 `url` 可以。
 行的 `url` 是该页面在 Stevin 中的地址，人就在那里签署陈述；只要它是不带凭据的 HTTP(S) 地址，就按返回值原样使用。
