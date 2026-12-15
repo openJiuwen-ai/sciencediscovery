@@ -145,7 +145,7 @@ try {
     assert.equal(visionCalls.length, 0);
   });
 
-  await step('4. Strokes are read by the vision model through the grant; the items come back when asked', async () => {
+  await step('4. Strokes are read by the vision model through the grant; the items come back in the same call when asked', async () => {
     const reading = await read({ items: true, modelId: visionModel.id, profile: 'mathematics', source: { kind: 'strokes', strokes: [stroke('s1', 20), stroke('s2', 60)] } });
     assert.equal(reading.status, 200, reading.value.error);
     assert.deepEqual({ ok: reading.value.ok, kind: reading.value.kind, text: reading.value.text, model: reading.value.modelName, profile: reading.value.profile },

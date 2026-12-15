@@ -14,6 +14,10 @@
 
 """Read handwriting, a sketch or an image once, with the `stevin_ink` library.
 
+One model call (`stevin_ink.read_items`, 1.1 or later): the model reads the
+picture and writes the reading and its items together, as Stevin's own page
+reads a selection of ink. The items are passed on only when the request asks.
+
 Not an MCP server: the API runs this module once per reading, the way it runs
 the paper worker, and reads one JSON object from its stdout.
 
@@ -159,9 +163,12 @@ async def read(request: dict[str, Any], ink: ModuleType, environ: dict[str, str]
         raise Refused("The source is either strokes or an image.")
     model = _model(ink, environ)
 
-    reading = await ink.read(model, profile=profile, **material)
-    ok = bool(_field(reading, "ok"))
-    png = _field(reading, "png")
+    found = await ink.read_items(model, profile=profile, **material)
+    ok = bool(_field(found, "ok"))
+    # What was sent: the picture and the kind of ink settled from the items;
+    # absent when no call was made.
+    sent = _field(found, "ink")
+    png = _field(sent, "png")
     png_path = None
     if isinstance(png, (bytes, bytearray)) and png:
         target = out_dir / "reading.png"
@@ -169,15 +176,14 @@ async def read(request: dict[str, Any], ink: ModuleType, environ: dict[str, str]
         png_path = str(target)
     answer: dict[str, Any] = {
         "ok": ok,
-        "why": _text(_field(reading, "why") or _field(reading, "error")),
-        "kind": _field(reading, "kind") if _field(reading, "kind") in KINDS else None,
-        "text": _text(_field(reading, "text")),
-        "description": _text(_field(reading, "description")),
+        "why": _text(_field(found, "why") or _field(found, "error")),
+        "kind": _field(sent, "kind") if _field(sent, "kind") in KINDS else None,
+        # The model's reading holds the writing and any drawing described, together.
+        "text": _text(_field(found, "reading")),
+        "description": None,
         "png_path": png_path,
-        "items": None,
+        "items": _items(found) if ok and request.get("items") is True else None,
     }
-    if ok and request.get("items") is True:
-        answer["items"] = _items(await ink.items(model, reading, profile=profile))
     return answer
 
 

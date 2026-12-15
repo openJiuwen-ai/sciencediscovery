@@ -14,8 +14,8 @@
 
 """A stand-in for the stevin_ink library, for tests and journeys only.
 
-It has the names the ink worker uses (Model, MATHEMATICS, read, items) and
-makes one real chat-completions call per read, with an image part, to the
+It has the names the ink worker uses (Model, MATHEMATICS, read_items) and
+makes one real chat-completions call per reading, with an image part, to the
 model address it is given, so a test sees the whole path through the API's
 loopback grant. It recognises nothing: the text it returns is the model's
 answer. Standard library only.
@@ -56,13 +56,11 @@ def _complete(model: Model, prompt: str, image: bytes) -> str:
     return payload["choices"][0]["message"]["content"]
 
 
-async def read(model: Model, *, profile, strokes=None, image=None):
+async def read_items(model: Model, *, profile, strokes=None, image=None):
     shown = image if image is not None else PIXEL
     what = f"{len(strokes)} strokes" if strokes is not None else "an image"
     text = await asyncio.to_thread(_complete, model, f"Read {what} as {profile.name}.", shown)
-    return SimpleNamespace(ok=bool(text.strip()), why=None if text.strip() else "Nothing legible was found.",
-                           kind="expression", text=text, description=None, png=shown)
-
-
-async def items(model: Model, reading, *, profile):
-    return [SimpleNamespace(kind="claim", text=reading.text)]
+    ok = bool(text.strip())
+    return SimpleNamespace(ok=ok, why=None if ok else "Nothing legible was found.", reading=text,
+                           items=[SimpleNamespace(kind="claim", text=text)] if ok else [],
+                           ink=SimpleNamespace(kind="expression", png=shown))

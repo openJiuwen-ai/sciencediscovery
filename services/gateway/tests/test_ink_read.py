@@ -37,8 +37,16 @@ STROKE = {"id": "s1", "t0": 1_700_000_000_000, "pointerId": 1, "pointerType": "p
           "points": [[10, 10, 0.5, 0, 0, 0], [20, 12, 0.6, 0, 0, 8]]}
 
 
-def fake_library(answer=None, fail=None, items=None):
-    """Just the names ink_read and ink_profiles use: Model, MATHEMATICS, read, items."""
+def found(ok=True, why=None, reading="$x^2 + 1$", items=None, kind="expression", png=PNG, sent=True):
+    """What stevin_ink.read_items returns, in the shape ink_read reads."""
+    return types.SimpleNamespace(
+        ok=ok, why=why, reading=reading,
+        items=items if items is not None else [types.SimpleNamespace(kind="claim", text="x^2 + 1 > 0"), {"kind": "question", "text": "Is it?"}],
+        ink=types.SimpleNamespace(kind=kind, png=png) if sent else None)
+
+
+def fake_library(answer=None, fail=None):
+    """Just the names ink_read and ink_profiles use: Model, MATHEMATICS, read_items."""
     calls = []
     ink = types.ModuleType("stevin_ink")
     ink.MATHEMATICS = object()
@@ -47,19 +55,13 @@ def fake_library(answer=None, fail=None, items=None):
         def __init__(self, *, url, key, model, timeout):
             self.url, self.key, self.model, self.timeout = url, key, model, timeout
 
-    async def read(model, *, profile, strokes=None, image=None):
-        calls.append(("read", model, profile, strokes, image))
+    async def read_items(model, *, profile, strokes=None, image=None):
+        calls.append(("read_items", model, profile, strokes, image))
         if fail:
             raise fail
-        return answer if answer is not None else types.SimpleNamespace(
-            ok=True, why=None, kind="expression", text="$x^2 + 1$", description=None, png=PNG)
+        return answer if answer is not None else found()
 
-    async def items_of(model, reading, *, profile):
-        calls.append(("items", model, reading, profile))
-        return items if items is not None else types.SimpleNamespace(items=[
-            types.SimpleNamespace(kind="claim", text="x^2 + 1 > 0"), {"kind": "question", "text": "Is it?"}])
-
-    ink.Model, ink.read, ink.items = Model, read, items_of
+    ink.Model, ink.read_items = Model, read_items
     return ink, calls
 
 
@@ -94,14 +96,22 @@ class InkReadTest(unittest.TestCase):
         self.assertEqual(strokes, [STROKE], "the strokes reach the library in Stevin's full shape")
         self.assertIsNone(image)
 
-    def test_items_are_a_second_call_only_when_asked(self):
+    def test_one_call_reads_the_ink_and_its_items_which_are_passed_on_only_when_asked(self):
         ink, calls = fake_library()
         code, answer = run(self.request(items=True), ink)
         self.assertEqual(code, 0)
         self.assertEqual(answer["items"], [{"kind": "claim", "text": "x^2 + 1 > 0"}, {"kind": "question", "text": "Is it?"}])
-        self.assertEqual([call[0] for call in calls], ["read", "items"])
-        ink, calls = fake_library(items=[{"kind": "note", "text": "plain list"}])
-        self.assertEqual(run(self.request(items=True), ink)[1]["items"], [{"kind": "note", "text": "plain list"}])
+        self.assertEqual([call[0] for call in calls], ["read_items"], "one model call, items or not")
+        ink, calls = fake_library()
+        self.assertIsNone(run(self.request(items=False), ink)[1]["items"])
+        self.assertEqual([call[0] for call in calls], ["read_items"])
+
+    def test_a_drawing_with_writing_keeps_its_description_in_the_text(self):
+        wheel = "A circle rests on a line; a point $P$ at its top, and the radius labelled $r$."
+        ink, _ = fake_library(answer=found(reading=wheel, kind="diagram",
+                                           items=[types.SimpleNamespace(kind="diagram", text=wheel)]))
+        code, answer = run(self.request(), ink)
+        self.assertEqual((code, answer["kind"], answer["text"], answer["description"]), (0, "diagram", wheel, None))
 
     def test_an_image_is_read_as_its_bytes(self):
         image = Path(self.out) / "photo.png"
@@ -123,8 +133,7 @@ class InkReadTest(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_an_unreadable_answer_is_the_libraries_sentence_not_a_failure(self):
-        ink, _ = fake_library(answer=types.SimpleNamespace(ok=False, why="Nothing legible was found.", kind=None, text=None,
-                                                         description=None, png=None))
+        ink, _ = fake_library(answer=found(ok=False, why="Nothing legible was found.", reading="", items=[], kind=None, png=None))
         code, answer = run(self.request(items=True), ink)
         self.assertEqual(code, 0)
         self.assertEqual(answer["ok"], False)
@@ -215,6 +224,6 @@ def test_the_installed_library_has_what_the_reader_uses():
     assert ink is not None, ink_read.NOT_INSTALLED
     assert ink.MATHEMATICS is not None
     inspect.signature(ink.Model).bind(url="http://127.0.0.1:1/v1", key="k", model="m", timeout=110)
-    inspect.signature(ink.read).bind(object(), profile=ink.MATHEMATICS, strokes=[])
-    inspect.signature(ink.read).bind(object(), profile=ink.MATHEMATICS, image=PNG)
-    inspect.signature(ink.items).bind(object(), object(), profile=ink.MATHEMATICS)
+    inspect.signature(ink.read_items).bind(object(), profile=ink.MATHEMATICS, strokes=[])
+    inspect.signature(ink.read_items).bind(object(), profile=ink.MATHEMATICS, image=PNG)
+    assert {"ok", "reading", "items", "ink"} <= set(ink.Items.__dataclass_fields__)

@@ -225,10 +225,9 @@ test("the real worker module runs over stdin and stdout with a stand-in library"
     "MATHEMATICS = object()",
     "class Model:",
     "    def __init__(self, *, url, key, model, timeout): self.url, self.key, self.model, self.timeout = url, key, model, timeout",
-    "async def read(model, *, profile, strokes=None, image=None):",
-    "    return SimpleNamespace(ok=True, why=None, kind='expression', text=f'$n={len(strokes)}$ by {model.model} in {model.timeout:g} s', description=None, png=b'PNG')",
-    "async def items(model, reading, *, profile):",
-    "    return [SimpleNamespace(kind='claim', text=reading.text)]",
+    "async def read_items(model, *, profile, strokes=None, image=None):",
+    "    text = f'$n={len(strokes)}$ by {model.model} in {model.timeout:g} s'",
+    "    return SimpleNamespace(ok=True, why=None, reading=text, items=[SimpleNamespace(kind='claim', text=text)], ink=SimpleNamespace(kind='expression', png=b'PNG'))",
     "",
   ].join("\n"));
   const gatewaySource = resolve(import.meta.dirname, "../../../gateway/src");
