@@ -9,6 +9,8 @@ import { pathToFileURL } from "node:url";
 export const NATIVE_SKILL_LIMIT = 256;
 /** Main SKILL.md body budget used by @hyperbot/skills. */
 export const NATIVE_SKILL_MAX_BYTES = 7168;
+/** Metadata read window of the oldest supported Hyperbot catalog. */
+const NATIVE_SKILL_FRONTMATTER_MAX_BYTES = 2048;
 /** Per-resource budget used by @hyperbot/skills. */
 export const NATIVE_SKILL_RESOURCE_MAX_BYTES = 4096;
 export const NATIVE_SKILL_RESOURCE_LIMIT = 12;
@@ -44,16 +46,25 @@ export const NATIVE_SKILL_OMIT = Object.freeze([]);
 
 const validName = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
+const frontmatterPattern = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
 
 function parseFrontmatter(text) {
-  if (!text.startsWith("---\n")) return { body: text, name: "", description: "" };
-  const end = text.indexOf("\n---\n", 4);
-  if (end < 0) return { body: text, name: "", description: "" };
-  const header = text.slice(4, end);
-  const body = text.slice(end + 5);
+  const match = frontmatterPattern.exec(text);
+  if (!match) return { body: text, name: "", description: "" };
+  const header = match[1];
+  const body = text.slice(match[0].length);
   const name = /^name:\s*(.+)$/m.exec(header)?.[1]?.trim() ?? "";
   const description = /^description:\s*(.+)$/m.exec(header)?.[1]?.trim() ?? "";
   return { body, name, description };
+}
+
+function validateNativeFrontmatter(name, text) {
+  const match = frontmatterPattern.exec(text);
+  if (!match) throw new Error(`${name}/SKILL.md: missing complete YAML frontmatter`);
+  const bytes = Buffer.byteLength(match[0], "utf8");
+  if (bytes > NATIVE_SKILL_FRONTMATTER_MAX_BYTES) {
+    throw new Error(`${name}/SKILL.md: frontmatter is ${bytes} bytes, over Hyperbot's ${NATIVE_SKILL_FRONTMATTER_MAX_BYTES}-byte catalog limit`);
+  }
 }
 
 /** @hyperbot/skills reads every file as UTF-8 text and rejects a NUL byte. */
@@ -151,6 +162,7 @@ export function planNativeSkill(name, files, readLimits) {
   if (main.byteLength < 1) throw new Error(`${name}: SKILL.md is empty`);
   const text = decodeText(main);
   const split = main.byteLength > documentBytes;
+  if (!split) validateNativeFrontmatter(name, text);
   const staged = [];
   const attached = [];
   const omitted = [];
@@ -180,6 +192,7 @@ export function planNativeSkill(name, files, readLimits) {
   if (split) {
     header = parseFrontmatter(text);
     const prefix = `---\nname: ${name}\ndescription: ${header.description || name}\n---\n`;
+    validateNativeFrontmatter(name, prefix);
     // The first native read should contain real instructions, not just an index.
     // Reserve the longest possible continuation so the main page always fits.
     const firstBytes = NATIVE_SKILL_MAX_BYTES - Buffer.byteLength(prefix + continuation(

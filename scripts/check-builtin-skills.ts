@@ -60,7 +60,7 @@ for (const id of directories) {
   const errors = validateSkillMarkdown(files);
   if (errors.length) throw new Error(`${id}: ${errors.join("; ")}`);
 
-  // The Hyperbot backend serves these packages through its native read_skill.
+  // Use the startup planner's byte checks for the exact SKILL.md Hyperbot will serve.
   const plan = planNativeSkill(id, files);
   const catalogErrors = nativeCatalogErrors(id, plan, files);
   if (catalogErrors.length) throw new Error(catalogErrors.join("\n"));
