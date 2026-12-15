@@ -13,8 +13,8 @@ No Stevin installation is needed, and nothing of Stevin's interface is used: the
 
 1. In an open conversation, select **Write or sketch** (the pen beside the upload button).
 2. Write or draw. **Undo** (or Ctrl+Z / Cmd+Z) removes the last stroke and **Clear** removes them all. A pen's eraser end erases the strokes it touches. Closing the pad keeps the drawing until you insert it or leave the conversation.
-3. Choose the model that reads it. Tick **Also list claims, definitions and questions** to have the reading's statements listed as typed items; this is a second model call.
-4. Select **Read**. The pad shows the image the model was shown, what kind of writing it found (a formula, several lines, or a drawing), and the text with LaTeX between `$` signs, or a description for a drawing.
+3. Choose the model that reads it. Tick **Also list claims, definitions and questions** to have the reading's statements listed as typed items. They come from the same model call as the reading.
+4. Select **Read**. The pad shows the image the model was shown, what kind of writing it found (a formula, several lines, or a drawing), and the text: the writing with LaTeX between `$` signs, and any drawing described in words.
 5. Correct the text if needed and select **Insert into message**. The text is added after your draft; nothing is sent until you send it. The drawing is attached to the message as a PNG, so the conversation keeps it.
 
 To read an attached PNG or JPEG, select **Read** on its card above the input. The pad reads the file where it was uploaded and does not make a second copy.
@@ -27,7 +27,7 @@ What the model is told, the kinds of item it may list and the notation it writes
 
 ## Cost and limits
 
-- Each reading is one model call, two with items. The spend is recorded in the conversation's usage as `ink-reading`.
+- Each reading is one model call, with or without items. The spend is recorded in the conversation's usage as `ink-reading`.
 - The model is reached through ScienceDiscovery's own model configuration: the reader receives a grant for one reading on one model, never the provider's key, and the grant ends with the reading.
 - One reading at a time per conversation. A reading stops after two minutes.
 - The pad takes up to 400 strokes. An image may be at most 5 MB.
