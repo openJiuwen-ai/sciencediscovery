@@ -509,8 +509,14 @@
 /* 重试 sits under the reason (#1844): a secondary control, so the reader takes
  * in what failed and the guidance before reaching for it again. An interrupted
  * run carries the same control on its divider line. */
-.run-failure-actions { margin-top: 12px; }
+.run-failure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
 .run-failure-retry,
+.run-failure-settings,
 .status-divider-retry {
   height: 26px;
   padding: 0 10px;
@@ -524,10 +530,12 @@
   cursor: pointer;
 }
 .run-failure-retry:hover:not(:disabled),
+.run-failure-settings:hover:not(:disabled),
 .status-divider-retry:hover:not(:disabled) { background: var(--surface-hover); }
 .run-failure-retry:disabled,
 .status-divider-retry:disabled { opacity: .5; cursor: default; }
 .run-failure-retry:focus-visible,
+.run-failure-settings:focus-visible,
 .status-divider-retry:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .status-divider-actions { display: flex; justify-content: center; margin-top: 6px; }
 

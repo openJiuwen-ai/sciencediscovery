@@ -60,6 +60,41 @@ export function isRetryableRunFailure(code: string | undefined): boolean {
   return code !== undefined && RETRYABLE_RUN_FAILURES.has(code);
 }
 
+/** The Desktop settings panes a failure can send the reader to. Each is a real
+ *  pane the settings dialog opens directly, so the guide is a place, not a
+ *  guessed URL. */
+export type RunFailureSettings = "models" | "proxies" | "timeouts";
+
+/**
+ * The pane that can clear this failure, or `undefined` when no setting is the
+ * next step.
+ *
+ * Read from the reason rather than chosen per surface: the card's own sentence
+ * already names the place ("到 设置 › 模型 补上", "检查网络、代理设置", "检查对应
+ * 的超时设置"), and this is the same decision made once so the button cannot
+ * disagree with the words above it. Classes whose sentence names no in-app
+ * place — a provider quota, the technical details, a plain retry — stay here
+ * with no entry, because a button that opens an unrelated pane is worse than no
+ * button.
+ */
+const SETTINGS_GROUP_BY_RUN_FAILURE: Readonly<Record<string, RunFailureSettings>> = {
+  SESSION_MODEL_UNAVAILABLE: "models",
+  "invalid-tool-call": "models",
+  "model-credential-missing": "models",
+  "server-error": "models",
+  "stream-unreadable": "models",
+  timeout: "timeouts",
+  "transport-error": "proxies",
+  unauthorized: "models",
+};
+
+/** The settings pane to open for a failure, when one is the next step. */
+export function settingsGroupForRunFailure(code: string | undefined): RunFailureSettings | undefined {
+  return code !== undefined && Object.hasOwn(SETTINGS_GROUP_BY_RUN_FAILURE, code)
+    ? SETTINGS_GROUP_BY_RUN_FAILURE[code]
+    : undefined;
+}
+
 /** The live error frame carries no timeout metadata. Recognize only the
  * stable producer diagnostics; other timeout messages get generic guidance. */
 function timeoutFromDiagnostic(message: string): FailureTimeout | undefined {

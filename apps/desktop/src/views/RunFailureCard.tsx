@@ -13,11 +13,11 @@
 // limitations under the License.
 
 import type { ChatMessage } from "../api/types.js";
-import { formatRunFailure, formatRunFailureTitle, streamCauseFromDiagnostic } from "../run-failure.js";
+import { formatRunFailure, formatRunFailureTitle, settingsGroupForRunFailure, streamCauseFromDiagnostic, type RunFailureSettings } from "../run-failure.js";
 import { TEXT } from "../text.js";
 
 /** One failure, with recovery guidance first and the complete evidence on demand. */
-export function RunFailureCard({ code, message, timeout, scope = "run", onRetry, retryBlockedReason }: {
+export function RunFailureCard({ code, message, timeout, scope = "run", onRetry, retryBlockedReason, onOpenSettings }: {
   code?: string;
   message: string;
   timeout?: ChatMessage["timeout"];
@@ -29,11 +29,18 @@ export function RunFailureCard({ code, message, timeout, scope = "run", onRetry,
   /** Why the control cannot be used right now — a run in flight, a read-only
    *  transcript, no model. Shown as the button's own explanation. */
   retryBlockedReason?: string;
+  /** Open the settings pane whose work is the next step. Absent in a read-only
+   *  or settings-less surface: the summary still names the pane, it is just not
+   *  a door. */
+  onOpenSettings?: (group: RunFailureSettings) => void;
 }) {
   // The producer writes a stable English token; this sentence is generated from the
   // active dictionary, so a Chinese interface never shows the raw token to a reader.
   // The original text stays below it for the record and for CI comparisons.
   const streamCause = streamCauseFromDiagnostic(message);
+  // Only a class whose own sentence names a settings pane gets a control here:
+  // the button must not invent a destination the reason did not claim.
+  const settings = settingsGroupForRunFailure(code);
   return (
     <div className="message assistant run-failure-row">
       <section className="run-failure" role="status">
@@ -53,19 +60,31 @@ export function RunFailureCard({ code, message, timeout, scope = "run", onRetry,
             <pre>{message}</pre>
           </div>
         </details>
-        {onRetry === undefined ? null : (
+        {onRetry === undefined && (settings === undefined || onOpenSettings === undefined) ? null : (
           <div className="run-failure-actions">
-            {/* Secondary on purpose: the reader should take in the reason
-                before reaching for the same button again. */}
-            <button
-              className="run-failure-retry"
-              disabled={retryBlockedReason !== undefined}
-              onClick={onRetry}
-              title={retryBlockedReason}
-              type="button"
-            >
-              {TEXT.runFailure.retry}
-            </button>
+            {/* The guide comes first: the reader's next step is usually a
+                setting, and a retry that repeats the same failure is the second
+                choice. Both sit under the reason as secondary controls. */}
+            {settings === undefined || onOpenSettings === undefined ? null : (
+              <button
+                className="run-failure-settings"
+                onClick={() => onOpenSettings(settings)}
+                type="button"
+              >
+                {TEXT.runFailure.openSettings(TEXT.settings.system.groups[settings].label)}
+              </button>
+            )}
+            {onRetry === undefined ? null : (
+              <button
+                className="run-failure-retry"
+                disabled={retryBlockedReason !== undefined}
+                onClick={onRetry}
+                title={retryBlockedReason}
+                type="button"
+              >
+                {TEXT.runFailure.retry}
+              </button>
+            )}
           </div>
         )}
       </section>
