@@ -29,7 +29,7 @@ import {
   type LiveStroke,
   type PointerSample,
 } from "../app/ink-strokes.js";
-import { TEXT } from "../text.js";
+import { getLanguageSnapshot, TEXT } from "../text.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
 
 const ITEMS_KEY = "sciencediscovery-desktop:sketch-items";
@@ -187,7 +187,7 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
     setPhase("reading");
     setError(undefined);
     try {
-      const answer = await readInk(client, sessionId, { items: withItems, modelId, profile, source }, controller.signal);
+      const answer = await readInk(client, sessionId, { items: withItems, language: getLanguageSnapshot(), modelId, profile, source }, controller.signal);
       if (controller.signal.aborted) return;
       setReading(answer);
       setBody(readingText(answer));

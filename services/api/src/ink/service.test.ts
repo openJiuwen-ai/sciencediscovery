@@ -97,6 +97,7 @@ test("strokes are read through a grant of their own that dies with the reading",
   assert.equal(call.env.SCIENCE_AGENT_INK_MODEL, "provider-vision");
   assert.deepEqual(call.input?.source, { kind: "strokes", strokes: [STROKE] });
   assert.equal(call.input?.items, false);
+  assert.equal(call.input?.language, null, "no language asked, none passed on");
   // The provider key never reaches the worker, and no proxy of the person's applies to loopback.
   assert.ok(!JSON.stringify(call.env).includes("sk-provider-secret"));
   for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"]) assert.equal(call.env[name], undefined);
@@ -104,14 +105,15 @@ test("strokes are read through a grant of their own that dies with the reading",
   assert.deepEqual(await readdir(join(made.root, "staging")), [], "the staging directory is removed");
 });
 
-test("the rendered image and the items come back when asked", async () => {
-  const { run } = worker((input) => {
+test("the rendered image and the items come back when asked, in the language asked", async () => {
+  const { calls, run } = worker((input) => {
     const png = join(input.out_dir, "reading.png");
     writeFileSync(png, Buffer.from("png-bytes"));
     return { code: 0, stdout: { items: [{ kind: "claim", text: "x > 0" }, { kind: "", text: "dropped" }], kind: "group", ok: true, png_path: png, text: "a\n$b$" } };
   });
   const { service } = await fixture(run);
-  const reading = await service.read("s1", { items: true, modelId: "vision-1", source: { kind: "strokes", strokes: [STROKE] } });
+  const reading = await service.read("s1", { items: true, language: "zh-CN", modelId: "vision-1", source: { kind: "strokes", strokes: [STROKE] } });
+  assert.equal(calls.find((entry) => !entry.args.includes("--profiles"))?.input?.language, "zh-CN");
   assert.equal(reading.png, Buffer.from("png-bytes").toString("base64"));
   assert.deepEqual(reading.items, [{ kind: "claim", text: "x > 0" }]);
 });

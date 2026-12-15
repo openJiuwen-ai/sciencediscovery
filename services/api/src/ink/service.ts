@@ -218,7 +218,7 @@ export class InkService {
             SCIENCE_AGENT_INK_MODEL_TOKEN: token,
             SCIENCE_AGENT_INK_MODEL_URL: `${this.options.apiOrigin}/internal/ink-llm/${readingId}/v1`,
           },
-          input: JSON.stringify({ items: request.items === true, out_dir: staging, profile, source }),
+          input: JSON.stringify({ items: request.items === true, language: request.language ?? null, out_dir: staging, profile, source }),
           signal,
           timeoutMs: INK_WORKER_TIMEOUT_MS,
         });

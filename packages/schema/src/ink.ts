@@ -51,10 +51,20 @@ export interface InkReadRequest {
   modelId: string;
   /** A profile id from `GET /api/ink`; the default is `mathematics`. */
   profile?: string;
-  /** Also list the typed items (claim, definition, question, ...): a second model call. */
+  /** Also list the typed items (claim, definition, question, ...); they come from the same model call. */
   items?: boolean;
+  /**
+   * The interface language: the model describes a drawing and writes the
+   * items in it. What is written is transcribed as written, never translated.
+   * Absent, the reader is told nothing about language.
+   */
+  language?: InkLanguage;
   source: InkReadSource;
 }
+
+/** The interface languages a reading can be asked in. */
+export const INK_LANGUAGES = ["zh-CN", "en"] as const;
+export type InkLanguage = (typeof INK_LANGUAGES)[number];
 
 export type InkReadingKind = "diagram" | "expression" | "group";
 
@@ -114,6 +124,9 @@ export function inkReadRequestIssues(body: unknown): string[] {
     issues.push("profile is a profile id such as mathematics.");
   }
   if (request.items !== undefined && typeof request.items !== "boolean") issues.push("items is true or false.");
+  if (request.language !== undefined && !(INK_LANGUAGES as readonly unknown[]).includes(request.language)) {
+    issues.push(`language is one of ${INK_LANGUAGES.join(", ")}.`);
+  }
   const source = request.source as InkReadSource | undefined;
   if (!source || typeof source !== "object") {
     issues.push("source is either strokes or a workspace file.");
