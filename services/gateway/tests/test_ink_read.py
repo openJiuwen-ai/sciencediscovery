@@ -46,17 +46,20 @@ def found(ok=True, why=None, reading="$x^2 + 1$", items=None, kind="expression",
 
 
 def fake_library(answer=None, fail=None):
-    """Just the names ink_read and ink_profiles use: Model, MATHEMATICS, read_items."""
+    """Just the names ink_read and ink_profiles use: Model, MATHEMATICS, read_items.
+    `ink.languages` holds the `language` of each call, "absent" when none was passed."""
     calls = []
     ink = types.ModuleType("stevin_ink")
     ink.MATHEMATICS = object()
+    ink.languages = []
 
     class Model:
         def __init__(self, *, url, key, model, timeout):
             self.url, self.key, self.model, self.timeout = url, key, model, timeout
 
-    async def read_items(model, *, profile, strokes=None, image=None):
+    async def read_items(model, *, profile, strokes=None, image=None, language="absent"):
         calls.append(("read_items", model, profile, strokes, image))
+        ink.languages.append(language)
         if fail:
             raise fail
         return answer if answer is not None else found()
@@ -105,6 +108,14 @@ class InkReadTest(unittest.TestCase):
         ink, calls = fake_library()
         self.assertIsNone(run(self.request(items=False), ink)[1]["items"])
         self.assertEqual([call[0] for call in calls], ["read_items"])
+
+    def test_the_interface_language_is_passed_by_its_name_and_nothing_without_one(self):
+        ink, _ = fake_library()
+        for language in ("zh-CN", "en", None):
+            self.assertEqual(run(self.request(language=language), ink)[0], 0)
+        self.assertEqual(run(self.request(), ink)[0], 0)
+        self.assertEqual(ink.languages, ["Simplified Chinese", "English", "absent", "absent"],
+                         "without a language the library is told nothing, so its prompts are unchanged")
 
     def test_a_drawing_with_writing_keeps_its_description_in_the_text(self):
         wheel = "A circle rests on a line; a point $P$ at its top, and the radius labelled $r$."
@@ -170,6 +181,7 @@ class InkReadTest(unittest.TestCase):
         self.assertEqual(run(self.request(profile="chemistry"), ink)[0], 2)
         self.assertEqual(run(self.request(source={"kind": "strokes", "strokes": []}), ink), (2, {"error": "There is nothing drawn to read."}))
         self.assertEqual(run(self.request(out_dir="relative"), ink)[0], 2)
+        self.assertEqual(run(self.request(language="Klingon"), ink), (2, {"error": "The language is one of zh-CN, en."}))
         self.assertEqual(run(self.request(), ink, argv=["--other"])[0], 2)
         self.assertEqual(calls, [])
 
@@ -226,4 +238,5 @@ def test_the_installed_library_has_what_the_reader_uses():
     inspect.signature(ink.Model).bind(url="http://127.0.0.1:1/v1", key="k", model="m", timeout=110)
     inspect.signature(ink.read_items).bind(object(), profile=ink.MATHEMATICS, strokes=[])
     inspect.signature(ink.read_items).bind(object(), profile=ink.MATHEMATICS, image=PNG)
+    inspect.signature(ink.read_items).bind(object(), profile=ink.MATHEMATICS, image=PNG, language="Simplified Chinese")
     assert {"ok", "reading", "items", "ink"} <= set(ink.Items.__dataclass_fields__)

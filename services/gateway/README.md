@@ -22,7 +22,7 @@ JSON answer on stdout), as it runs the paper worker. It imports the
 `stevin_ink` library (the `stevin-ink` package in
 [Stevin's repository](https://github.com/ThinkFlowLab/stevin/tree/main/ink), published on PyPI), a dependency
 of this package; where it is missing all the same the module says so (exit 3, and `--profiles` reports
-`available: false`). It makes one model call per reading (`read_items`, stevin-ink 1.1 or later),
+`available: false`). It makes one model call per reading (`read_items`, stevin-ink 1.2 or later), in the interface's language when the request names it,
 to the API's loopback grant for that reading, never to a provider with a key. Everything assumed of the library is
 in those two files; `tests/test_ink_read.py` runs them against a fake library, and checks that the installed
 library has the names they use.

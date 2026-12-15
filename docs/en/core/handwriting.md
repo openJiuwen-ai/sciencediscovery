@@ -14,7 +14,7 @@ No Stevin installation is needed, and nothing of Stevin's interface is used: the
 1. In an open conversation, select **Write or sketch** (the pen beside the upload button).
 2. Write or draw. **Undo** (or Ctrl+Z / Cmd+Z) removes the last stroke and **Clear** removes them all. A pen's eraser end erases the strokes it touches. Closing the pad keeps the drawing until you insert it or leave the conversation.
 3. Choose the model that reads it. Tick **Also list claims, definitions and questions** to have the reading's statements listed as typed items. They come from the same model call as the reading.
-4. Select **Read**. The pad shows the image the model was shown, what kind of writing it found (a formula, several lines, or a drawing), and the text: the writing with LaTeX between `$` signs, and any drawing described in words.
+4. Select **Read**. The pad shows the image the model was shown, what kind of writing it found (a formula, several lines, or a drawing), and the text: the writing with LaTeX between `$` signs, and any drawing described in words. A drawing is described, and the items are written, in the interface's language; the writing itself is transcribed as written, never translated.
 5. Correct the text if needed and select **Insert into message**. The text is added after your draft; nothing is sent until you send it. The drawing is attached to the message as a PNG, so the conversation keeps it.
 
 To read an attached PNG or JPEG, select **Read** on its card above the input. The pad reads the file where it was uploaded and does not make a second copy.
