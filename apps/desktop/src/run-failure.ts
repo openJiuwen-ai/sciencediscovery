@@ -38,10 +38,12 @@ function isRunFailureCode(code: string | undefined): code is keyof typeof TEXT.r
  * reporting. Leaving them out would draw a card that advises a retry while
  * withholding the control.
  *
- * A missing credential is not here, and neither is a deleted Session model:
- * those need a setting changed first, and a retry would fail the same way. The
- * `SESSION_MODEL_UNAVAILABLE` card is not even this card — the transcript draws
- * its own guidance for it.
+ * A rejected credential is here because the card's own sentence sends the
+ * reader to refresh the key first; once that is done, re-sending is the action
+ * they came back for. A missing credential is not, and neither is a deleted
+ * Session model: nothing has been configured yet, so the same send would fail
+ * the same way, and the deleted-model class is not even this card — the
+ * transcript draws its own guidance for it.
  */
 const RETRYABLE_RUN_FAILURES: ReadonlySet<string> = new Set([
   "timeout",
@@ -52,6 +54,7 @@ const RETRYABLE_RUN_FAILURES: ReadonlySet<string> = new Set([
   "stream-unreadable",
   "transport-error",
   "invalid-tool-call",
+  "unauthorized",
 ]);
 
 /** Whether this failure is one where re-sending the same message is worth

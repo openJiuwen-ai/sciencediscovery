@@ -3441,7 +3441,7 @@ export const EN: Text = {
     "model-credential-missing": "This model has no saved API key, so the run cannot start. Add one in Settings › Models and try again.",
     "hyperbot-unconfigured": "This build runs on Hyperbot, but its connection is incomplete, so the message could not run. Open Settings › Hyperbot connection, fill in the missing fields and send the message again.",
     unknown: "The task stopped before it could finish. Retry; if it fails again, open the technical details to investigate.",
-    retry: "Retry",
+    retry: "Retry this turn",
     /** The card's settings control: the button is named after its destination,
      *  not given a sentence of its own. */
     openSettings: (label: string) => `Open Settings › ${label}`,

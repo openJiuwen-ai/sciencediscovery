@@ -103,7 +103,7 @@ test("R2-ISSUE-1844 one click on a failed Swarm card resends the original prompt
   }
   const [failed] = await runs(product, scope);
   expect(failed?.prompt).toBe(prompt);
-  const retry = page.locator(".run-failure").getByRole("button", { name: "Retry", exact: true });
+  const retry = page.locator(".run-failure").locator(".run-failure-retry");
   await expect(retry).toBeEnabled();
   await retry.click();
   await expect.poll(async () => (await runs(product, scope)).map(run => run.status)).toEqual(["failed", "completed"]);

@@ -95,19 +95,26 @@ describe("retry on a failed run (#1844)", () => {
     assert.doesNotMatch(html, /run-failure-retry/u);
   });
 
+  it("offers a retry once a rejected credential has been refreshed", () => {
+    // The card's own sentence sends the reader to the model registry first;
+    // re-sending is what they come back for, so the control is there too.
+    const html = render({ error: { code: "unauthorized", message: "401" }, status: "failed", terminal: true }, { onRetry: () => {} });
+    assert.match(html, /class="run-failure-retry"/u);
+    assert.ok(html.includes(TEXT.runFailure.retry));
+  });
+
   it("leaves the control off a failure a second send cannot clear", () => {
-    // A rejected credential and a missing key are settings, not a transient
-    // failure: the card explains them and offers no button (#1844).
-    for (const code of ["unauthorized", "model-credential-missing", "invalid-tool-call"]) {
+    // A missing key and a deleted model are settings, not a transient failure:
+    // the card explains them and offers no button (#1844).
+    for (const code of ["model-credential-missing", "SESSION_MODEL_UNAVAILABLE"]) {
       const html = render({ error: { code, message: "refused" }, status: "failed", terminal: true }, { onRetry: () => {} });
-      if (code === "invalid-tool-call") {
-        // The model can write a valid call on the next attempt, so this one is
-        // offered.
-        assert.match(html, /class="run-failure-retry"/u, code);
-      } else {
-        assert.doesNotMatch(html, /class="run-failure-retry"/u, code);
-      }
+      assert.doesNotMatch(html, /class="run-failure-retry"/u, code);
     }
+    // A malformed tool call can be written correctly on the next attempt.
+    assert.match(
+      render({ error: { code: "invalid-tool-call", message: "bad call" }, status: "failed", terminal: true }, { onRetry: () => {} }),
+      /class="run-failure-retry"/u,
+    );
   });
 
   it("keeps the control but explains why a read-only transcript cannot use it", () => {
@@ -135,7 +142,7 @@ describe("retry on a failed run (#1844)", () => {
     // Every class whose own copy advises a retry must also offer the control:
     // a card that says "retry" while withholding the button contradicts itself.
     const retryable = ["timeout", "rate-limited", "semantic-error", "server-error",
-      "stream-dropped", "stream-unreadable", "transport-error", "invalid-tool-call"];
+      "stream-dropped", "stream-unreadable", "transport-error", "invalid-tool-call", "unauthorized"];
     for (const code of retryable) {
       assert.equal(isRetryableRunFailure(code), true, code);
     }
@@ -154,7 +161,7 @@ describe("retry on a failed run (#1844)", () => {
         setLanguage(before);
       }
     }
-    for (const code of ["SESSION_MODEL_UNAVAILABLE", "unauthorized", "model-credential-missing", undefined, "unknown-code"]) {
+    for (const code of ["SESSION_MODEL_UNAVAILABLE", "model-credential-missing", undefined, "unknown-code"]) {
       assert.equal(isRetryableRunFailure(code), false, String(code));
     }
   });
