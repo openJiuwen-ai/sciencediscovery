@@ -98,6 +98,6 @@ test("a reading is inserted after the draft, with its items only when kept", () 
   const reading = { items: [{ kind: "claim", text: "x > 0 " }, { kind: "question", text: "Why?" }], kind: "expression", text: "$x > 0$" };
   assert.equal(readingText(reading), "$x > 0$");
   assert.equal(readingText(reading, { withItems: true }), "$x > 0$\n\n- Claim: x > 0\n- Question: Why?");
-  assert.equal(readingText({ description: "A triangle ABC.", kind: "diagram", text: "" }), "A triangle ABC.");
+  assert.equal(readingText({ kind: "diagram", text: "A triangle ABC." }), "A triangle ABC.");
   assert.equal(readingText(reading, { body: "edited $y$" }), "edited $y$");
 });

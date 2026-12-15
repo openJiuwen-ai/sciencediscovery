@@ -984,8 +984,6 @@ export const EN: Text = {
   },
 
   sketch: {
-    /** The composer's pen button. */
-    open: "Write or sketch",
     title: "Write or sketch",
     hint: "Write with a pen, a finger or the mouse. A model that reads images reads it, and you check the text before it goes into your message.",
     canvas: "Drawing area",

@@ -40,7 +40,7 @@ grant pinned to one model and passes it in the environment, not in argv:
 The answer on stdout is one JSON object::
 
     {"ok": true|false, "why": str|null, "kind": "expression"|"group"|"diagram"|null,
-     "text": str|null, "description": str|null, "png_path": str|null,
+     "text": str|null, "png_path": str|null,
      "items": [{"kind": str, "text": str}] | null}
 
 Exit status: 0 with that object, also when the model's answer could not be
@@ -133,10 +133,8 @@ def _field(value: Any, name: str) -> Any:
 
 
 def _items(result: Any) -> list[dict[str, str]]:
-    listed = _field(result, "items")
-    listed = listed if listed is not None else result
     out = []
-    for item in listed or []:
+    for item in _field(result, "items") or []:
         kind, text = _field(item, "kind"), _field(item, "text")
         if isinstance(kind, str) and isinstance(text, str) and text.strip():
             out.append({"kind": kind, "text": text})
@@ -186,11 +184,10 @@ async def read(request: dict[str, Any], ink: ModuleType, environ: dict[str, str]
         png_path = str(target)
     answer: dict[str, Any] = {
         "ok": ok,
-        "why": _text(_field(found, "why") or _field(found, "error")),
+        "why": _text(_field(found, "why")),
         "kind": _field(sent, "kind") if _field(sent, "kind") in KINDS else None,
         # The model's reading holds the writing and any drawing described, together.
         "text": _text(_field(found, "reading")),
-        "description": None,
         "png_path": png_path,
         "items": _items(found) if ok and request.get("items") is True else None,
     }
@@ -235,7 +232,7 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     except Exception as error:  # the library's or the model's failure is the person's to read, not a crash
         reason = _redact(str(error) or type(error).__name__, environ)
         answer = {"ok": False, "why": f"The model could not read it: {reason}"}
-    for key in ("why", "kind", "text", "description", "png_path", "items"):
+    for key in ("why", "kind", "text", "png_path", "items"):
         answer.setdefault(key, None)
     _emit(answer)
     return 0

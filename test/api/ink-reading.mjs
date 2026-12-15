@@ -74,7 +74,7 @@ async function startProduct(withLibrary) {
     SCIENCE_DISCOVERY_DATA_DIR: resolve(directory, 'data'), SCIENCE_AGENT_DATA_DIR: resolve(directory, 'data'),
     SCIENCE_AGENT_SAMPLE_SESSION: '0', SCIENCE_AGENT_EXECUTOR: 'native', SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE: '0',
     SCIENCE_AGENT_MEMORY_GRAPH_URL: 'http://127.0.0.1:1', SCIENCE_AGENT_RUNNER_URL: 'http://127.0.0.1:1',
-    SCIENCE_AGENT_GATEWAY_PYTHON_PATH: python, SCIENCE_AGENT_INK_PYTHON_PATH: python, PYTHONPATH: pythonPath };
+    SCIENCE_AGENT_GATEWAY_PYTHON_PATH: python, PYTHONPATH: pythonPath };
   for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']) env[name] = '';
   product = spawn(process.execPath, [process.env.E2E_API_ENTRY || 'services/api/dist/server.js'], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   for (const stream of [product.stdout, product.stderr]) stream.on('data', (data) => { logs += redact(data); });

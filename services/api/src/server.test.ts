@@ -6037,6 +6037,12 @@ test("strokes drawn on the sketchpad are read by a vision model through the ink 
   const previousPythonPath = process.env.PYTHONPATH;
   process.env.PYTHONPATH = [resolve(process.cwd(), "../../test/fixtures/stevin-ink-standin"), resolve(process.cwd(), "../gateway/src")].join(delimiter);
   context.after(() => { if (previousPythonPath === undefined) delete process.env.PYTHONPATH; else process.env.PYTHONPATH = previousPythonPath; });
+  const previousGatewayPython = process.env.SCIENCE_AGENT_GATEWAY_PYTHON_PATH;
+  process.env.SCIENCE_AGENT_GATEWAY_PYTHON_PATH = python;
+  context.after(() => {
+    if (previousGatewayPython === undefined) delete process.env.SCIENCE_AGENT_GATEWAY_PYTHON_PATH;
+    else process.env.SCIENCE_AGENT_GATEWAY_PYTHON_PATH = previousGatewayPython;
+  });
 
   const seen: Array<{ authorization: string; body: { messages?: Array<{ content?: Array<{ type?: string }> }>; model?: string; stream?: boolean } }> = [];
   const visionServer = createHttpServer(async (request, response) => {
@@ -6063,7 +6069,7 @@ test("strokes drawn on the sketchpad are read by a vision model through the ink 
   await new Promise<void>((resolveListen) => probe.listen(0, "127.0.0.1", resolveListen));
   const port = (probe.address() as AddressInfo).port;
   await new Promise<void>((resolveClose) => probe.close(() => resolveClose()));
-  const server = createApiServer({ ...testConfig(tempRoot), inkPythonPath: python, port });
+  const server = createApiServer({ ...testConfig(tempRoot), port });
   await new Promise<void>((resolveListen) => server.listen(port, "127.0.0.1", resolveListen));
   context.after(() => new Promise<void>((resolveClose) => { server.close(() => resolveClose()); server.closeAllConnections(); }));
   const origin = `http://127.0.0.1:${port}`;
