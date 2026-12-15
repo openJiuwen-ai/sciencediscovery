@@ -1958,7 +1958,7 @@ requires-dist = [
     { name = "certifi", specifier = ">=2024.7.4" },
     { name = "httpx", extras = ["socks"], specifier = ">=0.28.0" },
     { name = "mcp", specifier = ">=1.30.0,<2" },
-    { name = "stevin-ink", specifier = ">=1.0.0,<2" },
+    { name = "stevin-ink", specifier = ">=1.1.0,<2" },
 ]
 
 [package.metadata.requires-dev]
@@ -2172,15 +2172,15 @@ wheels = [
 
 [[package]]
 name = "stevin-ink"
-version = "1.0.1"
+version = "1.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
     { name = "pillow" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/53/e8/7c2f0f8c268d81fd5ac38a96462736a6bcf16a23ea81998427ea408b206f/stevin_ink-1.0.1.tar.gz", hash = "sha256:832d208addd6363c383c95f75abc8920d9e9fd4204794eed110c1eb5f4f0f0bd", size = 38511, upload-time = "2026-12-13T19:42:52.962Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/22/75/a56a99f839a7c721841ee9dba1f887b3a4375be4d4d0b46d37279323f91e/stevin_ink-1.1.0.tar.gz", hash = "sha256:ca361ae2eff06a786a64ae8988c6d1dd5b374db6d544332d890d3d03e4089dd6", size = 41347, upload-time = "2026-12-15T06:39:11.975Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/eb/2e/6a00e4eceb143bc78836f5ac0c51b79b3d495cd650813342b81b3d05bac7/stevin_ink-1.0.1-py3-none-any.whl", hash = "sha256:5a3e625c1c883d369a33280348e57d9218eacd57c212c289e6b0423339001c9f", size = 38127, upload-time = "2026-12-13T19:42:51.691Z" },
+    { url = "https://files.pythonhosted.org/packages/43/dc/4b235ab303ba49618426831f85e405f0214f57ceb8db1a3b5c82631ebc94/stevin_ink-1.1.0-py3-none-any.whl", hash = "sha256:843e5edc9a978c13278e893e95a78777236a93e8bef26f04bd442abfcbfc258e", size = 40102, upload-time = "2026-12-15T06:39:10.74Z" },
 ]
 
 [[package]]
