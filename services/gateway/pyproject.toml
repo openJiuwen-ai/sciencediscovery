@@ -35,8 +35,9 @@ dependencies = [
     "certifi>=2024.7.4",
     # The handwriting reader (ink_read.py) reads with the stevin_ink library,
     # published on PyPI as stevin-ink with semantic versions; 2.x may change
-    # the interface ink_read.py uses (read, items, Model, MATHEMATICS).
-    "stevin-ink>=1.1.0,<2",
+    # the interface ink_read.py uses (read_items and its language, Model,
+    # MATHEMATICS).
+    "stevin-ink>=1.2.0,<2",
 ]
 
 [build-system]
