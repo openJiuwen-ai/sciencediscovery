@@ -2,20 +2,39 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { parse } from "yaml";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { selectedWorkflowContract, workflowCompletionFeedback } from "./workflow-contract.js";
 import { availableWorkflowProfiles, createWorkflowActivation, resolveWorkflowProfiles } from "./workflow-profiles.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 const skillId = "science-research-team";
-const pkg = await readFile(new URL("../../../../skills/science-research-team/SKILL.md", import.meta.url), "utf8");
-const { metadata } = parse(pkg.split("---")[1] ?? "");
+const role = (name: string) => `builtin-${name}`;
+// Inline fixture: the engine tests do not depend on whether the bundled
+// science-research-team package currently declares workflow profiles.
+const metadata: Record<string, unknown> = {
+  execution_profiles: {
+    version: 1,
+    profiles: {
+      knowledge: { description: "Literature retrieval and structured evidence extraction.",
+        execution_contract: { version: 1, required_specialist_ids: [role("literature-searcher"), role("evidence-extractor")],
+          after: { [role("evidence-extractor")]: [role("literature-searcher")] } } },
+      data: { description: "Code-based analysis with independent result evaluation.",
+        execution_contract: { version: 1, required_specialist_ids: [role("code-engineer"), role("result-evaluator")],
+          after: { [role("result-evaluator")]: [role("code-engineer")] } } },
+      "comparative-data": { description: "Compare study estimates with independent grouping review.",
+        execution_contract: { version: 1, required_specialist_ids: [role("evidence-extractor"), role("code-engineer"), role("result-evaluator")],
+          after: { [role("result-evaluator")]: [role("code-engineer")] },
+          analysis_preflight: { engineer_id: role("code-engineer"), reviewer_id: role("result-evaluator") } } },
+      report: { description: "Write requested final reports from active upstream stages.",
+        execution_contract: { version: 1, required_specialist_ids: [role("report-writer")] } },
+    },
+    after: { [role("code-engineer")]: [role("evidence-extractor")],
+      [role("report-writer")]: [role("evidence-extractor"), role("result-evaluator")] },
+  },
+};
 const skill = { id: skillId, hash: "frozen-package", metadata };
 const available = availableWorkflowProfiles([skill], new Set([skillId]));
 const request = (profiles: string[]) => ({ skillId, profiles });
-const role = (name: string) => `builtin-${name}`;
 
 test("production profiles require only active knowledge, analysis and reporting stages", () => {
   const knowledge = resolveWorkflowProfiles(available, request(["knowledge"])).contract;

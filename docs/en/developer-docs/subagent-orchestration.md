@@ -169,7 +169,7 @@ Planning and plan review do not satisfy completed implementation/evaluation role
 
 Packages may declare `metadata.execution_profiles` with `version: 1`, `profiles` and optional `after`. Each profile has a `description` and an `execution_contract` as above. Outer prerequisites apply only when both roles are active. Merged dependencies are deduplicated and cycle-checked; the runtime does not hard-code a benchmark, workflow name or Specialist IDs.
 
-The built-in `science-research-team` declares production profiles:
+The bundled `science-research-team` package currently declares no `metadata.execution_profiles`; its production profiles are temporarily rolled back while the workflow dispatch guards tracked in #2548 are fixed. Before that rollback it declared:
 
 | Profile | Required contributions | Grouping preflight |
 | --- | --- | --- |
@@ -178,7 +178,7 @@ The built-in `science-research-team` declares production profiles:
 | `comparative-data` | Evidence inspection, engineering, independent evaluation | Yes |
 | `report` | Report writing | No |
 
-The lead declares the requested stages in its first task dispatch, for example `workflow: {skillId: "science-research-team", profiles: ["knowledge", "comparative-data", "report"]}` for a comparative literature-and-analysis report. This is an example, not a default. Ordinary computations, transformations and plots should not become team workflows. Within a team, use `data` for ordinary computation and `comparative-data` when comparability of study estimates needs scientific review. Supplied-data comparisons start with evidence inspection without requiring literature retrieval. Initial parallel dispatches carry the same declaration; no separate planning model call is added.
+For a package that declares profiles, the lead declares the requested stages in its first task dispatch, for example `workflow: {skillId: "science-research-team", profiles: ["knowledge", "comparative-data", "report"]}` for a comparative literature-and-analysis report. This is an example, not a default. Ordinary computations, transformations and plots should not become team workflows. Within a team, use `data` for ordinary computation and `comparative-data` when comparability of study estimates needs scientific review. Supplied-data comparisons start with evidence inspection without requiring literature retrieval. Initial parallel dispatches carry the same declaration; no separate planning model call is added.
 
 Catalog availability and Session whitelists do not activate any stage. A profile workflow attached through `/` or imported from a Skill Library for this request requires a stage declaration before dispatch. The lead can also declare a workflow directly when following the user's request. The host validates Specialist availability and persists `SessionRun.workflowSelection` before accepting it. Identical declarations are idempotent; stages cannot be removed or replaced within the request. Host continuation lineages inherit the stages and package hash; a new user request starts a new selection. Dedicated extensions may add static contracts such as post-report delivery signoff without duplicating the scientific workflow.
 
