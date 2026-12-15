@@ -74,6 +74,67 @@ test("a standing grant answers a normal command but not a high-risk one", async 
   assert.equal(high.allowed, false, "a high-risk match must ask even with a grant");
 });
 
+test("a standing grant cannot answer a target decision Auto could not prove safe", async t => {
+  const { session, store } = await storeWithAutoSession(t);
+  const first = await store.requestPermission(session.id, "code", "workspace-code", "Run a shell script", shell("rm notes.md"));
+  assert.equal(first.allowed, false);
+  if (first.allowed) return;
+  await store.decidePermissionRequest(first.request.id, "allow_matching");
+
+  // A read-only command inside the workspace still wins with the Auto record.
+  const inside = await store.requestPermission(session.id, "code", "workspace-code", "Read", shell("cat notes.md"));
+  assert.equal(inside.allowed, true);
+  if (inside.allowed) assert.equal(inside.authorization.source, "auto");
+
+  // A write is exactly what the reader's grant approved, so it still matches.
+  const write = await store.requestPermission(session.id, "code", "workspace-code", "Write",
+    shell("printf 'x' > notes2.md"));
+  assert.equal(write.allowed, true);
+  if (write.allowed) assert.equal(write.authorization.source, "existing_grant");
+  const existingGrantAuthorizations = store.listPermissionAuthorizations(session.id)
+    .filter((authorization) => authorization.source === "existing_grant").length;
+
+  // The grant is about the class "code/workspace-code", not about this target:
+  // an absolute path outside the workspace must raise a fresh card.
+  const outside = await store.requestPermission(session.id, "code", "workspace-code", "Read outside",
+    shell("cat /etc/hostname"));
+  assert.equal(outside.allowed, false);
+  if (!outside.allowed) {
+    assert.equal(outside.request.description?.kind, "shell");
+    assert.equal(outside.request.description?.command, "cat /etc/hostname");
+  }
+  assert.equal(store.listPermissionAuthorizations(session.id)
+    .filter((authorization) => authorization.source === "existing_grant").length,
+  existingGrantAuthorizations, "the outside read must not be recorded as an existing grant");
+
+  // A write whose source is outside the workspace is still a target decision.
+  const copy = await store.requestPermission(session.id, "code", "workspace-code", "Copy outside",
+    shell("cp /etc/hostname ."));
+  assert.equal(copy.allowed, false);
+  if (!copy.allowed) {
+    assert.equal(copy.request.description?.kind, "shell");
+    assert.equal(copy.request.description?.kind === "shell" ? copy.request.description.command : undefined,
+      "cp /etc/hostname .");
+  }
+
+  // An opaque shell wrapper cannot be proven safe by the grant either.
+  const wrapper = await store.requestPermission(session.id, "code", "workspace-code", "Wrap",
+    shell("bash -c 'cat /etc/hostname'"));
+  assert.equal(wrapper.allowed, false);
+
+  // A language request is a known scientific-code call, not a missing record;
+  // the grant still answers it as before.
+  const language = await store.requestPermission(session.id, "code", "workspace-code", "Run Python",
+    { description: { kind: "language", language: "python" } });
+  assert.equal(language.allowed, true);
+  if (language.allowed) assert.equal(language.authorization.source, "existing_grant");
+
+  // The high-risk rule remains grant-proof.
+  const high = await store.requestPermission(session.id, "code", "workspace-code", "Remove",
+    shell("rm -rf notes.md"));
+  assert.equal(high.allowed, false);
+});
+
 test("Auto proves paths at the command's cwd, not the session root", async t => {
   const { session, store, workspace } = await storeWithAutoSession(t);
   // A relative file operand is stat'ed against the workspace, so rg's normal

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import {
+  AUTO_APPROVAL_GRANT_CANNOT_ANSWER,
   decideAutoApproval,
   tokenizeShell,
   type AutoApprovalInput,
@@ -169,7 +170,7 @@ test("paths outside the workspace ask, paths inside do not", () => {
   // The operand of -f is a file, and a sed script file can write or execute.
   assertAsks(shell("grep -f /etc/passwd notes.md"), "path-outside-workspace");
   assertAsks(shell("grep --exclude-from /etc/passwd notes.md"), "path-outside-workspace");
-  assertAsks(shell("sed -n -f /tmp/evil.sed '1p' notes.md"), "writes-or-runs");
+  assertAsks(shell("sed -n -f /tmp/evil.sed '1p' notes.md"), "path-outside-workspace");
   // A workspace root of `/` cannot prove anything is inside it.
   assertAsks(shell("cat notes.md", { workspaceRoot: "/" }), "path-outside-workspace");
   // A resolver is required: without one the policy cannot prove a symlink
@@ -287,6 +288,34 @@ test("Windows paths use the MSYS2 spelling the managed shell writes", () => {
   assertAsks(decide("cat /c/Users/me/workspace/.env.local"), "sensitive-path");
   assertAsks(decide("cmd /c dir"), "wrapper-command");
   assertAsks(decide("powershell -Command ls"), "wrapper-command");
+});
+
+test("the grant exemption covers target decisions on both path platforms", () => {
+  const windows = {
+    ...LINUX,
+    platform: "win32" as AutoApprovalPlatform,
+    resolveRealPath: identityResolve,
+    workspaceRoot: "C:\\Users\\me\\workspace",
+    cwd: "C:\\Users\\me\\workspace",
+  };
+  const decisions = [
+    shell("cat /etc/hostname"),
+    decideAutoApproval({
+      ...windows,
+      description: { command: "cat /c/Windows/win.ini", kind: "shell" },
+      isDirectory: () => false,
+    }),
+  ];
+  for (const decision of decisions) {
+    assertAsks(decision, "path-outside-workspace");
+    assert.ok(AUTO_APPROVAL_GRANT_CANNOT_ANSWER.has(decision.rule), "the rule must be grant-proof");
+  }
+  const copy = shell("cp /etc/hostname .");
+  assertAsks(copy, "path-outside-workspace");
+  assert.ok(AUTO_APPROVAL_GRANT_CANNOT_ANSWER.has(copy.rule));
+  const wrapper = shell("bash -c 'cat /etc/hostname'");
+  assertAsks(wrapper, "wrapper-command");
+  assert.ok(AUTO_APPROVAL_GRANT_CANNOT_ANSWER.has(wrapper.rule));
 });
 
 test("a truncated command asks instead of trusting the visible prefix", () => {
