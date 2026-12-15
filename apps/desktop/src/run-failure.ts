@@ -63,7 +63,7 @@ export function isRetryableRunFailure(code: string | undefined): boolean {
 /** The Desktop settings panes a failure can send the reader to. Each is a real
  *  pane the settings dialog opens directly, so the guide is a place, not a
  *  guessed URL. */
-export type RunFailureSettings = "models" | "proxies" | "timeouts";
+export type RunFailureSettings = "hyperbot" | "models" | "proxies" | "timeouts";
 
 /**
  * The pane that can clear this failure, or `undefined` when no setting is the
@@ -79,6 +79,7 @@ export type RunFailureSettings = "models" | "proxies" | "timeouts";
  */
 const SETTINGS_GROUP_BY_RUN_FAILURE: Readonly<Record<string, RunFailureSettings>> = {
   SESSION_MODEL_UNAVAILABLE: "models",
+  "hyperbot-unconfigured": "hyperbot",
   "invalid-tool-call": "models",
   "model-credential-missing": "models",
   "server-error": "models",

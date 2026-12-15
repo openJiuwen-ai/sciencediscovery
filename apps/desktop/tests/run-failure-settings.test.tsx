@@ -93,6 +93,7 @@ describe("settings entry on a failed run", () => {
       ["invalid-tool-call", "models"],
       ["transport-error", "proxies"],
       ["timeout", "timeouts"],
+      ["hyperbot-unconfigured", "hyperbot"],
     ];
     for (const [code, group] of cases) {
       const html = render({ error: { code, message: "failed" }, status: "failed", terminal: true }, { onOpenSettings: () => {} });
