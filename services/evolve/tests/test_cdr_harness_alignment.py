@@ -24,7 +24,7 @@ pytestmark = pytest.mark.science_tags(category="ut", os="linux", arch=("amd64", 
 
 def baseline(**overrides):
     return json.dumps({"sequence": "ACDE", "target_sequence": "GG", "chain": "D", "target_chain": "A",
-        "cdr_regions": [[1, 3]], "candidates_per_cycle": 2, "cycles": 2,
+        "cdr_regions": [[1, 3]], "candidates_per_cycle": 2, "cycles": 2, "fold_batch": False,
         "skill_weights": {cdr.POINT_SKILL: 1}, "router_selection_strategy": "weighted", **overrides})
 
 

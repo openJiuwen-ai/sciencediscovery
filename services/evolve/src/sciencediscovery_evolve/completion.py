@@ -243,12 +243,24 @@ def completion_for(
                 except urllib.error.HTTPError as error:
                     # Retry only pre-completion transient server failures. A
                     # valid empty/capped response and a broken stream (422) are
-                    # never sent again with the same token ceiling.
-                    if error.code not in {502, 503, 504, 524} or attempt >= min(max_retries, 2):
+                    # never sent again with the same token ceiling. 429 is here
+                    # because a rate limit is a "not now", not a "not ever": a
+                    # burst that trips the per-minute window used to end the
+                    # whole search at the analyze phase.
+                    if error.code not in {429, 502, 503, 504, 524} or attempt >= min(max_retries, 2):
                         raise
                     error.close()
-                    delay_end = time.monotonic() + max(0, retry_backoff) * 2**attempt
-                    log.warning("completion transient HTTP %s; retry %s/2", error.code, attempt + 1)
+                    # A rate limit needs a longer pause than a 5xx blip; honour
+                    # the server's own answer when it gives one.
+                    retry_after = None
+                    try:
+                        retry_after = float((error.headers or {}).get("retry-after"))
+                    except (TypeError, ValueError):
+                        retry_after = None
+                    base = max(5.0, retry_backoff * 2**attempt) if error.code == 429 else max(0, retry_backoff) * 2**attempt
+                    delay = retry_after if retry_after is not None and 0 < retry_after <= 120 else base
+                    delay_end = time.monotonic() + delay
+                    log.warning("completion transient HTTP %s; retry %s/2 after %.0fs", error.code, attempt + 1, delay)
                     while time.monotonic() < delay_end:
                         if should_stop is not None and should_stop():
                             return "", True

@@ -43,6 +43,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -328,10 +329,11 @@ def ca_points(atoms: list[dict], chain: str, length: int) -> list[tuple[float, f
     return [point for _index, point in points]
 
 
-def contact_gate(atoms: list[dict], binder: str, target: str, cdr: set[int], cdr3: set[int], hotspots: set[int]) -> dict:
+def contact_gate(atoms: list[dict], binder: str, target: str, cdr: set[int], cdr3: set[int], hotspots: set[int],
+                 *, cutoff: float = GATE_CUTOFF, fraction_threshold: float = CDR_FRACTION_THRESHOLD) -> dict:
     binder_atoms = [atom for atom in atoms if atom["chain"] == binder and atom["sequence_index"] is not None]
     target_atoms = [atom for atom in atoms if atom["chain"] == target and atom["sequence_index"] is not None]
-    limit = GATE_CUTOFF * GATE_CUTOFF
+    limit = cutoff * cutoff
     interface: set[int] = set()
     cdr_interface: set[int] = set()
     cdr3_hotspot_pairs: set[tuple[int, int]] = set()
@@ -351,7 +353,7 @@ def contact_gate(atoms: list[dict], binder: str, target: str, cdr: set[int], cdr
             if position in cdr3 and int(right["sequence_index"]) in hotspots:
                 cdr3_hotspot_pairs.add((position, int(right["sequence_index"])))
     fraction = len(cdr_interface) / len(interface) if interface else 0.0
-    fraction_passed = bool(interface) and fraction > CDR_FRACTION_THRESHOLD
+    fraction_passed = bool(interface) and fraction > fraction_threshold
     cdr3_passed = not hotspots or bool(cdr3_hotspot_pairs)
     return {
         "cdr_contact_fraction": round(fraction, 4),
@@ -887,6 +889,86 @@ def esm_pll(sequence: str) -> float:
     if not math.isfinite(value):
         raise ValueError("esm2 pll must be finite")
     return value
+
+
+def esm2_guided_via_service(
+    service: dict, parent_sequence: str, chain: str, mutable: set[int], count: int,
+) -> list[tuple[str, list[list]]]:
+    """ESM-2 guided substitutions from the compute host.
+
+    The local scan needs the ESM weights, which only the service has; asking the
+    host keeps the skill on the method the campaign uses instead of hanging in
+    the sandbox. The endpoint reports zero-based positions, so they are lifted to
+    the engine's one-based numbering here.
+    """
+    import urllib.request
+
+    url = str(service["url"]).rstrip("/") + "/generate/esm2-guided"
+    payload = {
+        "parent_id": f"sd-esm2-{os.getpid()}-{int(time.time())}",
+        "parent_chains": {str(chain): str(parent_sequence)},
+        "mutable_positions": {str(chain): [int(position) - 1 for position in sorted(mutable)]},
+        "min_llr": 0.0,
+        "options": {},
+    }
+    request = urllib.request.Request(
+        url, data=json.dumps(payload).encode(), method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=600) as response:
+        result = json.load(response)
+    batch: list[tuple[str, list[list]]] = []
+    for item in (result.get("candidates") or [])[:max(1, count * 4)]:
+        sequence = item.get("sequence")
+        if not isinstance(sequence, str):
+            continue
+        mutations = sequence_mutations(parent_sequence, sequence, chain, mutable)
+        if mutations:
+            batch.append((sequence, mutations))
+        if len(batch) >= count:
+            break
+    return batch
+
+
+def soluble_sequences_via_service(
+    service: dict, structure_path: str, chain: str, parent_sequence: str,
+    mutable: set[int], seed: int, count: int,
+) -> list[str]:
+    """Run the host's SolubleMPNN on the parent backbone.
+
+    In service mode the fold runs on the compute host, so the runner sandbox has
+    neither the structure nor the MPNN weights. Without this call the inverse
+    folding skill silently degraded to ESM-2, which is a different method: MPNN
+    redresses the parent backbone (few residues move), ESM-2 ranks substitutions
+    from sequence alone. The host endpoint takes the backbone path directly.
+    """
+    import urllib.request
+
+    url = str(service["url"]).rstrip("/") + "/generate/soluble_mpnn"
+    payload = {
+        "task_id": f"sd-evolve-mpnn-{os.getpid()}-{int(time.time())}",
+        "structure_path": str(structure_path),
+        "parent_chains": {str(chain): str(parent_sequence)},
+        # The harness counts positions from zero; the task's mutable set is 1-based.
+        "mutable_positions": [f"{chain}:{int(position) - 1}" for position in sorted(mutable)],
+        "num_sequences": int(count),
+        "parameters": {"seed": int(seed)},
+    }
+    request = urllib.request.Request(
+        url, data=json.dumps(payload).encode(), method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=600) as response:
+        result = json.load(response)
+    sequences: list[str] = []
+    for item in result.get("candidates") or []:
+        value = item.get("sequence")
+        if not isinstance(value, str):
+            chains = item.get("chains") or {}
+            value = chains.get(chain) if isinstance(chains, dict) else None
+        if isinstance(value, str) and value and value not in sequences:
+            sequences.append(value)
+    return sequences
 
 
 def soluble_sequences(
@@ -1690,6 +1772,199 @@ def _score_batch_item(candidate: dict, dump: Path, index: int) -> dict:
     return scored
 
 
+def gate_from_service(candidate: dict, service: dict, structure_path: str) -> dict | None:
+    """Score the campaign's 5 A / hotspot gate on the structure the service folded."""
+    import urllib.request
+
+    if not structure_path:
+        return None
+    base = str(service["url"]).rstrip("/")
+    query = urllib.parse.urlencode({"path": structure_path})
+    with urllib.request.urlopen(f"{base}/structure?{query}", timeout=120) as response:
+        payload = json.load(response)
+    text = payload.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    with tempfile.TemporaryDirectory(prefix="cdr-service-") as work:
+        target_file = Path(work) / "structure.cif"
+        target_file.write_text(text, encoding="utf-8")
+        atoms = load_atoms(target_file)
+        sequence = str(candidate["sequence"])
+        binder = str(candidate.get("chain") or "D")
+        target = str(candidate.get("target_chain") or "A")
+        cdr = cdr_positions(candidate.get("cdr_regions"), len(sequence))
+        regions = candidate["cdr_regions"]
+        last = regions[-1]
+        cdr3 = set(range(int(last[0]) - 1, int(last[1])))
+        raw_hotspots = candidate.get("target_hotspots") or []
+        if isinstance(raw_hotspots, dict):
+            raw_hotspots = raw_hotspots.get(target, [])
+        hotspots = {int(item) - 1 for item in raw_hotspots} if isinstance(raw_hotspots, list) else set()
+        cutoff = float(candidate.get("hotspot_cutoff_a") or GATE_CUTOFF)
+        threshold = float(candidate.get("cdr_fraction_threshold") or 0.0)
+        return contact_gate(atoms, binder, target, set(cdr), cdr3, hotspots, cutoff=cutoff, fraction_threshold=threshold)
+
+
+def harness_loss_via_service(candidate: dict, service: dict, item: dict) -> dict | None:
+    """Ask the host for the loss the harness's own pipeline ranks by.
+
+    A ranking score is a confidence summary; the harness optimizes a weighted
+    loss over interface pLDDT, PAE, contacts, radius of gyration, a distance
+    grammar term and the ESM-2 pseudo-log-likelihood. Those components live in
+    the fold's confidence files, which only the host can read, so the loss is
+    computed there by the harness's own scorer.
+    """
+    import urllib.request
+
+    loss_service = service.get("loss_service") if isinstance(service, dict) else None
+    if not isinstance(loss_service, dict) or not isinstance(loss_service.get("url"), str):
+        return None
+    metadata = item.get("metadata") or {}
+    fold_metadata = metadata.get("fold") or {}
+    confidence = fold_metadata.get("all_atom_confidence_path")
+    structures = fold_metadata.get("structure_path") or item.get("structure_path")
+    structure = structures[0] if isinstance(structures, list) and structures else structures
+    metrics = item.get("metrics") or {}
+    if not isinstance(confidence, str) or not isinstance(structure, str):
+        return None
+    binder = str(candidate.get("chain") or "D")
+    target = str(candidate.get("target_chain") or "A")
+    regions = candidate["cdr_regions"]
+    last = regions[-1]
+    cdr3 = set(range(int(last[0]) - 1, int(last[1])))
+    body = {
+        "confidence_path": confidence,
+        "structure_path": structure,
+        "sequences": {target: str(candidate["target_sequence"]), binder: str(candidate["sequence"])},
+        "binder_chains": [binder],
+        "binder_sequence": str(candidate["sequence"]),
+        "iptm": float(metrics.get("iptm") or 0.0),
+        # The harness scorer numbers hotspot positions from zero: the campaign's
+        # "27-30" arrives here as 1-based residue ids and becomes 26-29, which is
+        # what reproduces the harness's own loss for the same fold exactly.
+        "target_hotspots": {target: [int(value) - 1 for value in (candidate.get("target_hotspots") or [])]},
+        "fixed_residues": {binder: [index for index in range(len(str(candidate["sequence"]))) if index not in cdr3]},
+        "design_type": "antibody",
+        # With diffusion_samples > 1 the fold wrote several structures; the
+        # harness keeps the one with the best ranking score, which is one draw.
+        # The search optimises the median of all samples instead, so a lucky or
+        # unlucky sample cannot decide a candidate's fate.
+        "aggregate": str(loss_service.get("aggregate") or "median"),
+    }
+    request = urllib.request.Request(str(loss_service["url"]).rstrip("/") + "/loss",
+                                     data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=600) as response:
+        return json.load(response)
+
+
+def predict_via_service(candidates: list[dict], service: dict) -> list[dict]:
+    """Fold through the harness's REST compute service (its normal deployment).
+
+    The service keeps the model warm and ships the same metrics its own design
+    pipeline ranks by, so candidates scored here are comparable to a harness run
+    on the same task instead of to this evaluator's private loss.
+    """
+    import urllib.request
+
+    base = str(service["url"]).rstrip("/")
+    # Only the two knobs the harness's own fold uses, and exactly those: any
+    # extra option (a device, an execution mode, an explicit seed list) changes
+    # the fold's inputs and with them the score of the very same sequence. The
+    # harness campaign scores its seed 0.8896587491035461 with this request, and
+    # a run whose seed reads differently is not the same measurement.
+    options = {"gpus": "none", "use_msa": False}
+    options.update(service.get("options") or {})
+    document = []
+    use_msa = bool(options.get("use_msa"))
+    for candidate in candidates:
+        target_chain = str(candidate.get("target_chain") or "A")
+        binder_chain = str(candidate.get("chain") or "D")
+        target = candidate["target_sequence"]
+        msa = candidate.get("msa") if use_msa else None
+        if isinstance(msa, dict) and isinstance(msa.get(target_chain), dict):
+            entry = msa[target_chain]
+            target = {"sequence": candidate["target_sequence"]}
+            if entry.get("paired"):
+                target["pairedMsaPath"] = entry["paired"]
+            if entry.get("unpaired"):
+                target["unpairedMsaPath"] = entry["unpaired"]
+        # Target first, binder second: the chain order is part of the fold's
+        # input, and the harness lists the target first.
+        document.append({"chains": {target_chain: target, binder_chain: candidate["sequence"]}})
+    payload = {"task_id": f"sd-evolve-{os.getpid()}-{int(time.time())}", "backend": "opendde",
+               "candidates": document, "options": options}
+    request = urllib.request.Request(base + "/fold", data=json.dumps(payload).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=180) as response:
+        submission = json.load(response)
+    job_id = str(submission.get("job_id") or "")
+    if not job_id:
+        raise RuntimeError(f"compute service returned no job id: {json.dumps(submission)[:500]}")
+    stage("fold-service")
+    deadline = time.monotonic() + float(os.environ.get("OPENDDE_SERVICE_JOB_SECONDS", "3600"))
+    status: dict = {}
+    while time.monotonic() < deadline:
+        with urllib.request.urlopen(f"{base}/fold/{job_id}", timeout=180) as response:
+            status = json.load(response)
+        if status.get("status") in ("succeeded", "failed", "cancelled"):
+            break
+        time.sleep(5)
+    if status.get("status") != "succeeded":
+        raise RuntimeError(f"compute service fold {status.get('status') or 'timed out'}: "
+                           f"{str(status.get('error'))[:1500]}")
+    finished = (status.get("result") or {}).get("candidates") or []
+    readings = []
+    for index, candidate in enumerate(candidates):
+        item = finished[index] if index < len(finished) else {}
+        metrics = item.get("metrics") or {}
+        ranking = metrics.get("ranking_score")
+        measured = isinstance(ranking, (int, float)) and not isinstance(ranking, bool)
+        gate = gate_from_service(candidate, service, str(item.get("structure_path") or "")) \
+            if not metrics.get("gate_passed") else None
+        if isinstance(gate, dict):
+            metrics = {**metrics, **{key: gate[key] for key in
+                                     ("cdr_contact_fraction", "framework_contact_fraction",
+                                      "cdr3_gate_passed", "cdr_contact_fraction_gate_passed") if key in gate}}
+            metrics["gate_passed"] = 1.0 if gate.get("gate_passed") else 0.0
+        objective = "ranking"
+        loss = None
+        if measured:
+            try:
+                scored = harness_loss_via_service(candidate, service, item)
+            except Exception as error:
+                scored = None
+                metrics = {**metrics, "loss_error": f"{type(error).__name__}: {error}"}
+            if isinstance(scored, dict) and isinstance(scored.get("loss"), (int, float)):
+                loss = float(scored["loss"])
+                metrics = {**metrics, "loss": loss, "esm2_pll": scored.get("esm2_pll"),
+                           "loss_median": scored.get("loss_median"), "loss_mean": scored.get("loss_mean"),
+                           "loss_best": scored.get("loss_best"), "loss_worst": scored.get("loss_worst"),
+                           "loss_samples": scored.get("samples")}
+                if str(service.get("objective") or "") == "harness_loss":
+                    objective = "harness_loss"
+        readings.append({
+            "device": "npu", "iptm": metrics.get("iptm"), "metrics": metrics,
+            "objective": objective, "loss": loss,
+            "mutations": candidate.get("mutations") or [], "ok": measured,
+            "plddt": metrics.get("plddt"), "ptm": metrics.get("ptm"),
+            "ranking_score": ranking, "ran": True,
+            # The engine maximizes; a loss is minimized. Under the harness
+            # objective the number that decides breeding is the negated loss.
+            "score": (float(-loss) if objective == "harness_loss" and loss is not None
+                      else (float(ranking) if measured else None)),
+            "sequence": candidate["sequence"],
+            # The service writes on the host; its path is not a structure the
+            # runner can publish, so the reading carries the fold's metrics only.
+            # It is still the path SolubleMPNN needs for the next proposal, so it
+            # travels as `structure_path` and never as a publishable structure id.
+            "structure_path": item.get("structure_path"),
+            "gate_passed": bool(metrics.get("gate_passed")),
+            **({} if measured else {"error": "the compute service returned no ranking score"}),
+        })
+    return readings
+
+
 def predict_many(candidates: list[dict]) -> list[dict]:
     """Fold a whole batch in one OpenDDE process, the way the harness folds.
 
@@ -1763,14 +2038,28 @@ def main() -> None:
             return
         run_key = str(candidate.get("run_key") or "")
         lane = int(candidate.get("fold_lane") or 0)
+        service = candidate.get("opendde_service")
         try:
-            if candidate.get("fold_worker") and run_key:
+            if isinstance(service, dict) and isinstance(service.get("url"), str):
+                # The harness's normal deployment scores the fold; candidates then
+                # live on the same metric scale as a harness run.
+                readings = predict_via_service(items, service)
+            elif candidate.get("fold_worker") and run_key:
                 # The harness's serving shape: one resident worker per run and
                 # lane loads the model once, then answers each fold.
                 readings = predict_through_worker(items, run_key, lane)
             else:
                 readings = predict_many(items)
         except Exception as error:
+            if isinstance(service, dict) and isinstance(service.get("url"), str):
+                # A configured scoring service is the measurement, not an
+                # optimisation: folding locally instead would quietly answer on a
+                # different model's scale. Say why it did not answer.
+                stage("fold-service-failed")
+                emit({"device": "npu", "error": f"compute service fold failed: {error}", "ran": None,
+                      "readings": [{"device": "npu", "error": f"compute service fold failed: {error}",
+                                    "ran": True, "sequence": item.get("sequence")} for item in items]})
+                return
             # One process for the batch is an optimisation, never a new failure
             # mode: a batch that will not run still gets folded one at a time.
             stage("fold-batch-fallback")
@@ -1784,6 +2073,23 @@ def main() -> None:
                                      "sequence": item.get("sequence")})
         emit({"device": "npu", "ran": True, "readings": readings})
         return
+    service = candidate.get("opendde_service")
+    # A proposal request must reach the proposal branch below even when folding
+    # runs through the compute service: this shortcut used to fold the parent and
+    # return, so every SolubleMPNN / ESM-2 cycle came back as "parent sequence,
+    # zero mutations" and the engine refused it.
+    proposing = candidate.get("propose") is True
+    if isinstance(service, dict) and isinstance(service.get("url"), str) and not proposing:
+        try:
+            # One candidate is one measurement: the reading itself is the answer,
+            # with its score at the top level where every reader expects it.
+            reading = predict_via_service([candidate], service)[0]
+            emit({**reading, "device": "npu", "ran": True})
+        except Exception as error:
+            # `ran: False` is the one shape that carries the reason out: the job
+            # is reported as refused with this text instead of a bare "missing".
+            emit({"device": "npu", "ran": False, "error": f"compute service fold failed: {error}"})
+        return
     sequence = candidate.get("sequence")
     if not isinstance(sequence, str) or not amino_acid(sequence):
         emit({"device": "npu", "error": "sequence is not amino acids", "ran": False})
@@ -1795,7 +2101,11 @@ def main() -> None:
         skill_used = ""
         if candidate.get("propose") is True:
             chain = str(candidate.get("chain") or "D")
-            mutable = set(position + 1 for position in cdr_positions(candidate.get("cdr_regions"), len(sequence)))
+            declared = candidate.get("mutable")
+            if isinstance(declared, list) and declared:
+                mutable = {int(position) for position in declared}
+            else:
+                mutable = set(position + 1 for position in cdr_positions(candidate.get("cdr_regions"), len(sequence)))
             raw_limit = candidate.get("num_sequences", HARNESS_BATCH)
             limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) and raw_limit >= 1 else HARNESS_BATCH
             raw_seed = candidate.get("proposal_seed", 42)
@@ -1809,7 +2119,17 @@ def main() -> None:
             blocked.add(sequence)
             raw_backbone = candidate.get("parent_backbone_pdb")
             backbone = unpack_backbone(raw_backbone) if isinstance(raw_backbone, str) else ""
-            has_backbone = isinstance(backbone, str) and bool(backbone.strip()) and bool(mutable)
+            # Service mode: the parent's structure lives on the compute host, so the
+            # inverse folding skill asks that host's SolubleMPNN instead of importing
+            # the model here (where it is not installed).
+            hosts_mpnn = (
+                isinstance(candidate.get("opendde_service"), dict)
+                and isinstance(candidate.get("parent_structure_path"), str)
+                and bool(str(candidate.get("parent_structure_path") or "").strip())
+            )
+            has_backbone = bool(mutable) and (
+                (isinstance(backbone, str) and bool(backbone.strip())) or hosts_mpnn
+            )
             forced = candidate.get("skill") if isinstance(candidate.get("skill"), str) else None
             skill = design_skill(proposal_seed, cycle, has_backbone, forced=forced)
             rows: list = []
@@ -1826,21 +2146,42 @@ def main() -> None:
                         ))
                         if shortfall <= 0:
                             break
-                        got = soluble_sequences(
-                            backbone, chain, sequence, mutable, None,
-                            proposal_seed + attempt, shortfall,
-                        )
+                        if hosts_mpnn:
+                            got = soluble_sequences_via_service(
+                                candidate["opendde_service"], str(candidate["parent_structure_path"]),
+                                chain, sequence, mutable, proposal_seed + attempt, shortfall,
+                            )
+                        else:
+                            got = soluble_sequences(
+                                backbone, chain, sequence, mutable, None,
+                                proposal_seed + attempt, shortfall,
+                            )
                         rounds.append([str(item) for item in got])
                 except Exception as error:
                     mpnn_error = str(error).splitlines()[-1][:300]
 
             if skill == MPNN_SKILL:
                 sample_mpnn()
+            elif hosts_mpnn:
+                # Service mode: the ESM-2 scan runs on the host too, so the local
+                # scan (which hangs without the weights) is never attempted.
+                try:
+                    service_batch = esm2_guided_via_service(
+                        candidate["opendde_service"], sequence, chain, mutable, limit)
+                except Exception as error:
+                    service_batch = []
+                    mpnn_error = str(error).splitlines()[-1][:300]
+                if service_batch:
+                    skill_used = ESM_SKILL
+                    batch = service_batch
+                else:
+                    rows = []
             else:
                 rows = esm_scan(sequence)
-            skill_used, batch = cycle_batch(
-                sequence, chain, mutable, skill, limit, rows, rounds, has_backbone, blocked,
-            )
+            if not skill_used:
+                skill_used, batch = cycle_batch(
+                    sequence, chain, mutable, skill, limit, rows, rounds, has_backbone, blocked,
+                )
             if not batch and skill_used == ESM_SKILL and has_backbone and not rounds:
                 sample_mpnn()
                 skill_used, batch = cycle_batch(

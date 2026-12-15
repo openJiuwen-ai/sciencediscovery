@@ -35,6 +35,7 @@ BASELINE = {
     "target_sequence": "ACDEFGHIK",
     "target_hotspots": [1, 4],
     "chain": "D",
+    "fold_batch": False,
     "target_chain": "A",
     "candidates_per_cycle": 2,
     "reflection_interval": 1,

@@ -102,6 +102,7 @@ class _Member:
     metrics: dict[str, Any] = field(default_factory=dict)
     gate: str = ""
     summary: str = "starting sequence"
+    structure_path: str | None = None
 
 
 class CdrEngine:
@@ -317,7 +318,8 @@ class CdrEngine:
         seed_error = str(seed_reading.get("error") or "")
         seed_admitted = seed_measured and not seed_error
         seed = _Member(index=0, sequence=config["sequence"], score=float(seed_score) if seed_measured else None,
-            backbone=seed_reading.get("backbone_pdb"), metrics=seed_reading.get("metrics") or {}, gate=seed_error)
+            backbone=seed_reading.get("backbone_pdb"), metrics=seed_reading.get("metrics") or {}, gate=seed_error,
+            structure_path=seed_reading.get("structure_path"))
         emit(events.seeded(0, seed.score, code_hash=self._remember(spec.search_id, seed.sequence),
             code_chars=len(seed.sequence), gate_passed=seed_reading.get("gate_passed")))
         if seed_measured:
@@ -349,12 +351,21 @@ class CdrEngine:
         sweep_done = False
         sweep_pruned = False
 
-        for cycle in range(cycles):
+        # `cycles` describes the schedule's shape, not a hard stop. A cycle whose
+        # proposals the chemistry refuses yields fewer candidates than the batch
+        # width, and stopping there quietly delivers a run smaller than the one
+        # that was asked for (342 of 400 in the first completed campaign). Keep
+        # drawing cycles, holding the schedule at its last phase, until the
+        # expansion budget is spent; the cap keeps a pathological task finite.
+        max_cycles = cycles
+        if config.get("fill_expansions", False):
+            max_cycles = cycles + max(2, cycles // 2)
+        for cycle in range(max_cycles):
             if produced >= spec.expansions or should_stop():
                 if should_stop():
                     status, reason = "stopped", "stopped"
                 break
-            config = _cycle_config(defaults, cycle)
+            config = _cycle_config(defaults, min(cycle, cycles - 1))
             config["seed"] = defaults["seed"]
             tools.config = config
             tools.cycle = cycle
@@ -387,14 +398,15 @@ class CdrEngine:
                 batch: list[tuple[list, dict]] = []
                 try:
                     if population:
-                        parent = _choose_parent(population, config, cycle, cycles, rng, complete)
+                        parent = _choose_parent(population, config, min(cycle, cycles - 1), cycles, rng, complete)
                     parent.visits += 1
                     if complete is not None and (cycle < config["bootstrap_full_redesign_cycles"] or
                             (config["stagnation_full_redesign_threshold"] > 0 and
                              streak >= config["stagnation_full_redesign_threshold"])):
                         skill = FULL_SKILL
                     else:
-                        skill = _choose_skill(complete, config["seed"], cycle, bool(parent.backbone),
+                        has_parent_backbone = bool(parent.backbone) or bool(parent.structure_path)
+                        skill = _choose_skill(complete, config["seed"], cycle, has_parent_backbone,
                             config.get("skill_weights"), chat_ok=complete is not None,
                             strategy=config["router_selection_strategy"],
                             bootstrap=not population and complete is not None,
@@ -423,6 +435,7 @@ class CdrEngine:
                     if skill != POINT_SKILL:
                         budget["mutation_max"] = max(1, len(config["mutable"]))
                     to_fold: list[dict] = []
+                    skipped: list[dict] = []
                     if skill in CHAT_SKILLS and complete is not None:
                         proposals = (_proposals_full(complete, config, parent, width, state) if skill == FULL_SKILL
                                      else _proposals(complete, config, parent, width, state))
@@ -430,11 +443,23 @@ class CdrEngine:
                         for mutations in proposals:
                             if produced + len(to_fold) >= spec.expansions or should_stop():
                                 break
-                            child, _summary, _error = _apply(parent.sequence, budget, mutations)
-                            if child is None or child in tried or child in children:
+                            child, summary, error = _apply(parent.sequence, budget, mutations)
+                            if child is None:
+                                # The proposal is still a node the operator must
+                                # see: a cycle that asked for eight and delivered
+                                # one used to leave no trace of the other seven.
+                                skipped.append({"summary": summary,
+                                                "reason": error or "the mutation set was refused"})
+                                continue
+                            if child in tried or child in children:
+                                skipped.append({"summary": summary,
+                                                "reason": "this sequence was already proposed"})
                                 continue
                             children.add(child)
                             to_fold.append(_payload(config, child, mutations))
+                        if len(proposals) < width:
+                            emit(events.log("info",
+                                f"cycle {cycle}: design returned {len(proposals)} of {width} proposals"))
                     else:
                         payload = {**_payload(config, parent.sequence, []), "propose": True, "skill": skill,
                             "num_sequences": width, "cycle": cycle, "proposal_seed": config["seed"] + cycle,
@@ -443,6 +468,8 @@ class CdrEngine:
                             payload["generation_only"] = True
                         if parent.backbone:
                             payload["parent_backbone_pdb"] = parent.backbone
+                        if parent.structure_path:
+                            payload["parent_structure_path"] = parent.structure_path
                         reading = measure(payload)
                         if not reading.get("generated"):
                             physical += 1
@@ -451,8 +478,13 @@ class CdrEngine:
                         else:
                             pending = _pending_folds(reading)
                             if pending:
+                                # The proposal's own mutation list can be empty or
+                                # outside the designable window (that is what the
+                                # SolubleMPNN/ESM-2 paths used to hand back). The
+                                # sequence is authoritative, so always carry it: the
+                                # commit step derives the edits from it when needed.
+                                reading.setdefault("sequence", pending[0]["sequence"])
                                 if not reading.get("generated"):
-                                    reading.setdefault("sequence", pending[0]["sequence"])
                                     batch = [(pending[0]["mutations"], reading)]
                                 remaining = pending[:width] if reading.get("generated") else pending[1:width]
                                 to_fold = [_payload(config, item["sequence"], item["mutations"]) for item in remaining]
@@ -516,7 +548,20 @@ class CdrEngine:
                     produced += 1
                     emit(events.selected(parent.index, [{"nodeIndex": parent.index, "visits": parent.visits}]))
                     child, summary, error = _apply(parent.sequence, budget, mutations)
+                    if child is None and isinstance(reading.get("sequence"), str):
+                        derived = _mutations_between(parent.sequence, reading["sequence"],
+                                                     config["mutable"], config["chain"])
+                        if derived:
+                            retry_child, retry_summary, retry_error = _apply(parent.sequence, budget, derived)
+                            if retry_child is not None:
+                                mutations, child, summary, error = derived, retry_child, retry_summary, retry_error
                     if child is None or reading.get("sequence", child) != child:
+                        # Say what actually arrived, so a refused proposal can be
+                        # diagnosed from the event log instead of guessed at.
+                        emit(events.log("warn",
+                            f"refused proposal built from {len(mutations)} mutations "
+                            f"({str(mutations[:2])[:120]}), reading sequence "
+                            f"{'set' if isinstance(reading.get('sequence'), str) else 'missing'}"))
                         emit(events.expanded(node, parent.index, parent.depth + 1, None, False,
                             change_summary=summary, error=error or "folded sequence does not match mutations"))
                         rejected[node] = error or "folded sequence does not match mutations"
@@ -529,7 +574,8 @@ class CdrEngine:
                         gate_passed=reading.get("gate_passed"))
                     member = _Member(index=node, sequence=child, score=value,
                         mutations=mutations, backbone=reading.get("backbone_pdb"), depth=parent.depth + 1,
-                        metrics=reading.get("metrics") or {}, gate=why, summary=summary)
+                        metrics=reading.get("metrics") or {}, gate=why, summary=summary,
+                        structure_path=reading.get("structure_path"))
                     if not eligible and _measured(bool(reading.get("ok")), value):
                         working = _prefer_working(member, working)
                     if eligible and verdicts[index] is False:
@@ -564,6 +610,15 @@ class CdrEngine:
                     category = None if accepted else (
                         "not-retained" if index in admitted_indexes else "candidate-failed")
                     emit(events.merged(index, accepted, why, **({} if category is None else {"category": category})))
+                for item in skipped:
+                    # A refused proposal never folded, so it must not consume the
+                    # expansion budget, but it does get a node number: the tree,
+                    # the node list and the detail panel then show why the cycle
+                    # delivered fewer candidates than it promised.
+                    node += 1
+                    emit(events.expanded(node, parent.index, parent.depth + 1, None, False,
+                        change_summary=item["summary"], error=item["reason"]))
+                    emit(events.merged(node, False, item["reason"], category="proposal-rejected"))
                 # Membership changes are not implied by `merged`: the retain pass
                 # can drop a member it kept in an earlier cycle. Say who is in
                 # the population now so the run card can mark exactly those.
@@ -646,6 +701,38 @@ def _config(baseline: str) -> dict[str, Any]:
         if start < 1 or end > len(sequence) or start > end:
             raise _Refusal("a CDR range falls outside the sequence")
         mutable.update(range(start, end + 1))
+    # A task may design a subset of the annotated CDRs (the harness calls this
+    # `designable_residues`): the gate still needs the full annotation, while the
+    # search must only mutate what the design campaign makes variable.
+    designable = parsed.get("designable_residues")
+    if designable is not None:
+        positions: set[int] = set()
+        if isinstance(designable, str):
+            for part in designable.split(","):
+                piece = part.strip()
+                if not piece:
+                    continue
+                bounds = piece.split(":")
+                try:
+                    start, end = int(bounds[0]), int(bounds[-1])
+                except (TypeError, ValueError):
+                    raise _Refusal("designable_residues must be ranges like 99:110") from None
+                if start < 1 or end > len(sequence) or start > end:
+                    raise _Refusal("a designable_residues range falls outside the sequence")
+                positions.update(range(start, end + 1))
+        elif isinstance(designable, list):
+            for region in designable:
+                if not isinstance(region, list) or len(region) != 2 or any(type(item) is not int for item in region):
+                    raise _Refusal("designable_residues must be ranges like 99:110")
+                start, end = int(region[0]), int(region[1])
+                if start < 1 or end > len(sequence) or start > end:
+                    raise _Refusal("a designable_residues range falls outside the sequence")
+                positions.update(range(start, end + 1))
+        else:
+            raise _Refusal("designable_residues must be a string of ranges or a list of ranges")
+        if not positions or not positions <= mutable:
+            raise _Refusal("designable_residues must be inside the annotated CDRs")
+        mutable = positions
     target = parsed.get("target_sequence")
     if not isinstance(target, str) or not target or any(letter not in AMINO_ACIDS for letter in target):
         raise _Refusal("target_sequence must be a non-empty amino-acid string")
@@ -729,10 +816,53 @@ def _config(baseline: str) -> dict[str, Any]:
     # Off by default: this sandbox ends every execution's process group, so a
     # resident worker survives no longer than the job that started it and the
     # model is loaded again anyway. Kept for runners that keep processes alive.
+    service = parsed.get("opendde_service")
+    if service is not None:
+        if isinstance(service, str):
+            service = {"url": service}
+        if not isinstance(service, dict) or not isinstance(service.get("url"), str) or not service["url"]:
+            raise _Refusal("opendde_service must be a URL or an object with a url")
+        options = service.get("options", {})
+        if not isinstance(options, dict):
+            raise _Refusal("opendde_service.options must be an object")
+        config["opendde_service"] = {"url": service["url"], "options": options}
+        # A campaign that is compared against the harness must be able to rank
+        # by the harness's own loss, which only the host can compute; the loss
+        # service and the chosen objective travel with the fold block.
+        if isinstance(service.get("loss_service"), dict):
+            config["opendde_service"]["loss_service"] = service["loss_service"]
+        if service.get("objective") in {"ranking", "harness_loss"}:
+            config["opendde_service"]["objective"] = service["objective"]
+    # Campaign calibration (the harness calls these cdr_contact_fraction_threshold
+    # and hotspot_contact_cutoff_a): 0.0 disables the fraction test, 7.0 A matches
+    # the site@7A campaign standard.
+    threshold = parsed.get("cdr_contact_fraction_threshold", 0.5)
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0.0 <= threshold <= 1.0:
+        raise _Refusal("cdr_contact_fraction_threshold must be between 0 and 1")
+    config["cdr_fraction_threshold"] = float(threshold)
+    cutoff = parsed.get("hotspot_contact_cutoff_a", 5.0)
+    if isinstance(cutoff, bool) or not isinstance(cutoff, (int, float)) or not 0.0 < cutoff <= 20.0:
+        raise _Refusal("hotspot_contact_cutoff_a must be between 0 and 20")
+    config["hotspot_cutoff_a"] = float(cutoff)
+    msa = parsed.get("msa")
+    if msa is not None:
+        if not isinstance(msa, dict):
+            raise _Refusal("msa must map a chain to its alignment paths")
+        for chain_id, entry in msa.items():
+            if not isinstance(entry, dict) or not isinstance(entry.get("paired") or entry.get("unpaired"), str):
+                raise _Refusal("each msa entry needs paired or unpaired paths")
+        config["msa"] = msa
     fold_worker_enabled = parsed.get("fold_worker", False)
     if not isinstance(fold_worker_enabled, bool):
         raise _Refusal("fold_worker must be boolean")
     config["fold_worker"] = fold_worker_enabled
+    # Fill the expansion budget even when cycles under-deliver: a refused
+    # proposal costs no fold, but the run was asked for N candidates and a
+    # campaign comparison needs the same N on both sides.
+    fill = parsed.get("fill_expansions", False)
+    if not isinstance(fill, bool):
+        raise _Refusal("fill_expansions must be boolean")
+    config["fill_expansions"] = fill
     config["seed_sweep"] = {
         "enabled": enabled,
         "candidates": int(_number(sweep, "candidates", 20, 1, 10000, integer=True)) if enabled else 0,
@@ -1089,10 +1219,18 @@ def _batch(config: dict[str, Any], spec: RunSpec, produced: int) -> int:
 def _payload(config: dict[str, Any], sequence: str, mutations: list[list[Any]]) -> dict[str, Any]:
     return {
         "fold_worker": bool(config.get("fold_worker")),
+        **({"opendde_service": config["opendde_service"]} if config.get("opendde_service") else {}),
         "run_key": str(config.get("run_key") or ""),
         "cdr_regions": config["cdr_regions"],
         "chain": config["chain"],
         "mutations": mutations,
+        # The designable positions, not just the CDR annotation: a task may make
+        # only CDR3 variable (`designable_residues`) and the proposal skills must
+        # not propose edits the engine will refuse.
+        "mutable": sorted(config["mutable"]),
+        "cdr_fraction_threshold": float(config.get("cdr_fraction_threshold", 0.0)),
+        **({"msa": config["msa"]} if config.get("msa") else {}),
+        "hotspot_cutoff_a": float(config.get("hotspot_cutoff_a", 5.0)),
         "sequence": sequence,
         "target_chain": config["target_chain"],
         "target_hotspots": config["target_hotspots"],
@@ -1170,6 +1308,10 @@ def _measure_reading(
         "sequence": artifact.get("sequence") if artifact else None,
         "backbone_pdb": artifact.get("backbone_pdb") if artifact else None,
         "structure_id": artifact.get("structure_id") if artifact else None,
+        # In service mode the fold writes on the compute host; the inverse folding
+        # skill needs that path to run SolubleMPNN there instead of falling back
+        # to ESM-2 inside the sandbox.
+        "structure_path": artifact.get("structure_path") if artifact else None,
         # The design prompt needs the evidence behind the score, the way the
         # harness hands the agent its metric context and gate feedback.
         "metrics": {name: artifact.get(name) for name in REPORTED_METRICS if artifact and name in artifact},
@@ -1322,12 +1464,40 @@ def _npu_measure(spec: RunSpec, should_stop: Callable[[], bool]) -> MeasureFn:
                     one = {**one, "device": "npu"}
                 valid, metrics, error = interpret_npu_job(job, one, metric_key=metric)
                 scored.append(_measure_reading(one, valid, metrics, error))
+            if "candidates" not in payload:
+                # A single candidate (the starting point, or one fold) is read
+                # directly: the caller asked for one measurement, not a batch.
+                return scored[0] if scored else {"ok": False, "error": "the fold returned no reading"}
             return {"readings": scored, "ok": any(reading.get("ok") for reading in scored), "device": "npu"}
         valid, metrics, error = interpret_npu_job(job, artifact, metric_key=metric)
         return _measure_reading(artifact, valid, metrics, error)
 
     measure.parallel_limit = parallel_limit
     return measure
+
+
+def _binder_map(config: dict[str, Any], parent: "_Member") -> list[str]:
+    """Read the binder the way a person reads a construct: CDR blocks, then the window.
+
+    The terse prompts ("Return JSON only") gave the model a bare sequence and a
+    list of integers; a proposal written against that reads like a benchmark
+    fixture rather than a design brief, and it produced junk mutations outside
+    the window. Naming the construct, showing the residues in the editable loop
+    and stating what the fold already measured makes the request concrete.
+    """
+    sequence = parent.sequence
+    lines = [f"Binder chain {config['chain']} ({len(sequence)} aa) - CDR blocks:"]
+    for start, end in config["cdr_regions"]:
+        block = sequence[max(0, start - 1):end]
+        editable = all(position in config["mutable"] for position in range(start, end + 1))
+        lines.append(f"  {start:>3}-{end:<3} {block:<14} {'<- editable window' if editable else '(framework, do not edit)'}")
+    window = sorted(config["mutable"])
+    residues = " ".join(f"{position}{sequence[position - 1]}" for position in window
+                       if 0 < position <= len(sequence))
+    lines.append(f"Editable positions {window[0]}-{window[-1]} (1-based, current residue attached):")
+    lines.append("  " + residues)
+    lines.append(f"Full binder sequence: {sequence}")
+    return lines
 
 
 def _evidence(
@@ -1477,20 +1647,29 @@ def _proposals(
     complete: CompleteFn, config: dict[str, Any], parent: _Member, count: int,
     state: dict[str, Any] | None = None,
 ) -> list[list[list[Any]]]:
-    positions = ", ".join(str(pos) for pos in sorted(config["mutable"]))
-    how_many = f"{count} candidates, each with {config['mutation_min']} to {config['mutation_max']} substitutions"
     prompt = "\n".join([
-        "Return JSON only. Do not name or discuss the protein.",
-        f"Chain {config['chain']}. {how_many}, encoded as [chain, 1-based position, new amino acid].",
-        f"Allowed positions: {positions}.",
-        f"Sequence:\n{parent.sequence}",
-        "The new amino acid must differ from the sequence at that position.",
-        "Candidates must yield distinct sequences, not merely different rationale.",
-        "Use the parent sequence given here; do not replace it. Copy the chain ID exactly.",
+        "You are designing a VHH (nanobody) that binds the SARS-CoV-2 nucleocapsid protein.",
+        f"The binder is chain {config['chain']} and the antigen is chain {config['target_chain']};",
+        "the fold model scores the complex and the campaign keeps sequences whose interface is",
+        "dominated by the CDR loops and that touch the antigen hotspots.",
+        "",
+        f"Task: propose {count} variants of the current binder, each with "
+        f"{config['mutation_min']}-{config['mutation_max']} substitutions, all inside the editable window.",
+        "",
+        *_binder_map(config, parent),
+        "",
+        "Design guidance:",
+        "- Only the editable window may change; every framework residue must stay as it is.",
+        "- Prefer substitutions that can add polar or aromatic contacts toward the hotspots;",
+        "  avoid changing the loop length.",
+        "- Do not introduce a cysteine unless CDR3 already has one, and avoid creating an",
+        "  N-X-S/T sequon (glycosylation motif) inside the loop.",
+        "- Each variant must be a different sequence, not the same mutations restated.",
         "",
         *_evidence(config, parent, state),
         "",
-        '{"mutations": [[["<chain>", 0, "X"]]]}',
+        "Return JSON only, one array per variant, positions 1-based, chain id copied exactly:",
+        '{"mutations": [[["D", 102, "W"], ["D", 105, "K"]], [["D", 106, "R"]]]}',
     ])
     design = getattr(complete, "design_for_skill", None)
     text = design(prompt, POINT_SKILL) if callable(design) else complete(prompt)
@@ -1515,20 +1694,27 @@ def _proposals_full(
 ) -> list[list[list[Any]]]:
     """Ask for a complete CDR assignment, then keep only residues that change."""
     ordered = sorted(config["mutable"])
-    positions = ", ".join(str(pos) for pos in ordered)
     prompt = "\n".join([
-        "Return JSON only. Do not name or discuss the protein.",
-        f"Chain {config['chain']}. {count} full CDR redesign candidates.",
-        "Each candidate must assign exactly one amino acid to every allowed "
-        "position, including unchanged parent residues.",
-        f"Allowed positions: {positions}.",
-        f"Sequence:\n{parent.sequence}",
-        "Candidates must yield different sequences; change at least three "
-        "positions when that many exist.",
+        "You are designing a VHH (nanobody) that binds the SARS-CoV-2 nucleocapsid protein.",
+        f"The binder is chain {config['chain']} and the antigen is chain {config['target_chain']}.",
+        "",
+        f"Task: propose {count} complete redesigns of the CDR3 loop. Give the full assignment of",
+        f"the {len(ordered)} editable positions (keep the loop length), changing at least three of them.",
+        "The rest of the framework stays untouched.",
+        "",
+        *_binder_map(config, parent),
+        "",
+        "Design guidance:",
+        "- Design the loop as a unit: a beta-hairpin-like tip that can sit against the antigen",
+        "  hotspots, with a polar or aromatic residue at the tip positions.",
+        "- Keep the loop length fixed so the framework geometry does not have to move.",
+        "- Do not introduce a cysteine unless CDR3 already has one, and avoid N-X-S/T sequons.",
+        "- Each candidate must be a different sequence.",
         "",
         *_evidence(config, parent, state),
         "",
-        '{"mutations": [[["<chain>", 0, "X"]]]}',
+        "Return JSON only, one array per variant, positions 1-based, chain id copied exactly:",
+        '{"mutations": [[["D", 99, "Y"], ["D", 100, "T"], ["D", 101, "A"]]]}',
     ])
     design = getattr(complete, "design_for_skill", None)
     text = design(prompt, FULL_SKILL) if callable(design) else complete(prompt)
@@ -1569,6 +1755,22 @@ def _proposals_full(
     if not proposals:
         raise _Refusal("the model returned no complete CDR redesign")
     return proposals
+
+
+def _mutations_between(parent: str, child: str, mutable: set[int], chain: str) -> list[list[Any]]:
+    """The substitutions that turn the parent into a proposed sequence.
+
+    SolubleMPNN and the ESM-2 path hand back a *sequence*; the mutation list that
+    travelled with it can be empty, shifted, or longer than the designable window,
+    and the validator then refuses an otherwise good candidate ("a candidate must
+    contain 1 to 12 CDR substitutions"). Deriving the edits here makes the
+    proposal's own bookkeeping irrelevant.
+    """
+    if not isinstance(child, str) or len(child) != len(parent):
+        return []
+    return [[chain, position, child[position - 1]]
+            for position in sorted(mutable)
+            if 0 < position <= len(parent) and parent[position - 1] != child[position - 1]]
 
 
 def _apply(

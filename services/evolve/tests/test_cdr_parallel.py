@@ -68,7 +68,7 @@ def test_CDR6_004_stop_does_not_dispatch_any_folds():
 
 def baseline(**extra):
     return json.dumps({"sequence": "ACDE", "target_sequence": "GG", "chain": "D", "target_chain": "A",
-        "cdr_regions": [[1, 3]], "candidates_per_cycle": 2, "cycles": 1,
+        "cdr_regions": [[1, 3]], "candidates_per_cycle": 2, "cycles": 1, "fold_batch": False,
         "quality_check_enabled": False, "skill_weights": {cdr.POINT_SKILL: 1},
         "router_selection_strategy": "weighted", **extra})
 
@@ -185,7 +185,9 @@ def test_CDR6_002_measure_strips_internal_controls_and_forwards_only_the_slot(mo
     measure = cdr._npu_measure(spec(), lambda: False)
     assert measure.parallel_limit == 2
     assert measure({"sequence": "AWDE", "_device_slot": 1, "_batch_stop": lambda: False})["ok"]
-    assert seen == [({"sequence": "AWDE"}, {"device_slot": 1})]
+    # The lane travels with the job so a resident fold worker can be keyed to
+    # the card it runs on; the internal control itself is still stripped.
+    assert seen == [({"sequence": "AWDE", "fold_lane": 1}, {"device_slot": 1})]
 
 
 def test_CDR6_005_measure_generation_is_not_a_fold_score(monkeypatch):
