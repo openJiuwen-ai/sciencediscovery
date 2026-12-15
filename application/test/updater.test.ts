@@ -7,8 +7,6 @@ import assert from "node:assert/strict";
 import {
   UPDATE_CHECK_INTERVAL_MS,
   UPDATE_FIRST_CHECK_DELAY_MS,
-  checkFailureMessage,
-  checkResultMessage,
   checkStepForUrl,
   classifyCheckFailure,
   drainGateMessage,
@@ -1261,25 +1259,6 @@ test("classify: an unrecognised error is reported as unknown, never guessed", ()
   assert.equal(classifyCheckFailure(new Error("something new")), "unknown");
   assert.equal(classifyCheckFailure(undefined), "unknown");
   assert.equal(classifyCheckFailure("a string"), "unknown");
-});
-
-test("message: every failure reason has its own sentence in both languages", () => {
-  const reasons = ["inactive", "feed-missing", "network", "timeout", "unknown"] as const;
-  for (const locale of ["zh-CN", "en"] as const) {
-    const sentences = reasons.map(r => checkFailureMessage(r, locale));
-    for (const sentence of sentences) assert.ok(sentence.length > 0, `${locale} has a gap`);
-    assert.equal(new Set(sentences).size, reasons.length,
-      `${locale}: two reasons must not share a sentence, or the distinction is invisible`);
-  }
-});
-
-test("message: up-to-date and available are distinguishable, and name the version", () => {
-  const upToDate = checkResultMessage({ kind: "up-to-date", current: "0.4.2" }, "zh-CN")!;
-  const available = checkResultMessage({ kind: "available", version: "0.4.3" }, "zh-CN")!;
-  assert.notEqual(upToDate, available, "finding an update is not the same news as finding none");
-  assert.match(upToDate, /0\.4\.2/);
-  assert.match(available, /0\.4\.3/);
-  assert.equal(checkResultMessage(null, "zh-CN"), null, "no click, nothing to say");
 });
 
 /** Drive the registered checkNow hook with a specific updater behaviour. */

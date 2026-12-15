@@ -227,63 +227,6 @@ export function classifyCheckFailure(error: unknown): CheckFailureReason {
   return "unknown";
 }
 
-/** What the settings page should say for a manual-check result. Pure.
- *  `null` means "nothing to say yet" (no click in this session).
- *
- *  The sentence names the cause, because the cause decides what the user
- *  does next: retry (network), wait (busy), stop looking (feed broken), or
- *  nothing at all because the answer is already the good news. */
-export function checkResultMessage(
-  result: CheckResult | null,
-  locale: "zh-CN" | "en",
-): string | null {
-  if (result === null) return null;
-  const zh = locale === "zh-CN";
-  switch (result.kind) {
-    case "up-to-date":
-      return zh
-        ? `已是最新版本（当前 ${result.current}）`
-        : `You are on the latest version (${result.current})`;
-    case "available":
-      return zh
-        ? `发现新版本 ${result.version}，左下角已显示提示`
-        : `Version ${result.version} is available — see the card in the bottom-left corner`;
-    case "busy":
-      return zh ? "正在下载或等待安装，请稍候" : "A download or a pending install is in progress";
-    case "error":
-      return checkFailureMessage(result.reason, locale);
-  }
-}
-
-/** The failure sentence alone. Split out so the SPA's mirror of this wording
- *  (apps/desktop text/zh.ts, text/en.ts) and this one can be checked against
- *  the same list of reasons. Pure. */
-export function checkFailureMessage(reason: CheckFailureReason, locale: "zh-CN" | "en"): string {
-  const zh = locale === "zh-CN";
-  switch (reason) {
-    case "inactive":
-      return zh
-        ? "此版本未启用自动更新（开发版），无法检查新版本"
-        : "This build has no update channel (development build), so there is nothing to check against";
-    case "feed-missing":
-      return zh
-        ? "更新源不可用：发布页缺少更新信息（latest.yml）。这不是你的网络问题，请联系发布者重新上传安装包"
-        : "The update feed is unavailable: the release has no latest.yml. This is not a network problem on your side — ask the publisher to re-upload the installer";
-    case "network":
-      return zh
-        ? "检查失败：无法连接更新服务器（网络或代理问题），请联网后重试"
-        : "Check failed: could not reach the update server (network or proxy). Reconnect and try again";
-    case "timeout":
-      return zh
-        ? "检查超时：更新服务器没有及时响应，请稍后重试"
-        : "The check timed out — the update server did not answer in time. Try again later";
-    default:
-      return zh
-        ? "检查失败：更新服务器返回了无法识别的内容，请稍后重试或联系发布者"
-        : "Check failed: the update server returned something unusable. Try again later, or contact the publisher";
-  }
-}
-
 /** The user-facing drain-gate message. Pure. */
 export function drainGateMessage(verdict: DrainVerdict): string | null {
   if (verdict.ok) return null;
