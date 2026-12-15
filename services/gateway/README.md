@@ -12,24 +12,15 @@ registry they share:
 - `src/sciencediscovery_gateway/uniprot_mcp.py` — UniProt records
 - `src/sciencediscovery_gateway/external_urls.py` — the operator-visible URL registry
 
-Both speak MCP over stdio.
-
-It also holds one module that is not an MCP server: the handwriting reader,
-`src/sciencediscovery_gateway/ink_read.py`, with its profiles in
-`ink_profiles.py`. The API runs it once per reading
-(`python -m sciencediscovery_gateway.ink_read`, a JSON request on stdin, one
-JSON answer on stdout), as it runs the paper worker. It imports the
-`stevin_ink` library (the `stevin-ink` package in
-[Stevin's repository](https://github.com/ThinkFlowLab/stevin/tree/main/ink), published on PyPI), a dependency
-of this package; where it is missing all the same the module says so (exit 3, and `--profiles` reports
-`available: false`). It makes one model call per reading (`read_items`, stevin-ink 1.2 or later), in the interface's language when the request names it,
-to the API's loopback grant for that reading, never to a provider with a key. Everything assumed of the library is
-in those two files; `tests/test_ink_read.py` runs them against a fake library, and checks that the installed
-library has the names they use.
-See [Handwriting and sketches](../../docs/en/core/handwriting.md). The Node control plane spawns them as subprocesses
+Both speak MCP over stdio. The Node control plane spawns them as subprocesses
 using this environment's interpreter (`resolveMcpPython()` in
 `services/api/src/mcp/node-client.ts`), and remains authoritative for
 governance, permissions, caching, and downloads.
+
+`ink_read.py`, with its profiles in `ink_profiles.py`, is not an MCP server: the
+API runs it once per reading to read handwriting with the
+[`stevin-ink`](https://pypi.org/project/stevin-ink/) library. See
+[Handwriting and sketches](../../docs/en/core/handwriting.md).
 
 The package therefore depends only on `mcp` and `httpx` (and, for the
 handwriting reader, on `stevin-ink`). It once installed the

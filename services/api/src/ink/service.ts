@@ -90,7 +90,6 @@ interface WorkerAnswer {
   why?: unknown;
   kind?: unknown;
   text?: unknown;
-  description?: unknown;
   png_path?: unknown;
   items?: unknown;
   error?: unknown;
@@ -247,13 +246,11 @@ export class InkService {
       const listed = request.items === true ? items(answer.items) : undefined;
       const why = text(answer.why);
       const readText = text(answer.text);
-      const description = text(answer.description);
       return {
         ok: answer.ok,
         ...(why ? { why } : {}),
         ...(kind ? { kind } : {}),
         ...(readText ? { text: readText } : {}),
-        ...(description ? { description } : {}),
         ...(png ? { png } : {}),
         ...(listed ? { items: listed } : {}),
         durationMs: Date.now() - began,

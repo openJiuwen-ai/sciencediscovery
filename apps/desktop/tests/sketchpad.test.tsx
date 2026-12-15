@@ -156,7 +156,7 @@ test("without a model that reads images, or without the library, the pad says so
 });
 
 test("an attached image is read at once, by its place in the files, and inserted without a second copy", async () => {
-  const reading: InkReading = { durationMs: 1, kind: "diagram", modelId: "v1", modelName: "Vision model", ok: true, profile: "mathematics", description: "A right triangle." };
+  const reading: InkReading = { durationMs: 1, kind: "diagram", modelId: "v1", modelName: "Vision model", ok: true, profile: "mathematics", text: "A right triangle." };
   const fake = client(AVAILABLE, reading);
   const inserted: Array<{ drawing?: File; text: string }> = [];
   await withDocument(async () => {

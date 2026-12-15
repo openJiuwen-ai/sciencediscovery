@@ -80,7 +80,7 @@ test("strokes are read through a grant of their own that dies with the reading",
     assert.equal(grant?.invocationKind, "ink-reading");
     assert.equal(grant?.maxBodyBytes, 12 * 1024 * 1024);
     assert.deepEqual(grant?.thinking, { thinkingMode: "disabled" }, "a reading never thinks, whatever the model's profile says");
-    return { code: 0, stdout: { description: null, items: null, kind: "expression", ok: true, png_path: null, text: "$x^2$", why: null } };
+    return { code: 0, stdout: { items: null, kind: "expression", ok: true, png_path: null, text: "$x^2$", why: null } };
   });
   const made = await fixture(run);
   tokens = made.tokens;
@@ -119,14 +119,14 @@ test("the rendered image and the items come back when asked, in the language ask
 });
 
 test("an image in the workspace is read by its real path, and nothing outside it", async () => {
-  const { calls, run } = worker(() => ({ code: 0, stdout: { kind: "diagram", ok: true, description: "A triangle." } }));
+  const { calls, run } = worker(() => ({ code: 0, stdout: { kind: "diagram", ok: true, text: "A triangle." } }));
   const { root, service, workspace } = await fixture(run);
   await writeFile(join(workspace, "photo.png"), "png");
   await writeFile(join(root, "outside.png"), "png");
   await symlink(join(root, "outside.png"), join(workspace, "escape.png"));
 
   const reading = await service.read("s1", { modelId: "vision-1", source: { kind: "workspace-file", path: "photo.png" } });
-  assert.equal(reading.description, "A triangle.");
+  assert.equal(reading.text, "A triangle.");
   assert.deepEqual(calls.at(-1)?.input?.source, { kind: "image", path: resolve(workspace, "photo.png") });
 
   await assert.rejects(service.read("s1", { modelId: "vision-1", source: { kind: "workspace-file", path: "escape.png" } }),

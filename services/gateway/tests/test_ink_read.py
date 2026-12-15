@@ -90,7 +90,7 @@ class InkReadTest(unittest.TestCase):
         ink, calls = fake_library()
         code, answer = run(self.request(), ink)
         self.assertEqual(code, 0)
-        self.assertEqual(answer, {"ok": True, "why": None, "kind": "expression", "text": "$x^2 + 1$", "description": None,
+        self.assertEqual(answer, {"ok": True, "why": None, "kind": "expression", "text": "$x^2 + 1$",
                                   "png_path": str(Path(self.out) / "reading.png"), "items": None})
         self.assertEqual((Path(self.out) / "reading.png").read_bytes(), PNG)
         _, model, profile, strokes, image = calls[0]
@@ -122,7 +122,7 @@ class InkReadTest(unittest.TestCase):
         ink, _ = fake_library(answer=found(reading=wheel, kind="diagram",
                                            items=[types.SimpleNamespace(kind="diagram", text=wheel)]))
         code, answer = run(self.request(), ink)
-        self.assertEqual((code, answer["kind"], answer["text"], answer["description"]), (0, "diagram", wheel, None))
+        self.assertEqual((code, answer["kind"], answer["text"]), (0, "diagram", wheel))
 
     def test_an_image_is_read_as_its_bytes(self):
         image = Path(self.out) / "photo.png"
