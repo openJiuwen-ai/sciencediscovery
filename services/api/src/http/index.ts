@@ -1659,15 +1659,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const hyperbotConnection = agentExecutor === "hyperbot"
           ? currentHyperbotConnection({ dataDir: config.dataDir, enabled: true }).status
           : undefined;
-        // Read the live connection: saving a gateway connection must enable
-        // steering for the next message without a restart, and a fixed route
+        // Derive the flag from the executor's own capability, read per
+        // request: saving a gateway connection must enable steering without a
+        // restart, and a fixed route or an executor without an injection point
         // must keep the desktop from offering an action the API would reject.
-        const steerSupported = agentExecutor === "jiuwenswarm"
-          || (agentExecutor === "hyperbot" && (() => {
-            try {
-              return hyperbotConfigFromEnv(resolveHyperbotConnection({ dataDir: config.dataDir, env: process.env }).env)?.mode === "gateway";
-            } catch { return false; }
-          })());
+        let steerSupported = false;
+        try {
+          steerSupported = configuredAgentExecutor(process.env, { dataDir: config.dataDir, repositoryRoot }).steerSupported;
+        } catch { steerSupported = false; }
         sendJson(response, 200, {
           agentExecutor,
           steerSupported,

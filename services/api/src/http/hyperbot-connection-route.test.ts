@@ -48,6 +48,22 @@ async function listen(context: TestContext) {
   return { origin, root, headers: { authorization: "Bearer test-token", "content-type": "application/json" } };
 }
 
+test("the health body reports native steering support", async (context) => {
+  const previous = process.env.SCIENCE_AGENT_EXECUTOR;
+  process.env.SCIENCE_AGENT_EXECUTOR = "native";
+  context.after(() => {
+    if (previous === undefined) delete process.env.SCIENCE_AGENT_EXECUTOR;
+    else process.env.SCIENCE_AGENT_EXECUTOR = previous;
+  });
+  const { origin, headers } = await listen(context);
+
+  const health = await fetch(`${origin}/api/health`, { headers });
+  assert.equal(health.status, 200);
+  const body = await health.json() as { agentExecutor: string; steerSupported?: boolean };
+  assert.equal(body.agentExecutor, "native");
+  assert.equal(body.steerSupported, true, "the native loop has its own steer injection point");
+});
+
 test("an unconfigured Hyperbot backend starts, reports its missing fields and accepts a saved connection", async (context) => {
   const previous = process.env.SCIENCE_AGENT_EXECUTOR;
   process.env.SCIENCE_AGENT_EXECUTOR = "hyperbot";
