@@ -1,39 +1,47 @@
 # The Stevin source: what is mounted
 
-The `stevin` connector is described by the companion proposal (Issue #2525, "Stevin, a
-Lean-checked mathematics workspace, as a built-in source"). This Skill and the Mathematician are
-written against that manifest. Until it lands, the source is absent and the "Without the source"
-section of `SKILL.md` applies.
-
-## The contract this Skill assumes
+The `stevin` source is a built-in connector (`packages/mcp-sources/src/stevin.ts`). A stdio bridge
+in `services/gateway` (`sciencediscovery_gateway.stevin_mcp`) forwards each call unchanged to
+Stevin's own MCP server, `stevin-mcp`, on a loopback address with its bearer token.
 
 | Part | Value |
 | --- | --- |
 | Connector id | `stevin` |
 | Default enablement | off (`enabledByDefault: false`): a person enables it for a session |
-| Transport | a stdio bridge in `services/gateway` (`sciencediscovery_gateway.stevin_mcp`), the same way `llm-wiki` reaches its local service |
-| Configuration | `SCIENCE_AGENT_STEVIN_URL` (default `http://127.0.0.1:8620/mcp`) and `SCIENCE_AGENT_STEVIN_TOKEN` |
-| Tools named by the proposal | `mcp__stevin__page_read`, `mcp__stevin__row_read`, `page_export` (the bridge declares Stevin's own tools and forwards each call unchanged) |
-| Citable records | `mcp__stevin__page_read` and `mcp__stevin__row_read` are registered as `db_record`, so a row can be cited as evidence |
-| Exports | a finished export offers its files as artifact candidates over a loopback address, `/files/<key>/<name>` on the configured origin |
-| Availability | the source stays `ready` while Stevin is stopped; a stopped Stevin, a wrong token or one of Stevin's own refusals comes back as one sentence to relay |
+| Configuration | `SCIENCE_AGENT_STEVIN_URL` (default `http://127.0.0.1:8620/mcp`) and `SCIENCE_AGENT_STEVIN_TOKEN`, in the API's environment |
+| Tool names | `mcp__stevin__<tool>`, for the sixteen tools below |
+| Finding a tool | `stevin_status`, `page_list` and `page_read` are preferred when a conversation is about Stevin, Lean or Mathlib; a tool not yet offered is found by name with `tool_search` (`select:mcp__stevin__row_request`) before its first call |
+| Permission | each tool is a connector permission of its own (`stevin:<tool>`); the person decides, once or as a standing grant |
+| Citable records | `page_read` and `row_read` return rows as database records; a row's id is `stevin:<board>/<page>/<ref>` |
+| Exports | a finished export lists its files as artifact candidates at `/files/<key>/<name>` on Stevin's origin; fetch them with `artifact_download` |
+| A stopped Stevin, a wrong token, a refusal | one sentence in the tool's error, to relay as it stands |
 
-Tool names above are the ones the proposal fixes. When the source is mounted, list the tools it
-actually offers and use those names; when it is not, call none of them.
+## The sixteen tools
 
-## What to do with each
+| Tool | What it does |
+| --- | --- |
+| `stevin_status` | Whether Stevin runs; its kernel's Lean toolchain and Mathlib revision; what consent turns off; the boards open to programs; what was spent against the daily limit; whether a hold is on |
+| `page_list` | The boards and pages a program may reach |
+| `page_create` | A new page on a board; returns its `url` |
+| `page_read` | The page's rows in order, each with its marks |
+| `row_write` | One row of a kind: definition, assumption, claim, question or note |
+| `row_request` | Starts one of Stevin's verbs on a row (`formalise`, `prove`, and the others a record's `verbs` lists); returns a job at once. Spends Stevin's key |
+| `row_read` | One row in full: the Lean statement and read-back, `gap`, the signature, the proof search, the certificate, the breakdown, answers, evidence, citations, jobs and their cost |
+| `row_adopt` | A step or an idea of an answer becomes a row of its own, in the answer's words |
+| `job_stop` | Stops a job that was started |
+| `page_changes` | What changed on the page since a `seq`, waiting at most `wait_s` (up to 10) seconds; never waits for a job to end |
+| `page_export` | The page as files: `archive` (re-checkable without Stevin), `claims` (Markdown), `report` (LaTeX and PDF) |
+| `formalise` | Writes a row from a sentence and asks for its Lean statement in one step. Spends Stevin's key |
+| `mathlib_search` | Declarations in the Mathlib of Stevin's kernel |
+| `lean_compile` | Compiles a Lean file on that kernel; sets no mark |
+| `row_offer_proof` | Offers a Lean proof of a signed statement; Stevin runs the full certificate check |
+| `archive_recheck` | Runs the certificate check again on a page's archive; takes minutes |
 
-- `page_read` — the page as rows, in order. Start here, before any statement is written.
-- `row_read` — one row's full record: its typed ink, its Lean statement and read-back, its
-  evidence, the steps of an answer, the cited passages, the notes on it. A row's record says what
-  a proof relies on, so it is also how a proved row is cited.
-- `page_export` — the person's export. The files are offered as artifact candidates; download
-  them through the session's artifact route rather than reading a local path, and never name the
-  machine that runs Stevin or a path on it in an answer.
+How to use them, step by step, is in [conducting a page](conducting.md).
 
-## Keeping it current
+## Without the source
 
-The `stevin` connector and this Skill are separate proposals. Whichever lands second reconciles
-them: if the connector id, a tool name, the default-enablement choice or the export address
-differs, the connector's manifest wins and this reference is corrected in the same change. The
-five mathematics Skills stay enabled by default; only the connector is off by default.
+When the source is off for the session, MCP is off in Stevin, or no Stevin is configured, there
+are no `mcp__stevin__` tools: call none of them and follow "Without the source" in `SKILL.md`.
+Never name the machine that runs Stevin or a path on it in an answer; a page's `url` is the
+person's to open, and is given to them.

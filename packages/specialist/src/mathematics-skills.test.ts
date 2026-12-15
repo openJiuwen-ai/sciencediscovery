@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { parse as parseYaml } from "yaml";
 
-import { STEVIN_MATHEMATICS_SKILLS } from "./bundled-skills.js";
+import { BUILT_IN_VERSIONS, STEVIN_MATHEMATICS_SKILLS } from "./bundled-skills.js";
 import { validateMathematicsSkillSource, validateSkillMarkdown, validateSkillSourceMetadata } from "./skill-markdown.js";
 
 /**
@@ -35,7 +35,7 @@ const references: Readonly<Record<(typeof MATHEMATICS_SKILLS)[number], readonly 
   "adversarial-review": ["references/attack-order.md"],
   "claim-testing": ["references/program-contract.md"],
   "derivation-planning": ["references/derivation-steps.md"],
-  "stevin-mathematics": ["references/row-record.md", "references/stevin-source.md"],
+  "stevin-mathematics": ["references/conducting.md", "references/row-record.md", "references/stevin-source.md"],
   "verbatim-citation": ["references/citation-record.md"],
 };
 
@@ -54,7 +54,7 @@ test("the five mathematics Skills record their Stevin license and commit", async
     validateMathematicsSkillSource(bytes, id);
     const metadata = frontmatter(bytes.toString("utf8")).metadata as Record<string, unknown>;
     assert.equal(metadata.commit, STEVIN_MATHEMATICS_SKILLS.commit, `${id}: the package pins the one recorded Stevin commit`);
-    assert.equal(metadata.version, "1.0.0", `${id}: the package declares the version the registry serves`);
+    assert.equal(metadata.version, BUILT_IN_VERSIONS[id], `${id}: the package declares the version the registry serves`);
   }
 });
 

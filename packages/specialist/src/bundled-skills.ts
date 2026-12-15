@@ -60,11 +60,11 @@ export const BUILT_IN_VERSIONS: Record<(typeof BUNDLED_SKILL_IDS)[number], strin
   "science-research-team": "1.1.0",
   "skill-creator": "1.3.0",
   "structure-pocket-inspection": "1.0.0",
-  "derivation-planning": "1.0.0",
-  "adversarial-review": "1.0.0",
-  "verbatim-citation": "1.0.0",
-  "claim-testing": "1.0.0",
-  "stevin-mathematics": "1.0.0",
+  "derivation-planning": "1.1.0",
+  "adversarial-review": "1.1.0",
+  "verbatim-citation": "1.1.0",
+  "claim-testing": "1.1.0",
+  "stevin-mathematics": "1.1.0",
 };
 
 /**

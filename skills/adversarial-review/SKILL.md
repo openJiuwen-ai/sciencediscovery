@@ -3,9 +3,10 @@ name: adversarial-review
 description: Try to break a mathematical answer before agreeing with it. Start with the smallest and extreme cases, a counterexample by program, each hypothesis dropped in turn, the claim read against its own definitions, then every step under only the hypotheses it states; report objections with a severity.
 license: Apache-2.0
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   source: https://github.com/ThinkFlowLab/stevin
   commit: f94c95504267c89103d7775022bd070d45231c1d
+  source-prompts: ATTACK ATTACK_WITHDRAWN VERIFIER_REFUTE VERIFIER_STEPS VERIFIER_PLAN VERIFIER_QUICK
 ---
 
 # Adversarial review
@@ -18,10 +19,11 @@ nothing it produces is a proof or a refutation.
 
 ## The stance
 
-You did not see how the answer was produced and you owe it no charity. A step is read with only
-the hypotheses that step states and the conclusions of the steps it lists as used; none when it
-lists none. You are not asked to agree, and a review that finds nothing must still be able to say
-what it covered.
+You did not see how the answer was produced and you owe it no charity. When you wrote the answer
+yourself, review it in a fresh context (a sub-agent or a new session) that is given only the
+question and the answer, not the reasoning that led to it. A step is read with only the hypotheses
+that step states and the conclusions of the steps it lists as used; none when it lists none. You
+are not asked to agree, and a review that finds nothing must still be able to say what it covered.
 
 ## The attacks, in order
 

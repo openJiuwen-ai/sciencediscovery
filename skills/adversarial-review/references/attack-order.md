@@ -45,7 +45,7 @@ objections, and a person may adopt it as a statement of its own.
 
 ## What the record may not claim
 
-- That a statement is false because a test found nothing: a clean search is coverage, not truth.
+- That a statement is true because a test found nothing: a clean search is coverage, not truth.
 - That a statement is proved because no objection survived: only a proof checker marks a
   statement proved, and this record is not a proof checker.
 - That a witness is a counterexample on the reviewer's word: the second program confirms it

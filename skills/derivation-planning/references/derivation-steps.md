@@ -33,9 +33,10 @@ literal; the values are prose.
   objection against the step, not against the reviewer.
 - A tester takes `short` or a single `text` as the statement to test, plus the domain the step
   ranges over.
-- A Stevin page takes each step as a row: `claim` rows are stated in Lean and proved after the
-  person signs them; `definition` rows are signed once and used by name; `assumed` rows become
-  assumption rows. Nothing is proved before its signature.
+- A Stevin page takes a step the person adopts as a row of the step's `kind`: a `claim` is
+  stated in Lean and proved after the person signs it; a `definition` is signed once and used by
+  name. The `label` stays a label: an `assumed` step is a claim the answer did not derive, not an
+  assumption row. Nothing is proved before its signature.
 
 ## Two rules the record carries
 

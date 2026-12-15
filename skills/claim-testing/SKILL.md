@@ -3,9 +3,10 @@ name: claim-testing
 description: Test a mathematical statement by a program. Use exact arithmetic, the small cases exhaustively, then seeded random sampling with the size raised under a time limit, and report a machine-readable verdict that says exactly what was covered.
 license: Apache-2.0
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   source: https://github.com/ThinkFlowLab/stevin
   commit: f94c95504267c89103d7775022bd070d45231c1d
+  source-prompts: EXPERIMENTER EXPERIMENTER_FIX EXPERIMENTER_CONFIRM EXPERIMENTER_WITHDRAWN
 ---
 
 # Claim testing

@@ -3,9 +3,10 @@ name: derivation-planning
 description: Answer a mathematical question as numbered, self-contained steps, each labelled derived, remembered, assumed or defined and listing the steps it uses; give the quick answer first and the thorough one after; or write a proof plan whose every step can be checked on its own.
 license: Apache-2.0
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   source: https://github.com/ThinkFlowLab/stevin
   commit: f94c95504267c89103d7775022bd070d45231c1d
+  source-prompts: GENIUS GENIUS_QUICK GENIUS_IDEAS GENIUS_REVISE VERIFIER_PLAN
 ---
 
 # Derivation planning

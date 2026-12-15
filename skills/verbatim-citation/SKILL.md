@@ -3,9 +3,10 @@ name: verbatim-citation
 description: Cite a source only with the passage quoted word for word and with its locator, a self-contained restatement, and a second reading that decides whether the passage states the claim, negates it or is merely nearby.
 license: Apache-2.0
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   source: https://github.com/ThinkFlowLab/stevin
   commit: f94c95504267c89103d7775022bd070d45231c1d
+  source-prompts: LIBRARIAN SENSE_CHECK SENSE_CHECK_NAMED EXPERIMENTER_SAME
 ---
 
 # Verbatim citation
@@ -20,7 +21,11 @@ agents: every citation carries four parts, and a claim is supported only when al
 1. **The quote, word for word.** Copy the relevant sentence or sentences exactly from the source
    text, including the mathematics as it is printed. A paraphrase is worthless here: the quote is
    read character by character against the document, so an edited one is a false citation even
-   when it says the same thing. Quote the passage that states the result most directly, such as
+   when it says the same thing. Check the quote against the source's text mechanically: a string
+   comparison after normalising only white space and line breaks, with a tool where one is
+   available, not by eye; a quote that is not found is dropped. When the text you hold is a
+   reading of a scanned page, say **as read**: the match is then with a reading, not with the
+   document. Quote the passage that states the result most directly, such as
    the abstract, an introduction's statement of the theorem, or the theorem's own statement.
 2. **The locator.** Name the work and where in it the passage sits: the identified paper or book
    (authors, title, year, DOI or arXiv id), then the page, section, numbered theorem or paragraph.
@@ -28,8 +33,9 @@ agents: every citation carries four parts, and a claim is supported only when al
 3. **The restatement.** Say what the quote asserts as one self-contained statement in textbook
    style: every object, hypothesis, quantifier, constant and bound of the quote, nothing added,
    nothing dropped, and no "we show that". Formulas in LaTeX between dollars.
-4. **The second reading.** Read the passage again against the claim and decide one of three
-   things:
+4. **The second reading.** Read the passage again against the claim, apart from the search that
+   found it (a second reader, another model, or a fresh context that sees only the passage and
+   the claim), and decide one of three things:
     - `states` — the passage asserts the claim (for a question: it answers it).
     - `negates` — the passage asserts that the claim is false, impossible, or cannot be improved
       as asked. This supports the negation of the claim, never the claim.
@@ -63,6 +69,8 @@ a summary or a memory of a paper into a quote, and never invent a locator.
 - This Skill is guidance, not a gate: nothing here refuses a citation by itself. Where a tool or
   a program checks a quote against the source, report its verdict and not your own.
 - Keep what stays unchecked visible, with its reason, in the delivered answer.
+- Beside a Stevin page, a row's `known` mark is computed by Stevin from its own sources; a
+  citation made with this Skill does not set it, and is reported as `supported`, not as `known`.
 - The citation record to hand back is in [the citation record](references/citation-record.md).
 
 Written against the Stevin agents at commit f94c95504267c89103d7775022bd070d45231c1d
