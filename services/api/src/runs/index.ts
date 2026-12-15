@@ -221,7 +221,7 @@ import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { effectiveModelTurns } from "@sciencediscovery/runtime-core";
 import { classifySubagentFailure } from "@sciencediscovery/specialist";
 import { jiuwenSwarmConfigFromEnv } from "../agent-run/jiuwenswarm-agent.js";
-import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable } from "../agent-run/hyperbot-agent.js";
+import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable, type HyperbotAgentConfig } from "../agent-run/hyperbot-agent.js";
 import { resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
@@ -948,6 +948,31 @@ export function nativeConfigurationDecisionPrompt(store: SessionStore, sessionId
       ? `The user approved enabling ${resume.connectorName} ${choice?.kind === "run_overlay" ? "only for this original task; session settings were not changed" : "in this Session"}, and the connector is now available to this task. Use the connector where the original task requires it.`
       : `The user declined enabling ${resume.connectorName} and did not select another source. Do not silently replace the requested source. Continue independent work if possible, otherwise explain the limitation.`;
   return `${result} Any earlier tool result saying it is awaiting confirmation describes the past and is no longer current. Resume the original task from its committed checkpoint. Do not ask for this configuration need again (needKey=${record?.view.needKey ?? resume.requestId}) or repeat completed actions. If an external outcome is uncertain, ask the user. This is not a new user request.`;
+}
+
+type WebSearchSettings = Pick<ReturnType<SessionStore["getWebSettings"]>, "freeSearchEngines" | "paidSearchProviders" | "providers">;
+
+/** The product search the Session itself can execute: the Web connector supplies
+ *  the tool, and a free engine or a paid provider key is configured. */
+export function productWebSearchReady(webSearch: WorkspaceAgentOptions["webSearch"], settings: () => WebSearchSettings): boolean {
+  return typeof webSearch === "function" && (() => {
+    const web = settings();
+    return Object.values(web.freeSearchEngines).some(Boolean)
+      || web.paidSearchProviders.some(provider => web.providers.some(item => item.provider === provider && item.hasApiKey));
+  })();
+}
+
+/** The configuration record must describe the search this run can actually
+ *  execute: the Bot's native grant, the product tool, or both. */
+export async function webSearchReadyForRun(input: {
+  hyperbotConfig?: HyperbotAgentConfig;
+  webSearch: WorkspaceAgentOptions["webSearch"];
+  settings: () => WebSearchSettings;
+  nativeWebSearchAvailable?: typeof hyperbotWebSearchAvailable;
+}): Promise<boolean> {
+  const product = productWebSearchReady(input.webSearch, input.settings);
+  if (!input.hyperbotConfig) return product;
+  return (await (input.nativeWebSearchAvailable ?? hyperbotWebSearchAvailable)(input.hyperbotConfig)) || product;
 }
 
 async function executeAgentRun(
@@ -3048,13 +3073,9 @@ async function executeAgentRun(
   // connection saved from the settings page reaches this run too (#2173).
   const hyperbotConnection = resolveHyperbotConnection({ dataDir: serverConfig.dataDir, env: process.env });
   const hyperbotConfig = hyperbotConnection.error ? undefined : hyperbotConfigFromEnv(hyperbotConnection.env);
-  const choiceWebReady = hyperbotConfig
-    ? await hyperbotWebSearchAvailable(hyperbotConfig)
-    : typeof agentOptions.webSearch === "function" && (() => {
-      const settings = store.getWebSettings();
-      return Object.values(settings.freeSearchEngines).some(Boolean)
-        || settings.paidSearchProviders.some(provider => settings.providers.some(item => item.provider === provider && item.hasApiKey));
-    })();
+  const choiceWebReady = await webSearchReadyForRun({
+    hyperbotConfig, webSearch: agentOptions.webSearch, settings: () => store.getWebSettings(),
+  });
   recordNativeRunChoiceContext({ store, sessionId, runId, enabledConnectorIds: [...new Set([
     ...(agentOptions.mcpTools ?? []).map(tool => tool.sourceId).filter((id): id is string => typeof id === "string"),
     ...(choiceWebReady ? ["web"] : []),

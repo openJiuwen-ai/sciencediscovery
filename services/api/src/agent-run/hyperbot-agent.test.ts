@@ -411,6 +411,22 @@ test("Hyperbot replaces a host web tool only when the Bot has the native equival
           nativeSearch
             ? "a native web_search replaces the host search tool"
             : "without a native web_search the host search tool stays submitted");
+        const search = tools.catalog.find(tool => tool.name === "web_search");
+        if (!nativeSearch) {
+          assert.ok(search, "the host web_search spec is submitted");
+          if (nativeReader) {
+            assert.doesNotMatch(search.description, /\bweb_fetch\b/, "the description never names a tool the catalog omits");
+            assert.match(search.description, /fetch_webpage/);
+          } else {
+            assert.match(search.description, /\bweb_fetch\b/, "the host page reader is still offered");
+          }
+        }
+        // The fixed prompt names only the receipts Hyperbot itself produces.
+        const nativeResults = /Hyperbot native tool results \(([^)]*)\)/.exec(tools.systemPrompt)?.[1];
+        assert.ok(nativeResults, "the prompt states which results are Hyperbot receipts");
+        assert.equal(nativeResults.includes("web_search"), nativeSearch);
+        assert.equal(nativeResults.includes("fetch_webpage"), nativeReader);
+        assert.match(nativeResults, /read_tool_result/);
         if (nativeSearch) assert.match(tools.systemPrompt, /A routine lookup belongs in the main conversation/);
         else assert.doesNotMatch(tools.systemPrompt, /A routine lookup belongs in the main conversation/);
         if (nativeReader) {

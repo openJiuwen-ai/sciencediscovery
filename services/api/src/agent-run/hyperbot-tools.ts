@@ -208,6 +208,12 @@ export async function prepareHyperbotTools(
         const description = scrubSkillFilesystemInvites(tool.description);
         if (description !== tool.description) return { ...tool, description };
       }
+      // A native page reader removes the host web_fetch, so the submitted
+      // web_search description must name the tool the model is actually offered.
+      if (tool.name === "web_search" && nativePageReader && typeof tool.description === "string") {
+        const description = tool.description.replace(/\bweb_fetch\b/g, "fetch_webpage");
+        if (description !== tool.description) return { ...tool, description };
+      }
       if (tool.name !== "task" || typeof tool.description !== "string") return tool;
       // Keep specialistId's parameter description as the single specialist list;
       // strip the duplicate "Available specialists: …" block from the tool prose.
@@ -268,6 +274,12 @@ export async function prepareHyperbotTools(
     const skillPrompt = scrubSkillFilesystemInvites(workspacePrompt
       .replace(/\bread_skill\(skillId\)/g, "read_skill with name=<skill name>")
       .replace(/\bread_skill_resource\b/g, "read_skill again with the same name and a resource path"));
+    // Only a native tool reports its result through a read_tool_result receipt.
+    const nativeResultTools = [
+      ...(nativePageReader ? ["fetch_webpage"] : []),
+      ...(nativeSearch ? ["web_search"] : []),
+      "read_tool_result",
+    ].join(", ");
     const systemPrompt = [
       nativePageReader ? skillPrompt.replace(/\bweb_fetch\b/g, "fetch_webpage") : skillPrompt,
       "When the request requires file access, code execution, or checking a live source, use the matching tool before reporting the result. If it is absent from the current tool list, use Hyperbot's tool_search with a short English action and object, select:tool_name for an exact name, or list:all to browse Hyperbot's catalog. Retry an empty or irrelevant search with a narrower query. Call the matching tool by its original name.",
@@ -282,7 +294,7 @@ export async function prepareHyperbotTools(
       names.has("task")
         ? "Use the platform task tool to delegate and collect results."
         : "Delegation is unavailable in this run.",
-      names.has("read_tool_output") && "For a ScienceDiscovery host tool-output ref (tool-output-<16 hex>), use read_tool_output. Hyperbot native tool results (fetch_webpage, web_search, read_tool_result) are read with read_tool_result using result_id and next_offset; never pass their IDs to read_tool_output.",
+      names.has("read_tool_output") && `For a ScienceDiscovery host tool-output ref (tool-output-<16 hex>), use read_tool_output. Hyperbot native tool results (${nativeResultTools}) are read with read_tool_result using result_id and next_offset; never pass their IDs to read_tool_output.`,
     ].filter(Boolean).join("\n\n");
     // Mirror JiuwenSwarm's systemPromptTail: keep protectedInstructions / tools[] stable
     // across turns; the per-turn run contract is a trailing segment (appended to input).
