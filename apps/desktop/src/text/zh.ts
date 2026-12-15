@@ -1212,7 +1212,7 @@ export const ZH = {
   /** The welcome page a session starts on: the wordmark, the three ways in,
    *  and the starter prompts behind each of them. */
   landing: {
-    tagline: "科学探索 更高效",
+    tagline: "科学探索更高效",
     placeholder: "有什么需要我帮忙的…",
     /** The ✕ on the category chip inside the composer. */
     clearCategory: "取消分类",
