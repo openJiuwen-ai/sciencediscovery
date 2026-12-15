@@ -104,7 +104,7 @@ const definitions: Record<string, ToolDefinition> = {
       fixes: { type: "array", maxItems: 20, items: { type: "string", maxLength: 200 }, description: "Only with kind assumption: the objects it fixes, as written (n, G)." },
       about: { type: "array", maxItems: 50, items: { type: "string", pattern: NAME }, description: "Only with kind note: the rows it is about, by ref." },
     },
-    required: ["board", "page", "kind", "text"], summary: "Write a {kind} on Stevin's page {board}/{page}",
+    required: ["board", "page", "kind", "text"], summary: "Write a {kind} on Stevin's page {board}/{page}; a question is answered on Stevin's own model key and daily limit",
   },
   row_request: {
     displayName: "Ask for work on a row",
@@ -205,7 +205,7 @@ const definitions: Record<string, ToolDefinition> = {
     description: "Offers a whole Lean file as a proof of a row's signed statement: the statement as signed (row_read's statement.lean) with its proof in place of sorry. Stevin asks its kernel for the full certificate check against the frozen statement and writes the result; nothing said about the proof is taken. Refused until the person has signed the statement on Stevin's page, and while Stevin's own prover or another offer is at work on the row. The verdict is the row's certificate and marks, read with row_read once page_changes shows a certificate event; after an accepted proof Stevin writes the readable breakdown itself, on its own daily limit.",
     kind: "analysis", writes: true, resultType: "structured-data", timeoutMs: 30_000,
     properties: { board, page, row, lean: { ...lean, description: "The whole Lean file." } },
-    required: ["board", "page", "row", "lean"], summary: "Offer a Lean proof for row {row} of Stevin's page {board}/{page}",
+    required: ["board", "page", "row", "lean"], summary: "Offer a Lean proof for row {row} of Stevin's page {board}/{page}; once accepted, Stevin writes its breakdown on Stevin's own model key and daily limit",
   },
   archive_recheck: {
     displayName: "Re-check an archive",
@@ -313,7 +313,7 @@ export function createStevinSource(
       summary: "Stevin is the user's local mathematics workspace; only its Lean kernel marks a row proved, and only the person signs a statement, on the row's url.",
       citationPolicy: "Cite a row in declare_claim's cites_dbrecord_aliases by its id, stevin:<board>/<page>/<ref>. An open row supports nothing; a refuted row supports the negated claim.",
       caveats: [
-        "Formalising, proving and the other verbs on a row spend the Stevin installation's own model key and daily limit: tell the user before starting them, and that a signature is theirs to give on Stevin's page.",
+        "Formalising, proving and the other verbs on a row spend the Stevin installation's own model key and daily limit, and so do a question written with row_write, which Stevin answers unasked, and a proof offered with row_offer_proof, whose breakdown Stevin writes once it is accepted: tell the user before starting them, and that a signature is theirs to give on Stevin's page.",
         "Only the boards the person opened to programs in Stevin's settings can be reached. When Stevin answers that MCP is off or that a board is not open, relay its sentence: only the person changes that, in Stevin's settings.",
       ],
     },
