@@ -21,6 +21,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { isEmptyTranscript, isLandingPage, landingKey, showsSessionHeader } from "../src/app/landing.js";
 import { emptyRunStream, type RunStreamState } from "../src/run-stream/model.js";
 import type { ChatMessage, SessionDetail } from "../src/api/types.js";
+import { EN } from "../src/text/en.js";
+import { ZH } from "../src/text/zh.js";
 import { Landing } from "../src/views/Landing.js";
 
 function detail(messages: ChatMessage[]): SessionDetail {
@@ -70,6 +72,18 @@ test("the welcome page leads with the wordmark and the three ways in", () => {
   assert.match(markup, /文献调研/u);
   assert.match(markup, /实验设计/u);
   assert.match(markup, /数据分析/u);
+});
+
+test("the zh tagline is one tracked run, not a space plus the tracking", () => {
+  // A space between the two words is a glyph of its own in a `letter-spacing`
+  // run: it takes the 1.7em gap on both sides and reads as twice the tracking,
+  // and the extra glyph also pushes the run off the wordmark's centre. The
+  // seven CJK glyphs are the whole line.
+  assert.equal(ZH.landing.tagline, "科学探索更高效");
+  assert.equal([...ZH.landing.tagline].length, 7);
+  assert.doesNotMatch(ZH.landing.tagline, /\s/u);
+  // English keeps its word space; only the zh run is re-centred in the sheet.
+  assert.equal(EN.landing.tagline, "SCIENCE, EXPLORED");
 });
 
 test("the welcome page's composer is the landing arrangement, with its strip", () => {

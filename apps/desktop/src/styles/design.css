@@ -211,9 +211,9 @@ body.is-resizing {
 }
 
 /* The task column's splitter sits inside its own right edge: the column clips
-   its overflow, so a handle hanging into the gutter would be clipped away.
-   Six pixels is the whole hot zone; the line it draws on hover or focus is
-   two. It is a real focus stop, so a keyboard user can reach the width too. */
+   its overflow, so the handle itself stays inside it. Six pixels is the whole
+   hot zone; the line it draws on hover or focus is two. It is a real focus
+   stop, so a keyboard user can reach the width too. */
 .sidebar-splitter {
   position: absolute;
   top: 0;
@@ -225,14 +225,23 @@ body.is-resizing {
   background: transparent;
 }
 
+/* The line marks the boundary the eye sees — the white card's left edge, one
+   `PANEL_SHELL_GUTTER` (6px) after the column — not the column's own inner
+   edge, which is 6px short of it. `.sidebar` clips its overflow, so a paint
+   pinned inside it could not reach the gutter; `position: fixed` is outside
+   that clip. The x is the rail, the rendered column width `App` publishes as
+   `--d-sidebar`, and the gutter, with the 2px line straddling it. */
 .sidebar-splitter::after {
   content: "";
-  position: absolute;
+  position: fixed;
   top: 0;
-  right: 0;
   bottom: 0;
+  left: calc(var(--d-rail, 72px) + var(--d-sidebar, 296px) + 5px);
   width: 2px;
   background: transparent;
+  /* The paint sits where the pointer is no longer over the handle; letting the
+     box take hits would widen the 6px hot zone into the card. */
+  pointer-events: none;
 }
 
 .sidebar-splitter:hover::after,

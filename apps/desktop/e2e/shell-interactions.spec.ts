@@ -409,6 +409,67 @@ async function screenshotColumns(
   }, { src: `data:image/png;base64,${png.toString("base64")}` });
 }
 
+/** The columns the splitter paints its 2px line on, as device pixels from the
+ *  left of `clip`. The line is the primary blue; the surfaces either side are
+ *  #f5f5f5 and #fff, so nothing else in the band can be mistaken for it. */
+function paintedLineCenter(columns: number[][], x0: number): number | undefined {
+  const painted = columns
+    .map((column, index) => ({ column, x: x0 + index }))
+    .filter(({ column }) => {
+      const [red = 0, green = 0, blue = 0] = column;
+      return blue >= 180 && blue - red > 60 && blue - green > 60;
+    })
+    .map(({ x }) => x);
+  if (painted.length === 0) return undefined;
+  // A 1px column at x covers [x, x+1): the band's centre is half a pixel after
+  // its last pixel.
+  return (Math.min(...painted) + Math.max(...painted) + 1) / 2;
+}
+
+/** The tagline's glyph boxes and the wordmark's centre, in CSS pixels. A Range
+ *  per character is the browser's own measure of where each glyph is drawn;
+ *  `letter-spacing` is included in a character's box, so the last box is pulled
+ *  back by it to measure the glyph run rather than the run plus its trailing
+ *  gap. */
+async function taglineMetrics(page: Page): Promise<{
+  value: string;
+  glyphs: Array<{ left: number; right: number }>;
+  runCenter: number;
+  wordmarkCenter: number;
+  letterSpacing: number;
+}> {
+  return page.evaluate(() => {
+    const tagline = document.querySelector<HTMLElement>(".landing-tagline");
+    const wordmark = document.querySelector<HTMLElement>(".landing-wordmark");
+    if (tagline === null || wordmark === null) throw new Error("the welcome page has no lockup to measure");
+    const text = tagline.firstChild;
+    if (text === null) throw new Error("the tagline has no text node");
+    const value = text.textContent ?? "";
+    const glyphs: Array<{ left: number; right: number }> = [];
+    for (let index = 0; index < value.length; index += 1) {
+      if (/\s/u.test(value[index] ?? "")) continue;
+      const range = document.createRange();
+      range.setStart(text, index);
+      range.setEnd(text, index + 1);
+      const box = range.getBoundingClientRect();
+      glyphs.push({ left: box.left, right: box.right });
+    }
+    const first = glyphs[0];
+    const last = glyphs[glyphs.length - 1];
+    if (first === undefined || last === undefined) throw new Error("the tagline draws no glyphs");
+    const letterSpacing = Number.parseFloat(getComputedStyle(tagline).letterSpacing) || 0;
+    const glyphRight = last.right - letterSpacing;
+    const wordmarkBox = wordmark.getBoundingClientRect();
+    return {
+      value,
+      glyphs,
+      runCenter: (first.left + glyphRight) / 2,
+      wordmarkCenter: wordmarkBox.left + wordmarkBox.width / 2,
+      letterSpacing,
+    };
+  });
+}
+
 /** The pixels a divider between the task column and the card would show at: the
  *  column's last pixel, the 6px gutter and the card's first one. Returns the
  *  columns darker than the shell surface, so an assertion on `[]` names what it
@@ -573,6 +634,64 @@ test.describe("sidebar", () => {
     });
   }
 
+  // The line used to be painted on the column's own inner edge, six pixels
+  // short of the boundary the eye sees (`PANEL_SHELL_GUTTER` of shell surface
+  // before the white card). Both ends of the width range are checked because
+  // the paint's position is arithmetic on the rendered width.
+  for (const width of [240, 480] as const) {
+    test(`the resize line rides the visible edge at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.addInitScript(
+        ([key, value]) => localStorage.setItem(key, value),
+        [SIDEBAR_WIDTH_KEY, String(width)] as const,
+      );
+      await installMockApi(page, { sessions: [makeSession()] });
+      await page.goto("/");
+      await expect(page.locator(".sidebar")).toBeVisible();
+      expect(await sidebarWidth(page)).toBe(width);
+
+      const edge = await page.evaluate(() => {
+        const sidebar = document.querySelector<HTMLElement>(".sidebar");
+        const main = document.querySelector<HTMLElement>(".main-area");
+        if (sidebar === null || main === null) throw new Error("the shell has no task column to measure");
+        return {
+          sidebarRight: sidebar.getBoundingClientRect().right,
+          mainLeft: main.getBoundingClientRect().left,
+        };
+      });
+      expect(edge.mainLeft - edge.sidebarRight).toBe(6);
+
+      const handle = await sidebarSplitter(page).boundingBox();
+      if (handle === null) throw new Error("the task column's splitter is not on screen");
+      await page.mouse.move(handle.x + handle.width / 2, 240);
+      // The hover selector paints the line; measuring before it lands would read
+      // the transparent pseudo-element and find nothing.
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const splitter = document.querySelector<HTMLElement>(".sidebar-splitter");
+            return splitter === null ? "" : getComputedStyle(splitter, "::after").backgroundColor;
+          }),
+        )
+        .not.toBe("rgba(0, 0, 0, 0)");
+
+      const x0 = Math.round(edge.sidebarRight) - 4;
+      const painted = paintedLineCenter(
+        await screenshotColumns(page, { x: x0, y: 300, width: 14, height: 2 }),
+        x0,
+      );
+      expect(painted).not.toBeUndefined();
+      // The 2px line is centred on the card's left edge; half a pixel either way
+      // is the width of the line itself.
+      expect(Math.abs(painted! - edge.mainLeft)).toBeLessThanOrEqual(1);
+      // It is on the boundary, not inside the column: no part of it may be more
+      // than one pixel left of the card.
+      expect(painted! - 1).toBeGreaterThanOrEqual(edge.mainLeft - 1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+        .toBeLessThanOrEqual(0);
+    });
+  }
+
   test("draws no divider beside the narrowest column either", async ({ page }) => {
     // The width is the reader's now, so the boundary is measured at the floor
     // of that range (240px) rather than at a breakpoint: a column dragged to
@@ -629,5 +748,54 @@ test.describe("sidebar", () => {
     expect(box).not.toBeNull();
     // 18px icon + the button's padding; a whole bar would be var(--d-head).
     expect(box!.height).toBeLessThan(48);
+  });
+});
+
+/** The welcome page's tagline is tracked out by hand, so its rendered geometry
+ *  is the contract: seven CJK glyphs must share one gap, and the centred run
+ *  must sit under the wordmark rather than ending short of its centre. */
+test.describe("欢迎页副标题排版", () => {
+  test("中文七字共用一份字距，且字形中心与 wordmark 对齐", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+    await expect(page.locator(".landing-tagline")).toBeVisible();
+
+    const metrics = await taglineMetrics(page);
+    expect(metrics.value).toBe("科学探索更高效");
+    expect(metrics.glyphs).toHaveLength(7);
+
+    // Equal CJK advances: a space in the string would double one gap, because
+    // the space is a glyph of its own and still takes the 1.7em tracking.
+    const pitches = metrics.glyphs.slice(1).map((glyph, index) => glyph.left - metrics.glyphs[index]!.left);
+    expect(Math.max(...pitches) - Math.min(...pitches)).toBeLessThanOrEqual(1);
+
+    // The trailing letter-spacing is compensated, so the visible run is centred
+    // under the wordmark, not half a character to its left.
+    expect(Math.abs(metrics.runCenter - metrics.wordmarkCenter)).toBeLessThanOrEqual(1);
+  });
+
+  test("英文副标题文案与对齐方式保持不变", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (key) => localStorage.setItem(key, "en"),
+      "sciencediscovery-desktop:locale",
+    );
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+    await expect(page.locator(".landing-tagline")).toBeVisible();
+
+    const metrics = await taglineMetrics(page);
+    // The English lockup is left-aligned under the wordmark by design; the zh
+    // fix must not re-centre it. Only the copy is pinned here, plus the fact
+    // that the run has not moved to the wordmark's centre.
+    expect(metrics.value).toBe("SCIENCE, EXPLORED");
+    const brandLeft = await page.evaluate(() => {
+      const brand = document.querySelector<HTMLElement>(".landing-brand-text");
+      if (brand === null) throw new Error("the lockup has no text column");
+      return brand.getBoundingClientRect().left;
+    });
+    expect(metrics.glyphs[0]!.left - brandLeft).toBeLessThanOrEqual(1);
+    expect(Math.abs(metrics.runCenter - metrics.wordmarkCenter)).toBeGreaterThan(1);
   });
 });
