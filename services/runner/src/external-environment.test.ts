@@ -105,6 +105,20 @@ test("resolveExternalInterpreter rejects unsafe or non-environment paths", async
   );
 });
 
+test("resolveExternalInterpreter names a Windows Store alias instead of a missing path", async () => {
+  // With Store Python absent the App Execution Alias points at nothing, so
+  // `stat` would fail before the size and reparse-point checks; the path check
+  // must run first and say what the path is.
+  await assert.rejects(
+    () => resolveExternalInterpreter(
+      "C:\\Users\\Ada\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe",
+      "win32",
+    ),
+    (error: Error) => /Microsoft Store python\.exe alias/u.test(error.message)
+      && !/does not exist/u.test(error.message),
+  );
+});
+
 test("resolveExternalInterpreter keeps a venv's bin/python symlink instead of resolving out of it", async (context) => {
   const fixture = await makeEnvironment(context);
   const base = resolve(fixture.prefix, "base-python");
