@@ -138,6 +138,10 @@ Wiki 被声明为私有来源，结果缓存关闭。记录使用 `curated-recor
    因为 Node 用该 URL 校验文件地址，Python 用它发送请求。
 5. 在会话的数据源中启用 **Stevin**。
 
+Docker Compose 会转发这两个变量。`stevin-mcp` 监听运行 Stevin 的那台机器的回环地址，并且只应答发往 IP 地址或 `localhost` 的请求，
+因此容器只有与该机器共用网络时才能访问它（在 Linux 上为 `network_mode: host`）。在默认的桥接网络中，`127.0.0.1` 是容器自身，
+每次调用都会回答 Stevin 未运行。
+
 桥接服务自行声明工具，而不是镜像 Stevin 的 `tools/list`，因此 Stevin 未运行时来源仍为 `ready`，调用会返回一句 Agent 可以直接转述的话：
 `Stevin is not running at <url>; start it with ./stevinctl start in Stevin's checkout, which starts its MCP server too`。
 令牌缺失或错误时同样返回一句话，指出需要设置的变量以及令牌在哪里。
