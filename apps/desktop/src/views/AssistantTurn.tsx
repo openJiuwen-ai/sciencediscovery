@@ -18,7 +18,7 @@ import { Markdown } from "../Markdown.js";
 import { formatBytes } from "../app/format-bytes.js";
 import type { ApiClient } from "../api/client.js";
 import type { ToolDetail } from "../app/tool-io.js";
-import { isRetryableRunFailure, settingsGroupForRunFailure, type RunFailureSettings } from "../run-failure.js";
+import { isRetryableRunFailure, type RunFailureSettings } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
 import { waitSeconds } from "../permission-summary.js";
 import { TEXT } from "../text.js";
@@ -578,9 +578,6 @@ function RunStatusLine({
   run: RunStreamState;
 }) {
   const lines: ReactNode[] = [];
-  // The deleted-model notice is not a failure card, but its sentence names the
-  // same place: the one decision table still decides whether a control exists.
-  const modelUnavailableSettings = settingsGroupForRunFailure(run.error?.code);
   if (run.droppedEvents > 0) lines.push(<div className="status-strip" key="dropped">{TEXT.conversation.droppedEvents(run.droppedEvents)}</div>);
   if (run.unknownEvents > 0) lines.push(<div className="status-strip" key="unknown">{TEXT.conversation.unknownEvents(run.unknownEvents)}</div>);
   let stop: { reason?: string; word: string } | undefined;
@@ -634,17 +631,6 @@ function RunStatusLine({
           <div aria-hidden="true" className="avatar-mini">!</div>
           <div className="body">
             <div className="status-strip">{TEXT.errors.modelUnavailable}</div>
-            {modelUnavailableSettings === undefined || onOpenSettings === undefined ? null : (
-              <div className="run-failure-actions">
-                <button
-                  className="run-failure-settings"
-                  onClick={() => onOpenSettings(modelUnavailableSettings)}
-                  type="button"
-                >
-                  {TEXT.runFailure.openSettings(TEXT.settings.system.groups[modelUnavailableSettings].label)}
-                </button>
-              </div>
-            )}
           </div>
         </div>
       )}

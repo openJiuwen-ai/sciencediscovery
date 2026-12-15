@@ -88,9 +88,6 @@ describe("settings entry on a failed run", () => {
   it("sends each class to the pane its own sentence names", () => {
     const cases: Array<[string, RunFailureSettings]> = [
       ["model-credential-missing", "models"],
-      ["server-error", "models"],
-      ["stream-unreadable", "models"],
-      ["invalid-tool-call", "models"],
       ["transport-error", "proxies"],
       ["timeout", "timeouts"],
       ["hyperbot-unconfigured", "hyperbot"],
@@ -102,7 +99,10 @@ describe("settings entry on a failed run", () => {
   });
 
   it("draws no control for a class whose sentence names no in-app place", () => {
-    for (const code of ["rate-limited", "semantic-error", "stream-dropped"]) {
+    // The last three send the reader to the composer's model chooser, which is
+    // not the profile registry Settings › Models manages.
+    for (const code of ["rate-limited", "semantic-error", "stream-dropped",
+      "server-error", "stream-unreadable", "invalid-tool-call"]) {
       const html = render({ error: { code, message: "failed" }, status: "failed", terminal: true }, { onOpenSettings: () => {} });
       assert.doesNotMatch(html, /class="run-failure-settings"/u, code);
     }
@@ -114,9 +114,9 @@ describe("settings entry on a failed run", () => {
     assert.doesNotMatch(html, /class="run-failure-settings"/u);
   });
 
-  it("puts the guide before the retry, and only offers the retry when one exists", () => {
+  it("sorts the guide before the retry", () => {
     const html = render(
-      { error: { code: "server-error", message: "upstream 502" }, status: "failed", terminal: true },
+      { error: { code: "timeout", message: "opaque" }, status: "failed", terminal: true },
       { onOpenSettings: () => {}, onRetry: () => {} },
     );
     const guide = html.indexOf("run-failure-settings");
@@ -139,25 +139,15 @@ describe("settings entry on a failed run", () => {
     }
   });
 
-  it("offers the same route on the deleted-model notice", async () => {
-    const chosen: RunFailureSettings[] = [];
-    let renderer: ReactTestRenderer | undefined;
-    await act(async () => {
-      renderer = create(
-        <AssistantTurns
-          client={client}
-          onDecide={() => Promise.resolve()}
-          onOpenSettings={(group) => { chosen.push(group); }}
-          run={{ ...emptyRunStream(), error: { code: "SESSION_MODEL_UNAVAILABLE", message: "gone" }, modelName: "m", runId: "r1", status: "failed", terminal: true }}
-          sessionId="s1"
-        />,
-      );
-    });
-    assert.ok(renderer !== undefined);
-    const control = settingsButton(renderer.root);
-    assert.ok(control !== undefined, "the notice draws no settings control");
-    await act(async () => { control.props.onClick(); });
-    assert.deepEqual(chosen, ["models"]);
+  it("leaves the deleted-model notice as information", () => {
+    // Its sentence says "choose another", and the chooser is the composer's
+    // model pill directly below the notice — not the profile registry.
+    const html = render(
+      { error: { code: "SESSION_MODEL_UNAVAILABLE", message: "gone" }, status: "failed", terminal: true },
+      { onOpenSettings: () => {} },
+    );
+    assert.match(html, /status-strip/u);
+    assert.doesNotMatch(html, /class="run-failure-settings"/u);
   });
 
   it("carries the transcript's settings opener all the way to the card", async () => {
