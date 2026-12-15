@@ -898,6 +898,7 @@ export function Conversation({
                   // `[alias]` tokens in the reconstructed text links.
                   references={message.references}
                   run={replacement}
+                  onOpenSettings={onOpenConfigurationSettings}
                   onRetry={retryFor(replacement.runId)}
                   retryBlockedReason={retryBlockedReason}
                   onBranch={onBranch ? () => onBranch(message.id) : undefined}
@@ -926,6 +927,7 @@ export function Conversation({
                   onOpenTool={onOpenTool}
                   onReferenceClick={referenceClick}
                   run={replay.state}
+                  onOpenSettings={onOpenConfigurationSettings}
                   onRetry={retryFor(replay.runId)}
                   retryBlockedReason={retryBlockedReason}
                   sessionId={detail?.id}
@@ -953,6 +955,7 @@ export function Conversation({
             onOpenTool={onOpenTool}
             onReferenceClick={referenceClick}
             run={replay.state}
+            onOpenSettings={onOpenConfigurationSettings}
             onRetry={retryFor(replay.runId)}
             retryBlockedReason={retryBlockedReason}
             sessionId={detail?.id}
@@ -994,6 +997,7 @@ export function Conversation({
             onOpenTool={onOpenTool}
             onReferenceClick={referenceClick}
             run={visibleRun}
+            onOpenSettings={onOpenConfigurationSettings}
             onRetry={retryFor(visibleRun.runId, pending !== undefined
               && (pending.kind === undefined || pending.kind === "message") ? pending.content : undefined)}
             retryBlockedReason={retryBlockedReason}

@@ -18,7 +18,7 @@ import { Markdown } from "../Markdown.js";
 import { formatBytes } from "../app/format-bytes.js";
 import type { ApiClient } from "../api/client.js";
 import type { ToolDetail } from "../app/tool-io.js";
-import { isRetryableRunFailure } from "../run-failure.js";
+import { isRetryableRunFailure, settingsGroupForRunFailure, type RunFailureSettings } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
 import { waitSeconds } from "../permission-summary.js";
 import { TEXT } from "../text.js";
@@ -564,6 +564,7 @@ function RunStatusLine({
   onPublishArtifact,
   onRetry,
   retryBlockedReason,
+  onOpenSettings,
   run,
 }: {
   aboveFiles?: ReactNode;
@@ -572,9 +573,14 @@ function RunStatusLine({
    *  second send can clear (#1844). */
   onRetry?: () => void;
   retryBlockedReason?: string;
+  /** Open the settings pane the failure's own sentence names. */
+  onOpenSettings?: (group: RunFailureSettings) => void;
   run: RunStreamState;
 }) {
   const lines: ReactNode[] = [];
+  // The deleted-model notice is not a failure card, but its sentence names the
+  // same place: the one decision table still decides whether a control exists.
+  const modelUnavailableSettings = settingsGroupForRunFailure(run.error?.code);
   if (run.droppedEvents > 0) lines.push(<div className="status-strip" key="dropped">{TEXT.conversation.droppedEvents(run.droppedEvents)}</div>);
   if (run.unknownEvents > 0) lines.push(<div className="status-strip" key="unknown">{TEXT.conversation.unknownEvents(run.unknownEvents)}</div>);
   let stop: { reason?: string; word: string } | undefined;
@@ -594,6 +600,7 @@ function RunStatusLine({
         <RunFailureCard
           code={run.error.code}
           message={run.error.message}
+          onOpenSettings={onOpenSettings}
           onRetry={isRetryableRunFailure(run.error.code) ? onRetry : undefined}
           retryBlockedReason={retryBlockedReason}
           timeout={run.error.timeout}
@@ -627,6 +634,17 @@ function RunStatusLine({
           <div aria-hidden="true" className="avatar-mini">!</div>
           <div className="body">
             <div className="status-strip">{TEXT.errors.modelUnavailable}</div>
+            {modelUnavailableSettings === undefined || onOpenSettings === undefined ? null : (
+              <div className="run-failure-actions">
+                <button
+                  className="run-failure-settings"
+                  onClick={() => onOpenSettings(modelUnavailableSettings)}
+                  type="button"
+                >
+                  {TEXT.runFailure.openSettings(TEXT.settings.system.groups[modelUnavailableSettings].label)}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -902,6 +920,7 @@ export const AssistantTurns = memo(function AssistantTurns({
   onBranch,
   onRetry,
   retryBlockedReason,
+  onOpenSettings,
   answered,
   client,
   onDecide,
@@ -964,6 +983,9 @@ export const AssistantTurns = memo(function AssistantTurns({
   onRetry?: () => void;
   /** Why retrying is not possible right now; the control carries it. */
   retryBlockedReason?: string;
+  /** Open the settings pane a failure's own sentence points at. Absent where
+   *  there is no settings dialog to open, so the sentence stays information. */
+  onOpenSettings?: (group: RunFailureSettings) => void;
   run: RunStreamState;
   sessionId?: string;
 }) {
@@ -1065,7 +1087,7 @@ export const AssistantTurns = memo(function AssistantTurns({
       <>
         {continued}
         {stalled}
-        <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
+        <RunStatusLine aboveFiles={written} onOpenSettings={onOpenSettings} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
         <RunDuration run={run} />
         {!live && usage ? <div className="answer-tools">{usage}</div> : null}
         {run.terminal ? (
@@ -1143,7 +1165,7 @@ export const AssistantTurns = memo(function AssistantTurns({
           <AutoAuthorizedStrip entries={run.autoAuthorizedActions} />
         </div>
       </div>
-      <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
+      <RunStatusLine aboveFiles={written} onOpenSettings={onOpenSettings} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
       {!live && shown === undefined && !showFinal && usage ? <div className="answer-tools">{usage}</div> : null}
       {run.terminal ? (
         <TurnArtifactStrip
