@@ -100,7 +100,11 @@ async def _call(name: str, arguments: dict[str, Any]) -> CallToolResult:
         },
     }
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False, headers=headers) as client:
+        # Stevin is reached directly, never through a proxy named in this
+        # process's environment (HTTP_PROXY, ALL_PROXY): a proxy cannot reach
+        # the loopback address Stevin listens on, and would be handed the token.
+        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False, headers=headers,
+                                     trust_env=False) as client:
             async with client.stream("POST", ENDPOINT, json=request) as response:
                 body = bytearray()
                 async for chunk in response.aiter_bytes():
