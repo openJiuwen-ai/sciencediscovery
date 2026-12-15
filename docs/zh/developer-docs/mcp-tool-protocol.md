@@ -325,7 +325,7 @@ JiuwenSwarm 的审批问题直接走 store（`services/api/src/runs/index.ts` �
 `always_allow` 直接允许危险动作，但不创建通配或一次性 Grant。`auto` 在任何 Grant 之前用
 `packages/governance/src/auto-approval-policy.ts` 的确定性策略判定：只读动作直接执行，
 写一条 `source="auto"` 并带上判定 `reason` 的 Authorization；其余动作继续走 Grant 或弹卡。
-命中高危集合时即使有 Grant 也弹卡；策略无法证明安全的“具体目标”判定（工作区外路径、敏感路径、无法解析的符号链接、通配符、目录搜索、隐藏递归、不透明包装命令、命令缺失或被截断）同样跳过 Grant、重新弹卡。Auto 不创建 Grant，切回请求批准后不会继承自动结论。
+命中高危集合时即使有 Grant 也弹卡；策略无法证明安全的“具体目标”判定（工作区外路径、敏感路径、无法解析的符号链接、通配符、目录搜索、隐藏递归、不透明包装命令、命令被截断）同样跳过 Grant、重新弹卡。Auto 不创建 Grant，切回请求批准后不会继承自动结论。
 远程 shell/Python 直接弹卡，不用本机路径判断远端。允许、拒绝以及命中已有 Grant 的动作
 都追加一条 `PermissionAuthorization`。Authorization 是单次、不可复用的审计事实；Grant 才是
 可复用、可撤销的能力。

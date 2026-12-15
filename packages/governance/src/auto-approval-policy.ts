@@ -55,7 +55,6 @@ export type AutoApprovalRule =
  * card again even when a grant exists.
  */
 export const AUTO_APPROVAL_GRANT_CANNOT_ANSWER: ReadonlySet<AutoApprovalRule> = new Set([
-  "command-not-recorded",
   "command-truncated",
   "directory-search",
   "follow-symlink",
@@ -154,15 +153,6 @@ function isPublicWebFetch(description: PermissionDescription | undefined): boole
 }
 
 function decideCode(input: AutoApprovalInput): AutoApprovalDecision {
-  // A language request names a known scientific-code execution but carries no
-  // command text; it is not a missing record. Keep it in the same ask class as
-  // Python so a grant for this workspace can still answer it, as it did before
-  // the target-decision rules became grant-proof.
-  if (input.description?.kind === "language") {
-    return /python/i.test(input.description.language)
-      ? ask("python-not-proven-read-only", "Auto cannot prove Python code is read-only, so it always asks.")
-      : ask("not-proven-read-only", "Auto cannot prove scientific code is read-only, so it always asks.");
-  }
   const source = commandOf(input.description);
   if (!source) return ask("command-not-recorded", "The command was not recorded with this request.");
   if (!input.workspaceRoot) return ask("workspace-not-recorded", "The session workspace was not recorded with this request.");

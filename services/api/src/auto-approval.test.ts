@@ -133,6 +133,22 @@ test("a standing grant cannot answer a target decision Auto could not prove safe
   const high = await store.requestPermission(session.id, "code", "workspace-code", "Remove",
     shell("rm -rf notes.md"));
   assert.equal(high.allowed, false);
+
+  // Environment and NPU requests carry no command text for a different reason:
+  // they are a known class of operation, so a matching grant still answers them.
+  for (const [resource, description] of [
+    ["scientific-environments", { kind: "environment" as const, operation: "install" as const }],
+    ["npu:w1", { kind: "npu" as const, operation: "run" as const, subject: "w1" }],
+    ["npu-job:j1", { kind: "npu" as const, operation: "cancel" as const, subject: "j1" }],
+  ] as const) {
+    const asked = await store.requestPermission(session.id, "code", resource, "Run operation", { description });
+    assert.equal(asked.allowed, false, resource);
+    if (asked.allowed) continue;
+    await store.decidePermissionRequest(asked.request.id, "allow_matching");
+    const repeated = await store.requestPermission(session.id, "code", resource, "Run operation", { description });
+    assert.equal(repeated.allowed, true, resource);
+    if (repeated.allowed) assert.equal(repeated.authorization.source, "existing_grant", resource);
+  }
 });
 
 test("Auto proves paths at the command's cwd, not the session root", async t => {
