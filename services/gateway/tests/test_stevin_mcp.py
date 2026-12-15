@@ -18,7 +18,9 @@ pytestmark = pytest.mark.science_tags(category='ut', os='linux', arch=('amd64', 
 
 import importlib
 import json
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import httpx
@@ -238,6 +240,43 @@ class StevinBridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.client(lambda request: httpx.Response(200, json=answer(status))):
             result = await stevin.SERVER.call_tool("stevin_status", {})
         self.assertFalse(result.isError)
+        self.assertEqual(result.structuredContent, status)
+
+    async def test_a_proxy_in_the_environment_is_not_used_and_never_sees_the_token(self):
+        def serve(seen, reply):
+            class Handler(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    seen.append((self.path, self.headers.get("Authorization")))
+                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    body = json.dumps(reply).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            return f"http://127.0.0.1:{server.server_address[1]}"
+
+        at_stevin, at_proxy = [], []
+        status = {"commit": "8e46127301ce", "hold": None}
+        endpoint = serve(at_stevin, answer(status)) + "/mcp"
+        # A proxy answers a request for an absolute address itself; this one records what it was handed.
+        proxy = serve(at_proxy, {"jsonrpc": "2.0", "id": 1, "error": {"message": "the proxy answered"}})
+        environment = {key: value for key, value in stevin.os.environ.items()
+                       if key.lower() not in ("no_proxy", "http_proxy", "https_proxy", "all_proxy")}
+        environment.update({"HTTP_PROXY": proxy, "http_proxy": proxy, "ALL_PROXY": proxy, "all_proxy": proxy,
+                            "SCIENCE_AGENT_STEVIN_TOKEN": "test"})
+        with patch.object(stevin, "ENDPOINT", endpoint), patch.dict(stevin.os.environ, environment, clear=True):
+            result = await stevin.stevin_status()
+        self.assertEqual(at_proxy, [])
+        self.assertEqual(at_stevin, [("/mcp", "Bearer test")])
+        self.assertFalse(result.isError, text_of(result))
         self.assertEqual(result.structuredContent, status)
 
     def test_the_address_is_an_mcp_endpoint_without_credentials(self):
