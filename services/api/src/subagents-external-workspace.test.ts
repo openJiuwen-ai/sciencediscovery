@@ -215,6 +215,21 @@ test("report inputs combine explicit parent knowledge with one pinned analysis r
   assert.deepEqual(handoff.inputPaths, ["inputs/knowledge.md", "inputs/data.csv", "inputs/summary.md"]);
 });
 
+test("a parent handoff.json input is skipped instead of colliding with the child manifest", async (context) => {
+  const { store, session } = await retainedSource(context);
+  await writeFile(join(store.workspacePath(session.id), "handoff.json"), '{"parent":true}\n');
+  await writeFile(join(store.workspacePath(session.id), "data.csv"), "value\n44\n");
+  const handoff = await prepareSubagentHandoff(store, session.id, "reserved-parent-input", {
+    description: "Evaluate", prompt: "Read data.csv", inputPaths: ["handoff.json", "data.csv"],
+  });
+  const root = store.agentWorkspacePath(session.id, "reserved-parent-input");
+  assert.deepEqual(handoff.inputPaths, ["inputs/data.csv"]);
+  assert.deepEqual(handoff.skippedInputPaths, [{ path: "handoff.json", reason: "reserved handoff path" }]);
+  const manifest = JSON.parse(await readFile(join(root, "handoff.json"), "utf8"));
+  assert.equal(manifest.subagentId, "reserved-parent-input");
+  assert.equal(await readFile(join(root, "data.csv"), "utf8"), "value\n44\n");
+});
+
 test("a quantitative report cannot start with summaries alone when its original result table is required", async context => {
   const { store, session, source } = await retainedSource(context);
   await writeFile(join(store.workspacePath(session.id), "knowledge_summary.md"), "Prose summary\n");
