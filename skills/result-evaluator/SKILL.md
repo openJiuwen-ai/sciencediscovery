@@ -7,11 +7,18 @@ description: Audit supplied analysis results, source reliability and statistical
 
 ## Overview
 
-For a host-assigned full evaluation with a `disposition` schema, apply the scientific checks below. If a full evaluation artifact is requested, publish it with the original verdict and revision guidance before returning only the host schema in chat. Record concrete evidence, limitations and required corrections in `findings`. Choose ACCEPT only for a verified package, REPAIR for local defects, REPLAN for changes to grouping or evidence, and BLOCKED for missing prerequisites. Do not silently promote a conditional verdict to approval.
-
-For a host-assigned read-only grouping-plan review, inspect the proposed field derivations and representative source rows before code exists. Check exposure, horizon, population, metric/units, dependence and whether keys over-split the evidence into singletons. Return the host's JSON checks and ACCEPT/REVISE decision; uncertainty requires revision or an explicit evidence-gap strategy. Do not request full implementation artifacts or perform the later reproducibility audit during this phase. A separate full result evaluation still follows implementation.
-
 This skill evaluates analysis results against predefined criteria and decides ACCEPT_AND_PROCEED or REVISE_AND_RETRY. It follows a 4-phase protocol: **criterion alignment → multi-dimensional evaluation with Source Reliability hard gate → statistical methodology audit → overall assessment**. Hallucination detected → immediate REVISE; any checklist dimension FAIL → mandatory REVISE (hard gate, overrides scoring).
+
+## When to Use This Skill
+
+**Always load this skill when:**
+
+- User asks to evaluate, audit, score, or quality-check analysis results that another skill — typically `code-engineer` — has just produced as a Result Package
+- User asks for an explicit `ACCEPT_AND_PROCEED` vs `REVISE_AND_RETRY` (or `CONDITIONAL`) decision before the results are used downstream (e.g. fed into a report, shared with stakeholders, or acted on)
+- User wants a Source Reliability check on computational or research-style results — to detect hallucinated numbers, fabricated statistics, invented citations, or code–data misalignment
+- User asks for a Statistical Methodology Audit covering multiple-testing correction, model-assumption verification, confounder control, sample-size/power, batch effects, outlier/missing-data handling, and reproducibility
+- User requests the multi-dimensional quality score (Accuracy / Completeness / Robustness / Relevance / Methodology / Critical Reflection, each 0–10) on a Result Package
+- User wants to know whether a result is reproducible from the supplied code and data, or whether the analysis should be re-run before being trusted
 
 ## Input Sources
 
@@ -19,7 +26,7 @@ This skill evaluates analysis results with methodology documentation. Accepted i
 
 **From `code-engineer`** (recommended upstream skill):
 - **Structured data**: `--output-file` JSON (`[{col: val, ...}]`) or CSV/MD export — provides the numerical/tabular results
-- **Methodology documentation**: in the delivered package or supplied directly — includes libraries, statistical methods, method justification
+- **Methodology documentation**: presented in conversation by the agent — includes libraries, statistical methods, method justification
 - **Data traceability**: source file names, sheet/column names, row counts, transformations applied
 - **Analysis code**: the complete code used to produce results (for reproducibility audit in Phase 3)
 
@@ -58,7 +65,7 @@ For the strict workflow, require `validation_scope: declared_dimensions` with th
 
 #### Phase 1 — Criterion Alignment
 
-Apply criteria relevant to the requested analysis and its validity. Mark inapplicable checks N/A. Do not require extra studies, inferential tests or plots solely to complete a checklist. Map each result to an evaluation criterion. Flag UNMAPPED results and uncovered criteria. Infer criteria from context if missing (document as inferred).
+Map each result to an evaluation criterion. Flag UNMAPPED results and uncovered criteria. Infer criteria from context if missing (document as inferred).
 
 #### Phase 2 — Per-Result Evaluation
 
@@ -155,7 +162,7 @@ Output evaluation results per the Output Schema below.
 
 ## Output Schema
 
-Use this schema for standalone evaluations and requested evaluation files. A host response schema takes precedence in chat.
+Every evaluation must produce the following structure:
 
 ```json
 {
@@ -224,3 +231,116 @@ When presenting results to the user, format as a readable summary — not raw JS
 | No results to evaluate | Mark as evaluation failure |
 | No code / unverifiable | Flag reproducibility NO with RISK, downgrade 1 level |
 | Results irrelevant | Score Relevance ≤2 → FAIL → mandatory REVISE |
+
+## Skill Pairing
+
+This skill works best in combination with `code-engineer` — load both for analysis tasks that require quality assurance. The typical workflow:
+
+1. `code-engineer` performs the analysis and presents a Result Package
+2. `result-evaluator` evaluates the Result Package against quality criteria
+3. If REVISE_AND_RETRY: feed guidance back to `code-engineer` for re-analysis
+
+## Complete Example
+
+### Input (Result Package from code-engineer)
+
+Analysis task: "Correlate X and Y in `dataset.csv` and test statistical significance."
+
+**Structured data** (`--output-file` JSON):
+
+```json
+[
+  {"metric": "Pearson_r", "value": 0.8234},
+  {"metric": "p_value", "value": 0.0003},
+  {"metric": "sample_size", "value": 150}
+]
+
+```
+
+**Methodology documentation** (from conversation):
+- Libraries: `scipy.stats.pearsonr`, `pandas`
+- Method: Pearson correlation with two-tailed test
+- Justification: X and Y are continuous variables, Pearson is appropriate for linear association
+
+**Data traceability**:
+- Source: `dataset.csv`, columns X (float64, 148 non-null) and Y (float64, 150 non-null), 150 rows total
+
+**Analysis code**:
+
+```python
+import pandas as pd
+from scipy import stats
+data = pd.read_csv('dataset.csv')
+corr, p_value = stats.pearsonr(data['X'], data['Y'])
+print(f"Pearson correlation: r={corr:.4f}, p={p_value:.6f}")
+
+```
+
+### Evaluation Walkthrough
+
+**Phase 1 — Criterion Alignment**: Criteria inferred from task: statistical significance, method validity, data coverage. All three results map to criteria; no unmapped results or uncovered criteria.
+
+**Phase 2 — Source Reliability Hard Gate** (computational-type):
+- Data traceability: PASS — columns X and Y exist in dataset.csv, 150 rows matches code
+- Method consistency: PASS — code uses `pearsonr`, which matches stated method
+- Fabrication: PASS — r=0.8234 and p=0.0003 are reproducible from given code and data
+- Code-data alignment: PASS — code references `data['X']` and `data['Y']` from claimed file
+- Verdict: RELIABLE
+
+**Phase 2 — Unified Evaluation Matrix**:
+
+| Dimension | Score | PASS/FAIL |
+|------------|-------|-----------|
+| Accuracy | 9 — r and p correct per method, sample size accurate | PASS |
+| Completeness | 7 — includes r, p, n; missing confidence interval for r | PASS |
+| Robustness | 6 — no normality test on X/Y before Pearson, 2 missing values in X not explained | PASS |
+| Relevance | 9 — directly answers the correlation+significance question | PASS |
+| Methodology | 7 — method justified (Pearson for continuous), but no assumption verification documented | PASS |
+| Critical reflection | 5 — assumptions stated (continuous, linear) but limitations (outliers, non-linearity) not discussed | PASS |
+
+All dimensions PASS → proceed to quality rating.
+Average: (9+7+6+9+7+5)/6 = 6.5 → ACCEPTABLE
+
+**Phase 3 — Statistical Methodology Audit**:
+- Multiple testing: N/A (single test) → skip
+- Model assumption verification: NO — normality of X/Y not tested → RISK (MEDIUM)
+- Confounder control: NO — no confounders considered → RISK (MEDIUM)
+- Sample size/power: YES — n=150, effect size r=0.82 provides adequate power
+- Outlier/missing data: NO — 2 missing in X not addressed → RISK (LOW)
+- Reproducibility: YES — full code provided
+
+RISK items: 3 (2 MEDIUM + 1 LOW). Modifier: ≥3 RISK → downgrade 1 level. ACCEPTABLE → NEEDS_IMPROVEMENT.
+
+**Phase 4 — Overall Assessment**:
+- All dimensions PASS, but 3 RISK items downgrade from ACCEPTABLE to NEEDS_IMPROVEMENT
+- Decision: REVISE_AND_RETRY (MODERATE severity — one dimension at 5, RISK items addressable)
+- Revision guidance (top 3, prioritized):
+  1. Test normality of X and Y before using Pearson (assumption verification)
+  2. Address 2 missing values in column X (outlier/missing data strategy)
+  3. Consider potential confounders and document them
+
+### Output
+
+```text
+Verdict: REVISE_AND_RETRY
+Severity: MODERATE
+Quality Rating: NEEDS_IMPROVEMENT
+Source Reliability: RELIABLE
+
+Dimension Scores: Accuracy 9, Completeness 7, Robustness 6,
+  Relevance 9, Methodology 7, Critical Reflection 5
+All dimensions: PASS
+
+RISK Items:
+  - Model assumption verification: MEDIUM (normality not tested)
+  - Confounder control: MEDIUM (no confounders considered)
+  - Outlier/missing data: LOW (missing values not addressed)
+
+Revision Guidance:
+  1. Test normality of X/Y before Pearson; use Spearman if non-normal
+  2. Document strategy for 2 missing values in X (drop or impute)
+  3. Identify and document potential confounders
+
+Accepted Limitations: (none — REVISE)
+
+```
