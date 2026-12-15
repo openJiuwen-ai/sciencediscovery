@@ -19,7 +19,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import type { ApiClient } from "../src/api/client.js";
-import type { SessionDetail } from "../src/api/types.js";
+import type { ChatMessage, SessionDetail } from "../src/api/types.js";
 import { emptyRunStream, type RunStreamState } from "../src/run-stream/model.js";
 import type { RunFailureSettings } from "../src/run-failure.js";
 import { getLanguage, setLanguage, TEXT } from "../src/text.js";
@@ -182,5 +182,38 @@ describe("settings entry on a failed run", () => {
     assert.ok(control !== undefined, "the transcript draws no settings control");
     await act(async () => { control.props.onClick(); });
     assert.deepEqual(chosen, ["proxies"]);
+  });
+
+  it("gives a persisted timeout notice the same door", async () => {
+    setLanguage("zh-CN");
+    const chosen: string[] = [];
+    const notice: ChatMessage = {
+      content: "execution timed out after 1000 ms",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      id: "notice-1",
+      kind: "timeout_notice",
+      role: "assistant",
+      timeout: { kind: "runner_exec", reason: "execution timed out after 1000 ms", timeoutMs: 1000 },
+    };
+    let renderer: ReactTestRenderer | undefined;
+    await act(async () => {
+      renderer = create(
+        <Conversation
+          client={client}
+          detail={{ id: "session-1", messages: [notice] } as unknown as SessionDetail}
+          loading={false}
+          onDecidePermission={() => Promise.resolve()}
+          onOpenConfigurationSettings={(group) => { chosen.push(group); }}
+          replays={[]}
+          run={emptyRunStream()}
+          workspaceFiles={[]}
+        />,
+      );
+    });
+    assert.ok(renderer !== undefined);
+    const control = settingsButton(renderer.root);
+    assert.ok(control !== undefined, "the persisted notice draws no settings control");
+    await act(async () => { control.props.onClick(); });
+    assert.deepEqual(chosen, ["timeouts"]);
   });
 });
