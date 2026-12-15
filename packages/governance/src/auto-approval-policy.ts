@@ -226,7 +226,7 @@ const FIND_WRITE_OR_EXEC = [
 ];
 
 function decideShell(command: string, input: AutoApprovalInput): AutoApprovalDecision {
-  const argv = tokenizeShell(command);
+  const argv = tokenizeShell(command, input.platform);
   if (!argv || argv.length === 0) {
     return ask("not-proven-read-only", "The command could not be parsed as a single read-only invocation.");
   }
@@ -770,14 +770,18 @@ function resolveOrFallback(resolve: (candidate: string) => string | undefined, c
  *
  * Anything that can compose or expand a command is refused outright rather
  * than interpreted: pipes, lists, redirections, substitutions, subshells,
- * backslashes and unquoted expansions. A rejected line becomes `ask`.
+ * bare backslashes and unquoted expansions. The managed shell is POSIX-style
+ * bash on every platform; inside double quotes a Windows backslash is kept
+ * unless it introduces `$`, a backtick, `"` or another backslash. A rejected
+ * line becomes `ask`.
  */
-export function tokenizeShell(command: string): string[] | undefined {
+export function tokenizeShell(command: string, platform: AutoApprovalPlatform = "linux"): string[] | undefined {
   const argv: string[] = [];
   let current = "";
   let started = false;
   let quote: "'" | '"' | undefined;
-  for (const character of command) {
+  for (let index = 0; index < command.length; index += 1) {
+    const character = command[index]!;
     if (character === "\n" || character === "\r") return undefined;
     if (quote === "'") {
       if (character === "'") quote = undefined;
@@ -786,8 +790,16 @@ export function tokenizeShell(command: string): string[] | undefined {
     }
     if (quote === '"') {
       if (character === '"') quote = undefined;
-      else if (character === "$" || character === "`" || character === "\\") return undefined;
-      else current += character;
+      else if (character === "$" || character === "`") return undefined;
+      else if (character === "\\") {
+        // The managed Windows shell is MSYS2 bash even on win32: inside double
+        // quotes a backslash is literal except before $, `, " or \\. Those
+        // four keep the POSIX rejection; every other quoted backslash is a
+        // path separator bash passes through as written.
+        const next = command[index + 1];
+        if (platform !== "win32" || next === "$" || next === "`" || next === '"' || next === "\\") return undefined;
+        current += character;
+      } else current += character;
       continue;
     }
     if (character === "'" || character === '"') {
@@ -795,6 +807,10 @@ export function tokenizeShell(command: string): string[] | undefined {
       started = true;
       continue;
     }
+    // A bare backslash is an escape in the managed POSIX-style bash on every
+    // platform, including Windows. Quoted literal backslashes are handled
+    // above; anything else would analyze a different argument than the shell
+    // builds.
     if (";&|$`<>(){}".includes(character) || character === "\\") return undefined;
     if (character === " " || character === "\t") {
       if (started) {

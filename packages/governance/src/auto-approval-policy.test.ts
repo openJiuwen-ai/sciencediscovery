@@ -282,7 +282,13 @@ test("Windows paths use the MSYS2 spelling the managed shell writes", () => {
   const decide = (command: string) => decideAutoApproval({ ...windows, description: { command, kind: "shell" } });
   assertAllowed(decide("cat /c/Users/me/workspace/notes.md"));
   assertAllowed(decide("cat C:/Users/me/workspace/notes.md"));
+  assertAllowed(decide('cat "C:\\Users\\me\\workspace\\notes.md"'));
+  assertAsks(decide("cat C:\\Users\\me\\workspace\\notes.md"), "not-proven-read-only");
   assertAsks(decide("cat /c/Windows/System32/config/SAM"), "path-outside-workspace");
+  assertAsks(decide('cat "C:\\Windows\\win.ini"'), "path-outside-workspace");
+  // The managed Windows shell is POSIX-style bash: an unquoted backslash is
+  // an escape, so the tokenizer must ask rather than analyze different text.
+  assertAsks(decide("cat C:\\Windows\\win.ini"), "not-proven-read-only");
   // The folded branch must still apply the credential-shape check.
   assertAsks(decide("cat C:/Users/me/WorkSpace/.env"), "sensitive-path");
   assertAsks(decide("cat /c/Users/me/workspace/.env.local"), "sensitive-path");
