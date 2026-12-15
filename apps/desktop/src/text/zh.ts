@@ -963,6 +963,8 @@ export const ZH = {
     copied: "已复制",
     /** 用户自己写下、注入运行中回合的那条消息的标记。 */
     steerLabel: "引导",
+    /** 引导已受理但未送达模型，已转为排队。 */
+    steerRejectedLabel: "未送达",
     /** The system-notice kinds the transcript can carry. */
     notices: {
       timeout_notice: "超时",

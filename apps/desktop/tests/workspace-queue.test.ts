@@ -96,7 +96,7 @@ function detail(messages: ReadonlyArray<{ content: string; role: string }>, id =
     messages: messages.map((message, index) => ({
       ...message,
       createdAt: "2026-01-01T00:00:00.000Z",
-      id: `m${index}`,
+      id: (message as { id?: string }).id ?? `m${index}`,
     })),
     modelId: "m",
     projectId: "p",
@@ -125,7 +125,12 @@ function queuedRun(id: string, prompt: string, queueOrder: number) {
  * `token` is empty on purpose: that is what keeps `useWorkspace` from booting,
  * so the case drives the actions directly.
  */
-function queueBackend(options: { runs?: unknown[]; steerRefusal?: boolean; streams?: Array<(server: { recordQueued: (run: { id: string; status: string }) => void }, index: number) => Response> } = {}) {
+function queueBackend(options: {
+  detailMessages?: ReadonlyArray<{ content: string; role: string; [key: string]: unknown }>;
+  runs?: unknown[];
+  steerRefusal?: boolean;
+  streams?: Array<(server: { recordQueued: (run: { id: string; status: string }) => void }, index: number) => Response>;
+} = {}) {
   const streams = options.streams ?? [];
   const seen: string[] = [];
   /** The body of every message wire opened, in order: what the client actually
@@ -152,7 +157,7 @@ function queueBackend(options: { runs?: unknown[]; steerRefusal?: boolean; strea
       if (path.endsWith("/runs") && (init?.method ?? "GET") === "GET") {
         return Promise.resolve([...runs]);
       }
-      if (/^\/api\/sessions\/[^/]+$/.test(path)) return Promise.resolve(detail([]));
+      if (/^\/api\/sessions\/[^/]+$/.test(path)) return Promise.resolve(detail(options.detailMessages ?? []));
       if (path.endsWith("/steer") && init?.method === "POST") {
         if (options.steerRefusal === true) {
           return Promise.reject(new ApiRequestError("This run is not running", 409, "STEER_NOT_ACCEPTED", { reason: "not_running" }));
@@ -1102,5 +1107,36 @@ test("a refused steer queues the same words instead of losing them", async () =>
   backend.runs = [];
   closeWires();
   await act(async () => { await tick(); });
+  close();
+});
+
+test("a rejected steer replayed by a blocked run is not queued a second time", async () => {
+  const blocked = { ...(queuedRun("blocked", "first", 1) as object), status: "blocked" };
+  const steer = {
+    content: "go left",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    id: "steer-1",
+    kind: "steer",
+    role: "user",
+    runId: "blocked",
+    steerStatus: "rejected",
+  };
+  const replay = [
+    { run: blocked, type: "run.queued" },
+    { model: { name: "Qwen Max" }, runId: "blocked", settings: {}, steerSupported: true, type: "run.started" },
+    { message: steer, type: "run.steered" },
+    { content: "go left", messageId: "steer-1", reason: "run_ended", type: "run.steer.rejected" },
+    { run: blocked, status: "blocked", type: "run.status" },
+  ];
+  const backend = queueBackend({
+    detailMessages: [steer],
+    runs: [blocked],
+    streams: [() => sse(replay)],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  await act(async () => { await tick(); });
+  assert.equal(backend.streamCount, 1, "the persisted rejected mark suppresses the replay");
+  assert.equal(harness.workspace.state.queuedRuns.length, 0);
   close();
 });

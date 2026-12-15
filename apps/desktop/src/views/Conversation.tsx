@@ -226,13 +226,15 @@ function InterruptionNotice({ notice, runId }: { notice: RuntimeNotice; runId: s
  * reflows the prompt it copies. Every turn owns the same column whether or not
  * it carries files, so the bare prompt is wrapped too.
  */
-export function UserRow({ content, files, workspaceMedia, steer }: {
+export function UserRow({ content, files, workspaceMedia, steer, steerStatus }: {
   content: string;
   files?: readonly UploadedFile[];
   /** Lets image upload cards draw a thumbnail and open the file in the panel. */
   workspaceMedia?: WorkspaceMedia;
   /** Marks a message injected into the turn it guides. */
   steer?: boolean;
+  /** A steer the run never delivered is marked rejected; the words were queued. */
+  steerStatus?: ChatMessage["steerStatus"];
 }) {
   // A `/evolve-design` message carries the flags the setup dialog collected.
   // They are the agent's input, not the reader's words: the row prints the
@@ -243,8 +245,12 @@ export function UserRow({ content, files, workspaceMedia, steer }: {
     <div className="message user">
       <div className="user-turn">
         {files === undefined || files.length === 0 ? null : <UploadCards files={files} media={workspaceMedia} />}
+        {steer === true ? (
+          <span className={`steer-label${steerStatus === "rejected" ? " is-rejected" : ""}`}>
+            {steerStatus === "rejected" ? TEXT.conversation.steerRejectedLabel : TEXT.conversation.steerLabel}
+          </span>
+        ) : null}
         <div className="body">
-          {steer === true ? <span className="steer-label">{TEXT.conversation.steerLabel}</span> : null}
           <div className="text">{shown}</div>
         </div>
         <div className="answer-tools user-answer-tools">
@@ -294,7 +300,8 @@ function MessageRow({
   // A steer is the reader's own words, injected into the running turn. It stays
   // in their bubble, marked, rather than becoming a system notice.
   if (message.kind === "steer") {
-    return <UserRow content={message.content} files={uploads} workspaceMedia={workspaceMedia} steer />;
+    return <UserRow content={message.content} files={uploads} workspaceMedia={workspaceMedia}
+      steer steerStatus={message.steerStatus} />;
   }
   if (message.kind && message.kind !== "message") return <NoticeRow message={message} />;
   if (message.role === "user") return <UserRow content={message.content} files={uploads} workspaceMedia={workspaceMedia} />;

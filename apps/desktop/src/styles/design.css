@@ -1109,8 +1109,9 @@ button.upload-card:focus-visible {
   display: none;
 }
 
-/* The mark a guided message carries. It sits above the bubble's text, on the
-   same right edge as the words, so the row still reads as the reader's turn. */
+/* The mark a guided message carries. It is a sibling of the bubble inside
+   `.user-turn` (a column flex box), so align-self keeps it on the words' right
+   edge, above the bubble. */
 .message.user .steer-label {
   align-self: flex-end;
   margin-bottom: 4px;
@@ -1120,6 +1121,11 @@ button.upload-card:focus-visible {
   color: var(--text-faint);
   font-size: 11px;
   line-height: 16px;
+}
+
+.message.user .steer-label.is-rejected {
+  border-color: var(--danger-border);
+  color: var(--danger-bright);
 }
 
 /* The mark and the name sit on a line of their own; the answer starts below

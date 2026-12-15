@@ -956,6 +956,8 @@ export const EN: Text = {
     copied: "Copied",
     /** Marks a message the reader injected into the running turn. */
     steerLabel: "Steer",
+    /** The steer was accepted but never reached the model; its words were queued. */
+    steerRejectedLabel: "Not delivered",
     notices: {
       timeout_notice: "Timeout",
       configuration_notice: "Configuration update",

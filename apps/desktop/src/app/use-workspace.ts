@@ -531,6 +531,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   /** `applyEvent` is built before `send`; the ref lets a rejected steer queue
    *  its words without making the two callbacks depend on each other. */
   const sendRef = useRef<(content: string) => Promise<void> | void>(undefined);
+  /** Rejection ids already turned into a queued turn. A run's event log is
+   *  replayed from cursor 0 on reopen, and the frame must not queue the same
+   *  words twice. */
+  const handledSteerRejections = useRef<Set<string>>(new Set());
   const [activeProjectId, setActiveProjectId] = useState<string>();
   const [projects, setProjects] = useState<Project[]>([]);
   const [inboxProject, setInboxProject] = useState<Project>();
@@ -1893,9 +1897,23 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (event?.type === "run.steer.rejected") {
           // The run ended before a model request carried it. The words are not
           // lost: they become an ordinary queued message, and the steer bubble
-          // stays in the transcript as the record of the attempt.
-          toast(TEXT.composer.steerQueued, "info");
-          void sendRef.current?.(event.content);
+          // stays in the transcript with a rejected mark. The run's event log
+          // replays from cursor 0 when the Session is reopened, so only the
+          // first sight of this id may queue a turn.
+          setDetail((current) => {
+            if (current === undefined || current.id !== target) return current;
+            return {
+              ...current,
+              messages: current.messages.map((message) => message.id === event.messageId && message.kind === "steer"
+                ? { ...message, steerStatus: "rejected" as const }
+                : message),
+            };
+          });
+          if (!handledSteerRejections.current.has(event.messageId)) {
+            handledSteerRejections.current.add(event.messageId);
+            toast(TEXT.composer.steerQueued, "info");
+            void sendRef.current?.(event.content);
+          }
         }
         if (event?.type === "artifact_review.completed") {
           const review = event.review;
@@ -2732,6 +2750,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (sessionRef.current !== id) return;
         rememberBounded(detailsBySession.current, id, fresh);
         setDetail(fresh);
+        // A steer marked rejected by an earlier visit was already queued; a
+        // replay of the same run's event log must not queue it again.
+        for (const message of fresh.messages) {
+          if (message.kind === "steer" && message.steerStatus === "rejected") {
+            handledSteerRejections.current.add(message.id);
+          }
+        }
         // The listing the row came from is not proof: the Session's own record
         // is what says which Project it is in.
         projectRef.current = fresh.projectId;
