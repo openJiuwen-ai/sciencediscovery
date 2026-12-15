@@ -3490,7 +3490,7 @@ export const ZH = {
     "model-credential-missing": "这个模型在设置里没有保存 API Key，运行无法开始。到 设置 › 模型 补上后重试。",
     "hyperbot-unconfigured": "当前版本运行在 Hyperbot 后端上，但连接信息还不完整，消息无法运行。请打开 设置 › Hyperbot 连接，补全缺少的项后重新发送。",
     unknown: "任务未能完成，运行已停止。建议重试；若再次失败，请展开技术详情排查原因。",
-    retry: "重试",
+    retry: "重试本轮",
     /** 卡片上的设置入口：按钮的名字就是目的地的名字，不另写一句。 */
     openSettings: (label: string) => `去设置 › ${label}`,
     retryBlockedRunning: "当前有运行正在进行，结束后再重试。",
