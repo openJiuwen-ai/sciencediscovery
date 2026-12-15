@@ -20,6 +20,7 @@ import { resolve } from "node:path";
 
 
 import type { PermissionRequest, RunStreamEvent, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
+import { DEFAULT_WEB_SETTINGS } from "@sciencediscovery/schema";
 
 import { installApiTestModelCatalog } from "../model-catalog.fixture.js";
 import { SessionStore } from "../store.js";
@@ -33,11 +34,13 @@ import {
   cloneRunEventDetails,
   computeSettingsSnapshot,
   firstUserAuthoredMessage,
+  productWebSearchReady,
   resolveSpecialistCapabilities,
   hasConversation,
   resolveArtifactCitations,
   skillAuthoringCommandPrompt,
   splitArtifactVersionSuffix,
+  webSearchReadyForRun,
 } from "./index.js";
 
 test("a later run backfills the first real user goal, not a wake notice", () => {
@@ -833,4 +836,31 @@ test("default all mode inherits skills without changing explicit backend selecti
   assert.deepEqual(computeSettingsSnapshot(store, session.id).enabledSkillIds, ["code-engineer"]);
   await store.updateSpecialist(expert.id, { enabledSkillIds: [] });
   assert.deepEqual(computeSettingsSnapshot(store, session.id).enabledSkillIds, []);
+});
+
+test("a Hyperbot Bot without native web_search records the product Web search the run can execute", async () => {
+  const webSearch = async () => [];
+  const off = { ...DEFAULT_WEB_SETTINGS, freeSearchEngines: { bing: false, "brave-html": false, duckduckgo: false, keenable: false },
+    paidSearchProviders: [], providers: [] };
+  const freeEngine = { ...off, freeSearchEngines: { ...off.freeSearchEngines, duckduckgo: true } };
+  const paidKey = { ...off, paidSearchProviders: ["deepseek" as const],
+    providers: [{ hasApiKey: true, provider: "deepseek" as const }] };
+  assert.equal(productWebSearchReady(undefined, () => freeEngine), false,
+    "the product tool exists only when the Web connector supplies it");
+  assert.equal(productWebSearchReady(webSearch, () => off), false,
+    "no enabled engine or provider key means no product search");
+  assert.equal(productWebSearchReady(webSearch, () => freeEngine), true);
+  assert.equal(productWebSearchReady(webSearch, () => paidKey), true);
+  const hyperbotConfig = { url: new URL("https://hyperbot.example/"), token: "fixture-token",
+    modelRoute: "science-gateway", mode: "fixed" as const, model: "fixture", botId: "bot-1" };
+  assert.equal(await webSearchReadyForRun({ hyperbotConfig, webSearch, settings: () => freeEngine,
+    nativeWebSearchAvailable: async () => false }), true,
+  "a Bot without web_search still has the product search this run submits");
+  assert.equal(await webSearchReadyForRun({ hyperbotConfig, webSearch, settings: () => off,
+    nativeWebSearchAvailable: async () => true }), true, "a native grant alone is search");
+  assert.equal(await webSearchReadyForRun({ hyperbotConfig, webSearch, settings: () => off,
+    nativeWebSearchAvailable: async () => false }), false);
+  assert.equal(await webSearchReadyForRun({ webSearch, settings: () => freeEngine,
+    nativeWebSearchAvailable: async () => { throw new Error("no Hyperbot run"); } }), true,
+  "a non-Hyperbot run never probes the Bot");
 });
