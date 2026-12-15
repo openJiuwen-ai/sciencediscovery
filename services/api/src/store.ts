@@ -21,7 +21,7 @@ import { normalizeSpecialistAllowedTools, normalizeSpecialistRuntime } from "./s
 import type { ConfigurationScope, ConfigurationValues as ScopedConfigurationValues } from "@sciencediscovery/schema";
 import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, normalizePermissionDescription, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { decideAutoApproval, ExecutionBlocks, type AutoApprovalPlatform } from "@sciencediscovery/governance";
+import { AUTO_APPROVAL_GRANT_CANNOT_ANSWER, decideAutoApproval, ExecutionBlocks, type AutoApprovalPlatform } from "@sciencediscovery/governance";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { appendFile, mkdir, open, readFile, readdir, realpath, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
@@ -7885,8 +7885,12 @@ export class SessionStore {
       && (grant.scope === "global"
         || (grant.scope === "project" && grant.projectId === session.projectId)
         || ((grant.scope === "conversation" || grant.scope === "session") && grant.sessionId === session.id)));
-    // A high-risk match is the one decision a standing grant may not answer.
-    const grant = autoDecision?.rule === "high-risk-command" ? undefined : standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
+    // A grant answers the class of operation the reader approved, not the
+    // concrete target. A high-risk command and every target/path decision Auto
+    // could not prove safe must ask again even when a grant exists.
+    const grant = autoDecision && AUTO_APPROVAL_GRANT_CANNOT_ANSWER.has(autoDecision.rule)
+      ? undefined
+      : standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
       && matchesResource(candidate.resource)
       && candidate.state === "active"
       && candidate.scope === "once"

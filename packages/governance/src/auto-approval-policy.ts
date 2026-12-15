@@ -41,6 +41,35 @@ export type AutoApprovalRule =
   | "wrapper-command"
   | "writes-or-runs";
 
+/**
+ * Decisions a standing grant may not answer.
+ *
+ * A grant records that the reader already approved this class of operation —
+ * `code` for the session workspace, a connector, a host. That is enough for a
+ * write or an unknown command inside the same class, which is why grants keep
+ * answering those. It cannot replace a decision about the concrete target:
+ * whether this path is inside the workspace, whether it is a sensitive
+ * credential path, whether a symlink or a glob can be resolved, whether an opaque wrapper
+ * hides the command, or whether the command was recorded in full. Those questions are about the object being
+ * touched, not about the class the reader once approved, so Auto must show the
+ * card again even when a grant exists.
+ */
+export const AUTO_APPROVAL_GRANT_CANNOT_ANSWER: ReadonlySet<AutoApprovalRule> = new Set([
+  "command-not-recorded",
+  "command-truncated",
+  "directory-search",
+  "follow-symlink",
+  "glob-path",
+  "high-risk-command",
+  "path-case-ambiguous",
+  "path-outside-workspace",
+  "path-unverified",
+  "recursive-hidden",
+  "sensitive-path",
+  "workspace-not-recorded",
+  "wrapper-command",
+]);
+
 export interface AutoApprovalDecision {
   outcome: AutoApprovalOutcome;
   /** One sentence, persisted on the authorization and shown by the client. */
@@ -125,6 +154,15 @@ function isPublicWebFetch(description: PermissionDescription | undefined): boole
 }
 
 function decideCode(input: AutoApprovalInput): AutoApprovalDecision {
+  // A language request names a known scientific-code execution but carries no
+  // command text; it is not a missing record. Keep it in the same ask class as
+  // Python so a grant for this workspace can still answer it, as it did before
+  // the target-decision rules became grant-proof.
+  if (input.description?.kind === "language") {
+    return /python/i.test(input.description.language)
+      ? ask("python-not-proven-read-only", "Auto cannot prove Python code is read-only, so it always asks.")
+      : ask("not-proven-read-only", "Auto cannot prove scientific code is read-only, so it always asks.");
+  }
   const source = commandOf(input.description);
   if (!source) return ask("command-not-recorded", "The command was not recorded with this request.");
   if (!input.workspaceRoot) return ask("workspace-not-recorded", "The session workspace was not recorded with this request.");
@@ -221,6 +259,10 @@ function decideShell(command: string, input: AutoApprovalInput): AutoApprovalDec
     return ask("high-risk-command", "The command matches a high-risk rule and always needs approval.");
   }
   if (WRITE_PROGRAMS.has(program)) {
+    // The grant may answer this class of write, but not a write whose target
+    // is outside the workspace or sensitive: check the operands first.
+    const target = checkTargetPaths(program, argv, input);
+    if (target) return target;
     return ask("writes-or-runs", "The command can change files or run another program.");
   }
   if (!READ_ONLY_PROGRAMS.has(program)) {
@@ -230,7 +272,16 @@ function decideShell(command: string, input: AutoApprovalInput): AutoApprovalDec
     return ask("not-proven-read-only", "The command is not on the read-only list.");
   }
   const flags = checkArguments(program, argv);
-  if (flags) return flags;
+  if (flags) {
+    // Some options turn a reader into a writer or an executor (`sed -i`,
+    // `find -delete`). The grant may answer the class, but a target outside
+    // the workspace still has to be proven before it does.
+    if (flags.rule === "writes-or-runs" && (PATH_PROGRAMS.has(program) || WRITE_PATH_PROGRAMS.has(program))) {
+      const target = checkTargetPaths(program, argv, input);
+      if (target) return target;
+    }
+    return flags;
+  }
   const path = checkPaths(program, argv, input);
   if (path) return path;
   return allow("read-only-command", "The command only reads files in the session workspace.");
@@ -355,6 +406,12 @@ function sedScriptIsPrint(args: string[]): boolean {
 }
 const PATH_PROGRAMS = new Set(["cat", "date", "df", "du", "file", "find", "grep", "head", "ls", "rg", "sed", "stat", "tail", "wc"]);
 
+/** Programs whose operands are targets of a write, not just inputs to read. */
+const WRITE_PATH_PROGRAMS = new Set([
+  "chmod", "chown", "cp", "install", "ln", "mkdir", "mv", "patch", "rm", "rmdir", "rsync", "scp",
+  "tee", "touch", "truncate",
+]);
+
 /** `--flag=value` options whose value is a file of patterns or ignore rules. */
 const PATH_VALUE_FLAGS = ["--exclude-from", "--file", "--ignore-file"];
 
@@ -415,6 +472,23 @@ function shortOptions(arg: string, valueFlags: ReadonlySet<string>): ShortOption
 const FIND_NON_PATH_PREDICATES = new Set([
   "-ilname", "-iname", "-ipath", "-iregex", "-lname", "-maxdepth", "-mindepth", "-name", "-path", "-regex", "-type",
 ]);
+
+/**
+ * Check the operands of a writer or an option that turns a reader into one.
+ * This is the same target question `checkPaths` asks for a read-only command,
+ * kept separate because these programs return `writes-or-runs` before the
+ * normal read-only path pass would run.
+ */
+function checkTargetPaths(program: string, argv: string[], input: AutoApprovalInput): AutoApprovalDecision | undefined {
+  for (const candidate of pathArguments(program, argv)) {
+    if (/[*?[]/.test(candidate)) {
+      return ask("glob-path", "The shell would expand this path after the policy looked at it.");
+    }
+    const decision = checkPath(candidate, input);
+    if (decision) return decision;
+  }
+  return undefined;
+}
 
 function checkPaths(program: string, argv: string[], input: AutoApprovalInput): AutoApprovalDecision | undefined {
   const recursive = checkRecursiveReader(program, argv);
