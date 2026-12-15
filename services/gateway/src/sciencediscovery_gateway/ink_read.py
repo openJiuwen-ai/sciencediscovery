@@ -14,9 +14,11 @@
 
 """Read handwriting, a sketch or an image once, with the `stevin_ink` library.
 
-One model call (`stevin_ink.read_items`, 1.1 or later): the model reads the
+One model call (`stevin_ink.read_items`, 1.2 or later): the model reads the
 picture and writes the reading and its items together, as Stevin's own page
 reads a selection of ink. The items are passed on only when the request asks.
+With a ``language``, the interface's, the model describes a drawing and writes
+the items in it; what is written is never translated.
 
 Not an MCP server: the API runs this module once per reading, the way it runs
 the paper worker, and reads one JSON object from its stdout.
@@ -27,7 +29,8 @@ the paper worker, and reads one JSON object from its stdout.
 The request on stdin::
 
     {"source": {"kind": "strokes", "strokes": [...]} | {"kind": "image", "path": "/abs/file.png"},
-     "profile": "mathematics", "items": false, "out_dir": "/abs/staging"}
+     "profile": "mathematics", "items": false, "language": "zh-CN" | "en" | null,
+     "out_dir": "/abs/staging"}
 
 The model is never chosen here and its key is never seen here. The API issues a
 grant pinned to one model and passes it in the environment, not in argv:
@@ -67,6 +70,8 @@ EXIT_REFUSED = 2
 EXIT_NOT_INSTALLED = 3
 NOT_INSTALLED = "Handwriting reading is not installed in this build: the stevin_ink library is missing from the gateway's Python environment."
 KINDS = ("expression", "group", "diagram")
+# The interface languages, by the name stevin-ink is told (its `language`).
+LANGUAGES = {"zh-CN": "Simplified Chinese", "en": "English"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 # The API stops the worker at 120 seconds; the worker gives up first, so that
 # the person reads why rather than a killed process.
@@ -161,6 +166,11 @@ async def read(request: dict[str, Any], ink: ModuleType, environ: dict[str, str]
         material = {"image": _image(str(_field(source, "path") or ""))}
     else:
         raise Refused("The source is either strokes or an image.")
+    language = request.get("language")
+    if language is not None and language not in LANGUAGES:
+        raise Refused(f"The language is one of {', '.join(LANGUAGES)}.")
+    if language is not None:
+        material["language"] = LANGUAGES[language]
     model = _model(ink, environ)
 
     found = await ink.read_items(model, profile=profile, **material)

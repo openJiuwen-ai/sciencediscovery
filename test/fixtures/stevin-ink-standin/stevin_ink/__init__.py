@@ -56,7 +56,7 @@ def _complete(model: Model, prompt: str, image: bytes) -> str:
     return payload["choices"][0]["message"]["content"]
 
 
-async def read_items(model: Model, *, profile, strokes=None, image=None):
+async def read_items(model: Model, *, profile, strokes=None, image=None, language=None):
     shown = image if image is not None else PIXEL
     what = f"{len(strokes)} strokes" if strokes is not None else "an image"
     text = await asyncio.to_thread(_complete, model, f"Read {what} as {profile.name}.", shown)

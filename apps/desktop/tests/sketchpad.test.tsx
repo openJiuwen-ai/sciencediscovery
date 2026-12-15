@@ -22,7 +22,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { InkReading, InkStatus, InkStroke, ModelProfile } from "@sciencediscovery/schema";
 
 import { defaultVisionModelId, visionModels } from "../src/api/ink.js";
-import { TEXT } from "../src/text.js";
+import { getLanguage, TEXT } from "../src/text.js";
 import { EN } from "../src/text/en.js";
 import { ZH } from "../src/text/zh.js";
 import { SketchPad, type SketchPadProps } from "../src/views/SketchPad.js";
@@ -105,8 +105,9 @@ test("strokes are read, the text can be corrected, and Insert hands over the tex
     const read = button(view, TEXT.sketch.read)!;
     assert.equal(read.props.disabled, false);
     await act(async () => { read.props.onClick(); });
+    // The interface language goes with every reading: the model describes a drawing in it.
     assert.deepEqual(fake.calls[1], {
-      body: { items: false, modelId: "v1", profile: "mathematics", source: { kind: "strokes", strokes: [STROKE] } },
+      body: { items: false, language: getLanguage(), modelId: "v1", profile: "mathematics", source: { kind: "strokes", strokes: [STROKE] } },
       path: "/api/sessions/session-1/ink/read",
     });
     const field = view.root.findByType("textarea");

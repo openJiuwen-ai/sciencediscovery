@@ -32,6 +32,13 @@ test("a request of strokes in Stevin's full shape passes", () => {
   assert.deepEqual(inkReadRequestIssues({ items: true, modelId: "m", profile: "mathematics", source: { kind: "workspace-file", path: "sketches/a.PNG" } }), []);
 });
 
+test("the language is one of the interface's", () => {
+  const source = { kind: "workspace-file", path: "a.png" };
+  assert.deepEqual(inkReadRequestIssues({ language: "zh-CN", modelId: "m", source }), []);
+  assert.deepEqual(inkReadRequestIssues({ language: "en", modelId: "m", source }), []);
+  assert.deepEqual(inkReadRequestIssues({ language: "Klingon", modelId: "m", source }), ["language is one of zh-CN, en."]);
+});
+
 test("nothing drawn, a missing model and short points are refused in a sentence", () => {
   assert.deepEqual(inkReadRequestIssues({ modelId: "m", source: { kind: "strokes", strokes: [] } }), ["There is nothing drawn to read."]);
   assert.match(inkReadRequestIssues({ source: { kind: "strokes", strokes: [stroke("s")] } })[0]!, /modelId/);
