@@ -81,6 +81,10 @@ test("a tool that writes or starts work asks by its own name, runs once and is n
   assert.equal(tools.row_request!.permission.resourceTemplate, "stevin:row_request.{verb}");
   assert.match(tools.row_request!.permission.summaryTemplate, /own model key and daily limit/);
   assert.match(tools.formalise!.permission.summaryTemplate, /own model key and daily limit/);
+  // A question is answered unasked and an accepted proof gets its breakdown: both cards name who pays.
+  assert.match(tools.row_write!.permission.summaryTemplate, /question.*own model key and daily limit/);
+  assert.match(tools.row_offer_proof!.permission.summaryTemplate, /breakdown.*own model key and daily limit/);
+  assert.match(source.manifest.prompt.caveats.join(" "), /question written with row_write.*row_offer_proof.*tell the user before starting/);
 });
 
 test("only the tools a task starts with are routed by keyword; the rest are found by name", () => {
