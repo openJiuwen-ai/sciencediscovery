@@ -1395,9 +1395,22 @@ test("a case keeps its conclusion, its citations and its index across export, im
   const cases = (id: string) => "/api/sessions/" + id + "/research-cases";
 
   const source = await project();
-  const session = source.firstSession.id;
-  await request(`/api/projects/${source.id}/research-package/import?sessionId=${session}`,
+  const sourceSession = source.firstSession.id;
+  await request(`/api/projects/${source.id}/research-package/import?sessionId=${sourceSession}`,
     { method: "POST", body: Buffer.from(researchHistoryFixture().bytes) });
+  // An import is a read-only snapshot, so the work happens in a writable copy —
+  // which is also the order a researcher follows.
+  const copyPath = `/api/sessions/${sourceSession}/research-continuations`;
+  const copied = await (await request(copyPath, post({ requestId: "copy-main" }))).json() as { id: string; entrySessionId?: string };
+  let session = copied.entrySessionId;
+  for (let attempt = 0; attempt < 200 && !session; attempt++) {
+    const current = await (await request(`${copyPath}/${copied.id}`)).json() as { state: string; entrySessionId?: string };
+    if (current.state === "ready") session = current.entrySessionId;
+    else if (current.state === "failed") break;
+    else await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(session, "the import must yield a writable Session");
+
   const artifacts = await (await request(`/api/sessions/${session}/artifacts`)).json() as Array<{ id: string }>;
   const versions = await (await request(`/api/sessions/${session}/artifacts/${artifacts[0]!.id}/versions`)).json() as Array<{ id: string }>;
   const versionId = versions[0]!.id;
