@@ -351,12 +351,14 @@ test("the index narrows recall and its absence never hides a case", async () => 
     const other = await publish(context, source.id, "value\n9");
     await saveResearchCase(store, cas, source.id, { ...caseInput(other.versionId), goal: "无关主题" });
 
-    // With the index populated, the narrowing pass runs and agrees with keywords.
+    // With the index populated, the result set is unchanged and the case is
+    // marked as known to the index.
     const index = new CaseIndexService(new FileCaseIndex(context.root));
     await index.index([{ scopeId, caseId: saved.version.content.hash,
       evidenceSignature: "sig", text: "清洗\ndeduplicate" }]);
     const narrowed = await recallCases(store, cas, source.id, { query: "清洗" }, index);
     assert.deepEqual(narrowed.hits.map((hit: { caseId: string }) => hit.caseId), [saved.version.content.hash]);
+    assert.equal((narrowed.hits[0] as { indexed?: boolean }).indexed, true);
     assert.equal(narrowed.degraded, undefined);
 
     // An empty index is not an empty answer: recall still reads the cases, so a
@@ -364,15 +366,16 @@ test("the index narrows recall and its absence never hides a case", async () => 
     const empty = new CaseIndexService(new FileCaseIndex(resolve(context.root, "cold")));
     const cold = await recallCases(store, cas, source.id, { query: "清洗" }, empty);
     assert.equal(cold.total, 1);
+    assert.equal((cold.hits[0] as { indexed?: boolean }).indexed, undefined);
 
     // A switched-off index is the same as no index at all.
     const off = new CaseIndexService(new DisabledCaseIndex("off"));
     assert.equal((await recallCases(store, cas, source.id, { query: "清洗" }, off)).total, 1);
 
-    // An index entry can never widen access: it names a case in another Project.
+    // A stale or hostile index entry cannot add a case to the answer.
+    const leaking = new CaseIndexService(new FileCaseIndex(resolve(context.root, "leak")));
     const elsewhere = await store.createProject("elsewhere");
     const foreign = await store.createSession(elsewhere.id, "foreign", {}, {}, { allowUnconfiguredModel: true });
-    const leaking = new CaseIndexService(new FileCaseIndex(resolve(context.root, "leak")));
     await leaking.index([{ scopeId: researchScopeId(store, foreign.id)!, caseId: saved.version.content.hash,
       evidenceSignature: "sig", text: "清洗" }]);
     assert.equal((await recallCases(store, cas, foreign.id, { query: "清洗" }, leaking)).total, 0);

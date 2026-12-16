@@ -189,14 +189,15 @@ export async function recallCases(store: SessionStore, cas: CasStore, sessionId:
   if (!Check(recallParams, input)) throw new SessionStoreHttpError("Invalid case query, conditions or limit (1–10)", 400);
   const terms = [...new Set(normalize(input.query).split(/\s+/u).filter(Boolean))];
   const scopeId = researchScopeId(store, sessionId);
-  // The index only narrows which cases to look at. A hit still goes through the
-  // same read and the same scope checks below, so an index entry can never widen
-  // access — and when it is off or broken this is undefined and every case is
-  // read, which is exactly the keyword path.
-  const candidates = index && scopeId
+  // The index is a hint, never a filter. It can rank the cases a query is about,
+  // but it cannot decide that a case is absent: a scope whose index is cold,
+  // empty, or behind the records would otherwise answer "nothing" while the case
+  // sits right there. So recall reads every readable case and uses the index only
+  // to remember which terms matched, falling back to its own scan for the rest.
+  const indexed = index && scopeId
     ? await index.search({ scopeId, terms, limit: Math.max(input.limit ?? 5, INDEX_CANDIDATE_FLOOR) })
     : undefined;
-  const candidateIds = candidates ? new Set(candidates.map((hit) => hit.caseId)) : undefined;
+  const indexedMatches = indexed ? new Map(indexed.map((hit) => [hit.caseId, hit.matches])) : undefined;
   const hits = [];
   const seen = new Set<string>();
   let unavailable = 0;
@@ -206,7 +207,6 @@ export async function recallCases(store: SessionStore, cas: CasStore, sessionId:
     const version = store.listArtifactVersions(sessionId, artifact.id).at(-1);
     if (!version || !store.artifactSharesResearchScope(sessionId, version.sessionId)) continue;
     if (seen.has(version.content.hash)) continue;
-    if (candidateIds && !candidateIds.has(version.content.hash)) continue;
     let card;
     try {
       card = await readCase(store, cas, sessionId, version);
@@ -221,9 +221,12 @@ export async function recallCases(store: SessionStore, cas: CasStore, sessionId:
     seen.add(card.caseId);
     if (input.conditions && normalize(card.conditions) !== normalize(input.conditions)) continue;
     const text = normalize([card.goal, card.conditions, card.action, card.outcome, card.limitations].join("\n"));
+    // The record itself decides whether this is a hit. The index can only confirm
+    // the terms it already saw, which keeps a stale index from inventing a match
+    // and a cold one from losing one.
     const matches = terms.filter((term) => text.includes(term));
     if (terms.length && !matches.length) continue;
-    hits.push({ ...card, matches });
+    hits.push({ ...card, matches, ...(indexedMatches?.has(card.caseId) ? { indexed: true } : {}) });
   }
   hits.sort((a, b) => b.matches.length - a.matches.length);
   const degraded = index?.unavailable;
@@ -232,12 +235,10 @@ export async function recallCases(store: SessionStore, cas: CasStore, sessionId:
 }
 
 /**
- * How many candidate ids a narrowing pass may return before the case scan.
+ * How many indexed hits recall asks for before it explains a page.
  *
- * The index answers "which cases match these terms", but conditions and evidence
- * checks still happen on the record, so a filter may drop some of them. Asking
- * for a few more than the page size keeps a small page from being emptied by that
- * second pass without turning the index into the authority on completeness.
+ * Only used to mark which returned cases the index already knew about; the
+ * result set comes from the records, so this bound never truncates an answer.
  */
 const INDEX_CANDIDATE_FLOOR = 50;
 
