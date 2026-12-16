@@ -46,9 +46,10 @@ async function fixture() {
 }
 
 /** Publish one readable version; the caller decides which Session owns it. */
+let published = 0;
 async function publish(context: Fixture, sessionId: string, content: string): Promise<ScientificArtifact & { versionId: string }> {
   const version = await context.store.createArtifactVersion({
-    sessionId, kind: "dataset", mediaType: "text/csv", logicalName: `samples-${content}.csv`,
+    sessionId, kind: "dataset", mediaType: "text/csv", logicalName: `samples-${published++}.csv`,
     content: await context.cas.put(content),
   });
   return { ...version.artifact, versionId: version.version.id };
