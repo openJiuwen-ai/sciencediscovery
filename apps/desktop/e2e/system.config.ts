@@ -16,6 +16,8 @@ export default defineConfig({
   ...(slice === "main" ? { testIgnore: Object.values(isolatedSpecs) } : {}),
   // Match the declared host capability; portable Chromium cases list each OS.
   grep: new RegExp(`@os:${process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform}(?:\\s|$)`),
+  // CI main uses four file-sharded processes with one isolated Swarm each.
+  // Keep each process serial so its worker-scoped product state is not shared.
   workers: 1,
   fullyParallel: false,
   projects: [{ name: "round2-system-chromium" }],

@@ -26,7 +26,7 @@ import { expect, test, type Product } from "./system-fixture.js";
 
 test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" } });
 test.beforeAll(verifySwarmRuntime);
-const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked", "@swarm:required"];
+const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@swarm:required"];
 const packageTitle = "Calibration package";
 const prompt = "Record the calibration observation before packaging it.";
 

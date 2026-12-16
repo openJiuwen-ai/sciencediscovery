@@ -31,9 +31,9 @@ import {
 import { sharedCacheEnv } from '../test/support/tagged/shared.mjs';
 import { SELF_HOSTED_FOUR_STACK_SHARDS, SELF_HOSTED_MOCKED_SHARDS, buildMockedMatrix } from './mocked-matrix.mjs';
 import { reconcileMocked } from './mocked-report.mjs';
-import { SELF_HOSTED_RUNNER, route } from './tier-policy.mjs';
+import { SELF_HOSTED_ARM64_RUNNER, SELF_HOSTED_HEAVY_RUNNER, SELF_HOSTED_PR_ARM64_RUNNER, SELF_HOSTED_PR_RUNNER, route } from './tier-policy.mjs';
 
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const workflow = readFileSync(join(repository, '.github/workflows/ci.yml'), 'utf8').replaceAll('\r\n', '\n');
 // Split from the newline before `jobs:` so the first job is kept even when no
@@ -67,13 +67,40 @@ const fiveShardPlan = () => createPlan([
   execution: { backend: 'jiuwenswarm' },
 });
 
-test('only merge_group with explicit toggle routes UT to self-hosted runners', () => {
-  const enabled = route('merge_group', 'pr', 'jiuwenswarm', null, 'linux-windows', {
-    selfHostedMergeQueue: true,
-  });
-  assert.equal(enabled.profile, 'merge');
-  assert.equal(enabled.self_hosted_merge_queue, true);
-  assert.deepEqual(JSON.parse(enabled.ut_runner), [...SELF_HOSTED_RUNNER]);
+test('merge_group policy supports x86_64 and ARM64 runner routing', () => {
+  const priorArch = process.env.CI_RUNNER_ARCH;
+  try {
+    process.env.CI_RUNNER_ARCH = 'X64';
+    const enabled = route('merge_group', 'pr', 'jiuwenswarm', null, 'linux-windows', { selfHostedMergeQueue: true });
+    assert.equal(enabled.profile, 'merge');
+    assert.equal(enabled.self_hosted_merge_queue, true);
+    assert.equal(enabled.target_arch, 'amd64');
+    assert.deepEqual(JSON.parse(enabled.ut_runner), [...SELF_HOSTED_HEAVY_RUNNER]);
+
+    process.env.CI_RUNNER_ARCH = 'ARM64';
+    const arm64 = route('merge_group', 'pr', 'jiuwenswarm', null, 'linux-windows', { selfHostedMergeQueue: true });
+    assert.equal(arm64.self_hosted_merge_queue, true);
+    assert.equal(arm64.target_arch, 'arm64');
+    assert.deepEqual(JSON.parse(arm64.ut_runner), [...SELF_HOSTED_ARM64_RUNNER]);
+
+    const trustedArmPr = route('pull_request', 'pr', 'jiuwenswarm', null, 'linux-windows', { trustedPr: true });
+    assert.equal(trustedArmPr.self_hosted_pr, true);
+    assert.equal(trustedArmPr.target_arch, 'arm64');
+    assert.deepEqual(JSON.parse(trustedArmPr.ut_runner), [...SELF_HOSTED_PR_ARM64_RUNNER]);
+    assert.deepEqual(JSON.parse(trustedArmPr.light_runner), [...SELF_HOSTED_PR_ARM64_RUNNER]);
+
+    process.env.CI_RUNNER_ARCH = 'X64';
+    const trustedX64Pr = route('pull_request', 'pr', 'jiuwenswarm', null, 'linux-windows', { trustedPr: true });
+    assert.equal(trustedX64Pr.target_arch, 'amd64');
+    assert.deepEqual(JSON.parse(trustedX64Pr.ut_runner), [...SELF_HOSTED_PR_RUNNER]);
+
+    const untrustedPr = route('pull_request', 'pr', 'jiuwenswarm', null, 'linux-windows');
+    assert.equal(untrustedPr.self_hosted_pr, false);
+    assert.equal(JSON.parse(untrustedPr.ut_runner), 'ubuntu-latest');
+  } finally {
+    if (priorArch === undefined) delete process.env.CI_RUNNER_ARCH;
+    else process.env.CI_RUNNER_ARCH = priorArch;
+  }
 
   const disabled = route('merge_group', 'pr', 'jiuwenswarm', null, 'linux-windows', {
     selfHostedMergeQueue: false,
@@ -85,7 +112,7 @@ test('only merge_group with explicit toggle routes UT to self-hosted runners', (
   assert.equal(defaultOff.self_hosted_merge_queue, false);
   assert.equal(JSON.parse(defaultOff.ut_runner), 'ubuntu-latest');
 
-  for (const event of ['pull_request', 'workflow_dispatch', 'workflow_call', 'schedule', 'push']) {
+  for (const event of ['workflow_dispatch', 'workflow_call', 'schedule', 'push']) {
     for (const profile of ['pr', 'merge', 'daily', 'release', 'package']) {
       const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows', {
         selfHostedMergeQueue: true,
@@ -107,12 +134,15 @@ test('mocked E2E matrix routes every mocked shard to self-hosted when enabled', 
   }
   assert.equal(HOSTED_MOCKED_LOCAL_CONCURRENCY, 2, 'a 4-vCPU hosted runner keeps two stacks per standard shard');
 
-  const routed = buildMockedMatrix(plan, { selfHostedMergeQueue: true });
+  const routed = buildMockedMatrix(plan, { selfHostedMergeQueue: true, runnerArch: 'X64' });
   assert.equal(routed.include.length, 5);
+  const armRouted = buildMockedMatrix(plan, { selfHostedMergeQueue: true, runnerArch: 'ARM64' });
   const byShard = Object.fromEntries(routed.include.map(entry => [entry.shard, entry]));
+  const armByShard = Object.fromEntries(armRouted.include.map(entry => [entry.shard, entry]));
   for (const shard of ['standard-config', 'standard-journeys', 'research', 'governed', 'literature']) {
     assert.ok(SELF_HOSTED_MOCKED_SHARDS.has(shard), shard);
-    assert.deepEqual(byShard[shard].runner, [...SELF_HOSTED_RUNNER], shard);
+    assert.deepEqual(byShard[shard].runner, [...SELF_HOSTED_HEAVY_RUNNER], shard);
+    assert.deepEqual(armByShard[shard].runner, [...SELF_HOSTED_ARM64_RUNNER], shard);
     assert.equal(byShard[shard].self_hosted, true, shard);
     const expected = !PARALLEL_MOCKED_SHARDS.has(shard) ? 1
       : SELF_HOSTED_FOUR_STACK_SHARDS.has(shard) ? SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY : HOSTED_MOCKED_LOCAL_CONCURRENCY;
@@ -134,7 +164,7 @@ test('tier-policy and mocked-matrix CLIs propagate CI_SELF_HOSTED_MERGE_QUEUE ac
   const eventPath = join(root, 'event.json');
   writeFileSync(eventPath, JSON.stringify({}));
   for (const [name, eventName, flag, expectedSelfHosted, expectedUtRunner] of [
-    ['mg-on', 'merge_group', 'true', 'true', JSON.stringify(SELF_HOSTED_RUNNER)],
+    ['mg-on', 'merge_group', 'true', 'true', JSON.stringify(SELF_HOSTED_HEAVY_RUNNER)],
     ['mg-off', 'merge_group', 'false', 'false', '"ubuntu-latest"'],
     ['dispatch-on', 'workflow_dispatch', 'true', 'false', '"ubuntu-latest"'],
   ]) {
@@ -150,19 +180,22 @@ test('tier-policy and mocked-matrix CLIs propagate CI_SELF_HOSTED_MERGE_QUEUE ac
         CI_REQUESTED_PROFILE: 'merge',
         CI_DIFF_ENABLED: 'false',
         CI_SELF_HOSTED_MERGE_QUEUE: flag,
+        CI_RUNNER_ARCH: 'X64',
       },
     });
     assert.equal(result.status, 0, result.stderr);
     const text = readFileSync(out, 'utf8');
     assert.match(text, new RegExp(`^self_hosted_merge_queue=${expectedSelfHosted}$`, 'm'));
     assert.ok(text.includes(`ut_runner=${expectedUtRunner}\n`), text);
+    assert.match(text, /^target_arch=amd64$/m);
   }
 
   const planPath = join(root, 'plan.json');
   writeFileSync(planPath, JSON.stringify(fiveShardPlan()));
-  for (const [name, flag, expectedSelfHosted] of [
-    ['matrix-on', 'true', 5],
-    ['matrix-off', 'false', 0],
+  for (const [name, flag, runnerArch, expectedRunner] of [
+    ['matrix-x64', 'true', 'X64', JSON.stringify(SELF_HOSTED_HEAVY_RUNNER)],
+    ['matrix-arm64', 'true', 'ARM64', JSON.stringify(SELF_HOSTED_ARM64_RUNNER)],
+    ['matrix-off', 'false', 'X64', '"ubuntu-latest"'],
   ]) {
     const out = join(root, `${name}.out`);
     const result = spawnSync(process.execPath, [join(repository, '.ci/mocked-matrix.mjs'), planPath], {
@@ -172,22 +205,26 @@ test('tier-policy and mocked-matrix CLIs propagate CI_SELF_HOSTED_MERGE_QUEUE ac
         ...process.env,
         GITHUB_OUTPUT: out,
         CI_SELF_HOSTED_MERGE_QUEUE: flag,
+        CI_RUNNER_ARCH: runnerArch,
       },
     });
     assert.equal(result.status, 0, result.stderr);
     const line = readFileSync(out, 'utf8').trim();
     assert.ok(line.startsWith('matrix='), line);
     const matrix = JSON.parse(line.slice('matrix='.length));
-    assert.equal(matrix.include.filter(entry => entry.self_hosted).length, expectedSelfHosted);
+    assert.equal(matrix.include.filter(entry => entry.self_hosted).length, flag === 'true' ? 5 : 0);
+    for (const entry of matrix.include.filter(item => item.self_hosted)) assert.deepEqual(entry.runner, JSON.parse(expectedRunner));
   }
 });
 
 test('ci.yml wires merge-queue self-hosted routing, cache toggles and idempotent bwrap check', () => {
   assert.match(jobs.policy, /self_hosted_merge_queue: \$\{\{ steps\.policy\.outputs\.self_hosted_merge_queue \}\}/);
   assert.match(jobs.policy, /ut_runner: \$\{\{ steps\.policy\.outputs\.ut_runner \}\}/);
+  assert.match(jobs.policy, /target_arch: \$\{\{ steps\.policy\.outputs\.target_arch \}\}/);
   assert.match(jobs.policy, /CI_SELF_HOSTED_MERGE_QUEUE: \$\{\{ vars\.CI_SELF_HOSTED_MERGE_QUEUE \}\}/);
 
   assert.match(jobs['e2e-plan'], /CI_SELF_HOSTED_MERGE_QUEUE: \$\{\{ needs\.policy\.outputs\.self_hosted_merge_queue \}\}/);
+  assert.match(jobs['e2e-plan'], /--target-arch "\$CI_TARGET_ARCH"/);
   assert.doesNotMatch(jobs['e2e-plan'], /vars\.CI_SELF_HOSTED_MERGE_QUEUE/);
 
   assert.match(jobs.ut, /runs-on: \$\{\{ fromJSON\(needs\.policy\.outputs\.ut_runner\) \}\}/);
@@ -254,7 +291,7 @@ test('merge-queue L3 workers use the heavy self-hosted pool only with both toggl
     const block = realJobs[name];
     const runsOn = block.match(/^    runs-on: \$\{\{ (.+) \}\}$/m)[1];
     const selfHosted = block.match(/^      CI_SELF_HOSTED: \$\{\{ (.+) \}\}$/m)[1];
-    assert.deepEqual(evaluate(runsOn, both), [...SELF_HOSTED_RUNNER], name);
+    assert.deepEqual(evaluate(runsOn, both), [...SELF_HOSTED_HEAVY_RUNNER], name);
     assert.equal(evaluate(selfHosted, both), true, name);
     for (const routing of hostedCases) {
       assert.equal(evaluate(runsOn, routing), 'ubuntu-latest', `${name} ${JSON.stringify(routing)}`);

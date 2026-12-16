@@ -10,6 +10,9 @@ import { createPlan } from '../test/support/tagged/plan.mjs';
 import { SELF_HOSTED_MOCKED_SHARDS, buildMockedMatrix } from './mocked-matrix.mjs';
 import {
   SELF_HOSTED_LIGHT_RUNNER,
+  SELF_HOSTED_PR_ARM64_RUNNER,
+  SELF_HOSTED_PR_POLICY_RUNNER,
+  SELF_HOSTED_HEAVY_RUNNER,
   SELF_HOSTED_PR_RUNNER,
   SELF_HOSTED_RUNNER,
   pullRequestTrust,
@@ -17,7 +20,7 @@ import {
   routingOptions,
 } from './tier-policy.mjs';
 
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const workflowsDir = join(repository, '.github/workflows');
 const readWorkflow = name => readFileSync(join(workflowsDir, name), 'utf8').replaceAll('\r\n', '\n');
@@ -45,7 +48,8 @@ const policyFor = (event, { trusted = true, mergeQueue = false } = {}) =>
 // Evaluates a workflow expression against the outputs the policy job would write.
 const evaluate = (expression, { event = 'pull_request', policy, failed = false, matrix = {}, vars = {} }) =>
   runInNewContext(expression, {
-    github: { event_name: event },
+    github: { event_name: event, actor: policy.self_hosted_pr ? 'alice' : 'mallory', event: prEvent() },
+    contains: (items, value) => items.includes(value),
     vars,
     matrix,
     needs: {
@@ -85,10 +89,13 @@ test('routingOptions reads CI_SELF_HOSTED_MERGE_QUEUE and GITHUB_ACTOR', () => {
   const env = { GITHUB_ACTOR: 'alice' };
   assert.deepEqual(
     { ...routingOptions(env, prEvent()), trustReason: undefined },
-    { selfHostedMergeQueue: false, trustedPr: true, trustReason: undefined, signMacos: false },
+    { selfHostedMergeQueue: false, selfHostedManual: false, trustedPr: true, trustReason: undefined, signMacos: false },
   );
   assert.equal(routingOptions({ GITHUB_ACTOR: 'mallory' }, prEvent()).trustedPr, false);
   assert.equal(routingOptions({ CI_SELF_HOSTED_MERGE_QUEUE: 'true' }, {}).selfHostedMergeQueue, true);
+  // A manual run joins a pool only when the repository opts in.
+  assert.equal(routingOptions({ CI_SELF_HOSTED_MANUAL: 'true' }, {}).selfHostedManual, true);
+  assert.equal(routingOptions({ CI_SELF_HOSTED_MANUAL: 'false' }, {}).selfHostedManual, false);
   // The signed-chain request arrives as an env var from ci.yml's policy job.
   assert.equal(routingOptions({ CI_REQUESTED_MACOS_SIGN: 'true' }, prEvent()).signMacos, true);
   assert.equal(routingOptions({ CI_REQUESTED_MACOS_SIGN: 'false' }, prEvent()).signMacos, false);
@@ -116,6 +123,45 @@ test('a trusted pull request uses the self-hosted pool without a repo variable',
   assert.equal(route('pull_request').self_hosted_pr, false);
 });
 
+test('the architecture sampled by the policy job pins the PR pool, its target and the mocked matrix', () => {
+  const priorArch = process.env.CI_RUNNER_ARCH;
+  try {
+    process.env.CI_RUNNER_ARCH = 'ARM64';
+    const arm = policyFor('pull_request');
+    assert.equal(arm.self_hosted_pr, true);
+    assert.equal(arm.target_arch, 'arm64');
+    for (const key of ['ut_runner', 'light_runner']) {
+      assert.deepEqual(JSON.parse(arm[key]), [...SELF_HOSTED_PR_ARM64_RUNNER], key);
+    }
+    // The policy job samples the shared pool, so it never pins an architecture.
+    assert.deepEqual(evaluate(runsOf(ci.policy), { policy: arm }), [...SELF_HOSTED_PR_POLICY_RUNNER]);
+
+    const plan = createPlan([{
+      id: 'fresh', source: 'test/fresh.spec.ts', sourceHash: 'a'.repeat(64), runner: 'playwright',
+      tags: ['category:e2e', 'os:linux', 'arch:amd64', 'arch:arm64', 'model:mock', 'isolation:fresh'],
+    }], {
+      revision: 'candidate', profile: 'pr', targets: [{ os: 'linux', arch: 'arm64' }],
+      execution: { backend: 'jiuwenswarm' },
+    });
+    const matrix = buildMockedMatrix(plan, { selfHostedPr: true, runnerArch: 'ARM64' });
+    assert.ok(matrix.include.length > 0);
+    for (const entry of matrix.include) {
+      assert.deepEqual(entry.runner, [...SELF_HOSTED_PR_ARM64_RUNNER], entry.shard);
+      assert.equal(entry.target_arch, 'arm64', entry.shard);
+    }
+
+    process.env.CI_RUNNER_ARCH = 'X64';
+    const x64 = policyFor('pull_request');
+    assert.equal(x64.target_arch, 'amd64');
+    for (const key of ['ut_runner', 'light_runner']) {
+      assert.deepEqual(JSON.parse(x64[key]), [...SELF_HOSTED_PR_RUNNER], key);
+    }
+  } finally {
+    if (priorArch === undefined) delete process.env.CI_RUNNER_ARCH;
+    else process.env.CI_RUNNER_ARCH = priorArch;
+  }
+});
+
 test('trustedPr never routes other events, and the merge queue keeps its own pools', () => {
   for (const event of ['workflow_dispatch', 'workflow_call', 'schedule', 'push']) {
     for (const profile of ['pr', 'merge', 'daily', 'release', 'package']) {
@@ -132,7 +178,7 @@ test('trustedPr never routes other events, and the merge queue keeps its own poo
   const queue = policyFor('merge_group', { mergeQueue: true });
   assert.equal(queue.self_hosted_pr, false);
   assert.equal(queue.self_hosted, true);
-  assert.deepEqual(JSON.parse(queue.ut_runner), [...SELF_HOSTED_RUNNER]);
+  assert.deepEqual(JSON.parse(queue.ut_runner), [...SELF_HOSTED_HEAVY_RUNNER]);
   assert.deepEqual(JSON.parse(queue.light_runner), [...SELF_HOSTED_LIGHT_RUNNER]);
   // The PR pool shares no pool label with either merge-queue pool, so a PR
   // runner can never pick up a merge-queue job or the other way round.
@@ -171,18 +217,19 @@ test('mocked E2E shards of a trusted pull request run on the PR pool', () => {
   }
   // The merge-queue pool wins if both were ever set.
   for (const entry of buildMockedMatrix(plan, { selfHostedMergeQueue: true, selfHostedPr: true }).include) {
-    assert.deepEqual(entry.runner, [...SELF_HOSTED_RUNNER], entry.shard);
+    assert.deepEqual(entry.runner, [...SELF_HOSTED_HEAVY_RUNNER], entry.shard);
   }
 });
 
-test('ci.yml routes trusted PR jobs to the PR pool and keeps the routing decision GitHub-hosted', () => {
+test('ci.yml routes trusted PR jobs to the PR pool after sampling the shared runner pool', () => {
   const trusted = policyFor('pull_request');
   const untrusted = policyFor('pull_request', { trusted: false });
   const pool = [...SELF_HOSTED_PR_RUNNER];
 
-  // The policy job decides; for a pull request it never runs on a self-hosted runner.
+  // Only a trusted PR can sample the shared runner pool.
   const policyRuns = runsOf(ci.policy);
-  assert.equal(evaluate(policyRuns, { policy: trusted }), 'ubuntu-latest');
+  assert.deepEqual(evaluate(policyRuns, { policy: trusted }), [...SELF_HOSTED_PR_POLICY_RUNNER]);
+  assert.equal(evaluate(policyRuns, { policy: untrusted }), 'ubuntu-latest');
   assert.doesNotMatch(ci.policy, /CI_SELF_HOSTED_PR/);
   for (const output of ['self_hosted_pr', 'self_hosted', 'light_runner']) {
     assert.match(ci.policy, new RegExp(`${output}: \\$\\{\\{ steps\\.policy\\.outputs\\.${output} \\}\\}`), output);
@@ -220,7 +267,7 @@ test('binary, Docker and desktop installers never leave GitHub-hosted runners', 
 test('no credentialed job or other workflow can reach the PR pool', () => {
   // Pool labels are produced by tier-policy.mjs only.
   for (const file of readdirSync(workflowsDir).filter(name => name.endsWith('.yml'))) {
-    assert.doesNotMatch(readWorkflow(file), /sciencediscovery-pr/, file);
+    if (file !== 'ci.yml') assert.doesNotMatch(readWorkflow(file), /sciencediscovery-pr/, file);
   }
   // The real (credentialed) suite has no PR routing at all.
   assert.doesNotMatch(readWorkflow('real-e2e.yml'), /self_hosted_pr|CI_SELF_HOSTED_PR|light_runner|ut_runner/);

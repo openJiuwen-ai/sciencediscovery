@@ -27,7 +27,7 @@ import { artifactTree, cleanupJourney, createProjectAndSession, openProjectSessi
  * Credentials: E2E_API_TOKEN only; model token is a local fixture value.
  * CostSideEffects: No billable API calls; temporary project and model removed in finally.
  */
-test("Swarm child tool failure recovers and parent delivers report", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, testInfo) => {
+test("Swarm child tool failure recovers and parent delivers report", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@arch:arm64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, testInfo) => {
   requireTaskDelegation("BLOCKED: requires backend task delegation (E2E_SWARM_TASK=1 or Hyperbot E2E_TASK_DELEGATION=1)");
   test.setTimeout(240_000);
   journey.scenario({ goal: "Recover from a child tool error without losing the parent research run",

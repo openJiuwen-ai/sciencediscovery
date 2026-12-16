@@ -75,7 +75,7 @@ test.afterAll(async () => {
 });
 
 test.describe("Rubric scoring on a real model", {
-  tag: ["@category:e2e", "@os:linux", "@arch:amd64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
+  tag: ["@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
 }, () => {
   /**
    * E2E-META

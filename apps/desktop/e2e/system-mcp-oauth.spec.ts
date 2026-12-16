@@ -18,7 +18,7 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { test, expect } from "./system-fixture.js";
 
-test("R2-APPC-065 local OAuth grants test the right server once and cancelled late exchanges cannot revive authorization", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APPC-065" }, { type: "boundary_fixture", description: "Real local authorization server, PKCE/token exchange and MCP transport; public production API responses are not replaced." }] }, async ({ page, product, openSettings }) => {
+test("R2-APPC-065 local OAuth grants test the right server once and cancelled late exchanges cannot revive authorization", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APPC-065" }, { type: "boundary_fixture", description: "Real local authorization server, PKCE/token exchange and MCP transport; public production API responses are not replaced." }] }, async ({ page, product, openSettings }) => {
   const { startOAuthFixture } = await import(pathToFileURL(resolve("test/fixtures/mcp-oauth.mjs")).href);
   const provider = await startOAuthFixture();
   const providerRoute = `${provider.origin}/**`;

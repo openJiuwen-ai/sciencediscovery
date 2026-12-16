@@ -26,7 +26,7 @@ import { researchModel } from "./helpers/research-model.ts";
  * CostSideEffects: Temporary local project and files only.
  */
 test("AR-01 child edits a fixed artifact version without copying its text", {
-  tag: ["@mocked", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap", "@fixture:research"],
+  tag: ["@mocked", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap", "@fixture:research"],
 }, async ({ page, journey }, info) => {
   requireTaskDelegation("requires native task delegation (Swarm or Hyperbot)");
   test.setTimeout(180_000);

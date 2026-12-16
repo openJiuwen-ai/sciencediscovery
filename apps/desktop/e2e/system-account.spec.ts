@@ -66,7 +66,7 @@ const test = base.extend<{ accountService: { calls: string[]; failedDelete: bool
     try { await use(state); } finally { await page.unroute("**/owned-accounts/**"); server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
   },
 });
-const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 
 async function openAccount(page: Page) {
   await page.locator(".rail-user").click(); await expect(page.locator(".account-page")).toBeVisible();

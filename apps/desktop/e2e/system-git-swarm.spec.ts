@@ -25,7 +25,7 @@ import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test as base } from "./git-protocol-fixture.js";
 import type { Product } from "./system-fixture.js";
 
-const tags = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tags = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 
 const test = base.extend({
   productEnvironment: [async ({ git }, use) => {

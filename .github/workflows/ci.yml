@@ -119,8 +119,10 @@ jobs:
   # Routing must survive a failing L1 check so L4/L5 can still collect real evidence.
   policy:
     name: Select CI policy
-    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
-    timeout-minutes: 5
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) && github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login && github.actor == github.event.pull_request.user.login && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'pr' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'merge' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || '"ubuntu-latest"') }}
+    # A cold self-hosted runner must download and cache the pinned Node runtime
+    # before policy can run; allow time for the release asset on either architecture.
+    timeout-minutes: 15
     outputs:
       profile: ${{ steps.policy.outputs.profile }}
       backend: ${{ steps.policy.outputs.backend }}
@@ -148,6 +150,7 @@ jobs:
       self_hosted: ${{ steps.policy.outputs.self_hosted }}
       ut_runner: ${{ steps.policy.outputs.ut_runner }}
       light_runner: ${{ steps.policy.outputs.light_runner }}
+      target_arch: ${{ steps.policy.outputs.target_arch }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -162,6 +165,8 @@ jobs:
           CI_REQUESTED_MACOS_SIGN: ${{ inputs['macos-signed'] }}
           CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'hyperbot' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
+          CI_SELF_HOSTED_MANUAL: ${{ vars.CI_SELF_HOSTED_MANUAL }}
+          CI_RUNNER_ARCH: ${{ runner.arch }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
           CI_DIFF_ENABLED: ${{ !contains(toJSON(inputs), '"profile"') }}
@@ -185,7 +190,8 @@ jobs:
         if: ${{ needs.policy.outputs.docs_only != 'true' }}
         env:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
-        run: pnpm ci:l1
+          CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
+        run: pnpm ci:l1 -- --target-arch "$CI_TARGET_ARCH"
       - name: Enforce changed-path test evidence
         if: ${{ needs.policy.outputs.docs_only != 'true' }}
         env:
@@ -235,6 +241,7 @@ jobs:
       CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
       CI_SELF_HOSTED_MERGE_QUEUE: ${{ needs.policy.outputs.self_hosted_merge_queue }}
       CI_SELF_HOSTED_PR: ${{ needs.policy.outputs.self_hosted_pr }}
+      CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -245,8 +252,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
-      - run: node test/support/tagged/shared.mjs list --profile "$CI_PROFILE" --slice e2e --output .ci-mocked-plan
+      - run: node test/support/tagged/shared.mjs list --profile "$CI_PROFILE" --slice e2e --target-arch "$CI_TARGET_ARCH" --output .ci-mocked-plan
       - id: matrix
+        env:
+          CI_RUNNER_ARCH: ${{ runner.arch }}
         run: node .ci/mocked-matrix.mjs .ci-mocked-plan/plan.json
       - uses: actions/upload-artifact@v4
         if: always()
@@ -336,6 +345,8 @@ jobs:
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 60
+    env:
+      CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
     steps:
       - uses: actions/checkout@v4
 
@@ -395,7 +406,7 @@ jobs:
         env:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-runtime
-        run: pnpm ci:ut -- --profile ${{ needs.policy.outputs.profile }} ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
+        run: pnpm ci:ut -- --profile ${{ needs.policy.outputs.profile }} --target-arch "${{ needs.policy.outputs.target_arch }}" ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
 
       - name: Verify release plan stability
         if: ${{ success() && needs.policy.outputs.profile == 'release' }}
@@ -554,12 +565,13 @@ jobs:
     needs: [policy, l1]
     name: ST
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    # Same pool as UT: self-hosted only for opted-in merge_group runs and
-    # trusted pull requests (see pullRequestTrust in .ci/tier-policy.mjs).
+    # Same selected architecture as UT for opted-in self-hosted runs.
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
-    # Swarm-required STs share one adapter and run serially; scheduled and
-    # manual full plans run the full serial Swarm ST suite.
+    # Swarm-required STs each hold one JiuwenSwarm instance of their own, so
+    # they run concurrently; scheduled and manual full plans run the full suite.
     timeout-minutes: 90
+    env:
+      CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
     steps:
       - uses: actions/checkout@v4
 
@@ -617,6 +629,7 @@ jobs:
       # the loop executes, exactly as it does for UT.
       - name: Run ST
         env:
+          CI_ST_WORKERS: ${{ needs.policy.outputs.self_hosted == 'true' && '6' || '2' }}
           CI_ST_PATHS: ${{ needs.policy.outputs.st_paths }}
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-runtime
@@ -629,7 +642,7 @@ jobs:
           # and a slower read now fails in seconds with one readable line
           # instead of being killed by the journey's own 300 s cap (#1026).
           BINARY_DOWNLOAD_MIN_BYTES_PER_SECOND: "131072"
-        run: pnpm ci:st -- --profile ${{ needs.policy.outputs.profile }} ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
+        run: pnpm ci:st -- --profile ${{ needs.policy.outputs.profile }} --target-arch "${{ needs.policy.outputs.target_arch }}" ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
 
       - name: Report the shared plan
         if: always()
@@ -677,6 +690,7 @@ jobs:
       CI_WEB_UI_ST_SPECS: ${{ needs.policy.outputs.web_ui_st_specs }}
       CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
       CI_E2E_LOCAL_CONCURRENCY: ${{ matrix.local_concurrency }}
+      CI_TARGET_ARCH: ${{ matrix.target_arch }}
       SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime-e2e/hyperbot-home
       SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime-e2e/hyperbot-home/.venv/bin/python
     runs-on: ${{ matrix.runner }}
@@ -771,7 +785,7 @@ jobs:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-e2e
           E2E_COMMIT_SHA: ${{ github.sha }}
-        run: pnpm ci:e2e -- --profile ${{ needs.policy.outputs.profile }} --shard ${{ matrix.shard }}
+        run: pnpm ci:e2e -- --profile ${{ needs.policy.outputs.profile }} --target-arch "$CI_TARGET_ARCH" --shard ${{ matrix.shard }}
 
       - name: Hyperbot direct execution and recovery
         if: ${{ needs.policy.outputs.backend == 'hyperbot' && matrix.shard == 'governed' }}
@@ -826,9 +840,10 @@ jobs:
     name: ${{ matrix.name }}
     needs: [policy, l1]
     if: ${{ success() && needs.policy.outputs.st_suites != '[]' && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 45
     env:
+      CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
       SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
     strategy:
       fail-fast: false
@@ -840,11 +855,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
       - uses: astral-sh/setup-uv@v6
         if: matrix.suite == 'api-reviewer'
         with:
-          enable-cache: true
+          enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
+      - name: Use local JiuwenSwarm cache
+        if: ${{ needs.policy.outputs.self_hosted == 'true' && matrix.suite == 'api-reviewer' }}
+        env:
+          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+        run: bash .ci/use-local-swarm-cache.sh
       - run: pnpm install --frozen-lockfile
       - name: Provision Bubblewrap for the Runner suite
         if: matrix.suite == 'agent-runner'
@@ -967,7 +987,7 @@ jobs:
     name: Desktop System Chromium ST (${{ matrix.slice }})
     needs: [policy, l1]
     if: ${{ success() && needs.policy.outputs.desktop_system != '[]' && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -975,6 +995,7 @@ jobs:
         include: ${{ fromJSON(needs.policy.outputs.desktop_system) }}
     env:
       CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
+      CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
       SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
     steps:
       - uses: actions/checkout@v4
@@ -982,10 +1003,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: true
+          enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
+      - name: Use local JiuwenSwarm cache
+        if: ${{ needs.policy.outputs.self_hosted == 'true' }}
+        env:
+          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+        run: bash .ci/use-local-swarm-cache.sh
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: node test/sync-e2e.mjs --write
@@ -998,18 +1024,25 @@ jobs:
         run: uv sync --project services/evolve --locked --extra candidates
       - name: Provision Desktop browser and Runner fixtures
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends bubblewrap xvfb xauth openbox
+          if [[ "${{ needs.policy.outputs.self_hosted }}" != 'true' ]]; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap xvfb xauth openbox
+          fi
+          for dependency in bwrap xvfb-run xauth openbox; do
+            command -v "$dependency" >/dev/null || { echo "Missing Desktop fixture dependency: $dependency" >&2; exit 1; }
+          done
           if ! bwrap --ro-bind / / --dev /dev true; then
-            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
             bwrap --ro-bind / / --dev /dev true
           fi
-          .e2e/node_modules/.bin/playwright install --with-deps chromium
-          node scripts/fetch-managed-micromamba.mjs --arch x64 --output "$RUNNER_TEMP/st-micromamba"
+          .e2e/node_modules/.bin/playwright install ${{ needs.policy.outputs.self_hosted != 'true' && '--with-deps' || '' }} chromium
+          node scripts/fetch-managed-micromamba.mjs --arch ${{ needs.policy.outputs.target_arch == 'arm64' && 'arm64' || 'x64' }} --output "$RUNNER_TEMP/st-micromamba"
       - name: Run Desktop System Chromium ST
         env:
           ROUND2_MICROMAMBA: ${{ runner.temp }}/st-micromamba
           CI_DESKTOP_SYSTEM_SLICE: ${{ matrix.slice }}
+          CI_DESKTOP_SYSTEM_CONCURRENCY: ${{ matrix.slice == 'main' && needs.policy.outputs.self_hosted == 'true' && '4' || '1' }}
+          CI_RUNTIME_DIR: ${{ runner.temp }}/desktop-system
           CI_DESKTOP_SPECS: ${{ matrix.specs }}
         run: node .ci/run-desktop-e2e.mjs round2-system
       - name: Upload Desktop System Chromium evidence
@@ -2450,7 +2483,7 @@ jobs:
           pattern: mocked-e2e-results-*
           path: .ci-mocked-results
       - uses: actions/download-artifact@v4
-        if: ${{ always() && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
+        if: ${{ always() && needs.policy.result == 'success' && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
         with:
           name: desktop-mocked-results
           path: .ci-results/desktop-evidence
@@ -2463,7 +2496,7 @@ jobs:
           mkdir -p .ci-results
           node .ci/combination-browser-evidence.mjs .ci-mocked-plan/plan.json .ci-results/e2e/tagged/summary.json > .ci-results/combination-browser-evidence.json
       - name: Reconcile Desktop UI-ST and mocked results
-        if: ${{ always() && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
+        if: ${{ always() && needs.policy.result == 'success' && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
         env:
           CI_DESKTOP_UI_ST: ${{ needs.policy.outputs.desktop_ui_st }}
           CI_DESKTOP_SPECS: ${{ needs.policy.outputs.desktop_specs }}

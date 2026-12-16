@@ -8,7 +8,6 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { TestContext } from "node:test";
 import type { ManagedExecution, PermissionEpoch, ShellExecutionRequest } from "../../packages/schema/src/index.js";
 import type { RunnerConfig } from "../../services/runner/src/server.js";
 import { createExecutionSignature, EXECUTION_SIGNATURE_HEADER, EXECUTION_TIMESTAMP_HEADER } from "../../services/runner/src/request-auth.js";
@@ -40,8 +39,8 @@ export async function observe<T>(read: () => Promise<T>, accept: (value: T) => b
 }
 
 /** A separate production Runner, with actual SQLite/CAS and OS sandbox children. */
-export async function runnerProcess(context: TestContext, overrides: Partial<RunnerConfig> = {}, existingRoot?: string,
-  prepare?: (root: string) => Promise<Partial<RunnerConfig>>, processEnv: NodeJS.ProcessEnv = {}) {
+export async function runnerProcess(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<RunnerConfig> = {}, existingRoot?: string,
+  prepare?: (root: string) => Promise<Partial<RunnerConfig>>, processEnv: NodeJS.ProcessEnv = {}, { requireGracefulShutdown = false } = {}) {
   const root = existingRoot ?? await mkdtemp(resolve(tmpdir(), "sd-runner-system-"));
   const workspace = resolve(root, "projects", "project", "sessions", executionOwner.sessionId, "workspace");
   await mkdir(workspace, { recursive: true });
@@ -53,7 +52,7 @@ export async function runnerProcess(context: TestContext, overrides: Partial<Run
 const server = await startRunnerServer(JSON.parse(process.argv[1]));
 if(process.env.SD_ST_RECORD_HTTP==='1')server.on('request',request=>console.log('OBSERVED_ROUTE='+request.url));
 console.log('RUNNER_ORIGIN=' + 'http://127.0.0.1:' + server.address().port);
-for (const signal of ['SIGTERM','SIGINT']) process.once(signal, () => { server.close(); server.closeAllConnections(); });`;
+${requireGracefulShutdown ? "" : "for (const signal of ['SIGTERM','SIGINT']) process.once(signal, () => { server.close(); server.closeAllConnections(); });"}`;
   const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", source, JSON.stringify(configuration)],
     { cwd: repository, env: { ...process.env, ...processEnv }, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
@@ -65,11 +64,18 @@ for (const signal of ['SIGTERM','SIGINT']) process.once(signal, () => { server.c
     if (stopped) return;
     if (signal !== "SIGKILL") for (const cleanup of beforeStop) await cleanup();
     stopped = true;
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    const exit = once(child, "exit");
-    child.kill(signal);
-    const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
-    try { await exit; } finally { clearTimeout(timer); }
+    if (child.exitCode === null && child.signalCode === null) {
+      const exit = once(child, "exit");
+      child.kill(signal);
+      // The service has its own 8s shutdown deadline. Allow it to report
+      // whether shutdown completed before resorting to a forced kill.
+      const timer = setTimeout(() => child.kill("SIGKILL"), requireGracefulShutdown ? 12_000 : 5_000);
+      try { await exit; } finally { clearTimeout(timer); }
+    }
+    if (requireGracefulShutdown) {
+      assert.equal(child.signalCode, null, `Runner shutdown was interrupted: ${output}`);
+      assert.equal(child.exitCode, 0, `Runner did not complete shutdown: ${output}`);
+    }
   };
   context.after(async () => { await stop(); if (!existingRoot) await rm(root, { recursive: true, force: true }); });
   await observe(async () => output, text => text.includes("RUNNER_ORIGIN=") || child.exitCode !== null,

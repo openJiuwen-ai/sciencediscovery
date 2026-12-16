@@ -10,7 +10,7 @@ import { compileSelector, normalizeTags } from '../test/support/tagged/tags.mjs'
 import { createPlan } from '../test/support/tagged/plan.mjs';
 import { preflight } from '../test/support/tagged/environment.mjs';
 import { planGrep } from '../test/support/tagged/playwright-selection.mjs';
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 
 test('Swarm UT defaults to platform task delegation and preserves an explicit native override', () => {
   const source = readFileSync(new URL('../scripts/with-jiuwenswarm.sh', import.meta.url), 'utf8');
@@ -31,7 +31,7 @@ test('Docker and binaries build patched Swarm; service start only verifies it', 
 
 test('five cumulative policies partition into L1, UT, ST, mocked and real slices', () => {
   for (let tier=1;tier<=5;tier++) for (const category of ['ut','st','e2e']) {
-    const tags=normalizeTags([`category:${category}`,`tier:l${tier}`,`model:${tier<=2?'mock':'real'}`,'os:linux','arch:amd64']);
+    const tags=normalizeTags([`category:${category}`,`tier:l${tier}`,`model:${tier<=2?'mock':'real'}`,'os:linux','arch:amd64', 'arch:arm64']);
     for(let level=1;level<=5;level++) {
       assert.equal(compileSelector(profiles[`l${level}`].selector)(tags), tier<=level&&(tier<=2||category==='e2e'));
     }
@@ -42,19 +42,19 @@ test('five cumulative policies partition into L1, UT, ST, mocked and real slices
 });
 
 test('daily excludes quarantined real journeys before freezing the plan', () => {
-  const quarantined = normalizeTags(['category:e2e', 'model:real', 'judge:llm', 'os:linux', 'arch:amd64', 'status:quarantined']);
+  const quarantined = normalizeTags(['category:e2e', 'model:real', 'judge:llm', 'os:linux', 'arch:amd64', 'arch:arm64', 'status:quarantined']);
   assert.equal(compileSelector(profiles.daily.selector)(quarantined), false);
   assert.equal(compileSelector('category:e2e and model:real and status:quarantined')(quarantined), true);
 });
 
 test('OR-ed daily policy cannot leak UT identities into its real E2E slice', () => {
   const selector=compileSelector(`(${profiles.daily.selector}) and (${slices['e2e-real']})`);
-  assert.equal(selector(normalizeTags(['category:ut','os:linux','arch:amd64'])),false);
+  assert.equal(selector(normalizeTags(['category:ut','os:linux','arch:amd64', 'arch:arm64'])),false);
 });
 
 test('real prerequisites fail closed, independent of catalog selection', async () => {
   const plan=createPlan([{id:'live',source:'test/live.spec.ts',sourceHash:'a'.repeat(64),runner:'playwright',
-    tags:['category:e2e','model:real','judge:llm','tier:l4','os:linux','arch:amd64']}],
+    tags:['category:e2e','model:real','judge:llm','tier:l4','os:linux','arch:amd64', 'arch:arm64']}],
     {revision:'test',selector:profiles.daily.selector,targets:[{os:'linux',arch:'amd64'}]});
   const checked=await preflight(plan,{platform:'linux',arch:'x64',env:{}});
   assert.equal(checked.ok,false);

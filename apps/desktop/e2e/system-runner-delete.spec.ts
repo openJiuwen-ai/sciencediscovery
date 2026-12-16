@@ -16,7 +16,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test("R2-APPC-056 real pointer cancel and confirm reach the Runner deletion overlay and only confirmation removes the actual registered host", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APPC-056" } }, async ({ page, product, openSettings }) => {
+test("R2-APPC-056 real pointer cancel and confirm reach the Runner deletion overlay and only confirmation removes the actual registered host", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APPC-056" } }, async ({ page, product, openSettings }) => {
   const host = await product.api("/api/remote-hosts", { alias: "owned-pointer-runner", runnerName: "Owned pointer Runner", connectionKind: "direct", endpoint: { host: "127.0.0.1", port: 1, protocol: "http" }, token: "owned-disconnected-runner-token" }, "POST", 201);
   const deletes: string[] = [];
   page.on("request", request => { if (request.method() === "DELETE" && new URL(request.url()).pathname === `/api/remote-hosts/${host.id}`) deletes.push(request.url()); });

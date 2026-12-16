@@ -10,7 +10,7 @@ import { CasStore } from "../packages/cas/src/index.ts";
 import { resolveProxyPolicy } from "../packages/data-source/src/proxy/resolve.ts";
 import inventory from "../test/st-case-registry/st-inventory.json" with { type: "json" };
 import branchMap from "../test/st-case-registry/st-branch-map.json" with { type: "json" };
-const { test: taggedTest } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "os:windows", "arch:amd64", "model:none", "sandbox:none", "status:reviewed"] });
+const { test: taggedTest } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "os:windows", "arch:amd64", "arch:arm64", "model:none", "sandbox:none", "status:reviewed"] });
 const branch = "data-ci";
 const entries = filterStIds(inventory.entries.filter((entry) => branchMap[entry.id] === branch));
 const results = [];

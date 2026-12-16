@@ -27,7 +27,7 @@ const test = base.extend({
   productEnvironment: [async ({}, use) => { await use({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }); }, { scope: "worker" }],
 });
 test.beforeAll(verifySwarmRuntime);
-const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 
 const title = "Calibration branch source";
 const branchLabel = "Create branch chat";

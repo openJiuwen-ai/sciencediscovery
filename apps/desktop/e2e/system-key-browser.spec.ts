@@ -20,7 +20,7 @@ import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 const placeholder = "A path this service can read, e.g. ~/.ssh/id_ed25519";
-test.describe("Round2 API-host key metadata in the real Desktop", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 API-host key metadata in the real Desktop", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-051 slow home and paginated listings cannot replace a newer directory or reopen a closed browser and selecting a real file fills only its API-host path", { annotation: { type: "case", description: "R2-APPC-051" } }, async ({ page, product, openSettings }) => {
     const directory = resolve(product.data, "owned-key-navigation"), child = resolve(directory, "owned-child");
     await mkdir(child, { recursive: true });

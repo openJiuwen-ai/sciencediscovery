@@ -22,7 +22,7 @@ import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { test, expect, type Product } from "./system-fixture.js";
 
-const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 // Persist historical/partially reported input through the real Store. The UI's
 // analytics requests, aggregation, filters, response and rendering stay real.
 async function seedUsage(product: Product, workspace: { id: string; sessionId: string }, rows: { at: string; input: number | null; output: number | null; total: number }[]) {

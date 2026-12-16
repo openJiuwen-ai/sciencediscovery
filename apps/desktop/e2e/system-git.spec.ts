@@ -33,7 +33,7 @@ async function importOne(page: Page, product: Product, dialog: Locator) {
   expect((await product.api(`/api/skills/import-git/jobs/${started.id}`)).failures).toEqual([]);
   await expect(dialog).toHaveCount(0); return (await request).postDataJSON();
 }
-test.describe("Round2 real Git HTTPS protocol, CLI checkout and Skill Store", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 real Git HTTPS protocol, CLI checkout and Skill Store", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-062 cancelling the old real repository inspection before changing URL keeps the current commit snapshot and imports only its actual bytes", { annotation: [{ type: "case", description: "R2-APPC-062" }, { type: "boundary_fixture", description: "Owned HTTPS git-http-backend repositories and scoped CA trust; no product API replacement. URL is disabled during inspection, so the reachable replacement uses the real Cancel action first." }] }, async ({ page, product, git, openSettings }) => {
     const settings = await openSettings("Skills"), dialog = await openGit(page, settings);
     const url = dialog.getByRole("textbox", { name: "Repository URL", exact: true });

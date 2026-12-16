@@ -28,7 +28,7 @@ import {
 } from "./e2e-auth.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("e2e-auth.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@status:reviewed", "@sandbox:bubblewrap"] }, () => {
+test.describe("e2e-auth.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@status:reviewed", "@sandbox:bubblewrap"] }, () => {
 
 /**
  * The suite's own access-token wiring. These assertions need no stack and no

@@ -66,7 +66,7 @@ function twoPagePdf() {
   return Buffer.from(source);
 }
 
-test.describe("Round2 Desktop actual uploaded document bytes", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop actual uploaded document bytes", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-090 an actual imported HTML artifact runs its chart script while sandboxing parent DOM and workspace storage", { annotation: { type: "case", description: "R2-APPC-090" } }, async ({ product, page, workspace }) => {
     const html = `<!doctype html><meta charset="utf-8"><h1>Owned sandbox chart</h1><div id="chart"></div><output id="result"></output><script>
       document.querySelector('#chart').innerHTML='<svg aria-label="Owned chart" width="200" height="80"><rect width="40" height="70" fill="teal"/><rect x="50" width="40" height="40" fill="blue"/></svg>';

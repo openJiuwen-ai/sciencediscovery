@@ -17,7 +17,7 @@
 
 import { expectOwnedPartialAnswer, test, expect } from "./system-fixture.js";
 
-test.describe("Round2 Desktop real run lifecycle with owned model protocol", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop real run lifecycle with owned model protocol", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-105 rejected active project deletion retains its real artifact tab and only successful deletion clears its membership", { annotation: { type: "case", description: "R2-APPC-105" } }, async ({ product, page, workspace }) => {
     await page.setViewportSize({ width: 1920, height: 1100 });
     const project = (await product.api("/api/projects")).find((entry: any) => entry.id === workspace.id);

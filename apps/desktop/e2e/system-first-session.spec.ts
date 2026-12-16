@@ -16,7 +16,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test("R2-APPC-070 first upload and send join one real session creation while changed projects reject late adoption and a failed creation leaves a retryable draft", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APPC-070" } }, async ({ page, product, workspace }) => {
+test("R2-APPC-070 first upload and send join one real session creation while changed projects reject late adoption and a failed creation leaves a retryable draft", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APPC-070" } }, async ({ page, product, workspace }) => {
   await product.api(`/api/sessions/${workspace.sessionId}`, { title: "Named first-session baseline A" }, "PATCH");
   const aProject = (await product.api("/api/projects")).find((project: any) => project.id === workspace.id);
   const other = await product.api("/api/projects", { name: "First-session destination B" });

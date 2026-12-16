@@ -17,7 +17,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test.describe("Round2 Desktop real API proxy settings", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop real API proxy settings", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-045 failed MCP proxy policy write rolls back and retry leaves Web and registry policies intact", { annotation: { type: "case", description: "R2-APPC-045" } }, async ({ product, page, openSettings }) => {
     const before = await product.api("/api/proxy/settings"), web = await product.api("/api/web/settings"), mcp = await product.api("/api/mcp/proxy-policies");
     const sources = await product.api("/api/mcp/sources");

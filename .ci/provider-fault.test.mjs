@@ -15,7 +15,7 @@ import { retryableCaseFailures, retryFailed, retryProblem, retryReportMissing, s
 import TaggedReporter from '../test/support/tagged/playwright-reporter.mjs';
 import { reconcile } from './real-report.mjs';
 
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const target = { os: hostPlatform(process.platform), arch: hostArch(process.arch) };
 

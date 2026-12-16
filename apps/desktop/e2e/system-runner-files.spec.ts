@@ -20,7 +20,7 @@ import { test, expect } from "./system-fixture.js";
 
 test.use({ productEnvironment: { ROUND2_REAL_RUNNER: "1" } });
 
-test.describe("Round2 Desktop live files from actual Runner writes", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop live files from actual Runner writes", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   // Catches rereading every open file, replacing useful text on a read failure,
   // failing to refresh a changed file, and resurrecting a closed document.
   test("R2-APPC-074 actual rewrites refresh only changed open files and late reads cannot reopen a closed tab", { annotation: { type: "case", description: "R2-APPC-074" } }, async ({ product, page, workspace }) => {

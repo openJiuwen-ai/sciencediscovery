@@ -40,7 +40,7 @@ async function openParameters(page: Page) {
 }
 
 test.describe("Idea Tree session parameters in Desktop", {
-  tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"],
+  tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"],
 }, () => {
   test("a conversation override persists across restart and clearing it restores live inheritance", async ({ page, product, workspace }) => {
     const global = await product.api(globalPath, { maxDepth: 4 }, "PUT");

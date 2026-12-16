@@ -22,7 +22,7 @@ import type { Page, Route } from "@playwright/test";
 import type { FeedbackSubmission } from "@sciencediscovery/operational-logging/feedback";
 import { expect, test } from "./system-fixture.js";
 
-const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const destination = "https://sciencediscovery-feedback.sciencediscovery.workers.dev/api/feedback";
 const prefix = "sciencediscovery-desktop:feedback";
 const receipt = "FB-ABCD-EFGH";

@@ -7,7 +7,7 @@ import { applyRealSuiteInvalidation, reconcile } from "./real-report.mjs";
 import { createTest } from "../test/support/tagged/compat.mjs";
 import { PROVIDER_FAULT } from "../test/support/tagged/provider-fault.mjs";
 
-const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
 function fixturePlan() {
   return createPlan([{
@@ -15,7 +15,7 @@ function fixturePlan() {
     source: "test/journey-basic-real-api.spec.ts",
     sourceHash: "a".repeat(64),
     runner: "playwright",
-    tags: ["category:e2e", "tier:l3", "os:linux", "arch:amd64", "fixture:standard", "isolation:fresh"],
+    tags: ["category:e2e", "tier:l3", "os:linux", "arch:amd64", "arch:arm64", "fixture:standard", "isolation:fresh"],
   }], {
     revision: "fixture-revision",
     profile: "release",

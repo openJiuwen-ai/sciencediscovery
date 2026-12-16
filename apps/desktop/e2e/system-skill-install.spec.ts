@@ -17,7 +17,7 @@
 import { randomUUID } from "node:crypto";
 import { test, expect } from "./skill-adapter.fixture.js";
 
-const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 test("R2-APPC-064 same-name upload creates a renamed skill, preserves the disabled original and retries enable without reinstalling", { tag: tags, annotation: [{ type: "case", description: "R2-APPC-064" }, { type: "spec_correction", description: "Desktop upload explicitly uses onDuplicate=rename; it cannot update the same ID. Real rename/new install plus independent enable retry is verified; no original upload-update claim." }] }, async ({ product, page, openSettings, skillAdapter }) => {
   const name = `owned-disabled-${randomUUID().slice(0, 8)}`, freshName = `owned-fresh-${randomUUID().slice(0, 8)}`;
   const old = await product.api("/api/skills", { name, description: "Owned disabled update", instructions: "Original disabled bytes" });

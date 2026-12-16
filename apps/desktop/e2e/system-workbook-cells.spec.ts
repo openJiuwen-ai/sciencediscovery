@@ -97,7 +97,7 @@ async function retrieve(page: Page) {
 }
 
 test.describe("Excel cell semantics through Desktop and stored workspace bytes", {
-  tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"],
+  tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"],
 }, () => {
   test("shared rich text joins the visible runs without inserting the cell phonetic guide", async ({ page, product, workspace }) => {
     const bytes = book([{ name: "Readings", rows: row(label("Sample")) + row('<c t="s"><v>0</v></c>') }], {

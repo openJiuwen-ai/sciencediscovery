@@ -2867,6 +2867,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (sessionRef.current !== id) return;
         rememberBounded(detailsBySession.current, id, fresh);
         setDetail(fresh);
+        // Search may discover a Session created after the sidebar's last read.
+        // Reconcile membership from the server, rather than relying on a run
+        // event (an empty Session has none). Starting a new ticket also prevents
+        // an older in-flight listing from replacing the refreshed sidebar.
+        void refreshSessionLists();
         // The listing the row came from is not proof: the Session's own record
         // is what says which Project it is in.
         projectRef.current = fresh.projectId;
@@ -2914,7 +2919,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         report(reason);
       }
     },
-    [buildReplays, clearSession, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshPanel, refreshReviewer, report],
+    [buildReplays, clearSession, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshPanel, refreshReviewer, refreshSessionLists, report],
   );
 
   /**

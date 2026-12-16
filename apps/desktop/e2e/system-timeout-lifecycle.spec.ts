@@ -22,7 +22,7 @@ import type { Locator, Page } from "@playwright/test";
 import { test, expect, type Product } from "./system-fixture.js";
 
 const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux",
-  "@arch:amd64", "@model:mock", "@mocked"];
+  "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const endpoint = "/api/timeout-settings";
 const gatewayIdle = "Gateway idle timeout";
 const turn = "Turn timeout";

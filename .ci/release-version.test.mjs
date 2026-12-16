@@ -18,7 +18,7 @@ import { versionProblems, versionProblemsFromEvent } from './tier-policy.mjs';
 
 // Same tags as every other `.ci` case, so this file is collected by the shared
 // plan and run in the UT slice rather than being a step of its own.
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 
 const REPOSITORY = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TITLE = 'chore(release): ship 0.4.0';

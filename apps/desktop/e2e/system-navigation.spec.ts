@@ -18,7 +18,7 @@
 import { test, expect } from "./system-fixture.js";
 import { searchButton } from "./search-locator.js";
 
-test.describe("Round2 real Desktop bootstrap and search generations", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 real Desktop bootstrap and search generations", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-069 retry reruns failed bootstrap and a late old catalog failure cannot replace the restored session", { annotation: { type: "case", description: "R2-APPC-069" } }, async ({ page, product, workspace }) => {
     await product.api(`/api/sessions/${workspace.sessionId}`, { title: "Recovered owned workspace" }, "PATCH");
     await page.reload(); await page.locator(".side-session").filter({ hasText: "Recovered owned workspace" }).click();

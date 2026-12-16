@@ -13,6 +13,7 @@ import type {
   WorkbenchSearchResult,
 } from "../src/api/types.js";
 import { useWorkspace } from "../src/app/use-workspace.js";
+import { workspaceCatalog } from "./support/workspace-catalog.js";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 const globals = globalThis as { window?: unknown; IS_REACT_ACT_ENVIRONMENT?: boolean };
 const STORE = new Map<string, string>();
@@ -74,12 +75,15 @@ function output(artifactId: string, sessionId: string, id: string, number: numbe
 }
 
 function backend(artifacts: Record<string, SessionArtifactOutput[]> = {}) {
+  const catalog = workspaceCatalog();
   const calls: { path: string; method?: string }[] = [];
   const reads: string[] = [];
   const client = {
     token: "",
     request: async (path: string, init?: RequestInit) => {
       calls.push({ path, method: init?.method });
+      const listing = catalog.reply(path, init?.method);
+      if (listing !== undefined) return listing;
       const listed = /^\/api\/sessions\/([^/]+)\/artifact-outputs$/.exec(path);
       if (listed) return artifacts[listed[1]!] ?? [];
       const directory = /^\/api\/sessions\/([^/]+)\/artifacts$/.exec(path);
@@ -96,14 +100,12 @@ function backend(artifacts: Record<string, SessionArtifactOutput[]> = {}) {
       }
       if (/^\/api\/sessions\/[^/]+$/.test(path)) {
         const id = path.split("/").pop()!;
-        return { id, projectId: "p", messages: [] };
+        return { ...catalog.remember(id), messages: [] };
       }
       if (path.endsWith("/runs")) return [];
       if (path === "/api/models") return [];
       if (path === "/api/providers") return { presets: [], providers: [] };
       if (path.endsWith("/settings")) return { overrides: {}, effective: {} };
-      if (path === "/api/inbox") return { id: "inbox" };
-      if (path.startsWith("/api/projects")) return [{ id: "p", name: "P" }];
       return [];
     },
     fetchStream: async (path: string) => {
@@ -143,6 +145,8 @@ test("an artifact hit for another Session reads that Session's artifacts and sta
   const api = backend({ b: [output("doc", "b", "v1", 1), output("doc", "b", "v2", 2)] });
   const view = await mount(api.client);
   await act(async () => { await view.handle.actions.openSession("a"); });
+  await waitFor(() => view.handle.state.sessionsByProject.p?.some(session => session.id === "a") === true,
+    "Session a's sidebar refresh to finish");
   api.calls.length = 0;
   api.reads.length = 0;
 
@@ -176,8 +180,11 @@ test("an artifact listed after the hit Session's cache was read still opens", as
   await act(async () => { await view.handle.actions.openSession("a"); });
   await waitFor(() => api.calls.some(call => call.path === "/api/sessions/a/artifact-outputs"),
     "Session a's first artifact list");
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  await waitFor(() => view.handle.state.sessionsByProject.p?.some(session => session.id === "a") === true,
+    "Session a's sidebar refresh to finish");
   await act(async () => { await view.handle.actions.openSession("b"); });
+  await waitFor(() => view.handle.state.sessionsByProject.p?.some(session => session.id === "b") === true,
+    "Session b's sidebar refresh to finish");
   api.calls.length = 0;
   api.reads.length = 0;
   // The background run wrote the figure after that cached read.
@@ -206,6 +213,10 @@ test("a Session hit still opens that Session", async () => {
     view.handle.actions.openSearchResult(hit({ id: "session:c", kind: "session", label: "C", sessionId: "c" }));
     await tick();
   });
+  await waitFor(() => view.handle.state.sessionsByProject.p?.some(session => session.id === "c") === true,
+    "the newly discovered Session to reach the sidebar");
+  assert.equal(view.handle.state.sessionId, "c");
+  assert.deepEqual(view.handle.state.toasts, [], "the normal catalog refresh must not report an error");
 
   assert.ok(api.calls.some(call => call.path === "/api/sessions/c"),
     "a Session hit keeps the old openSession behaviour: " + api.calls.map(call => call.path).join(", "));

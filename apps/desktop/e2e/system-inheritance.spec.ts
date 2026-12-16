@@ -16,7 +16,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test("R2-APPC-099 explicit model and approval choices survive opening an older session while new session overrides preserve review model and tolerate blocked storage", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APPC-099" }, { type: "boundary_fixture", description: "Creation fixture adds only a unique title to the real POST; preference fields are unchanged. Second phase blocks only the two preference Storage keys; real Desktop/API/Store remain active" }] }, async ({ page, product, workspace }) => {
+test("R2-APPC-099 explicit model and approval choices survive opening an older session while new session overrides preserve review model and tolerate blocked storage", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APPC-099" }, { type: "boundary_fixture", description: "Creation fixture adds only a unique title to the real POST; preference fields are unchanged. Second phase blocks only the two preference Storage keys; real Desktop/API/Store remain active" }] }, async ({ page, product, workspace }) => {
   const modelB = await product.api("/api/models", { name: "Explicit preferred B", model: "round2-other", baseUrl: product.model.baseUrl, apiVariant: "openai", apiToken: "owned-preference-key" });
   const previous = await product.api("/api/settings");
   const project = (await product.api("/api/projects")).find((item: any) => item.id === workspace.id);

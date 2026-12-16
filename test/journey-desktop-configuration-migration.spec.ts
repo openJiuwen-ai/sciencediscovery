@@ -74,7 +74,7 @@ async function unchangedModelAndNoRun(session: Row) {
 
 // "mocked" is the existing hermetic/offline-fixture CI lane, not an API/UI/LLM mock.
 // This safety audit needs no model credential or paid/external capability.
-test.describe("Desktop historical configuration migration", { tag: ["@fixture:standard", "@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:none", "@status:reviewed"] }, () => {
+test.describe("Desktop historical configuration migration", { tag: ["@fixture:standard", "@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:none", "@status:reviewed"] }, () => {
   test.beforeAll(async () => {
     let output = "";
     child = spawn(process.execPath, ["test/api/desktop-legacy-configuration.mjs", "--browser"], {

@@ -20,7 +20,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test, expect } from "./system-fixture.js";
 
-test("R2-APPC-073 latest artifact version selection rejects delayed old content and errors across producer Sessions", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APPC-073" }, { type: "boundary_fixture", description: "API stopped for explicitly labelled historical report-version migration through actual SessionStore/CAS, then restarted. Only original HTTP delivery is delayed/aborted; content, paths, producer and reference aliases are persisted real records." }] }, async ({ page, product, workspace }) => {
+test("R2-APPC-073 latest artifact version selection rejects delayed old content and errors across producer Sessions", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APPC-073" }, { type: "boundary_fixture", description: "API stopped for explicitly labelled historical report-version migration through actual SessionStore/CAS, then restarted. Only original HTTP delivery is delayed/aborted; content, paths, producer and reference aliases are persisted real records." }] }, async ({ page, product, workspace }) => {
   await product.api(`/api/sessions/${workspace.sessionId}`, { title: "Version producer current" }, "PATCH");
   const other = await product.api(`/api/projects/${workspace.id}/sessions`, { title: "Version producer historical" });
   process.kill(product.pid, "SIGTERM");

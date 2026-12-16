@@ -17,7 +17,7 @@
 import { requireValue } from "../../../test/helpers/st-assertions.js";
 import { test, expect } from "./system-fixture.js";
 
-test("R2-APPC-078 a failed real turn usage read retries into exact model tokens and a closed old popover cannot leak into B", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APPC-078" } }, async ({ page, product, workspace }) => {
+test("R2-APPC-078 a failed real turn usage read retries into exact model tokens and a closed old popover cannot leak into B", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APPC-078" } }, async ({ page, product, workspace }) => {
   await product.api(`/api/sessions/${workspace.sessionId}`, { title: "Usage source A" }, "PATCH");
   const streamed = await fetch(`${product.origin}/api/sessions/${workspace.sessionId}/messages`, { method: "POST", headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" }, body: JSON.stringify({ content: "Produce one real model usage record" }) });
   expect(streamed.status).toBe(200); await streamed.text();

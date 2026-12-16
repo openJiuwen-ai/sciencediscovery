@@ -36,7 +36,7 @@ for (const decision of ["Allow once", "Allow same type", "Deny"] as const) {
    * CostSideEffects: Temporary local Project/model removed in finally; no paid calls.
    */
   test(`researcher understands and chooses ${decision.toLowerCase()} for workspace code`, {
-    tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"],
+    tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"],
   }, async ({ page, journey }) => {
     await page.addInitScript(() => localStorage.setItem("sciencediscovery-locale", "en-US"));
     const stub = await scriptedModel([

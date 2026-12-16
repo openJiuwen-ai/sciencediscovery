@@ -87,7 +87,7 @@ async function armMessageDisconnect(page: Page, sessionId: string) {
   }, `/api/sessions/${sessionId}/messages`);
 }
 
-test.describe("Critical UI recovery journeys", { tag: ["@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap", "@isolation:global"] }, () => {
+test.describe("Critical UI recovery journeys", { tag: ["@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap", "@isolation:global"] }, () => {
   /**
    * E2E-META
    * Purpose: A disconnected browser can read the rest of an accepted run without resubmitting it.

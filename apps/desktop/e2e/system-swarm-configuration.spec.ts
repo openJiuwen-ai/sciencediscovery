@@ -65,7 +65,7 @@ const test = base.extend<{ instrumentUrl: string }>({
 test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" } });
 test.beforeAll(verifySwarmRuntime);
 
-const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked", "@swarm:required"];
+const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@swarm:required"];
 const title = "Calibration settings review";
 const currentCard = (page: Page) => page.locator(".desktop-configuration .conversation-configuration-card");
 

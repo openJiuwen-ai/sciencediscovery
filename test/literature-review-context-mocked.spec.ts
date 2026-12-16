@@ -24,7 +24,7 @@ for (const id of ["LR-08", "LR-12"]) {
  * CostSideEffects: Temporary project/model removed in finally; LR-08 can take several minutes, run serially.
  */
 test(`${id} ${id === "LR-08" ? "actual Swarm compression retains recoverable evidence" : "single-line output supports bounded search, character ranges and duplicate-read advice"}`,
-  { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"],
+  { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@arch:arm64","@model:mock","@sandbox:bubblewrap","@fixture:research"],
     // LR-08 exercises JiuwenSwarm context-engine compaction. Its Swarm-only
     // fixture is a required capability, so the Hyperbot plan omits it instead
     // of scheduling a case that can only be skipped.

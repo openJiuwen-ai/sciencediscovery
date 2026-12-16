@@ -12,7 +12,7 @@ import { Miniflare, Response as RuntimeResponse, type Request as RuntimeRequest 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { repositoryPath } from "../../../test/helpers/repository.js";
 
-const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "os:windows", "arch:amd64", "model:mock"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "os:windows", "arch:amd64", "arch:arm64", "model:mock"] });
 const repository = "/repos/owned/feedback";
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const report = () => ({

@@ -20,7 +20,7 @@ import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { HANG_MODEL_ID, installStubModels, type StubModels } from "./support/stub-models.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("session-run-api-queue-stop.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("session-run-api-queue-stop.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
 
 const API_BASE = apiBaseUrl();
 const AUTH = authorizationHeader();

@@ -21,7 +21,7 @@ import { cleanupJourney, createProjectAndSession, openProjectSession, type Journ
 import { HANG_MODEL_ID, HANG_MODEL_NAME, installStubModels, type StubModels } from "./support/stub-models.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("issue-44-session-stop.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("issue-44-session-stop.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
 
 // 用户场景 E2E：Session Stop 按钮 + 跨会话 Run 隔离。
 //

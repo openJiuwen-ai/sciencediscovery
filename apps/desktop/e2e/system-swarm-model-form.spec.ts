@@ -78,7 +78,7 @@ const test = base.extend<{ providerWire: ExampleProvider }>({
   },
 });
 test.beforeAll(verifySwarmRuntime);
-const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 
 const modelName = (form: Locator) => form.getByPlaceholder("e.g. deepseek-chat", { exact: true });
 const probe = (form: Locator) => form.getByRole("button", { name: "Test connection", exact: true });

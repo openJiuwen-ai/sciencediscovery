@@ -24,7 +24,7 @@ import type { Page } from "@playwright/test";
 import type { AccountCredit, AccountUser } from "@sciencediscovery/account-session";
 import { expect, test as base, type Product } from "./system-fixture.js";
 
-const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const oldAccess = "owned-credits-access-a";
 const newAccess = "owned-credits-access-b";
 const oldRefresh = "owned-refresh-a";
@@ -223,8 +223,11 @@ test.describe("Desktop account refresh at the actual composer and model endpoint
     try {
       await send(page, "Finish the first run without waiting for the account service.");
       await expect.poll(() => credits.refreshes.length).toBe(1);
+      await expect.poll(() => credits.runs, { message: "the gateway receives the original credential while refresh is held" })
+        .toEqual([{ access: oldAccess, model: creditsModel }]);
+      await expect.poll(() => recordedRuns(product, workspace.sessionId).then(runs => runs.map(run => run.status)),
+        { message: "the original turn completes while refresh is held" }).toEqual(["completed"]);
       await expect(page.getByText("Owned credits gateway answer.", { exact: true })).toBeVisible();
-      expect(credits.runs).toEqual([{ access: oldAccess, model: creditsModel }]);
     } finally {
       gate.resolve();
     }
@@ -292,6 +295,9 @@ test.describe("Desktop account refresh at the actual composer and model endpoint
         ?.some(lock => lock.name === "sciencediscovery-account-session-refresh") ?? false)).toBe(true);
       expect(credits.runs).toEqual([]);
       gate.resolve();
+      await expect.poll(() => storedAccess(page), { message: "the shared refresh persists the rotated credential" }).toBe(newAccess);
+      await expect.poll(() => credits.runs.map(run => run.access),
+        { message: "both tabs send through the gateway with the rotated credential" }).toEqual([newAccess, newAccess]);
       await expect.poll(() => recordedRuns(product, workspace.sessionId).then(runs => runs.map(run => run.status))).toEqual(["completed"]);
       await expect.poll(() => recordedRuns(product, sibling.id).then(runs => runs.map(run => run.status))).toEqual(["completed"]);
       expect(credits.refreshes).toEqual([oldRefresh]);

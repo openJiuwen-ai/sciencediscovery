@@ -14,6 +14,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -35,6 +36,21 @@ function fixture(t, filename, source) {
   return { root, files: [filename], outputDir: join(root, 'output'), python: process.env.SCIENCE_TEST_PYTHON ?? 'python3' };
 }
 const makePlan = scope => createPlan(collect(scope), { revision: 'test-fixture', targets: [target] });
+
+test('a CLI profile freezes only the selected architecture', t => {
+  const scope = fixture(t, 'one.test.mjs', header + "test('portable', () => {});");
+  const cli = fileURLToPath(new URL('../cli.mjs', import.meta.url));
+  for (const [arch, flags] of [
+    [hostArch(process.arch), []],
+    ['arm64', ['--target-arch', 'arm64']],
+  ]) {
+    const result = spawnSync(process.execPath, [cli, 'list', '--root', scope.root, '--path', scope.files[0],
+      '--output', scope.outputDir, '--revision', 'fixture', '--profile', 'pr', ...flags], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const plan = JSON.parse(readFileSync(join(scope.outputDir, 'plan.json'), 'utf8'));
+    assert.deepEqual(plan.entries.map(entry => entry.target), [{ os: 'linux', arch }]);
+  }
+});
 
 test('native Node executes exact selected identities without runtime skips', async t => {
   const scope = fixture(t, 'one.test.mjs', header + `test('one',()=>assert.equal(1+1,2));\ndescribe('nested',()=>{ test('two',()=>assert.ok(true)); });\n`);

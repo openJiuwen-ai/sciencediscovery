@@ -62,7 +62,7 @@ async function sendAndReadStore(page: Page, product: Product, session: string, c
   expect(submitted).toBe(1); page.off("request", record);
 }
 
-test.describe("Round2 readiness signals through real Desktop and API/Store", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 readiness signals through real Desktop and API/Store", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APP-001 newer readiness push wins over old pull and false pull holds sending until a ready push", { annotation: [{ type: "case", description: "R2-APP-001" }, { type: "boundary_fixture", description: "sdShell readiness input; actual Desktop/API/Store, no Native Electron/OS claim" }] }, async ({ page, product, workspace }) => {
     await installBridge(page);
     await openOwned(page, product, workspace.sessionId, "Readiness push before old pull");
@@ -82,7 +82,10 @@ test.describe("Round2 readiness signals through real Desktop and API/Store", { t
 
   test("R2-APP-002 missing readiness verdict falls back after five seconds and retries failed adapter info before real sending", { annotation: [{ type: "case", description: "R2-APP-002" }, { type: "boundary_fixture", description: "sdShell and /agent/info external readiness protocol; actual Desktop/API/Store, no Native Electron/OS claim" }] }, async ({ page, product, workspace }) => {
     await installBridge(page, true);
-    await page.clock.install(); await page.clock.pauseAt(new Date());
+    // Establish the paused clock before loading the app and arming its timers.
+    const start = new Date();
+    await page.clock.install({ time: start });
+    await page.clock.pauseAt(new Date(start.getTime() + 60_000));
     let attempts = 0;
     let held = false, release!: () => void;
     const barrier = new Promise<void>(done => { release = done; });
@@ -100,7 +103,9 @@ test.describe("Round2 readiness signals through real Desktop and API/Store", { t
     await page.clock.resume();
     await sendAndReadStore(page, product, workspace.sessionId, "Fallback readiness unlocks exactly one real stored turn");
     const second = await product.api(`/api/projects/${workspace.id}/sessions`, { title: "Fresh page rejects old readiness" });
-    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    // Pause before loading the second view, with enough lead time for CDP
+    // dispatch even when the browser is busy.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 60_000));
     await openOwned(page, product, second.id, "Fresh page rejects old readiness");
     await page.clock.runFor(5000); await expect.poll(() => held).toBe(true);
     try {

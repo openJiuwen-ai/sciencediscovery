@@ -33,21 +33,19 @@ export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 
 export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
 // Trusted pull requests use a disjoint pool so PR runs never share
 // `/runner-state` or `/ci-cache` with the merge-queue pools.
+// The shared PR pool label is only used by the lightweight policy job to
+// sample one eligible runner. Execution jobs pin the sampled architecture.
+export const SELF_HOSTED_PR_POLICY_RUNNER = Object.freeze(['self-hosted', 'Linux', 'sciencediscovery-pr']);
 export const SELF_HOSTED_PR_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-pr']);
+export const SELF_HOSTED_PR_ARM64_RUNNER = Object.freeze(['self-hosted', 'Linux', 'ARM64', 'sciencediscovery-pr']);
+export const SELF_HOSTED_X64_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
+export const SELF_HOSTED_ARM64_RUNNER = Object.freeze(['self-hosted', 'Linux', 'ARM64', 'sciencediscovery-light']);
+export const SELF_HOSTED_HEAVY_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
 export const TRUSTED_PR_ASSOCIATIONS = Object.freeze(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 /**
  * Whether a pull_request event may run on the self-hosted PR pool.
- *
- * All three must hold, otherwise the PR stays on GitHub-hosted runners:
- * - the author is an owner, member or collaborator of this repository;
- * - the head branch lives in the author's own fork (or this repository when
- *   the author owns it), not in somebody else's fork;
- * - the push that triggered this run was made by the author. A collaborator
- *   of the author's fork, or a maintainer editing the branch, pushes as
- *   another actor and drops the run back to hosted runners.
- *
- * Anything missing (a deleted head fork, an unreadable event) is untrusted.
+ * All checks fail closed to GitHub-hosted runners when metadata is missing.
  */
 export function pullRequestTrust(payload, actor) {
   const pr = payload?.pull_request;
@@ -68,23 +66,28 @@ export function route(
   backend = 'hyperbot',
   paths = null,
   packagePlatform = 'linux-windows',
-  { selfHostedMergeQueue = false, trustedPr = false, desktopSpecFiles, signMacos = false } = {},
+  { selfHostedMergeQueue = false, trustedPr = false, selfHostedManual = false, desktopSpecFiles, signMacos = false } = {},
 ) {
   if (!['pr', 'merge', 'daily', 'release', 'package'].includes(requested)) throw new Error(`Unknown CI profile: ${requested}`);
   // A fork cannot obtain credentials by changing a profile input. Queue
   // candidates always receive L3, even when there is just one queued PR.
   const profile = event === 'pull_request' ? 'pr' : event === 'merge_group' ? 'merge' : requested;
-  // Self-hosted Docker runners are strictly limited to trusted merge_group runs
-  // when explicitly opted in via the CI_SELF_HOSTED_MERGE_QUEUE repo variable.
-  const self_hosted_merge_queue = event === 'merge_group' && selfHostedMergeQueue === true;
-  // Trusted pull requests route directly without a repo variable: GitHub
-  // blanks out `vars.*` on pull_request events from forks.
-  const self_hosted_pr = event === 'pull_request' && trustedPr === true;
+  // Merge-queue self-hosted jobs are explicitly opted in. Trusted PRs use a
+  // separate pool, independent of the merge-queue variable. A manual run joins
+  // the pool its requested profile belongs to, and only when opted in.
+  const manual = event === 'workflow_dispatch' && selfHostedManual === true;
+  const self_hosted_merge_queue = (event === 'merge_group' && selfHostedMergeQueue === true) || (manual && profile === 'merge');
+  const self_hosted_pr = (event === 'pull_request' && trustedPr === true) || (manual && profile === 'pr');
   const self_hosted = self_hosted_merge_queue || self_hosted_pr;
-  const pool = mergeQueueRunner => JSON.stringify(
-    self_hosted_merge_queue ? mergeQueueRunner : self_hosted_pr ? SELF_HOSTED_PR_RUNNER : 'ubuntu-latest');
-  const ut_runner = pool(SELF_HOSTED_RUNNER);
-  const light_runner = pool(SELF_HOSTED_LIGHT_RUNNER);
+  const target_arch = self_hosted_merge_queue || self_hosted_pr
+    ? (process.env.CI_RUNNER_ARCH === 'ARM64' ? 'arm64' : 'amd64') : 'amd64';
+  const pr_runner = target_arch === 'arm64' ? SELF_HOSTED_PR_ARM64_RUNNER : SELF_HOSTED_PR_RUNNER;
+  const ut_runner = JSON.stringify(self_hosted_merge_queue
+    ? (target_arch === 'arm64' ? SELF_HOSTED_ARM64_RUNNER : SELF_HOSTED_HEAVY_RUNNER)
+    : self_hosted_pr ? pr_runner : 'ubuntu-latest');
+  const light_runner = JSON.stringify(self_hosted_merge_queue
+    ? (target_arch === 'arm64' ? SELF_HOSTED_ARM64_RUNNER : SELF_HOSTED_LIGHT_RUNNER)
+    : self_hosted_pr ? pr_runner : 'ubuntu-latest');
   const packaging = profile === 'package';
   const selected = packaging ? packageJobs.get(packagePlatform) : [];
   if (!selected) throw new Error(`Unknown package platform: ${packagePlatform}`);
@@ -119,7 +122,7 @@ export function route(
     binary: distribution || selected.includes('binary'), distribution, docker: distribution,
     windows_desktop: desktop || selected.includes('windows-desktop'),
     macos_desktop: desktop || selected.includes('macos-desktop'), docs_only,
-    self_hosted_merge_queue, self_hosted_pr, self_hosted, ut_runner, light_runner,
+    self_hosted_merge_queue, self_hosted_pr, self_hosted, ut_runner, light_runner, target_arch,
   };
 }
 
@@ -184,6 +187,7 @@ export function routingOptions(env, payload) {
   const trust = pullRequestTrust(payload, env.GITHUB_ACTOR);
   return {
     selfHostedMergeQueue: env.CI_SELF_HOSTED_MERGE_QUEUE === 'true',
+    selfHostedManual: env.CI_SELF_HOSTED_MANUAL === 'true',
     trustedPr: trust.trusted,
     trustReason: trust.reason,
     // A dispatch asks for the signed chain; route() still clamps it to the

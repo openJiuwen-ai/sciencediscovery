@@ -16,7 +16,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test("R2-APP-021 malformed real SSE transport frames are skipped once and terminal persisted prose repairs a missing middle delta before copy or reload", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APP-021" }, { type: "boundary_fixture", description: "Transport faults only: insert malformed frames and optionally remove one delta from the exact real production SSE response" }] }, async ({ page, product, workspace }) => {
+test("R2-APP-021 malformed real SSE transport frames are skipped once and terminal persisted prose repairs a missing middle delta before copy or reload", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APP-021" }, { type: "boundary_fixture", description: "Transport faults only: insert malformed frames and optionally remove one delta from the exact real production SSE response" }] }, async ({ page, product, workspace }) => {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: product.desktop });
   const phase = async (sessionId: string, title: string, dropFinalDelta: boolean) => {
     await product.api(`/api/sessions/${sessionId}`, { title }, "PATCH");

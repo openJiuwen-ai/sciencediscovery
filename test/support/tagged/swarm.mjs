@@ -48,17 +48,22 @@ const handed = [...swarmVariables, 'JIUWENSWARM_INSTANCE', 'JIUWENSWARM_HOME'];
 const self = fileURLToPath(import.meta.url);
 
 /**
- * Start the run's one JiuwenSwarm instance and its one adapter, through the
- * same `scripts/with-jiuwenswarm.sh` a person uses by hand. The wrapper runs
- * this module's `hold` mode as its command: that reports the variables the
- * wrapper exported on stdout, then waits for its stdin to close. Closing it is
- * how `stop()` ends the hold, after which the wrapper stops what it started.
+ * Start one JiuwenSwarm instance and its one adapter, through the same
+ * `scripts/with-jiuwenswarm.sh` a person uses by hand. The wrapper runs this
+ * module's `hold` mode as its command: that reports the variables the wrapper
+ * exported on stdout, then waits for its stdin to close. Closing it is how
+ * `stop()` ends the hold, after which the wrapper stops what it started.
  *
  * `ready` resolves to those variables, which a declaring worker adds to its
  * environment, or rejects with the wrapper's own reason if it gave up first.
  * The instance has one tool server, so it serves one adapter, and the adapter
  * serves one test at a time: the caller's queue, not this function, keeps
- * declaring work from overlapping.
+ * declaring work from overlapping on one instance.
+ *
+ * Which instance this is comes from `env` (`JIUWENSWARM_INSTANCE`, and the
+ * `CI_RUNTIME_DIR`/`JIUWENSWARM_HOME` its state lives under), so a caller that
+ * wants declaring work to overlap starts this once per instance and hands each
+ * worker the variables of the instance it holds.
  */
 export function startSwarm({ root, env, log }) {
   const output = createWriteStream(log, { flags: 'a' });

@@ -22,7 +22,7 @@ import { chunkToolNames, replyWithDiscovery, scenarioMessages } from "./helpers/
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("agent-run-componentization.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("agent-run-componentization.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
 
 /**
  * AgentRun / RequestExecution 组件化(commit 63db651)用户场景 E2E。

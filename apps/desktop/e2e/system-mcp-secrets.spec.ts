@@ -17,7 +17,7 @@
 import { test, expect } from "./system-fixture.js";
 import { readStoredMcpSecrets } from "../../../test/helpers/mcp-secrets.js";
 
-test("R2-APPC-066 actual MCP header and environment edits retain hidden credentials with null, remove absent keys and focus a renamed key's missing value", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APPC-066" } }, async ({ page, product, openSettings }) => {
+test("R2-APPC-066 actual MCP header and environment edits retain hidden credentials with null, remove absent keys and focus a renamed key's missing value", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APPC-066" } }, async ({ page, product, openSettings }) => {
   const http = await product.api("/api/mcp/servers", { name: "Owned HTTP secrets", description: "Owned header fixture", transport: "http", enabled: false, command: "", args: [], cwd: "", url: "http://127.0.0.1:1/mcp", env: {}, headers: { Authorization: "Bearer owned-http-secret", "X-Owned-Drop": "owned-drop-header" }, timeoutSeconds: 10 });
   const stdio = await product.api("/api/mcp/servers", { name: "Owned environment secrets", description: "Owned environment fixture", transport: "stdio", enabled: false, command: process.execPath, args: ["-e", "process.exit(0)"], cwd: product.data, url: "", env: { OWNED_KEEP: "owned-environment-secret", OWNED_DROP: "owned-drop-environment" }, headers: {}, timeoutSeconds: 10 });
   const writes: { id: string; body: any }[] = [];

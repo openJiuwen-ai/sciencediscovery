@@ -163,7 +163,7 @@ test.afterAll(async () => {
 });
 
 test.describe("memory-declare-real.spec", {
-  tag: ["@category:e2e", "@os:linux", "@arch:amd64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
+  tag: ["@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
 }, () => {
   /**
    * E2E-META

@@ -17,7 +17,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test.describe("Round2 Desktop real API settings", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop real API settings", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-038 a saved decimal GB quota immediately rejects oversized attachments without an upload request", { annotation: { type: "case", description: "R2-APPC-038" } }, async ({ product, page, openSettings }) => {
     const before = await product.api("/api/quota-settings");
     await product.api("/api/quota-settings", { ...before, uploadMaxFileBytes: 40_000_000 }, "PUT");

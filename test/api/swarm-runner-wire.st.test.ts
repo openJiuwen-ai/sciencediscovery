@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 import type { ExecutionLogPage, ExecutionRecovery, RecoveryContext, SessionRun, SessionRunEvent, WorkspaceFileProvenance } from "../../packages/schema/src/index.js";
@@ -22,8 +23,24 @@ type ShellCall = { name?: string; args: Record<string, unknown> };
 type ModelMessage = { role: string; tool_call_id?: string; content: string };
 
 async function setup(t: TestContext) {
-  const runner = await runnerProcess(t, { sandboxProvider: "bubblewrap" }, undefined, undefined, { SD_ST_RECORD_HTTP: "1" });
-  const f = await swarmArtifactFixture(t, { dataDir: runner.root, runnerUrl: runner.origin, runnerToken });
+  const root = await mkdtemp(resolve(tmpdir(), "sd-runner-system-"));
+  const runnerCleanup: Array<() => Promise<unknown>> = [];
+  const apiCleanup: Array<() => Promise<unknown>> = [];
+  // Both services use this root. Keep their hooks under one owner so the
+  // API finishes writing before the Runner stops and the root is removed.
+  t.after(async () => {
+    const errors: unknown[] = [];
+    for (const cleanup of [...apiCleanup.reverse(), ...runnerCleanup]) {
+      try { await cleanup(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors,
+      `Shared Runner fixture did not shut down cleanly; preserved ${root}: ${errors.map(String).join("; ")}`);
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  });
+  const runner = await runnerProcess({ after: cleanup => { runnerCleanup.push(cleanup); } },
+    { sandboxProvider: "bubblewrap" }, root, undefined, { SD_ST_RECORD_HTTP: "1" }, { requireGracefulShutdown: true });
+  const f = await swarmArtifactFixture({ after: cleanup => { apiCleanup.push(cleanup); } },
+    { dataDir: root, runnerUrl: runner.origin, runnerToken });
   const health = await runner.request("/health");
   assert.equal(health.status, 200);
   assert.equal((await health.json() as { sandbox: string }).sandbox, "bubblewrap");

@@ -12,7 +12,7 @@ import { nodeExtraSources, nodeSources, pythonProjects, pythonSources } from '..
 import { normalizeTags } from '../test/support/tagged/tags.mjs';
 import { gate, route } from './tier-policy.mjs';
 
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const readWorkflow = name => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const repositoryRoot = fileURLToPath(new URL('../', import.meta.url));
 const workflow = readWorkflow('ci');
@@ -378,7 +378,7 @@ function declaredTagArrays(text, source) {
  * still selects `fixture:standard`, which a guard that merely grepped for
  * `fixture:` would miss.
  */
-const externalStTags = ['category:st', 'tier:l2', 'status:external', 'os:linux', 'arch:amd64', 'npu:none', 'judge:none'];
+const externalStTags = ['category:st', 'tier:l2', 'status:external', 'os:linux', 'arch:amd64', 'arch:arm64', 'npu:none', 'judge:none'];
 
 function isExternalSt(tags) {
   const set = new Set(tags);

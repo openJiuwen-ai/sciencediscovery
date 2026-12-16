@@ -6,7 +6,7 @@ import { ideaResearchModel } from "./helpers/idea-research-model.ts";
 import { getIdeaResearchView, listIdeaResearches } from "./helpers/idea-research-api.ts";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("journey-idea-tree-fixture.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("journey-idea-tree-fixture.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
 
 // This journey reads the research surface in Chinese throughout — the settings
 // selects, the control card, the progress list and every status word below.

@@ -22,7 +22,7 @@
  * Each test declares its first tier. Higher profiles include every lower row.
  * Category, cost and execution backend are separate concerns.
  */
-const hermetic = { category: ['ut', 'st', 'e2e'], os: 'linux', arch: 'amd64', npu: 'none', model: ['none', 'mock'], judge: 'none', status: 'reviewed' };
+const hermetic = { category: ['ut', 'st', 'e2e'], os: 'linux', arch: ['amd64', 'arm64'], npu: 'none', model: ['none', 'mock'], judge: 'none', status: 'reviewed' };
 const L1 = [{ ...hermetic, tier: 'l1' }];
 const L2 = [...L1, { ...hermetic, tier: 'l2' }];
 const real = { category: 'e2e', os: 'linux', arch: ['amd64', 'arm64'], npu: 'none', model: 'real', judge: ['none', 'llm'], status: ['reviewed', 'external'] };
@@ -64,9 +64,9 @@ export const profiles = Object.freeze(Object.fromEntries(entries.map(([name, rul
   definedAs: entries.find(([, other]) => other === rules)[0],
   rules: Object.freeze(rules.map(Object.freeze)),
   selector: policySelector(rules),
-  // Every rule in a profile names the same execution target today; a profile
-  // that ever spans two would list both here.
-  targets: [...new Map(rules.map(r => [`${[r.os].flat()[0]}/${[r.arch].flat()[0]}`, { os: [r.os].flat()[0], arch: [r.arch].flat()[0] }])).values()],
+  // Profiles may span architectures: plans include every declared target while
+  // each gate execution narrows to the actual runner architecture.
+  targets: [...new Map(rules.flatMap(r => [r.os].flat().flatMap(os => [r.arch].flat().map(arch => [`${os}/${arch}`, { os, arch }])))).values()],
 })])));
 
 /** What a command runs when no profile is named. */

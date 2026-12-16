@@ -85,7 +85,7 @@ interface InstalledSkill {
   name: string;
 }
 
-test.describe("Desktop Skill import and editing", { tag: ["@isolation:global", "@fixture:standard", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@status:reviewed"] }, () => {
+test.describe("Desktop Skill import and editing", { tag: ["@isolation:global", "@fixture:standard", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@status:reviewed"] }, () => {
   let entry: ChildProcess | undefined;
   test.beforeAll(async () => { entry = await startDesktopEntry(); });
   test.afterAll(async () => { await stopDesktopEntry(entry); });

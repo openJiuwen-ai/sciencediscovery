@@ -22,7 +22,7 @@ import { chunkToolNames, replyWithDiscovery, scenarioMessages } from "./helpers/
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("subagent-rename-and-align.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("subagent-rename-and-align.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
 
 const SCREENSHOTS = "screenshots";
 const { authorization: AUTH } = authorizationHeader();

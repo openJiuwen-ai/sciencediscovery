@@ -20,7 +20,7 @@ import { test, expect } from "./system-fixture.js";
 
 test.use({ productEnvironment: { ROUND2_REAL_RUNNER: "1" } });
 
-test.describe("Round2 Desktop actual Runner output lifecycle", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop actual Runner output lifecycle", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-077 reopening an actual running command lazily reads persisted partial output and caches unchanged status", { annotation: { type: "case", description: "R2-APPC-077" } }, async ({ product, page, workspace }) => {
     await product.api(`/api/sessions/${workspace.sessionId}`, { title: "Runner output source" }, "PATCH");
     await product.api(`/api/sessions/${workspace.sessionId}`, { approvalMode: "always_allow" }, "PATCH");
@@ -40,9 +40,14 @@ test.describe("Round2 Desktop actual Runner output lifecycle", { tag: ["@categor
     try {
       await page.locator(".composer textarea").fill("Run the owned command and wait for its release file");
       await page.getByRole("button", { name: "Send", exact: true }).click();
+      const runsPath = `/api/sessions/${workspace.sessionId}/runs`;
+      await expect.poll(async () => (await product.api(runsPath)).length, { message: "the Runner turn is recorded" }).toBe(1);
+      const run = (await product.api(runsPath))[0];
+      const eventsPath = `${runsPath}/${run.id}/events?after=0`;
+      await expect.poll(async () => (await product.api(eventsPath)).map((record: any) => record.event.type),
+        { message: "the recorded run starts the real Runner tool" }).toContain("tool.started");
       await expect(page.locator(".tool-card.is-running")).toHaveCount(1);
-      const run = (await product.api(`/api/sessions/${workspace.sessionId}/runs`)).at(-1);
-      const events = await product.api(`/api/sessions/${workspace.sessionId}/runs/${run.id}/events?after=0`);
+      const events = await product.api(eventsPath);
       const trace = events.find((record: any) => record.event.type === "tool.started").event.trace;
       expect(trace.outputStream).toBe(`tool-${trace.id}`);
       const outputPath = `/api/sessions/${workspace.sessionId}/runs/${run.id}/streams/tool-${trace.id}/events?after=0`;
