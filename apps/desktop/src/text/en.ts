@@ -151,6 +151,27 @@ export const EN: Text = {
           unparsed: (raw: string) => `${raw} (not readable text)`,
         }, importHint: "Restore conversation, files and evidence as a read-only snapshot. Continuing research creates an independent new session. The original record is preserved.", branchHint: "Choose a completed reply. The branch inherits the prefix and recoverable evidence, excluding later research.", reply: "Branch starting point", working: "Working…", startExport: "Start export", cancelAction: "Cancel", chooseFile: "Choose a file", reselect: "Choose another", confirmImport: "Import", exportSaving: "Saving package…", exportSaved: "Package saved", exportSaveFailed: "Failed to save the package", exportCanceled: "Export canceled", openLocation: "Open file location", exportsInProgress: (count: number) => `${count} export${count === 1 ? "" : "s"} in progress`, retrySave: "Retry save", savedExports: "Saved packages",
   },
+  /** Research-case index status: saving is finished work, the enhanced index is
+   *  built afterwards. Derived data only, so every failure must read as
+   *  "rebuildable" rather than "the case is gone". */
+  researchCase: {
+    indexTitle: "Case index",
+    indexScope: (scope: string) => `Scope: ${scope}`,
+    indexReady: (count: number) => `${count} case${count === 1 ? "" : "s"} indexed`,
+    indexIdle: "No cases in this scope yet",
+    indexBuilding: (count: number) => `Indexing ${count} case${count === 1 ? "" : "s"}…`,
+    indexPending: (count: number) => `${count} case${count === 1 ? "" : "s"} waiting to be indexed`,
+    indexFailed: (count: number) => `${count} case${count === 1 ? "" : "s"} failed to index`,
+    indexUnavailable: (reason: string) => `Index unavailable: ${reason}. Cases can still be found by keyword.`,
+    indexDisabled: "The case index is off. Cases can still be found by keyword.",
+    indexRetry: "Retry",
+    indexRetrying: "Retrying…",
+    indexRetryDone: (ready: number, failed: number) => failed
+      ? `Retry finished: ${ready} ready, ${failed} still failing.`
+      : `Retry finished: ${ready} ready.`,
+    indexDegraded: "This recall answered from keywords; the case index did not take part.",
+    indexEntryFailed: (reason: string) => `Reason: ${reason}`,
+  },
   /** Export history: the study packages this machine has saved, reachable again
    *  after the export dialog closed or the app restarted (#1154). */
   exportHistory: {

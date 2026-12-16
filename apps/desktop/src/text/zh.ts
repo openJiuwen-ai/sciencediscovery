@@ -148,6 +148,26 @@ export const ZH = {
           unparsed: (raw: string) => `${raw}（不是可读文本）`,
         }, importHint: "恢复会话、文件和研究证据为只读快照。继续研究将创建独立的新会话。原始记录保留不变。", branchHint: "新分支保留所选回复及之前的对话与可恢复研究证据，不包含之后的内容；原会话保持不变。", reply: "分支起点", working: "正在处理…", startExport: "开始导出", cancelAction: "取消", chooseFile: "选择文件", reselect: "重新选择", confirmImport: "导入", exportSaving: "正在保存证据包…", exportSaved: "证据包已保存", exportSaveFailed: "保存证据包失败", exportCanceled: "已取消导出", openLocation: "打开文件位置", exportsInProgress: (count: number) => `${count} 个导出进行中`, retrySave: "重新保存", savedExports: "已保存的会话包",
   },
+  /** 研究案例的索引状态：保存即完成，增强索引另行构建。这一块只描述
+   *  派生数据，所以任何失效都必须读成“可重建”，而不是“案例丢了”。 */
+  researchCase: {
+    indexTitle: "案例索引",
+    indexScope: (scope: string) => `作用域：${scope}`,
+    indexReady: (count: number) => `${count} 条案例已建索引`,
+    indexIdle: "当前作用域还没有案例",
+    indexBuilding: (count: number) => `正在为 ${count} 条案例建索引…`,
+    indexPending: (count: number) => `${count} 条案例等待建索引`,
+    indexFailed: (count: number) => `${count} 条案例建索引失败`,
+    indexUnavailable: (reason: string) => `索引不可用：${reason}。仍可按关键词查找案例。`,
+    indexDisabled: "案例索引未开启。仍可按关键词查找案例。",
+    indexRetry: "重试",
+    indexRetrying: "正在重试…",
+    indexRetryDone: (ready: number, failed: number) => failed
+      ? `重试完成：${ready} 条已就绪，${failed} 条仍失败。`
+      : `重试完成：${ready} 条已就绪。`,
+    indexDegraded: "本次召回按关键词完成，案例索引未参与。",
+    indexEntryFailed: (reason: string) => `失败原因：${reason}`,
+  },
   /** 导出记录: the study packages this machine has saved, reachable again after
    *  the export dialog closed or the app restarted (#1154). */
   exportHistory: {
