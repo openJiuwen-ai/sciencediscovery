@@ -48,10 +48,9 @@ async function fixture() {
 /** Publish one readable version; the caller decides which Session owns it. */
 let published = 0;
 function publish(context: Fixture, sessionId: string, content: string): Promise<ScientificArtifact & { versionId: string }> {
-  return context.store.createArtifactVersion({
-    sessionId, kind: "dataset", mediaType: "text/csv", logicalName: `samples-${published++}.csv`,
-    content: context.cas.put(content),
-  }).then((version) => ({ ...version.artifact, versionId: version.version.id }));
+  return context.cas.put(content).then((ref) => context.store.createArtifactVersion({
+    sessionId, kind: "dataset", mediaType: "text/csv", logicalName: `samples-${published++}.csv`, content: ref,
+  })).then((version) => ({ ...version.artifact, versionId: version.version.id }));
 }
 
 /** Mark a Session as belonging to one restore operation, as an import or a copy does. */
@@ -64,6 +63,12 @@ const caseInput = (versionId: string) => ({
   goal: "清洗", action: "deduplicate", outcome: "no change", conditions: "batch A",
   limitations: "small sample", evidenceVersionIds: [versionId],
 });
+
+/** Let the CAS pool finish the writes a test started before its temp root goes away. */
+async function settle(context: Fixture) {
+  const probe = await context.cas.put("settle");
+  await context.cas.storedSize(probe.hash);
+}
 
 /**
  * The case identity: the record as it would be shared with another environment.
@@ -96,6 +101,9 @@ test("a case is found by caseId in its own scope and by nothing in a narrower on
     const foreign = await store.createSession(elsewhere.id, "foreign", {}, {}, { allowUnconfiguredModel: true });
     assert.equal((await recallCases(store, cas, foreign.id, { query: "" })).total, 0);
   } finally {
+    // The CAS pool writes in the background, so a copy started before its writes
+    // settle would race the removal below.
+    await settle(context);
     context.store.close();
     await rm(context.root, { recursive: true, force: true });
   }
@@ -144,6 +152,9 @@ test("a snapshot scope is read-only, shares nothing with the source, and a copy 
     // in another Session is its own record.
     assert.notEqual(savedCopy.version.content.hash, saved.version.content.hash);
   } finally {
+    // The CAS pool writes in the background, so a copy started before its writes
+    // settle would race the removal below.
+    await settle(context);
     context.store.close();
     await rm(context.root, { recursive: true, force: true });
   }
@@ -204,6 +215,9 @@ test("two copies of one import keep separate identities and never read each othe
     assert.equal((await recallCases(store, cas, b.sessionId, { query: "" })).unavailable, 1);
     assert.equal((await recallCases(store, cas, a.sessionId, { query: "" })).unavailable, 0);
   } finally {
+    // The CAS pool writes in the background, so a copy started before its writes
+    // settle would race the removal below.
+    await settle(context);
     context.store.close();
     await rm(context.root, { recursive: true, force: true });
   }
@@ -230,6 +244,9 @@ test("a refusal names its reason without confirming a version outside the scope"
     await store.deleteArtifact(project.id, evidence.id);
     await assert.rejects(saveResearchCase(store, cas, source.id, caseInput(evidence.versionId)), /no longer resolves/);
   } finally {
+    // The CAS pool writes in the background, so a copy started before its writes
+    // settle would race the removal below.
+    await settle(context);
     context.store.close();
     await rm(context.root, { recursive: true, force: true });
   }
