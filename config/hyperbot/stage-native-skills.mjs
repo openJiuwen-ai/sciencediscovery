@@ -53,9 +53,11 @@ function parseFrontmatter(text) {
   if (!match) return { body: text, name: "", description: "" };
   const header = match[1];
   const body = text.slice(match[0].length);
-  const name = /^name:\s*(.+)$/m.exec(header)?.[1]?.trim() ?? "";
-  const description = /^description:\s*(.+)$/m.exec(header)?.[1]?.trim() ?? "";
-  return { body, name, description };
+  return { body, name: frontmatterField(header, "name"), description: frontmatterField(header, "description") };
+}
+
+function frontmatterField(header, key) {
+  return new RegExp(`^${key}:[ \\t]*(.+)$`, "m").exec(header)?.[1]?.trim().replace(/^["']|["']$/g, "") ?? "";
 }
 
 function validateNativeFrontmatter(name, text) {
@@ -64,6 +66,16 @@ function validateNativeFrontmatter(name, text) {
   const bytes = Buffer.byteLength(match[0], "utf8");
   if (bytes > NATIVE_SKILL_FRONTMATTER_MAX_BYTES) {
     throw new Error(`${name}/SKILL.md: frontmatter is ${bytes} bytes, over Hyperbot's ${NATIVE_SKILL_FRONTMATTER_MAX_BYTES}-byte catalog limit`);
+  }
+  const header = match[1];
+  // The same header contract the API listing applies, so the settings page
+  // and Hyperbot agree on which packages exist. The split path generates a
+  // fresh header from the name and description fallback and is checked there.
+  if (frontmatterField(header, "name") !== name) {
+    throw new Error(`${name}/SKILL.md: frontmatter name must match the skill directory`);
+  }
+  if (!frontmatterField(header, "description")) {
+    throw new Error(`${name}/SKILL.md: frontmatter description must be a non-empty string`);
   }
 }
 

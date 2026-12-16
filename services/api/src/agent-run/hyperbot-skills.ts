@@ -28,6 +28,11 @@ const VALID_SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
 /** Hyperbot reads the catalog header through this fixed window. */
 const MAX_FRONTMATTER_BYTES = 2048;
+/** Same split budget as `NATIVE_SKILL_MAX_BYTES` in
+ *  `config/hyperbot/stage-native-skills.mjs`: a larger SKILL.md is split and
+ *  gets a generated header instead of the original one. */
+const NATIVE_SKILL_MAX_BYTES = 7168;
+const decoder = new TextDecoder("utf-8", { fatal: true });
 
 export class HyperbotSkillNotFoundError extends Error {
   constructor(readonly skillName: string) {
@@ -53,11 +58,27 @@ function frontmatterField(header: string, key: string): string {
   return match?.[1]?.trim().replace(/^["']|["']$/g, "") ?? "";
 }
 
-/** The description Hyperbot's catalog accepts for a package, or undefined when
- *  the header breaks Hyperbot's rules (missing/oversized frontmatter, a name
- *  that differs from the directory, or an empty description). */
-function hyperbotSkillDescription(text: string, name: string): string | undefined {
+/** The description Hyperbot's catalog shows for a package, or undefined when
+ *  Hyperbot cannot load it. Mirrors `planNativeSkill` /
+ *  `validateNativeFrontmatter` in `config/hyperbot/stage-native-skills.mjs`:
+ *  an oversized document is split and gets a generated header whose
+ *  description falls back to the name; a shorter one keeps its original
+ *  header, which must fit Hyperbot's 2048-byte window, match the directory
+ *  name, and carry a non-empty description. */
+function hyperbotSkillDescription(bytes: Buffer, name: string): string | undefined {
+  let text: string;
+  try {
+    text = decoder.decode(bytes);
+  } catch {
+    return undefined;
+  }
+  if (bytes.byteLength === 0 || text.includes("\0")) return undefined;
   const match = FRONTMATTER.exec(text);
+  if (bytes.byteLength > NATIVE_SKILL_MAX_BYTES) {
+    const description = frontmatterField(match?.[1] ?? "", "description") || name;
+    const generated = `---\nname: ${name}\ndescription: ${description}\n---\n`;
+    return Buffer.byteLength(generated, "utf8") <= MAX_FRONTMATTER_BYTES ? description : undefined;
+  }
   if (!match || Buffer.byteLength(match[0], "utf8") > MAX_FRONTMATTER_BYTES) return undefined;
   const header = match[1]!;
   if (frontmatterField(header, "name") !== name) return undefined;
@@ -92,8 +113,24 @@ function serializeStateWrite<T>(task: () => Promise<T>): Promise<T> {
   return next;
 }
 
-/** Apply one or more switches to the shared state file atomically. Writes are
- *  serialized in this process so two concurrent requests cannot lose a change. */
+/** Write the disabled-name set atomically; callers hold the serialization
+ *  queue so two concurrent requests cannot lose a change. */
+async function writeHyperbotSkillSwitchState(statePath: string, disabled: ReadonlySet<string>): Promise<void> {
+  await mkdir(dirname(statePath), { recursive: true });
+  const temporary = `${statePath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify({
+      version: HYPERBOT_SKILL_SWITCH_STATE_VERSION,
+      disabled: [...disabled].sort(),
+    }, null, 2)}\n`, { mode: 0o600 });
+    await rename(temporary, statePath);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Apply one or more switches to the shared state file atomically. */
 export async function setHyperbotSkillSwitches(
   statePath: string,
   updates: ReadonlyArray<{ enabled: boolean; name: string }>,
@@ -104,19 +141,19 @@ export async function setHyperbotSkillSwitches(
       if (enabled) disabled.delete(name);
       else disabled.add(name);
     }
-    await mkdir(dirname(statePath), { recursive: true });
-    const temporary = `${statePath}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, `${JSON.stringify({
-        version: HYPERBOT_SKILL_SWITCH_STATE_VERSION,
-        disabled: [...disabled].sort(),
-      }, null, 2)}\n`, { mode: 0o600 });
-      await rename(temporary, statePath);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    await writeHyperbotSkillSwitchState(statePath, disabled);
     return disabled;
+  });
+}
+
+/** Drop a deleted skill's name from the shared state so a later package with
+ *  the same id does not inherit a saved "disabled". No file is written when
+ *  the name is absent. */
+export async function forgetHyperbotSkillSwitch(statePath: string, name: string): Promise<void> {
+  return serializeStateWrite(async () => {
+    const disabled = await readHyperbotSkillSwitchState(statePath);
+    if (!disabled.delete(name)) return;
+    await writeHyperbotSkillSwitchState(statePath, disabled);
   });
 }
 
@@ -155,13 +192,13 @@ export async function listHyperbotSkills(options: HyperbotSkillListOptions): Pro
     .sort((left, right) => left.localeCompare(right));
   const skills: JiuwenSwarmSkill[] = [];
   for (const name of names) {
-    let text: string;
+    let bytes: Buffer;
     try {
-      text = await readFile(join(options.skillsRoot, name, "SKILL.md"), "utf8");
+      bytes = await readFile(join(options.skillsRoot, name, "SKILL.md"));
     } catch {
       continue;
     }
-    const description = hyperbotSkillDescription(text, name);
+    const description = hyperbotSkillDescription(bytes, name);
     if (description === undefined) continue;
     const catalogId = options.catalogIds?.has(name) === true;
     skills.push({
@@ -177,20 +214,20 @@ export async function listHyperbotSkills(options: HyperbotSkillListOptions): Pro
     for (const managed of options.managedSkills) {
       if (!VALID_SKILL_NAME.test(managed.id) || !Number.isInteger(managed.currentRevision)
         || managed.currentRevision < 1 || listed.has(managed.id)) continue;
-      let text: string;
+      let bytes: Buffer;
       try {
-        text = await readFile(join(
+        bytes = await readFile(join(
           options.managedSkillsRoot,
           managed.id,
           "revisions",
           String(managed.currentRevision),
           "package",
           "SKILL.md",
-        ), "utf8");
+        ));
       } catch {
         continue;
       }
-      const description = hyperbotSkillDescription(text, managed.id);
+      const description = hyperbotSkillDescription(bytes, managed.id);
       if (description === undefined) continue;
       skills.push({
         name: managed.id,
