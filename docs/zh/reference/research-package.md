@@ -72,7 +72,18 @@ Web 可从每个会话的“更多会话操作 → 导出”进入会话导出�
 | `inputArtifactVersionIds` | 本次环境里该案例引用的本地版本，与 `sources` 按位置一一对应 | 是。导入与副本各自重新分配 |
 | `sources[].version`、`sources[].sha256` | 被引用版本的版本号与内容哈希，即证据本身 | 否。这是案例唯一不可变的部分 |
 
-因为 `sourceSessionId` 属于来源标识，同一组观察经不同副本导入后会得到不同的 `caseId`（案例 JSON 的内容哈希）。这符合预期：`caseId` 标识一份具体记录，而不是跨环境的观察本身。要判断“是不是同一条观察”，比较 `sources` 中排除 `sourceVersionId` 后的 `version` 与 `sha256`。
+因为 `sourceSessionId` 属于来源标识，同一条观察在源会话与它的每个副本里会得到不同的 `caseId`（案例 JSON 的内容哈希）。这符合预期：`caseId` 标识一份具体记录，而不是跨环境的观察本身。要判断“是不是同一条观察”，比较 `sources` 中排除 `sourceVersionId` 后的 `version` 与 `sha256`，或用它们算出的 `evidenceSignature`（见下）。
+
+三种移动的实际结果（已在 `research-case-scope.test.ts` 中固定）：
+
+| 操作 | caseId | 本地证据 | 说明 |
+|---|---|---|---|
+| 原会话保存 | C42 | A | 基准 |
+| 导入为只读快照 | C42 | A′ | 包内正文原样，只重映射依赖边 |
+| 创建继续研究副本 | C42 | A″ | 同上，依赖边再次重映射 |
+| 在副本中重新提交相同内容 | C42 | A″ | 记录字节与 restore 写入的一致，因此是回放而非新身份 |
+
+`evidenceSignature` 是对 `sources` 中 `version` + `sha256` 有序组合取的摘要，**只用于对照两条案例是否引用了相同证据**。它不能作为合并键或索引主键：同一份证据完全可能支持不同结论、条件和局限，合并会丢掉这些差异。
 
 权限按作用域判定，作用域由 `researchScopeId` 给出：
 
@@ -91,8 +102,7 @@ Web 可从每个会话的“更多会话操作 → 导出”进入会话导出�
 
 拒绝信息区分四类原因：`unavailable`（不存在或不属于本项目）、`outside this research scope`（跨越快照或副本边界）、`is a research case`（引用案例）、`no longer resolves`（产物已删除）。前三类以外的一律用第一类措辞，避免向越权调用者确认某个版本存在。
 
-重复保存按证据而不是按标识去重：同一会话重复提交同一内容时，只要既有记录的 `inputArtifactVersionIds` 仍解析到相同的 `version` 与 `sha256`，就返回既有版本而不是 409；解析不到相同证据则说明证据已变，仍返回 409。
-
+重复保存沿用内容寻址：同一会话重复提交同一内容时，记录字节与既有版本一致且本地依赖版本 ID 相同，就返回既有版本而不是 409；否则返回 409。导入与副本各写一份带自己来源标识的记录，因此跨环境的记录不会互相覆盖。
 ### Protea 接口实测结论（T03，2026-12-16）
 
 实测环境：`10.1.3.100`（openEuler aarch64，6× Ascend 910），Harness 源码安装于 `/junyu/ddev2/envs/opendde`（Python 3.12），Protea 位于 `opendde_harness/memory_engine/protea`，依赖已就位（`/root/.cache/protea/bin` 下的 `foldseek`、`mmseqs`，以及 `embeddings/bge-small-en-v1.5`）。
