@@ -227,9 +227,12 @@ jobs:
       # what makes the name trustworthy.
       gitcode-tag: ${{ needs.version.outputs.version }}
       gitcode-version: ${{ needs.version.outputs.version }}
-      # The gated commit rather than a branch: the release must point at the
-      # bytes that passed, even when main moved on during the hour-long gate.
-      gitcode-target: ${{ github.sha }}
+      # GitCode is a separate repository with its own commit history: GitHub
+      # commit shas do not exist there, and naming one makes the release create
+      # call fail with HTTP 400 ("<sha> is not exist"). Point the release at the
+      # GitCode branch the mirror lives on; the tag and the version-stamped
+      # bytes are what identify what was released.
+      gitcode-target: main
       # The release profile packages Hyperbot (the Linux binary carries the
       # -hyperbot suffix the uploader checks this input against); the dispatch's
       # `backend` input only selects the E2E backend.
