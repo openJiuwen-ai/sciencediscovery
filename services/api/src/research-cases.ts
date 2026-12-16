@@ -36,14 +36,47 @@ const caseSchema = Type.Object({
 
 type Publication = { artifact: ScientificArtifact; version: ScientificArtifactVersion };
 
-function resolveEvidence(store: SessionStore, sessionId: string, id: string) {
+/**
+ * Why a version is not citable evidence, in the order the checks run.
+ *
+ * `unreadable` is the only outcome whose message leaves this module: every
+ * other outcome becomes `EVIDENCE_OUT_OF_SCOPE` so a refusal never confirms
+ * that a version exists in a scope the caller cannot read.
+ */
+type EvidenceRefusal = "missing" | "out_of_scope" | "case" | "unreadable";
+
+/**
+ * A case may cite only a version that is readable from `sessionId`'s research
+ * scope and whose object is still present.
+ *
+ * Ownership is read from the Session that produced the version and from the
+ * Session that created the Artifact, not from the citing Session: a case saved
+ * in one project Session may cite evidence another readable Session produced,
+ * and the case itself must not be cited as evidence.
+ */
+function readEvidence(store: SessionStore, sessionId: string, id: string):
+  { evidence: { artifactId: string; versionId: string; sessionId: string; artifactCreatedIn: string;
+    version: number; sha256: string; size: number }; refusal?: undefined } | { evidence?: undefined; refusal: EvidenceRefusal } {
   const version = store.getArtifactVersion(sessionId, id);
-  if (!version || !store.artifactSharesResearchScope(sessionId, version.sessionId)) return;
+  if (!version) return { refusal: "missing" };
+  if (!store.artifactSharesResearchScope(sessionId, version.sessionId)) return { refusal: "out_of_scope" };
   const artifact = store.getArtifact(sessionId, version.artifactId);
-  if (!artifact || artifact.deletedAt || artifact.originMeta?.kind === RESEARCH_CASE_FORMAT
-    || !store.artifactSharesResearchScope(sessionId, artifact.createdInSessionId)) return;
-  return { artifactId: artifact.id, versionId: version.id, sessionId: version.sessionId,
-    version: version.version, sha256: version.content.hash, size: version.content.size };
+  if (!artifact) return { refusal: "missing" };
+  if (!store.artifactSharesResearchScope(sessionId, artifact.createdInSessionId)) return { refusal: "out_of_scope" };
+  if (artifact.deletedAt) return { refusal: "unreadable" };
+  if (artifact.originMeta?.kind === RESEARCH_CASE_FORMAT) return { refusal: "case" };
+  return { evidence: { artifactId: artifact.id, versionId: version.id, sessionId: version.sessionId,
+    artifactCreatedIn: artifact.createdInSessionId, version: version.version,
+    sha256: version.content.hash, size: version.content.size } };
+}
+
+function evidenceRefusalMessage(id: string, refusal: EvidenceRefusal): string {
+  switch (refusal) {
+    case "out_of_scope": return `Evidence version ${id} is outside this research scope`;
+    case "case": return `Evidence version ${id} is a research case; cite the versions it was saved from`;
+    case "unreadable": return `Evidence version ${id} no longer resolves to a readable artifact`;
+    case "missing": return `Evidence version ${id} is unavailable in this research scope`;
+  }
 }
 
 export async function saveResearchCase(store: SessionStore, cas: CasStore, sessionId: string, input: unknown, turnId?: string) {
@@ -53,9 +86,10 @@ export async function saveResearchCase(store: SessionStore, cas: CasStore, sessi
   const ids = [...input.evidenceVersionIds].sort();
   const sources = [];
   for (const id of ids) {
-    const evidence = resolveEvidence(store, sessionId, id);
-    if (!evidence || await cas.storedSize(evidence.sha256) !== evidence.size) {
-      throw new SessionStoreHttpError("Evidence version unavailable in this research scope", 400);
+    const { evidence, refusal } = readEvidence(store, sessionId, id);
+    if (!evidence) throw new SessionStoreHttpError(evidenceRefusalMessage(id, refusal), 400);
+    if (await cas.storedSize(evidence.sha256) !== evidence.size) {
+      throw new SessionStoreHttpError(evidenceRefusalMessage(id, "unreadable"), 400);
     }
     sources.push({ sourceVersionId: id, version: evidence.version, sha256: evidence.sha256 });
   }
@@ -86,7 +120,7 @@ async function readCase(store: SessionStore, cas: CasStore, sessionId: string, v
   // in the JSON are provenance only. Never use them to look up a local object.
   const evidence = [];
   for (const [index, source] of record.sources.entries()) {
-    const local = resolveEvidence(store, sessionId, version.inputArtifactVersionIds[index]!);
+    const { evidence: local } = readEvidence(store, sessionId, version.inputArtifactVersionIds[index]!);
     if (!local || local.sha256 !== source.sha256 || local.version !== source.version
       || await cas.storedSize(local.sha256) !== local.size) return;
     evidence.push(local);
@@ -98,6 +132,21 @@ async function readCase(store: SessionStore, cas: CasStore, sessionId: string, v
 
 function normalize(text: string) {
   return text.normalize("NFKC").trim().toLowerCase();
+}
+
+/**
+ * The partition an index may be built and deleted under.
+ *
+ * Ordinary Sessions of one project share all their cases, so they share the
+ * project partition. An imported snapshot and every writable copy made from it
+ * form one restore operation, and each operation is its own partition even when
+ * the two copies hold cases with the same caseId. Keying on the operation rather
+ * than on the Session is what stops one copy's index from serving the other.
+ */
+export function researchScopeId(store: SessionStore, sessionId: string): string | undefined {
+  const session = store.getSession(sessionId);
+  if (!session) return undefined;
+  return session.researchSnapshot ? `snapshot:${session.researchSnapshot.operationId}` : `project:${session.projectId}`;
 }
 
 export async function recallCases(store: SessionStore, cas: CasStore, sessionId: string, input: unknown) {

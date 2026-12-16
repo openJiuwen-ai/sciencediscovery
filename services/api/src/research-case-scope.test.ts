@@ -1,0 +1,181 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * T02: the identity and permission contract a case rests on.
+ *
+ * A case is readable exactly where its citing Session may read the versions it
+ * was saved from, and nowhere else. Two writable copies of one import are the
+ * pair most likely to leak into each other, so every assertion here is made on
+ * `caseId` — the content hash, which stays equal across the copies — rather than
+ * on the local artifact or version identifiers, which do not.
+ */
+
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+
+import { CasStore } from "@sciencediscovery/cas";
+import type { ResearchSnapshot, ScientificArtifact } from "@sciencediscovery/schema";
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { recallCases, researchScopeId, saveResearchCase } from "./research-cases.js";
+import { SessionStore } from "./store.js";
+
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+async function fixture() {
+  const root = await mkdtemp(resolve(tmpdir(), "research-case-scope-"));
+  const store = new SessionStore(root); store.setAvailableSkillIds([]); await store.load();
+  const cas = new CasStore(root);
+  const project = await store.createProject("case scope");
+  return { root, store, cas, project };
+}
+
+/** Publish one readable version; the caller decides which Session owns it. */
+async function publish(context: Fixture, sessionId: string, content: string): Promise<ScientificArtifact & { versionId: string }> {
+  const version = await context.store.createArtifactVersion({
+    sessionId, kind: "dataset", mediaType: "text/csv", logicalName: `samples-${content}.csv`,
+    content: await context.cas.put(content),
+  });
+  return { ...version.artifact, versionId: version.version.id };
+}
+
+/** Mark a Session as belonging to one restore operation, as an import or a copy does. */
+async function inOperation(context: Fixture, sessionId: string, operationId: string, role: ResearchSnapshot["role"]) {
+  await context.store.setResearchSnapshots([{ sessionId, snapshot: { operationId, packageChecksum: "checksum", role,
+    state: "ready", sessionIds: [sessionId], createdAt: new Date().toISOString() } }]);
+}
+
+const caseInput = (versionId: string) => ({
+  goal: "清洗", action: "deduplicate", outcome: "no change", conditions: "batch A",
+  limitations: "small sample", evidenceVersionIds: [versionId],
+});
+
+test("a case is found by caseId in its own scope and by nothing in a narrower one", async () => {
+  const context = await fixture();
+  try {
+    const { store, cas, project } = context;
+    const source = await store.createSession(project.id, "source", {}, {}, { allowUnconfiguredModel: true });
+    const sibling = await store.createSession(project.id, "sibling", {}, {}, { allowUnconfiguredModel: true });
+    const evidence = await publish(context, source.id, "value\n1");
+
+    // Ordinary Sessions of one Project share the case ...
+    const saved = await saveResearchCase(store, cas, source.id, caseInput(evidence.versionId));
+    const shared = await recallCases(store, cas, sibling.id, { query: "" });
+    assert.equal(shared.total, 1);
+    assert.equal(shared.hits[0]!.caseId, saved.version.content.hash);
+    assert.equal(shared.hits[0]!.evidence[0]!.versionId, evidence.versionId);
+
+    // ... and another Project does not.
+    const elsewhere = await store.createProject("elsewhere");
+    const foreign = await store.createSession(elsewhere.id, "foreign", {}, {}, { allowUnconfiguredModel: true });
+    assert.equal((await recallCases(store, cas, foreign.id, { query: "" })).total, 0);
+  } finally {
+    context.store.close();
+    await rm(context.root, { recursive: true, force: true });
+  }
+});
+
+test("a snapshot is readable but refuses to save, and a copy may save into its own scope only", async () => {
+  const context = await fixture();
+  try {
+    const { store, cas, project } = context;
+    const source = await store.createSession(project.id, "source", {}, {}, { allowUnconfiguredModel: true });
+    const evidence = await publish(context, source.id, "value\n2");
+    const saved = await saveResearchCase(store, cas, source.id, caseInput(evidence.versionId));
+
+    // The snapshot shares the operation's scope, so it sees the case ...
+    const snapshot = await store.createSession(project.id, "snapshot", {}, {}, { allowUnconfiguredModel: true });
+    await inOperation(context, snapshot.id, "import-1", "imported_snapshot");
+    const imported = await publish(context, snapshot.id, "value\n3");
+    assert.equal((await recallCases(store, cas, snapshot.id, { query: "" })).hits[0]!.caseId, saved.version.content.hash);
+
+    // ... and cannot append to it.
+    await assert.rejects(saveResearchCase(store, cas, snapshot.id, caseInput(imported.versionId)));
+  } finally {
+    context.store.close();
+    await rm(context.root, { recursive: true, force: true });
+  }
+});
+
+test("two copies of one import keep one caseId and never read each other's local versions", async () => {
+  const context = await fixture();
+  try {
+    const { store, cas, project } = context;
+    const source = await store.createSession(project.id, "source", {}, {}, { allowUnconfiguredModel: true });
+    const original = await publish(context, source.id, "value\n4");
+    const saved = await saveResearchCase(store, cas, source.id, caseInput(original.versionId));
+
+    const copies: Array<{ sessionId: string; versionId: string }> = [];
+    for (const name of ["copy-a", "copy-b"]) {
+      const session = await store.createSession(project.id, name, {}, {}, { allowUnconfiguredModel: true });
+      await inOperation(context, session.id, `restore-${name}`, "research_copy");
+      copies.push({ sessionId: session.id, versionId: (await publish(context, session.id, "value\n4")).versionId });
+    }
+    const [a, b] = copies as [{ sessionId: string; versionId: string }, { sessionId: string; versionId: string }];
+    assert.notEqual(researchScopeId(store, a.sessionId), researchScopeId(store, b.sessionId));
+
+    // Each copy records the same case from its own local version ...
+    const savedA = await saveResearchCase(store, cas, a.sessionId, caseInput(a.versionId));
+    const savedB = await saveResearchCase(store, cas, b.sessionId, caseInput(b.versionId));
+    assert.equal(savedA.version.content.hash, saved.version.content.hash);
+    assert.equal(savedB.version.content.hash, saved.version.content.hash);
+
+    // ... and each resolves the evidence to the version it owns.
+    for (const copy of copies) {
+      const result = await recallCases(store, cas, copy.sessionId, { query: "清洗" });
+      assert.equal(result.total, 1);
+      assert.equal(result.hits[0]!.caseId, saved.version.content.hash);
+      assert.equal(result.hits[0]!.evidence[0]!.versionId, copy.versionId);
+    }
+
+    // Deleting a copy's evidence makes that copy's hit unavailable, not the other's.
+    const ownedByB = await store.getArtifactVersion(b.sessionId, b.versionId);
+    await store.deleteArtifact(project.id, ownedByB!.artifactId);
+    assert.equal((await recallCases(store, cas, b.sessionId, { query: "" })).unavailable, 1);
+    assert.equal((await recallCases(store, cas, a.sessionId, { query: "" })).unavailable, 0);
+  } finally {
+    context.store.close();
+    await rm(context.root, { recursive: true, force: true });
+  }
+});
+
+test("a refusal names its reason without confirming a version outside the scope", async () => {
+  const context = await fixture();
+  try {
+    const { store, cas, project } = context;
+    const source = await store.createSession(project.id, "source", {}, {}, { allowUnconfiguredModel: true });
+    const evidence = await publish(context, source.id, "value\n5");
+    const other = await store.createProject("other");
+    const outsider = await store.createSession(other.id, "outsider", {}, {}, { allowUnconfiguredModel: true });
+
+    // A version of another Project is missing from this scope, not merely forbidden.
+    await assert.rejects(saveResearchCase(store, cas, outsider.id, caseInput(evidence.versionId)), /unavailable/);
+    await assert.rejects(saveResearchCase(store, cas, source.id, caseInput("no-such-version")), /unavailable/);
+
+    // A case may not be cited as its own evidence.
+    const saved = await saveResearchCase(store, cas, source.id, caseInput(evidence.versionId));
+    await assert.rejects(saveResearchCase(store, cas, source.id, caseInput(saved.version.id)), /cite the versions it was saved from/);
+
+    // A deleted version is distinguishable from one that never existed here.
+    await store.deleteArtifact(project.id, evidence.id);
+    await assert.rejects(saveResearchCase(store, cas, source.id, caseInput(evidence.versionId)), /no longer resolves/);
+  } finally {
+    context.store.close();
+    await rm(context.root, { recursive: true, force: true });
+  }
+});
