@@ -113,12 +113,17 @@ test("a snapshot is readable but refuses to save, and a copy may save into its o
     await assert.rejects(saveResearchCase(store, cas, snapshot.id, caseInput(imported.versionId), "t2"));
 
     const copy = await store.createSession(project.id, "copy", {}, {}, { allowUnconfiguredModel: true });
-    await inOperation(context, copy.id, "restore-1", "research_copy");
+    // A copy is written by the restore, then made writable; `research_copy` with
+    // an import operation that is not the one being restored is still read-only.
     const local = await publish(context, copy.id, "value\n3");
+    await inOperation(context, copy.id, "restore-1", "research_copy");
     const savedCopy = await saveResearchCase(store, cas, copy.id, caseInput(local.versionId));
     // Same observations and same evidence version, now pinned through the copy.
     assert.equal(savedCopy.version.content.hash, saved.version.content.hash);
     assert.notEqual(savedCopy.version.id, saved.version.id);
+    // The copy resolves that case to its own version, never the source's.
+    const copied = await recallCases(store, cas, copy.id, { query: "清洗" });
+    assert.equal(copied.hits[0]!.evidence[0]!.versionId, local.versionId);
   } finally {
     context.store.close();
     await rm(context.root, { recursive: true, force: true });
