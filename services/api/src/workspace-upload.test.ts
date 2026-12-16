@@ -29,6 +29,7 @@ import {
   readMultipartUploads,
   sanitizeUploadFilename,
   uploadWorkspaceParts,
+  WORKSPACE_UPLOAD_HEADERS_MALFORMED_CODE,
   writeWorkspaceUpload,
   type MultipartUploadPart,
   type WorkspaceUploadLimits,
@@ -643,7 +644,12 @@ test("a part header past its ceiling is refused instead of being collected", asy
       assert.equal(await readFile(batch.parts[0]!.file!.path, "utf8"), "payload");
       assert.deepEqual((await spooledFiles(target)).map((file) => file.split("/")[1]), ["part-0"]);
     } else {
-      await assert.rejects(reading, /multipart headers are malformed/);
+      await assert.rejects(reading, (error) => {
+        assert.match((error as Error).message, /multipart headers are malformed/);
+        // The route answers 400 by this code, not the wording.
+        assert.equal((error as { code?: string }).code, WORKSPACE_UPLOAD_HEADERS_MALFORMED_CODE);
+        return true;
+      });
       assert.deepEqual(await spooledFiles(target), []);
     }
   }

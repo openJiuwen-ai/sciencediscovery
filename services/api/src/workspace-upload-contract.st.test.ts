@@ -69,6 +69,25 @@ test("one oversized part does not consume the budget of later files or create a 
   for (const item of [input[0]!, input[2]!]) assert.deepEqual(await target.read(item.name), item.bytes);
 });
 
+test("a part header past its ceiling answers 400 and writes nothing", async t => {
+  const target = await setup(t);
+  const boundary = "Owned-header-ceiling-boundary";
+  const payload = Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="notes.txt"\r\n`
+        + `X-Note: ${"n".repeat(64 * 1024)}\r\n\r\n`,
+    ),
+    Buffer.from("payload"),
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+  const refusal = await target.rawMultipart(boundary, payload);
+  assert.equal(refusal.status, 400, await refusal.clone().text());
+  assert.match(await refusal.text(), /multipart headers are malformed/);
+  assert.deepEqual(await target.list(), []);
+  await target.reopen();
+  assert.deepEqual(await target.list(), []);
+});
+
 test("a single request exceeding the multipart-byte cap writes neither content nor metadata before retry", async t => {
   const target = await setup(t);
   await target.quotas({ uploadMaxRequestBytes: 64 });
