@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { access, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, lstat, mkdir, mkdtemp, open, readdir, rename, rm, stat, type FileHandle } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
-import { basename, dirname, extname, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 
 import { isWindowsReservedDeviceName, resolveWorkspaceFile } from "@sciencediscovery/workspace";
-import { sha256, sha256File } from "@sciencediscovery/cas";
+import { sha256File } from "@sciencediscovery/cas";
 import type { WorkspaceFile } from "@sciencediscovery/schema";
 
 export type WorkspaceConflictPolicy = "reject" | "overwrite" | "rename";
@@ -35,10 +35,33 @@ export interface WorkspaceUploadLimits {
   maxWorkspaceBytes: number;
 }
 
-export interface MultipartUploadPart {
-  bytes: Buffer;
+type UploadRefusal = Error & { code: string };
+
+/** A file part whose content was received whole and spooled to a private file. */
+export interface SpooledUploadPart {
   fieldName: string;
+  /** The received content, written to disk while the request arrived. */
+  file: { path: string; size: number };
   filename: string;
+  refusal?: undefined;
+}
+
+/** A file part refused while it arrived; its content was not kept. */
+export interface RefusedUploadPart {
+  fieldName: string;
+  file?: undefined;
+  filename: string;
+  /** Why the part was refused. A batch reports it against this entry. */
+  refusal: UploadRefusal;
+}
+
+export type MultipartUploadPart = SpooledUploadPart | RefusedUploadPart;
+
+/** The file parts of one request, with the spool that holds their content. */
+export interface MultipartUploadBatch {
+  /** Removes the spooled content; call it once the parts are placed or refused. */
+  dispose(): Promise<void>;
+  parts: MultipartUploadPart[];
 }
 
 export interface WorkspaceUploadItemResult {
@@ -100,10 +123,24 @@ export function sanitizeUploadFilename(filename: string): string {
   return base;
 }
 
+/**
+ * Receive a multipart workspace upload without holding it in memory.
+ *
+ * A workspace upload may be as large as the request quota (10 GiB by default),
+ * far more than the API process should keep resident, so each file's content is
+ * written to a private spool file under `dataDir` while it arrives — the same
+ * receive-to-disk shape as `readBytesToFile`, which streams a body that is one
+ * file and cannot split one that carries several. Both size limits are checked
+ * as the bytes arrive: a part past the per-file limit stops being kept at that
+ * point and is reported against its own entry, and a request past its limit is
+ * refused at once. A refused, malformed or interrupted request leaves no spooled
+ * content behind; the caller disposes of the batch once the parts are placed.
+ */
 export async function readMultipartUploads(
   request: IncomingMessage,
-  maxRequestBytes: number,
-): Promise<MultipartUploadPart[]> {
+  limits: Pick<WorkspaceUploadLimits, "maxFileBytes" | "maxRequestBytes">,
+  dataDir: string,
+): Promise<MultipartUploadBatch> {
   const contentType = request.headers["content-type"] ?? "";
   const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
   const boundary = boundaryMatch?.[1] ?? boundaryMatch?.[2];
@@ -113,21 +150,178 @@ export async function readMultipartUploads(
     });
   }
 
-  const body = await readLimitedBytes(request, maxRequestBytes, "Workspace upload");
-  const delimiter = Buffer.from(`--${boundary}`);
-  const nextDelimiter = Buffer.from(`\r\n--${boundary}`);
-  const parts: MultipartUploadPart[] = [];
-  let cursor = body.indexOf(delimiter);
-  while (cursor >= 0) {
-    cursor += delimiter.length;
-    if (body.subarray(cursor, cursor + 2).equals(Buffer.from("--"))) break;
-    if (!body.subarray(cursor, cursor + 2).equals(Buffer.from("\r\n"))) {
-      throw new Error("Workspace upload multipart body is malformed");
+  const reader = new MultipartUploadReader(boundary, limits.maxFileBytes, dataDir);
+  let received = 0;
+  try {
+    for await (const chunk of request) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      received += buffer.length;
+      // maxRequestBytes === 0 means unlimited (same as per-file / workspace quotas)
+      if (limits.maxRequestBytes > 0 && received > limits.maxRequestBytes) {
+        throw Object.assign(new Error(`Workspace upload exceeds the ${limits.maxRequestBytes} byte limit`), {
+          code: "PAYLOAD_TOO_LARGE",
+        });
+      }
+      await reader.push(buffer);
     }
-    const headerStart = cursor + 2;
-    const headerEnd = body.indexOf(Buffer.from("\r\n\r\n"), headerStart);
-    if (headerEnd < 0) throw new Error("Workspace upload multipart headers are malformed");
-    const headers = body.subarray(headerStart, headerEnd).toString("utf8");
+    const parts = reader.finish();
+    if (!parts.length) throw new Error("Workspace upload must contain at least one file field");
+    return { dispose: () => reader.dispose(), parts };
+  } catch (error) {
+    await reader.dispose();
+    throw error;
+  }
+}
+
+function fileTooLarge(maxFileBytes: number): UploadRefusal {
+  return Object.assign(new Error(`File exceeds the ${maxFileBytes} byte upload limit`), { code: "PAYLOAD_TOO_LARGE" });
+}
+
+/**
+ * A private directory for the parts of one request, beside the research-package
+ * uploads. It is outside every workspace, so the workspace's own quota, listing
+ * and version snapshot never see a file that is still arriving.
+ */
+async function openUploadSpool(dataDir: string): Promise<string> {
+  const root = resolve(dataDir, "workspace-uploads");
+  await mkdir(root, { recursive: true });
+  return await mkdtemp(resolve(root, "upload-"));
+}
+
+async function writeAll(handle: FileHandle, bytes: Buffer): Promise<void> {
+  let offset = 0;
+  while (offset < bytes.length) {
+    offset += (await handle.write(bytes, offset, bytes.length - offset)).bytesWritten;
+  }
+}
+
+const EMPTY: Buffer = Buffer.alloc(0);
+
+/**
+ * Finds a fixed byte sequence in a stream. The bytes before a match are handed
+ * back; the ones that could still begin a match are kept for the next chunk, so
+ * a sequence that falls across two chunks is found as well.
+ */
+class ByteSearch {
+  private carried: Buffer = EMPTY;
+
+  constructor(private readonly needle: Buffer) {}
+
+  split(bytes: Buffer): { before: Buffer; match: boolean; rest: Buffer } {
+    const data = this.carried.length > 0 ? Buffer.concat([this.carried, bytes]) : bytes;
+    const index = data.indexOf(this.needle);
+    if (index >= 0) {
+      this.carried = EMPTY;
+      return { before: data.subarray(0, index), match: true, rest: data.subarray(index + this.needle.length) };
+    }
+    // A copy: `data` may be the chunk itself, which the caller keeps using.
+    this.carried = Buffer.from(data.subarray(data.length - Math.min(this.needle.length - 1, data.length)));
+    return { before: data.subarray(0, data.length - this.carried.length), match: false, rest: EMPTY };
+  }
+}
+
+/**
+ * One part's headers are held in memory while they arrive, so they have a
+ * ceiling of their own; without it an endless header line would grow the
+ * process the way an endless file used to. This is the HTTP server's own
+ * header ceiling (`--max-http-header-size`), far above any `Content-Disposition`.
+ */
+const MAX_PART_HEADER_BYTES = 16 * 1024;
+
+/**
+ * Splits a multipart body while it arrives.
+ *
+ * A part's headers are held in memory only up to `MAX_PART_HEADER_BYTES`; a
+ * file part's content goes straight to its spool file, so nothing that grows
+ * with the upload is ever kept in memory. The accepted bodies and the refusals
+ * are those of the whole-body parser this replaces: the first `--boundary` may
+ * be preceded by anything, every delimiter must be followed by exactly a line
+ * break or the closing `--`, and a part ends at the first `\r\n--boundary`.
+ */
+class MultipartUploadReader {
+  private readonly closing = Buffer.from("--");
+  private readonly lineBreak = Buffer.from("\r\n");
+  private readonly bodyStart: ByteSearch;
+  private readonly headerEnd = new ByteSearch(Buffer.from("\r\n\r\n"));
+  private readonly partEnd: ByteSearch;
+  private state: "preamble" | "delimiter" | "headers" | "content" | "epilogue" = "preamble";
+  /** The one byte a two-byte delimiter marker may be split after; the headers while they arrive. */
+  private carried: Buffer = EMPTY;
+  private headers: Buffer = EMPTY;
+  private readonly parts: MultipartUploadPart[] = [];
+  private part: SpooledUploadPart | undefined;
+  private handle: FileHandle | undefined;
+  private spool: string | undefined;
+
+  constructor(boundary: string, private readonly maxFileBytes: number, private readonly dataDir: string) {
+    this.bodyStart = new ByteSearch(Buffer.from(`--${boundary}`));
+    this.partEnd = new ByteSearch(Buffer.from(`\r\n--${boundary}`));
+  }
+
+  async push(bytes: Buffer): Promise<void> {
+    let rest = bytes;
+    for (;;) {
+      if (this.state === "epilogue") return;
+      if (this.state === "preamble") {
+        const found = this.bodyStart.split(rest);
+        if (!found.match) return;
+        rest = found.rest;
+        this.state = "delimiter";
+      } else if (this.state === "delimiter") {
+        // `--boundary` opens the body or follows a part; the next two bytes say
+        // which: `--` closes the body, a line break starts the part's headers.
+        const head = this.carried.length > 0 ? Buffer.concat([this.carried, rest]) : rest;
+        if (head.length < 2) {
+          this.carried = head;
+          return;
+        }
+        this.carried = EMPTY;
+        const marker = head.subarray(0, 2);
+        rest = head.subarray(2);
+        if (marker.equals(this.closing)) {
+          this.state = "epilogue";
+          return;
+        }
+        if (!marker.equals(this.lineBreak)) throw new Error("Workspace upload multipart body is malformed");
+        this.state = "headers";
+      } else if (this.state === "headers") {
+        const found = this.headerEnd.split(rest);
+        this.headers = Buffer.concat([this.headers, found.before]);
+        if (this.headers.length > MAX_PART_HEADER_BYTES) {
+          throw new Error("Workspace upload multipart headers are malformed");
+        }
+        if (!found.match) return;
+        rest = found.rest;
+        await this.beginPart(this.headers);
+        this.headers = EMPTY;
+        this.state = "content";
+      } else {
+        const found = this.partEnd.split(rest);
+        await this.receiveContent(found.before);
+        if (!found.match) return;
+        rest = found.rest;
+        await this.endPart();
+        this.state = "delimiter";
+      }
+    }
+  }
+
+  /** Ends the body; the parts that were complete are the ones returned. */
+  finish(): MultipartUploadPart[] {
+    if (this.state === "headers") throw new Error("Workspace upload multipart headers are malformed");
+    if (this.state === "content") throw new Error("Workspace upload multipart body has no closing boundary");
+    if (this.state === "delimiter") throw new Error("Workspace upload multipart body is malformed");
+    return this.parts;
+  }
+
+  /** Removes what was received so far, for a request that was refused or interrupted. */
+  async dispose(): Promise<void> {
+    await this.endPart().catch(() => undefined);
+    if (this.spool) await rm(this.spool, { recursive: true, force: true }).catch(() => undefined);
+  }
+
+  private async beginPart(headerBytes: Buffer): Promise<void> {
+    const headers = headerBytes.toString("utf8");
     const contentDisposition = headers.split("\r\n").find((line) => /^content-disposition:/i.test(line));
     const parameters = contentDisposition ? contentDispositionParameters(contentDisposition) : new Map<string, string>();
     const fieldName = parameters.get("name") ?? "";
@@ -138,18 +332,40 @@ export async function readMultipartUploads(
     const extendedFilename = parameters.get("filename*");
     const filename = (extendedFilename === undefined ? undefined : decodeExtendedFilename(extendedFilename))
       ?? parameters.get("filename");
-    const contentStart = headerEnd + 4;
-    const contentEnd = body.indexOf(nextDelimiter, contentStart);
-    if (contentEnd < 0) throw new Error("Workspace upload multipart body has no closing boundary");
-    if ((fieldName === "file" || fieldName === "files") && filename) {
-      const bytes = Buffer.from(body.subarray(contentStart, contentEnd));
-      // Keep 0-byte parts: empty templates/placeholders are valid uploads.
-      parts.push({ bytes, fieldName, filename });
-    }
-    cursor = contentEnd + 2;
+    if ((fieldName !== "file" && fieldName !== "files") || !filename) return;
+    // Keep 0-byte parts: empty templates/placeholders are valid uploads.
+    this.spool ??= await openUploadSpool(this.dataDir);
+    const part: SpooledUploadPart = { fieldName, file: { path: join(this.spool, `part-${this.parts.length}`), size: 0 }, filename };
+    this.handle = await open(part.file.path, "wx");
+    this.part = part;
+    this.parts.push(part);
   }
-  if (!parts.length) throw new Error("Workspace upload must contain at least one file field");
-  return parts;
+
+  /** Keeps the content of the part being received, or drains it once the part was refused. */
+  private async receiveContent(bytes: Buffer): Promise<void> {
+    const part = this.part;
+    const handle = this.handle;
+    if (bytes.length === 0 || !part || !handle) return;
+    if (this.maxFileBytes > 0 && part.file.size + bytes.length > this.maxFileBytes) {
+      // Past the per-file limit while it arrives: stop keeping it here. The
+      // request is still well-formed, so the rest of this part is drained and
+      // the entry fails on its own, the way an oversized file always has.
+      await handle.close().catch(() => undefined);
+      this.handle = undefined;
+      await rm(part.file.path, { force: true });
+      this.parts[this.parts.indexOf(part)] = { fieldName: part.fieldName, filename: part.filename, refusal: fileTooLarge(this.maxFileBytes) };
+      return;
+    }
+    await writeAll(handle, bytes);
+    part.file.size += bytes.length;
+  }
+
+  private async endPart(): Promise<void> {
+    const handle = this.handle;
+    this.handle = undefined;
+    this.part = undefined;
+    await handle?.close();
+  }
 }
 
 /**
@@ -207,21 +423,6 @@ function decodeExtendedFilename(value: string): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-async function readLimitedBytes(request: IncomingMessage, maxBytes: number, label: string): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buffer.length;
-    // maxBytes === 0 means unlimited (same as per-file / workspace quotas)
-    if (maxBytes > 0 && total > maxBytes) {
-      throw Object.assign(new Error(`${label} exceeds the ${maxBytes} byte limit`), { code: "PAYLOAD_TOO_LARGE" });
-    }
-    chunks.push(buffer);
-  }
-  return Buffer.concat(chunks);
 }
 
 export async function measureWorkspaceBytes(workspaceRoot: string): Promise<number> {
@@ -311,19 +512,17 @@ export async function allocateUploadPath(
 export async function writeWorkspaceUpload(options: {
   /** Refuse an allocated path before any filesystem write (artifact identity). */
   assertArtifactPath?: (path: string) => void | Promise<void>;
-  bytes: Buffer;
   conflict: WorkspaceConflictPolicy;
+  /** The content, already received and spooled to a file (see `readMultipartUploads`). */
+  file: { path: string; size: number };
   filename: string;
   limits: WorkspaceUploadLimits;
   workspaceRoot: string;
   workspaceBytes?: number;
 }): Promise<WorkspaceUploadItemResult & { absolutePath: string; bytesWritten: number }> {
   const originalName = sanitizeUploadFilename(options.filename);
-  if (options.limits.maxFileBytes > 0 && options.bytes.length > options.limits.maxFileBytes) {
-    throw Object.assign(
-      new Error(`File exceeds the ${options.limits.maxFileBytes} byte upload limit`),
-      { code: "PAYLOAD_TOO_LARGE" },
-    );
+  if (options.limits.maxFileBytes > 0 && options.file.size > options.limits.maxFileBytes) {
+    throw fileTooLarge(options.limits.maxFileBytes);
   }
   const allocation = await allocateUploadPath(options.workspaceRoot, originalName, options.conflict);
   const target = await assertSafeWorkspaceTarget(options.workspaceRoot, allocation.path);
@@ -338,7 +537,7 @@ export async function writeWorkspaceUpload(options: {
   }
   if (
     options.limits.maxWorkspaceBytes > 0
-    && currentBytes - replacedBytes + options.bytes.length > options.limits.maxWorkspaceBytes
+    && currentBytes - replacedBytes + options.file.size > options.limits.maxWorkspaceBytes
   ) {
     throw Object.assign(
       new Error(`Upload would exceed the ${options.limits.maxWorkspaceBytes} byte workspace quota`),
@@ -352,10 +551,20 @@ export async function writeWorkspaceUpload(options: {
   await options.assertArtifactPath?.(allocation.path);
   await mkdir(dirname(target), { recursive: true });
   const staging = `${target}.uploading-${process.pid}-${Date.now()}`;
+  let hash: string;
   try {
-    await writeFile(staging, options.bytes);
+    // The spooled content is moved, never read back into memory: a rename keeps
+    // it one copy on disk while the spool is on the workspace's filesystem, and
+    // a workspace on another volume is copied instead.
+    try {
+      await rename(options.file.path, staging);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+      await copyFile(options.file.path, staging);
+    }
     const staged = await lstat(staging);
     if (!staged.isFile()) throw new Error("Upload staging path is not a regular file");
+    hash = await readFileSha256(staging);
     await rename(staging, target);
   } catch (error) {
     await rm(staging, { force: true }).catch(() => undefined);
@@ -363,8 +572,8 @@ export async function writeWorkspaceUpload(options: {
   }
   return {
     absolutePath: target,
-    bytesWritten: options.bytes.length,
-    hash: sha256(options.bytes),
+    bytesWritten: options.file.size,
+    hash,
     originalName,
     path: allocation.path,
     status: allocation.status,
@@ -387,16 +596,16 @@ export async function uploadWorkspaceParts(options: {
   let workspaceBytes = await measureWorkspaceBytes(options.workspaceRoot);
   for (const part of options.parts) {
     try {
-      if (options.limits.maxFileBytes > 0 && part.bytes.length > options.limits.maxFileBytes) {
-        throw Object.assign(
-          new Error(`File exceeds the ${options.limits.maxFileBytes} byte upload limit`),
-          { code: "PAYLOAD_TOO_LARGE" },
-        );
+      // A part refused while it arrived (past the per-file limit) fails on its
+      // own here, exactly as an oversized file did once it was fully read.
+      if (part.refusal) throw part.refusal;
+      if (options.limits.maxFileBytes > 0 && part.file.size > options.limits.maxFileBytes) {
+        throw fileTooLarge(options.limits.maxFileBytes);
       }
       const written = await writeWorkspaceUpload({
         ...(options.assertArtifactPath ? { assertArtifactPath: options.assertArtifactPath } : {}),
-        bytes: part.bytes,
         conflict: options.conflict,
+        file: part.file,
         filename: part.filename,
         limits: options.limits,
         workspaceBytes,

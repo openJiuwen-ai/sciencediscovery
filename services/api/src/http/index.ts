@@ -4896,24 +4896,32 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           maxRequestBytes: quotas.uploadMaxRequestBytes,
           maxWorkspaceBytes: quotas.runnerMaxWorkspaceBytes,
         };
-        const parts = await readMultipartUploads(request, uploadLimits.maxRequestBytes);
-        const result: WorkspaceUploadResult = await withWorkspaceMutation(new VersionStore(store.dataDir), store.workspacePath(sessionId), () => uploadWorkspaceParts({
-          assertArtifactPath: (path) => store.assertArtifactNameAvailable(sessionId, path),
-          conflict,
-          limits: uploadLimits,
-          listFiles: () => listWorkspaceFiles(store, sessionId),
-          parts,
-          registerArtifact: async (path) => {
-            await provenanceRecorder.registerWorkspaceArtifact({
-              origin: "user_upload",
-              originMeta: { uploadedFilename: path },
-              path,
-              sessionId,
-              workspaceRoot: store.workspacePath(sessionId),
-            });
-          },
-          workspaceRoot: store.workspacePath(sessionId),
-        }), { kind: "user-upload" });
+        // The parts are spooled to disk as they arrive, so an upload's size never
+        // decides how much memory the request takes; the spool is dropped once
+        // the parts are placed or refused.
+        const batch = await readMultipartUploads(request, uploadLimits, store.dataDir);
+        let result: WorkspaceUploadResult;
+        try {
+          result = await withWorkspaceMutation(new VersionStore(store.dataDir), store.workspacePath(sessionId), () => uploadWorkspaceParts({
+            assertArtifactPath: (path) => store.assertArtifactNameAvailable(sessionId, path),
+            conflict,
+            limits: uploadLimits,
+            listFiles: () => listWorkspaceFiles(store, sessionId),
+            parts: batch.parts,
+            registerArtifact: async (path) => {
+              await provenanceRecorder.registerWorkspaceArtifact({
+                origin: "user_upload",
+                originMeta: { uploadedFilename: path },
+                path,
+                sessionId,
+                workspaceRoot: store.workspacePath(sessionId),
+              });
+            },
+            workspaceRoot: store.workspacePath(sessionId),
+          }), { kind: "user-upload" });
+        } finally {
+          await batch.dispose();
+        }
         // Mirror each uploaded file into a SourceFile node + feeds edge to the
         // session's ResearchGoal. Fire-and-forget: a degraded/unreachable graph
         // never fails the upload (the sink swallows). Only non-failed entries
