@@ -1390,7 +1390,7 @@ test("a case keeps its conclusion, its citations and its index across export, im
   context.after(() => rm(indexRoot, { recursive: true, force: true }));
   const index = new CaseIndexService(new FileCaseIndex(indexRoot));
   const withIndex = (): Partial<ApiServerDependencies> => ({ caseIndex: index });
-  const { request, project, restart } = await fixture(context, false, false, withIndex());
+  const { request, project, restart } = await fixture(context, true, false, withIndex());
   const post = (body: unknown) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const cases = (id: string) => "/api/sessions/" + id + "/research-cases";
 
