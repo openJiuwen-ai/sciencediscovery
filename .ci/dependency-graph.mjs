@@ -12,6 +12,23 @@ const JS_FALLBACK_IMPORT_RE = /(?:import|export)\s+(?!type\b)(?:[^'"`]*?\s+from\
 const toPosix = value => value.replaceAll('\\', '/');
 const isFile = fullPath => statSync(fullPath, { throwIfNoEntry: false })?.isFile() === true;
 
+// Parsing 122 desktop specs and their dependencies through @babel/parser is the
+// expensive part of selecting affected STs. `route()` rebuilds that graph for
+// every call, so a single test process that calls it hundreds of times paid for
+// the same files over and over. Cache the parsed module table at module scope,
+// keyed by repository and parser mode, and revalidate each entry with the file's
+// stat signature so fixtures that edit files still see their changes.
+const parsedModuleCache = new Map();
+
+function sourceSignature(fullPath) {
+  try {
+    const info = statSync(fullPath, { throwIfNoEntry: false });
+    return info?.isFile() ? `${info.mtimeMs}:${info.ctimeMs}:${info.size}` : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Lazily resolve `@babel/parser` at graph-build time (never cached at module
  * import time) so runners like `shared.mjs` that execute `pnpm install` after
@@ -662,6 +679,8 @@ export function buildDependencyGraph(repositoryRoot, testSources, { requireBabel
   let unresolvedSpecifiers = 0;
   let dynamicImports = 0;
   let jsFallbackCount = 0;
+  let parseCacheHits = 0;
+  let parseCacheMisses = 0;
   const jsFallbackSamples = [];
   const unresolvedSamples = [];
   const executionEffectCache = new Map();
@@ -687,15 +706,27 @@ export function buildDependencyGraph(repositoryRoot, testSources, { requireBabel
       jsCache.set(relPath, dataLeaf);
       return dataLeaf;
     }
-    let content;
-    try {
-      content = readFileSync(join(repositoryRoot, relPath), 'utf8');
-    } catch {
-      const empty = { imports: [], reexports: [], ownExports: new Set(), parsedAsEsm: false, hasSideEffects: true, missingTargets: [] };
-      jsCache.set(relPath, empty);
-      return empty;
+    const fullPath = join(repositoryRoot, relPath);
+    const signature = sourceSignature(fullPath);
+    const cacheKey = `${repositoryRoot}\0${babelParser ? 'babel' : 'fallback'}\0${relPath}`;
+    const cached = signature ? parsedModuleCache.get(cacheKey) : null;
+    let ast;
+    if (cached?.signature === signature) {
+      ast = cached.ast;
+      parseCacheHits += 1;
+    } else {
+      let content;
+      try {
+        content = readFileSync(fullPath, 'utf8');
+      } catch {
+        const empty = { imports: [], reexports: [], ownExports: new Set(), parsedAsEsm: false, hasSideEffects: true, missingTargets: [] };
+        jsCache.set(relPath, empty);
+        return empty;
+      }
+      ast = parseJsModule(content, relPath, babelParser);
+      if (signature) parsedModuleCache.set(cacheKey, { signature, ast });
+      parseCacheMisses += 1;
     }
-    const ast = parseJsModule(content, relPath, babelParser);
     if (babelParser && ast.usedFallback) {
       jsFallbackCount += 1;
       if (jsFallbackSamples.length < 20) jsFallbackSamples.push(relPath);
@@ -923,6 +954,8 @@ export function buildDependencyGraph(repositoryRoot, testSources, { requireBabel
       pythonStatus,
       pythonErrors,
       parsedFiles: jsCache.size + pyCache.size,
+      parseCacheHits,
+      parseCacheMisses,
       unresolvedSpecifiers,
       unresolvedSamples,
       dynamicImports,
