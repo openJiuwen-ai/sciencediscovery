@@ -227,13 +227,40 @@ export function classifyCheckFailure(error: unknown): CheckFailureReason {
   return "unknown";
 }
 
-/** The user-facing drain-gate message. Pure. */
-export function drainGateMessage(verdict: DrainVerdict): string | null {
-  if (verdict.ok) return null;
-  if (verdict.reason === "stack-running") {
-    return "The backend is still running. Finish or stop the running tasks first — the update installs only after the backend has fully stopped.";
+/** Why the drain gate blocked an install. */
+export type DrainBlockedReason = "stack-running" | "stack-stopping";
+
+/** The "stop and install" confirmation dialog copy, in both languages. Pure.
+ *  Whole dialog (title, message, detail, buttons) switches with the shell
+ *  language — issue #2546 small issue 3: before this, only the message was
+ *  English and the title/detail/buttons stayed Chinese on an English UI. */
+export interface DrainBlockedDialog {
+  title: string;
+  message: string;
+  detail: string;
+  buttons: [string, string];
+}
+
+export function drainBlockedDialog(reason: DrainBlockedReason, locale: "zh-CN" | "en"): DrainBlockedDialog {
+  const zh = locale === "zh-CN";
+  if (zh) {
+    return {
+      title: "ScienceDiscovery 更新",
+      message: reason === "stack-running"
+        ? "后端仍在运行，请先完成或停止正在运行的任务——后端完全停止后才会安装更新。"
+        : "后端仍在停止中，等它完全停止后会继续安装更新。",
+      detail: "选择「停止并安装」将停止后端进程并立即重启安装更新；选「暂不安装」将在下次检查时再次提醒。",
+      buttons: ["暂不安装", "停止并安装"],
+    };
   }
-  return "The backend is still shutting down. The update will continue once it has fully stopped.";
+  return {
+    title: "ScienceDiscovery Update",
+    message: reason === "stack-running"
+      ? "The backend is still running. Finish or stop the running tasks first — the update installs only after the backend has fully stopped."
+      : "The backend is still shutting down. The update will continue once it has fully stopped.",
+    detail: "Choose “Stop and install” to stop the backend and restart to install the update now; choose “Not now” to be reminded at the next check.",
+    buttons: ["Not now", "Stop and install"],
+  };
 }
 
 /** [W41] Phase of the update journey the ready card reflects. Pure.
@@ -286,6 +313,10 @@ export function updateCardModel(
    *  app is about to quit. The button goes inert and says so, because a
    *  ready-looking button is what invites a second click. */
   installing = false,
+  /** Issue #2546 small issue 2: the last click's stopStack() rejected, so the
+   *  install did not start. The download is still fine (title stays normal),
+   *  but the note line says why nothing installed and invites a retry. */
+  stopFailed = false,
 ): UpdateCardModel {
   const zh = locale === "zh-CN";
   if (phase === "idle") {
@@ -354,7 +385,11 @@ export function updateCardModel(
     busy: installing,
     installing: phase === "ready" && installing,
     progress: null,
-    note: "",
+    note: !installing && stopFailed
+      ? (zh
+        ? "停止后端失败，更新尚未安装，请重试"
+        : "Could not stop the backend, so the update was not installed. Please try again.")
+      : "",
     failed: false,
   };
 }
@@ -475,8 +510,10 @@ export interface SetupOptions {
   /** Timer factories (injectable for tests; must be a matched pair). */
   setTimeout?: typeof setTimeout;
   clearTimeout?: typeof clearTimeout;
-  /** Dialog/UI hook shown when the drain gate blocks install. */
-  onDrainBlocked?: (message: string) => void;
+  /** Dialog/UI hook shown when the drain gate blocks install. Receives the
+   *  REASON (not a pre-rendered sentence): the dialog's whole copy depends on
+   *  the language, and main.ts renders it through drainBlockedDialog(). */
+  onDrainBlocked?: (reason: DrainBlockedReason) => void;
   /** F15: called when the user DISMISSED the drain-blocked dialog without
    *  choosing "stop and install" (e.g. 「暂不安装」). The pending install
    *  is dropped so periodic checks resume — otherwise "blocked" silently
@@ -571,6 +608,10 @@ export function setupAutoUpdate(opts: SetupOptions): void {
    *  nothing left to stop and resolves at once, installing while the first
    *  stop is still tearing the backend down. One install per session. */
   let installing = false;
+  /** Issue #2546 small issue 2: the last stopStack() failed, so the card
+   *  carries a note saying the install did not happen. Cleared on the next
+   *  click, on dismiss, and when a new offer replaces the current one. */
+  let installStopFailed = false;
 
   // [W41] Card state. `phase` is the single source the renderer paints;
   // `offeredVersion` survives a dismiss so the next check can re-offer
@@ -588,7 +629,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   };
 
   const pushCard = (): void => {
-    opts.onCard(updateCardModel(phase, offeredVersion, downloadProgress, opts.locale(), installing));
+    opts.onCard(updateCardModel(phase, offeredVersion, downloadProgress, opts.locale(), installing, installStopFailed));
   };
 
   const setPhase = (next: UpdatePhase): void => {
@@ -609,6 +650,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   const stopStackThenInstall = (): void => {
     if (installing) return;
     installing = true;
+    installStopFailed = false;
     // The card must say so the moment the stop starts, not when the app
     // quits: stopping the backend takes seconds, and a button that still
     // looks idle through them is what invites the second click.
@@ -632,6 +674,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       // Nothing is waiting now that the stop failed, so leaving it set
       // would answer every later check "busy" until the app restarts.
       pendingInstall = false;
+      installStopFailed = true;
       log(`update install aborted: ${String(err)}`);
       setPhase("ready");
     });
@@ -658,13 +701,15 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       return;
     }
     if (phase === "ready") {
+      // A previous failed stop left a note on the card; the user is trying
+      // again, so the stale note goes the moment the click lands.
+      if (installStopFailed) { installStopFailed = false; pushCard(); }
       const facts = opts.stackFacts();
       const verdict = drainGateVerdict(stackStateFrom(facts.hasHandle, facts.stopInFlight));
       if (!verdict.ok) {
-        const msg = drainGateMessage(verdict)!;
         log(`update ready but drain gate blocked: ${verdict.reason}`);
         pendingInstall = true;
-        opts.onDrainBlocked?.(msg);
+        opts.onDrainBlocked?.(verdict.reason);
         return;
       }
       log("update: user clicked install — stopping the backend, then installing");
@@ -693,6 +738,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
         ? `update ${offeredVersion}: downloaded card dismissed — the installer is kept; the periodic check skips this version, a manual check offers it again`
         : `update ${offeredVersion}: card dismissed — the periodic check skips this version; a manual check offers it again`);
       offeredVersion = "";
+      installStopFailed = false;
       setPhase("idle");
     }
   });
@@ -870,6 +916,10 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     if (offeredVersion === version && phase !== "idle") return;
     log(`update ${version}: available — card shown, no download until the user clicks`);
     offeredVersion = version;
+    // F2 (review): a new offer starts a fresh card. The stop-failure note
+    // belonged to the previous version (never to this one — stopStack has not
+    // been tried for it yet), so it must not carry over to its ready card.
+    installStopFailed = false;
     setPhase("available");
   });
 

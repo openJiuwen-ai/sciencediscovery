@@ -46,7 +46,7 @@ import {
 import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
 import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
-import { setupAutoUpdate, updateEnabled, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
+import { drainBlockedDialog, setupAutoUpdate, updateEnabled, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
 import { type AgentInfo } from "./agent-ready.ts";
 // electron-updater exports a PLATFORM SINGLETON (NsisUpdater on win /
 // MacUpdater on darwin) — use it as-is, never `new`. esbuild bundles this
@@ -1125,6 +1125,13 @@ function watchStackLiveness(): void {
   const seq = ++stackDeathWatchSeq;
   void handle.exited.then((code) => {
     if (seq !== stackDeathWatchSeq || quitConfirmed || stack !== handle) return;
+    // F1 (review): the updater's stopStack now keeps the handle until its
+    // stop resolved, so the exit it causes arrives while stackStopInFlight is
+    // still true. That exit is a deliberate stop, not a crash — restarting
+    // the backend here would revive it right before the installer swaps the
+    // app. (If the stop fails, the flag drops and the handle stays live, so
+    // a later unexpected exit still recovers.)
+    if (stackStopInFlight) return;
     log(`stack exited unexpectedly while the window was open (exit ${code ?? "unknown"}); recovering`);
     void recoverStackAfterDeath(code);
   });
@@ -2741,20 +2748,30 @@ void app.whenReady().then(async () => {
       stopStack: async () => {
         const s = stack;
         if (s && stackOwnedByShell) {
-          stack = null;
           stackStopInFlight = true;
-          try { await s.stop(); } finally { stackStopInFlight = false; }
+          try {
+            await s.stop();
+            // F1 (review): the handle goes only once the stop SUCCEEDED. If
+            // stop() rejects the backend is still up — dropping the handle on
+            // entry would make stackFacts().hasHandle false, and the next
+            // click's drain gate would read "nothing running" and install
+            // over the live tree.
+            if (stack === s) stack = null;
+          } finally { stackStopInFlight = false; }
           return;
         }
         if (externalStackAlive) {
           // F9: the stack survived a previous shell (crash / force-quit) and
           // this session reused it. Stop it by pid so the install cannot
-          // race a live python tree. The flag clears optimistically; a
-          // still-healthy backend on the next start just re-marks it.
+          // race a live python tree. F1 (review): the flag clears only after
+          // the stop succeeded; a rejected stop keeps it set, so the gate
+          // still blocks a retry.
           const healthPort = parseInt(new URL(currentEndpoints?.health ?? "http://127.0.0.1:4410/api/health").port || "4410", 10);
           stackStopInFlight = true;
-          try { await stopExternalStack(healthPort, log); }
-          finally { stackStopInFlight = false; externalStackAlive = false; }
+          try {
+            await stopExternalStack(healthPort, log);
+            externalStackAlive = false;
+          } finally { stackStopInFlight = false; }
         }
       },
       // F8: "drain gate blocked" must not be a dead end — offer the stop-
@@ -2762,13 +2779,16 @@ void app.whenReady().then(async () => {
       // gone → the updater's pending install fires (visible restart).
       // F15: 「暂不安装」 → dropPending so the 6h checks resume (the
       // update re-offers next check) instead of freezing the session.
-      onDrainBlocked: (message) => {
+      onDrainBlocked: (reason) => {
+        // Issue #2546 small issue 3: the whole dialog copy (title, message,
+        // detail, buttons) follows the shell language, not only the message.
+        const copy = drainBlockedDialog(reason, readShellLocale());
         void dialog.showMessageBox(mainWindow!, {
           type: "warning",
-          title: "ScienceDiscovery 更新",
-          message: message,
-          detail: "选择「停止并安装」将停止后端进程并立即重启安装更新；选「暂不安装」将在下次检查时再次提醒。",
-          buttons: ["暂不安装", "停止并安装"],
+          title: copy.title,
+          message: copy.message,
+          detail: copy.detail,
+          buttons: copy.buttons,
           defaultId: 1,
           cancelId: 0,
           noLink: true,

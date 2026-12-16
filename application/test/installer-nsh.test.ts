@@ -13,13 +13,47 @@
 // assertion that repeats a constant cannot catch that constant changing.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installRootCollision } from "../src/wizard-data-dir.ts";
 
 const winDesktopDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel: string): string => readFileSync(join(winDesktopDir, rel), "utf8");
+
+/** Where pnpm links the installed package. The templates are read back from
+ * here rather than reconstructed from the patch, because a patch on disk
+ * proves only what the repo intends to apply — not what the build compiles.
+ * Resolve through pnpm's own link aliases first: a stale store directory left
+ * behind by a re-install (new patch hash → new .pnpm/<pkg>_pat_<hash> dir)
+ * would otherwise be picked by the readdir scan below and the tests would
+ * assert against the OLD template. */
+function installedAppBuilderTemplate(): string | undefined {
+  const pnpmStore = join(winDesktopDir, "node_modules/.pnpm");
+  const candidates = [
+    join(winDesktopDir, "node_modules/app-builder-lib/templates/nsis/installSection.nsh"),
+    join(pnpmStore, "node_modules/app-builder-lib/templates/nsis/installSection.nsh"),
+  ];
+  if (existsSync(pnpmStore)) {
+    for (const dir of readdirSync(pnpmStore)) {
+      if (dir.startsWith("electron-builder@")) {
+        candidates.push(join(pnpmStore, dir, "node_modules/app-builder-lib/templates/nsis/installSection.nsh"));
+      }
+    }
+  }
+  const linked = candidates.find((p) => existsSync(p));
+  if (linked) return linked;
+  if (existsSync(pnpmStore)) {
+    for (const dir of readdirSync(pnpmStore)) {
+      if (dir.startsWith("app-builder-lib@")) {
+        candidates.push(join(pnpmStore, dir, "node_modules/app-builder-lib/templates/nsis/installSection.nsh"));
+      }
+    }
+  }
+  return candidates.find((p) => existsSync(p));
+}
 
 const installerNsh = read("build/installer.nsh");
 const assembleBackend = read("scripts/assemble-backend.mjs");
@@ -272,13 +306,24 @@ test("both install-dir guards cancel with Quit, never Abort", () => {
 
   // Comment lines are stripped first: the header explains why Abort is wrong, so
   // the word appears in prose. Only an instruction-line Abort is a regression.
+  // [Issue #2546 ④] One Abort IS allowed now: the top-of-page skip for a
+  // ${isUpdated} run (same mechanism as skipPageIfUpdated on stock pages).
+  // It must be the ONLY Abort and must sit inside a leading ${If} ${isUpdated}
+  // guard; the two user-declined guards still cancel with Quit.
   const code = body
     .split(/\r?\n/)
     .filter((l) => !/^\s*;/.test(l))
     .join("\n");
-  assert.ok(!/^\s*Abort\s*$/m.test(code),
-    "a guard declines with Abort, which in a custom page creator only skips the "
-    + "page and lets the install continue into the rejected directory — use Quit");
+  const aborts = code.match(/^\s*Abort\s*$/gm) ?? [];
+  assert.ok(aborts.length <= 1,
+    `expected at most one Abort (the ${"${isUpdated}"} page skip), found ${aborts.length}`);
+  if (aborts.length === 1) {
+    const abortAt = code.search(/^\s*Abort\s*$/m);
+    const guardBefore = code.lastIndexOf("${If} ${isUpdated}", abortAt);
+    const lenGuardAt = code.indexOf("StrLen $0 $INSTDIR");
+    assert.ok(guardBefore >= 0 && abortAt > guardBefore && abortAt < lenGuardAt,
+      "the only Abort must be the top-of-page ${isUpdated} skip, before the first guard runs");
+  }
 
   // Each of the two guards needs its own cancel: one MessageBox per guard, one
   // Quit per guard, and the Quit must be the instruction right after the
@@ -966,22 +1011,8 @@ function patchedInstallSection(): string {
   return section.split("\n").filter(l => l.startsWith("+")).map(l => l.slice(1)).join("\n");
 }
 
-/** Where pnpm links the installed package. The templates are read back from
- * here rather than reconstructed from the patch, because a patch on disk
- * proves only what the repo intends to apply — not what the build compiles. */
-function installedAppBuilderTemplate(): string | undefined {
-  const pnpmStore = join(winDesktopDir, "node_modules/.pnpm");
-  const candidates = [join(winDesktopDir, "node_modules/app-builder-lib/templates/nsis/installSection.nsh")];
-  if (existsSync(pnpmStore)) {
-    // pnpm's store layout: the real package sits under .pnpm/<pkg@version>/.
-    for (const dir of readdirSync(pnpmStore)) {
-      if (dir.startsWith("app-builder-lib@")) {
-        candidates.push(join(pnpmStore, dir, "node_modules/app-builder-lib/templates/nsis/installSection.nsh"));
-      }
-    }
-  }
-  return candidates.find((p) => existsSync(p));
-}
+/** Where pnpm links the installed package — see the top of this file. */
+
 
 test("W38 gate reaches the INSTALLED template, not just the patch file", (t) => {
   // F20: the pin in pnpm-workspace.yaml + pnpm-lock.yaml fails a version bump
@@ -1357,3 +1388,595 @@ test("SD-PERF-② wizard: the end tick opens and closes its own log handle in ap
   assert.ok(shown.includes("FileClose $9"),
     "the end tick opens a log handle it never closes");
 });
+// ---------------------------------------------------------------------------
+// Issue #2546 ④ — an update is one click: no wizard pages, same scope, same
+// directory, the app comes back by itself.
+// ---------------------------------------------------------------------------
+
+/** Raw lines of one file's diff section in the app-builder patch (hunk
+ * headers excluded): context lines keep their leading space, added lines
+ * start with '+' — adjacency can be asserted directly. */
+function patchSectionLines(fileHeader: string): string[] {
+  const start = appBuilderPatch.indexOf(fileHeader);
+  assert.ok(start >= 0, `${fileHeader} missing from the app-builder patch`);
+  const next = appBuilderPatch.indexOf("\ndiff --git ", start + 1);
+  const section = next < 0 ? appBuilderPatch.slice(start) : appBuilderPatch.slice(start, next);
+  return section.split("\n").filter(l => !l.startsWith("@@") && !l.startsWith("diff --git"));
+}
+
+test("#2546 ④ patch: assisted pages skipped on ${isUpdated} — install mode and finish", () => {
+  const lines = patchSectionLines("diff --git a/templates/nsis/assistedInstaller.nsh");
+  // Installer branch only: everything before the first `!else` boundary is the
+  // installer page list (the uninstaller's PAGE_INSTALL_MODE stays untouched).
+  const elseAt = lines.findIndex(l => /^[ +]!else\s*$/.test(l));
+  assert.ok(elseAt > 0, "assistedInstaller.nsh !else boundary not found in the patch");
+  const beforeElse = lines.slice(0, elseAt);
+  const skipLine = "+    !insertmacro skipPageIfUpdated";
+  for (const pageLine of ["     !insertmacro PAGE_INSTALL_MODE", "     !insertmacro MUI_PAGE_FINISH"]) {
+    const at = beforeElse.indexOf(pageLine);
+    assert.ok(at > 0, `context line for ${pageLine.trim()} missing from the installer branch hunk`);
+    assert.equal(beforeElse[at - 1], skipLine,
+      `${pageLine.trim()} must be directly preceded by ${skipLine.trim()} — `
+      + "otherwise the update still shows that page");
+  }
+  // The uninstaller branch keeps its install-mode page.
+  const afterElse = lines.slice(elseAt);
+  const unModeAt = afterElse.findIndex(l => l === "+    !insertmacro PAGE_INSTALL_MODE");
+  if (unModeAt >= 0) {
+    assert.notEqual(afterElse[unModeAt - 1], skipLine,
+      "the uninstaller branch must keep its install-mode prompt");
+  }
+});
+
+test("#2546 ④ patch: updated assisted install launches the app again (isUpdated + isForceRun)", () => {
+  const lines = patchSectionLines("diff --git a/templates/nsis/installSection.nsh");
+  // Stock assisted branch (context lines, not added):
+  const silentAt = lines.findIndex(l => l.trim() === "${andIf} ${Silent}");
+  assert.ok(silentAt > 0, "the stock silent force-run branch must stay");
+  assert.equal(lines[silentAt - 1].trim(), "${if} ${isForceRun}");
+  // Added arm right after the stock doStartApp:
+  const addedArm = lines.findIndex(l => l.trim() === "+  ${elseif} ${isForceRun}");
+  assert.ok(addedArm > silentAt, "the assisted branch needs an ${elseif} ${isForceRun} + ${isUpdated} arm");
+  assert.equal(lines[addedArm + 1].trim(), "+  ${andIf} ${isUpdated}",
+    "the updated arm must be ${elseif} ${isForceRun} ${andIf} ${isUpdated}");
+  const armTail = lines.slice(addedArm + 2, addedArm + 12).join("\n");
+  assert.ok(armTail.includes("+    !insertmacro doStartApp"),
+    "the ${isUpdated} arm must call doStartApp (HideWindow + StartApp with --updated)");
+  assert.ok(armTail.includes("${endIf}"),
+    "the arm must close the ${endIf} of the stock ${if} chain");
+});
+
+test("#2546 ④ installer.nsh: the custom finish page is skipped on ${isUpdated} too", () => {
+  // customFinishPage replaces the default MUI_PAGE_FINISH branch wholesale
+  // (assistedInstaller.nsh: the !ifmacrodef arm does not compile the patched
+  // `skipPageIfUpdated; MUI_PAGE_FINISH` lines). Without its own skip an
+  // update still ends on a 完成 page waiting for a click.
+  const body = finishPageBody();
+  const skipAt = body.indexOf("!insertmacro skipPageIfUpdated");
+  const showAt = body.indexOf("!define MUI_PAGE_CUSTOMFUNCTION_SHOW SdFinishPageShown");
+  const pageAt = body.indexOf("!insertmacro MUI_PAGE_FINISH");
+  assert.ok(skipAt >= 0, "customFinishPage lost the ${isUpdated} skip");
+  assert.ok(showAt >= 0 && showAt < pageAt, "MUI_PAGE_CUSTOMFUNCTION_SHOW must sit before MUI_PAGE_FINISH");
+  assert.ok(skipAt > showAt && skipAt < pageAt,
+    "skipPageIfUpdated must sit immediately before MUI_PAGE_FINISH (after SHOW is defined), "
+    + "because MUI_PAGE_FINISH consumes MUI_PAGE_CUSTOMFUNCTION_PRE via MUI_PAGE_FUNCTION_CUSTOM");
+});
+
+test("#2546 ④ installer.nsh: directory check page skipped on ${isUpdated}, guards still Quit", () => {
+  const page = /!macro customPageAfterChangeDir([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(page, "customPageAfterChangeDir macro not found");
+  const body = page![1];
+  const code = body.split(/\r?\n/).filter(l => !/^\s*;/.test(l)).join("\n");
+  const fn = code.slice(code.indexOf("Function SdCheckInstallDirLength"));
+  const skipAt = fn.indexOf("${If} ${isUpdated}");
+  const abortAt = fn.search(/^\s*Abort\s*$/m);
+  const firstGuardAt = fn.indexOf("StrLen $0 $INSTDIR");
+  assert.ok(skipAt >= 0 && abortAt > skipAt && abortAt < firstGuardAt,
+    "SdCheckInstallDirLength must Abort at the top on ${isUpdated}, before any guard runs");
+  const guard = fn.slice(skipAt, abortAt);
+  assert.match(guard, /DetailPrint/, "the skip must leave one DetailPrint line in the diagnostics log");
+  // Both declines still Quit with SetErrorLevel 1 (unchanged).
+  assert.equal((code.match(/^\s*Quit\s*$/gm) ?? []).length, 2,
+    "the two directory guards must still cancel with Quit");
+});
+
+test("#2546 ④ customInit: per-machine update elevates in .onInit before pages/sections", () => {
+  const m = /!macro customInit([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInit macro not found");
+  const code = m![1].split(/\r?\n/).filter(l => !/^\s*;/.test(l)).join("\n");
+  const at = code.indexOf("${If} ${isUpdated}");
+  assert.ok(at >= 0, "customInit has no ${isUpdated} elevation block");
+  const block = code.slice(at, code.indexOf("!ifndef BUILD_UNINSTALLER", at));
+  assert.ok(block.includes('${AndIf} $installMode == "all"'),
+    "elevation must be limited to per-machine installs ($installMode == all)");
+  assert.ok(block.includes("${AndIfNot} ${UAC_IsAdmin}"),
+    "elevation must be skipped when already admin (the UAC inner instance)");
+  assert.ok(block.includes("DetailPrint"), "the elevation decision must be logged");
+  assert.ok(block.includes("$0 == 1223"),
+    "a cancelled UAC prompt must exit quietly with the Cancel code (non-zero)");
+  assert.ok(/SetErrorLevel\s+[1-9]/.test(block),
+    "every Quit path of the elevation block must set a non-zero error level");
+  const calls = (block.match(/!insertmacro UAC_RunElevated/g) ?? []).length;
+  assert.equal(calls, 1,
+    "the block must expand the stock UAC_RunElevated exactly once (one elevation prompt)");
+  // It must come BEFORE the install-root / sentinel logic and use only
+  // .onInit-safe macros (no PageEx-era helpers).
+  assert.ok(code.indexOf("ReadRegStr $R3 SHCTX") > at,
+    "the elevation block must run before the install-root decision");
+  // Per-user updates must never enter the elevation branch.
+  assert.ok(!/scope change|setInstallModePerAllUsers/.test(block),
+    "the elevation block must not change the install scope itself — initMultiUser resolved it from the registry");
+});
+
+test("#2546 ④ installed template carries the updated assisted pages", (t) => {
+  const installed = installedAppBuilderTemplate();
+  if (!installed) {
+    t.skip("app-builder-lib is not installed; run pnpm install to assert the patch reached it");
+    return;
+  }
+  const dir = dirname(installed);
+  const assisted = readFileSync(join(dir, "assistedInstaller.nsh"), "utf8");
+  const section = readFileSync(installed, "utf8");
+  // The installed assisted template: 2 stock skips (license, directory) + 2 new
+  // (install mode, finish).
+  const skipCount = (assisted.match(/!insertmacro skipPageIfUpdated/g) ?? []).length;
+  assert.equal(skipCount, 4,
+    `expected 4 skipPageIfUpdated calls in the installed assistedInstaller.nsh, found ${skipCount}`);
+  assert.match(section, /\$\{elseif\} \$\{isForceRun\}\s*\n\s*\$\{andIf\} \$\{isUpdated\}/,
+    "the installed installSection.nsh lacks the updated assisted auto-start arm");
+  // An update keeps the registry InstallLocation / /D= root verbatim: stock
+  // instFilesPre appends \\<APP_FILENAME> whenever $INSTDIR lacks it, which
+  // moved a root like D:\\apps\\sd one level deeper on every update (observed
+  // on a real 0.4.3 -> 0.4.4 upgrade: install landed in ...\\sd\\ScienceDiscovery,
+  // the registry InstallLocation changed with it, and the same-root W38 gate
+  // missed). The append now runs only when NOT ${isUpdated}.
+  assert.match(assisted, /\$\{IfNot\} \$\{isUpdated\}\s*\n\s*\$\{StrContains\} \$0 "\$\{APP_FILENAME\}" \$INSTDIR/,
+    "instFilesPre must keep $INSTDIR unchanged on ${isUpdated} (no APP_FILENAME append)");
+  const instFilesPre = /Function instFilesPre([\s\S]*?)FunctionEnd/.exec(assisted);
+  assert.ok(instFilesPre, "instFilesPre function missing from installed assistedInstaller.nsh");
+  const preBody = instFilesPre![1];
+  const guarded = preBody.slice(preBody.indexOf("${IfNot} ${isUpdated}"));
+  assert.ok(guarded.includes('StrCpy $INSTDIR "$INSTDIR\\${APP_FILENAME}"'),
+    "the fresh-install append must stay inside the ${IfNot} ${isUpdated} guard");
+  assert.ok(preBody.indexOf("${IfNot} ${isUpdated}") < preBody.indexOf("${StrContains}"),
+    "the guard must wrap the StrContains + append, not follow it");
+});
+
+test("#2546 ④ patch: instFilesPre keeps the update's install directory", () => {
+  const lines = patchSectionLines("diff --git a/templates/nsis/assistedInstaller.nsh");
+  const added = lines.filter(l => l.startsWith("+")).map(l => l.slice(1));
+  const guard = added.findIndex(l => l.trim() === "${IfNot} ${isUpdated}");
+  assert.ok(guard >= 0, "the patch must add the ${IfNot} ${isUpdated} guard in instFilesPre");
+  const tail = added.slice(guard + 1).join("\n");
+  assert.ok(tail.includes('${StrContains} $0 "${APP_FILENAME}" $INSTDIR'),
+    "the guard must wrap the stock StrContains check");
+  assert.ok(tail.includes("StrCpy $INSTDIR \"$INSTDIR\\${APP_FILENAME}\""),
+    "the stock append must be inside the guard");
+});
+
+// --- #2546 ④ page-chain compile guard -------------------------------------
+// The nsh-syntax-check stub compiles installer.nsh WITHOUT the assisted
+// template chain (assistedInstaller.nsh + multiUserUi.nsh PAGE_INSTALL_MODE +
+// the stock MUI pages), so it cannot catch a macro left behind in
+// MUI_PAGE_CUSTOMFUNCTION_PRE: skipPageIfUpdated sets that define, and only a
+// page whose PRE function consumes it via MUI_PAGE_FUNCTION_CUSTOM PRE clears
+// it. Measured with makensis 3.0.4.1 on the installed patched templates:
+//  - real chain (templates as installed)  → exit 0
+//  - negative control (multiUserUi.nsh's PRE consumption removed) → exit 1
+//    `!define: "MUI_PAGE_CUSTOMFUNCTION_PRE" already defined!`
+// The mock below is the same page order the real assisted build gets: the
+// installer-side page list of assistedInstaller.nsh (skip → install mode →
+// skip → directory → instfiles → skip → finish), plus the Skip-custom page
+// that installer.nsh's customPageAfterChangeDir declares in the real build.
+// It is pinned to the macro contract, not to string equality of the templates:
+// if upstream or our patch makes the page list non-compilable, this fails here
+// in <1 s instead of after a 20-minute electron-builder run.
+
+function findMakensisForTest(): string | undefined {
+  if (process.env.MAKENSIS) return existsSync(process.env.MAKENSIS) ? process.env.MAKENSIS : undefined;
+  const local = process.env.LOCALAPPDATA ?? process.env.APPDATA ?? "";
+  const cache = local ? join(local, "electron-builder", "Cache") : "";
+  if (!cache || !existsSync(cache)) return undefined;
+  const find = (root: string, prefix: string): string | undefined => {
+    for (const name of readdirSync(root).sort()) {
+      if (!name.startsWith(prefix)) continue;
+      const full = join(root, name);
+      const inner = readdirSync(full).filter(n => n.startsWith(prefix)).sort()[0];
+      for (const cand of [inner ? join(full, inner, "Bin", "makensis.exe") : "", join(full, "Bin", "makensis.exe"), join(full, "makensis.exe")]) {
+        if (cand && existsSync(cand)) return cand;
+      }
+    }
+    return undefined;
+  };
+  return find(cache, "nsis-3");
+}
+
+function findNsisPluginsForTest(): string | undefined {
+  const local = process.env.LOCALAPPDATA ?? process.env.APPDATA ?? "";
+  const cache = local ? join(local, "electron-builder", "Cache") : "";
+  if (!cache || !existsSync(cache)) return undefined;
+  for (const name of readdirSync(cache).sort()) {
+    if (!name.startsWith("nsis-resources-")) continue;
+    const full = join(cache, name);
+    const inner = readdirSync(full).filter(n => n.startsWith("nsis-resources-")).sort()[0];
+    const candidate = join(inner ? join(full, inner) : full, "plugins", "x86-unicode");
+    if (existsSync(join(candidate, "StdUtils.dll"))) return candidate;
+  }
+  return undefined;
+}
+
+function findMui2Dir(): string | undefined {
+  const local = process.env.LOCALAPPDATA ?? process.env.APPDATA ?? "";
+  const cache = local ? join(local, "electron-builder", "Cache") : "";
+  if (!cache || !existsSync(cache)) return undefined;
+  for (const name of readdirSync(cache).sort()) {
+    if (!name.startsWith("nsis-3")) continue;
+    const full = join(cache, name);
+    const inner = readdirSync(full).filter(n => n.startsWith("nsis-3")).sort()[0];
+    for (const cand of [inner ? join(full, inner, "Contrib", "Modern UI 2") : "", join(full, "Contrib", "Modern UI 2")]) {
+      if (cand && existsSync(join(cand, "MUI2.nsh"))) return cand;
+    }
+  }
+  return undefined;
+}
+
+test("#2546 ④ page-chain compile: patched templates + installer.nsh page list compiles (and a leftover PRE define fails)", (t) => {
+  const installed = installedAppBuilderTemplate();
+  const makensis = findMakensisForTest();
+  const plugins = findNsisPluginsForTest();
+  const mui2 = findMui2Dir();
+  if (!installed || !makensis || !plugins || !mui2) {
+    t.skip("app-builder-lib templates + NSIS compiler + MUI2 cache are required");
+    return;
+  }
+  const tplDir = dirname(installed);
+  const tmp = mkdtempSync(join(tmpdir(), "sd-pagechain-"));
+  try {
+    // installer.nsh's customInit writes the prewarm sentinel from
+    // ${BUILD_RESOURCES_DIR}\extra and installs from $INSTDIR: a private empty
+    // resource tree keeps the mock independent of the app's real build/extra.
+    const res = join(tmp, "res");
+    mkdirSync(join(res, "extra"), { recursive: true });
+    for (const f of ["install_prewarm_sentinel.ps1", "install_file_warmup.ps1", "uninstall_helper.ps1"]) {
+      writeFileSync(join(res, "extra", f), "; mock for page-chain compile\r\n");
+    }
+    const mock = [
+      "Unicode true",
+      `!addincludedir "${mui2}"`,
+      `!addincludedir "${tplDir}"`,
+      `!addincludedir "${tplDir}\\include"`,
+      `!addplugindir /x86-unicode "${plugins}"`,
+      `OutFile "${join(tmp, "chain.exe")}"`,
+      "RequestExecutionLevel user",
+      'Name "chain"',
+      'InstallDir "$LOCALAPPDATA\\Programs"',
+      '!define APP_GUID "c4c5a1a2-6a4e-5b8f-9c3d-0e1f2a3b4c5d"',
+      '!define UNINSTALL_APP_KEY "c4c5a1a2-6a4e-5b8f-9c3d-0e1f2a3b4c5d"',
+      '!define APP_FILENAME "ScienceDiscovery"',
+      '!define PRODUCT_FILENAME "ScienceDiscovery"',
+      '!define PRODUCT_NAME "ScienceDiscovery"',
+      '!define APP_PACKAGE_NAME "sd-shell"',
+      '!define SHORTCUT_NAME "ScienceDiscovery"',
+      '!define MENU_FILENAME "ScienceDiscovery"',
+      '!define APP_ID "cn.sciencediscovery.desktop"',
+      '!define APP_DESCRIPTION "ScienceDiscovery"',
+      '!define COMPANY_NAME "ScienceDiscovery"',
+      '!define APP_INSTALLER_STORE_FILE "sd-shell-updater\\pending\\installer.exe"',
+      '!define UNINSTALL_DISPLAY_NAME "ScienceDiscovery 0.4.3"',
+      '!define INSTALL_SECTION_ID "install"',
+      "!define INSTALL_MODE_PER_ALL_USERS_REQUIRED",
+      "!define allowToChangeInstallationDirectory",
+      `!define BUILD_RESOURCES_DIR "${res}"`,
+      '!include "MUI2.nsh"',
+      '!include "LogicLib.nsh"',
+      '!include "FileFunc.nsh"',
+      `!include "${tplDir}\\include\\StdUtils.nsh"`,
+      // NsisTarget.computeCommonInstallerScriptHeader → nsisScriptGenerator.flags([...])
+      "!macro _isUpdated _a _b _t _f",
+      '  ${StdUtils.TestParameter} $R9 "updated"',
+      '  StrCmp "$R9" "true" `${_t}` `${_f}`',
+      "!macroend",
+      '!define isUpdated `"" isUpdated ""`',
+      "!macro _isForceRun _a _b _t _f",
+      '  ${StdUtils.TestParameter} $R9 "force-run"',
+      '  StrCmp "$R9" "true" `${_t}` `${_f}`',
+      "!macroend",
+      '!define isForceRun `"" isForceRun ""`',
+      "!macro _isForAllUsers _a _b _t _f",
+      '  StrCmp "" "" `${_t}` `${_f}`',
+      "!macroend",
+      '!define isForAllUsers `"" isForAllUsers ""`',
+      "!macro _isForCurrentUser _a _b _t _f",
+      '  StrCmp "" "" `${_t}` `${_f}`',
+      "!macroend",
+      '!define isForCurrentUser `"" isForCurrentUser ""`',
+      `!include "${winDesktopDir}\\build\\installer.nsh"`,
+      `!include "${tplDir}\\common.nsh"`,
+      `!include "${tplDir}\\include\\UAC.nsh"`,
+      `!include "${tplDir}\\multiUser.nsh"`,
+      `!include "${tplDir}\\include\\allowOnlyOneInstallerInstance.nsh"`,
+      `!include "${tplDir}\\assistedInstaller.nsh"`,
+      '!insertmacro MUI_LANGUAGE "SimpChinese"',
+      "Function .onInit",
+      "  !insertmacro initMultiUser",
+      "  !insertmacro customInit",
+      "FunctionEnd",
+      'Section "install"',
+      "  SetOutPath $INSTDIR",
+      "  !insertmacro customInstall",
+      "SectionEnd",
+      "",
+    ].join("\n");
+    const script = join(tmp, "chain.nsi");
+    writeFileSync(script, mock, "utf8");
+    const run = () => spawnSync(makensis, ["-INPUTCHARSET", "UTF8", script], {
+      cwd: tmp, encoding: "utf8", env: { ...process.env, MSYS_NO_PATHCONV: "1" }, timeout: 60_000,
+    });
+    const res1 = run();
+    const out1 = `${res1.stdout ?? ""}${res1.stderr ?? ""}`;
+    assert.equal(res1.status, 0, `real page chain must compile:\n${out1.slice(-3000)}`);
+    assert.doesNotMatch(out1, /already defined/i, out1.slice(-2000));
+    // Negative control: multiUserUi.nsh's PRE consumption is what keeps
+    // skipPageIfUpdated on PAGE_INSTALL_MODE from leaking its define into the
+    // later `!define MUI_PAGE_CUSTOMFUNCTION_PRE instFilesPre` in
+    // assistedInstaller.nsh. Removing it must fail — otherwise this test is
+    // not exercising the hazard it exists for.
+    const mu = join(tplDir, "multiUserUi.nsh");
+    const muText = readFileSync(mu, "utf8");
+    const neg = muText.replace(/^\s*!insertmacro MUI_PAGE_FUNCTION_CUSTOM PRE\s*$/m, "");
+    assert.notEqual(neg, muText, "multiUserUi.nsh must consume MUI_PAGE_FUNCTION_CUSTOM PRE");
+    // Use a shadow copy of the template dir for the negative control so the
+    // installed app-builder-lib stays untouched.
+    const negTpl = join(tmp, "tpl_neg");
+    mkdirSync(join(negTpl, "include"), { recursive: true });
+    for (const f of readdirSync(tplDir)) {
+      if (f.endsWith(".nsh") || f.endsWith(".nsi")) {
+        writeFileSync(join(negTpl, f), readFileSync(join(tplDir, f)));
+      }
+    }
+    for (const f of readdirSync(join(tplDir, "include"))) {
+      writeFileSync(join(negTpl, "include", f), readFileSync(join(tplDir, "include", f)));
+    }
+    writeFileSync(join(negTpl, "multiUserUi.nsh"), neg, "utf8");
+    const negScript = join(tmp, "chain_neg.nsi");
+    writeFileSync(negScript, mock
+      .replaceAll(tplDir, negTpl)
+      .replaceAll(join(tmp, "chain.exe"), join(tmp, "chain_neg.exe")), "utf8");
+    const res2 = spawnSync(makensis, ["-INPUTCHARSET", "UTF8", "-DSD_NEG=1", negScript], {
+      cwd: tmp, encoding: "utf8", env: { ...process.env, MSYS_NO_PATHCONV: "1" }, timeout: 60_000,
+    });
+    const out2 = `${res2.stdout ?? ""}${res2.stderr ?? ""}`;
+    assert.notEqual(res2.status, 0, `negative control must fail:\n${out2.slice(-2000)}`);
+    assert.match(out2, /MUI_PAGE_CUSTOMFUNCTION_PRE"? already defined/i, out2.slice(-2000));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+// --- #2546 ④ section compile guard -----------------------------------------
+// The page-chain test above compiles only the page list (assistedInstaller.nsh
+// + multiUserUi.nsh) and a `Section "install"` that just calls customInstall.
+// It never expands `installSection.nsh`, where `doStartApp` lives — so it
+// missed a real failure: the updated arm added a SECOND `!insertmacro
+// doStartApp` alongside stock's silent one, and stock's `!macro StartApp`
+// declared `Var /GLOBAL startAppArgs` INSIDE the macro. makensis aborts with
+// `Error: variable "startAppArgs" already declared` after ~13 min of 7z
+// packing. This guard compiles the real install section (onInit +
+// installSection.nsh + setSpaceRequired) with the stock variable header, so a
+// macro that cannot be expanded twice fails here in ~1 s.
+// Measured on the installed templates with makensis 3.0.4.1:
+//  - patched common.nsh (Var at top level)      → exit 0
+//  - stock common.nsh (Var inside StartApp)     → exit 1 `already declared`
+// The negative control swaps only common.nsh in a shadow template dir.
+
+test("#2546 ④ section compile: installSection.nsh expands doStartApp twice — StartApp's var is declared at top level", (t) => {
+  const installed = installedAppBuilderTemplate();
+  const makensis = findMakensisForTest();
+  const plugins = findNsisPluginsForTest();
+  const mui2 = findMui2Dir();
+  if (!installed || !makensis || !plugins || !mui2) {
+    t.skip("app-builder-lib templates + NSIS compiler + MUI2 cache are required");
+    return;
+  }
+  const tplDir = dirname(installed);
+  // Static half: the patched common.nsh declares startAppArgs OUTSIDE StartApp,
+  // and installSection.nsh expands doStartApp more than once.
+  const commonText = readFileSync(join(tplDir, "common.nsh"), "utf8");
+  const varDecl = commonText.indexOf("Var /GLOBAL startAppArgs");
+  const macroStart = commonText.indexOf("!macro StartApp");
+  assert.ok(varDecl >= 0, "installed common.nsh declares no startAppArgs");
+  assert.ok(macroStart >= 0, "installed common.nsh has no StartApp macro");
+  assert.ok(varDecl < macroStart,
+    "Var /GLOBAL startAppArgs must sit OUTSIDE !macro StartApp: a second doStartApp expansion re-declares it (makensis: variable already declared)");
+  // ...and guarded by !ifndef BUILD_UNINSTALLER: the uninstaller build compiles
+  // with -WX (NsisTarget.executeMakensis), and a declaration it never references
+  // is `warning 6001: … not referenced or never set` → treated as an error.
+  const guardStart = commonText.lastIndexOf("!ifndef BUILD_UNINSTALLER", varDecl);
+  assert.ok(guardStart >= 0, "common.nsh must guard the startAppArgs declaration with !ifndef BUILD_UNINSTALLER");
+  const guardEnd = commonText.indexOf("!endif", varDecl);
+  assert.ok(guardEnd > varDecl, "common.nsh: !ifndef BUILD_UNINSTALLER block around startAppArgs is not closed");
+  assert.ok(macroStart > guardEnd, "the !ifndef BUILD_UNINSTALLER guard must close before !macro StartApp");
+  const sectionText = readFileSync(installed, "utf8");
+  const expansions = (sectionText.match(/^\s*!insertmacro doStartApp\s*$/gm) ?? []).length;
+  assert.ok(expansions >= 2, `expected ≥2 doStartApp expansions in installSection.nsh, found ${expansions}`);
+  // Compile half: same mock as the page-chain test, plus the real .onInit,
+  // the real install section body and setInstallSectionSpaceRequired.
+  const tmp = mkdtempSync(join(tmpdir(), "sd-sectionchain-"));
+  try {
+    const res = join(tmp, "res");
+    mkdirSync(join(res, "extra"), { recursive: true });
+    for (const f of ["install_prewarm_sentinel.ps1", "install_file_warmup.ps1", "uninstall_helper.ps1"]) {
+      writeFileSync(join(res, "extra", f), "; mock for section compile\r\n");
+    }
+    const uninst = join(tmp, "uninst.exe");
+    writeFileSync(uninst, "MZ");
+    const sevenZ = join(tmp, "payload.7z");
+    writeFileSync(sevenZ, "MZ");
+    const iu = "install" + "Util.nsh";
+    const mock = [
+      "Unicode true",
+      `!addincludedir "${mui2}"`,
+      `!addincludedir "${tplDir}"`,
+      `!addincludedir "${tplDir}\\include"`,
+      `!addplugindir /x86-unicode "${plugins}"`,
+      `OutFile "${join(tmp, "chain.exe")}"`,
+      "RequestExecutionLevel user",
+      'Name "chain"',
+      'InstallDir "$LOCALAPPDATA\\Programs"',
+      '!define APP_GUID "c4c5a1a2-6a4e-5b8f-9c3d-0e1f2a3b4c5d"',
+      '!define UNINSTALL_APP_KEY "c4c5a1a2-6a4e-5b8f-9c3d-0e1f2a3b4c5d"',
+      '!define APP_FILENAME "ScienceDiscovery"',
+      '!define PRODUCT_FILENAME "ScienceDiscovery"',
+      '!define PRODUCT_NAME "ScienceDiscovery"',
+      '!define APP_PACKAGE_NAME "sd-shell"',
+      '!define SHORTCUT_NAME "ScienceDiscovery"',
+      '!define MENU_FILENAME "ScienceDiscovery"',
+      '!define APP_ID "cn.sciencediscovery.desktop"',
+      '!define APP_DESCRIPTION "ScienceDiscovery"',
+      '!define COMPANY_NAME "ScienceDiscovery"',
+      '!define APP_INSTALLER_STORE_FILE "sd-shell-updater\\pending\\installer.exe"',
+      '!define UNINSTALL_DISPLAY_NAME "ScienceDiscovery 0.4.3"',
+      `!define UNINSTALLER_OUT_FILE "${uninst}"`,
+      `!define APP_64 "${sevenZ}"`,
+      '!define APP_64_NAME "sd-shell-0.4.3-x64.nsis.7z"',
+      '!define APP_64_HASH "00"',
+      '!define APP_64_UNPACKED_SIZE "100"',
+      '!define VERSION "0.4.3"',
+      '!define COMPRESS "auto"',
+      '!define COMPRESSION_METHOD "7z"',
+      '!define ESTIMATED_SIZE "100"',
+      "!define MULTIUSER_INSTALLMODE_ALLOW_ELEVATION",
+      "!define INSTALL_MODE_PER_ALL_USERS_REQUIRED",
+      "!define allowToChangeInstallationDirectory",
+      "!define RUN_AFTER_FINISH",
+      `!define BUILD_RESOURCES_DIR "${res}"`,
+      '!include "MUI2.nsh"',
+      '!include "LogicLib.nsh"',
+      '!include "FileFunc.nsh"',
+      `!include "${tplDir}\\include\\StdUtils.nsh"`,
+      "!macro _isUpdated _a _b _t _f",
+      '  ${StdUtils.TestParameter} $R9 "updated"',
+      '  StrCmp "$R9" "true" `${_t}` `${_f}`',
+      "!macroend",
+      '!define isUpdated `"" isUpdated ""`',
+      "!macro _isForceRun _a _b _t _f",
+      '  ${StdUtils.TestParameter} $R9 "force-run"',
+      '  StrCmp "$R9" "true" `${_t}` `${_f}`',
+      "!macroend",
+      '!define isForceRun `"" isForceRun ""`',
+      "!macro _isKeepShortcuts _a _b _t _f",
+      '  StrCmp "" "" `${_t}` `${_f}`',
+      "!macroend",
+      '!define isKeepShortcuts `"" isKeepShortcuts ""`',
+      "!macro _isNoDesktopShortcut _a _b _t _f",
+      '  StrCmp "" "" `${_t}` `${_f}`',
+      "!macroend",
+      '!define isNoDesktopShortcut `"" isNoDesktopShortcut ""`',
+      "!macro _isDeleteAppData _a _b _t _f",
+      '  StrCmp "" "" `${_t}` `${_f}`',
+      "!macroend",
+      '!define isDeleteAppData `"" isDeleteAppData ""`',
+      "!macro _isForAllUsers _a _b _t _f",
+      '  StrCmp "" "" `${_t}` `${_f}`',
+      "!macroend",
+      '!define isForAllUsers `"" isForAllUsers ""`',
+      "!macro _isForCurrentUser _a _b _t _f",
+      '  StrCmp "" "" `${_t}` `${_f}`',
+      "!macroend",
+      '!define isForCurrentUser `"" isForCurrentUser ""`',
+      // installer.nsi's top-level vars (setLinkVars reads $oldShortcutName…)
+      "Var newStartMenuLink",
+      "Var oldStartMenuLink",
+      "Var newDesktopLink",
+      "Var oldDesktopLink",
+      "Var oldShortcutName",
+      "Var oldMenuDirectory",
+      `!include "${winDesktopDir}\\build\\installer.nsh"`,
+      `!include "${tplDir}\\common.nsh"`,
+      `!include "${tplDir}\\multiUser.nsh"`,
+      `!include "${tplDir}\\include\\allowOnlyOneInstallerInstance.nsh"`,
+      "Var appExe",
+      "Var launchLink",
+      `!include "${tplDir}\\assistedInstaller.nsh"`,
+      '!insertmacro MUI_LANGUAGE "SimpChinese"',
+      "Function .onInit",
+      "  !insertmacro initMultiUser",
+      "  !insertmacro customInit",
+      "FunctionEnd",
+      `!include "${tplDir}\\include\\${iu}"`,
+      'Section "install" INSTALL_SECTION_ID',
+      `  !include "${tplDir}\\installSection.nsh"`,
+      "SectionEnd",
+      "Function setInstallSectionSpaceRequired",
+      "  !insertmacro setSpaceRequired ${INSTALL_SECTION_ID}",
+      "FunctionEnd",
+      "",
+    ].join("\n");
+    const run = (script: string, cwd: string, extra: string[] = []) => spawnSync(makensis, [...extra, "-INPUTCHARSET", "UTF8", script], {
+      cwd, encoding: "utf8", env: { ...process.env, MSYS_NO_PATHCONV: "1" }, timeout: 60_000,
+    });
+    const script = join(tmp, "chain.nsi");
+    writeFileSync(script, mock, "utf8");
+    const res1 = run(script, tmp);
+    const out1 = `${res1.stdout ?? ""}${res1.stderr ?? ""}`;
+    assert.equal(res1.status, 0, `real install section must compile:\n${out1.slice(-3000)}`);
+    assert.doesNotMatch(out1, /already declared/i, out1.slice(-2000));
+    // Uninstaller build: electron-builder compiles the intermediate uninstaller
+    // with -DBUILD_UNINSTALLER and -WX (NsisTarget.executeMakensis). A top-level
+    // Var that this build never references is `warning 6001: … not referenced or
+    // never set` → "warning treated as error", which failed the real package
+    // after 7z packing. Compile a minimal uninstaller-style script with -WX.
+    const uninstScript = join(tmp, "uninst_wx.nsi");
+    writeFileSync(uninstScript, [
+      "Unicode true",
+      `!addincludedir "${tplDir}"`,
+      `!addincludedir "${tplDir}\\include"`,
+      `OutFile "${join(tmp, "uninst_wx.exe")}"`,
+      '!define PRODUCT_NAME "ScienceDiscovery"',
+      '!define PRODUCT_FILENAME "ScienceDiscovery"',
+      '!define VERSION "0.4.3"',
+      '!define APP_64_UNPACKED_SIZE "100"',
+      '!include "common.nsh"',
+      "",
+      'Section "Dummy"',
+      "SectionEnd",
+      'Section "Uninstall"',
+      "  RMDir $INSTDIR",
+      "SectionEnd",
+      "Function .onInit",
+      `  WriteUninstaller "${join(tmp, "uninst_wx_uninst.exe")}"`,
+      "FunctionEnd",
+      "",
+    ].join("\n"), "utf8");
+    const resWx = run(uninstScript, tmp, ["-WX", "-DBUILD_UNINSTALLER"]);
+    const outWx = `${resWx.stdout ?? ""}${resWx.stderr ?? ""}`;
+    assert.equal(resWx.status, 0, `-WX -DBUILD_UNINSTALLER build of common.nsh must compile clean:\n${outWx.slice(-3000)}`);
+    assert.doesNotMatch(outWx, /warning 6001|not referenced or never set/i, outWx.slice(-2000));
+    // Negative control: put the Var back INSIDE StartApp (stock shape) in a
+    // shadow template dir. makensis must reject the second expansion.
+    const negTpl = join(tmp, "tpl_neg");
+    mkdirSync(join(negTpl, "include"), { recursive: true });
+    for (const f of readdirSync(tplDir)) {
+      if (f.endsWith(".nsh") || f.endsWith(".nsi")) writeFileSync(join(negTpl, f), readFileSync(join(tplDir, f)));
+    }
+    for (const f of readdirSync(join(tplDir, "include"))) {
+      writeFileSync(join(negTpl, "include", f), readFileSync(join(tplDir, "include", f)));
+    }
+    const stockCommon = commonText
+      .replace(/!ifndef BUILD_UNINSTALLER\r?\n[^\n]*\r?\n(?:[^\n]*\r?\n)*?  Var \/GLOBAL startAppArgs\r?\n!endif\r?\n(?:\r?\n)?/, "")
+      .replace(/^(!macro StartApp\r?\n)/m, "$1  Var /GLOBAL startAppArgs\n");
+    assert.notEqual(stockCommon, commonText, "could not rebuild the stock common.nsh for the negative control");
+    writeFileSync(join(negTpl, "common.nsh"), stockCommon, "utf8");
+    const negScript = join(tmp, "chain_neg.nsi");
+    writeFileSync(negScript, mock
+      .replaceAll(tplDir, negTpl)
+      .replaceAll(join(tmp, "chain.exe"), join(tmp, "chain_neg.exe")), "utf8");
+    const res2 = run(negScript, tmp);
+    const out2 = `${res2.stdout ?? ""}${res2.stderr ?? ""}`;
+    assert.notEqual(res2.status, 0, `negative control (Var inside StartApp) must fail:\n${out2.slice(-2000)}`);
+    assert.match(out2, /variable "startAppArgs" already declared/i, out2.slice(-2000));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
