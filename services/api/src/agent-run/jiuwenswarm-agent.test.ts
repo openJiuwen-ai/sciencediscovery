@@ -3594,3 +3594,135 @@ for (const stream of [false, true]) for (const scenario of ["exact", "descriptio
     } finally { await adapter.close(); }
   });
 }
+
+test("a pressed message reaches the model through this backend's gateway", async () => {
+  // The queue's turn boundary on this backend is the model gateway: Swarm asks
+  // it for every turn before the model sees one. Without the wiring below the
+  // sentence stays in the queue and waits for a run of its own, which is the
+  // "Send now does nothing" the reader would see.
+  const seen: string[][] = [];
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    // Swarm's own request, exactly as it would send it: the pressed sentence is
+    // not in here, and must still reach the model.
+    const result = await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Analyse the first dataset." }] }),
+    });
+    assert.equal(result.status, 200);
+    await result.text();
+    response.end(line({ done: { finalText: "done" } }));
+  });
+  try {
+    let pulls = 0;
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url,
+      modelStreamer: async (_endpoint, _systemPrompt, history) => {
+        seen.push(history.map((message) => String(message.content ?? "")));
+        return { assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [] };
+      },
+    })(options({
+      pendingUserMessages: () => { pulls += 1; return [{ role: "user", content: "Use the second dataset instead." }] as never; },
+    }));
+    await agent.execute("go");
+    assert.equal(pulls, 1, "the boundary was asked");
+    assert.deepEqual(seen[0], [
+      "Analyse the first dataset.",
+      "Use the second dataset instead.",
+    ]);
+  } finally { await adapter.close(); }
+});
+
+test("a pressed message this backend pulled is recorded in the run's transcript, behind the tool result it followed", async () => {
+  // The gateway injects the sentence into the request it is about to send, which
+  // is what reaches the model. It also has to reach this run's transcript: the
+  // next run reads `finalMessages` as its `modelContext`, and a transcript that
+  // holds the tool work without the sentence that followed it leaves the
+  // separately stored row to be replayed in front of that work — telling the
+  // next turn the sentence came before the tools it actually followed.
+  const seen: string[][] = [];
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    const ask = () => fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Analyse the first dataset." }] }),
+    }).then((result) => result.text());
+    await ask();
+    // The tool the first turn asked for runs here, and its result is recorded.
+    response.write(line({ event: { type: "tool.started", trace: { id: "call-echo-1", name: "echo", args: { word: "ping" }, status: "running" } } }));
+    const call = await fetch(body.bridge.url, {
+      method: "POST", headers: { authorization: `Bearer ${body.bridge.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "echo", arguments: { word: "ping" } }),
+    });
+    assert.equal(call.status, 200);
+    await call.json();
+    // The next turn is the boundary the press was waiting for.
+    await ask();
+    response.end(line({ done: { finalText: "done" } }));
+  });
+  try {
+    let pulls = 0;
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url,
+      modelStreamer: async (_endpoint, _systemPrompt, history) => {
+        seen.push(history.map((message) => String(message.content ?? "")));
+        return { assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [] };
+      },
+    })(options({
+      pendingUserMessages: () => { pulls += 1; return pulls === 2 ? [{ role: "user", content: "Use the second dataset instead." }] as never : []; },
+    }));
+    const result = await agent.execute("go");
+    assert.equal(pulls, 2, "the boundary was asked on both turns");
+    assert.deepEqual(seen[1], [
+      "Analyse the first dataset.",
+      "Use the second dataset instead.",
+    ], "and the sentence reached the model on the turn that followed the tool result");
+
+    const pressed = "Use the second dataset instead.";
+    const finalMessages = result.finalMessages as Array<{ content?: unknown; role?: string }>;
+    assert.equal(
+      finalMessages.filter((message) => message.role === "user" && message.content === pressed).length,
+      1,
+      "the run's transcript records the pressed sentence exactly once",
+    );
+    const toolAt = finalMessages.findIndex((message) => message.role === "tool");
+    const pressedAt = finalMessages.findIndex((message) => message.role === "user" && message.content === pressed);
+    assert.ok(toolAt >= 0, "the tool result is in the transcript");
+    assert.ok(
+      pressedAt > toolAt,
+      `the sentence sits behind the tool result it followed — tool at ${toolAt}, sentence at ${pressedAt}`,
+    );
+  } finally { await adapter.close(); }
+});
+
+test("Swarm's own sub-agents do not take the pressed message", async () => {
+  // Those sub-agents make their model calls through this same gateway, so a
+  // sentence pressed for the run would otherwise land in a child's request —
+  // a child that never saw the conversation the reader was writing into.
+  const seen: string[][] = [];
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    const result = await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Child task." }] }),
+    });
+    assert.equal(result.status, 200);
+    await result.text();
+    response.end(line({ done: { finalText: "done" } }));
+  });
+  try {
+    let pulls = 0;
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url, subagents: "jiuwenswarm",
+      modelStreamer: async (_endpoint, _systemPrompt, history) => {
+        seen.push(history.map((message) => String(message.content ?? "")));
+        return { assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [] };
+      },
+    })(withRunSubagent({
+      pendingUserMessages: () => { pulls += 1; return [{ role: "user", content: "Use the second dataset instead." }] as never; },
+    }));
+    await agent.execute("go");
+    assert.equal(pulls, 0, "the channel is not wired when Swarm's own sub-agents share the gateway");
+    assert.deepEqual(seen[0], ["Child task."]);
+  } finally { await adapter.close(); }
+});

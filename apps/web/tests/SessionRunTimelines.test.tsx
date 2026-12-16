@@ -927,6 +927,81 @@ test("a second response after tool calls never continues the first container", (
   assert.equal(answers[1]?.type === "assistant" && answers[1].content, "Tool finished; here is the report.");
 });
 
+// A run a running answer read at its turn boundary never began, so it produced
+// no steps. What its log does hold is the queue's own bookkeeping — the
+// `run.queued` frame it was born with and the terminal frame that ended it —
+// and replaying that would draw an empty run block under a sentence another
+// answer already answered. The log alone cannot tell it apart from a real
+// cancelled run, which looks the same from here; the record's own field can.
+test("a run a running answer read at its turn boundary holds no replay timeline", () => {
+  const consumed = {
+    ...sessionRun("run-pressed", 2, "cancelled"),
+    consumedByRunId: "run-answering",
+    finishedAt: "2026-01-01T00:00:05.000Z",
+    userMessageId: "user-pressed",
+  };
+  const records: SessionRunEvent[] = [
+    {
+      createdAt: "2026-01-01T00:00:02.000Z",
+      event: { run: consumed, type: "run.queued" },
+      runId: consumed.id,
+      sequence: 1,
+      sessionId: consumed.sessionId,
+    },
+    {
+      createdAt: "2026-01-01T00:00:05.000Z",
+      event: {
+        reason: "Answered by the running turn that read this message",
+        run: consumed,
+        status: "cancelled",
+        type: "run.status",
+      },
+      runId: consumed.id,
+      sequence: 2,
+      sessionId: consumed.sessionId,
+    },
+  ];
+
+  const hydrated = hydrateTerminalRunTimelines({}, [consumed], { [consumed.id]: records });
+  assert.equal(hydrated[consumed.id], undefined, "the record names the answer that read it, so nothing is replayed for it");
+  assert.deepEqual(Object.keys(hydrated), [], "and it leaves no entry behind for the conversation blocks to pick up");
+});
+
+test("an ordinary cancelled run is still replayed", () => {
+  const stopped = {
+    ...sessionRun("run-stopped", 2, "cancelled"),
+    finishedAt: "2026-01-01T00:00:05.000Z",
+    userMessageId: "user-stopped",
+  };
+  const records: SessionRunEvent[] = [
+    {
+      createdAt: "2026-01-01T00:00:02.000Z",
+      event: { trace: { id: "tool-1", name: "run_python", status: "running" }, type: "tool.started" },
+      runId: stopped.id,
+      sequence: 1,
+      sessionId: stopped.sessionId,
+    },
+    {
+      createdAt: "2026-01-01T00:00:03.000Z",
+      event: { trace: { id: "tool-1", name: "run_python", status: "completed", summary: "42" }, type: "tool.completed" },
+      runId: stopped.id,
+      sequence: 2,
+      sessionId: stopped.sessionId,
+    },
+    {
+      createdAt: "2026-01-01T00:00:05.000Z",
+      event: { reason: "Run cancelled", run: stopped, status: "cancelled", type: "run.status" },
+      runId: stopped.id,
+      sequence: 3,
+      sessionId: stopped.sessionId,
+    },
+  ];
+
+  const hydrated = hydrateTerminalRunTimelines({}, [stopped], { [stopped.id]: records });
+  assert.deepEqual(hydrated[stopped.id]?.entries.map((entry) => entry.type), ["tool"]);
+  assert.equal(hydrated[stopped.id]?.lastSequence, 3);
+});
+
 test("MCP readiness starts a new run timeline before the first tool or model event", () => {
   const previous = recordSessionTimelineEvent({}, "session-a", toolStarted, {runId: "old", sequence: 4});
   const next = recordSessionTimelineEvent(previous, "session-a", {

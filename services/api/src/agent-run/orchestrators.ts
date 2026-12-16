@@ -37,6 +37,14 @@ export interface RequestExecutionRunInput {
 export interface MainRequestExecutionScope {
   beginExternalWait(): () => void;
   executeAgentRun(input: RequestExecutionRunInput): Promise<AgentRunResult>;
+  /** The transcript the run in flight had built when it stopped. Read after
+   *  `executeAgentRun` rejects, which is the only moment a caller has a reason
+   *  to ask: a stop throws away the result that would have carried it. Empty
+   *  between runs. */
+  partialHistory(): AgentHistoryMessage[];
+  /** Whether the agent currently in flight will pull pressed messages at a turn
+   *  boundary. False between runs: nothing is wired until a run starts. */
+  deliversPendingUserMessages(): boolean;
 }
 
 export function runMainRequestExecution(options: {
@@ -47,6 +55,7 @@ export function runMainRequestExecution(options: {
   onCompletionRejected?: (feedback: string) => void | Promise<void>;
 }): MainRequestExecutionScope {
   let activeRun: AgentRunHandle | undefined;
+  let lastRun: AgentRunHandle | undefined;
   let originalUserPrompt: string | undefined;
   let executing = false;
   return {
@@ -79,10 +88,19 @@ export function runMainRequestExecution(options: {
           next = { history: result.finalMessages, prompt: feedback, purpose: "reviewer_correction" };
         }
       } finally {
+        // Not cleared: `execute` has already rejected by the time the caller
+        // asks, and this finally block runs before that rejection reaches it.
+        lastRun = activeRun;
         activeRun = undefined;
         executing = false;
       }
     },
+    partialHistory: () => lastRun?.partialHistory() ?? [],
+    // The run in flight, not the last one: a press collected for an agent that
+    // has already settled would be written into a transcript no loop reads.
+    // False before `executeAgentRun` starts and after it ends, which is the
+    // honest answer — nothing is wired outside a run.
+    deliversPendingUserMessages: () => activeRun?.deliversPendingUserMessages() ?? false,
   };
 }
 

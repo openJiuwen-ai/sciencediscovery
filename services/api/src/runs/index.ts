@@ -184,7 +184,7 @@ import { ideaTreeLeadInstructions, ideaTreeRoleInstructions } from "../idea-tree
 import { createIdeaTreeArtifactResolver } from "../idea-tree/artifact-resolver.js";
 import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 
-import { SessionStore, SessionStoreHttpError } from "../store.js";
+import { isAwaitingQueueSlot, isDeliveredRun, isSchedulableRun, SessionStore, SessionStoreHttpError } from "../store.js";
 import { RunnerClient } from "@sciencediscovery/executor";
 import { classifyRunFailure, runFailureMessage } from "../run-failure.js";
 import { runnerNpuBrokerEnabled } from "./runner-health.js";
@@ -215,7 +215,7 @@ import {
   type RuntimeSkillSnapshot,
 } from "@sciencediscovery/specialist";
 import { MAX_PAPER_PDF_BYTES, PaperService } from "../papers.js";
-import { closedModelContext } from "./model-context.js";
+import { closedInterruptedContext, closedModelContext } from "./model-context.js";
 import { collectForegroundExecutionDelivery } from "./subagent-foreground-executions.js";
 import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { effectiveModelTurns } from "@sciencediscovery/runtime-core";
@@ -456,6 +456,14 @@ const pendingRunInterruptions = new WeakMap<SessionStore, Map<string, SessionRun
 const activeRunAbortControllers = new Map<string, AbortController>();
 const activeSubagentAbortControllers = new Map<string, AbortController>();
 const cancelledRuns = new Set<string>();
+
+/** How often a running answer looks for queued messages the reader pressed ↑
+ *  on. This only bounds how long a press waits to be picked up — the message is
+ *  handed to the model at the next turn boundary, which may be seconds or
+ *  minutes later, and that wait is the feature. The read is one array scan of
+ *  the session's runs, so the interval is cheap enough to be short. */
+const QUEUED_DELIVERY_POLL_MS = 250;
+
 export const DEFAULT_SELF_EVOLUTION_LIBRARY_ID = DEFAULT_WRITABLE_SKILL_LIBRARY_ID;
 export const SKILL_EVOLUTION_PROMPT_MARKER = "[Skill self-evolution M1.6]";
 
@@ -1369,14 +1377,33 @@ async function executeAgentRun(
   // The same holds for a turn the client sent to carry a design forward: it is
   // stored with its own kind, so the transcript, the conversation export and the
   // Session's research goal can all tell it from a message a person wrote.
+  //
+  // A queued run the reader pressed ↑ on has already had its message written:
+  // the running answer's collector (`collectPendingDeliveries`) appends it at
+  // the boundary and names it on the run (`userMessageId`), because the model
+  // has to read the message in the turn it was handed over for. That write is
+  // the message. Writing this run's own again here would put one sentence in
+  // the transcript twice — the same question above the answer that already
+  // answered it — and hand the model its own prompt a second time. The record
+  // is read back rather than reconstructed so the id, the timestamp and the
+  // references stay the ones the transcript already shows.
+  // The claim decides the message's id before anything is written, so a row
+  // written under it is this run's question whether or not the naming write
+  // ever landed. A collector that failed between the two leaves the run with a
+  // `deliveryMessageId` and no `userMessageId`, and the scheduler starting it
+  // here would append the same sentence a second time.
+  const deliveredRowId = persistedRun?.userMessageId ?? persistedRun?.deliveryMessageId;
+  const alreadyWritten = deliveredRowId !== undefined
+    ? (await store.readMessages(sessionId)).find((message) => message.id === deliveredRowId)
+    : undefined;
   const userMessage = configurationResume
     ? { id: persistedRun!.userMessageId!, role: "user" as const, content: "", createdAt: new Date().toISOString(),
       kind: "configuration_notice" as const, runtimeNotice: deliveredNotice }
-    : await store.appendMessage(sessionId, "user", visibleContent, undefined,
+    : alreadyWritten ?? (await store.appendMessage(sessionId, "user", visibleContent, undefined,
       composerReferences, body.annotationIds, configurationContinuation ? "configuration_notice"
         : deliveredNotice && !visibleContent ? "wake_notice"
         : clientOrigin === undefined ? "message" : "auto_continue_notice",
-      undefined, deliveredNotice);
+      undefined, deliveredNotice));
   if (!configurationResume && persistedRun) {
     // The queue hand-off drew the question as a leading row from the run's
     // own `prompt` (W4), and the desktop drops that row exactly when the
@@ -1414,15 +1441,81 @@ async function executeAgentRun(
       createdAt: goalMessage.createdAt,
     });
   }
+  /** The transcript as it stood before this run's own question.
+   *
+   *  An ordinary run appends its question below, after this list was read, so
+   *  the question is not in here. A delivered run's question was written by the
+   *  running answer's collector before this run started (`alreadyWritten`), so
+   *  it is in here — and leaving it would hand the model the same sentence
+   *  twice in one request: once as history, once as this run's own prompt.
+   *  `executeAgentRun` appends the prompt to this history, so the sentence has
+   *  to appear in exactly one of the two.
+   *
+   *  Only the two lists the model is given read this. Everything else keeps
+   *  seeing the full `previousMessages`: `pendingManualNotice` asks what the
+   *  transcript ends with, and that answer must not change because a delivery
+   *  wrote a row before this run started.
+   *
+   *  `replayableMessages` is the other filter, and it is not a replacement for
+   *  this one: it drops a steer the run refused to carry, which has nothing to
+   *  do with whether this run's own question is already in the transcript.
+   *  Both cuts apply, in that order. */
+  const priorMessages = replayableMessages(alreadyWritten
+    ? previousMessages.filter((message) => message.id !== alreadyWritten.id)
+    : previousMessages);
+  /** The delivered rows a running answer already read at a turn boundary.
+   *
+   *  A pressed sentence is written as its own row the moment it is handed over,
+   *  which is before the answer that reads it finishes — so in the stored
+   *  transcript the row sits *above* that answer, while in the conversation the
+   *  model actually had, the sentence arrived *behind* the tool results that
+   *  preceded the boundary. Both are true of different things: the row's
+   *  position is when it was written, and the `modelContext` position is when
+   *  it was read.
+   *
+   *  Replaying the row as history would therefore tell the next turn that the
+   *  sentence came before the tool work, and replaying the context as well
+   *  would hand the model one instruction twice. So the context keeps the
+   *  sentence — that is the position the reader and the model both saw — and
+   *  the row is skipped here. A row whose sentence is not in any context is
+   *  kept: a delivery no boundary ever read is still a question that has to
+   *  reach the model. */
+  const consumedMessageIds = new Set(
+    (await store.listSessionRuns(sessionId))
+      .filter((run) => run.consumedByRunId !== undefined && run.userMessageId !== undefined)
+      .map((run) => run.userMessageId!),
+  );
+  const sentencesInContext = new Set<string>();
+  for (const message of priorMessages) {
+    if (message.role !== "assistant" || !message.modelContext?.length) continue;
+    for (const entry of message.modelContext as AgentHistoryMessage[]) {
+      if (entry.role === "user" && typeof entry.content === "string") sentencesInContext.add(entry.content);
+    }
+  }
   const promptHistory: AgentHistoryMessage[] = configurationResume && storedCheckpoint
     ? closedModelContext(checkpointHistory)
-    : replayableMessages(previousMessages).flatMap((message) => {
+    : priorMessages.flatMap((message) => {
     if (message.role === "assistant" && message.modelContext?.length) {
-      return closedModelContext(message.modelContext as AgentHistoryMessage[]);
+      const context = closedModelContext(message.modelContext as AgentHistoryMessage[]);
+      // A stopped answer's `modelContext` is the tool work it had done, which
+      // says nothing about the text the reader saw: the loop only pushes the
+      // assistant message once a model turn resolves, so an aborted stream is
+      // not in it. Expanding the context alone would leave the next turn
+      // reading the tools without the answer they produced, so the draft text
+      // is carried after them. For a finished run the context already ends
+      // with that answer and this adds nothing.
+      const text = messagePromptContent(message);
+      if (message.interrupted && text.trim()) {
+        return [...context, { role: "assistant" as const, content: text }];
+      }
+      return context;
     }
+    // Skipped only when the context already carries the same sentence, so a
+    // row is never dropped without the model still being told about it.
+    if (consumedMessageIds.has(message.id) && sentencesInContext.has(messagePromptContent(message))) return [];
     return [{ role: message.role, content: messagePromptContent(message) }];
   });
-  const manifestHistory = replayableMessages(previousMessages).map((message) => ({
+  const manifestHistory = priorMessages.map((message) => ({
     ...message,
     content: messagePromptContent(message),
   }));
@@ -1461,6 +1554,31 @@ async function executeAgentRun(
     ...promptMessages,
     ...(steerInbox?.all().filter((entry) => entry.deliveredAt !== undefined).map((entry) => entry.message) ?? []),
   ];
+  /** The model-facing transcript a stopped run left behind.
+   *
+   *  A stop rejects `executeAgentRun`, so `finalMessages` never arrives and
+   *  `assistantModelContext` stays empty — yet tools may have run before the
+   *  stop and their results are what the next turn has to see. The loop keeps
+   *  its own history, and this is that history cut down to the part this run
+   *  appended: everything after the last copy of the prompt it was given.
+   *
+   *  `closedInterruptedContext` then closes a tool batch caught mid-flight by
+   *  answering the calls that never ran, rather than dropping the results that
+   *  did (the `closedModelContext` cut, which is right for a finished run and
+   *  wrong here). Empty when the loop reported nothing, which is the honest
+   *  answer for a backend with no local loop. */
+  const stoppedModelContext = (): ChatMessage["modelContext"] => {
+    const partial = mainExecution?.partialHistory() ?? [];
+    const promptIndex = partial.findLastIndex((message) => message.role === "user"
+      && message.content === promptUserMessage.content);
+    // Nothing is filtered out here. A sentence this run pulled in belongs in
+    // this context: it is the only place that holds it at the position the
+    // model actually read it — behind the tool results that preceded the
+    // boundary. `promptHistory` skips the separately stored row instead, so
+    // the next turn reads the sentence once and in the right order.
+    const turn = promptIndex >= 0 ? partial.slice(promptIndex + 1) : partial;
+    return turn.length > 0 ? closedInterruptedContext(turn) as ChatMessage["modelContext"] : undefined;
+  };
   if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
     await emit({
       files: await terminalWorkspaceFiles(store, sessionId),
@@ -1604,6 +1722,135 @@ async function executeAgentRun(
     },
   };
   let mainExecution: ReturnType<typeof runMainRequestExecution> | undefined;
+  /** Queued runs the reader pressed ↑ on, already persisted as user messages
+   *  and waiting for the loop's next turn boundary.
+   *
+   *  The loop pulls synchronously (`pendingUserMessages` is a function that
+   *  returns the messages to insert), but every write this needs — appending the
+   *  message, moving the run out of `queued` — is asynchronous. So the work
+   *  happens off the pull path: a press is picked up here, its message is
+   *  written, and only then does it become visible to the pull. A message that
+   *  has not finished being written is simply not handed over yet — the loop
+   *  gets it at the boundary after, which is the correct behaviour anyway, since
+   *  a message must exist in the transcript before the model reads it.
+   *
+   *  `collected` is the queue the pull drains: a boundary with two waiting
+   *  presses both belong to that turn, in the order the reader made them. */
+  const collectedDeliveries: Array<{ message: AgentHistoryMessage; messageId: string; runId: string }> = [];
+  /** The ends this run's boundaries wrote, awaited before it returns so the
+   *  scheduler can never look for its next run while one is still in flight. */
+  const consumptionWrites: Array<Promise<unknown>> = [];
+  /** Runs whose press has been taken up but not yet turned into a message, so a
+   *  refresh that lands mid-write cannot start a second copy of the same one. */
+  const deliveriesInFlight = new Set<string>();
+  /** Whether a refresh is already running: the timer below is coarse, and
+   *  without this every queued run would start its own overlapping read. */
+  let deliveryRefreshRunning = false;
+  /** The collect currently running, so the end of the run can wait for it
+   *  instead of leaving a message write to finish beside the next run. */
+  let collectInFlight: Promise<void> = Promise.resolve();
+  /** Start a collect and keep `collectInFlight` pointing at the one that is
+   *  actually running.
+   *
+   *  A tick that lands while a collect is still going starts nothing, and it
+   *  must not replace the tracked promise either: the end of the run awaits
+   *  `collectInFlight` so a message write cannot finish beside the next run,
+   *  and a tick that swapped in its own already-resolved promise would let that
+   *  await return while the real collect was still writing. */
+  const startCollect = (): Promise<void> => {
+    if (deliveryRefreshRunning) return collectInFlight;
+    collectInFlight = collectPendingDeliveries();
+    return collectInFlight;
+  };
+  const collectPendingDeliveries = async () => {
+    deliveryRefreshRunning = true;
+    try {
+      // Asked of the agent in flight, on every collect rather than once at
+      // setup: a backend can be handed the pull and still not carry it. The
+      // JiuwenSwarm adapter withholds the channel when Swarm's own sub-agents
+      // make their model calls through the same gateway, and that is decided
+      // from this run's configuration — so only the agent can say. Writing a
+      // message for a loop that will never read it leaves the reader's
+      // sentence in the conversation with nothing to answer it.
+      if (!mainExecution?.deliversPendingUserMessages()) return;
+      const waiting = await store.listSessionRunsAwaitingDelivery(sessionId);
+      for (const entry of waiting) {
+        if (deliveriesInFlight.has(entry.id)) continue;
+        deliveriesInFlight.add(entry.id);
+        try {
+          // The press is spent before the message is written, in one mutation
+          // that also re-checks it: a press withdrawn while this write was in
+          // flight, or a run the scheduler has already started, is not ours to
+          // deliver, and a second collector reading the same listing cannot
+          // write the same sentence twice. The claim also decides the message's
+          // id, so the write below is idempotent and a failure between the two
+          // leaves the sentence recoverable rather than lost or doubled.
+          const claimed = await store.claimSessionRunDelivery(sessionId, entry.id);
+          if (claimed === undefined || claimed.deliveryMessageId === undefined) continue;
+          const message = await store.appendDeliveredMessage(sessionId, claimed.deliveryMessageId,
+            entry.prompt, entry.references);
+          // The reader took the press back while this write was in flight: the
+          // id the claim decided is withdrawn, so nothing was written.
+          if (message === undefined) continue;
+          const delivered = await store.markSessionRunDelivered(sessionId, entry.id, message.id);
+          // A withdrawal landed between the write and the naming: the row is
+          // back to waiting and the message is gone from the transcript, so
+          // there is nothing to hand over.
+          if (delivered.userMessageId !== message.id) continue;
+          // Written into the history the model is reading, and published so the
+          // card and the transcript stop treating the message as waiting: the
+          // status frame carries the run as it now stands, whose
+          // `sendNowRequestedAt` is gone and whose `userMessageId` names the row
+          // that just replaced the optimistic bubble.
+          //
+          // Built from the row that was actually written, through the same
+          // projection the transcript uses — not from the bare prompt. A queued
+          // message can carry composer references, and the projection is what
+          // appends their `Structured context references:` block: this is how
+          // the turn that reads the message is told what the reader attached,
+          // and how the next turn's skip recognises its own sentence. Carrying
+          // the bare prompt would drop the references from the turn that reads
+          // them and make the stored row look like a sentence no context holds.
+          //
+          // The message's id rides along so the boundary can still refuse it: a
+          // withdrawal that lands after this push and before the boundary reads
+          // it takes the sentence back, and the pull below checks that.
+          collectedDeliveries.push({
+            message: { content: messagePromptContent(message), role: "user" } as AgentHistoryMessage,
+            messageId: message.id,
+            runId: entry.id,
+          });
+          responseSink.emit({ run: delivered, status: delivered.status, type: "run.status" });
+        } finally {
+          deliveriesInFlight.delete(entry.id);
+        }
+      }
+    } catch (error) {
+      runLog.warn("queued_delivery_collect_failed", {
+        errorMessage: shortErrorMessage(error),
+        runId,
+        sessionId,
+      });
+    } finally {
+      deliveryRefreshRunning = false;
+    }
+  };
+  /** How often a running answer looks for presses. The boundary is where they
+   *  are consumed, so this only bounds how long a press waits for one; a turn
+   *  that takes minutes with a single tool call is exactly the case the feature
+   *  exists for, and the read is one array scan.
+   *
+   *  Started inside the run's own `try`, not before it: this function sets up
+   *  the workspace, the tools and the agent bindings, and any of those throwing
+   *  used to leave the timer behind — polling a session for a run that never
+   *  executed, writing and marking messages on its behalf, and accumulating one
+   *  timer per failed setup. */
+  let deliveryPoll: ReturnType<typeof setInterval> | undefined;
+  const stopDeliveryPoll = () => {
+    if (deliveryPoll === undefined) return;
+    clearInterval(deliveryPoll);
+    deliveryPoll = undefined;
+  };
   const externalWaitByExecution = new Map<string, () => () => void>();
   // Hyperbot also needs the same bridge: native write tools (propose_bot_memory)
   // pause in waiting_user and SD must show a permission card, then resolve the
@@ -3208,6 +3455,52 @@ async function executeAgentRun(
       suspendAfterTurn: () => listConfigurationInteractions(store, sessionId).some((request) =>
         request.runId === runId && CONFIGURATION_PENDING_STATES.has(request.state)),
       ...(steerInbox !== undefined ? { steer: steerInbox } : {}),
+      // The loop's pull: hand over everything collected since the last
+      // boundary, in press order, and leave the queue empty so the next boundary
+      // does not deliver the same message twice. Each hand-over also ends the
+      // run that was waiting for it — without that the scheduler would still
+      // find the delivered run `queued` once this answer ends and start it, and
+      // the model would be asked the same thing again.
+      //
+      // Ending it is what closes the wire its own submit is holding open: a
+      // queued submit's SSE is closed on the run's terminal event, so a run
+      // that merely stopped being scheduled would leave that connection open
+      // for as long as the process lives. The terminal frame is published
+      // after the write, not before it, so a client that sees the end of the
+      // run can already read the record it ended with.
+      //
+      // The write is not awaited: the pull is synchronous and must stay so.
+      // Both the writes and their frames are awaited before this run returns,
+      // which is long before the scheduler can look for its next run.
+      //
+      // A withdrawal that landed after the collector wrote a message and before
+      // this boundary reads it takes the sentence back, so the message is
+      // skipped here rather than handed to the model. Deciding it is one
+      // synchronous call: the store records the hand-over in the same step it
+      // checks the withdrawal, so a withdrawal landing after this point cannot
+      // take back a sentence the model has already read.
+      pendingUserMessages: () => {
+        const arriving = collectedDeliveries.splice(0)
+          .filter(({ messageId }) => store.takeDeliveredMessageForBoundary(sessionId, messageId));
+        for (const { runId: deliveredRunId } of arriving) {
+          consumptionWrites.push(
+            store.markSessionRunConsumed(sessionId, deliveredRunId, runId)
+              .then((consumed) => publishRunEvent(store, sessionId, deliveredRunId, {
+                reason: "Answered by the running turn that read this message",
+                run: consumed,
+                status: consumed.status,
+                type: "run.status",
+              }))
+              .catch((error: unknown) => runLog.warn("queued_delivery_consume_failed", {
+                errorMessage: shortErrorMessage(error),
+                deliveredRunId,
+                runId,
+                sessionId,
+              })),
+          );
+        }
+        return arriving.map(({ message }) => message);
+      },
       workspace: agentOptions,
     },
     profile: mainProfile,
@@ -3236,6 +3529,18 @@ async function executeAgentRun(
     leaseHeartbeatTimer.unref();
   }
   try {
+    // Started here rather than with the rest of the setup: everything below is
+    // inside the `finally` that stops it, so a setup failure cannot leave a
+    // timer polling for a run that never executed.
+    // A backend with no pull of its own must not collect: the message would be
+    // written into the transcript and its run marked delivered, and no loop
+    // would ever read it while the scheduler no longer starts a run it thinks
+    // was answered. The press stays in the queue for the next run's first
+    // boundary instead.
+    if (executor.deliverySupported && continuation === undefined) {
+      deliveryPoll = setInterval(() => { startCollect(); }, QUEUED_DELIVERY_POLL_MS);
+      deliveryPoll.unref?.();
+    }
     assertRunActive();
     if (continuation) {
       const child = await agentOptions.runSubagent!(continuation.input, requestExecution.abortSignal);
@@ -3247,11 +3552,23 @@ async function executeAgentRun(
     }
     lastAgentUsage = unreportedModelUsage();
     taskInvocationAttempted = true;
-    const initialResult = await mainExecution.executeAgentRun({
+    // The first collect runs here rather than beside the setup above: it is
+    // inside the `try` whose `finally` stops the timer, so a setup failure
+    // cannot leave a collect writing for a run that never executed.
+    //
+    // It can legitimately collect nothing. The agent exists by now — 
+    // `executeAgentRun` creates it before its first await — but a backend
+    // that decides from its own configuration (JiuwenSwarm reading whether
+    // Swarm's sub-agents are on) only answers after its own setup, so this
+    // collect sees "no" and returns. That is the safe direction, and the
+    // interval picks the press up on its next tick.
+    const started = mainExecution.executeAgentRun({
       history: promptHistory,
       prompt: promptUserMessage.content,
       purpose: "initial",
     });
+    startCollect();
+    const initialResult = await started;
     if (initialResult.suspended) {
       const request = listConfigurationInteractions(store, sessionId).find((item) =>
         item.runId === runId && CONFIGURATION_PENDING_STATES.has(item.state));
@@ -3295,8 +3612,14 @@ async function executeAgentRun(
       : initialResult.finalMessages.findLastIndex((message) => (
         message.role === "user" && message.content === promptUserMessage.content
       ));
+    // Nothing is filtered out here. A sentence this run pulled in at a boundary
+    // belongs in this context, at the position the model actually read it:
+    // behind the tool results that preceded the boundary. The separately
+    // stored row is what `promptHistory` skips, so the next turn reads the
+    // sentence once and in the order the conversation really had it.
+    const turnMessages = initialResult.finalMessages.slice(promptIndex + 1);
     assistantModelContext = promptIndex >= 0
-      ? closedModelContext(initialResult.finalMessages.slice(promptIndex + 1))
+      ? closedModelContext(turnMessages)
       : configurationResume ? closedModelContext(initialResult.finalMessages) : [];
     const taskUsage = lastAgentUsage;
     assertRunActive();
@@ -3426,6 +3749,45 @@ async function executeAgentRun(
         }
       }
       await flushWorkspaceRefresh();
+      // A stopped answer keeps the part that had been written (M4).
+      //
+      // Every delta already reached the reader's screen, but none of it was in
+      // `messages` — so the next turn read a conversation where the stopped
+      // answer did not exist, and answered as if it had never started. Writing
+      // the prefix as an `interrupted` assistant message makes what the reader
+      // saw and what the model knows the same thing, which is the premise the
+      // whole "keep talking from where it stopped" behaviour rests on.
+      //
+      // `assistantModelContext` is empty on this path (the run threw, so there
+      // are no `finalMessages`); the partial transcript comes from the loop
+      // instead, so tool results whose calls were already answered survive and
+      // a batch caught mid-flight is closed rather than dropped (M4-3).
+      //
+      // Done before the `run.cancelled` event so the transcript never has a
+      // frame that says the answer is over while the history still disagrees.
+      const draft = await store.appendInterruptedDraft(
+        sessionId,
+        assistantText,
+        selectedModel,
+        assistantModelContext.length > 0 ? assistantModelContext : stoppedModelContext(),
+      )
+        .catch((draftError: unknown) => {
+          // The answer is stopped and the run is about to record exactly that;
+          // a draft that fails to persist must not turn a cancel into a failure.
+          runLog.warn("interrupted_draft_persist_failed", {
+            errorMessage: shortErrorMessage(draftError),
+            runId,
+            sessionId,
+          });
+          return undefined;
+        });
+      // Name the draft as this run's answer. The replay of a stopped run has a
+      // visible answer (the same text, assembled from the deltas), so without
+      // this the transcript would show the answer twice: once as the stored
+      // message and once as the reconstruction. `replayRun` anchors the
+      // reconstruction on `assistantMessageId` first, and this is what points it
+      // at the row that already holds the text.
+      if (draft) await store.updateSessionRun(sessionId, runId, { assistantMessageId: draft.id });
       await emit({
         files: await terminalWorkspaceFiles(store, sessionId),
         reason: "Run cancelled",
@@ -3503,6 +3865,20 @@ async function executeAgentRun(
     return "failed";
   } finally {
     if (leaseHeartbeatTimer) clearInterval(leaseHeartbeatTimer);
+    // Stop looking for presses once this answer has stopped: the run that
+    // would have taken them in is over, and the messages are still in the queue
+    // for whichever run comes next. A collect already in flight is awaited
+    // rather than abandoned: it would otherwise finish writing and marking a
+    // message after this run ended, while the scheduler is already starting the
+    // next one.
+    stopDeliveryPoll();
+    await collectInFlight;
+    // Every boundary that took a message in has to have ended that run and
+    // published its terminal frame before this run's status changes: the
+    // scheduler looks for its next run
+    // the moment this one ends, and a mark still in flight would let it start
+    // a run whose sentence this answer has already read.
+    await Promise.all(consumptionWrites);
     await leaseHeartbeatQueue;
     if (ideaTreeRuntime) {
       const cancelled = cancelledRuns.has(runId) || requestAbortController.signal.aborted;
@@ -3542,7 +3918,15 @@ export function isTerminalRunStatus(status: SessionRunStatus): boolean {
 
 export async function sessionHasActiveRun(store: SessionStore, sessionId: string): Promise<boolean> {
   if (activeSessions.has(sessionId)) return true;
-  return (await store.listSessionRuns(sessionId)).some((run) => !isTerminalRunStatus(run.status));
+  // A delivered run still reads `queued` — the scheduler owns it and has not
+  // started it yet — but it is not work in flight for any of the callers that
+  // ask this: they refuse deletions, archiving and permission rotation while
+  // "a run is active", and a run whose message has already been written has
+  // nothing left to refuse them for. Every other queued run still counts:
+  // it is a sentence the reader asked for that has not been answered, and
+  // deleting the session out from under it would drop it.
+  return (await store.listSessionRuns(sessionId)).some((run) =>
+    !isTerminalRunStatus(run.status) && !isDeliveredRun(run));
 }
 
 export async function sessionHasActiveRunExceptConfigurationWait(
@@ -3558,8 +3942,12 @@ export async function sessionHasActiveRunExceptConfigurationWait(
 
 async function findCurrentCancelableRun(store: SessionStore, sessionId: string): Promise<SessionRun | undefined> {
   const runs = await store.listSessionRuns(sessionId);
+  // A delivered run is not what Stop is for: its message is already in the
+  // conversation, and stopping it would take back an answer the reader can
+  // see being written. What is still cancellable is the running turn, or a row
+  // that has not been handed over yet.
   return runs.find((run) => run.status === "running" || run.status === "blocked")
-    ?? runs.find((run) => run.status === "queued");
+    ?? runs.find(isAwaitingQueueSlot);
 }
 
 export async function cancelQueuedRunBeforeExecution(
@@ -4570,7 +4958,7 @@ export function scheduleSessionRuns(
         if (isEvidenceSessionReadOnly(store.getSession(sessionId))) return;
         const runs = await store.listSessionRuns(sessionId);
         if (runs.some((run) => run.status === "blocked" && run.configurationWait)) return;
-        const next = runs.find((run) => run.status === "queued");
+        const next = runs.find(isSchedulableRun);
         if (!next) return;
         currentRun = next;
         // [SD-PERF] api run-schedule enter (see the comment block above):
@@ -4860,7 +5248,7 @@ export function scheduleSessionRuns(
           const remaining = await store.listSessionRuns(sessionId);
           if (scheduledSessions.has(sessionId)) return;
           scheduledSessions.set(sessionId, owner);
-          if (!remaining.some((run) => run.status === "queued")
+          if (!remaining.some(isSchedulableRun)
             || remaining.some((run) => run.status === "blocked" && run.configurationWait)) return;
         } catch (reason) {
           // A new owner may have started during the final re-read. Its recovery

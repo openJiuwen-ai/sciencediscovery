@@ -1317,8 +1317,8 @@ export function Composer({
    *  model that has not been chosen, then a send already in flight. An empty
    *  draft is not a problem to explain — the button simply says 发送. The reason
    *  is a title only: nothing about `canSend` or what a press does changes
-   *  (#1840). While a run is going the same button queues instead, and its title
-   *  is the queue's own. */
+   *  (#1840). While a run is going the button is not drawn at all: Enter still
+   *  queues the message, but the surface offers no send key to explain. */
   const sendBlockedReason = readOnlyReason
     ?? jwBlocked
     ?? (selected === undefined ? TEXT.composer.sendNoModel : undefined)
@@ -1626,8 +1626,11 @@ export function Composer({
           // The token decides what the box is asking for: a design token wants an
           // optimization target and its scoring, an Idea Tree token wants a
           // research task, and no token falls back to the ordinary invitation.
+          // That invitation is the same sentence on the welcome page and inside
+          // a session — the design draws one wording for both, so a session
+          // starting does not silently change what the box is asking.
           placeholder={readOnlyReason ?? jwBlocked ?? (command === undefined
-            ? landing ? TEXT.landing.placeholder : TEXT.composer.placeholder
+            ? TEXT.landing.placeholder
             : isIdeaTreeCommand(command) ? TEXT.composer.ideaTreePlaceholder : TEXT.composer.evolvePlaceholder)}
           ref={area}
           rows={1}
@@ -1788,11 +1791,9 @@ export function Composer({
           ) : null}
         </span>
 
-        {/* Both keys stay reachable while a run is going: the message the
-            user is typing does not have to wait for the turn to end — it can
-            join the queue behind the run — and stopping that run remains one
-            click. Hiding either behind the other would hide a decision, not
-            make one. */}
+        {/* While a run is going the footer holds one key: Stop. The design draws
+            no send key beside it — a draft typed mid-run still joins the queue
+            behind the run, but by Enter, the way the composer already sends. */}
         {running ? (
           <button
             aria-label={TEXT.composer.stop}
@@ -1803,17 +1804,18 @@ export function Composer({
           >
             <img alt="" aria-hidden="true" className="send-stop-icon" src={stopIcon} />
           </button>
-        ) : null}
-        <button
-          aria-label={running ? TEXT.composer.queue : TEXT.composer.send}
-          className={running ? "send-button-icon is-queue" : "send-button-icon"}
-          disabled={!canSend}
-          onClick={submit}
-          title={sendBlockedReason ?? (running ? TEXT.composer.queue : TEXT.composer.send)}
-          type="button"
-        >
-          {running ? <span className="send-queue-label">{TEXT.composer.queue}</span> : <span aria-hidden="true" className="send-glyph" />}
-        </button>
+        ) : (
+          <button
+            aria-label={TEXT.composer.send}
+            className="send-button-icon"
+            disabled={!canSend}
+            onClick={submit}
+            title={sendBlockedReason ?? TEXT.composer.send}
+            type="button"
+          >
+            <span aria-hidden="true" className="send-glyph" />
+          </button>
+        )}
       </div>
 
       {landing ? (

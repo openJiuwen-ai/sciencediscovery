@@ -336,6 +336,22 @@ export interface ModelGatewayLifecycle {
   beforeTurn?(): void;
   /** Final visible task input for each gateway stream attempt (including retries). */
   onRequest?(input: { tools: WireToolSpec[]; systemPrompt: string; responseId?: string; deferredToolNames: readonly string[] }): void;
+  /**
+   * Messages the reader pressed ↑ on while this run was working, pulled at
+   * each turn boundary — the same channel the native loop reads.
+   *
+   * This gateway is the backend's turn boundary: every task request Swarm
+   * makes arrives here first, and this is where the next turn's input is
+   * still ours to complete. Swarm keeps its own conversation history, so a
+   * message that only went into one request would be gone by the next turn;
+   * the gateway therefore carries what it injected and offers it again on
+   * every later turn of the run.
+   *
+   * A caller that hands Swarm's own sub-agents this gateway must not supply
+   * this: those sub-agents' requests arrive here too, and a message meant for
+   * the run would be handed to a child that never saw the conversation.
+   */
+  pendingUserMessages?(): Array<Record<string, unknown>>;
   onToolBatch?(calls: readonly ModelTurn["toolCalls"][number][]): void;
   turnReviewFeedback?: string;
   takeResearchGuidance?(): Promise<string | undefined>;
@@ -410,6 +426,25 @@ export function prepareModelGateway(
   let lastFailure: ReturnType<ModelGateway["lastFailure"]>;
   let lastStreamFailure: ReturnType<ModelGateway["lastStreamFailure"]>;
   const active = new Map<string, () => ReturnType<ModelGateway["diagnostics"]>[number]>();
+  /**
+   * What this gateway has already put in front of the model for this run, and
+   * where in Swarm's history each piece went.
+   *
+   * Swarm rebuilds every request from its own conversation, which never saw
+   * these, so a message injected into one turn has to be offered again on every
+   * later turn — otherwise the model answers it once and then carries on as
+   * though nobody had said anything. The position is what makes the repeat
+   * honest: the reader's sentence was typed before the turn that reads it, so it
+   * stays where the history stood when it arrived rather than moving to the end
+   * of whatever the model has produced since. Offering it at the end again would
+   * read as a second request and be answered a second time.
+   *
+   * Swarm only ever appends to this conversation, so an index counted from the
+   * start keeps pointing at the same place. A compaction that rewrites the
+   * history shortens it; the index is then clamped, which puts the sentence at
+   * the end of the compacted history rather than losing it.
+   */
+  const injected: Array<{ at: number; message: Record<string, unknown> }> = [];
   const remember = (turn: ModelTurn, body: ChatRequest) => {
     produced.set(turnKey(turn.assistantMessage), turn.assistantMessage);
     const recovery = recoveryAttemptOf(body);
@@ -860,6 +895,42 @@ export function prepareModelGateway(
     try {
       controller.signal.throwIfAborted();
       if (!auxiliary) { last = undefined; lifecycle?.beforeTurn?.(); }
+      // The boundary: Swarm has sent this turn's history and has not yet been
+      // answered, so what the reader pressed ↑ on in the meantime belongs in
+      // front of the model now — the same point at which the native loop pulls
+      // `pendingUserMessages`, and the only place this backend can reach.
+      //
+      // The pull is drained, not sampled: two presses taken at one boundary
+      // both belong to this turn, in the order the reader made them. Only task
+      // calls take them: a housekeeping call or Swarm's history compaction
+      // reads the conversation to summarise it, and a reader's sentence in
+      // there would be summarised as though it had been part of the record.
+      if (!auxiliary && lifecycle?.pendingUserMessages) {
+        const arriving = lifecycle.pendingUserMessages();
+        // Recorded at the length the history had when they arrived: that is
+        // where the reader's sentence sits relative to everything the model
+        // said before it — after the tool results that turn had just produced,
+        // which is what "at the next turn boundary" means. An empty pull leaves
+        // the list alone: the common case, and a request that has to be retried
+        // must not be counted twice.
+        for (const message of arriving) injected.push({ at: history.length, message });
+      }
+      // Every later turn is offered the same sentences again, each still at the
+      // place it arrived. Swarm's history only grows, so the recorded position
+      // keeps meaning the same thing; a compaction that shortens it clamps the
+      // position to the end rather than dropping the sentence. `history` is this
+      // request's own array, so rebuilding it in place cannot leak into another.
+      if (injected.length) {
+        const merged: HistoryMessage[] = [];
+        let cursor = 0;
+        for (const { at, message } of injected.toSorted((left, right) => left.at - right.at)) {
+          const stop = Math.min(Math.max(at, cursor), history.length);
+          merged.push(...history.slice(cursor, stop), message as HistoryMessage);
+          cursor = stop;
+        }
+        merged.push(...history.slice(cursor));
+        history.splice(0, history.length, ...merged);
+      }
       // Admission listeners can abort the run when its turn budget is spent.
       signal.throwIfAborted();
       if (body.stream) {

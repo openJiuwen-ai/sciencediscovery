@@ -638,7 +638,6 @@ export const ZH = {
   },
 
   composer: {
-    placeholder: "需要帮你做些什么？输入“/”快速引用技能及指令",
     /** After a design command is seeded the composer is no longer waiting for
      *  any request: the only useful next line is the goal itself. */
     evolvePlaceholder: "请描述你想要优化的对象和评估标准",
@@ -659,9 +658,6 @@ export const ZH = {
     sendNoModel: "请先选择一个模型再发送",
     sendBusy: "正在发送，请稍候",
     stop: "停止",
-    /** 一轮回答进行中时的发送键：消息不等待本轮结束，而是排到它后面的队列里。
-     *  停止按钮仍在旁边，取消和排队都只需一次点击。 */
-    queue: "加入队列",
     /** 设计命令上的 ✕：对话框给的是建议，改主意的人要能把它去掉再说话。 */
     clearCommand: "移除指令",
     modelSelect: "选择模型",
@@ -1041,6 +1037,8 @@ export const ZH = {
     queuedReorderHint: "拖动调整执行顺序",
     /** ✏ 按钮：把这条排队消息取回输入框改写。 */
     queuedEdit: "取回输入框修改",
+    /** ↑ 按钮：把这条排队消息立刻送进对话。时机由系统挑，用户不用判断。 */
+    queuedSendNow: "立即发送",
     queuedCancel: "移出队列",
     /** 排队的消息在开始前被移出了队列。 */
     queuedCancelToastCancelled: "已移出队列。",

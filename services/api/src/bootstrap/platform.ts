@@ -61,7 +61,7 @@ import type { EvolveRuntimeFactory } from "../runs/index.js";
 import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, scheduleSessionRuns } from "../runs/index.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
-import { SessionStore } from "../store.js";
+import { isSchedulableRun, SessionStore } from "../store.js";
 import { NativeWebProviderClient, WebBroker } from "@sciencediscovery/data-source";
 import { nativeConfigurationChoiceRecord } from "../configuration/native-choices.js";
 import type { ServerConfig } from "./config.js";
@@ -899,7 +899,10 @@ export async function initializePlatformServices(
 
   for (const project of store.listProjects()) {
     for (const session of store.listSessions(project.id, "all")) {
-      if (!(await store.listSessionRuns(session.id)).some((run) => run.status === "queued")) continue;
+      // Only work the scheduler would actually start wakes it. A delivered run
+      // whose message a running answer already read is not that: starting it
+      // after a restart would ask the model the same sentence again.
+      if (!(await store.listSessionRuns(session.id)).some(isSchedulableRun)) continue;
       scheduleSessionRuns(
         store,
         runnerClient,

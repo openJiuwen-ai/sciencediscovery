@@ -3,12 +3,13 @@ import { useLanguage } from "../app/use-language.js";
 import type { SessionRun } from "../api/types.js";
 import { TEXT } from "../text.js";
 
-/** The queue card between the transcript and the composer (the WorkBuddy
+/** The queue card between the transcript and the composer (the design's
  *  shape): the rows the composer queued behind the running answer, laid out
- *  inside one soft gray card that also seats the composer below them. Each row
- *  carries its own grip to drag it into a new running order, its pencil to
- *  rewrite the queued prompt, and its bin to leave the queue before the turn
- *  comes.
+ *  in a white card of their own that the composer sits against from below —
+ *  the input's top edge covers the card's bottom border and corners, so the
+ *  two read as one stack rather than two boxes. Each row carries its own grip
+ *  to drag it into a new running order, its pencil to rewrite the queued
+ *  prompt, and its bin to leave the queue before the turn comes.
  *
  *  The drag is HTML5-native and starts on the grip alone (F18) — the row's
  *  sentence stays selectable, and the keyboard gets the same reordering the
@@ -20,12 +21,19 @@ import { TEXT } from "../text.js";
  *  is written for a drag the reader took back. A drop the scheduler raced —
  *  the server refuses the list — snaps the card back to the queue's truth;
  *  `onReorder` reports the refusal and re-reads, so this component only ever
- *  draws what it is handed. */
-export function QueueCard({ queuedRuns, onCancel, onEdit, onReorder }: {
+ *  draws what it is handed.
+ *
+ *  The keys carry their own hint bubble (`data-tip`, drawn by CSS above the
+ *  key) rather than a native `title`: the design puts the hint immediately
+ *  above the key with its point touching the key's top edge, where the
+ *  system's own tooltip — delayed, yellow, and placed by the OS — cannot go.
+ *  `aria-label` still names each key for assistive technology. */
+export function QueueCard({ queuedRuns, onCancel, onEdit, onReorder, onSendNow }: {
   queuedRuns: readonly SessionRun[];
   onCancel?: (runId: string) => void;
   onEdit?: (runId: string) => void;
   onReorder?: (orderedRunIds: string[]) => void;
+  onSendNow?: (runId: string) => void;
 }) {
   // The store subscription that redraws the card on a language change; the
   // strings themselves are the global proxy every other surface reads.
@@ -125,6 +133,7 @@ export function QueueCard({ queuedRuns, onCancel, onEdit, onReorder }: {
                 <button
                   aria-label={TEXT.conversation.queuedReorderHint}
                   className="queued-run-grip"
+                  data-tip={TEXT.conversation.queuedReorderHint}
                   draggable
                   onKeyDown={(event) => {
                     if (event.key === "ArrowUp") {
@@ -141,19 +150,28 @@ export function QueueCard({ queuedRuns, onCancel, onEdit, onReorder }: {
                     event.dataTransfer.effectAllowed = "move";
                     event.dataTransfer.setData("text/plain", run.id);
                   }}
-                  title={TEXT.conversation.queuedReorderHint}
                   type="button"
                 >
                   <GripGlyph />
                 </button>
               ) : null}
-              <p className="queued-run-prompt" title={run.prompt}>{run.prompt}</p>
+              <p className="queued-run-prompt">{run.prompt}</p>
               <span className="queued-run-actions">
+                {onSendNow ? (
+                  <button
+                    aria-label={TEXT.conversation.queuedSendNow}
+                    data-tip={TEXT.conversation.queuedSendNow}
+                    onClick={() => onSendNow(run.id)}
+                    type="button"
+                  >
+                    <SendNowGlyph />
+                  </button>
+                ) : null}
                 {onEdit ? (
                   <button
                     aria-label={TEXT.conversation.queuedEdit}
+                    data-tip={TEXT.conversation.queuedEdit}
                     onClick={() => onEdit(run.id)}
-                    title={TEXT.conversation.queuedEdit}
                     type="button"
                   >
                     <PencilGlyph />
@@ -162,8 +180,8 @@ export function QueueCard({ queuedRuns, onCancel, onEdit, onReorder }: {
                 {onCancel ? (
                   <button
                     aria-label={TEXT.conversation.queuedCancel}
+                    data-tip={TEXT.conversation.queuedCancel}
                     onClick={() => onCancel(run.id)}
-                    title={TEXT.conversation.queuedCancel}
                     type="button"
                   >
                     <TrashGlyph />
@@ -178,44 +196,66 @@ export function QueueCard({ queuedRuns, onCancel, onEdit, onReorder }: {
   );
 }
 
-/** The six-dot grip a queued row is reordered by: pure SVG dots, the shape the
- *  WorkBuddy queue card uses, at the stroke-free size a 20px handle needs.
- *  The dots take `currentColor` from the grip button (F19): the seat is the
+/** The six-dot grip a queued row is reordered by: pure SVG dots, at the
+ *  design's own 6×10 ink — 2px dots on a 4px pitch — so the handle reads as
+ *  the same furniture as the row's text rather than a control bolted on. The
+ *  dots take `currentColor` from the grip button (F19): the seat is the
  *  token's own contrast-grade ink, and the CSS and the glyph cannot drift
  *  apart when there is only one place the color lives. */
 function GripGlyph() {
   return (
-    <svg aria-hidden="true" fill="currentColor" height="14" viewBox="0 0 10 14" width="10">
-      <circle cx="2" cy="2" r="1.4" />
-      <circle cx="8" cy="2" r="1.4" />
-      <circle cx="2" cy="7" r="1.4" />
-      <circle cx="8" cy="7" r="1.4" />
-      <circle cx="2" cy="12" r="1.4" />
-      <circle cx="8" cy="12" r="1.4" />
+    <svg aria-hidden="true" fill="currentColor" height="10" viewBox="0 0 6 10" width="6">
+      <circle cx="1" cy="1" r="1" />
+      <circle cx="5" cy="1" r="1" />
+      <circle cx="1" cy="5" r="1" />
+      <circle cx="5" cy="5" r="1" />
+      <circle cx="1" cy="9" r="1" />
+      <circle cx="5" cy="9" r="1" />
     </svg>
   );
 }
 
-/** The edit key on a queued row — the same pencil the WorkBuddy card carries
- *  (paths verbatim from the reference markup), drawn at the 20px touch target
- *  the row's actions share. */
+/** The send-now key on a queued row — the paper plane the design draws: the
+ *  nose up-right with a near-vertical trailing edge, the fold line running
+ *  from the nose down to the wing's root, and the short stem under that fold.
+ *  Drawn at the 15px seat and the design's ~1.1px ink, the same seat the
+ *  pencil and the bin beside it use, so the three keys read as one set. */
+function SendNowGlyph() {
+  return (
+    <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.76" viewBox="0 0 24 24" width="15">
+      <path d="M2 14.4 22 1.6 21 19.2 9.6 17.6Z" />
+      <path d="M22 1.6 10.2 17.8" />
+      <path d="M10.2 17.8V22.4" />
+    </svg>
+  );
+}
+
+/** The edit key on a queued row — the slanted pencil the design draws: a 45°
+ *  body that ends in a square cut rather than a point, capped by a round head,
+ *  with the ferrule across its neck and the short rule under its tail that
+ *  turns it into "write a line". Drawn at the 15px seat the row's actions
+ *  share. */
 function PencilGlyph() {
   return (
-    <svg aria-hidden="true" fill="none" height="20" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="20">
-      <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-      <path d="m15 5 4 4" />
+    <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.76" viewBox="0 0 24 24" width="15">
+      <path d="M1 22.6V17L17.3 0.7a5.8 5.8 0 0 1 5.8 5.8L9.2 22.6Z" />
+      <path d="M15.4 5.8 20.6 11" />
+      <path d="M14.4 22.6h10.6" />
     </svg>
   );
 }
 
-/** The remove key on a queued row — the reference trash can, verbatim paths,
- *  sized and stroked to match the pencil beside it. */
+/** The remove key on a queued row — the design's trash can, with the two
+ *  inner ribs that make it read as a bin at 15px rather than an empty box.
+ *  Sized and stroked to match the pencil beside it. */
 function TrashGlyph() {
   return (
-    <svg aria-hidden="true" fill="none" height="20" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="20">
-      <path d="M3 6h18" />
-      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
-      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+    <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.76" viewBox="0 0 24 24" width="15">
+      <path d="M2.4 5.2h19.2" />
+      <path d="M4.3 5.2v14.9a1.7 1.7 0 0 0 1.7 1.7h11.2a1.7 1.7 0 0 0 1.7-1.7V5.2" />
+      <path d="M7.6 5.2V3.7a2.4 2.4 0 0 1 2.4-2.4h4.2a2.4 2.4 0 0 1 2.4 2.4v1.5" />
+      <path d="M9.4 10.8v7.4" />
+      <path d="M14.3 10.8v7.4" />
     </svg>
   );
 }

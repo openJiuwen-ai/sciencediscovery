@@ -21,7 +21,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { ApiClient } from "../src/api/client.js";
-import type { ChatMessage, SessionDetail, WorkspaceFile } from "../src/api/types.js";
+import type { ChatMessage, SessionDetail, SessionRun, WorkspaceFile } from "../src/api/types.js";
 import { appendEvolveDirection, type IdeaResearchView } from "@sciencediscovery/schema";
 import { IdeaResearchCards } from "../src/views/idea/IdeaResearchCard.js";
 import { emptyRunStream, type RunStreamState } from "../src/run-stream/model.js";
@@ -958,8 +958,139 @@ test("the queued turn's own persisted row still hides its leading row", () => {
   assert.equal(markup.match(/NEW-SENTENCE/gu)?.length, 1, "the persisted question drew exactly once");
 });
 
-test("an evolve command's row keeps the design flags and drops only --allow-direct", () => {
-  const sent = evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true);
+/** A run that is streaming right now: one turn in, still thinking. */
+function streaming(): RunStreamState {
+  return {
+    ...emptyRunStream(),
+    modelName: "m",
+    prompt: "THE-EARLIER-QUESTION",
+    runId: "run-live",
+    startedAt: Date.parse("2026-02-01T00:00:00.000Z"),
+    status: "running",
+    turns: [{
+      responses: [{ content: "ANSWER-STREAMING", settled: false, truncated: false }],
+      subagents: [],
+      thinking: "THINKING-NOW",
+      thinkingTruncated: false,
+      tools: [],
+      turn: 1,
+    }],
+  };
+}
+
+/** Where each needle sits in the markup, in the order they were asked for. */
+function order(markup: string, needles: string[]): number[] {
+  return needles.map((needle) => {
+    const at = markup.indexOf(needle);
+    assert.notEqual(at, -1, `${needle} is missing from the transcript`);
+    return at;
+  });
+}
+
+test("an ordinary send stays above the answer it is the question for", () => {
+  // Two sends look alike in the transcript and mean different things. An
+  // ordinary send IS the question the answer below is replying to, so it stays
+  // where it was typed. Moving it down would leave the answer sitting above the
+  // question it answered — the reader would read the reply first.
+  const markup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pending: { content: "TYPED-SENTENCE" },
+    run: streaming(),
+  });
+  const positions = order(markup, ["THE-EARLIER-QUESTION", "TYPED-SENTENCE", "THINKING-NOW"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "the send is above the answer");
+});
+
+test("a message pressed ↑ is drawn below the answer it is waiting on", () => {
+  // A message pressed ↑ joins the answer that is already streaming, at that
+  // answer's next turn boundary — so while it waits it is the last thing in the
+  // transcript. Drawn above the answer it would read as the question that
+  // answer is replying to, and the reader's own sentence would jump down the
+  // screen the moment it was finally taken in.
+  const markup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pendingDeliveries: [{ content: "WAITING-SENTENCE", runId: "run-queued" }],
+    run: streaming(),
+  });
+  const positions = order(markup, ["THE-EARLIER-QUESTION", "THINKING-NOW", "WAITING-SENTENCE"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "the pressed bubble is the last row");
+});
+
+test("a pressed bubble is an ordinary user row with nothing under it", () => {
+  // The bubble only stands in for a message the server has not written yet, so
+  // it must not look like a different kind of row: no caption saying it is
+  // waiting, no spinner, no key to take it back. Anything under it would be
+  // describing a state the reader is not meant to act on.
+  const markup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pendingDeliveries: [{ content: "HANDED-SENTENCE", runId: "run-queued" }],
+    run: streaming(),
+  });
+  assert.match(markup, /HANDED-SENTENCE/);
+  assert.doesNotMatch(markup, /user-waiting/u, "no waiting line under the bubble");
+  assert.doesNotMatch(markup, /Waiting for the right moment/u, "and nothing says it is waiting");
+  assert.doesNotMatch(markup, /Withdraw/u, "nor offers a way back that does not exist");
+});
+
+test("a send and a press together each keep their own place around the answer", () => {
+  // The two kinds of echo at once, which is the state a press is made in: a
+  // message sent and being answered, and a queued row pressed ↑ while that
+  // answer streams. The send belongs above the answer (it is the question),
+  // the press below it (it waits for the next turn boundary) — and neither may
+  // hide the other. One slot for both meant the press deleted the question.
+  const markup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pending: { content: "SENT-SENTENCE" },
+    pendingDeliveries: [{ content: "PRESSED-SENTENCE", runId: "run-queued" }],
+    run: streaming(),
+  });
+  const positions = order(markup, ["SENT-SENTENCE", "THINKING-NOW", "PRESSED-SENTENCE"]);
+  assert.deepEqual(
+    [...positions].sort((left, right) => left - right),
+    positions,
+    "the send is above the answer and the pressed row below it",
+  );
+  assert.equal(markup.match(/SENT-SENTENCE/gu)?.length, 1, "the send is drawn once");
+  assert.equal(markup.match(/PRESSED-SENTENCE/gu)?.length, 1, "and so is the pressed row");
+});
+
+test("every pressed row is drawn, in the order the presses were made", () => {
+  // Two rows pressed while one answer streams. The card shows neither any
+  // more, so a bubble that went missing here would be a message in no place at
+  // all — sent as far as the reader can tell, and visible nowhere.
+  const markup = render({
+    detail: detail([]),
+    pendingDeliveries: [
+      { content: "FIRST-PRESS", runId: "q1" },
+      { content: "SECOND-PRESS", runId: "q2" },
+    ],
+    run: streaming(),
+  });
+  const positions = order(markup, ["FIRST-PRESS", "SECOND-PRESS"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "press order, at the foot");
+  assert.equal(markup.match(/FIRST-PRESS/gu)?.length, 1, "each sentence is drawn exactly once");
+  assert.equal(markup.match(/SECOND-PRESS/gu)?.length, 1, "and so is the second");
+});
+
+test("pressing a row does not blank the question the live answer is replying to", () => {
+  // The pressed row is a *different* message. Suppressing the leading question
+  // whenever anything is pending would take the streaming turn's own question
+  // off the screen the moment the reader pressed ↑ on something else — the
+  // answer would keep streaming under a question nobody can see.
+  const markup = render({
+    detail: detail([]),
+    pendingDeliveries: [{ content: "PRESSED-SENTENCE", runId: "run-queued" }],
+    run: streaming(),
+  });
+  const positions = order(markup, ["THE-EARLIER-QUESTION", "PRESSED-SENTENCE"]);
+  assert.deepEqual(
+    [...positions].sort((left, right) => left - right),
+    positions,
+    "the run's own question still leads its answer, and the pressed row follows it",
+  );
+});
+
+test("an evolve command's row keeps the design flags and drops only --allow-direct", () => {  const sent = evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true);
   const markup = render({ detail: detail([message("question-a", "user", sent)]) });
   assert.doesNotMatch(markup, /--allow-direct/u, "the acceptance switch is not repeated to the reader");
   assert.match(markup, /--algorithm puct/u, "the search the person chose still reads");
@@ -995,4 +1126,274 @@ test("a custom-scope evolve row draws the flags and goal, not the direction payl
   assert.ok(!markup.includes("evolve-input"), "the fence is not drawn");
   assert.ok(!markup.includes("baseline"), "nor the field names");
   assert.match(sent, /```evolve-input/u, "while the message keeps its payload");
+});
+
+// ── a sentence a running answer took in at its turn boundary ────────────────
+//
+// The server writes such a sentence at the boundary, because the model has to
+// read it as history — while the answer that answers it is only written when
+// the run ends. Stored order therefore puts it above the answer, which is not
+// where the reader saw it: the pressed row's bubble stood at the foot, under
+// the answer. These cases are the transcript read with no bubble in memory at
+// all, which is what leaving the Session leaves behind.
+
+/** One run record, as `listRuns` hands it over. */
+function runRecord(overrides: Partial<SessionRun> = {}): SessionRun {
+  return {
+    annotationIds: [],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    id: "run-1",
+    prompt: "",
+    queueOrder: 1,
+    references: [],
+    sessionId: "session-1",
+    ...overrides,
+  } as SessionRun;
+}
+
+/** The run records of a turn that took one sentence in at its boundary: the
+ *  answer's own run, and the delivered run it consumed. */
+function consumedBy(answerRunId: string, deliveredRunId: string, sentenceId: string,
+  overrides: Partial<SessionRun> = {}): SessionRun[] {
+  return [
+    runRecord({ assistantMessageId: "answer-a", id: answerRunId, userMessageId: "question-a" }),
+    runRecord({
+      consumedByRunId: answerRunId,
+      id: deliveredRunId,
+      prompt: "DELIVERED-SENTENCE",
+      status: "cancelled",
+      userMessageId: sentenceId,
+      ...overrides,
+    }),
+  ];
+}
+
+test("a sentence the answer took in is drawn under that answer, with no bubble in memory", () => {
+  // The whole defect: the transcript is read cold — the Session was left and
+  // reopened — so nothing says where this sentence belongs except the run
+  // records. Stored order has it between the question and the answer, reading
+  // as the question that answer is replying to.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("delivered", "user", "DELIVERED-SENTENCE"),
+      message("answer-a", "assistant", "ANSWER-A"),
+    ]),
+    runs: consumedBy("run-a", "run-delivered", "delivered"),
+  });
+  const positions = order(markup, ["QUESTION-A", "ANSWER-A", "DELIVERED-SENTENCE"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions,
+    "the sentence follows the answer that read it");
+  assert.equal(markup.match(/DELIVERED-SENTENCE/gu)?.length, 1, "and is drawn exactly once");
+});
+
+test("a sentence the answer took in keeps its own order when there are two", () => {
+  // Both presses waited on the same answer, so both belong under it and neither
+  // may take the other's place.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("first", "user", "FIRST-PRESS"),
+      message("second", "user", "SECOND-PRESS"),
+      message("answer-a", "assistant", "ANSWER-A"),
+    ]),
+    runs: [
+      runRecord({ assistantMessageId: "answer-a", id: "run-a", userMessageId: "question-a" }),
+      runRecord({ consumedByRunId: "run-a", id: "q1", status: "cancelled", userMessageId: "first" }),
+      runRecord({ consumedByRunId: "run-a", id: "q2", status: "cancelled", userMessageId: "second" }),
+    ],
+  });
+  const positions = order(markup, ["ANSWER-A", "FIRST-PRESS", "SECOND-PRESS"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "press order under the answer");
+  assert.equal(markup.match(/FIRST-PRESS/gu)?.length, 1);
+  assert.equal(markup.match(/SECOND-PRESS/gu)?.length, 1);
+});
+
+test("a sentence whose answer is still streaming waits under the live turn", () => {
+  // The answer does not exist yet, so there is nothing to sit under. Held at
+  // the foot it is exactly where the pressed row's own bubble stood, so the
+  // hand-over stays invisible for as long as the answer takes.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("delivered", "user", "DELIVERED-SENTENCE"),
+    ]),
+    runs: [
+      runRecord({ id: "run-live", userMessageId: "question-a" }),
+      runRecord({ consumedByRunId: "run-live", id: "run-delivered", status: "cancelled", userMessageId: "delivered" }),
+    ],
+    run: streaming(),
+  });
+  const positions = order(markup, ["QUESTION-A", "THINKING-NOW", "DELIVERED-SENTENCE"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions,
+    "the sentence is under the turn that is still writing its answer");
+});
+
+test("a sentence whose bubble is still on screen is left to the bubble", () => {
+  // The bubble and the transcript both hold the sentence until the server's own
+  // row is read back. Drawing both would print it twice, so the bubble keeps it.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("delivered", "user", "DELIVERED-SENTENCE"),
+    ]),
+    pendingDeliveries: [{ content: "DELIVERED-SENTENCE", runId: "run-delivered" }],
+    runs: [
+      runRecord({ id: "run-live", userMessageId: "question-a" }),
+      runRecord({ consumedByRunId: "run-live", id: "run-delivered", status: "cancelled", userMessageId: "delivered" }),
+    ],
+    run: streaming(),
+  });
+  assert.equal(markup.match(/DELIVERED-SENTENCE/gu)?.length, 1, "drawn once, by the bubble");
+});
+
+test("a sentence the answer took in stays in the turn that read it", () => {
+  // The next turn's own question must not pull it further down: it belongs
+  // under the answer that read it, not at the end of the conversation.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("delivered", "user", "DELIVERED-SENTENCE"),
+      message("answer-a", "assistant", "ANSWER-A"),
+      message("question-b", "user", "QUESTION-B"),
+      message("answer-b", "assistant", "ANSWER-B"),
+    ]),
+    runs: consumedBy("run-a", "run-delivered", "delivered"),
+  });
+  const positions = order(markup, ["QUESTION-A", "ANSWER-A", "DELIVERED-SENTENCE", "QUESTION-B", "ANSWER-B"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions,
+    "the sentence sits inside the turn that read it");
+});
+
+test("a review card of that turn still ends the turn, after the moved sentence", () => {
+  // The checkpoint is held to the next reader's question, and that boundary is
+  // now the turn as drawn — so the card must not be pushed above the sentence
+  // that was moved under the answer.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("delivered", "user", "DELIVERED-SENTENCE"),
+      checkpointMessage("review-1", "2026-01-01T00:00:01.000Z", { progress: runningProgress("verdict.md"), status: "running" }),
+      message("answer-a", "assistant", "ANSWER-A"),
+      message("question-b", "user", "QUESTION-B"),
+    ]),
+    runs: consumedBy("run-a", "run-delivered", "delivered"),
+  });
+  const positions = order(markup, ["ANSWER-A", "DELIVERED-SENTENCE", "verdict.md", "QUESTION-B"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions,
+    "the card ends the turn as drawn");
+});
+
+test("a conversation with no run records is drawn exactly as stored", () => {
+  // An older client, an export, a transcript read without its runs: nothing
+  // says a sentence was delivered, so nothing may move.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("delivered", "user", "DELIVERED-SENTENCE"),
+      message("answer-a", "assistant", "ANSWER-A"),
+    ]),
+  });
+  const positions = order(markup, ["QUESTION-A", "DELIVERED-SENTENCE", "ANSWER-A"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "stored order stands");
+});
+
+test("a sentence nobody consumed is left where it was stored", () => {
+  // No `consumedByRunId` means the scheduler started that run and answered it
+  // as an ordinary turn — the question belongs above its own answer.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("delivered", "user", "DELIVERED-SENTENCE"),
+      message("answer-a", "assistant", "ANSWER-A"),
+    ]),
+    runs: [
+      runRecord({ assistantMessageId: "answer-a", id: "run-a", userMessageId: "question-a" }),
+      runRecord({ id: "run-delivered", status: "completed", userMessageId: "delivered" }),
+    ],
+  });
+  const positions = order(markup, ["QUESTION-A", "DELIVERED-SENTENCE", "ANSWER-A"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "an ordinary turn is untouched");
+});
+
+test("a sentence already under the answer that read it is not moved again", () => {
+  // Stored order is already right — a delivery whose answer was written first,
+  // or a transcript a branch rewrote. Moving it would put it above that answer.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("answer-a", "assistant", "ANSWER-A"),
+      message("delivered", "user", "DELIVERED-SENTENCE"),
+    ]),
+    runs: consumedBy("run-a", "run-delivered", "delivered"),
+  });
+  const positions = order(markup, ["QUESTION-A", "ANSWER-A", "DELIVERED-SENTENCE"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "left alone");
+});
+
+test("a sentence the answer's own run started from is not moved", () => {
+  // The delivered run and the answer's run name the same message: that sentence
+  // is the question this turn answers, and it belongs above the answer.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("answer-a", "assistant", "ANSWER-A"),
+    ]),
+    runs: [
+      runRecord({ assistantMessageId: "answer-a", id: "run-a", userMessageId: "question-a" }),
+      runRecord({ consumedByRunId: "run-a", id: "run-delivered", status: "cancelled", userMessageId: "question-a" }),
+    ],
+  });
+  const positions = order(markup, ["QUESTION-A", "ANSWER-A"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "the turn's own question stays first");
+});
+
+test("a sentence whose answer is not in the transcript is left where it was stored", () => {
+  // The consuming run wrote an answer that is gone — a pruned transcript, a
+  // branch. There is nothing to carry the sentence under.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("delivered", "user", "DELIVERED-SENTENCE"),
+    ]),
+    runs: [
+      runRecord({ assistantMessageId: "answer-gone", id: "run-a", userMessageId: "question-a" }),
+      runRecord({ consumedByRunId: "run-a", id: "run-delivered", status: "cancelled", userMessageId: "delivered" }),
+    ],
+  });
+  const positions = order(markup, ["QUESTION-A", "DELIVERED-SENTENCE"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "no anchor, no move");
+});
+
+test("a sentence whose consuming run is not in the listing is left where it was stored", () => {
+  // The listing is a page of records; the run that read the sentence may not be
+  // in it. A record that cannot say where its sentence goes must not move it.
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("delivered", "user", "DELIVERED-SENTENCE"),
+      message("answer-a", "assistant", "ANSWER-A"),
+    ]),
+    runs: [runRecord({ consumedByRunId: "run-gone", id: "run-delivered", status: "cancelled", userMessageId: "delivered" })],
+  });
+  const positions = order(markup, ["QUESTION-A", "DELIVERED-SENTENCE", "ANSWER-A"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "no record, no move");
+});
+
+test("a delivered sentence's own attachments follow it under the answer", () => {
+  // Uploads are matched to turns by time, so a sentence that moves must take
+  // the files it was sent with — otherwise the answer it sits under shows the
+  // cards of a message above it.
+  const markup = render({
+    detail: detail([
+      asked("question-a", "QUESTION-A", "2026-01-01T00:00:01.000Z"),
+      asked("delivered", "DELIVERED-SENTENCE", "2026-01-01T00:00:03.000Z"),
+      { content: "ANSWER-A", createdAt: "2026-01-01T00:00:09.000Z", id: "answer-a", role: "assistant" },
+    ]),
+    runs: consumedBy("run-a", "run-delivered", "delivered"),
+    workspaceFiles: [upload("DELIVERED-FILE.txt", "2026-01-01T00:00:02.000Z")],
+  });
+  const positions = order(markup, ["ANSWER-A", "DELIVERED-FILE", "DELIVERED-SENTENCE"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions,
+    "the file sits above the sentence it was sent with");
 });
