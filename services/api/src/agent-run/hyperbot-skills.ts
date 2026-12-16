@@ -18,6 +18,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 import { dirname, join, resolve } from "node:path";
 
 import type { JiuwenSwarmSkill, JiuwenSwarmSkillSwitchResult, JiuwenSwarmSkillSwitchTarget } from "@sciencediscovery/schema";
+import { parseDocument } from "yaml";
 
 /** Format of the file the Hyperbot host extension reads on every skill catalog
  *  lookup. Keep in step with `config/hyperbot/skill-switch-state.mjs`. */
@@ -28,10 +29,13 @@ const VALID_SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
 /** Hyperbot reads the catalog header through this fixed window. */
 const MAX_FRONTMATTER_BYTES = 2048;
-/** Same split budget as `NATIVE_SKILL_MAX_BYTES` in
- *  `config/hyperbot/stage-native-skills.mjs`: a larger SKILL.md is split and
- *  gets a generated header instead of the original one. */
-const NATIVE_SKILL_MAX_BYTES = 7168;
+/** Largest document window a Hyperbot server can negotiate (capability v1
+ *  `maxDocumentBytes`, see `MAX_NATIVE_DOCUMENT_BYTES` in
+ *  `config/hyperbot/stage-native-skills.mjs`). A document up to this size may
+ *  be validated without splitting, so the listing only treats larger
+ *  documents as split. That keeps it from advertising a package a capable
+ *  server would reject. */
+const MAX_NATIVE_DOCUMENT_BYTES = 32_768;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 export class HyperbotSkillNotFoundError extends Error {
@@ -53,18 +57,52 @@ export function hyperbotSkillsRoot(repositoryRoot: string, env: NodeJS.ProcessEn
   return configured ? resolve(configured) : join(repositoryRoot, "skills");
 }
 
-function frontmatterField(header: string, key: string): string {
-  const match = new RegExp(`^${key}:[ \\t]*(.+)$`, "m").exec(header);
-  return match?.[1]?.trim().replace(/^["']|["']$/g, "") ?? "";
+function normalizeField(value: unknown): string {
+  return typeof value === "string" ? value.replace(/\s+/gu, " ").trim() : "";
+}
+
+/** Parse frontmatter with the catalog's YAML semantics (`parseSkillMarkdown`
+ *  uses `yaml` with the core schema), so block scalars such as `>` and `|`
+ *  and indented plain values resolve to the text the user wrote. */
+function frontmatterFields(header: string): { description: string; name: string } {
+  try {
+    const document = parseDocument(header, { schema: "core" });
+    if (document.errors.length > 0) return { description: "", name: "" };
+    const value = document.toJS({ maxAliasCount: 20 }) as unknown;
+    if (!value || typeof value !== "object" || Array.isArray(value)) return { description: "", name: "" };
+    const record = value as Record<string, unknown>;
+    return { description: normalizeField(record.description), name: normalizeField(record.name) };
+  } catch {
+    return { description: "", name: "" };
+  }
+}
+
+/** Same generated header `planNativeSkill` builds for a split document. */
+function generatedSkillHeader(name: string, description: string): string {
+  const scalar = /^[A-Za-z0-9][A-Za-z0-9 .,;!?()'"\/_-]*$/u.test(description)
+    ? description
+    : JSON.stringify(description);
+  return `---\nname: ${name}\ndescription: ${scalar}\n---\n`;
+}
+
+/** The header `planNativeSkill` generates for a split document, validated the
+ *  same way `validateNativeFrontmatter` validates it. */
+function splitSkillDescription(name: string, description: string): string | undefined {
+  const header = generatedSkillHeader(name, description);
+  const match = FRONTMATTER.exec(header);
+  if (!match || Buffer.byteLength(match[0], "utf8") > MAX_FRONTMATTER_BYTES) return undefined;
+  const fields = frontmatterFields(match[1]!);
+  if (fields.name !== name || !fields.description) return undefined;
+  return fields.description;
 }
 
 /** The description Hyperbot's catalog shows for a package, or undefined when
  *  Hyperbot cannot load it. Mirrors `planNativeSkill` /
  *  `validateNativeFrontmatter` in `config/hyperbot/stage-native-skills.mjs`:
- *  an oversized document is split and gets a generated header whose
- *  description falls back to the name; a shorter one keeps its original
- *  header, which must fit Hyperbot's 2048-byte window, match the directory
- *  name, and carry a non-empty description. */
+ *  a document larger than any server's document window is split and gets a
+ *  generated header whose description falls back to the name; a smaller one
+ *  keeps its original header, which must fit Hyperbot's 2048-byte window,
+ *  match the directory name, and carry a non-empty description. */
 function hyperbotSkillDescription(bytes: Buffer, name: string): string | undefined {
   let text: string;
   try {
@@ -74,15 +112,14 @@ function hyperbotSkillDescription(bytes: Buffer, name: string): string | undefin
   }
   if (bytes.byteLength === 0 || text.includes("\0")) return undefined;
   const match = FRONTMATTER.exec(text);
-  if (bytes.byteLength > NATIVE_SKILL_MAX_BYTES) {
-    const description = frontmatterField(match?.[1] ?? "", "description") || name;
-    const generated = `---\nname: ${name}\ndescription: ${description}\n---\n`;
-    return Buffer.byteLength(generated, "utf8") <= MAX_FRONTMATTER_BYTES ? description : undefined;
+  if (bytes.byteLength > MAX_NATIVE_DOCUMENT_BYTES) {
+    const fields = match ? frontmatterFields(match[1]!) : { description: "", name: "" };
+    return splitSkillDescription(name, fields.description || name);
   }
   if (!match || Buffer.byteLength(match[0], "utf8") > MAX_FRONTMATTER_BYTES) return undefined;
-  const header = match[1]!;
-  if (frontmatterField(header, "name") !== name) return undefined;
-  return frontmatterField(header, "description") || undefined;
+  const fields = frontmatterFields(match[1]!);
+  if (fields.name !== name) return undefined;
+  return fields.description || undefined;
 }
 
 /** Disabled skill names from the shared state file; missing or malformed means

@@ -88,8 +88,10 @@ test("managed packages are staged from the catalog and follow revision and switc
   });
   assert.deepEqual(source({}).map(({ name }) => name), ["review"]);
 
-  // An oversized document is split and gets a generated header whose
-  // description falls back to the name, matching the API listing.
+  // Without a negotiated capability Hyperbot splits documents over the legacy
+  // 7168-byte budget and gets a generated header whose description falls back
+  // to the name. A capable server (32 KiB) validates the original header
+  // instead; that case is covered below.
   await writePackage(managedRoot, "legacy-split", 1, `---\nname: legacy-split\n---\n\n${"x".repeat(8_000)}\n`);
   await writeCatalog(managedRoot, {
     broken: { currentRevision: 1 },
@@ -99,6 +101,54 @@ test("managed packages are staged from the catalog and follow revision and switc
   const split = source({}).find(({ name }) => name === "legacy-split");
   assert.ok(split, "an oversized managed package with a legacy header is still staged");
   assert.match(split.file.href, /\/managed\/legacy-split\/1\/SKILL\.md$/);
+});
+
+test("a capable Hyperbot server validates documents up to 32 KiB without splitting", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-managed-capable-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const managedRoot = join(root, "skills");
+  const cacheDir = join(root, "cache");
+  await mkdir(cacheDir, { recursive: true });
+  const readLimits = { documentBytes: 32_768, resourceBytes: 16_384 };
+  const source = managedSkillSource({ grants, cacheDir, managedSkillsRoot: managedRoot, readLimits });
+
+  // 7169..32768 bytes are not split by a capable server, so an invalid
+  // original header is rejected rather than rescued by a generated one.
+  await writePackage(managedRoot, "legacy-split", 1, `---\nname: legacy-split\n---\n\n${"x".repeat(8_000)}\n`);
+  await writePackage(managedRoot, "long-valid", 1,
+    `---\nname: long-valid\ndescription: Long but valid\n---\n\n${"x".repeat(8_000)}\n`);
+  // Above 32 KiB every supported server splits the document.
+  await writePackage(managedRoot, "oversized", 1, `---\nname: oversized\n---\n\n${"x".repeat(33_000)}\n`);
+  // Frontmatter block scalars resolve to their text instead of the indicator.
+  await writePackage(managedRoot, "folded", 1,
+    `---\nname: folded\ndescription: >\n  Folded\n  description\n---\n\n${"x".repeat(33_000)}\n`);
+  await writePackage(managedRoot, "indented", 1,
+    "---\nname: indented\ndescription:\n  Indented block\n---\n\nBody.\n");
+  await writePackage(managedRoot, "literal", 1,
+    "---\nname: literal\ndescription: |-\n  Literal\n  block\n---\n\nBody.\n");
+  await writeCatalog(managedRoot, {
+    folded: { currentRevision: 1 },
+    indented: { currentRevision: 1 },
+    "legacy-split": { currentRevision: 1 },
+    literal: { currentRevision: 1 },
+    "long-valid": { currentRevision: 1 },
+    oversized: { currentRevision: 1 },
+  });
+
+  const documents = source({});
+  assert.deepEqual(documents.map(({ name }) => name).sort(),
+    ["folded", "indented", "literal", "long-valid", "oversized"]);
+  const longValid = documents.find(({ name }) => name === "long-valid");
+  assert.equal(longValid.file.href, pathToFileURL(await realpath(
+    join(managedRoot, "long-valid", "revisions", "1", "package", "SKILL.md"))).href,
+  "a 32 KiB server reads the original file without splitting");
+  const oversized = documents.find(({ name }) => name === "oversized");
+  assert.match(oversized.file.href, /\/managed\/oversized\/1\/SKILL\.md$/);
+  assert.match(await readFile(fileURLToPath(oversized.file), "utf8"), /description: oversized/);
+  const folded = documents.find(({ name }) => name === "folded");
+  assert.match(folded.file.href, /\/managed\/folded\/1\/SKILL\.md$/);
+  const foldedGuide = await readFile(fileURLToPath(folded.file), "utf8");
+  assert.match(foldedGuide, /^---\nname: folded\ndescription: Folded description\n---\n/);
 });
 
 test("recreating a deleted package at the same revision is picked up on the next lookup", async (t) => {

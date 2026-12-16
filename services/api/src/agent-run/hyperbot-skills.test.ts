@@ -223,14 +223,27 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
   // Hyperbot's catalog rules reject an empty description on a short document;
   // the package stays in the catalog but must not be offered as a switchable skill.
   await writeManaged("broken", "---\nname: broken\n---\n\nNo description.\n");
-  // An oversized document is split by Hyperbot and gets a generated header
-  // whose description falls back to the name, so it stays switchable.
+  // A capable Hyperbot server accepts documents up to 32 KiB without
+  // splitting, so a package in that range must carry a valid original header;
+  // the listing validates conservatively against that largest window.
   await writeManaged("legacy-split", `---\nname: legacy-split\n---\n\n${"x".repeat(8_000)}\n`);
+  await writeManaged("long-valid", `---\nname: long-valid\ndescription: Long but valid\n---\n\n${"x".repeat(8_000)}\n`);
+  // Above 32 KiB every supported server splits the document and generates a
+  // header whose description falls back to the name.
+  await writeManaged("oversized", `---\nname: oversized\n---\n\n${"x".repeat(33_000)}\n`);
+  // Frontmatter is parsed with the catalog's YAML semantics, including block
+  // scalars and indented plain values.
+  await writeManaged("folded", "---\nname: folded\ndescription: >\n  Folded\n  description\n---\n\nBody.\n");
+  await writeManaged("indented", "---\nname: indented\ndescription:\n  Indented block\n---\n\nBody.\n");
   await writeFile(resolve(dataDir, "skills", "catalog.json"), JSON.stringify({
     schemaVersion: 1,
     managed: {
       broken: { currentRevision: 1 },
+      folded: { currentRevision: 1 },
+      indented: { currentRevision: 1 },
       "legacy-split": { currentRevision: 1 },
+      "long-valid": { currentRevision: 1 },
+      oversized: { currentRevision: 1 },
       review: { currentRevision: 1 },
     },
   }));
@@ -248,13 +261,29 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
     source: "sciencediscovery",
   });
   assert.equal(answer.skills.some((skill) => skill.name === "broken"), false);
-  assert.deepEqual(answer.skills.find((skill) => skill.name === "legacy-split"), {
-    name: "legacy-split",
-    skillId: "legacy-split",
-    description: "legacy-split",
+  assert.equal(answer.skills.some((skill) => skill.name === "legacy-split"), false);
+  assert.deepEqual(answer.skills.find((skill) => skill.name === "long-valid"), {
+    name: "long-valid",
+    skillId: "long-valid",
+    description: "Long but valid",
     enabled: true,
     source: "sciencediscovery",
   });
+  assert.deepEqual(answer.skills.find((skill) => skill.name === "oversized"), {
+    name: "oversized",
+    skillId: "oversized",
+    description: "oversized",
+    enabled: true,
+    source: "sciencediscovery",
+  });
+  assert.equal(
+    answer.skills.find((skill) => skill.name === "folded")?.description,
+    "Folded description",
+  );
+  assert.equal(
+    answer.skills.find((skill) => skill.name === "indented")?.description,
+    "Indented block",
+  );
 
   const statePath = resolve(dataDir, "hyperbot", "skills-state.json");
   const disabled = await fetch(`${origin}/api/jiuwenswarm/skills-by-id/review`, {
@@ -290,6 +319,12 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
     body: JSON.stringify({ enabled: false }),
   });
   assert.equal(rejected.status, 404);
+  const rejectedLegacy = await fetch(`${origin}/api/jiuwenswarm/skills-by-id/legacy-split`, {
+    method: "PUT",
+    headers: { ...authorization, "content-type": "application/json" },
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(rejectedLegacy.status, 404);
 
   // Deleting a disabled managed package clears its switch state so a future
   // package with the same id does not inherit "disabled".
