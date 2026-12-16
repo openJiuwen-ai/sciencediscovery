@@ -31,7 +31,7 @@ import { CasStore } from "@sciencediscovery/cas";
 import type { ResearchSnapshot, ScientificArtifact } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { evidenceSignature, recallCases, researchScopeId, saveResearchCase } from "./research-cases.js";
-import { CaseIndexService, FileCaseIndex } from "./research-case-index.js";
+import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "./research-case-index.js";
 import { SessionStore } from "./store.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
