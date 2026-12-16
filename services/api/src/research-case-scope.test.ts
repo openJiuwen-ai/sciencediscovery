@@ -147,6 +147,8 @@ test("a snapshot scope is read-only, shares nothing with the source, and a copy 
 
     // The copy resolves that case to its own version, never the source's.
     const copied = await recallCases(store, cas, copy.id, { query: "清洗" });
+    console.log("CAS", cas.constructor.name, "local", local.versionId, local.sha256, "evidence", evidence.versionId, evidence.sha256,
+      "hit", copied.hits[0]?.evidence[0]);
     assert.equal(copied.total, 1);
     assert.equal(copied.hits[0]!.evidence[0]!.versionId, local.versionId);
     assert.equal(copied.hits[0]!.evidence[0]!.sha256, evidence.sha256);
