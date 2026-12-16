@@ -351,11 +351,13 @@ test("the index narrows recall and its absence never hides a case", async () => 
     const other = await publish(context, source.id, "value\n9");
     await saveResearchCase(store, cas, source.id, { ...caseInput(other.versionId), goal: "无关主题" });
 
-    // With the index populated, the result set is unchanged and the case is
-    // marked as known to the index.
-    const index = new CaseIndexService(new FileCaseIndex(context.root));
+    // With the index built, the result set is unchanged and the case is marked as
+    // known to the index. The build is explicit here so the assertion cannot race
+    // the background step a save would start.
+    const index = new CaseIndexService(new FileCaseIndex(context.root), { automaticBuild: false });
     await index.index([{ scopeId, caseId: saved.version.content.hash,
       evidenceSignature: "sig", text: "清洗\ndeduplicate" }]);
+    await index.retry(scopeId);
     const narrowed = await recallCases(store, cas, source.id, { query: "清洗" }, index);
     assert.deepEqual(narrowed.hits.map((hit: { caseId: string }) => hit.caseId), [saved.version.content.hash]);
     assert.equal((narrowed.hits[0] as { indexed?: boolean }).indexed, true);
@@ -394,12 +396,17 @@ test("saving a case indexes it, and a broken index still lets the save through",
     const evidence = await publish(context, source.id, "value\n10");
     const scopeId = researchScopeId(store, source.id)!;
 
-    // The save tool indexes what it just wrote.
+    // The save tool indexes what it just wrote. The build is queued rather than
+    // awaited — that is what keeps a save from waiting on the index — so the
+    // entry is found as work to do, then made ready by the retry entry point.
     const index = new CaseIndexService(new FileCaseIndex(context.root));
     const tools = researchCaseTools(store, cas, source.id, "run-1", () => {}, index);
     const save = tools.find((tool) => tool.name === "save_research_case")!;
     const result = await save.execute("save-1", caseInput(evidence.versionId));
     const caseId = (result.details as { caseId: string }).caseId;
+    const queued = await index.scopeStatus(scopeId);
+    assert.equal(queued.counts.pending + queued.counts.ready, 1);
+    await index.retry(scopeId);
     assert.equal(await new FileCaseIndex(context.root).state(scopeId, caseId), "ready");
 
     // A recall with the index loaded now sees the marker.

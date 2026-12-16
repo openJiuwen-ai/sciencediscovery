@@ -204,7 +204,9 @@ test("a build that fails leaves a retryable entry with its reason", async () => 
     // later retry can pick it up.
     const status = await service.scopeStatus("project:p1");
     assert.equal(status.counts.ready, 0);
-    assert.equal(status.counts.pending + status.counts.building, 1);
+    assert.equal(status.counts.failed, 1);
+    // The reason travels with the entry, which is what the status surface shows.
+    assert.equal(status.entries[0]!.error, "embedder unavailable");
 
     // With the fault gone the same entry reaches ready.
     broken = false;
