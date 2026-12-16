@@ -1428,9 +1428,10 @@ test("a case keeps its conclusion, its citations and its index across export, im
     { ready: number; failed: number };
   assert.equal(retried.failed, 0);
   assert.equal(retried.ready, 1);
+  const scopeEcho = await (await request(`${cases(session)}/index`)).json() as { scopeId: string; counts: Record<string, number> };
   const recalled = await (await request(`${cases(session)}?query=清洗`)).json() as
-    { hits: Array<{ caseId: string; indexed?: boolean; evidence: Array<{ versionId: string; sha256: string }> }>; total: number };
-  assert.equal(recalled.total, 1);
+    { hits: Array<{ caseId: string; indexed?: boolean }>; total: number };
+  assert.equal(recalled.total, 1, `scope ${scopeEcho.scopeId} counts ${JSON.stringify(scopeEcho.counts)} hit ${JSON.stringify(recalled.hits)}`);
   assert.equal(recalled.hits[0]!.caseId, saved.caseId);
   assert.equal(recalled.hits[0]!.indexed, true, "a recall must say when the index contributed");
   const cited = recalled.hits[0]!.evidence[0]!;
