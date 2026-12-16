@@ -1463,11 +1463,11 @@ test("a case keeps its conclusion, its citations and its index across export, im
     "the import must remap the citation to its own local version");
 
   // 6. A copy of the import gets its own scope, and neither scope answers for the other.
-  const copyPath = `/api/sessions/${snapshot}/research-continuations`;
-  const task = await (await request(copyPath, post({ requestId: "copy-e2e" }))).json() as { id: string; entrySessionId?: string };
+  const secondCopyPath = `/api/sessions/${snapshot}/research-continuations`;
+  const task = await (await request(secondCopyPath, post({ requestId: "copy-e2e" }))).json() as { id: string; entrySessionId?: string };
   let copy = task.entrySessionId;
   for (let attempt = 0; attempt < 100 && !copy; attempt++) {
-    const current = await (await request(`${copyPath}/${task.id}`)).json() as { state: string; entrySessionId?: string };
+    const current = await (await request(`${secondCopyPath}/${task.id}`)).json() as { state: string; entrySessionId?: string };
     if (current.state === "ready") copy = current.entrySessionId;
     else if (current.state === "failed") break;
     else await new Promise((resolve) => setTimeout(resolve, 50));
