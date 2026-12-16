@@ -425,6 +425,35 @@ test('retains multi-hop barrel re-export edge when target is in changedPaths aft
   assert.ok(!removedToIface.entries.includes(consumerEntry));
 });
 
+test('repeated dependency graph builds reuse parsed modules and reparse edits', async (context) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'dep-graph-cache-'));
+  context.after(() => rm(tmp, { recursive: true, force: true }));
+  await mkdir(join(tmp, 'services/api/src'), { recursive: true });
+  await writeFile(join(tmp, 'services/api/src/shared.ts'), 'export const value = 1;\n');
+  await writeFile(join(tmp, 'services/api/src/cached.st.test.ts'), "import { value } from './shared.ts';\n");
+  const sources = ['services/api/src/cached.st.test.ts'];
+  const changedPaths = ['services/api/src/shared.ts'];
+  const readShared = graph => [...(graph.directImports.get('services/api/src/shared.ts') ?? [])];
+
+  const first = buildDependencyGraph(tmp, sources, { changedPaths });
+  assert.equal(first.stats.parseCacheMisses, 2);
+  assert.deepEqual(readShared(first), ['services/api/src/cached.st.test.ts']);
+
+  // The docs-only test loops call route() hundreds of times; the second build
+  // must reuse the parsed modules instead of re-running Babel over every file.
+  const second = buildDependencyGraph(tmp, sources, { changedPaths });
+  assert.equal(second.stats.parseCacheHits, 2);
+  assert.equal(second.stats.parseCacheMisses, 0);
+  assert.deepEqual(readShared(second), ['services/api/src/cached.st.test.ts']);
+
+  // A fixture that edits a module must not keep using its old parse.
+  await writeFile(join(tmp, 'services/api/src/shared.ts'), 'export const value = 2;\nexport const extra = 3;\n');
+  const edited = buildDependencyGraph(tmp, sources, { changedPaths });
+  assert.equal(edited.stats.parseCacheHits, 1);
+  assert.equal(edited.stats.parseCacheMisses, 1);
+  assert.deepEqual(readShared(edited), ['services/api/src/cached.st.test.ts']);
+});
+
 test('selectDesktopSt uses static dependency graph for mocked and system specs', async (context) => {
   const tmp = await mkdtemp(join(tmpdir(), 'desktop-graph-'));
   context.after(() => rm(tmp, { recursive: true, force: true }));
