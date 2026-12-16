@@ -169,6 +169,56 @@ describe("the file list under a turn (#1797)", () => {
     assert.ok(html.indexOf("turn-files") < html.indexOf("turn-artifacts"), "what the turn wrote comes before what it declared");
   });
 
+  it("keeps the files before the artifact cards when the turn has an answer", () => {
+    // The case above takes the answerless path, where the strip still follows
+    // the run's line. With a persisted answer the turn takes the main path, and
+    // the file list, the cards and the reply's actions all close the message.
+    const html = turn({ ...DONE, finalContent: "The analysis is complete." }, [file("gen_pillars.py")], [{
+      artifact: {
+        createdAt: "2026-12-04T10:00:00.000Z", createdInSessionId: "s1", createdInSessionTitle: "Session",
+        currentVersion: 1, id: "a1", kind: "figure", logicalName: "a1", name: "pillars.png",
+        origin: "llm_declared", projectId: "p1", sessionId: "s1", updatedAt: "2026-12-04T10:00:00.000Z",
+      },
+      version: {
+        artifactId: "a1", content: { hash: "b".repeat(64), size: 434_176 }, createdAt: "2026-12-04T10:00:00.000Z",
+        executionRunIds: ["e1"], id: "a1-v1", inputArtifactVersionIds: [], mediaType: "image/png",
+        projectId: "p1", sessionId: "s1", turnId: "run-1", version: 1,
+      },
+    }]);
+    assert.ok(html.includes("The analysis is complete."), "the answer is drawn");
+    assert.ok(html.indexOf("turn-files") > 0, "the file list is drawn");
+    assert.ok(html.indexOf("turn-files") < html.indexOf("turn-artifacts"), "what the turn wrote comes before what it declared");
+    assert.ok(html.indexOf("turn-artifacts") < html.indexOf("answer-tools"), "the reply's actions close the turn");
+  });
+
+  it("keeps the word that says the run failed above its files and cards on the main path", () => {
+    // The case below takes the answerless path. A run that fails with an answer
+    // takes the main path, and the stop word must still come first: files are
+    // named between that word and the listing of the whole workspace.
+    const html = turn({
+      ...DONE,
+      error: { message: "boom" },
+      finalContent: "The analysis stopped early.",
+      status: "failed",
+    }, [file("gen_pillars.py")], [{
+      artifact: {
+        createdAt: "2026-12-04T10:00:00.000Z", createdInSessionId: "s1", createdInSessionTitle: "Session",
+        currentVersion: 1, id: "a1", kind: "figure", logicalName: "a1", name: "pillars.png",
+        origin: "llm_declared", projectId: "p1", sessionId: "s1", updatedAt: "2026-12-04T10:00:00.000Z",
+      },
+      version: {
+        artifactId: "a1", content: { hash: "b".repeat(64), size: 434_176 }, createdAt: "2026-12-04T10:00:00.000Z",
+        executionRunIds: ["e1"], id: "a1-v1", inputArtifactVersionIds: [], mediaType: "image/png",
+        projectId: "p1", sessionId: "s1", turnId: "run-1", version: 1,
+      },
+    }]);
+    const failure = html.indexOf("run-failure");
+    const list = html.indexOf("turn-files");
+    const cards = html.indexOf("turn-artifacts");
+    assert.ok(failure >= 0 && list > failure, "the failure is said before the files");
+    assert.ok(cards > list, "the files come before the cards");
+  });
+
   it("comes between the word that says a run stopped and the listing of the workspace", () => {
     const html = turn({
       error: { message: "boom" },

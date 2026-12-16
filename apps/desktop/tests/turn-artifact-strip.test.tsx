@@ -136,7 +136,7 @@ describe("the strip under a turn (#1252)", () => {
     strip.unmount();
   });
 
-  it("gives every card the icon for its kind", async () => {
+  it("gives every card the mark of its file type", async () => {
     const files = [
       output({ artifactId: "r", kind: "report", name: "a.md" }),
       output({ artifactId: "f", kind: "figure", name: "b.png" }),
@@ -148,15 +148,10 @@ describe("the strip under a turn (#1252)", () => {
         <TurnArtifactStrip artifacts={turnArtifactsByRun(files, LINEAGE).get("run-1")} onPreviewArtifact={() => undefined} />,
       );
     });
-    // One glyph per card, and the tile carries the kind so a stylesheet can tint
-    // it without the component deciding colours.
-    const glyphs = strip.root.findAll((node) => node.type === "svg" && node.props.className === "turn-artifact-glyph");
-    assert.equal(glyphs.length, 3);
-    const tiles = strip.root.findAll((node) => node.props.className?.startsWith?.("turn-artifact-icon is-") === true);
-    assert.deepEqual(
-      tiles.map((node) => node.props.className),
-      ["turn-artifact-icon is-report", "turn-artifact-icon is-figure", "turn-artifact-icon is-dataset"],
-    );
+    const badges = strip.root.findAll((node) => (node.type === "svg" || node.type === "img") && node.props.className === "file-badge");
+    assert.equal(badges.length, 3);
+    assert.match(badges[0]!.props.src, /markdown-artifact\.svg$/u);
+    assert.deepEqual(badges.slice(1).map((badge) => badge.findAllByType("path")[0]!.props.fill), ["#d41dbc", "#00b68e"]);
     strip.unmount();
   });
 
