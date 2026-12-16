@@ -454,6 +454,28 @@ test('repeated dependency graph builds reuse parsed modules and reparse edits', 
   assert.deepEqual(readShared(edited), ['services/api/src/cached.st.test.ts']);
 });
 
+test('same-length module rewrites invalidate the parse cache', async (context) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'dep-graph-cache-same-size-'));
+  context.after(() => rm(tmp, { recursive: true, force: true }));
+  await mkdir(join(tmp, 'services/api/src'), { recursive: true });
+  await writeFile(join(tmp, 'services/api/src/a.ts'), 'export const a = 1;\n');
+  await writeFile(join(tmp, 'services/api/src/b.ts'), 'export const b = 1;\n');
+  const specPath = join(tmp, 'services/api/src/cache.st.test.ts');
+  await writeFile(specPath, "import { a } from './a.ts';\n");
+  const sources = ['services/api/src/cache.st.test.ts'];
+
+  const first = buildDependencyGraph(tmp, sources, { changedPaths: [] });
+  assert.deepEqual([...(first.directImports.get('services/api/src/a.ts') ?? [])], ['services/api/src/cache.st.test.ts']);
+
+  // Same byte length, immediately rewritten: mtime/ctime ticks can be equal,
+  // so invalidation must not rely on stat timestamps alone.
+  await writeFile(specPath, "import { b } from './b.ts';\n");
+  const second = buildDependencyGraph(tmp, sources, { changedPaths: [] });
+  assert.ok(second.stats.parseCacheMisses >= 1);
+  assert.deepEqual([...(second.directImports.get('services/api/src/b.ts') ?? [])], ['services/api/src/cache.st.test.ts']);
+  assert.equal(second.directImports.get('services/api/src/a.ts')?.size ?? 0, 0);
+});
+
 test('selectDesktopSt uses static dependency graph for mocked and system specs', async (context) => {
   const tmp = await mkdtemp(join(tmpdir(), 'desktop-graph-'));
   context.after(() => rm(tmp, { recursive: true, force: true }));

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Huawei Technologies Co., Ltd
 // SPDX-License-Identifier: Apache-2.0
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, posix } from 'node:path';
@@ -16,18 +17,10 @@ const isFile = fullPath => statSync(fullPath, { throwIfNoEntry: false })?.isFile
 // expensive part of selecting affected STs. `route()` rebuilds that graph for
 // every call, so a single test process that calls it hundreds of times paid for
 // the same files over and over. Cache the parsed module table at module scope,
-// keyed by repository and parser mode, and revalidate each entry with the file's
-// stat signature so fixtures that edit files still see their changes.
+// keyed by repository and parser mode. Revalidate by content hash instead of
+// stat timestamps: a same-length rewrite within one timestamp tick must not
+// reuse the previous AST.
 const parsedModuleCache = new Map();
-
-function sourceSignature(fullPath) {
-  try {
-    const info = statSync(fullPath, { throwIfNoEntry: false });
-    return info?.isFile() ? `${info.mtimeMs}:${info.ctimeMs}:${info.size}` : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Lazily resolve `@babel/parser` at graph-build time (never cached at module
@@ -706,25 +699,25 @@ export function buildDependencyGraph(repositoryRoot, testSources, { requireBabel
       jsCache.set(relPath, dataLeaf);
       return dataLeaf;
     }
-    const fullPath = join(repositoryRoot, relPath);
-    const signature = sourceSignature(fullPath);
-    const cacheKey = `${repositoryRoot}\0${babelParser ? 'babel' : 'fallback'}\0${relPath}`;
-    const cached = signature ? parsedModuleCache.get(cacheKey) : null;
+    let content;
+    try {
+      content = readFileSync(join(repositoryRoot, relPath), 'utf8');
+    } catch {
+      const empty = { imports: [], reexports: [], ownExports: new Set(), parsedAsEsm: false, hasSideEffects: true, missingTargets: [] };
+      jsCache.set(relPath, empty);
+      return empty;
+    }
+    const parserMode = babelParser ? 'babel' : 'fallback';
+    const cacheKey = `${repositoryRoot}\0${parserMode}\0${relPath}`;
+    const contentHash = createHash('sha256').update(content).digest('hex');
+    const cached = parsedModuleCache.get(cacheKey);
     let ast;
-    if (cached?.signature === signature) {
+    if (cached?.hash === contentHash) {
       ast = cached.ast;
       parseCacheHits += 1;
     } else {
-      let content;
-      try {
-        content = readFileSync(fullPath, 'utf8');
-      } catch {
-        const empty = { imports: [], reexports: [], ownExports: new Set(), parsedAsEsm: false, hasSideEffects: true, missingTargets: [] };
-        jsCache.set(relPath, empty);
-        return empty;
-      }
       ast = parseJsModule(content, relPath, babelParser);
-      if (signature) parsedModuleCache.set(cacheKey, { signature, ast });
+      parsedModuleCache.set(cacheKey, { hash: contentHash, ast });
       parseCacheMisses += 1;
     }
     if (babelParser && ast.usedFallback) {
