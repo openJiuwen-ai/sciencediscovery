@@ -216,7 +216,9 @@ export function createWorkspaceExecutionBindings(
     if (target.runnerWorkspaceKey) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const environments = await Promise.race([
-        target.runnerClient.listEnvironments().catch(() => []),
+        // The lazy client getter throws synchronously for a disconnected
+        // remote, so the call must happen inside a promise to reach the catch.
+        Promise.resolve().then(() => target.runnerClient.listEnvironments()).catch(() => []),
         new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 2_000); }),
       ]).finally(() => { if (timer) clearTimeout(timer); });
       return environments?.find(item => item.id === environmentId)?.name;
