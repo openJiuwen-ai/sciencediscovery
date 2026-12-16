@@ -18,6 +18,7 @@ import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
+import { planNativeSkill } from "../../../../config/hyperbot/stage-native-skills.mjs";
 import { closeApiServer, createApiServer } from "../http/index.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import type { ServerConfig } from "../bootstrap/config.js";
@@ -232,20 +233,29 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
   // header whose description falls back to the name.
   await writeManaged("oversized", `---\nname: oversized\n---\n\n${"x".repeat(33_000)}\n`);
   // Frontmatter is parsed with the catalog's YAML semantics, including block
-  // scalars and indented plain values.
+  // scalars, indented plain values, spaced/quoted keys and quoted or escaped
+  // multi-line descriptions.
   await writeManaged("folded", "---\nname: folded\ndescription: >\n  Folded\n  description\n---\n\nBody.\n");
   await writeManaged("indented", "---\nname: indented\ndescription:\n  Indented block\n---\n\nBody.\n");
+  await writeManaged("key-spaces", "---\nname: key-spaces\ndescription : Spaced description\n---\n\nBody.\n");
+  await writeManaged("quoted-key", "---\n\"name\": quoted-key\n\"description\": \"Quoted description\"\n---\n\nBody.\n");
+  await writeManaged("multiline-quoted",
+    `---\nname: multiline-quoted\ndescription: "Caf\\xE9\n  au lait"\n---\n\n${"x".repeat(33_000)}\n`);
+  await writeManaged("escaped",
+    `---\nname: escaped\ndescription: "escaped \\"quote\\" and \\u4e2d"\n---\n\n${"x".repeat(33_000)}\n`);
+  // Split packages get a generated header. String descriptions that YAML
+  // would read as booleans/null/numbers must stay quoted strings.
+  for (const value of ["true", "null", "123"]) {
+    await writeManaged(`oversized-${value}`,
+      `---\nname: oversized-${value}\ndescription: "${value}"\n---\n\n${"x".repeat(33_000)}\n`);
+  }
+  const managedIds = [
+    "broken", "escaped", "folded", "indented", "key-spaces", "legacy-split", "long-valid",
+    "multiline-quoted", "oversized", "oversized-123", "oversized-null", "oversized-true", "quoted-key", "review",
+  ];
   await writeFile(resolve(dataDir, "skills", "catalog.json"), JSON.stringify({
     schemaVersion: 1,
-    managed: {
-      broken: { currentRevision: 1 },
-      folded: { currentRevision: 1 },
-      indented: { currentRevision: 1 },
-      "legacy-split": { currentRevision: 1 },
-      "long-valid": { currentRevision: 1 },
-      oversized: { currentRevision: 1 },
-      review: { currentRevision: 1 },
-    },
+    managed: Object.fromEntries(managedIds.map((id) => [id, { currentRevision: 1 }])),
   }));
   const { origin } = await startApi(context, repository);
 
@@ -284,6 +294,30 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
     answer.skills.find((skill) => skill.name === "indented")?.description,
     "Indented block",
   );
+  const yamlDescriptions: Record<string, string> = {
+    escaped: 'escaped "quote" and 中',
+    "key-spaces": "Spaced description",
+    "multiline-quoted": "Café au lait",
+    "oversized-123": "123",
+    "oversized-null": "null",
+    "oversized-true": "true",
+    "quoted-key": "Quoted description",
+  };
+  for (const [name, description] of Object.entries(yamlDescriptions)) {
+    assert.equal(answer.skills.find((skill) => skill.name === name)?.description, description, name);
+  }
+  // The listing and the extension's staging must agree on every package.
+  const readLimits = { documentBytes: 32_768, resourceBytes: 16_384 };
+  for (const id of managedIds) {
+    const bytes = await readFile(resolve(dataDir, "skills", id, "revisions", "1", "package", "SKILL.md"));
+    let staged = true;
+    try {
+      planNativeSkill(id, new Map([["SKILL.md", bytes]]), readLimits);
+    } catch {
+      staged = false;
+    }
+    assert.equal(answer.skills.some((skill) => skill.name === id), staged, `${id} listing matches staging`);
+  }
 
   const statePath = resolve(dataDir, "hyperbot", "skills-state.json");
   const disabled = await fetch(`${origin}/api/jiuwenswarm/skills-by-id/review`, {
