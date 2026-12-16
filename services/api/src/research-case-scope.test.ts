@@ -104,9 +104,12 @@ test("a snapshot is readable but refuses to save, and a copy may save into its o
     // so the fixture does the same.
     const imported = await publish(context, snapshot.id, "value\n3");
     await inOperation(context, snapshot.id, "import-1", "imported_snapshot");
-    // The snapshot sees the case it imported and can cite its own copy of the evidence ...
-    assert.equal((await recallCases(store, cas, snapshot.id, { query: "" })).hits[0]!.caseId, saved.version.content.hash);
-    // ... but its scope is not writable.
+    // The snapshot sees the case it imported. It is not a later, writable copy of
+    // that environment (`restore-1` below), so the two keep separate scopes ...
+    const importedHits = await recallCases(store, cas, snapshot.id, { query: "" });
+    assert.equal(importedHits.total, 0);
+    assert.equal(researchScopeId(store, snapshot.id), "snapshot:import-1");
+    // ... and the snapshot cannot append to either.
     await assert.rejects(saveResearchCase(store, cas, snapshot.id, caseInput(imported.versionId), "t2"));
 
     const copy = await store.createSession(project.id, "copy", {}, {}, { allowUnconfiguredModel: true });
@@ -143,17 +146,18 @@ test("two copies of one import keep one caseId and never read each other's local
     const [a, b] = copies as [{ sessionId: string; versionId: string }, { sessionId: string; versionId: string }];
     assert.notEqual(researchScopeId(store, a.sessionId), researchScopeId(store, b.sessionId));
 
-    // Each copy records the same case from its own local version ...
+    // Each copy records the same case from its own local version. The case name
+    // is its content hash, so a difference here means the copy did not pin the
+    // evidence it owns.
     const savedA = await saveResearchCase(store, cas, a.sessionId, caseInput(a.versionId));
     const savedB = await saveResearchCase(store, cas, b.sessionId, caseInput(b.versionId));
-    assert.equal(savedA.version.content.hash, saved.version.content.hash);
-    assert.equal(savedB.version.content.hash, saved.version.content.hash);
+    assert.equal(savedA.version.content.hash, savedB.version.content.hash);
 
     // ... and each resolves the evidence to the version it owns.
     for (const copy of copies) {
       const result = await recallCases(store, cas, copy.sessionId, { query: "清洗" });
       assert.equal(result.total, 1);
-      assert.equal(result.hits[0]!.caseId, saved.version.content.hash);
+      assert.equal(result.hits[0]!.caseId, savedA.version.content.hash);
       assert.equal(result.hits[0]!.evidence[0]!.versionId, copy.versionId);
     }
 

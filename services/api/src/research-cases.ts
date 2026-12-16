@@ -91,6 +91,11 @@ export async function saveResearchCase(store: SessionStore, cas: CasStore, sessi
     if (await cas.storedSize(evidence.sha256) !== evidence.size) {
       throw new SessionStoreHttpError(evidenceRefusalMessage(id, "unreadable"), 400);
     }
+    // Provenance, not identity: `sourceVersionId` names where the observation was
+    // made and may belong to another Session or to the environment a copy came
+    // from. Resolution always uses `inputArtifactVersionIds`, which holds this
+    // scope's local version at the same index. The bytes are therefore the only
+    // part of the case that survives a move between scopes.
     sources.push({ sourceVersionId: id, version: evidence.version, sha256: evidence.sha256 });
   }
   const record = { format: RESEARCH_CASE_FORMAT, sourceSessionId: sessionId, goal, action, outcome, conditions, limitations, sources };
