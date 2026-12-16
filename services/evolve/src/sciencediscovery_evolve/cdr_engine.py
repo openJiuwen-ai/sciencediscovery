@@ -267,31 +267,36 @@ class CdrEngine:
                     best = node
         post = config.get("post_refold") or {}
         if post.get("enabled") and status == "succeeded" and history:
-            # The harness's terminal selection: gate-passed pool -> 40-sample
-            # SolubleMPNN -> one refold seed -> rank by the refolded loss. Run
-            # here so one call completes the whole campaign, not search + a
-            # separate post-processing script.
+            # The harness's terminal selection: 4 * top_k gate-passed parents,
+            # 40 SolubleMPNN samples, 4 survivors each, one held-out refold seed,
+            # ranked by the campaign loss. The search structure is reused, the
+            # way post_mpnn.py reads parent.structure_path.
             passed = [item for item in history
                       if item.get("objective") is not None and not item.get("gate")]
             passed.sort(key=lambda item: item["objective"])
             pool = passed[: post["pool_size"]]
             if pool:
+                survivors = int(post.get("mpnn_survivors") or 4)
                 emit(events.log("info",
                     f"post-refold: {len(pool)} of {len(passed)} gate-passed candidates, "
-                    f"{post['mpnn_samples']} MPNN samples each, refold seed {post['seed']}"))
-                # One evaluation job has a per-job wall clock, so the pool is
-                # processed in chunks the way a long fold batch is.
+                    f"{post['mpnn_samples']} MPNN samples, {survivors} kept, refold seed {post['seed']}"))
+                # One evaluation job has a per-job wall clock. A chunk stays near
+                # eight refolds, which is 8 / survivors parents.
                 results = []
-                chunk = 8
+                chunk = max(1, 8 // survivors)
                 for start in range(0, len(pool), chunk):
                     if should_stop():
                         break
                     part = pool[start:start + chunk]
                     plan = _payload(config, config["sequence"], [])
                     plan["post_refold"] = {
-                        "pool": [{"node": item["node"], "sequence": item["sequence"], "loss": item["objective"]}
+                        "pool": [{"node": item.get("node", 0), "sequence": item["sequence"],
+                                  "loss": item["objective"],
+                                  "structure_path": item.get("structure_path")}
                                  for item in part],
-                        "mpnn_samples": post["mpnn_samples"], "seed": post["seed"], "top_k": post["top_k"],
+                        "mpnn_samples": post["mpnn_samples"], "mpnn_survivors": survivors,
+                        "seed": post["seed"], "top_k": post["top_k"],
+                        **({"mpnn_seed": post["mpnn_seed"]} if post.get("mpnn_seed") is not None else {}),
                     }
                     try:
                         reading = measure(plan)
@@ -375,14 +380,20 @@ class CdrEngine:
         status, reason = "succeeded", "max_iters"
         outcomes: list[dict] = []
         tries: list[dict] = []
-        history = [{"candidate_id": "node0", "parent_id": None, "sequence": seed.sequence,
+        history = [{"node": 0, "candidate_id": "node0", "parent_id": None, "sequence": seed.sequence,
             "chains": {config["chain"]: seed.sequence}, "cycle": -1, "skill_id": "initial",
             "objective": -seed.score if seed.score is not None else None, "metrics": seed.metrics,
-            "mutations": [], "structure_id": seed_reading.get("structure_id"), "gate": seed.gate,
+            "mutations": [], "structure_id": seed_reading.get("structure_id"),
+            "structure_path": seed_reading.get("structure_path"), "gate": seed.gate,
             "retained": seed_admitted}]
         tools.history = history
         reflection = "none"
         streak = 0
+        # Harness fires one full redesign when the no-improvement streak reaches
+        # the threshold, then refuses another until this many cycles have passed.
+        # The sentinel -threshold makes the first stagnant cycle eligible.
+        stagnation_gap = int(config.get("stagnation_full_redesign_threshold") or 0)
+        last_stagnation_redesign_cycle = -stagnation_gap
         cycles = config.get("cycles") or max(1, -(-spec.expansions // _batch(config, spec, 0)))
         defaults = dict(config)
         defaults["run_key"] = spec.search_id
@@ -440,10 +451,16 @@ class CdrEngine:
                     if population:
                         parent = _choose_parent(population, config, min(cycle, cycles - 1), cycles, rng, complete)
                     parent.visits += 1
-                    if complete is not None and (cycle < config["bootstrap_full_redesign_cycles"] or
-                            (config["stagnation_full_redesign_threshold"] > 0 and
-                             streak >= config["stagnation_full_redesign_threshold"])):
+                    stagnant = (complete is not None and stagnation_gap > 0
+                        and streak >= stagnation_gap
+                        and cycle - last_stagnation_redesign_cycle >= stagnation_gap)
+                    if complete is not None and cycle < config["bootstrap_full_redesign_cycles"]:
                         skill = FULL_SKILL
+                    elif stagnant:
+                        skill = FULL_SKILL
+                        last_stagnation_redesign_cycle = cycle
+                        emit(events.log("info",
+                            f"cycle {cycle} stagnation full redesign after {streak} cycles without a new best"))
                     else:
                         has_parent_backbone = bool(parent.backbone) or bool(parent.structure_path)
                         skill = _choose_skill(complete, config["seed"], cycle, has_parent_backbone,
@@ -477,8 +494,12 @@ class CdrEngine:
                     to_fold: list[dict] = []
                     skipped: list[dict] = []
                     if skill in CHAT_SKILLS and complete is not None:
-                        proposals = (_proposals_full(complete, config, parent, width, state) if skill == FULL_SKILL
-                                     else _proposals(complete, config, parent, width, state))
+                        # Harness design phase: up to three attempts, and only
+                        # point mutation / full redesign are asked again for the
+                        # sequences still missing. A non-empty shortfall after
+                        # that is folded; an empty batch fails the cycle.
+                        proposals, skipped = _fill_chat_proposals(
+                            complete, budget, parent, width, state, skill, tried)
                         children: set[str] = set()
                         for mutations in proposals:
                             if produced + len(to_fold) >= spec.expansions or should_stop():
@@ -625,7 +646,8 @@ class CdrEngine:
                         "chains": {config["chain"]: child}, "cycle": cycle, "skill_id": skill,
                         "sequence": child, "objective": -value if _measured(bool(reading.get("ok")), value) else None,
                         "metrics": member.metrics, "mutations": summary.split(), "gate": why,
-                        "quality_passed": verdicts[index], "structure_id": reading.get("structure_id")}
+                        "quality_passed": verdicts[index], "structure_id": reading.get("structure_id"),
+                        "structure_path": reading.get("structure_path")}
                     tries.append(record)
                     cycle_history.append(record)
                     if eligible:
@@ -706,6 +728,47 @@ class CdrEngine:
         if status == "succeeded" and not any_scored:
             status, reason = "failed", "no_scored_candidates"
             emit(events.log("error", "no candidate was successfully scored before the search budget ended"))
+        post = config.get("post_refold") or {}
+        if post.get("enabled") and status == "succeeded" and history:
+            # Same terminal step as the score-tuple path. Service-mode runs,
+            # including the desktop NPU campaigns, come through here.
+            passed = [item for item in history
+                      if item.get("objective") is not None and not item.get("gate")]
+            passed.sort(key=lambda item: item["objective"])
+            pool = passed[: post["pool_size"]]
+            if pool:
+                survivors = int(post.get("mpnn_survivors") or 4)
+                emit(events.log("info",
+                    f"post-refold: {len(pool)} of {len(passed)} gate-passed candidates, "
+                    f"{post['mpnn_samples']} MPNN samples, {survivors} kept, refold seed {post['seed']}"))
+                results = []
+                chunk = max(1, 8 // survivors)
+                for start in range(0, len(pool), chunk):
+                    if should_stop():
+                        break
+                    part = pool[start:start + chunk]
+                    plan = _payload(config, config["sequence"], [])
+                    plan["post_refold"] = {
+                        "pool": [{"node": item.get("node", 0), "sequence": item["sequence"],
+                                  "loss": item["objective"],
+                                  "structure_path": item.get("structure_path")}
+                                 for item in part],
+                        "mpnn_samples": post["mpnn_samples"], "mpnn_survivors": survivors,
+                        "seed": post["seed"], "top_k": post["top_k"],
+                        **({"mpnn_seed": post["mpnn_seed"]} if post.get("mpnn_seed") is not None else {}),
+                    }
+                    try:
+                        reading = measure(plan)
+                        results.extend(reading.get("post_refold_results") or [])
+                    except Exception as error:
+                        emit(events.log("warn", f"post-refold chunk failed: {error}"))
+                    emit(events.log("info", f"post-refold: {len(results)}/{len(pool)} candidates rescored"))
+                if results:
+                    winner = min(results, key=lambda row: row["refold_loss"])
+                    best = winner.get("node", best)
+                    emit(events.log("info",
+                        f"post-refold: {len(results)} candidates rescored; best node {winner.get('node')} "
+                        f"loss {round(winner['refold_loss'], 4)} (search loss {winner.get('search_loss')})"))
         emit(events.log("info", f"CDR finished: physical folds={physical}, committed candidates={produced}"))
         emit(events.search_finished(status, best, produced, stop_reason=reason, expansions_planned=spec.expansions))
 
@@ -849,6 +912,9 @@ def _config(baseline: str) -> dict[str, Any]:
     enabled = sweep.get("enabled", False)
     if not isinstance(enabled, bool):
         raise _Refusal("seed_sweep.enabled must be boolean")
+    # Kept aside: the post-refold block below used to reuse this name, so
+    # turning post-refold on also turned the seed sweep on.
+    sweep_enabled = enabled
     fold_batch_enabled = parsed.get("fold_batch", True)
     if not isinstance(fold_batch_enabled, bool):
         raise _Refusal("fold_batch must be boolean")
@@ -903,28 +969,31 @@ def _config(baseline: str) -> dict[str, Any]:
     if post is not None:
         if not isinstance(post, dict):
             raise _Refusal("post_refold must be an object")
-        enabled = bool(post.get("enabled"))
+        post_enabled = bool(post.get("enabled"))
+        top_k = int(_number(post, "top_k", 50, 1, 1000, integer=True))
         config["post_refold"] = {
-            "enabled": enabled,
-            "top_k": int(_number(post, "top_k", 50, 1, 1000, integer=True)),
-            # Refold only the top_k candidates unless the task asks for more:
-            # post-refold is a final selection step, not a second pass over the
-            # whole population.
-            "pool_size": int(_number(post, "pool_size", int(post.get("top_k") or 50), 1, 10000, integer=True)),
+            "enabled": post_enabled,
+            "top_k": top_k,
+            # Harness: POST_REFOLD_POOL_MULTIPLIER = 4, MPNN_SURVIVORS_PER_PARENT = 4.
+            "pool_size": int(_number(post, "pool_size", 4 * top_k, 1, 10000, integer=True)),
             "mpnn_samples": int(_number(post, "mpnn_samples", 40, 1, 500, integer=True)),
+            "mpnn_survivors": int(_number(post, "mpnn_survivors", 4, 1, 40, integer=True)),
             "seed": int(_number(post, "seed", 226084786, 0, 2**31 - 1, integer=True)),
         }
+        if post.get("mpnn_seed") is not None:
+            config["post_refold"]["mpnn_seed"] = int(
+                _number(post, "mpnn_seed", 0, 0, 2**32 - 1, integer=True))
     fill = parsed.get("fill_expansions", False)
     if not isinstance(fill, bool):
         raise _Refusal("fill_expansions must be boolean")
     config["fill_expansions"] = fill
     config["seed_sweep"] = {
-        "enabled": enabled,
-        "candidates": int(_number(sweep, "candidates", 20, 1, 10000, integer=True)) if enabled else 0,
+        "enabled": sweep_enabled,
+        "candidates": int(_number(sweep, "candidates", 20, 1, 10000, integer=True)) if sweep_enabled else 0,
         # A sweep of N mutants fills N seats of a population that the ordinary
         # cycles then have to compete with; keeping only the best few leaves the
         # room a search needs to admit its own descendants.
-        "keep": int(_number(sweep, "keep", 3, 1, 10000, integer=True)) if enabled else 0,
+        "keep": int(_number(sweep, "keep", 3, 1, 10000, integer=True)) if sweep_enabled else 0,
     }
     return config
 
@@ -1698,9 +1767,22 @@ def _mutation_groups(parsed: Any) -> list | None:
     return None
 
 
+def _repair_lines(repair: list[str] | None) -> list[str]:
+    """The harness repair turn: fill only what is still missing."""
+    if not repair:
+        return []
+    return [
+        "",
+        "Repair only the missing invalid candidates. Preserve this skill.",
+        "Do not repeat sequences that were already accepted.",
+        "Validation errors: " + "; ".join(repair),
+        "Return corrected JSON only.",
+    ]
+
+
 def _proposals(
     complete: CompleteFn, config: dict[str, Any], parent: _Member, count: int,
-    state: dict[str, Any] | None = None,
+    state: dict[str, Any] | None = None, repair: list[str] | None = None,
 ) -> list[list[list[Any]]]:
     prompt = "\n".join([
         "You are designing a VHH (nanobody) that binds the SARS-CoV-2 nucleocapsid protein.",
@@ -1725,6 +1807,7 @@ def _proposals(
         "",
         "Return JSON only, one array per variant, positions 1-based, chain id copied exactly:",
         '{"mutations": [[["D", 102, "W"], ["D", 105, "K"]], [["D", 106, "R"]]]}',
+        *_repair_lines(repair),
     ])
     design = getattr(complete, "design_for_skill", None)
     text = design(prompt, POINT_SKILL) if callable(design) else complete(prompt)
@@ -1745,7 +1828,7 @@ def _proposals(
 
 def _proposals_full(
     complete: CompleteFn, config: dict[str, Any], parent: _Member, count: int,
-    state: dict[str, Any] | None = None,
+    state: dict[str, Any] | None = None, repair: list[str] | None = None,
 ) -> list[list[list[Any]]]:
     """Ask for a complete CDR assignment, then keep only residues that change."""
     ordered = sorted(config["mutable"])
@@ -1770,6 +1853,7 @@ def _proposals_full(
         "",
         "Return JSON only, one array per variant, positions 1-based, chain id copied exactly:",
         '{"mutations": [[["D", 99, "Y"], ["D", 100, "T"], ["D", 101, "A"]]]}',
+        *_repair_lines(repair),
     ])
     design = getattr(complete, "design_for_skill", None)
     text = design(prompt, FULL_SKILL) if callable(design) else complete(prompt)
@@ -1810,6 +1894,57 @@ def _proposals_full(
     if not proposals:
         raise _Refusal("the model returned no complete CDR redesign")
     return proposals
+
+
+def _fill_chat_proposals(
+    complete: CompleteFn, config: dict[str, Any], parent: _Member, count: int,
+    state: dict[str, Any] | None, skill: str, tried: set[str],
+) -> tuple[list[list[list[Any]]], list[dict[str, str]]]:
+    """Ask the design model up to three times for a full point or redesign batch.
+
+    Matches the harness design loop: only these two skills are repaired, each
+    repair asks for the sequences still missing, and a non-empty remainder is
+    kept. No valid sequence after the three attempts fails the cycle.
+    """
+    ask = _proposals_full if skill == FULL_SKILL else _proposals
+    accepted: list[list[list[Any]]] = []
+    seen = set(tried)
+    notes: list[str] = []
+    last_skipped: list[dict[str, str]] = []
+    for attempt in range(3):
+        if len(accepted) >= count:
+            break
+        try:
+            groups = ask(complete, config, parent, count - len(accepted), state, notes or None)
+        except _Refusal as error:
+            notes = [str(error)]
+            last_skipped = [{"summary": "repair", "reason": str(error)}]
+            continue
+        rejected: list[dict[str, str]] = []
+        fresh: list[str] = []
+        for mutations in groups:
+            child, summary, error = _apply(parent.sequence, config, mutations)
+            reason = error or "this sequence was already proposed"
+            if child is None or child in seen:
+                rejected.append({"summary": summary, "reason": reason})
+                fresh.append(f"{summary}: {reason}")
+                continue
+            seen.add(child)
+            accepted.append(mutations)
+            if len(accepted) >= count:
+                break
+        last_skipped = rejected
+        if len(accepted) >= count:
+            break
+        kept = []
+        for mutations in accepted:
+            _child, summary, _error = _apply(parent.sequence, config, mutations)
+            if summary:
+                kept.append(f"already accepted {summary}")
+        notes = [*kept, *fresh] or ["the batch is still short"]
+    if not accepted:
+        raise _Refusal(notes[-1] if notes else "the model returned no new CDR mutations")
+    return accepted, last_skipped
 
 
 def _mutations_between(parent: str, child: str, mutable: set[int], chain: str) -> list[list[Any]]:

@@ -436,13 +436,14 @@ def test_CDR4_002_structured_reflection_is_used_by_the_next_design():
         pytest.fail("production phase fell back to a single user string")
     complete.chat = chat
     out = []
-    cdr.CdrEngine(complete=complete, measure=reading).run(spec(baseline_code=baseline(
-        reflection_interval=1, parent_selection_strategy="greedy")), out.append, lambda: False)
+    cdr.CdrEngine(complete=complete, measure=reading).run(spec(
+        expansions=4, baseline_code=baseline(
+            reflection_interval=1, parent_selection_strategy="greedy")), out.append, lambda: False)
     assert out[-1]["status"] == "succeeded"
-    assert out[-1]["candidates"] == 2
+    assert out[-1]["candidates"] >= 2
     assert "verified configured CDRs" in designs[0]
-    assert "preserve W2" in designs[1]
-    assert sum("You are the Antibody Reflection Agent" in s for s in calls) == 2
+    assert any("preserve W2" in prompt for prompt in designs)
+    assert sum("You are the Antibody Reflection Agent" in system for system in calls) >= 1
 
 
 @pytest.mark.parametrize("skip,expected", [(True, "succeeded"), (False, "failed")])
@@ -720,6 +721,38 @@ def test_CDR4_004_design_accepts_the_harness_candidates_shape_the_model_returns(
     assert cdr._proposals(lambda prompt: harness, config, parent, 2) == expected
     with pytest.raises(cdr._Refusal, match="no mutations list"):
         cdr._proposals(lambda prompt: json.dumps({"unrelated": 1}), config, parent, 2)
+
+
+def test_point_mutation_repairs_until_the_batch_is_full():
+    prompts = []
+
+    def complete(prompt):
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            return json.dumps({"mutations": [[["D", 2, "W"]]]})
+        return json.dumps({"mutations": [[["D", 3, "Y"]]]})
+
+    parent = SimpleNamespace(sequence="ACDEFG", score=-2.0, metrics={}, gate="")
+    config = {"chain": "D", "mutable": {2, 3}, "mutation_min": 1, "mutation_max": 3,
+              "cdr_regions": [[2, 3]],
+              "target_chain": "A", "target_sequence": "MKV", "target_hotspots": [1]}
+    accepted, skipped = cdr._fill_chat_proposals(
+        complete, config, parent, 2, None, cdr.POINT_SKILL, set())
+    assert len(prompts) == 2
+    assert "Repair only the missing invalid candidates" in prompts[1]
+    assert accepted == [[["D", 2, "W"]], [["D", 3, "Y"]]]
+    assert skipped == []
+
+
+def test_point_mutation_keeps_a_short_batch_after_three_asks():
+    parent = SimpleNamespace(sequence="ACDEFG", score=-2.0, metrics={}, gate="")
+    config = {"chain": "D", "mutable": {2, 3}, "mutation_min": 1, "mutation_max": 3,
+              "cdr_regions": [[2, 3]],
+              "target_chain": "A", "target_sequence": "MKV", "target_hotspots": [1]}
+    accepted, _skipped = cdr._fill_chat_proposals(
+        lambda prompt: json.dumps({"mutations": [[["D", 2, "W"]]]}),
+        config, parent, 3, None, cdr.POINT_SKILL, set())
+    assert accepted == [[["D", 2, "W"]]]
 
 
 def test_CDR4_002_an_unavailable_tool_is_named_once_so_the_phase_can_answer():

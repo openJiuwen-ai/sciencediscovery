@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import tempfile
 from pathlib import Path
 
@@ -182,6 +183,52 @@ def test_a_finite_pll_adds_the_esm2_term_at_weight_one_tenth():
         assert with_pll["esm2"] == pytest.approx(-2.0)
         assert with_pll["loss"] == pytest.approx(plain["loss"] + 0.2)
         assert with_pll["score"] == pytest.approx(-with_pll["loss"])
+
+
+def test_inverse_folding_shortfall_is_not_folded(monkeypatch):
+    module = load_evaluator()
+    emitted = []
+    candidate = {
+        "sequence": "ACDE", "target_sequence": "GG", "chain": "D", "target_chain": "A",
+        "cdr_regions": [[1, 3]], "mutable": [1, 2, 3], "propose": True,
+        "generation_only": True, "num_sequences": 2, "skill": module.MPNN_SKILL,
+        "parent_backbone_pdb": "ATOM parent\n",
+    }
+    monkeypatch.setitem(module.__dict__, "_EVOLVE_CANDIDATE", candidate)
+    monkeypatch.setattr(module, "emit", emitted.append)
+    monkeypatch.setattr(module, "soluble_sequences", lambda *args, **kwargs: ["WWWE"])
+    monkeypatch.setattr(module, "esm_scan", lambda *_args, **_kwargs: pytest.fail("short inverse folding fell back to ESM-2"))
+    monkeypatch.setattr(module, "predict", lambda *_args, **_kwargs: pytest.fail("short inverse folding was folded"))
+    module.main()
+    assert emitted[0]["proposal"] == "empty"
+    assert emitted[0]["error"] == (
+        "inverse folding produced 1/2 valid unique candidates after 3 sampling rounds"
+    )
+
+
+def test_esm2_service_asks_for_the_cycle_width(monkeypatch):
+    module = load_evaluator()
+    captured = {}
+
+    class Response:
+        def read(self):
+            return b'{"candidates": []}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def urlopen(request, timeout=600):
+        captured["body"] = json.loads(request.data.decode())
+        return Response()
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    assert module.esm2_guided_via_service(
+        {"url": "http://127.0.0.1:9"}, "ACDE", "D", {1, 2}, 8,
+    ) == []
+    assert captured["body"]["num_sequences"] == 8
 
 
 def test_a_missing_confidence_field_is_not_replaced():
