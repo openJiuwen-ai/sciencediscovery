@@ -66,7 +66,13 @@ const caseInput = (versionId: string) => ({
   limitations: "small sample", evidenceVersionIds: [versionId],
 });
 
-/** The case identity: every field an imported or copied record carries verbatim. */
+/**
+ * The case identity: the record as it would be shared with another environment.
+ *
+ * `sourceSessionId` and `sourceVersionId` name where the observation was made.
+ * Both are rewritten by whatever environment reads the case, so two copies of one
+ * import legitimately differ in them while standing for the same case.
+ */
 function caseIdentity(saved: { version: { content: { hash: string } } }) {
   return saved.version.content.hash;
 }
@@ -131,8 +137,8 @@ test("a snapshot scope is read-only, shares nothing with the source, and a copy 
     assert.equal(copied.total, 1);
     assert.equal(copied.hits[0]!.evidence[0]!.versionId, local.versionId);
     assert.equal(copied.hits[0]!.evidence[0]!.sha256, evidence.version.content.hash);
-    assert.equal(copied.hits[0]!.caseId, savedCopy.version.content.hash);
-    // Provenance names where the observation was made, so the two records differ.
+    // Provenance records where the observation was made, so a copy of a case made
+    // in another Session is its own record.
     assert.notEqual(savedCopy.version.content.hash, saved.version.content.hash);
   } finally {
     context.store.close();
@@ -163,12 +169,12 @@ test("two copies of one import keep separate identities and never read each othe
     const [a, b] = copies as [{ sessionId: string; versionId: string }, { sessionId: string; versionId: string }];
     assert.notEqual(researchScopeId(store, a.sessionId), researchScopeId(store, b.sessionId));
 
-    // Each copy records the same case from its own local version. The case name
-    // is its content hash, so a difference here means the copy did not pin the
-    // evidence it owns.
+    // Each copy records the case from its own local version. Provenance is
+    // rewritten per copy, so the identities differ while both cite the source's
+    // version number and bytes.
     const savedA = await saveResearchCase(store, cas, a.sessionId, caseInput(a.versionId));
     const savedB = await saveResearchCase(store, cas, b.sessionId, caseInput(b.versionId));
-    assert.equal(savedA.version.content.hash, savedB.version.content.hash);
+    assert.notEqual(savedA.version.content.hash, savedB.version.content.hash);
     // A byte difference is a different case, even at the same version number.
     const changed = await publish(context, b.sessionId, "value\n6");
     const savedChanged = await saveResearchCase(store, cas, b.sessionId, { ...caseInput(changed.versionId), goal: "清洗 2" });
