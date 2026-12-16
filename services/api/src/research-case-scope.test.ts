@@ -100,18 +100,22 @@ test("a snapshot is readable but refuses to save, and a copy may save into its o
     const saved = await saveResearchCase(store, cas, source.id, caseInput(evidence.versionId));
 
     const snapshot = await store.createSession(project.id, "snapshot", {}, {}, { allowUnconfiguredModel: true });
-    await inOperation(context, snapshot.id, "import-1", "imported_snapshot");
+    // Import publishes the evidence and only then marks the Session read-only,
+    // so the fixture does the same.
     const imported = await publish(context, snapshot.id, "value\n3");
+    await inOperation(context, snapshot.id, "import-1", "imported_snapshot");
     // The snapshot sees the case it imported and can cite its own copy of the evidence ...
     assert.equal((await recallCases(store, cas, snapshot.id, { query: "" })).hits[0]!.caseId, saved.version.content.hash);
     // ... but its scope is not writable.
-    await assert.rejects(saveResearchCase(store, cas, snapshot.id, caseInput(imported.versionId)));
+    await assert.rejects(saveResearchCase(store, cas, snapshot.id, caseInput(imported.versionId), "t2"));
 
     const copy = await store.createSession(project.id, "copy", {}, {}, { allowUnconfiguredModel: true });
     await inOperation(context, copy.id, "restore-1", "research_copy");
     const local = await publish(context, copy.id, "value\n3");
     const savedCopy = await saveResearchCase(store, cas, copy.id, caseInput(local.versionId));
+    // Same observations and same evidence version, now pinned through the copy.
     assert.equal(savedCopy.version.content.hash, saved.version.content.hash);
+    assert.notEqual(savedCopy.version.id, saved.version.id);
   } finally {
     context.store.close();
     await rm(context.root, { recursive: true, force: true });
@@ -129,11 +133,11 @@ test("two copies of one import keep one caseId and never read each other's local
     const copies: Array<{ sessionId: string; versionId: string }> = [];
     for (const name of ["copy-a", "copy-b"]) {
       const session = await store.createSession(project.id, name, {}, {}, { allowUnconfiguredModel: true });
-      await inOperation(context, session.id, `restore-${name}`, "research_copy");
       // The import remaps identities, so each copy holds the same bytes under a
       // local version of its own — the evidence the case must keep pointing at.
       const local = await publish(context, session.id, "value\n4");
       assert.notEqual(local.versionId, original.versionId);
+      await inOperation(context, session.id, `restore-${name}`, "research_copy");
       copies.push({ sessionId: session.id, versionId: local.versionId });
     }
     const [a, b] = copies as [{ sessionId: string; versionId: string }, { sessionId: string; versionId: string }];
