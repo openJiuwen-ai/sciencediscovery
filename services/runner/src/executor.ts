@@ -1215,6 +1215,8 @@ export interface SandboxLaunch {
   commandPrefix: string[];
   env: Record<string, string>;
   sandbox?: SandboxKind;
+  /** Paths inside this launch that are writable, as the command sees them. */
+  writableRoots?: string[];
   /** Release per-launch resources such as a private temp directory. */
   cleanup?: () => Promise<void>;
 }
@@ -1339,6 +1341,8 @@ export function buildSandboxLaunch(options: {
   pythonPathEnv?: string;
   skillRoots?: SandboxSkillRoots;
   workspaceBindArgs: string[];
+  /** Where the writable workspace is mounted; defaults to `chdir`. */
+  workspaceMount?: string;
 }): SandboxLaunch {
   // Runner-owned baseline first; profile variables never override it
   // (profileKeyAllowed re-checks the reserved/blocked policy defensively).
@@ -1407,6 +1411,7 @@ export function buildSandboxLaunch(options: {
     commandPrefix: options.egress?.commandPrefix ?? [],
     env,
     sandbox: "bubblewrap",
+    writableRoots: [options.workspaceMount ?? options.chdir, "/tmp"],
   };
 }
 
@@ -1580,6 +1585,11 @@ async function buildSeatbeltLaunch(
     // and every path it reports or resolves is a host path (#2071).
     hostCwd: seatbeltHostCwd(options.workspaceRoot, options.readOnlyWorkspaceRoot, options.chdir),
     sandbox: "seatbelt",
+    // The private temp directory is created per execution and removed by
+    // cleanup() before the result is returned, so reporting it as a writable
+    // root would hand the model a path that is already gone on its next call
+    // (review F4). Only the workspace root stays valid between executions.
+    writableRoots: [options.workspaceRoot],
   };
 }
 
@@ -1601,6 +1611,8 @@ export interface PreparedSandboxOptions {
   skillRoots?: SandboxSkillRoots;
   workspaceBindArgs: string[];
   workspaceRoot: string;
+  /** Where the writable workspace is mounted under Bubblewrap. */
+  workspaceMount?: string;
   /** External environment prefixes an authorized install may write. */
   writableEnvironmentPaths?: string[];
 }
@@ -2027,6 +2039,7 @@ export async function executePython(
     readOnlyWorkspaceRoot,
     skillRoots,
     workspaceBindArgs: workspaceBinds.args,
+    workspaceMount: workspaceBinds.chdir,
     workspaceRoot,
   });
   await assertSandboxWorkspaceLinks(config, launch, workspaceRoot, readOnlyWorkspaceRoot, signal);
@@ -2221,6 +2234,7 @@ export async function executeShell(
     readOnlyWorkspaceRoot,
     skillRoots,
     workspaceBindArgs: workspaceBinds.args,
+    workspaceMount: workspaceBinds.chdir,
     workspaceRoot,
   });
   await assertSandboxWorkspaceLinks(config, launch, workspaceRoot, readOnlyWorkspaceRoot, signal);
@@ -2251,7 +2265,11 @@ export async function executeShell(
   // never change the exit code, so they are removed before the model reads
   // stderr and reported once through the diagnostic instead.
   const strippedStderr = stripShimCacheWarnings(processResult.stderr);
-  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, sandbox);
+  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, sandbox, {
+    command: request.code,
+    cwd: launch.hostCwd ?? launch.chdir,
+    ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
+  });
 
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const shellCreatedFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
@@ -2280,6 +2298,7 @@ export async function executeShell(
     sandbox,
     startedAt,
     stderr: strippedStderr,
+    ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
     workingDirectory: launch.hostCwd ?? launch.chdir,
   };
   } finally {

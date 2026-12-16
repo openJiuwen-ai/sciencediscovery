@@ -358,7 +358,7 @@ export interface ShellExecutionRequest extends ShellRecoveryOptions {
 
 /** Actionable interpretation of a Shell failure; stderr remains the source evidence. */
 export interface ShellExecutionDiagnostic {
-  code: "COMMAND_NOT_FOUND" | "SANDBOX_WRITE_DENIED" | "SANDBOX_XCRUN_CACHE_DENIED";
+  code: "COMMAND_NOT_FOUND" | "SANDBOX_WRITE_DENIED" | "SANDBOX_XCRUN_CACHE_DENIED" | "CURL_WRITE_FAILED";
   /** The missing command, for `COMMAND_NOT_FOUND`. */
   command?: string;
   /** The path a sandbox refused to write, for the `SANDBOX_*` codes. */
@@ -371,6 +371,13 @@ export interface ShellExecutionResult extends Omit<ScientificExecutionResult, "e
   workspaceVersion?: ScientificExecutionResult["workspaceSnapshot"];
   /** Actionable interpretation of a Shell failure; stderr remains the source evidence. */
   diagnostic?: ShellExecutionDiagnostic;
+  /**
+   * Paths the sandbox allows writing that remain valid for the next execution:
+   * the workspace as the command sees it, plus Bubblewrap's stable /tmp.
+   * Seatbelt's private temp directory is per-execution and removed when the
+   * execution returns, so it is not reported here (#2406 review F4).
+   */
+  writableRoots?: string[];
   environmentRevisionId: string;
   language: "shell";
 }

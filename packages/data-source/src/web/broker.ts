@@ -104,6 +104,16 @@ function status(value: string | undefined): WebAttemptStatus {
   return allowed.has(value as WebAttemptStatus) ? value as WebAttemptStatus : "semantic-error";
 }
 
+/**
+ * Whether an attempt's message already tells the caller what to do next.
+ * The URL guard and other contract checks now carry their own explanation
+ * and route; appending the generic retry advice to those would bury it and
+ * contradict a message that says retrying the same call will keep failing (#2406).
+ */
+function hasActionableGuidance(message: string): boolean {
+  return /resolved to .+\(blocked by rule:|is a loopback host name|use run_shell \+ curl/u.test(message);
+}
+
 function invocationError(attempt: WebInvocationAttempt): WebError {
   const message = attempt.errorMessage || `Web provider failed: ${attempt.status}`;
   const noResults = attempt.status === "semantic-error" && /no (?:search )?results? found/i.test(message);
@@ -123,7 +133,7 @@ function invocationError(attempt: WebInvocationAttempt): WebError {
       : code === "UNAUTHORIZED"
         ? " Ask the user to configure a valid API key in global Web settings."
         : code === "INVALID_INPUT"
-          ? " Correct the tool arguments and retry."
+          ? (hasActionableGuidance(message) ? "" : " Correct the tool arguments and retry.")
           : "";
   return {
     code,

@@ -1323,6 +1323,22 @@ test("declare_evidence rejects missing locators before dispatch and marks source
   assert.equal(calls.length, 2);
 });
 
+test("declare_artifact description recommends new_artifact=true before continuing another Session's chain", () => {
+  const tools = createWorkspaceTools(process.cwd(), {
+    declareArtifact: async () => { throw new Error("not used"); },
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+  });
+  const description = tools.find((candidate) => candidate.name === "declare_artifact")!.description;
+  const conflict = description.slice(description.indexOf("A path-only cross-session name collision"));
+  const newArtifactIndex = conflict.indexOf("new_artifact=true");
+  const continueIndex = conflict.indexOf("artifact_id + base_version_id");
+  assert.ok(newArtifactIndex > -1 && continueIndex > newArtifactIndex, "new_artifact=true comes before continuing the other chain");
+  assert.match(conflict, /different Sessions/);
+  assert.match(conflict, /may not be the same work or share the same sources/);
+  assert.match(conflict, /only when you are deliberately revising that Artifact/);
+});
+
 test("declare_claim surfaces an instruction reminder to write alias tokens inline", async () => {
   const tools = createWorkspaceTools(process.cwd(), {
     declareClaim: async () => ({
@@ -1419,6 +1435,184 @@ test("declare_claim omits the instruction reminder when the chip map is empty; f
   const businessPayload = JSON.parse(businessErr.content[0]?.type === "text" ? businessErr.content[0].text : "{}") as Record<string, unknown>;
   assert.equal(businessPayload.status, "error");
   assert.equal(businessPayload.instruction, "re-call declare_evidence", "instruction forwarded on business error");
+});
+
+test("declare_claims_batch declares every claim in one call and aggregates the alias reminder", async () => {
+  const received: Array<Record<string, unknown>> = [];
+  const tools = createWorkspaceTools(process.cwd(), {
+    declareClaim: async (input): Promise<import("@sciencediscovery/schema").DeclareClaimResult> => {
+      received.push(input as unknown as Record<string, unknown>);
+      if (input.content === "claim-a") {
+        return {
+          status: "ok",
+          claimId: "claim-a-id",
+          chipMap: {
+            evidence1: { id: "ev-1", kind: "evidence", label: "evidence1" },
+            artifact1: { id: "art-1", kind: "artifact", label: "artifact1", version: 2 },
+          },
+        };
+      }
+      if (input.content === "claim-b") {
+        return { status: "ok", claimId: "claim-b-id", chipMap: { evidence2: { id: "ev-2", kind: "evidence", label: "evidence2" } } };
+      }
+      return { status: "ok", claimId: "claim-c-id", chipMap: {} };
+    },
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+  });
+  const batch = tools.find((candidate) => candidate.name === "declare_claims_batch");
+  assert.ok(batch, "declare_claims_batch tool registered when declareClaim callback wired");
+  const schema = batch!.parameters as unknown as {
+    properties: { claims: { maxItems?: number; minItems?: number } };
+    required?: string[];
+  };
+  assert.equal(schema.properties.claims.minItems, 1);
+  assert.equal(schema.properties.claims.maxItems, 50);
+  assert.ok(schema.required?.includes("claims"));
+
+  const result = await batch!.execute("declare-claims-batch", {
+    claims: [
+      {
+        content: "claim-a", claim_type: "result_synthesis", confidence: "high", locator: "report.md",
+        cites_evidence_aliases: { evidence1: "ev-1" }, cites_artifact_aliases: { artifact1: "art-1" },
+      },
+      {
+        content: "claim-b", claim_type: "result_synthesis", confidence: "medium", locator: "report.md",
+        cites_evidence_aliases: { evidence2: "ev-2" }, cites_artifact_aliases: {},
+        cites_dbrecord_aliases: { dbrecord1: "uniprot:P38398" }, artifact_id: "art-report",
+      },
+      {
+        content: "claim-c", claim_type: "result_synthesis", confidence: "low", locator: "report.md",
+        cites_evidence_aliases: {}, cites_artifact_aliases: {},
+        cites_source_file_aliases: { sourcefile1: "file-1" },
+      },
+    ],
+  });
+  assert.equal(result.isError, undefined, "a successful batch is not an error result");
+  assert.equal(received.length, 3, "each claim declared through the same declareClaim callback");
+  assert.deepEqual(received[1], {
+    content: "claim-b", claimType: "result_synthesis", confidence: "medium", locator: "report.md",
+    citesEvidenceAliases: { evidence2: "ev-2" }, citesArtifactAliases: {},
+    citesDbrecordAliases: { dbrecord1: "uniprot:P38398" }, artifactId: "art-report",
+  });
+  assert.deepEqual(received[2]?.citesSourceFileAliases, { sourcefile1: "file-1" });
+  assert.equal("citesSourceFileAliases" in (received[0] ?? {}), false);
+
+  const payload = JSON.parse(result.content[0]?.type === "text" ? result.content[0].text : "{}") as {
+    results: Array<Record<string, unknown>>;
+    succeeded: number; failed: number; instruction?: string;
+  };
+  assert.equal(payload.succeeded, 3);
+  assert.equal(payload.failed, 0);
+  assert.deepEqual(payload.results.map((entry) => entry.index), [0, 1, 2]);
+  assert.deepEqual(payload.results[0], {
+    index: 0, status: "ok", claimId: "claim-a-id",
+    chipMap: {
+      evidence1: { id: "ev-1", kind: "evidence", label: "evidence1" },
+      artifact1: { id: "art-1", kind: "artifact", label: "artifact1", version: 2 },
+    },
+  });
+  assert.equal(payload.results[1]?.claimId, "claim-b-id");
+  assert.equal(payload.results[2]?.claimId, "claim-c-id");
+  // One aggregated reminder lists the alias tokens per claim plus the fixed format.
+  assert.ok(typeof payload.instruction === "string");
+  assert.match(payload.instruction as string, /claim 0: \[evidence1\], \[artifact1\]/);
+  assert.match(payload.instruction as string, /claim 1: \[evidence2\]/);
+  assert.doesNotMatch(payload.instruction as string, /claim 2/);
+  assert.match(payload.instruction as string, /evidence\+number .* or artifact\+number/i);
+  assert.match(payload.instruction as string, /sourcefile\+number .* or dbrecord\+number/i);
+  assert.match(payload.instruction as string, /<source>:<identifier>/);
+});
+
+test("declare_claims_batch reports per-claim failures without stopping the rest", async () => {
+  const declarations: string[] = [];
+  const tools = createWorkspaceTools(process.cwd(), {
+    declareClaim: async (input) => {
+      declarations.push(input.content);
+      if (input.content === "throws") throw new Error("sidecar unreachable");
+      if (input.content === "business-error") {
+        return { status: "error", code: "evidence_not_found", message: "ev X not found", instruction: "call declare_evidence first" };
+      }
+      return { status: "ok", claimId: `id-${input.content}`, chipMap: { evidence1: { id: "ev-1", kind: "evidence", label: "evidence1" } } };
+    },
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+  });
+  const batch = tools.find((candidate) => candidate.name === "declare_claims_batch")!;
+  const claim = (content: string) => ({
+    content, claim_type: "result_synthesis", confidence: "high", locator: "report.md",
+    cites_evidence_aliases: {}, cites_artifact_aliases: {},
+  });
+  const result = await batch.execute("batch-partial", { claims: [claim("ok-1"), claim("throws"), claim("business-error"), claim("ok-2")] });
+  assert.deepEqual(declarations, ["ok-1", "throws", "business-error", "ok-2"], "later claims still run after a throw");
+  const payload = JSON.parse(result.content[0]?.type === "text" ? result.content[0].text : "{}") as {
+    results: Array<Record<string, unknown>>;
+    succeeded: number; failed: number; instruction?: string;
+  };
+  assert.equal(payload.succeeded, 2);
+  assert.equal(payload.failed, 2);
+  assert.equal(result.isError, undefined, "partial success is not an error result");
+  assert.equal(payload.results[0]?.status, "ok");
+  assert.equal(payload.results[0]?.claimId, "id-ok-1");
+  assert.deepEqual(payload.results[1], { index: 1, status: "error", code: "internal_error", message: "sidecar unreachable" });
+  assert.deepEqual(payload.results[2], {
+    index: 2, status: "error", code: "evidence_not_found", message: "ev X not found", instruction: "call declare_evidence first",
+  });
+  assert.equal(payload.results[3]?.status, "ok");
+  assert.match(payload.instruction ?? "", /claim 0: \[evidence1\]/);
+  assert.match(payload.instruction ?? "", /claim 3: \[evidence1\]/);
+
+  const allFailed = await batch.execute("batch-all-fail", { claims: [claim("throws"), claim("business-error")] });
+  assert.equal(allFailed.isError, true, "a batch where every claim failed is an error result");
+  const failedPayload = JSON.parse(allFailed.content[0]?.type === "text" ? allFailed.content[0].text : "{}") as {
+    succeeded: number; failed: number; instruction?: string;
+  };
+  assert.equal(failedPayload.succeeded, 0);
+  assert.equal(failedPayload.failed, 2);
+  assert.equal("instruction" in failedPayload, false, "no alias reminder when nothing succeeded");
+});
+
+test("declare_claims_batch rejects an empty set or more than 50 claims without calling the callback", async () => {
+  let calls = 0;
+  const tools = createWorkspaceTools(process.cwd(), {
+    declareClaim: async () => { calls += 1; return { status: "ok", claimId: `id-${calls}`, chipMap: {} }; },
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+  });
+  const batch = tools.find((candidate) => candidate.name === "declare_claims_batch")!;
+  const claim = (index: number) => ({
+    content: `claim-${index}`, claim_type: "result_synthesis", confidence: "high", locator: "report.md",
+    cites_evidence_aliases: {}, cites_artifact_aliases: {},
+  });
+  const invalidSets: Array<[string, Array<ReturnType<typeof claim>>]> = [
+    ["empty", []],
+    ["too-many", Array.from({ length: 51 }, (_, index) => claim(index))],
+  ];
+  for (const [id, claims] of invalidSets) {
+    const result = await batch.execute(id, { claims });
+    assert.equal(result.isError, true, `${id} rejected`);
+    const details = JSON.parse(result.content[0]?.type === "text" ? result.content[0].text : "{}") as {
+      status: string; code: string; message: string; instruction: string;
+    };
+    assert.equal(details.status, "error");
+    assert.equal(details.code, "invalid_tool_arguments");
+    assert.match(details.message, /1 to 50/);
+    assert.match(details.instruction, /declare_claim/);
+  }
+  assert.equal(calls, 0, "invalid arguments never reach the callback");
+
+  const atLimit = await batch.execute("at-limit", { claims: Array.from({ length: 50 }, (_, index) => claim(index)) });
+  assert.equal(atLimit.isError, undefined);
+  assert.equal(calls, 50);
+});
+
+test("declare_claims_batch is not registered without a declareClaim callback", () => {
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+  });
+  assert.equal(tools.some((candidate) => candidate.name === "declare_claim"), false);
+  assert.equal(tools.some((candidate) => candidate.name === "declare_claims_batch"), false);
 });
 
 test("MCP tools retain metadata and remain exclusive unless explicitly classified", async () => {
@@ -2741,11 +2935,41 @@ test("Shell background mode and management tools do not start additional Shells"
   const status = await statusTool.execute("status", { execution_id: "job", wait_ms: 0 });
   const statusText = (status.content[0] as { text: string }).text;
   assert.doesNotMatch(statusText, /runner-secret|large stdout|large stderr|environmentVariables/);
+  const statusView = JSON.parse(statusText) as Record<string, unknown>;
+  assert.equal(statusView.startedAt, "2026-10-30T09:20:40.755Z");
+  assert.equal(statusView.finishedAt, "2026-10-30T09:20:41.285Z");
+  assert.equal(statusView.durationMs, 530);
+  const listedResponse = await statusTool.execute("list", {});
+  const listedView = (JSON.parse((listedResponse.content[0] as { text: string }).text) as { executions: Record<string, unknown>[] }).executions[0]!;
+  assert.equal(listedView.startedAt, "2026-10-30T09:20:40.755Z");
+  assert.equal(listedView.finishedAt, "2026-10-30T09:20:41.285Z");
+  assert.equal(listedView.durationMs, 530);
   await statusTool.execute("status-default-wait", { execution_id: "job" });
   await statusTool.execute("status-long-wait", { execution_id: "job", wait_ms: 300_000 });
   await tools.find((tool) => tool.name === "execution_logs")!.execute("logs", { execution_id: "job", cursor: 3 });
   await tools.find((tool) => tool.name === "execution_cancel")!.execute("cancel", { execution_id: "job" });
   assert.deepEqual(calls.slice(-5), ["wait:job:0", "wait:job:60000", "wait:job:300000", "logs:job:3", "cancel:job"]);
+});
+
+test("execution_status reports timing only when it is known", async () => {
+  const started = { id: "job", state: "running", queuedAt: "2026-10-30T09:20:40.000Z", startedAt: "2026-10-30T09:20:40.755Z", accepted: true, provenance: "committed" } as import("@sciencediscovery/schema").AgentShellExecution;
+  const queued = { id: "queued", state: "queued", queuedAt: "2026-10-30T09:20:40.000Z", accepted: false, provenance: "pending" } as import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    shellExecutions: {
+      start: async () => started, wait: async () => started, get: async () => started, list: () => [started, queued],
+      logs: async () => { throw new Error("unused"); }, cancel: async () => started,
+    },
+  });
+  const statusTool = tools.find((tool) => tool.name === "execution_status")!;
+  const running = JSON.parse((await statusTool.execute("status", { execution_id: "job", wait_ms: 0 })).content[0]!.text) as Record<string, unknown>;
+  assert.equal(running.startedAt, "2026-10-30T09:20:40.755Z");
+  assert.equal("finishedAt" in running, false);
+  assert.equal("durationMs" in running, false);
+  const listed = JSON.parse((await statusTool.execute("list", {})).content[0]!.text) as { executions: Record<string, unknown>[] };
+  assert.equal("startedAt" in listed.executions[1]!, false);
+  assert.equal("finishedAt" in listed.executions[1]!, false);
+  assert.equal("durationMs" in listed.executions[1]!, false);
 });
 
 test("run_shell exposes a compact model result without execution internals or environment secrets", async () => {
@@ -2844,6 +3068,36 @@ test("run_shell exposes a compact model result without execution internals or en
   });
   assert.doesNotMatch(JSON.stringify(response.details), /runner-secret|proxy-secret|spent-network-token|environmentVariables|workspaceSnapshot|session-internal/);
   assert.doesNotMatch(text, /runner-secret|proxy-secret|spent-network-token|environmentVariables|workspaceSnapshot|session-internal/);
+});
+
+test("run_shell reports the sandbox writable roots without internal secrets", async () => {
+  const result = {
+    cgroupMode: "none" as const, createdFiles: [], environmentRevisionId: "revision", environmentVariables: { TOKEN: "environment-secret" },
+    executionId: "exec", exitCode: 0, finishedAt: "2026-10-30T09:20:41.285Z", kernelId: "ephemeral:exec",
+    kernelMode: "ephemeral" as const, language: "shell" as const, modifiedFiles: [], networkPolicy: "none" as const,
+    runnerVersion: "test", sandbox: "bubblewrap" as const, startedAt: "2026-10-30T09:20:40.755Z",
+    stderr: "", stdout: "", workingDirectory: "/workspace", writableRoots: ["/workspace", "/tmp"],
+  } satisfies import("@sciencediscovery/schema").ShellExecutionResult;
+  const execution = {
+    accepted: true, agentId: "agent", id: "exec", provenance: "committed" as const, queuedAt: "2026-10-30T09:20:40.000Z",
+    result, runnerId: "runner", sessionId: "session", state: "completed" as const, turnId: "turn",
+    workspaceId: "workspace",
+  } satisfies import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    executeShell: async () => result,
+    shellExecutions: {
+      start: async () => execution, wait: async () => execution, get: async () => execution, list: () => [execution],
+      logs: async () => { throw new Error("unused"); }, cancel: async () => execution,
+    },
+  });
+  const direct = await tools.find((tool) => tool.name === "run_shell")!.execute("shell", { command: "echo ok" });
+  const directText = direct.content[0]!.text;
+  const directMeta = JSON.parse(directText.split("\nstdout:")[0]!) as Record<string, unknown>;
+  assert.deepEqual(directMeta.writable_roots, ["/workspace", "/tmp"]);
+  assert.doesNotMatch(directText, /environment-secret/);
+  const status = await tools.find((tool) => tool.name === "execution_status")!.execute("status", { execution_id: "exec" });
+  assert.deepEqual((JSON.parse(status.content[0]!.text) as Record<string, unknown>).writable_roots, ["/workspace", "/tmp"]);
 });
 
 test("run_shell compact output keeps pending and unknown recovery instructions", async () => {

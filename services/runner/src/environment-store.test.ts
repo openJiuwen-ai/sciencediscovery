@@ -209,6 +209,30 @@ test("scientific environment lifecycle advances immutable revisions only after s
   await assert.rejects(store.withRuntime(task.id, async () => undefined), /Unknown scientific environment/);
 });
 
+test("unknown environment errors list usable ids and explain display names", async (context) => {
+  const { store } = await fixture(context);
+  await store.initialize();
+  await store.setupManagedEnvironments();
+  const task = await store.createTask("My Analysis", "python");
+  await assert.rejects(store.withRuntime("not-an-id", async () => undefined), (error: Error) => {
+    assert.match(error.message, /Unknown scientific environment: not-an-id/);
+    assert.match(error.message, /Available: .*"starter-python"/);
+    assert.match(error.message, new RegExp(`"${task.id}"`));
+    return true;
+  });
+  await assert.rejects(store.withRuntime("My Analysis", async () => undefined), (error: Error) => {
+    assert.match(error.message, new RegExp(`Did you mean id="${task.id}"\\?`));
+    assert.match(error.message, /name is display-only/);
+    assert.match(error.message, /Available: .*"starter-python"/);
+    return true;
+  });
+  await assert.rejects(store.withRuntime("Starter Python", async () => undefined), (error: Error) => {
+    assert.match(error.message, /Did you mean id="starter-python"\?/);
+    assert.match(error.message, /name is display-only/);
+    return true;
+  });
+});
+
 test("new task prefixes use compact directory names while public ids stay full", async (context) => {
   const { store, root } = await fixture(context);
   await store.initialize();

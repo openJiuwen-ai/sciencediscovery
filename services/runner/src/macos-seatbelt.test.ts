@@ -4,7 +4,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { after, before, test } = createTest(import.meta.url, { tags: ["category:ut", "os:macos", "arch:amd64", "arch:arm64", "sandbox:seatbelt"] });
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 
@@ -268,6 +268,24 @@ test("macOS ephemeral shell reports the workspace's host path", async (context) 
     assert.equal(result.exitCode, 0, result.stderr);
     assert.equal(result.workingDirectory, workspaceRoot);
     assert.equal(result.environmentRevisionId, "system-shell-seatbelt-v1");
+    // Only roots valid on the NEXT call are reported: the workspace. The
+    // private temp directory is per-execution and is removed before the result
+    // is returned (review F4), so it must not be advertised.
+    assert.deepEqual(result.writableRoots, [workspaceRoot]);
+    // And the reported root really is usable by the second execution.
+    const second = await executeShell(config(), {
+      agentId: "main",
+      code: "printf again > again.txt && cat again.txt",
+      executionId: "macos-seatbelt-shell-2",
+      permissionEpoch: epoch("macos-ephemeral-shell-2"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.equal(second.exitCode, 0, second.stderr);
+    assert.equal(second.stdout.trim(), "again");
+    assert.deepEqual(second.writableRoots, [workspaceRoot]);
+    for (const root of second.writableRoots ?? []) {
+      assert.equal(await stat(root).then(() => true, () => false), true, root);
+    }
   } finally {
     await gateways.close();
   }
@@ -560,5 +578,41 @@ test("macOS runner starts healthy and reports the real sandbox capabilities", as
     assert.deepEqual((health.sandboxNetwork as { modes: string[] }).modes, ["none", "domain-allowlist", "open"]);
   } finally {
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  }
+});
+
+test("macOS Seatbelt labels a curl output write refused by the sandbox as a write denial", async () => {
+  if (process.platform !== "darwin" || !seatbeltUsable) {
+    assert.fail("Seatbelt is unavailable on this host");
+    return;
+  }
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  try {
+    await writeFile(join(workspaceRoot, "curl-source.txt"), "curl-source\n");
+    const refused = await executeShell(config(), {
+      agentId: "main",
+      code: `curl -sS -o /tmp/issue2406-curl.out file://${workspaceRoot}/curl-source.txt`,
+      executionId: "macos-seatbelt-curl-denied",
+      permissionEpoch: epoch("macos-curl-denied"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.notEqual(refused.exitCode, 0);
+    assert.equal(refused.diagnostic?.code, "SANDBOX_WRITE_DENIED");
+    assert.match(refused.diagnostic?.instruction ?? "", /not a network failure/);
+    assert.match(refused.diagnostic?.instruction ?? "", /curl -o \.\/download\.out/);
+    const allowed = await executeShell(config(), {
+      agentId: "main",
+      code: `curl -sS -o ./curl-output.out file://${workspaceRoot}/curl-source.txt && cat ./curl-output.out`,
+      executionId: "macos-seatbelt-curl-allowed",
+      permissionEpoch: epoch("macos-curl-allowed"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.equal(allowed.exitCode, 0, allowed.stderr);
+    assert.match(allowed.stdout, /curl-source/);
+    assert.equal(allowed.diagnostic, undefined);
+  } finally {
+    await gateways.close();
   }
 });

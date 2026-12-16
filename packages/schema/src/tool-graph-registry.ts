@@ -66,6 +66,12 @@ export const TOOL_GRAPH_REGISTRY: Record<string, ToolGraphSpec> = {
   "mcp__europe-pmc__search": { type: "search", product: "paper" },
   "mcp__biorxiv__search_preprints": { type: "search", product: "paper" },
   "mcp__medrxiv__search_preprints": { type: "search", product: "paper" },
+  // Detail lookups emit the same Paper shape as the search rows: get_paper /
+  // lookup_doi return full metadata for one paper, and that node is what a
+  // later declare_evidence cites (#2406).
+  "mcp__arxiv__get_paper": { type: "search", product: "paper" },
+  "mcp__biorxiv__lookup_doi": { type: "search", product: "paper" },
+  "mcp__medrxiv__lookup_doi": { type: "search", product: "paper" },
   // ── MCP wiki 源 ──
   "mcp__llm-wiki__search": { type: "search", product: "web_page" },
   // get_page / get_pages read a page's full text: the products are still

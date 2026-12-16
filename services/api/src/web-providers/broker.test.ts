@@ -337,6 +337,36 @@ test("provider contract failures remain distinct and non-retryable", async (cont
   );
 });
 
+test("a refused URL keeps its own guidance instead of the generic retry hint", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-ssrf-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const refusal = "local and private network URLs are not allowed: github.com resolved to 198.18.0.42 "
+    + "(blocked by rule: benchmarking 198.18.0.0/15). 198.18.0.0/15 is the benchmarking range many local proxies "
+    + "(for example Clash fake-IP mode) hand out for public hosts; the DNS answer is synthetic, so the domain itself may be public. "
+    + "If this is a public page that the host can reach, use run_shell + curl for this URL instead of retrying web_fetch.";
+  const guardProvider = {
+    async invoke() { throw new WebProviderError(refusal, "invalid-input", false); },
+  } as unknown as NativeWebProviderClient;
+  const broker = new WebBroker(root, store({ fetchProvider: "jina" }), guardProvider);
+  await assert.rejects(broker.fetch("https://github.com/verl-project/verl", context, permission([])), (error: unknown) => {
+    assert.ok(error instanceof WebInvocationError);
+    assert.equal(error.invocation.error?.code, "INVALID_INPUT");
+    assert.equal(error.invocation.error?.message, refusal, "existing guidance is kept verbatim");
+    assert.doesNotMatch(error.invocation.error?.message ?? "", /Correct the tool arguments and retry/);
+    return true;
+  });
+  const genericProvider = {
+    async invoke() { throw new WebProviderError("query must be a non-empty string", "invalid-input", false); },
+  } as unknown as NativeWebProviderClient;
+  const generic = new WebBroker(root, singleEngine(), genericProvider);
+  await assert.rejects(generic.search("TP53", context, permission([])), (error: unknown) => {
+    assert.ok(error instanceof WebInvocationError);
+    assert.match(error.invocation.error?.message ?? "", /query must be a non-empty string Correct the tool arguments and retry\./);
+    return true;
+  });
+});
+
 test("fetch requests host permission and never switch provider", async (contextTest) => {
   const root = resolve(process.cwd(), ".tmp", `web-broker-fetch-${Date.now()}-${process.pid}`);
   await mkdir(root, { recursive: true });

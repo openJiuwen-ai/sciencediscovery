@@ -35,6 +35,7 @@ retries.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -43,6 +44,70 @@ from .logging_config import get_logger
 from .backend import handle
 
 log = get_logger("persistence")
+
+# arXiv identifiers are either new-style (YYMM.NNNNN with 4-5 digits) or
+# old-style (archive/category/NNNNNNN). A trailing vN names a version of the
+# same paper — one Paper node covers every version (#2406).
+_ARXIV_ID_RE = re.compile(r"(?:\d{4}\.\d{4,5}|[A-Za-z.-]+/\d{7})(?:v\d+)?")
+_ARXIV_ABS_URL_RE = re.compile(
+    r"^(?:https?://)?(?:www\.|export\.)?arxiv\.org/abs/(?P<id>[^?#]+)",
+    re.IGNORECASE,
+)
+_ARXIV_PAGE_URL_RE = re.compile(
+    r"^(?:https?://)?(?:www\.|export\.)?arxiv\.org/(?:abs|pdf|html)/(?P<id>[^?#]+)",
+    re.IGNORECASE,
+)
+
+
+def _arxiv_id(text: str) -> str | None:
+    """Strip a recognized arXiv spelling to its bare identifier, version dropped.
+
+    Lowercased like every other part of the normalized link so an upper-case
+    category (``math.NA/0601234``) matches the stored form.
+    """
+    cleaned = text.strip().rstrip("/")
+    if cleaned.lower().startswith("arxiv:"):
+        cleaned = cleaned[len("arxiv:"):].strip()
+    if not _ARXIV_ID_RE.fullmatch(cleaned):
+        return None
+    return re.sub(r"v\d+$", "", cleaned).lower()
+
+
+def arxiv_paper_id(url: str) -> str | None:
+    """Return the arXiv paper id named by a Paper spelling of ``url``.
+
+    A Paper link is the article page: the ``abs`` URL, a bare identifier
+    (``2511.16108v1``, ``math.NA/0601234``), or the ``arXiv:`` prefix. The
+    html/pdf views are fetched pages, not the Paper's own link, so they return
+    None here (see ``arxiv_page_id``) and stay distinct WebPage URLs.
+    """
+    text = url.strip()
+    if not text:
+        return None
+    match = _ARXIV_ABS_URL_RE.match(text)
+    if match:
+        return _arxiv_id(match.group("id"))
+    return _arxiv_id(text)
+
+
+def arxiv_page_id(url: str) -> str | None:
+    """Return the arXiv paper id any arxiv.org view of the paper belongs to.
+
+    Used to explain a missing Paper: a fetched ``/html/`` or ``/pdf/`` page
+    is a WebPage node for the same paper, not a Paper node (#2406).
+    """
+    text = url.strip()
+    if not text:
+        return None
+    match = _ARXIV_PAGE_URL_RE.match(text)
+    if match:
+        page = match.group("id").rstrip("/")
+        if page.lower().endswith(".pdf"):
+            page = page[:-4]
+        return _arxiv_id(page)
+    return _arxiv_id(text)
+
+
 def _normalize_link(url: str) -> str:
     """Normalize a Paper URL into a stable dedup key.
 
@@ -71,6 +136,13 @@ def _normalize_link(url: str) -> str:
     if lowered.startswith("10.") and "/" in raw:
         # Looks like a bare DOI (e.g. 10.1038/abc); canonicalize.
         return format_external_url("data_sources.doi.canonical_template", doi=raw.lower())
+    # arXiv: every spelling of the same paper (bare id, arXiv: prefix, abs URL,
+    # with or without a version suffix) canonicalizes onto the article URL so a
+    # get_paper mirror and an abs link cite one Paper (#2406). The html/pdf
+    # views belong to fetched WebPage nodes and keep their own URLs.
+    paper_id = arxiv_paper_id(raw)
+    if paper_id:
+        return format_external_url("data_sources.arxiv.article_template", identifier=paper_id.lower())
     # Lowercase the scheme before urlsplit: Python's urlsplit mis-parses the
     # host when the scheme is uppercase (e.g. "HTTPS://" can eat the first host
     # char). Normalizing the scheme first sidesteps that.

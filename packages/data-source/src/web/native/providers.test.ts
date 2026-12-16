@@ -238,11 +238,82 @@ test("web_fetch refuses private and loopback targets", async () => {
   );
   await assert.rejects(
     assertPublicUrl("https://mixed.example.test/x", async () => ["93.184.216.34", "fd00::1"]),
-    { name: "PublicUrlError", message: "local and private network URLs are not allowed" },
+    { name: "PublicUrlError", message: /^local and private network URLs are not allowed: mixed\.example\.test resolved to fd00::1 \(blocked by rule: unique-local fc00::\/7\)\./ },
   );
   assert.equal(
     await assertPublicUrl("https://example.test/x", async () => ["93.184.216.34"]),
     "https://example.test/x",
+  );
+});
+
+test("web_fetch refusals name the resolved address, the matching rule and an alternative route", async () => {
+  // A public hostname that resolves into benchmark space (the usual proxy
+  // fake-IP range) gets the address, the rule, the fake-IP note and a route.
+  await assert.rejects(
+    assertPublicUrl("https://github.com/verl-project/verl", async () => ["198.18.0.42"]),
+    (error: unknown) => {
+      assert.ok(error instanceof PublicUrlError);
+      assert.match(error.message, /^local and private network URLs are not allowed: github\.com resolved to 198\.18\.0\.42 \(blocked by rule: benchmarking 198\.18\.0\.0\/15\)\./);
+      assert.match(error.message, /fake-IP/i);
+      assert.match(error.message, /run_shell/);
+      return true;
+    },
+  );
+  // Loopback and private ranges name their own rule.
+  await assert.rejects(
+    assertPublicUrl("https://internal.example.test/x", async () => ["10.1.2.3"]),
+    /resolved to 10\.1\.2\.3 \(blocked by rule: private 10\.0\.0\.0\/8\)/,
+  );
+  await assert.rejects(
+    assertPublicUrl("https://meta.example.test/x", async () => ["169.254.169.254"]),
+    /resolved to 169\.254\.169\.254 \(blocked by rule: link-local 169\.254\.0\.0\/16\)/,
+  );
+  // localhost and an IP literal have no DNS step to report.
+  await assert.rejects(
+    assertPublicUrl("http://localhost/x"),
+    /local and private network URLs are not allowed: localhost is a loopback host name\./,
+  );
+  await assert.rejects(
+    assertPublicUrl("http://127.0.0.1/x"),
+    /local and private network URLs are not allowed: 127\.0\.0\.1 \(blocked by rule: loopback 127\.0\.0\.0\/8\)\./,
+  );
+  // Public answers remain accepted, so the guard did not get stricter.
+  assert.equal(
+    await assertPublicUrl("https://github.com/verl-project/verl", async () => ["140.82.114.4"]),
+    "https://github.com/verl-project/verl",
+  );
+});
+
+test("a refused local or private URL is not steered towards run_shell + curl", async () => {
+  // The shell route is only a sensible alternative when the refusal may be a
+  // synthetic DNS answer for a public host (benchmarking / fake-IP range).
+  // Steering loopback, private or link-local targets to curl would encourage
+  // the model to bypass the SSRF guard for exactly the addresses it protects.
+  for (const [url, resolve] of [
+    ["http://localhost/x", undefined],
+    ["http://127.0.0.1/x", undefined],
+    ["https://internal.example.test/x", async () => ["10.1.2.3"]],
+    ["https://meta.example.test/x", async () => ["169.254.169.254"]],
+    ["https://private.example.test/x", async () => ["192.168.1.1"]],
+  ] as const) {
+    await assert.rejects(
+      resolve === undefined ? assertPublicUrl(url) : assertPublicUrl(url, resolve),
+      (error: unknown) => {
+        assert.ok(error instanceof PublicUrlError, url);
+        assert.doesNotMatch(error.message, /run_shell|\bcurl\b/u, `${url}: ${error.message}`);
+        return true;
+      },
+    );
+  }
+  // The fake-IP route stays: its refusal is about a synthetic answer for a
+  // public name, not about the page actually being local.
+  await assert.rejects(
+    assertPublicUrl("https://github.com/verl-project/verl", async () => ["198.18.0.42"]),
+    (error: unknown) => {
+      assert.ok(error instanceof PublicUrlError);
+      assert.match(error.message, /run_shell \+ curl/u);
+      return true;
+    },
   );
 });
 

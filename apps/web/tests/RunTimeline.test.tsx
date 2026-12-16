@@ -1221,6 +1221,14 @@ test("empty thinking and hidden tools do not merge different model responses", (
   assert.deepEqual(entries.flatMap((entry) => entry.type === "assistant" ? [entry.content] : []), ["First", "Second"]);
 });
 
+test("declare_claims_batch is hidden from the timeline like declare_claim", () => {
+  const entries = apply([
+    { type: "tool.started", trace: { id: "batch", name: "declare_claims_batch", status: "running" } },
+    { type: "tool.completed", trace: { id: "batch", name: "declare_claims_batch", status: "completed" } },
+  ]);
+  assert.deepEqual(entries, []);
+});
+
 test("legacy continuation never overwrites an identified response", () => {
   const entries = apply([
     { type: "assistant.delta", responseId: "one", delta: "Identified" },

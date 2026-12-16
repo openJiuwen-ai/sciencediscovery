@@ -6298,11 +6298,11 @@ export class SessionStore {
         .reduce<ScientificArtifactVersion | undefined>((newest, version) =>
           !newest || version.version > newest.version ? version : newest, undefined);
     const continueAdvice = current
-      ? `To continue that Artifact deliberately, pass artifact_id=${JSON.stringify(collision.id)} and base_version_id=${JSON.stringify(current.id)} (the base makes a stale write fail instead of overwriting).`
-      : `To continue that Artifact deliberately, pass its artifact_id=${JSON.stringify(collision.id)}.`;
+      ? `To continue that existing Artifact deliberately (only when this work is a revision of it), pass artifact_id=${JSON.stringify(collision.id)} and base_version_id=${JSON.stringify(current.id)} (the base makes a stale write fail instead of overwriting).`
+      : `To continue that existing Artifact deliberately (only when this work is a revision of it), pass its artifact_id=${JSON.stringify(collision.id)}.`;
     throw new SessionStoreHttpError(
       `ARTIFACT_NAME_COLLISION: ${JSON.stringify(name)} and existing Artifact ${collision.id} (${JSON.stringify(collision.name)}) name the same path on a case-insensitive filesystem. `
-      + `Use the existing spelling ${JSON.stringify(collision.name)} to publish a new version. ${continueAdvice}`,
+      + `Use the existing spelling ${JSON.stringify(collision.name)} to publish a new version, or rename this file so the two names no longer collide. ${continueAdvice}`,
       409,
       "ARTIFACT_NAME_COLLISION",
     );
@@ -6572,15 +6572,16 @@ export class SessionStore {
           .reduce<ScientificArtifactVersion | undefined>((newest, version) =>
             !newest || version.version > newest.version ? version : newest, undefined);
       const continueAdvice = current
-        ? `To continue it deliberately, call declare_artifact with path plus artifact_id=${JSON.stringify(implicit.id)} and base_version_id=${JSON.stringify(current.id)} `
+        ? `If you are deliberately revising that Artifact, call declare_artifact with path plus artifact_id=${JSON.stringify(implicit.id)} and base_version_id=${JSON.stringify(current.id)} `
           + `(the base makes a stale write fail instead of overwriting). `
-        : "";
+        : `If you are deliberately revising that Artifact, call declare_artifact with path plus artifact_id=${JSON.stringify(implicit.id)}. `;
       throw new SessionStoreHttpError(
-        `ARTIFACT_SESSION_CONFLICT: ${JSON.stringify(implicit.name)} resolves to Artifact ${implicit.id}, created in another Session `
+        `ARTIFACT_SESSION_CONFLICT: ${JSON.stringify(implicit.name)} resolves to Artifact ${implicit.id}, created in a different Session `
         + `(${JSON.stringify(implicit.createdInSessionTitle)}, ${implicit.createdInSessionId}), now at v${implicit.currentVersion}. `
-        + `Appending here would silently continue that Session's version chain. `
-        + continueAdvice
-        + `To publish this work as a new Artifact instead, call declare_artifact with path and new_artifact=true.`,
+        + `These documents come from different Sessions and may not be the same work or share the same sources; `
+        + `appending here would silently continue that Session's version chain. `
+        + `To publish this work as a new Artifact, call declare_artifact with path and new_artifact=true. `
+        + continueAdvice,
         409,
         "ARTIFACT_SESSION_CONFLICT",
       );
