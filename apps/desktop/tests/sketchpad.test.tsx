@@ -34,16 +34,19 @@ const STROKE: InkStroke = { id: "s1", pointerId: 1, pointerType: "pen", points: 
 const AVAILABLE: InkStatus = { available: true, profiles: [{ description: "d", id: "mathematics", label: "Mathematics" }] };
 
 /** The two routes the pad calls, answered in memory; every request is kept. */
-function client(status: InkStatus, reading?: InkReading | Error) {
+function client(status: InkStatus, reading?: InkReading | Error | Array<InkReading | Error>) {
   const calls: Array<{ body?: unknown; path: string }> = [];
+  // A list answers one reading after another, the last for every later one.
+  const answers = Array.isArray(reading) ? [...reading] : [reading];
   return {
     calls,
     client: {
       request: async (path: string, init: RequestInit = {}) => {
         calls.push({ path, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) });
         if (path === "/api/ink") return status;
-        if (reading instanceof Error) throw reading;
-        return reading;
+        const answer = answers.length > 1 ? answers.shift() : answers[0];
+        if (answer instanceof Error) throw answer;
+        return answer;
       },
     } as never,
   };
@@ -81,6 +84,7 @@ test("the pad opens on a drawing area with undo, clear and read", () => {
   assert.ok(markup.includes(`>${TEXT.sketch.clear}</button>`));
   assert.ok(markup.includes(TEXT.sketch.checking), "until the server answers, the pad says it is checking");
   assert.ok(markup.includes(`<button class="primary-button" disabled="" type="button">${TEXT.sketch.read}</button>`), "nothing is read before the server has said it can");
+  assert.match(markup, /<div aria-labelledby="sketch-title" aria-modal="true" class="modal-panel sketch-panel" role="dialog" tabindex="-1">/, "a modal dialog that can hold the focus");
 });
 
 test("only models that read images are offered, the conversation's own first", () => {
@@ -118,6 +122,11 @@ test("strokes are read, the text can be corrected, and Insert hands over the tex
     assert.deepEqual(kinds, [TEXT.sketch.itemKinds.claim, "lemma"], "a known kind in the interface's language, another as the library names it");
     await act(async () => { button(view, TEXT.sketch.insert)!.props.onClick(); });
     assert.equal(inserted[0]?.text, "$x > 0$");
+    // With the items kept, the message names each kind as the list above does.
+    const keep = view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0]!;
+    await act(async () => { keep.props.onChange({ target: { checked: true } }); });
+    await act(async () => { button(view, TEXT.sketch.insert)!.props.onClick(); });
+    assert.equal(inserted[1]?.text, `$x > 0$\n\n- ${TEXT.sketch.itemKinds.claim}: x > 0\n- lemma: y > 0`);
     assert.equal(inserted[0]?.drawing?.type, "image/png");
     assert.match(inserted[0]?.drawing?.name ?? "", /^sketch-\d{8}-\d{6}\.png$/);
     await act(async () => { view.unmount(); });
@@ -168,6 +177,73 @@ test("an attached image is read at once, by its place in the files, and inserted
     assert.equal(view.root.findAll((node) => node.type === "canvas").length, 0);
     await act(async () => { button(view, TEXT.sketch.insert)!.props.onClick(); });
     assert.deepEqual(inserted, [{ text: "A right triangle." }]);
+    await act(async () => { view.unmount(); });
+  });
+});
+
+test("an attached image whose reading fails can be read again, and a failed second reading leaves nothing to insert", async () => {
+  const image = { name: "board.png", path: "uploads/board.png" };
+  const good: InkReading = { durationMs: 1, kind: "expression", modelId: "v1", modelName: "Vision model", ok: true, profile: "mathematics", text: "$a$" };
+  const illegible: InkReading = { durationMs: 1, modelId: "v1", modelName: "Vision model", ok: false, profile: "mathematics", why: "Nothing legible." };
+  const fake = client(AVAILABLE, [new Error("The reader timed out."), illegible, good, new Error("The reader timed out again.")]);
+  const reads = () => fake.calls.filter((call) => call.path.endsWith("/ink/read")).length;
+  const alerts = (view: ReactTestRenderer) => view.root.findAll((node) => node.type === "p" && node.props.role === "alert").map((node) => node.children.join(""));
+  await withDocument(async () => {
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<SketchPad {...props({ client: fake.client, image, strokes: [] })} />); });
+    assert.equal(reads(), 1);
+    assert.ok(alerts(view).includes("The reader timed out."));
+    assert.equal(button(view, TEXT.sketch.insert), undefined);
+    assert.ok(button(view, TEXT.sketch.again), "a refused or failed reading of an image can be asked for again");
+
+    await act(async () => { button(view, TEXT.sketch.again)!.props.onClick(); });
+    assert.equal(reads(), 2);
+    assert.ok(alerts(view).includes(TEXT.sketch.notRead("Nothing legible.")));
+    assert.equal(button(view, TEXT.sketch.insert), undefined);
+
+    await act(async () => { button(view, TEXT.sketch.again)!.props.onClick(); });
+    assert.equal(view.root.findByType("textarea").props.value, "$a$");
+    assert.ok(button(view, TEXT.sketch.insert));
+
+    await act(async () => { button(view, TEXT.sketch.again)!.props.onClick(); });
+    assert.equal(reads(), 4);
+    assert.ok(alerts(view).includes("The reader timed out again."));
+    assert.equal(view.root.findAllByType("textarea").length, 0, "the earlier reading is not offered beside the failure");
+    assert.equal(button(view, TEXT.sketch.insert), undefined);
+    assert.deepEqual((fake.calls.at(-1)?.body as { source: unknown }).source, { kind: "workspace-file", path: image.path });
+    await act(async () => { view.unmount(); });
+  });
+});
+
+test("a second pointer neither replaces nor ends the stroke being drawn", async () => {
+  const canvasNode = { getBoundingClientRect: () => ({ height: 100, left: 0, top: 0, width: 100 }), hasPointerCapture: () => true, setPointerCapture: () => {} };
+  const pointer = (pointerId: number, x: number, y: number, timeStamp: number) => ({
+    button: 0, currentTarget: canvasNode, pointerId, pointerType: "touch", preventDefault: () => {},
+    nativeEvent: { button: 0, buttons: 1, clientX: x, clientY: y, pointerId, pointerType: "touch", pressure: 0.5, tiltX: 0, tiltY: 0, timeStamp },
+  });
+  const drawn: InkStroke[][] = [];
+  await withDocument(async () => {
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<SketchPad {...props({ onStrokes: (next) => { drawn.push(next); }, strokes: [] })} />); });
+    const canvas = view.root.findByType("canvas");
+    await act(async () => {
+      canvas.props.onPointerDown(pointer(1, 10, 10, 0));
+      canvas.props.onPointerMove(pointer(1, 20, 12, 10));
+      // A palm comes down, moves and lifts while the first finger is still writing.
+      canvas.props.onPointerDown(pointer(2, 80, 80, 15));
+      canvas.props.onPointerMove(pointer(2, 85, 85, 20));
+      canvas.props.onPointerUp(pointer(2, 85, 85, 25));
+      canvas.props.onLostPointerCapture(pointer(2, 85, 85, 25));
+    });
+    assert.deepEqual(drawn, [], "lifting another pointer ends nothing");
+    await act(async () => {
+      canvas.props.onPointerMove(pointer(1, 30, 14, 30));
+      canvas.props.onPointerUp(pointer(1, 30, 14, 40));
+    });
+    assert.equal(drawn.length, 1);
+    assert.equal(drawn[0]!.length, 1, "one stroke, the first pointer's");
+    assert.equal(drawn[0]![0]!.pointerId, 1);
+    assert.deepEqual(drawn[0]![0]!.points.map((point) => [point[0], point[1]]), [[10, 10], [20, 12], [30, 14]]);
     await act(async () => { view.unmount(); });
   });
 });
