@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
-import { recallCases, researchScopeId, saveResearchCase, verifyResearchCase } from "../research-cases.js";
+import { indexResearchCaseForVersion, recallCases, researchScopeId, saveResearchCase, verifyResearchCase } from "../research-cases.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { handleExecutionReadiness } from "./execution-readiness.js";
@@ -4533,7 +4533,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const sessionId = casesMatch[1]!;
         if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
         if (request.method === "POST") {
-          sendJson(response, 201, await saveResearchCase(store, provenanceRecorder.cas, sessionId, await readJson(request)));
+          const saved = await saveResearchCase(store, provenanceRecorder.cas, sessionId, await readJson(request));
+          // The case is already durable; indexing is the same follow-up the Agent
+          // tool performs, so both routes leave a scope the status surface agrees
+          // with.
+          await indexResearchCaseForVersion(store, provenanceRecorder.cas, caseIndex, sessionId, saved);
+          sendJson(response, 201, saved);
         } else {
           const params = url.searchParams;
           sendJson(response, 200, await recallCases(store, provenanceRecorder.cas, sessionId, {

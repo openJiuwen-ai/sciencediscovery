@@ -369,9 +369,13 @@ export async function indexResearchCase(store: SessionStore, index: CaseIndexSer
  * The record is re-read instead of threading the fields through every caller, so
  * the indexed text is the text a later recall would compare against — an index
  * built from different text than the keyword path uses would disagree with it.
+ *
+ * Both routes that publish a case call this: the Agent tool and the HTTP endpoint.
+ * Skipping it on one of them would leave a case that recall only finds by keyword
+ * while the status surface reports an empty scope.
  */
-async function indexResearchCaseForVersion(store: SessionStore, cas: CasStore, index: CaseIndexService | undefined,
-  sessionId: string, saved: Publication): Promise<void> {
+export async function indexResearchCaseForVersion(store: SessionStore, cas: CasStore,
+  index: CaseIndexService | undefined, sessionId: string, saved: Publication): Promise<void> {
   if (!index?.enabled) return;
   let card;
   try {
