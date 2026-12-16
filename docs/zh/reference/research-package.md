@@ -93,6 +93,24 @@ Web 可从每个会话的“更多会话操作 → 导出”进入会话导出�
 
 重复保存按证据而不是按标识去重：同一会话重复提交同一内容时，只要既有记录的 `inputArtifactVersionIds` 仍解析到相同的 `version` 与 `sha256`，就返回既有版本而不是 409；解析不到相同证据则说明证据已变，仍返回 409。
 
+### Protea 接口实测结论（T03，2026-12-16）
+
+实测环境：`10.1.3.100`（openEuler aarch64，6× Ascend 910），Harness 源码安装于 `/junyu/ddev2/envs/opendde`（Python 3.12），Protea 位于 `opendde_harness/memory_engine/protea`，依赖已就位（`/root/.cache/protea/bin` 下的 `foldseek`、`mmseqs`，以及 `embeddings/bge-small-en-v1.5`）。
+
+| 能力 | 结论 | 依据 |
+|---|---|---|
+| 导入与建库 | 可用 | `opendde_harness`、`protea.core` 均可导入 |
+| 按项目分库 | 可用 | `NativeArchive(root, project=…, user_id=…, agent_id=…, embedder=…)`，每个项目一个 archive 目录 |
+| 项目隔离 | 可用 | 同一 archive 目录换成另一个 `project` 会以 `BlockingIOError`/`ValueError` 拒绝打开 |
+| 写入观察 | 可用 | `ProteaMemory.record_observation({...})` 返回带 `namespace.owner_type/owner_id` 的记录 |
+| 文本、序列、结构索引 | 可用 | `status()` 报告 `has_lex_index`、`has_vec_index`、`has_time_index` 全为真 |
+| 直接检索观察 | 不可用 | 检索入口 `UnifiedCases.search` 只查抽取产物；`record_observation` 之后 `search()` 仍为空 |
+| 检索抽取产物 | 可用但需完整流程 | 检索只认 `ExtractedMemoryStore` 中经 commit 激活的记录：`publish` 之后的记录在 `active_records` 里仍为空，必须由抽取任务 `begin` → `commit` 激活 |
+| 无嵌入模型时 | 不可用 | `embedder=None` 时构造即失败（`'NoneType' object has no attribute 'model_name'`） |
+| 无 mmseqs/foldseek 时 | 文本可用，序列与结构不可用 | 两者默认按 `PROTEA_MMSEQS`/`PROTEA_FOLDSEEK` 或 `PATH` 解析，本机未设置，需显式指向 `/root/.cache/protea/bin` |
+
+对 T04 的直接影响：SD 不能假定“写入即可召回”。T04 的可关闭索引服务需要二选一——要么直接复用抽取产物（依赖 Harness 的抽取任务），要么由 SD 自己维护候选索引、把 Protea 只当作序列/结构通道。T05 的“观察与案例关联”也必须以“抽取未被激活就不参与召回”为前提，这与设计文档“未绑定观察不参与证据引用”一致。
+
 ## 只读快照与继续研究
 
 新导入会话会保存为“导入证据快照 · 只读”。可以查看消息、文件、产物版本、溯源、历史任务日志及科学记忆，也可以下载、导出和归档。消息发送、上传、执行和研究设置变更由后端拒绝；解除归档不会解除证据锁。已有的旧导入会话不会自动锁定。
