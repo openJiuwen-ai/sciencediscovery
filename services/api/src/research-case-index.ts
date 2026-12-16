@@ -344,7 +344,7 @@ export class CaseIndexService {
   readonly backend: CaseIndexBackend;
   #unavailable?: string;
   /** Scopes with a build in flight, so a burst of saves does not queue twice. */
-  readonly #building = new Set<string>();
+  readonly #building = new Map<string, Promise<void>>();
   /** Whether a saved case should be built now or left for an explicit retry. */
   readonly #automaticBuild: boolean;
 
@@ -394,8 +394,21 @@ export class CaseIndexService {
    * the same states.
    */
   async #build(scopeId: string): Promise<void> {
-    if (this.#building.has(scopeId)) return;
-    this.#building.add(scopeId);
+    // A build already running for this scope is joined, not duplicated: a save
+    // that lands mid-build would otherwise see `#building` and return, leaving
+    // its entry behind and the caller believing a retry did nothing.
+    const running = this.#building.get(scopeId);
+    if (running) return running;
+    const work = this.#runBuild(scopeId);
+    this.#building.set(scopeId, work);
+    try {
+      await work;
+    } finally {
+      this.#building.delete(scopeId);
+    }
+  }
+
+  async #runBuild(scopeId: string): Promise<void> {
     try {
       const status = await this.backend.scopeStatus(scopeId);
       const waiting = status.entries.filter((entry) => entry.state === "pending" || entry.state === "failed");
@@ -419,8 +432,6 @@ export class CaseIndexService {
     } catch (error) {
       // The scope itself could not be read; leave everything as it is.
       this.#degrade(error);
-    } finally {
-      this.#building.delete(scopeId);
     }
   }
 
@@ -444,6 +455,9 @@ export class CaseIndexService {
   async retry(scopeId: string): Promise<CaseIndexRetryResult> {
     const empty: CaseIndexRetryResult = { scopeId, attempted: 0, ready: 0, failed: 0 };
     if (!this.enabled) return { ...empty, unavailable: this.unavailable };
+    // Join whatever is running, then run a pass of our own: a save that arrived
+    // mid-build is in the queue but may not be in the list the running pass read.
+    await this.#build(scopeId);
     await this.#build(scopeId);
     try {
       const status = await this.backend.scopeStatus(scopeId);
