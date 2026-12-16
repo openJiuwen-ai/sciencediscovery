@@ -60,7 +60,7 @@ import { readEvolveDirection } from "@sciencediscovery/schema";
 import { evolveSummaryMarkdown, publishMeasuredDesign, registerEvolveSummary, registerStagedDesigns } from "../evolution/design-artifacts.js";
 import { isEvolveCommand, evolveCommandApprovesUnisolated } from "@sciencediscovery/evolve";
 import type { EvolveRuntimeFactory } from "../runs/index.js";
-import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, scheduleSessionRuns } from "../runs/index.js";
+import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, registerCaseIndex, scheduleSessionRuns } from "../runs/index.js";
 import { seedSampleSession } from "../sample-session/index.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
@@ -92,6 +92,8 @@ export interface ApiServerDependencies {
    *  A case can also swap it to prove which routes charge disk and which only write
    *  the response. */
   measureResearchPackageCapacity?: (dataDir: string) => Promise<PackageCapacity>;
+  /** Test seam: replace the derived case index (its switch, backend, or both). */
+  caseIndex?: CaseIndexService;
 }
 
 async function initializeComponent<T>(component: string, operation: () => Promise<T>): Promise<T> {
@@ -167,6 +169,15 @@ export function createPlatformServices(
     uploadMaxFileBytes: config.workspaceUpload.maxFileBytes,
     uploadMaxRequestBytes: config.workspaceUpload.maxRequestBytes,
   }, config.memoryGraph.neo4jPassword, config.memoryGraph.available !== false);
+  // The case index is derived data: it follows deletions rather than owning them,
+  // and stays switched off unless the deployment asks for it.
+  const caseIndex = dependencies.caseIndex ?? new CaseIndexService(config.caseIndex?.enabled
+    ? new FileCaseIndex(config.dataDir)
+    : new DisabledCaseIndex("case index disabled by configuration"));
+  store.deletions.subscribe((scopes) => caseIndex.retire(scopes));
+  // The run path reads the index from a process-wide registry rather than through
+  // eleven positional arguments; this is the single place that fills it.
+  registerCaseIndex(caseIndex);
   const skillCatalog = new SkillCatalog(config.dataDir, repositoryRoot);
   const runnerClient = new RunnerClient(config.runnerUrl, config.runnerToken, () => store.resolveProxy());
   // Execution router: registry + capability probing (reuses the runner's
@@ -644,6 +655,7 @@ export function createPlatformServices(
   return {
     connectorPlugins,
     artifactManager,
+    caseIndex,
     customMcpServers,
     evolutionStore,
     evolveAvailability,

@@ -152,3 +152,61 @@ test("a backend that throws degrades the service instead of failing the request"
   await service.index([entry("project:p1", "case-a", "清洗")]);
   assert.equal(service.unavailable, undefined);
 });
+
+test("a save becomes ready on its own, and the status reports each step", async () => {
+  await withRoot(async (root) => {
+    // Without the automatic build, an entry stays queued exactly as a save leaves it.
+    const queued = new CaseIndexService(new FileCaseIndex(root), { automaticBuild: false });
+    await queued.index([entry("project:p1", "case-a", "清洗")]);
+    const waiting = await queued.scopeStatus("project:p1");
+    assert.deepEqual(waiting.counts, { pending: 1, building: 0, ready: 0, failed: 0 });
+    // A pending entry is not an answer, and not an error either.
+    assert.deepEqual(await queued.search({ scopeId: "project:p1", terms: ["清洗"], limit: 5 }), []);
+
+    // The retry entry point is what finishes it.
+    const retried = await queued.retry("project:p1");
+    assert.equal(retried.ready, 1);
+    assert.equal(retried.failed, 0);
+    const done = await queued.scopeStatus("project:p1");
+    assert.deepEqual(done.counts, { pending: 0, building: 0, ready: 1, failed: 0 });
+    assert.equal((await queued.search({ scopeId: "project:p1", terms: ["清洗"], limit: 5 })).length, 1);
+  });
+});
+
+test("a build that fails leaves a retryable entry with its reason", async () => {
+  await withRoot(async (root) => {
+    const backend = new FileCaseIndex(root);
+    const service = new CaseIndexService(backend, { automaticBuild: false });
+    await service.index([entry("project:p1", "case-a", "清洗")]);
+
+    // The step that moves an entry to ready is where a real backend would embed
+    // text or call a service; failing there must not lose the entry.
+    backend.mark = async (_scope, _case, state) => {
+      if (state === "ready") throw new Error("embedder unavailable");
+      return undefined;
+    };
+    const failedAttempt = await service.retry("project:p1");
+    assert.equal(failedAttempt.unavailable, "embedder unavailable");
+    // The entry is still there, still not ready, so recall ignores it and a
+    // later retry can pick it up.
+    const status = await service.scopeStatus("project:p1");
+    assert.equal(status.counts.ready, 0);
+    assert.equal(status.counts.pending + status.counts.building, 1);
+
+    // With the fault gone the same entry reaches ready.
+    delete (backend as { mark?: unknown }).mark;
+    const recovered = await new CaseIndexService(backend).retry("project:p1");
+    assert.equal(recovered.failed, 0);
+    assert.equal((await backend.scopeStatus("project:p1")).counts.ready, 1);
+  });
+});
+
+test("status and retry answer a switched-off index without pretending it worked", async () => {
+  const service = new CaseIndexService(new DisabledCaseIndex("off"));
+  const status = await service.scopeStatus("project:p1");
+  assert.deepEqual(status.counts, { pending: 0, building: 0, ready: 0, failed: 0 });
+  assert.equal(status.unavailable, "off");
+  const retried = await service.retry("project:p1");
+  assert.equal(retried.attempted, 0);
+  assert.equal(retried.unavailable, "off");
+});

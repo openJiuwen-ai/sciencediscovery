@@ -170,27 +170,23 @@ import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 
 import { SessionStore, SessionStoreHttpError } from "../store.js";
 import { researchCaseTools } from "../research-cases.js";
-import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-case-index.js";
-
+import type { CaseIndexService } from "../research-case-index.js";
 /**
- * One case index per data directory in this process.
+ * The process's case index, registered once by the composition root.
  *
- * The save path and the deletion subscription must reach the same instance: two
- * would drift, and the one watching deletions would not be the one holding the
- * entries. Keyed by directory so a test that opens several stores stays isolated.
+ * Threading it through `scheduleSessionRuns` (eleven call sites, several with
+ * optional tail arguments) would invite a mis-ordered argument for no gain: there
+ * is exactly one index per process, and the composition root is what decides
+ * whether it is on.
  */
-const caseIndexes = new Map<string, CaseIndexService>();
+let registeredCaseIndex: CaseIndexService | undefined;
 
-function caseIndexFor(store: SessionStore, serverConfig: ServerConfig): CaseIndexService {
-  const key = store.dataDir;
-  const existing = caseIndexes.get(key);
-  if (existing) return existing;
-  const created = new CaseIndexService(serverConfig.caseIndex?.enabled
-    ? new FileCaseIndex(key)
-    : new DisabledCaseIndex("case index disabled by configuration"));
-  caseIndexes.set(key, created);
-  store.deletions.subscribe((scopes) => created.retire(scopes));
-  return created;
+export function registerCaseIndex(index: CaseIndexService): void {
+  registeredCaseIndex = index;
+}
+
+function currentCaseIndex(): CaseIndexService | undefined {
+  return registeredCaseIndex;
 }
 import { RunnerClient } from "@sciencediscovery/executor";
 import { classifyRunFailure, runFailureMessage } from "../run-failure.js";
@@ -2601,7 +2597,7 @@ async function executeAgentRun(
   // Register lazy configuration callbacks only after every captured tool dependency
   // is initialized. MCP construction above may synchronously emit readiness.
   const leadExtraTools = [
-    ...researchCaseTools(store, provenanceRecorder.cas, sessionId, runId, emit, caseIndexFor(store, serverConfig)),
+    ...researchCaseTools(store, provenanceRecorder.cas, sessionId, runId, emit, currentCaseIndex()),
     ...ideaTreeTools,
     ...authorityTools,
     ...createConfigurationAgentTools({ store, sessionId, runId,

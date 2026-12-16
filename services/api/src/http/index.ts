@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
-import { recallCases, saveResearchCase } from "../research-cases.js";
+import { recallCases, researchScopeId, saveResearchCase } from "../research-cases.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { handleExecutionReadiness } from "./execution-readiness.js";
@@ -683,6 +683,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     mcpCatalog,
     mcpGateway,
     mcpRegistry,
+    caseIndex,
     memoryGraphClient,
     memoryGraphEnabled,
     memoryGraphSink,
@@ -4539,7 +4540,28 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             query: params.get("query") ?? "",
             ...(params.has("conditions") ? { conditions: params.get("conditions") } : {}),
             ...(params.has("limit") ? { limit: Number(params.get("limit")) } : {}),
-          }));
+          }, caseIndex));
+        }
+        return;
+      }
+
+      // The index's own status and retry. Both are read-only with respect to
+      // cases: a status answers what the derived index holds, and a retry only
+      // moves entries between index states.
+      const caseIndexMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-cases\/index$/)
+        ?? url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-cases\/index\/retry$/);
+      if (caseIndexMatch) {
+        const sessionId = caseIndexMatch[1]!;
+        const session = store.getSession(sessionId);
+        if (!session) return sendError(response, 404, "Session not found");
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session not found");
+        if (url.pathname.endsWith("/retry")) {
+          if (request.method !== "POST") return sendError(response, 405, "Method not allowed");
+          sendJson(response, 200, await caseIndex.retry(scopeId));
+        } else {
+          if (request.method !== "GET") return sendError(response, 405, "Method not allowed");
+          sendJson(response, 200, await caseIndex.scopeStatus(scopeId));
         }
         return;
       }

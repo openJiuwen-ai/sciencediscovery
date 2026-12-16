@@ -72,6 +72,26 @@ export type CaseIndexStats = {
   unavailable?: string;
 };
 
+/** One scope's status, as the status surface reports it. */
+export type CaseIndexScopeStatus = {
+  scopeId: string;
+  /** `ready` entries answer recall; the rest do not, and are the retry queue. */
+  counts: Record<CaseIndexState, number>;
+  entries: Array<{ caseId: string; state: CaseIndexState; error?: string; updatedAt: string }>;
+  /** Present when the backend itself could not be reached for this scope. */
+  unavailable?: string;
+};
+
+export type CaseIndexRetryResult = {
+  scopeId: string;
+  /** How many failed or pending entries the retry moved. */
+  attempted: number;
+  ready: number;
+  failed: number;
+  /** Set when the retry could not run at all (index off, backend unreachable). */
+  unavailable?: string;
+};
+
 /**
  * The index contract. A backend may be the on-disk term index below, or a remote
  * service; callers only ever see this shape, which is what lets the Protea
@@ -85,6 +105,10 @@ export interface CaseIndexBackend {
   states(scopeId: string): Promise<Array<{ caseId: string; state: CaseIndexState }>>;
   stats(): Promise<CaseIndexStats>;
   rebuild(entries: readonly CaseIndexCandidate[]): Promise<void>;
+  /** Everything a status surface needs about one scope, including failures. */
+  scopeStatus(scopeId: string): Promise<CaseIndexScopeStatus>;
+  /** Record a state transition for one entry, used by the build and its retry. */
+  mark(scopeId: string, caseId: string, state: CaseIndexState, error?: string): Promise<void>;
 }
 
 const STATE_FILE = "case-index.json";
@@ -118,10 +142,33 @@ export class FileCaseIndex implements CaseIndexBackend {
     const now = new Date().toISOString();
     for (const entry of entries) {
       const scope = await this.#ready(entry.scopeId);
+      // A save lands as work to do, not as a finished entry: the caller returns
+      // as soon as the case is durable, and the build below does the rest. Until
+      // it finishes this case is answered by the keyword path alone.
       scope.set(entry.caseId, { scopeId: entry.scopeId, caseId: entry.caseId,
-        evidenceSignature: entry.evidenceSignature, state: "ready", text: entry.text, updatedAt: now });
+        evidenceSignature: entry.evidenceSignature, state: "pending", text: entry.text, updatedAt: now });
     }
     await this.#flush([...new Set(entries.map((entry) => entry.scopeId))]);
+  }
+
+  async mark(scopeId: string, caseId: string, state: CaseIndexState, error?: string): Promise<void> {
+    const scope = await this.#ready(scopeId);
+    const entry = scope.get(caseId);
+    if (!entry) return;
+    scope.set(caseId, { ...entry, state, updatedAt: new Date().toISOString(),
+      ...(state === "failed" && error ? { error } : { error: undefined }) });
+    await this.#flush([scopeId]);
+  }
+
+  async scopeStatus(scopeId: string): Promise<CaseIndexScopeStatus> {
+    const scope = await this.#ready(scopeId);
+    const counts: Record<CaseIndexState, number> = { pending: 0, building: 0, ready: 0, failed: 0 };
+    const entries = [...scope.values()]
+      .map(({ caseId, state, error, updatedAt }) => ({ caseId, state, updatedAt,
+        ...(error && state === "failed" ? { error } : {}) }))
+      .sort((left, right) => left.caseId.localeCompare(right.caseId));
+    for (const entry of entries) counts[entry.state]++;
+    return { scopeId, counts, entries };
   }
 
   async remove(scopeId: string, caseIds?: readonly string[]): Promise<void> {
@@ -276,6 +323,10 @@ export class DisabledCaseIndex implements CaseIndexBackend {
   async search(): Promise<CaseIndexHit[]> { return []; }
   async state(): Promise<CaseIndexState | undefined> { return undefined; }
   async states(): Promise<Array<{ caseId: string; state: CaseIndexState }>> { return []; }
+  async scopeStatus(scopeId: string): Promise<CaseIndexScopeStatus> {
+    return { scopeId, counts: { pending: 0, building: 0, ready: 0, failed: 0 }, entries: [], unavailable: this.reason };
+  }
+  async mark(): Promise<void> {}
   async stats(): Promise<CaseIndexStats> {
     return { enabled: false, states: { pending: 0, building: 0, ready: 0, failed: 0 }, scopes: 0, unavailable: this.reason };
   }
@@ -292,9 +343,18 @@ export class DisabledCaseIndex implements CaseIndexBackend {
 export class CaseIndexService {
   readonly backend: CaseIndexBackend;
   #unavailable?: string;
+  /** Scopes with a build in flight, so a burst of saves does not queue twice. */
+  readonly #building = new Set<string>();
+  /** Whether a saved case should be built now or left for an explicit retry. */
+  readonly #automaticBuild: boolean;
 
-  constructor(backend: CaseIndexBackend) {
+  /**
+   * @param automaticBuild whether a save starts its own build. Off leaves every
+   * save `pending`, which is what a test that inspects the queue wants.
+   */
+  constructor(backend: CaseIndexBackend, options: { automaticBuild?: boolean } = {}) {
     this.backend = backend;
+    this.#automaticBuild = options.automaticBuild ?? true;
   }
 
   get enabled(): boolean {
@@ -312,7 +372,74 @@ export class CaseIndexService {
       await this.backend.put(entries);
       this.#unavailable = undefined;
     } catch (error) {
+      // The case is still saved; it simply never became a `pending` entry, so a
+      // rebuild is what puts it in the index later.
       this.#degrade(error);
+      return;
+    }
+    if (!this.#automaticBuild) return;
+    for (const scopeId of new Set(entries.map((entry) => entry.scopeId))) {
+      void this.#build(scopeId);
+    }
+  }
+
+  /**
+   * Finish the entries a scope has waiting.
+   *
+   * The work is one step: move each `pending` or `failed` entry to `building`,
+   * then to `ready`. There is no computation to do because the term index is
+   * derived from text the caller already supplied — the point of the state is that
+   * the *result* is observable and retryable, not that the step is slow. A later
+   * backend (embeddings, a remote search service) does real work here and keeps
+   * the same states.
+   */
+  async #build(scopeId: string): Promise<void> {
+    if (this.#building.has(scopeId)) return;
+    this.#building.add(scopeId);
+    try {
+      const status = await this.backend.scopeStatus(scopeId);
+      const waiting = status.entries.filter((entry) => entry.state === "pending" || entry.state === "failed");
+      for (const entry of waiting) {
+        await this.backend.mark(scopeId, entry.caseId, "building");
+        await this.backend.mark(scopeId, entry.caseId, "ready");
+      }
+      this.#unavailable = undefined;
+    } catch (error) {
+      // Leave whatever entries were not reached as they are; they stay retryable.
+      this.#degrade(error);
+    } finally {
+      this.#building.delete(scopeId);
+    }
+  }
+
+  /** The status of one scope, for the surface that shows progress and offers retry. */
+  async scopeStatus(scopeId: string): Promise<CaseIndexScopeStatus> {
+    if (!this.enabled) {
+      return { scopeId, counts: { pending: 0, building: 0, ready: 0, failed: 0 }, entries: [],
+        unavailable: this.unavailable };
+    }
+    try {
+      const status = await this.backend.scopeStatus(scopeId);
+      return this.#unavailable ? { ...status, unavailable: this.#unavailable } : status;
+    } catch (error) {
+      this.#degrade(error);
+      return { scopeId, counts: { pending: 0, building: 0, ready: 0, failed: 0 }, entries: [],
+        unavailable: this.#unavailable };
+    }
+  }
+
+  /** Try the entries that did not become ready. Never throws. */
+  async retry(scopeId: string): Promise<CaseIndexRetryResult> {
+    const empty: CaseIndexRetryResult = { scopeId, attempted: 0, ready: 0, failed: 0 };
+    if (!this.enabled) return { ...empty, unavailable: this.unavailable };
+    try {
+      await this.#build(scopeId);
+      const status = await this.backend.scopeStatus(scopeId);
+      const attempted = status.counts.pending + status.counts.building + status.counts.failed;
+      return { scopeId, attempted, ready: status.counts.ready, failed: status.counts.failed };
+    } catch (error) {
+      this.#degrade(error);
+      return { ...empty, unavailable: this.#unavailable };
     }
   }
 
