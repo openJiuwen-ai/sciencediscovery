@@ -49,6 +49,7 @@ import { parseAssemblePlatform, assembleDialect, finderAnchorLevel, sitePackages
 import {
   freezeServicesPackagesMismatch, loadServicesPackagesManifest, packagesForBackend, prunePlanForBackend,
 } from "./lib/freeze-services-packages.mjs";
+import { unresolvedRelativeImports } from "../../scripts/lib/payload-relative-imports.mjs";
 
 import { bundleDesktopHyperbot } from "./lib/bundle-hyperbot.mjs";
 
@@ -527,6 +528,9 @@ const copySet = [
     // the backend root — shipping the script without it kills the stack
     // (field bugfix: coworker first-run timeouts traced back to this).
     { src: join(repo, "jiuwen_swarm", "patches"), dest: join(backendOut, "jiuwen_swarm", "patches") },
+    // The API statically imports the shared frontmatter helper, so the
+    // jiuwenswarm payload must carry it even without the Hyperbot profile.
+    { src: join(repo, "config", "hyperbot", "skill-frontmatter.mjs"), dest: join(backendOut, "config", "hyperbot", "skill-frontmatter.mjs") },
   ] : [
     { src: join(repo, "config", "hyperbot"), dest: join(backendOut, "config", "hyperbot") },
   ]),
@@ -1703,6 +1707,9 @@ if (includeSwarm) {
 // before the build is accepted (field history: a missing patch directory
 // killed the stack cold start in a shipped installer).
 const requiredFiles = [
+  // Imported statically by services/api/dist/agent-run/hyperbot-skills.js
+  // for both backends; omitting it makes the API fail at module load.
+  join(backendOut, "config", "hyperbot", "skill-frontmatter.mjs"),
   ...(includeSwarm ? [
     join(jwPayload, ".sciencediscovery-patches.json"),
     // [D3 P3-4 early retirement] jiuwenswarm-start.exe lived in the jw venv;
@@ -1739,6 +1746,14 @@ if (missingRequired.length > 0) {
   fail(`required payload files missing:\n  ${missingRequired.map((p) => relative(out, p)).join("\n  ")}`);
 }
 say(`required-files manifest OK (${requiredFiles.length} entries)`);
+
+// The API loads its module graph before listening, so every relative import
+// emitted into its dist must resolve inside the payload for every backend.
+const unresolvedApiImports = await unresolvedRelativeImports(join(backendOut, "services", "api", "dist"), backendOut);
+if (unresolvedApiImports.length > 0) {
+  fail(`API dist has unresolved relative imports:\n  ${unresolvedApiImports.join("\n  ")}`);
+}
+say("API dist relative imports resolve inside the payload");
 
 // A2b patch-consistency gate: the staged jw tree must pass the verify the
 // installer will run on every cold start, against the patch set being shipped.
