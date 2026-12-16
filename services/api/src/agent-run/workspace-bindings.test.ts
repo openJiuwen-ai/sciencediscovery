@@ -935,6 +935,39 @@ test("an unresponsive remote catalog does not hold the approval card", async () 
   assert.equal(installs.length, 1);
 });
 
+test("a disconnected remote Runner still raises the approval card", async () => {
+  const summaries: string[] = [];
+  const bindings = createWorkspaceExecutionBindings({
+    agentId: "main",
+    executionId: "run-1",
+    permission: {
+      getEpoch: () => ({ id: "epoch-1" }),
+      requirePrivilege: async (input: { summary: string }) => { summaries.push(input.summary); },
+    } as unknown as AgentPermissionRuntime,
+    permissionScopeLabel: "in test",
+    provenanceRecorder: {} as ProvenanceRecorder,
+    remoteTargets: [{
+      hostAlias: "remote", runnerId: "runner-1", workspaceKey: "wk",
+      runnerClient: () => { throw new Error("Remote runner is not connected"); },
+    }],
+    runnerClient: new Proxy({} as RunnerClient, { get() { throw new Error("must not call local Runner"); } }),
+    scientificEnvironments: [],
+    sessionId: "session-1",
+    store: {
+      assertSessionAllowsRunner() {}, assertSessionWritable() {},
+      getEnvironmentSourceSettings: () => ({ condaSource: "tsinghua", pipSource: "ustc" }),
+      replaceScientificEnvironmentCatalog: async () => undefined,
+    } as unknown as SessionStore,
+    workspaceRoot: "/workspace",
+  });
+
+  await assert.rejects(
+    bindings.environmentManagement!.install("env", { manager: "pip", packages: ["six"] }, undefined, "runner-1"),
+    /not connected/,
+  );
+  assert.equal(summaries.length, 1);
+});
+
 test("scientific executions forward the current outbound route and omit it for no-network epochs", async () => {
   const executed: Array<Record<string, unknown>> = [];
   const epoch = { id: "epoch-1" };

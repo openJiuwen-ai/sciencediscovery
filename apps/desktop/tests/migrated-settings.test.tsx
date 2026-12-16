@@ -829,7 +829,7 @@ test("a failed external install shows the package manager reason in the red erro
     currentRevisionId: "external-rev-1",
     external: {
       architecture: "arm64", inputPath: "/tmp/sd-ext-venv", installAuthorized: true,
-      installAudit: [{ after: [], at: "2026-01-01T00:00:00Z", before: [{ name: "numpy", version: "2.0.0" }], error: failure, packages: ["missing==9.9.9"] }],
+      installAudit: [{ after: [], at: new Date(Date.now() + 1_000).toISOString(), before: [{ name: "numpy", version: "2.0.0" }], error: failure, packages: ["missing==9.9.9"] }],
       interpreterPath: "/tmp/sd-ext-venv/bin/python", platform: "macos", prefixPath: "/tmp/sd-ext-venv",
       provenanceId: "provenance", pythonVersion: "3.12.15",
       validation: { checkedAt: "", packages: [{ name: "numpy", version: "2.0.0" }], status: "valid" },
@@ -861,6 +861,47 @@ test("a failed external install shows the package manager reason in the red erro
     assert.ok(!card.includes("ERROR: Could not find a version"));
     assert.ok(card.includes("[url]"));
     assert.ok(!card.includes("user:secret"));
+  } finally { await close(view); }
+});
+
+test("a failed install does not append a previous attempt's audit reason", async () => {
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "arm64", inputPath: "/tmp/sd-ext-venv", installAuthorized: true,
+      installAudit: [{
+        after: [], at: "2020-01-01T00:00:00Z", before: [{ name: "numpy", version: "2.0.0" }],
+        error: "ERROR: No matching distribution found for previous==1.0.0", packages: ["previous==1.0.0"],
+      }],
+      interpreterPath: "/tmp/sd-ext-venv/bin/python", platform: "macos", prefixPath: "/tmp/sd-ext-venv",
+      provenanceId: "provenance", pythonVersion: "3.12.15",
+      validation: { checkedAt: "", packages: [{ name: "numpy", version: "2.0.0" }], status: "valid" },
+    },
+    kind: "external",
+  };
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return setup;
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("/install")) throw new Error("Local wheel paths require an Agent Session workspace");
+    if (call.path.endsWith("/environments")) return [external];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    await act(async () => { handler(button(view, "venv"), "onClick"); });
+    await act(async () => {
+      handler(view.root.findByProps({ "aria-label": `venv · ${text.packages}` }), "onChange", { target: { value: "missing==9.9.9" } });
+    });
+    await act(async () => {
+      const form = view.root.findAllByType("form").at(-1); assert.ok(form);
+      await handler(form, "onSubmit", { preventDefault() {} });
+    });
+    const card = markup(view);
+    assert.ok(card.includes("Local wheel paths require an Agent Session workspace"));
+    assert.ok(!card.includes("previous==1.0.0"));
   } finally { await close(view); }
 });
 

@@ -193,9 +193,10 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
           {selected.kind === "task" ?
             <InstallPackages key={selected.id} environment={selected} disabled={disabled}
               onInstall={async (manager, packages) => run(async () => {
+                const startedAt = Date.now();
                 try { await api.install(selected.id, { manager, packages }); }
                 catch (error) {
-                  const reason = await installFailureReason(api, selected.id);
+                  const reason = await installFailureReason(api, selected.id, startedAt, packages);
                   const message = error instanceof Error ? error.message : String(error);
                   throw new Error(reason ? `${message} ${reason}` : message);
                 }
@@ -211,9 +212,10 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
             {external.external?.installAuthorized ? <InstallPackages key={selected.id} environment={external} disabled={disabled}
               managers={["pip"]} initialManager="pip"
               onInstall={async (_manager, packages) => run(async () => {
+                const startedAt = Date.now();
                 try { await api.install(selected.id, { manager: "pip", packages }); }
                 catch (error) {
-                  const reason = await installFailureReason(api, selected.id);
+                  const reason = await installFailureReason(api, selected.id, startedAt, packages);
                   const message = error instanceof Error ? error.message : String(error);
                   throw new Error(reason ? `${message} ${reason}` : message);
                 }
@@ -247,10 +249,20 @@ export function installFailureDetail(error: string): string | undefined {
 async function installFailureReason(
   api: ReturnType<typeof runnerEnvironmentApi>,
   environmentId: string,
+  startedAt: number,
+  packages: string[],
 ): Promise<string | undefined> {
   const environments = await api.list().catch(() => [] as Environment[]);
-  const error = environments.find(item => item.id === environmentId)?.external?.installAudit?.at(-1)?.error;
-  return error ? installFailureDetail(error) : undefined;
+  const entry = environments.find(item => item.id === environmentId)?.external?.installAudit?.at(-1);
+  if (!entry?.error) return undefined;
+  // A failure before the package manager runs leaves the previous entry as the
+  // latest one; only a fresh entry (and one for the same packages) belongs to
+  // this attempt.
+  const at = Date.parse(entry.at);
+  if (!Number.isFinite(at) || at < startedAt - 1_000) return undefined;
+  const requested = packages.map(value => value.trim()).filter(Boolean);
+  if (requested.length && !requested.every(value => entry.packages.includes(value))) return undefined;
+  return installFailureDetail(entry.error);
 }
 
 function ExternalDetails({ environment, busy, onAuthorize }: { environment: Environment; busy: boolean; onAuthorize: (authorized: boolean) => Promise<boolean> }) {
