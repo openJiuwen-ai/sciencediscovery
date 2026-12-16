@@ -87,6 +87,65 @@ test("managed packages are staged from the catalog and follow revision and switc
     review: { currentRevision: 2 },
   });
   assert.deepEqual(source({}).map(({ name }) => name), ["review"]);
+
+  // An oversized document is split and gets a generated header whose
+  // description falls back to the name, matching the API listing.
+  await writePackage(managedRoot, "legacy-split", 1, `---\nname: legacy-split\n---\n\n${"x".repeat(8_000)}\n`);
+  await writeCatalog(managedRoot, {
+    broken: { currentRevision: 1 },
+    "legacy-split": { currentRevision: 1 },
+    review: { currentRevision: 2 },
+  });
+  const split = source({}).find(({ name }) => name === "legacy-split");
+  assert.ok(split, "an oversized managed package with a legacy header is still staged");
+  assert.match(split.file.href, /\/managed\/legacy-split\/1\/SKILL\.md$/);
+});
+
+test("recreating a deleted package at the same revision is picked up on the next lookup", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-managed-recreate-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const managedRoot = join(root, "skills");
+  const cacheDir = join(root, "cache");
+  await mkdir(managedRoot, { recursive: true });
+  await mkdir(cacheDir, { recursive: true });
+  const source = managedSkillSource({ grants, cacheDir, managedSkillsRoot: managedRoot });
+
+  // A broken rev 1 is looked up once, so the failure is cached.
+  await writePackage(managedRoot, "reborn", 1, "---\nname: reborn\n---\n\nNo description.\n");
+  await writeCatalog(managedRoot, { reborn: { currentRevision: 1 } });
+  assert.deepEqual(source({}), []);
+
+  // Deleting the skill removes its directory and catalog entry; creating a
+  // valid package with the same id starts at revision 1 again.
+  await rm(join(managedRoot, "reborn"), { recursive: true, force: true });
+  await writeCatalog(managedRoot, {});
+  assert.deepEqual(source({}), []);
+  await writePackage(managedRoot, "reborn", 1, "---\nname: reborn\ndescription: Reborn\n---\n\nFresh.\n");
+  await writeCatalog(managedRoot, { reborn: { currentRevision: 1 } });
+  assert.deepEqual(source({}).map(({ name }) => name), ["reborn"]);
+
+  // The same revision recreated with a different resource list is re-staged
+  // instead of serving the cached document.
+  await writePackage(managedRoot, "reborn", 1, "---\nname: reborn\ndescription: Reborn\n---\n\nFresh.\n",
+    { "references/extra.md": "extra\n" });
+  assert.deepEqual(source({})[0].resources.map(({ path }) => path), ["references/extra.md"]);
+  await rm(join(managedRoot, "reborn"), { recursive: true, force: true });
+  await writePackage(managedRoot, "reborn", 1, "---\nname: reborn\ndescription: Reborn\n---\n\nFresh.\n");
+  assert.deepEqual(source({})[0].resources, []);
+});
+
+test("a managed package with more files than the catalog accepts is skipped", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-managed-many-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const managedRoot = join(root, "skills");
+  const cacheDir = join(root, "cache");
+  await mkdir(cacheDir, { recursive: true });
+  const resources = {};
+  for (let index = 0; index < 501; index += 1) resources[`references/file-${index}.md`] = "x";
+  await writePackage(managedRoot, "crowded", 1, "---\nname: crowded\ndescription: Crowded\n---\n\nBody.\n", resources);
+  await writeCatalog(managedRoot, { crowded: { currentRevision: 1 } });
+  const source = managedSkillSource({ grants, cacheDir, managedSkillsRoot: managedRoot });
+  assert.deepEqual(source({}), []);
 });
 
 test("a managed source merges into the switched catalog without shadowing bundled skills", async (t) => {

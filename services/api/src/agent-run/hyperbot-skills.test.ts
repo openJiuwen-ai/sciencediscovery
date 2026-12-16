@@ -14,13 +14,13 @@
 
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 
-import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { closeApiServer, createApiServer } from "./http/index.js";
-import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
-import type { ServerConfig } from "./bootstrap/config.js";
+import { createTest } from "../../../../test/support/tagged/compat.mjs";
+import { closeApiServer, createApiServer } from "../http/index.js";
+import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
+import type { ServerConfig } from "../bootstrap/config.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 const authorization = { authorization: "Bearer test-token" };
@@ -55,7 +55,7 @@ function testConfig(dataDir: string): ServerConfig {
 async function temporaryRepository(): Promise<string> {
   const root = resolve(process.cwd(), ".tmp", "hyperbot-skills-api");
   await mkdir(root, { recursive: true });
-  const repository = await mkdtemp(root);
+  const repository = await mkdtemp(join(root, "repo-"));
   for (const [name, description] of [
     ["literature-searcher", "Search the literature for evidence."],
     ["report-writer", "Write a report from verified results."],
@@ -220,12 +220,19 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
     await writeFile(resolve(packageRoot, "SKILL.md"), markdown);
   };
   await writeManaged("review", "---\nname: review\ndescription: Review a draft\n---\n\nReview the draft.\n");
-  // Hyperbot's catalog rules reject an empty description; the package stays in
-  // the catalog but must not be offered as a switchable skill.
+  // Hyperbot's catalog rules reject an empty description on a short document;
+  // the package stays in the catalog but must not be offered as a switchable skill.
   await writeManaged("broken", "---\nname: broken\n---\n\nNo description.\n");
+  // An oversized document is split by Hyperbot and gets a generated header
+  // whose description falls back to the name, so it stays switchable.
+  await writeManaged("legacy-split", `---\nname: legacy-split\n---\n\n${"x".repeat(8_000)}\n`);
   await writeFile(resolve(dataDir, "skills", "catalog.json"), JSON.stringify({
     schemaVersion: 1,
-    managed: { broken: { currentRevision: 1 }, review: { currentRevision: 1 } },
+    managed: {
+      broken: { currentRevision: 1 },
+      "legacy-split": { currentRevision: 1 },
+      review: { currentRevision: 1 },
+    },
   }));
   const { origin } = await startApi(context, repository);
 
@@ -241,6 +248,13 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
     source: "sciencediscovery",
   });
   assert.equal(answer.skills.some((skill) => skill.name === "broken"), false);
+  assert.deepEqual(answer.skills.find((skill) => skill.name === "legacy-split"), {
+    name: "legacy-split",
+    skillId: "legacy-split",
+    description: "legacy-split",
+    enabled: true,
+    source: "sciencediscovery",
+  });
 
   const statePath = resolve(dataDir, "hyperbot", "skills-state.json");
   const disabled = await fetch(`${origin}/api/jiuwenswarm/skills-by-id/review`, {
@@ -276,6 +290,13 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
     body: JSON.stringify({ enabled: false }),
   });
   assert.equal(rejected.status, 404);
+
+  // Deleting a disabled managed package clears its switch state so a future
+  // package with the same id does not inherit "disabled".
+  assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), { version: 1, disabled: ["review"] });
+  const deleted = await fetch(`${origin}/api/skills/review`, { method: "DELETE", headers: authorization });
+  assert.equal(deleted.status, 200, await deleted.clone().text());
+  assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), { version: 1, disabled: [] });
 });
 
 test("native backend keeps reporting no backend skill list", async (context) => {

@@ -47,10 +47,12 @@ import { handleHyperbotSearchGateway } from "./hyperbot-search.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, setJiuwenSwarmLanguage, setJiuwenSwarmSkillEnabled, setJiuwenSwarmSkillsEnabled } from "../agent-run/jiuwenswarm-skills.js";
 import {
   HyperbotSkillNotFoundError,
+  forgetHyperbotSkillSwitch,
   hyperbotSkillsRoot,
   hyperbotSkillsStatePath,
   listHyperbotSkills,
   setHyperbotSkillEnabled as setHyperbotSkillEnabledByName,
+  setHyperbotSkillSwitches,
   switchHyperbotSkills,
 } from "../agent-run/hyperbot-skills.js";
 import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-settings.js";
@@ -2591,7 +2593,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // because the by-name route below is one path segment wide and a skill may
       // itself be named `state`.
       if (url.pathname === "/api/jiuwenswarm/skills-batch" && request.method === "PUT") {
-        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched only when JiuwenSwarm or Hyperbot is the agent backend");
         const body = await readJson<{ enabled?: unknown; targets?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         if (!Array.isArray(body.targets) || body.targets.length > 1000) {
@@ -2643,7 +2645,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       const jiuwenSwarmSkillMatch = url.pathname.match(/^\/api\/jiuwenswarm\/skills\/([^/]+)$/);
       if (jiuwenSwarmSkillMatch && request.method === "PUT") {
-        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched only when JiuwenSwarm or Hyperbot is the agent backend");
         const body = await readJson<{ enabled?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         const name = decodePathParam(jiuwenSwarmSkillMatch[1]!, "name");
@@ -2666,7 +2668,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       const jiuwenSwarmSkillByIdMatch = url.pathname.match(/^\/api\/jiuwenswarm\/skills-by-id\/([^/]+)$/);
       if (jiuwenSwarmSkillByIdMatch && request.method === "PUT") {
-        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched only when JiuwenSwarm or Hyperbot is the agent backend");
         const body = await readJson<{ enabled?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         const skillId = decodePathParam(jiuwenSwarmSkillByIdMatch[1]!, "skillId");
@@ -2684,10 +2686,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           throw new ApiStatusError(404, error instanceof Error ? error.message : String(error));
         }
         if (!jiuwenSwarm) {
-          const skills = await listHyperbotSkills(hyperbotSkillsOptions());
+          const options = hyperbotSkillsOptions();
+          const skills = await listHyperbotSkills(options);
           const existing = skills.find((skill) => skill.skillId === skillId);
           if (!existing) throw new ApiStatusError(404, `Skill not found: ${skillId}`);
-          await setHyperbotSkillEnabledByName({ ...hyperbotSkillsOptions(), enabled: body.enabled, name: existing.name });
+          await setHyperbotSkillSwitches(options.statePath, [{ name: existing.name, enabled: body.enabled }]);
           sendJson(response, 200, { enabled: body.enabled, name: existing.name, skillId });
           return;
         }
@@ -3469,6 +3472,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
         await skillCatalog.delete(skillId);
         store.setAvailableSkillIds(skillCatalog.ids());
+        // A deleted package id starts again at revision 1 if recreated; do not
+        // let a new package inherit the old one's disabled switch.
+        await forgetHyperbotSkillSwitch(hyperbotSkillsStatePath(config.dataDir), skillId);
         sendJson(response, 200, { deleted: skillId });
         return;
       }
