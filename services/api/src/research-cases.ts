@@ -265,6 +265,25 @@ export async function indexResearchCase(store: SessionStore, index: CaseIndexSer
     text: caseIndexText(card) }]);
 }
 
+/**
+ * Index a case just saved, reading its text back from the record.
+ *
+ * The record is re-read instead of threading the fields through every caller, so
+ * the indexed text is the text a later recall would compare against — an index
+ * built from different text than the keyword path uses would disagree with it.
+ */
+async function indexResearchCaseForVersion(store: SessionStore, cas: CasStore, index: CaseIndexService | undefined,
+  sessionId: string, saved: Publication): Promise<void> {
+  if (!index?.enabled) return;
+  try {
+    const card = await readCase(store, cas, sessionId, saved.version);
+    if (!card) return;
+    await indexResearchCase(store, index, sessionId, card);
+  } catch {
+    // Nothing about a derived entry may surface as a save failure.
+  }
+}
+
 export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId: string, runId: string,
   emit: (event: Publication & { type: "artifact.upserted" }) => void | Promise<void>,
   index?: CaseIndexService): AgentTool[] {
@@ -274,6 +293,10 @@ export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId:
     execute: async (_id, input) => {
       const result = await saveResearchCase(store, cas, sessionId, input, runId);
       await emit({ type: "artifact.upserted", ...result });
+      // The case is durable before this runs, and the index is derived data, so a
+      // slow or failing index must never delay or fail the save the model just
+      // made. A missed entry is restored by the next rebuild.
+      await indexResearchCaseForVersion(store, cas, index, sessionId, result);
       const details = { caseId: result.version.content.hash, artifactId: result.artifact.id, versionId: result.version.id };
       return { content: [{ type: "text", text: JSON.stringify(details) }], details };
     },

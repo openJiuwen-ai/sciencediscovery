@@ -109,6 +109,12 @@ export interface ServerConfig {
      *  Absent means available. */
     available?: boolean;
   };
+  /** Research-case index. Off means recall stays on its keyword path only; the
+   *  switch may also come from the environment for a deployment that has no UI
+   *  for it yet. */
+  caseIndex?: {
+    enabled: boolean;
+  };
   /** Evolve search sidecar (services/evolve, Python FastAPI, loopback). It
    *  holds no business state and never receives a model key, so there is
    *  nothing here but where to reach it and the shared loopback token. */
@@ -273,6 +279,11 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       internalToken: env.SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN?.trim() || "sciencediscovery-memory-graph-local",
       neo4jPassword: env.SCIENCE_AGENT_MEMORY_GRAPH_NEO4J_PASSWORD?.trim() || undefined,
       available: env.SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE?.trim() !== "0",
+    },
+    // Off by default: the index is an addition to recall, and a deployment that
+    // never enables it must behave exactly as before.
+    caseIndex: {
+      enabled: env.SCIENCE_AGENT_CASE_INDEX_ENABLED?.trim() === "1",
     },
     evolve: {
       controlUrl: env.SCIENCE_AGENT_EVOLVE_CONTROL_URL?.trim(),

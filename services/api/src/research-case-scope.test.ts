@@ -30,7 +30,7 @@ import { resolve } from "node:path";
 import { CasStore } from "@sciencediscovery/cas";
 import type { ResearchSnapshot, ScientificArtifact } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { evidenceSignature, recallCases, researchScopeId, saveResearchCase } from "./research-cases.js";
+import { evidenceSignature, recallCases, researchCaseTools, researchScopeId, saveResearchCase } from "./research-cases.js";
 import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "./research-case-index.js";
 import { SessionStore } from "./store.js";
 
@@ -379,6 +379,44 @@ test("the index narrows recall and its absence never hides a case", async () => 
     await leaking.index([{ scopeId: researchScopeId(store, foreign.id)!, caseId: saved.version.content.hash,
       evidenceSignature: "sig", text: "清洗" }]);
     assert.equal((await recallCases(store, cas, foreign.id, { query: "清洗" }, leaking)).total, 0);
+  } finally {
+    await settle(context);
+    context.store.close();
+    await rm(context.root, { recursive: true, force: true });
+  }
+});
+
+test("saving a case indexes it, and a broken index still lets the save through", async () => {
+  const context = await fixture();
+  try {
+    const { store, cas, project } = context;
+    const source = await store.createSession(project.id, "source", {}, {}, { allowUnconfiguredModel: true });
+    const evidence = await publish(context, source.id, "value\n10");
+    const scopeId = researchScopeId(store, source.id)!;
+
+    // The save tool indexes what it just wrote.
+    const index = new CaseIndexService(new FileCaseIndex(context.root));
+    const tools = researchCaseTools(store, cas, source.id, "run-1", () => {}, index);
+    const save = tools.find((tool) => tool.name === "save_research_case")!;
+    const result = await save.execute("save-1", caseInput(evidence.versionId));
+    const caseId = (result.details as { caseId: string }).caseId;
+    assert.equal(await new FileCaseIndex(context.root).state(scopeId, caseId), "ready");
+
+    // A recall with the index loaded now sees the marker.
+    const withIndex = await recallCases(store, cas, source.id, { query: "清洗" }, index);
+    assert.equal((withIndex.hits[0] as { indexed?: boolean }).indexed, true);
+
+    // A backend that fails on every write must not fail the save.
+    const broken = new CaseIndexService(new FileCaseIndex(resolve(context.root, "broken")));
+    broken.backend.put = async () => { throw new Error("disk full"); };
+    const brokenTools = researchCaseTools(store, cas, source.id, "run-2", () => {}, broken);
+    const second = await publish(context, source.id, "value\n11");
+    const savedWhileBroken = await brokenTools.find((tool) => tool.name === "save_research_case")!
+      .execute("save-2", { ...caseInput(second.versionId), goal: "另一条观察" });
+    assert.ok((savedWhileBroken.details as { caseId: string }).caseId);
+    // It is saved and findable by keyword, which is the whole contract.
+    assert.equal((await recallCases(store, cas, source.id, { query: "另一条观察" }, broken)).total, 1);
+    assert.equal(broken.unavailable, "disk full");
   } finally {
     await settle(context);
     context.store.close();
