@@ -60,6 +60,8 @@
 #   SD_SMOKE_NO_CHAT=1    skip the first-chat send (mock/validation runs
 #                         against an .app that cannot serve the chain; the
 #                         ⑤ rows then report the no-chat exemption)
+#   SD_SMOKE_NO_LATER_CHAT=1  send the first chat only — no second message,
+#                         so the ⑤b later-chat rows report "not measured"
 #   SD_SMOKE_SKIP_LOCK=1  bypass the single-instance preflight (mock/
 #                         validation runs against a developer's live
 #                         instance only; CI runners never need it)
@@ -610,57 +612,71 @@ send_first_chat() {
   chat_budget_s=$(( chat_budget_ms / 1000 ))
   chat_rounds=$(( chat_budget_ms / 2000 ))
   step "first chat: session=$session_id model=$model_id mock=127.0.0.1:$MOCK_PORT (budget ${chat_budget_s}s)"
+  if ! send_chat_message first-chat 'smoke first chat' "$api_origin" "$token" "$session_id" "$chat_budget_s" "$chat_rounds"; then
+    kill "$MOCK_PID" 2>/dev/null || true
+    return 1
+  fi
+  # --- the LATER chat (SD-PERF-⑤b) --------------------------------------------
+  # The owner asked for a duration case for a later chat next to the first one
+  # (12-16: 「首对话加个后续对话的时长用例？」). Same session, same mock, sent
+  # only after the first chat has COMPLETED — never concurrently, or the two
+  # runs would interleave in api.log and neither window could be cut cleanly.
+  #
+  # Its failure does NOT fail the smoke: the first chat is the measurement the
+  # gate has always judged, and a later-chat fault must not take it down. The
+  # gate judges the later chat from whatever reached the log; a missing window
+  # reports "not measured", never a number.
+  if [ "${SD_SMOKE_NO_LATER_CHAT:-0}" != "1" ]; then
+    step "later chat: same session $session_id (the data dir's 2nd chat)"
+    if ! send_chat_message later-chat 'smoke later chat' "$api_origin" "$token" "$session_id" "$chat_budget_s" "$chat_rounds"; then
+      printf '[perf-smoke] WARN: the later chat did not complete — ⑤b will report not measured (the first chat above is unaffected)\n' >&2
+    fi
+  fi
+  kill "$MOCK_PID" 2>/dev/null || true
+  return 0
+}
+
+# send_chat_message <label> <text> <api_origin> <token> <session_id> <budget_s> <rounds>
+# Send ONE chat message on an already-prepared session and wait for the run to
+# reach a terminal status. Shared by the first chat and the later chat so the
+# two can never differ in how they wait or in how they read the outcome. The
+# SSE stream lands in <SMOKE_DIR>/<label>-sse.log. Returns non-zero unless the
+# run reached a terminal COMPLETED status (F34/F40: the drain's exit is not a
+# verdict).
+send_chat_message() {
+  local label="$1" text="$2" api_origin="$3" token="$4" session_id="$5" chat_budget_s="$6" chat_rounds="$7"
+  local sse_log="$SMOKE_DIR/$label-sse.log"
   curl -sN --max-time "$chat_budget_s" -X POST "$api_origin/api/sessions/$session_id/messages" \
     -H "Authorization: Bearer $token" -H 'content-type: application/json' \
-    -d '{"content":"smoke first chat"}' > "$SMOKE_DIR/first-chat-sse.log" 2>&1 || true
-  kill "$MOCK_PID" 2>/dev/null || true
-  # the run's terminal status is the strongest done signal; api.log
-  # quietness is the fallback. Bounded by the SAME chat budget above.
-  # F40: the terminal set matches the schema's own RunStatus terminal
-  # values (packages/schema/src/session.ts: interrupted is a real terminal
-  # status), and both the JSON shape ("status":"failed") and the bare event
-  # name (run.failed) are accepted — the old pattern missed `interrupted`
-  # and the bare names, so a run that ended either way was reported as
-  # "stalled" instead of the terminal status it actually reached.
-  # F12: the previous "precise" alternative was
-  #   '"type":"run.status".*"status":"completed"'
-  # and it could NEVER match. The api serialises the event object directly
-  # (services/api/src/runs/index.ts `writeSse` → JSON.stringify(event)), and
-  # the terminal frame is built as { run, status, type } — so the bytes are
-  # {"run":…,"status":"completed","type":"run.status"} and `type` follows
-  # `status`, the opposite of what the pattern assumed. The precise branch was
-  # dead code; every pass this smoke ever reported came from the bare
-  # `"status":"completed"`, which any tool-trace frame may also satisfy.
+    -d "{\"content\":\"$text\"}" > "$sse_log" 2>&1 || true
+  # The run's terminal status is the strongest done signal. Key order in the
+  # serialised frame is an implementation detail, so both orders are accepted
+  # as alternatives ON ONE LINE (each SSE event is one `data: {json}` line);
+  # two independent greps over the whole file would let a tool frame carrying
+  # "status":"completed" plus a run.status frame carrying "running" satisfy
+  # both on different lines — the exact false green this shape removes. The
+  # bare event-type forms are anchored to the serialised key so a frame
+  # merely quoting the name cannot match (F12 / F40 / R-C19).
   #
-  # Key order is an implementation detail, so the fix must not depend on it.
-  # The two halves must hold on the SAME line (each SSE event is one
-  # `data: {json}` line), which is what `grep -q` gives — but a single
-  # ordered `.*` cannot, and two independent greps over the whole file do
-  # NOT either: a tool frame carrying "status":"completed" plus a run.status
-  # frame carrying "running" satisfied both on DIFFERENT lines, which is the
-  # exact false green this repair exists to remove. The order-independent
-  # form is simply BOTH orders as alternatives, both on one line:
+  # The names `chat_done_re` / `chat_dead_re` / `chat_is_done` / `chat_is_dead`
+  # are load-bearing: test/perf-smoke-terminal.test.mjs reads the patterns out
+  # of this file by name so its assertions follow the implementation rather
+  # than a copy that could drift.
   #
-  # R-C19: the third alternative used to be the bare substring `run\.completed`
-  # (and `run\.(failed|cancelled|interrupted)` for dead). A bare substring is
-  # satisfied by ANY frame whose text mentions the name — measured on this
-  # branch, a tool trace of
-  #   {"tool":{"output":"saw type run.completed earlier"},"type":"tool.result"}
-  # matched it, so a run still thinking could be read as finished. The bare
-  # form is kept — `run.completed` and `run.cancelled` are real terminal EVENT
-  # TYPES here (services/api/src/runs/index.ts), not a `status` value, and
-  # dropping them would miss genuine failures, which is worse than a false
-  # green — but it is now anchored to the serialised key: `"type":"run…"`.
-  # JSON.stringify escapes a nested copy as \"type\":\"run.completed\", so a
-  # frame merely quoting the name no longer matches while a real terminal
-  # frame still does.
+  # F40: the terminal set matches the schema's own RunStatus terminal values
+  # (packages/schema/src/session.ts: interrupted is a real terminal status),
+  # and both the JSON shape ("status":"failed") and the bare event name
+  # (run.failed) are accepted.
   chat_done_re='"type":"run\.status".*"status":"completed"\|"status":"completed".*"type":"run\.status"\|"type":"run\.completed"'
   chat_dead_re='"type":"run\.status".*"status":"\(failed\|cancelled\|interrupted\)"\|"status":"\(failed\|cancelled\|interrupted\)".*"type":"run\.status"\|"type":"run\.\(failed\|cancelled\|interrupted\)"'
-  chat_is_done() { grep -q "$chat_done_re" "$SMOKE_DIR/first-chat-sse.log" 2>/dev/null; }
-  chat_is_dead() { grep -q "$chat_dead_re" "$SMOKE_DIR/first-chat-sse.log" 2>/dev/null; }
-  for _ in $(seq 1 "$chat_rounds"); do
-    chat_is_done && break
-    chat_is_dead && break
+  # $1 = the SSE log to read. A local variable cannot be seen by a shell
+  # function, so the stream file is passed in rather than closed over.
+  chat_is_done() { grep -q "$chat_done_re" "$1" 2>/dev/null; }
+  chat_is_dead() { grep -q "$chat_dead_re" "$1" 2>/dev/null; }
+  local i
+  for i in $(seq 1 "$chat_rounds"); do
+    chat_is_done "$sse_log" && break
+    chat_is_dead "$sse_log" && break
     kill -0 "$APP_PID" 2>/dev/null || break
     sleep 2
   done
@@ -668,15 +684,15 @@ send_first_chat() {
   # was cancelled, or never reached a terminal status within the budget is
   # a fixture-side (or product) failure the ⑤ pairs would misread as hangs.
   # Consult the terminal status and name the failure explicitly.
-  if chat_is_dead; then
-    printf '[perf-smoke] first chat run reached a FAILED/CANCELLED/INTERRUPTED terminal status (sse log: %s) — the ⑤ chain broke mid-run, not a segment hang\n' "$SMOKE_DIR/first-chat-sse.log" >&2
+  if chat_is_dead "$sse_log"; then
+    printf '[perf-smoke] %s run reached a FAILED/CANCELLED/INTERRUPTED terminal status (sse log: %s) — the ⑤ chain broke mid-run, not a segment hang\n' "$label" "$sse_log" >&2
     return 1
   fi
-  if ! chat_is_done; then
-    printf '[perf-smoke] first chat run never reached a terminal status within the chat budget (%ss, sse log: %s) — the run stalled\n' "$chat_budget_s" "$SMOKE_DIR/first-chat-sse.log" >&2
+  if ! chat_is_done "$sse_log"; then
+    printf '[perf-smoke] %s run never reached a terminal status within the chat budget (%ss, sse log: %s) — the run stalled\n' "$label" "$chat_budget_s" "$sse_log" >&2
     return 1
   fi
-  printf '[perf-smoke] first chat drained (budget %ss, sse log: %s)\n' "$chat_budget_s" "$SMOKE_DIR/first-chat-sse.log" >&2
+  printf '[perf-smoke] %s drained (budget %ss, sse log: %s)\n' "$label" "$chat_budget_s" "$sse_log" >&2
   return 0
 }
 

@@ -7,10 +7,15 @@
 #   `[perf] module-load` line starts each session. Linux ships a single
 #   executable with no GUI shell: there is no shell.log, no module-load, and
 #   no `[perf] HEALTH-200` line to read the API origin off. What Linux DOES
+#   What Linux DOES
 #   have is the api domain — services/api writes the eight segments plus the
 #   run-end marker to <dataDir>/logs/api.log at the default `info` level,
 #   platform-agnostically. So this smoke drives one chat and hands api.log to
 #   perf-api-gate.mjs.
+#
+#   ⑤ ALSO NEEDS serve.log, which is a second file for one metric: the model
+#   records are a console.info, so they inherit the launcher's inherited stdio
+#   rather than the operational logger. `--model-log` is how they arrive.
 #
 # WHAT IS DELIBERATELY NOT HERE
 #   No launch-budget judging (③ first init / ④ warm start). The launcher
@@ -41,6 +46,8 @@
 #   SD_SMOKE_KEEP=1       keep the throwaway dirs for debugging (paths printed
 #                         on exit; default: wiped)
 #   SD_SMOKE_NO_CHAT=1    skip the first-chat send (launch-only smoke)
+#   SD_SMOKE_NO_LATER_CHAT=1  send the first chat only — no second message,
+#                         so the ⑤b later-chat rows report "not measured"
 #   SD_PERF_MACHINE       machine tag handed to the gate (default from the
 #                         binary's architecture)
 #   SD_PERF_JSON_DIR      the gate files perf-5-first-chat-linux.json here
@@ -269,22 +276,6 @@ CHAT_BUDGET_S=$(( CHAT_BUDGET_MS / 1000 ))
 CHAT_ROUNDS=$(( CHAT_BUDGET_MS / 2000 ))
 
 step "first chat: session=$SESSION_ID model=$MODEL_ID mock=127.0.0.1:$MOCK_PORT (budget ${CHAT_BUDGET_S}s)"
-# curl's stderr goes to its OWN file, not into the SSE stream. The handler
-# ends the response itself once the run reaches a terminal state
-# (streamStoredRunEvents is called with closeOnTerminal true at
-# services/api/src/runs/index.ts), so a healthy run returns well inside
-# --max-time: on run 48532828012 the first-chat window measured 4503ms on
-# x64 and 6038ms on arm64, against a 180000ms ceiling. --max-time is the
-# BACKSTOP for a run that never terminates, not the normal way this
-# returns. Either way curl's "Operation timed out" text must not be mixed
-# into the very log the terminal-status patterns below read, nor land on
-# the job log as if something broke. Splitting them keeps the stream pure
-# for the greps while the diagnostic text stays available for debugging.
-curl -sN --max-time "$CHAT_BUDGET_S" -X POST "$API_ORIGIN/api/sessions/$SESSION_ID/messages" \
-  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"content":"smoke first chat"}' > "$SSE_LOG" 2> "$CURL_LOG" || true
-kill "$MOCK_PID" 2>/dev/null || true
-MOCK_PID=""
 
 # The run's terminal status is the strongest done signal. Key order in the
 # serialised frame is an implementation detail, so both orders are accepted as
@@ -296,29 +287,18 @@ MOCK_PID=""
 # quoting the name cannot match.
 DONE_RE='"type":"run\.status".*"status":"completed"\|"status":"completed".*"type":"run\.status"\|"type":"run\.completed"'
 DEAD_RE='"type":"run\.status".*"status":"\(failed\|cancelled\|interrupted\)"\|"status":"\(failed\|cancelled\|interrupted\)".*"type":"run\.status"\|"type":"run\.\(failed\|cancelled\|interrupted\)"'
-for _ in $(seq 1 "$CHAT_ROUNDS"); do
-  grep -q "$DONE_RE" "$SSE_LOG" 2>/dev/null && break
-  grep -q "$DEAD_RE" "$SSE_LOG" 2>/dev/null && break
-  kill -0 "$APP_PID" 2>/dev/null || break
-  sleep 2
-done
 
-# The drain loop's exit is NOT a verdict: a run that failed, was cancelled, or
-# never reached a terminal status would have its ⑤ pairs misread as hangs.
-#
-# Both failure branches dump the evidence into the JOB LOG before exiting. The
-# smoke dir is wiped on exit unless SD_SMOKE_KEEP=1, so a message naming only
-# the path left nothing to read — and this exact branch is the one a reader
-# needs most: the run reached a terminal status in a few hundred milliseconds,
-# which is never a hang and always needs the frames to say why. Printing the
-# frames costs a few KB and turns a red job into a diagnosable one.
+# A failed chat dumps the evidence into the JOB LOG. The smoke dir is wiped on
+# exit unless SD_SMOKE_KEEP=1, so a message naming only the path would leave
+# nothing to read — and this exact branch is the one a reader needs most: the
+# run reached a terminal status in a few hundred milliseconds, which is never
+# a hang and always needs the frames to say why.
 dump_chat_evidence() {
   # `>&2` BEFORE `2>/dev/null`, not after. Redirections apply left to right:
   # written the other way round, `>&2` points stdout at a stderr that has
   # ALREADY been sent to /dev/null, so every line lands in the void and the
-  # dump prints its three headers with nothing under them — which is exactly
-  # what the first run with this function did. The headers made the gap look
-  # like empty files rather than a redirection bug.
+  # dump prints its four headers with nothing under them. The headers then
+  # make the gap look like empty files rather than a redirection bug.
   step "--- sse frames (last 40) ---"
   tail -40 "$SSE_LOG" >&2 2>/dev/null || true
   step "--- serve log tail (last 60) ---"
@@ -328,17 +308,73 @@ dump_chat_evidence() {
   step "--- curl diagnostics ---"
   cat "$CURL_LOG" >&2 2>/dev/null || true
 }
-if grep -q "$DEAD_RE" "$SSE_LOG" 2>/dev/null; then
-  step "first chat reached a FAILED/CANCELLED/INTERRUPTED terminal status — the ⑤ chain broke mid-run, not a segment hang"
-  dump_chat_evidence
+
+# send_chat_message <label> <text>
+# Send ONE chat message on the already-prepared session and wait for the run
+# to reach a terminal status. Shared by the first chat and the later chat so
+# the two can never differ in how they wait or in how they read the outcome.
+# Sets SSE_LOG (the per-label stream file, which dump_chat_evidence reads) and
+# CURL_LOG. Returns non-zero unless the run reached a terminal COMPLETED status.
+send_chat_message() {
+  local label="$1" text="$2"
+  SSE_LOG="$SMOKE_DIR/$label-sse.log"
+  CURL_LOG="$SMOKE_DIR/$label-curl.log"
+  # curl's stderr goes to its OWN file, not into the SSE stream. The handler
+  # ends the response itself once the run reaches a terminal state
+  # (streamStoredRunEvents is called with closeOnTerminal true at
+  # services/api/src/runs/index.ts), so a healthy run returns well inside
+  # --max-time: on run 48532828012 the first-chat window measured 4503ms on
+  # x64 and 6038ms on arm64, against a 180000ms ceiling. --max-time is the
+  # BACKSTOP for a run that never terminates, not the normal way this
+  # returns. Either way curl's "Operation timed out" text must not be mixed
+  # into the very log the terminal-status patterns below read, nor land on
+  # the job log as if something broke. Splitting them keeps the stream pure
+  # for the greps while the diagnostic text stays available for debugging.
+  curl -sN --max-time "$CHAT_BUDGET_S" -X POST "$API_ORIGIN/api/sessions/$SESSION_ID/messages" \
+    -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+    -d "{\"content\":\"$text\"}" > "$SSE_LOG" 2> "$CURL_LOG" || true
+  local _
+  for _ in $(seq 1 "$CHAT_ROUNDS"); do
+    grep -q "$DONE_RE" "$SSE_LOG" 2>/dev/null && break
+    grep -q "$DEAD_RE" "$SSE_LOG" 2>/dev/null && break
+    kill -0 "$APP_PID" 2>/dev/null || break
+    sleep 2
+  done
+  if grep -q "$DEAD_RE" "$SSE_LOG" 2>/dev/null; then
+    step "$label chat reached a FAILED/CANCELLED/INTERRUPTED terminal status — the ⑤ chain broke mid-run, not a segment hang"
+    dump_chat_evidence
+    return 1
+  fi
+  if ! grep -q "$DONE_RE" "$SSE_LOG" 2>/dev/null; then
+    step "$label chat never reached a terminal status within the chat budget (${CHAT_BUDGET_S}s) — the run stalled"
+    dump_chat_evidence
+    return 1
+  fi
+  step "$label chat drained (budget ${CHAT_BUDGET_S}s)"
+}
+
+if ! send_chat_message first 'smoke first chat'; then
   exit 7
 fi
-if ! grep -q "$DONE_RE" "$SSE_LOG" 2>/dev/null; then
-  step "first chat never reached a terminal status within the chat budget (${CHAT_BUDGET_S}s) — the run stalled"
-  dump_chat_evidence
-  exit 7
+
+# --- the LATER chat (SD-PERF-⑤b) ----------------------------------------------
+# The owner asked for a duration case for a later chat next to the first one
+# (12-16: 「首对话加个后续对话的时长用例？」). Same session, same mock, sent only
+# after the first chat has COMPLETED — never concurrently, or the two runs
+# would interleave in api.log and neither window could be cut cleanly.
+#
+# Its failure does NOT fail the smoke: the first chat is the measurement the
+# gate has always judged, and a later-chat fault must not take it down. The
+# gate judges the later chat from whatever reached the log; a missing window
+# reports "not measured", never a number.
+if [ "${SD_SMOKE_NO_LATER_CHAT:-0}" != "1" ]; then
+  step "later chat: same session $SESSION_ID (the data dir's 2nd chat)"
+  if ! send_chat_message later 'smoke later chat'; then
+    step "WARN: the later chat did not complete — ⑤b will report not measured (the first chat above is unaffected)"
+  fi
 fi
-step "first chat drained (budget ${CHAT_BUDGET_S}s)"
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=""
 
 # --- judge -------------------------------------------------------------------
 # api.log is written under the data dir the launcher was given. The gate reads
@@ -347,7 +383,18 @@ step "first chat drained (budget ${CHAT_BUDGET_S}s)"
 API_LOG="$DATA_DIR/logs/api.log"
 [ -f "$API_LOG" ] || { step "no api log at $API_LOG — the run wrote no segments"; exit 6; }
 
-step "judging $API_LOG (gate args: ${GATE_ARGS[*]:-none})"
+# ⑤'s model records are NOT in api.log. `[model-sse-summary]` is a console.info
+# (jiuwenswarm-model-gateway.ts:476, native-agent/index.ts:184), and `serve`
+# starts the API through Supervisor with `stdio: "inherit"`
+# (services/launcher/src/supervisor.ts:92), so it lands in SERVE_LOG — with no
+# ISO line prefix, which the parser accepts for this one domain because the
+# record carries its own startedAt/completedAt. Feeding only api.log would make
+# ⑤ permanently unmeasurable on Linux and the gate would fail every run as
+# `no-model-record`.
+MODEL_LOG_ARGS=()
+[ -f "$SERVE_LOG" ] && MODEL_LOG_ARGS=(--model-log "$SERVE_LOG")
+
+step "judging $API_LOG (model log: ${SERVE_LOG}; gate args: ${GATE_ARGS[*]:-none})"
 # The gate's own exit code is the verdict and must pass through untouched
 # (0/1/3 are its meanings, not this script's). `set -e` would kill the script
 # on a non-zero gate BEFORE the capture below, so run it with +e.
@@ -356,7 +403,8 @@ step "judging $API_LOG (gate args: ${GATE_ARGS[*]:-none})"
 # which would kill the documented no-args path on its very last line, after
 # all the work. Same shape as perf-smoke-mac.sh.
 set +e
-SD_PERF_MACHINE="$MACHINE" node "$SCRIPT_DIR/perf-api-gate.mjs" "$API_LOG" ${GATE_ARGS[@]+"${GATE_ARGS[@]}"}
+SD_PERF_MACHINE="$MACHINE" node "$SCRIPT_DIR/perf-api-gate.mjs" "$API_LOG" \
+  ${MODEL_LOG_ARGS[@]+"${MODEL_LOG_ARGS[@]}"} ${GATE_ARGS[@]+"${GATE_ARGS[@]}"}
 GATE_RC=$?
 set -e
 step "gate exit $GATE_RC"

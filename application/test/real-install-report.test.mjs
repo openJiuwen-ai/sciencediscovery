@@ -34,12 +34,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  installRows, realMetrics, renderHtml, sizeFailureCount, sizeRows, sizeVerdict,
-  windowsInstallDuration, worstOf,
+  installRows, pickFirstChat, realMetrics, renderHtml, sizeFailureCount, sizeRows, sizeVerdict,
+  windowsInstallDuration, windowsInstallFacts, worstOf,
 } from "../scripts/real-install-report.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
-
 const SCRIPT = join(here, "scripts", "real-install-report.mjs");
 
 /**
@@ -52,10 +51,23 @@ const SCRIPT = join(here, "scripts", "real-install-report.mjs");
  * reads, so a green suite would silently move the numbers in the next report.
  * `historyRoot` defaults to a throwaway temp dir: no chain means every test
  * asserts the CURRENT run's behaviour and nothing else.
+ *
+ * `--install-dir` points ①/② at an empty throwaway dir. WITHOUT it those two
+ * metrics read the HOST's uninstall registry, so on a machine where the
+ * product is actually installed every "本机无此项" assertion reads the real
+ * install instead of the fixture — the suite went green on CI (no product
+ * installed) and red on the dev box that had just installed SD1. A test must
+ * not depend on whether the machine running it has the product.
  */
 function run(args, historyRoot) {
   const root = historyRoot ?? mkdtempSync(join(tmpdir(), "sd-real-hist-"));
-  return spawnSync(process.execPath, [SCRIPT, "--history-root", root, ...args], { encoding: "utf8" });
+  const emptyInstall = mkdtempSync(join(tmpdir(), "sd-real-noinstall-"));
+  return spawnSync(process.execPath, [
+    SCRIPT,
+    "--history-root", root,
+    "--install-dir", emptyInstall,
+    ...args,
+  ], { encoding: "utf8" });
 }
 
 function fixtureHomeEnv(home) {
@@ -93,11 +105,18 @@ const ts = (sec, ms = 0) => {
 };
 
 /** A chat ledger whose window balances. Overrides let a test bend one row. */
-function chatLog({ firstByteMs = 3000, skillsImportMs = 1400, tailMs = 2000, includeEnd = true } = {}) {
+function chatLog({
+  firstByteMs = 3000,
+  skillsImportMs = 1400,
+  tailMs = 2000,
+  includeEnd = true,
+  includeRecording = false,
+  startAt = "2026-12-07T12:00:00Z",
+} = {}) {
   const lines = [];
   let t = 0;
   const at = () => {
-    const base = Date.parse("2026-12-07T12:00:00Z");
+    const base = Date.parse(startAt);
     const d = new Date(base + t);
     return d.toISOString().replace("T", "T").replace(/\.(\d{3})Z$/, ".$1Z");
   };
@@ -118,11 +137,52 @@ function chatLog({ firstByteMs = 3000, skillsImportMs = 1400, tailMs = 2000, inc
   mark("model-dispatch", "enter", 0);
   mark("model-dispatch", "done", 60);
   mark("first-byte", "done", firstByteMs);
+  // recording-done is the evidence that the model produced a completed turn:
+  // in jiuwenswarm-model-gateway.ts its enter rides record(), which only runs
+  // on the success path. A cancelled or failed run has no such pair. It is
+  // NESTED inside tail:first-byte->run-end, so adding it never moves the
+  // residual. Off by default so every existing fixture keeps its exact shape.
+  if (includeRecording) {
+    mark("recording-done", "enter", 0); t += 5;
+    mark("recording-done", "done", 5);
+  }
   t += tailMs;
   if (includeEnd) {
-    mark("first-chat-run-end", "mark", 10 + 10 + skillsImportMs + 10 + firstByteMs + tailMs);
+    mark("first-chat-run-end", "mark", t);
   }
   return lines.join("\n") + "\n";
+}
+
+/**
+ * One `[model-sse-summary]` wire record (the gateway's console.info that lands
+ * in shell.log). ⑤'s headline is first-chat-app = window − overlapping model
+ * segment, so a fixture that expects a ⑤ number needs a model record inside
+ * its window — without one the code correctly reports the split as
+ * notApplicable rather than subtracting zero from the whole window.
+ */
+function modelRecord({
+  startAt,
+  offsetMs = 2000,
+  modelMs = 1000,
+  model = "sd-mock",
+  requestId = "fixture-model",
+} = {}) {
+  const started = Date.parse(startAt) + offsetMs;
+  const rec = {
+    requestId,
+    endpoint: "http://127.0.0.1:16228/v1/chat/completions",
+    protocol: "openai-chat-completions",
+    model,
+    attempts: 1,
+    retries: 0,
+    httpStatus: 200,
+    startedAt: new Date(started).toISOString(),
+    completedAt: new Date(started + modelMs).toISOString(),
+    elapsedMs: modelMs,
+    timeToFirstByteMs: 0,
+    purpose: "task",
+  };
+  return `[model-sse-summary] ${JSON.stringify(rec)}\n`;
 }
 
 /**
@@ -133,16 +193,24 @@ function chatLog({ firstByteMs = 3000, skillsImportMs = 1400, tailMs = 2000, inc
  * the contract, not an incidental detail.
  *
  * It must also carry the WHOLE chain, not just the four lines a glance
- * suggests: a launch is judged on ten components, and a component whose pair
- * is missing reads as `hang` (that is the point — a ready event that never
- * arrives IS the hang signal). A fixture with only unpack + AGENT-READY would
- * therefore report eight hangs on a perfectly healthy launch, and the test
- * would be asserting the fixture's gaps rather than the code.
+ * suggests: a launch is judged on eleven components, and a component whose
+ * pair is missing reads as `hang` (that is the point — a ready event that
+ * never arrives IS the hang signal). A fixture with only unpack + AGENT-READY
+ * would therefore report nine hangs on a perfectly healthy launch, and the
+ * test would be asserting the fixture's gaps rather than the code.
  *
  * Offsets are the elapsed values the shell writes (all measured from module
  * load), so component durations are differences of those offsets. The two
  * cross-domain pairs (api-ready, warmup-done) are wall-clock differences, so
  * their ISO timestamps are what encode the intended duration.
+ *
+ * UI-PAINTED closes BOTH interface rows: `ui-ready` is module-load ->
+ * UI-PAINTED (the launch a user perceives) and `shell-ui` is
+ * loadUi-loadURL -> UI-PAINTED (the interface's own render cost). The line is
+ * reported by the renderer over the preload bridge, so a fixture without it
+ * describes a launch whose interface never painted — the report then judges
+ * `ui-ready` as a hang and exits 1, which is the right verdict for that log
+ * and the wrong fixture for every test that expects a healthy launch.
  */
 function launchLog({
   unpackMs = null,
@@ -199,12 +267,27 @@ function launchLog({
   lines.push(`${at(apiSpawnAt)} [SD-PERF] stack api-spawn +60ms`);
   lines.push(`${at(apiSpawnAt + apiReadyMs)} [perf] HEALTH-200 elapsed=${apiSpawnAt + apiReadyMs}ms url=http://127.0.0.1:4410/api/health`);
 
-  // shell-ui pairs AGENT-READY -> loadUi-loadURL. The real log emits
-  // loadUi-loadURL ~2ms BEFORE AGENT-READY (concurrent emitters, F13); the
-  // fixture puts it after so the value is positive and the test reads as the
-  // duration it means.
+  // shell-ui is loadUi-loadURL -> UI-PAINTED (the interface's own render
+  // cost), and ui-ready is module-load -> UI-PAINTED (the launch a user
+  // perceives). It used to pair AGENT-READY -> loadUi-loadURL, which measured
+  // the cluster poll instead of the interface — and went NEGATIVE on every
+  // machine where the UI loads before the cluster is reachable, because
+  // main.ts runs loadUi and watchAgentReady in PARALLEL. That is why the
+  // fixture must not put loadUi-loadURL "after AGENT-READY so the value is
+  // positive" any more: with the current pairing, loadUi-loadURL -> UI-PAINTED
+  // is positive by construction, and the old ordering note would pin a
+  // reasoning that no longer applies.
+  //
+  // UI-PAINTED is NOT a measurement here either: the renderer-side
+  // instrumentation postdates every log these baselines came from. The value
+  // is chosen to sit `shellUiMs` after loadUi-loadURL and before the warmup
+  // line, so the fixture stays monotonic. `shellUiMs` keeps its name because
+  // it still means "the interface's render cost", which is what shell-ui
+  // measures — only the pair's two events changed.
+  const paintedAt = agentReadyMs + 2 + shellUiMs;
   lines.push(`${at(agentReadyMs)} [perf] loadUi elapsed=${agentReadyMs}ms`);
-  lines.push(`${at(agentReadyMs + 2)} [perf] loadUi-loadURL elapsed=${agentReadyMs + shellUiMs}ms ui=http://127.0.0.1:4310`);
+  lines.push(`${at(agentReadyMs + 2)} [perf] loadUi-loadURL elapsed=${agentReadyMs + 2}ms ui=http://127.0.0.1:4310`);
+  lines.push(`${at(paintedAt)} [perf] UI-PAINTED elapsed=${paintedAt}ms`);
   lines.push(`${at(agentReadyMs + 3)} [perf] AGENT-READY elapsed=${agentReadyMs}ms watchAttempts=10`);
   // warmup-done is cross-domain (shell AGENT-READY -> the renderer's warmup).
   lines.push(`${at(agentReadyMs + warmupMs)} [warmup] first-chat /api/mcp/sources/reload -> 200 elapsed=${warmupMs}ms`);
@@ -1131,13 +1214,22 @@ test("the renamed artifacts feed the automation chain (new names, one run per di
     rows: [{ component: "installer", durationMs: 555.4, verdict: "ok", budget: 830, sessionKind: "size" }],
   }));
   // ③④⑤ as three files: the split must reassemble into ONE run's sessions.
+  // ③④ carry the span row each card now takes (wizard-ui-ready / ui-ready);
+  // shell-boot rides along as the component that proves the split still files
+  // one launch per session rather than doubling it.
   writeFileSync(join(autoDir, "perf-3-cold-start-mac.json"), JSON.stringify({
     machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "cold-start", exitCode: 0,
-    rows: [{ component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" }],
+    rows: [
+      { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+      { component: "wizard-ui-ready", durationMs: 18277, verdict: "ok", budget: 180000, sessionKind: "first" },
+    ],
   }));
   writeFileSync(join(autoDir, "perf-4-warm-start-mac.json"), JSON.stringify({
     machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "warm-start", exitCode: 0,
-    rows: [{ component: "shell-boot", durationMs: 2100, verdict: "ok", budget: 30000, sessionKind: "warm" }],
+    rows: [
+      { component: "shell-boot", durationMs: 2100, verdict: "ok", budget: 30000, sessionKind: "warm" },
+      { component: "ui-ready", durationMs: 11213, verdict: "ok", budget: 180000, sessionKind: "warm" },
+    ],
   }));
   writeFileSync(join(autoDir, "perf-5-first-chat-mac.json"), JSON.stringify({
     machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "first-chat", exitCode: 0,
@@ -1150,13 +1242,14 @@ test("the renamed artifacts feed the automation chain (new names, one run per di
   // real DMG on disk, not the chain — that is a different source entirely.)
   const titles = html.match(/<title>自动化 · [^<]+<\/title>/g) ?? [];
   assert.ok(titles.some((x) => x.includes("555.4MB")), "① must read the renamed size artifact");
-  assert.ok(titles.some((x) => x.includes("6.2s")), "③ must read the renamed cold-start artifact");
-  assert.ok(titles.some((x) => x.includes("2.1s")), "④ must read the renamed warm-start artifact");
+  assert.ok(titles.some((x) => x.includes("18.3s")), "③ must read the renamed cold-start artifact");
+  assert.ok(titles.some((x) => x.includes("11.2s")), "④ must read the renamed warm-start artifact");
   // ③④⑤ in ONE dir must contribute ONE run's worth of points — reading the
-  // three files as three runs would triple every launch row. Two shell-boot
-  // points (one first + one warm) is the split working; six would be a bug.
-  const bootPoints = titles.filter((x) => x.includes("6.2s") || x.includes("2.1s")).length;
-  assert.equal(bootPoints, 2, `one first + one warm session, saw ${bootPoints} launch points`);
+  // three files as three runs would triple every launch row. One ③ point
+  // (wizard-ui-ready 18277 -> 18.3s) plus one ④ point (ui-ready 11213 -> 11.2s)
+  // is the split working; six would be a bug.
+  const launchPoints = titles.filter((x) => x.includes("18.3s") || x.includes("11.2s")).length;
+  assert.equal(launchPoints, 2, `one first + one warm session, saw ${launchPoints} launch points`);
 });
 
 test("a dir holding BOTH the new and the legacy name reads the new one once", (t) => {
@@ -1193,18 +1286,34 @@ test("F6: a leftover sessions.json next to a new-name file must not serve the st
   t.after(() => rmSync(hist, { recursive: true, force: true }));
   const autoDir = join(hist, "perf-local", "20261201-110000");
   mkdirSync(autoDir, { recursive: true });
-  // The leftover pre-rename pack: ③ 1111 ms, ④ 9999 ms.
+  // The leftover pre-rename pack: ③ 1111 ms, ④ 9999 ms (shell-boot; ③'s
+  // span row is wizard-ui-ready 1111 so the card has a number to serve).
   writeFileSync(join(autoDir, "sessions.json"), JSON.stringify({
     machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", mode: "gate", exitCode: 0,
     sessions: [
-      { kind: "first", rows: [{ component: "shell-boot", durationMs: 1111, verdict: "ok", budget: 30000, sessionKind: "first" }] },
-      { kind: "warm", rows: [{ component: "shell-boot", durationMs: 9999, verdict: "ok", budget: 30000, sessionKind: "warm" }] },
+      {
+        kind: "first",
+        rows: [
+          { component: "shell-boot", durationMs: 1111, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "wizard-ui-ready", durationMs: 1111, verdict: "ok", budget: 180000, sessionKind: "first" },
+        ],
+      },
+      {
+        kind: "warm",
+        rows: [
+          { component: "shell-boot", durationMs: 9999, verdict: "ok", budget: 30000, sessionKind: "warm" },
+          { component: "ui-ready", durationMs: 9999, verdict: "ok", budget: 180000, sessionKind: "warm" },
+        ],
+      },
     ],
   }));
   // The newer run's ③, under the new name.
   writeFileSync(join(autoDir, "perf-3-cold-start-mac.json"), JSON.stringify({
     machine: "local-macos-ref", generatedAt: "2026-12-10T03:00:00.000Z", kind: "cold-start", exitCode: 0,
-    rows: [{ component: "shell-boot", durationMs: 6167, verdict: "ok", budget: 30000, sessionKind: "first" }],
+    rows: [
+      { component: "shell-boot", durationMs: 6167, verdict: "ok", budget: 30000, sessionKind: "first" },
+      { component: "wizard-ui-ready", durationMs: 6167, verdict: "ok", budget: 180000, sessionKind: "first" },
+    ],
   }));
 
   const { html } = renderHtmlFor(t, { historyRoot: hist });
@@ -1226,8 +1335,20 @@ test("F6: a dir holding ONLY the legacy sessions.json still reads it whole", (t)
   writeFileSync(join(autoDir, "sessions.json"), JSON.stringify({
     machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", mode: "gate", exitCode: 0,
     sessions: [
-      { kind: "first", rows: [{ component: "shell-boot", durationMs: 1111, verdict: "ok", budget: 30000, sessionKind: "first" }] },
-      { kind: "warm", rows: [{ component: "shell-boot", durationMs: 9999, verdict: "ok", budget: 30000, sessionKind: "warm" }] },
+      {
+        kind: "first",
+        rows: [
+          { component: "shell-boot", durationMs: 1111, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "wizard-ui-ready", durationMs: 1111, verdict: "ok", budget: 180000, sessionKind: "first" },
+        ],
+      },
+      {
+        kind: "warm",
+        rows: [
+          { component: "shell-boot", durationMs: 9999, verdict: "ok", budget: 30000, sessionKind: "warm" },
+          { component: "ui-ready", durationMs: 9999, verdict: "ok", budget: 180000, sessionKind: "warm" },
+        ],
+      },
     ],
   }));
 
@@ -1305,8 +1426,12 @@ test("F13: the three ways this reads empty are told apart", (t) => {
   // "no log" is an install whose logs are gone, "no duration line" is an
   // install that predates the instrumentation. Only the last one is fixed by
   // reinstalling with a current build.
+  //
+  // `span` rides along on every answer, null included: the row's note branches
+  // on it, and a reader that got a number without knowing which span it is
+  // would read the older .onInit span as the wizard one.
   const noLog = installDirWith(t, null);
-  assert.deepEqual(windowsInstallDuration(noLog), { ms: null, source: null, reason: "no-log" },
+  assert.deepEqual(windowsInstallDuration(noLog), { ms: null, source: null, reason: "no-log", span: null },
     "an install dir with no logs/ at all is no-log");
 
   const noLine = installDirWith(t, "[2026-12-11 01:00:00] install start: old-install-present=no\r\n");
@@ -1534,18 +1659,33 @@ test("F28: ② names the torn tail instead of falling through to the generic emp
 });
 
 test("F13: ② carries the measured ms and says what the span is", (t) => {
-  const rows = installRows({ install: { installDurationMs: 58412, installDurationReason: null } }, []);
+  const rows = installRows({ install: { installDurationMs: 58412, installDurationReason: null, installDurationSpan: "wizard" } }, []);
   assert.equal(rows.length, 1, "② is still one row — a number replaces the gap, it does not add a row");
   assert.equal(rows[0].value, 58412, "the installer's own millisecond count is the real value");
   assert.equal(rows[0].unit, "ms");
   // The span is the point of the fix. Without it a reader compares this
-  // against the gate's 99.4s line, which stops later (the installer process's
-  // exit) and so measures a different thing.
-  assert.match(rows[0].note, /安装向导启动/, "the note must name where the clock starts");
-  assert.match(rows[0].note, /文件全部展开完/, "and where it stops");
-  assert.match(rows[0].note, /含向导停留时间/, "an interactive install folds in wizard dwell time");
-  assert.match(rows[0].note, /不含收尾的预热和完成页/, "and excludes the warm-up and finish page");
+  // against the gate's line, which is a different quantity, and concludes
+  // their install was fast or slow on a measurement nobody took.
+  assert.match(rows[0].note, /下一步/, "the note must name where the clock starts");
+  assert.match(rows[0].note, /完成页出现/, "and where it stops");
+  assert.match(rows[0].note, /人工掐秒表是同一段/, "so a reader knows this is the span a person measures");
   assert.match(rows[0].note, /口径不同/, "so the two lines are not directly comparable");
+});
+
+test("SD-PERF-② wizard: an install that predates the wizard ticks is labelled as the OTHER span", (t) => {
+  // The two spans differ by 18,321 ms of wizard dwell on the same install
+  // (76,671 ms vs 58,350 ms, 2026-12-14). A number printed without saying
+  // which one it is gets read as the wizard span — so the fallback row must
+  // say, in the note, that it is the older one and why it is not the same
+  // thing as a hand-measured install.
+  const rows = installRows({ install: { installDurationMs: 76671, installDurationReason: null, installDurationSpan: "onInit" } }, []);
+  assert.equal(rows[0].value, 76671, "the number is still reported — a fallback is not a missing row");
+  assert.match(rows[0].note, /安装向导启动/, "the note must name where THIS span starts");
+  assert.match(rows[0].note, /文件全部展开完/, "and where it stops");
+  assert.match(rows[0].note, /含向导停留时间/, "it folds in wizard dwell, unlike the wizard span");
+  assert.match(rows[0].note, /早于/, "and it says why the hand-measured span is unavailable");
+  assert.ok(!/人工掐秒表是同一段/.test(rows[0].note),
+    "an .onInit reading must never claim to be the hand-measured span");
 });
 
 test("F13: a measured ② is not judged against the automation budget", (t) => {
@@ -1695,7 +1835,10 @@ test("F13: windowsInstallFacts() actually CALLS the reader — the F13 defect it
   // every field the reader produces must be present on the facts object, and
   // they are only present because the call ran.
   const src = readFileSync(SCRIPT, "utf8");
-  const facts = src.slice(src.indexOf("function windowsInstallFacts()"), src.indexOf("function windowsInstallDuration("));
+  // Located by the signature PREFIX for the same reason as
+  // windowsInstallFactsSource(): this pins the WIRING, and a parameter added to
+  // the signature must not turn a wiring pin red.
+  const facts = src.slice(src.indexOf("function windowsInstallFacts("), src.indexOf("function windowsInstallDuration("));
   assert.match(facts, /windowsInstallDuration\(installDir\)/,
     "windowsInstallFacts must call the reader — a reader nobody calls is the defect F13 named");
   for (const field of ["installDurationMs", "installDurationSource", "installDurationReason"]) {
@@ -1764,9 +1907,18 @@ test("F13: the ② explainer no longer tells a Windows reader a real install can
   if (IS_WIN) {
     assert.ok(!card[0].includes("真机安装没有打点"),
       "the report must not claim a real install has no instrumentation — it does now");
-    assert.match(card[0], /安装向导启动/, "the card must say where the real line's clock starts");
-    assert.match(card[0], /文件全部展开完/, "and where it stops");
-    assert.match(card[0], /安装进程退出/, "and what the automation line stops at instead");
+    assert.match(card[0], /下一步/, "the card must say where the real line's clock starts");
+    assert.match(card[0], /完成页出现/, "and where it stops");
+    // Review F6 on #2584: this used to pin 「安装进程从启动到退出」, the silent
+    // /S stopwatch's span. That sentence is only true when the automation chain
+    // actually recorded an `install-nsis` row; this render has NO chain, and
+    // describing a span nobody measured is the defect F6 reported. With no
+    // install row on record the hint states the fact that does hold — the
+    // automation line is a scripted install — and names no span. The
+    // per-span wording is pinned by the SD-PERF-② F6 tests below.
+    assert.match(card[0], /自动化那一行是脚本自己造的一次安装/, "the automation line is still named as a scripted install");
+    assert.ok(!card[0].includes("从启动到进程退出"),
+      "with no automation install row on record, no span may be claimed for it");
   } else {
     // The other half is equally worth holding: a Linux/macOS install really is
     // untimed, so the macOS wording must still be the one printed there. The
@@ -1850,7 +2002,11 @@ test("F14: the copy-row label is one of two fixed strings, never the facts' own 
 /** windowsInstallFacts()'s own source, comments stripped. */
 function windowsInstallFactsSource() {
   const src = readFileSync(SCRIPT, "utf8");
-  const start = src.indexOf("function windowsInstallFacts() {");
+  // The signature is matched by its PREFIX, not its full text: the function
+  // gained an `installDirOverride` parameter (the `--install-dir` escape hatch
+  // that keeps ①/② off the host's registry), and a pin on the wiring must not
+  // break because a parameter was added to the signature it locates by.
+  const start = src.indexOf("function windowsInstallFacts(");
   const end = src.indexOf("function windowsInstallDuration(installDir) {");
   assert.ok(start > 0 && end > start, "windowsInstallFacts() must be locatable in the script");
   return src.slice(start, end)
@@ -2046,3 +2202,818 @@ test("F20: the label asserts no reason — the note column carries it", (t) => {
   assert.ok(!/未判定（无预算）/.test(html),
     "a shared label must not name one source's reason");
 });
+
+test("SD-PERF-③④: realMetrics ③ IS wizard-ui-ready, never a sum of the launch's components", (t) => {
+  // ③'s big number used to be shell-boot + agent-ready with ui-ready and
+  // wizard-ui-ready excluded. That sum is not a span: agent-ready starts at the
+  // same origin as ui-ready and already contains shell-boot, so the card
+  // printed several times the launch a user waits for. Measured on the 12-15
+  // run: ③ read 99.2s against the owner's hand-timed 18s, while this very row
+  // (wizard-ui-ready) read 18.3s in the same log.
+  //
+  // ③ is now the ONE row the owner times: 点「下一步」→ 自定义模型配置页.
+  const measured = realMetrics(
+    {
+      install: { installDurationMs: null, installDurationReason: "no-log" },
+      launches: [
+        {
+          kind: "first",
+          rows: [
+            { component: "shell-boot", durationMs: 1072, verdict: "ok", budget: 30000 },
+            { component: "ui-ready", durationMs: 18481, verdict: "ok", budget: 180000 },
+            { component: "wizard-ui-ready", durationMs: 18483, verdict: "ok", budget: 180000 },
+            { component: "agent-ready", durationMs: 25541, verdict: "ok", budget: 180000 },
+          ],
+        },
+      ],
+      chats: [],
+    },
+    [],
+  );
+  assert.equal(measured["session-first"].v, 18483, "③ is wizard-ui-ready, the span the owner hand-times");
+  assert.equal(measured["session-first"].budget, 180000, "the reference line is that row's own budget");
+  // The sums the old code could have produced, each counting one launch 2-3x.
+  assert.notEqual(measured["session-first"].v, 26613, "shell-boot + agent-ready is not a span");
+  assert.notEqual(measured["session-first"].v, 45094, "including both launch rows counts the launch twice");
+  assert.notEqual(measured["session-first"].v, 63577, "including all three counts it three times");
+});
+
+test("SD-PERF-③④: a ③ run that never walked the wizard reports MISSING, it does not borrow another row", (t) => {
+  // The mac/Linux smoke seeds wizard-state.json with step=done, so its round 1
+  // never walks the wizard and wizard-ui-ready does not exist. ③ must say so
+  // rather than falling back to ui-ready (the with-data launch the owner
+  // removed from this metric on purpose) or to a sum.
+  const measured = realMetrics(
+    {
+      install: { installDurationMs: null, installDurationReason: "no-log" },
+      launches: [
+        {
+          kind: "first",
+          rows: [
+            { component: "shell-boot", durationMs: 1072, verdict: "ok", budget: 30000 },
+            { component: "ui-ready", durationMs: 18481, verdict: "ok", budget: 180000 },
+            { component: "agent-ready", durationMs: 25541, verdict: "ok", budget: 180000 },
+          ],
+        },
+      ],
+      chats: [],
+    },
+    [],
+  );
+  assert.equal(measured["session-first"].v, null, "no wizard-ui-ready means ③ has no number");
+  assert.equal(measured["session-first"].verdict, "missing");
+  assert.match(measured["session-first"].note, /wizard-ui-ready/,
+    "the reason names the row that was not measured");
+});
+
+test("SD-PERF-③④: realMetrics ④ IS ui-ready, the span 「正在准备工作环境」→ 对话界面", (t) => {
+  const measured = realMetrics(
+    {
+      install: { installDurationMs: null, installDurationReason: "no-log" },
+      launches: [
+        {
+          kind: "warm",
+          rows: [
+            { component: "shell-boot", durationMs: 919, verdict: "ok", budget: 30000 },
+            { component: "ui-ready", durationMs: 11213, verdict: "ok", budget: 180000 },
+            { component: "agent-ready", durationMs: 15132, verdict: "regression", budget: 11644 },
+          ],
+        },
+      ],
+      chats: [],
+    },
+    [],
+  );
+  assert.equal(measured["session-warm"].v, 11213, "④ is ui-ready, not shell-boot + agent-ready");
+  assert.notEqual(measured["session-warm"].v, 16051, "the old sum counted the launch twice");
+});
+
+test("W9③: realMetrics ③④ reads the ROW's budget, so its line cannot move with a neighbour's verdict", (t) => {  // row.budget is set per VERDICT by judgeComponent — hangMs when a row is ok,
+  // the regression line when it regressed. Summing it made the reference line
+  // depend on the measurement: a run that got WORSE swapped a large number for
+  // a small one and the dashed line DROPPED. The line must be the same for a
+  // given budget table whatever was measured.
+  //
+  // Two runs, identical table and identical durations — only the verdict (and
+  // therefore row.budget) differs.
+  const runs = (verdict) => realMetrics(
+    {
+      install: { installDurationMs: null, installDurationReason: "no-log" },
+      launches: [
+        {
+          kind: "first",
+          rows: [
+            { component: "shell-boot", durationMs: 1072, verdict: "ok", budget: 30000 },
+            { component: "wizard-ui-ready", durationMs: 18483, verdict, budget: verdict === "ok" ? 180000 : 25876 },
+            { component: "agent-ready", durationMs: 25541, verdict: "regression", budget: 26292 },
+          ],
+        },
+      ],
+      chats: [],
+    },
+    [],
+  );
+  const ok = runs("ok");
+  const bad = runs("regression");
+  // ③ takes ONE row, so its reference line is that row's own budget. A NEIGHBOUR
+  // going from ok to regression must not move it: under the old sum the line was
+  // 30000 + 180000 = 210000 when both were ok and fell to 34930 when they
+  // regressed — a 175-second drop caused by the run getting worse.
+  assert.equal(ok["session-first"].budget, 180000, "③'s line is wizard-ui-ready's own budget");
+  assert.equal(bad["session-first"].budget, 25876, "the line follows ③'s own row, not a neighbour's verdict");
+  assert.notEqual(ok["session-first"].budget, 210000, "a neighbour's hangMs must not leak into ③'s line");
+});
+
+test("SD-PERF-③④: the automation chain's ③ point is wizard-ui-ready, so both lines plot one quantity", (t) => {
+  // realMetrics feeds the snapshot; automationMetric feeds the grey automation
+  // line. Both must take the SAME row, or the ③ curve compares two different
+  // quantities on one axis — the exact lie the comment at the curve's
+  // construction warns about. The curve writes v straight into the point's
+  // <title>, so the rendered SVG is where it shows.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+
+  const autoDir = join(hist, "perf-local", "20261201-110000");
+  mkdirSync(autoDir, { recursive: true });
+  writeFileSync(join(autoDir, "perf-3-cold-start-win.json"), JSON.stringify({
+    machine: "ci", generatedAt: "2026-12-01T03:00:00.000Z", kind: "cold-start",
+    rows: [
+      { component: "shell-boot", durationMs: 1072, verdict: "ok", budget: 30000, sessionKind: "first" },
+      { component: "wizard-ui-ready", durationMs: 18483, verdict: "ok", budget: 180000, sessionKind: "first" },
+      { component: "ui-ready", durationMs: 18481, verdict: "ok", budget: 180000, sessionKind: "first" },
+      { component: "agent-ready", durationMs: 25541, verdict: "ok", budget: 180000, sessionKind: "first" },
+    ],
+  }));
+
+  const { html } = renderHtmlFor(t, { historyRoot: hist });
+  const autoTitles = html.match(/<title>自动化 · [^<]*<\/title>/g) ?? [];
+  assert.ok(autoTitles.length > 0, "the automation chain must contribute a ③ point");
+  assert.ok(autoTitles.some((x) => x.includes("18.5s")),
+    `the automation ③ point must be wizard-ui-ready 18483ms, saw ${autoTitles.join(" | ")}`);
+  assert.ok(!autoTitles.some((x) => x.includes("26.6s")),
+    "shell-boot + agent-ready is not a span");
+  assert.ok(!autoTitles.some((x) => x.includes("45.1s")),
+    "a point that includes ui-ready counts the same launch twice");
+});
+
+// --- ⑤ picks the run that actually answered -------------------------------
+//
+// ⑤ used to read `data.chats[0]` — the FIRST run-enqueue-enter in api.log.
+// On a real 2026-12-14 install that was an enqueue-only fragment left over
+// from a previous install, so the ⑤ card printed 「日志里没有对话」 and the
+// metric went missing on a log containing a perfectly good 7527ms first chat.
+// The parser measured it correctly; the report chose the wrong run.
+
+test("⑤ reads the run that answered, not the first enqueue in the file", (t) => {
+  // Shaped like the field log that exposed it: leftovers of an older install
+  // at the head, then a cancelled run, a failed run, and the one that answered.
+  const api = [
+    chatLog({ includeEnd: false, startAt: "2026-12-09T08:32:54.000Z" }),
+    chatLog({ includeRecording: false, startAt: "2026-12-14T09:07:45.000Z", firstByteMs: 16644 }),
+    chatLog({ includeRecording: true, startAt: "2026-12-14T09:10:20.000Z", firstByteMs: 2840, tailMs: 3005 }),
+  ].join("");
+  const f = fixture({
+    api,
+    // [SD-PERF-⑤] ⑤'s headline is first-chat-app (window minus the model
+    // segment inside it), so the log needs one model record in that window.
+    shell: launchLog() + modelRecord({ startAt: "2026-12-14T09:10:20.000Z", offsetMs: 1500, modelMs: 1000 }),
+  });
+  t.after(() => cleanup(f));
+
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  const data = JSON.parse(r.stdout);
+  assert.equal(data.chats.length, 3, "each enqueue is its own run");
+
+  const picked = pickFirstChat(data.chats);
+  assert.equal(picked.startedAt, "2026-12-14T09:10:20.000Z",
+    "the answered run wins over the enqueue-only leftover at the head");
+
+  const m = realMetrics(data, []);
+  assert.equal(typeof m["first-chat"].v, "number",
+    "a log containing a good first chat must never report ⑤ as missing");
+  assert.equal(m["first-chat"].v, picked.durations["first-chat-app"],
+    "the metric-level ⑤ is that run's app time (window − model segment)");
+  assert.equal(m["first-chat"].v, picked.durations["first-chat-e2e"] - 1000,
+    "5 首对话 = 整窗 − 窗口内模型段");
+  assert.notEqual(m["first-chat"].verdict, "missing");
+});
+
+test("⑤ refuses a cancelled run: no recording-done means no answer", (t) => {
+  // recording-done's enter rides record(), which only runs on the success path
+  // (jiuwenswarm-model-gateway.ts); the request-level catch writes no orphan
+  // done. So a cancelled or failed run has NO recording-done pair — that
+  // absence is the evidence, not a guess.
+  const api = [
+    chatLog({ includeRecording: false, startAt: "2026-12-14T09:07:45.000Z", firstByteMs: 16644 }),
+    chatLog({ includeRecording: true, startAt: "2026-12-14T09:10:20.000Z", firstByteMs: 2840 }),
+  ].join("");
+  const f = fixture({ api, shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const data = JSON.parse(run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]).stdout);
+  assert.equal(data.chats[0].answered, false, "a run with no recording-done pair did not answer");
+  assert.equal(data.chats[1].answered, true);
+  assert.equal(pickFirstChat(data.chats).startedAt, "2026-12-14T09:10:20.000Z",
+    "the 36193ms cancelled run must not become ⑤ just because it came first");
+});
+
+test("⑤ prefers a run whose window balances over one whose parts overrun it", () => {
+  // A slice can hold several terminal marks (the field log had four), and then
+  // the FIRST mark closes a window the parts run straight past — residual
+  // -10226ms on a run that actually took 26015ms. Such a window is not a
+  // measurement of anything, so it loses to a balanced one.
+  const balanced = { closed: true, answered: true, accounting: { residualMs: 0 }, startedAt: "balanced" };
+  const overrun = { closed: true, answered: true, accounting: { residualMs: -10226 }, startedAt: "overrun" };
+  assert.equal(pickFirstChat([overrun, balanced]).startedAt, "balanced");
+  // Order must not matter: the tier decides, not the position in the file.
+  assert.equal(pickFirstChat([balanced, overrun]).startedAt, "balanced",
+    "an overrun window must lose whichever side of the log it sits on");
+});
+
+test("⑤ takes the NEWEST qualifying run, not the oldest", () => {
+  // Within a tier the last run wins. An api.log is append-only, so the head of
+  // the file is where a previous install's leftovers sit, and a reader asking
+  // "how long did the first chat take" wants the most recent evidence.
+  //
+  // Both runs qualify identically here, so ONLY the last-wins rule can tell
+  // them apart. Every other ⑤ test puts the wrong run FIRST, which makes
+  // hit[0] and hit[hit.length - 1] return the same object — a mutation
+  // flipping last-wins to first-wins survived the whole suite for that reason.
+  const older = { closed: true, answered: true, accounting: { residualMs: 0 }, startedAt: "older" };
+  const newer = { closed: true, answered: true, accounting: { residualMs: 0 }, startedAt: "newer" };
+  assert.equal(pickFirstChat([older, newer]).startedAt, "newer",
+    "two equally good runs: the newest one is the current evidence");
+});
+
+test("⑤ needs all three marks: closed AND answered AND balanced", () => {
+  // One test per missing mark, each in BOTH orders, so no single mutation of
+  // the tier table can pass. The three previous cases each dropped exactly one
+  // mark; without the order flip, dropping a mark whose only counterexample
+  // sat on the far side of the array was invisible.
+  const good = { closed: true, answered: true, accounting: { residualMs: 0 }, startedAt: "good" };
+  const notClosed = { closed: false, answered: true, accounting: { residualMs: 0 }, startedAt: "notClosed" };
+  const notAnswered = { closed: true, answered: false, accounting: { residualMs: 0 }, startedAt: "notAnswered" };
+  const notBalanced = { closed: true, answered: true, accounting: { residualMs: -10226 }, startedAt: "notBalanced" };
+
+  for (const bad of [notClosed, notAnswered, notBalanced]) {
+    assert.equal(pickFirstChat([bad, good]).startedAt, "good",
+      `${bad.startedAt} must lose when the good run follows it`);
+    assert.equal(pickFirstChat([good, bad]).startedAt, "good",
+      `${bad.startedAt} must lose when the good run precedes it`);
+  }
+});
+
+// The four tiers below tier 1 are fallbacks, and a fallback is only real if
+// something can actually reach it. A mutation that deleted or loosened ANY
+// fallback tier survived the whole suite above, because every case so far had
+// a tier-1 candidate available. These pin each tier by removing every better
+// candidate, so the fallback's own predicate is the only thing deciding.
+
+test("⑤ tier 2: an answered run beats a closed-but-unanswered one when nothing balances", () => {
+  // Tier 1 is empty (no balanced+answered run), so tier 2 decides: answered
+  // wins even though its window does not balance. Without this, loosening
+  // tier 2's `answered` lets a cancelled run outrank an answered one.
+  const answeredOverrun = { closed: true, answered: true, accounting: { residualMs: -10226 }, startedAt: "answeredOverrun" };
+  const cancelled = { closed: true, answered: false, accounting: { residualMs: 0 }, startedAt: "cancelled" };
+  assert.equal(pickFirstChat([cancelled, answeredOverrun]).startedAt, "answeredOverrun");
+  assert.equal(pickFirstChat([answeredOverrun, cancelled]).startedAt, "answeredOverrun");
+});
+
+test("⑤ tier 2 still requires a closed window", () => {
+  // An answered run whose slice never reached a terminal mark is a fragment,
+  // not a run. Tier 2 must keep its `closed`, or a dangling enqueue wins.
+  const dangling = { closed: false, answered: true, accounting: { residualMs: -10226 }, startedAt: "dangling" };
+  const cancelled = { closed: true, answered: false, accounting: { residualMs: -10226 }, startedAt: "cancelled" };
+  assert.equal(pickFirstChat([dangling, cancelled]).startedAt, "cancelled",
+    "a run that never closed must not outrank one that did");
+  assert.equal(pickFirstChat([cancelled, dangling]).startedAt, "cancelled");
+});
+
+test("⑤ tier 3: a balanced run beats an unbalanced one when nothing answered", () => {
+  // Tiers 1 and 2 are empty (nothing answered), so tier 3 decides on residual
+  // alone. Without this, loosening tier 3's residual check lets a window whose
+  // parts overrun it win.
+  const balanced = { closed: true, answered: false, accounting: { residualMs: 0 }, startedAt: "balanced" };
+  const overrun = { closed: true, answered: false, accounting: { residualMs: -10226 }, startedAt: "overrun" };
+  const partial = { closed: true, answered: false, accounting: { residualMs: null }, startedAt: "partial" };
+  assert.equal(pickFirstChat([overrun, balanced]).startedAt, "balanced");
+  assert.equal(pickFirstChat([balanced, overrun]).startedAt, "balanced");
+  assert.equal(pickFirstChat([partial, balanced]).startedAt, "balanced");
+});
+
+test("⑤ tier 3 still requires a closed window", () => {
+  const dangling = { closed: false, answered: false, accounting: { residualMs: 0 }, startedAt: "dangling" };
+  const overrun = { closed: true, answered: false, accounting: { residualMs: -10226 }, startedAt: "overrun" };
+  assert.equal(pickFirstChat([dangling, overrun]).startedAt, "overrun",
+    "a balanced fragment that never closed is not a run");
+  assert.equal(pickFirstChat([overrun, dangling]).startedAt, "overrun");
+});
+
+test("⑤ tier 4 is the last resort: any closed run beats reporting nothing", () => {
+  // A closed run with an unmeasurable residual (null: the window is there but
+  // the partition is incomplete) is still a real run. Tier 4 exists so a
+  // visible failure never degrades into 「日志里没有对话」.
+  const partial = { closed: true, answered: false, accounting: { residualMs: null }, startedAt: "partial" };
+  assert.equal(pickFirstChat([partial]).startedAt, "partial");
+  // …and it still refuses an enqueue that never closed.
+  const dangling = { closed: false, answered: false, accounting: { residualMs: null }, startedAt: "dangling" };
+  assert.equal(pickFirstChat([dangling]), null);
+  // Two closed runs, neither answering nor balancing: the newest is the evidence.
+  const older = { closed: true, answered: false, accounting: { residualMs: null }, startedAt: "older" };
+  const newer = { closed: true, answered: false, accounting: { residualMs: -10226 }, startedAt: "newer" };
+  assert.equal(pickFirstChat([older, newer]).startedAt, "newer");
+});
+
+test("⑤ falls back to a closed run rather than reporting 没有对话", () => {
+  // A run that closed but never answered is still a real run with real
+  // numbers. Dropping it would turn a visible failure into 「日志里没有对话」,
+  // which reads as "the log has no chat" and is false.
+  const failed = { closed: true, answered: false, accounting: { residualMs: 0 }, startedAt: "failed" };
+  assert.equal(pickFirstChat([failed]).startedAt, "failed");
+  // An enqueue that never reached a terminal mark is not a run at all.
+  const dangling = { closed: false, answered: false, accounting: { residualMs: null }, startedAt: "dangling" };
+  assert.equal(pickFirstChat([dangling]), null);
+  assert.equal(pickFirstChat([]), null);
+});
+
+test("⑤ a run that closed with an INCOMPLETE partition is still a run", (t) => {
+  // `closed` must mean "reached a terminal mark" (windowMs !== null), NOT
+  // "the partition is complete". A run can close with a hole in the middle —
+  // the field log's first three runs did exactly that — and it is still a real
+  // run with a real window. Reading `complete` instead drops the whole run and
+  // the report degrades into 「日志里没有对话」, which reads as "this log has no
+  // chat" and is false.
+  //
+  // Pinned on a REAL log rather than a hand-built object: a hand-built object
+  // carries whatever `closed` the test wrote, so it can never catch a change
+  // to how chatRuns() COMPUTES that field. This mutation survived an entire
+  // round of hand-built cases for precisely that reason.
+  const api = [
+    // A run that reaches its terminal mark but never wrote run-schedule or
+    // agent-build: window present, partition incomplete.
+    (() => {
+      const base = Date.parse("2026-12-14T09:10:20.000Z");
+      let t = 0;
+      const lines = [];
+      const mark = (c, p, e) => lines.push(
+        `${new Date(base + t).toISOString()} INFO [api] event=sd-perf component=${c} phase=${p} elapsed=${Math.round(e)}ms`);
+      mark("run-enqueue", "enter", 0); t += 24;
+      mark("run-enqueue", "done", 24);
+      t += 1682;
+      mark("first-byte", "enter", 0); t += 2840;
+      mark("first-byte", "done", 2840);
+      t += 2144;
+      mark("recording-done", "enter", 0); t += 5;
+      mark("recording-done", "done", 5);
+      t += 856;
+      mark("first-chat-run-end", "mark", t);
+      return lines.join("\n") + "\n";
+    })(),
+  ].join("");
+  const f = fixture({ api, shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const data = JSON.parse(run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]).stdout);
+  const chat = data.chats[0];
+  assert.equal(chat.accounting.complete, false, "the partition really is incomplete");
+  assert.equal(typeof chat.accounting.windowMs, "number", "but the window is measured");
+  assert.equal(chat.closed, true, "reaching the terminal mark is what closed means");
+  assert.equal(pickFirstChat(data.chats).startedAt, chat.startedAt,
+    "an incomplete partition must not erase the only run in the log");
+  assert.notEqual(realMetrics(data, [])["first-chat"].verdict, "missing");
+});
+
+test("⑤ picks the answered run even when an older one is balanced and answered", (t) => {
+  // The tier order itself, on a REAL log rather than on hand-built objects:
+  // a balanced-but-unanswered run must lose to an answered one, whichever
+  // order they appear in. Hand-built fixtures cannot catch a tier table whose
+  // entries were reordered, because they never exercise the real chatRuns path.
+  const api = [
+    chatLog({ includeRecording: false, startAt: "2026-12-14T09:07:45.000Z" }),
+    chatLog({ includeRecording: true, startAt: "2026-12-14T09:10:20.000Z", firstByteMs: 2840 }),
+  ].join("");
+  const f = fixture({ api, shell: launchLog() });
+  t.after(() => cleanup(f));
+  const data = JSON.parse(run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]).stdout);
+  assert.equal(data.chats[0].accounting.residualMs, 0, "the cancelled run balances too");
+  assert.equal(data.chats[0].answered, false);
+  assert.equal(pickFirstChat(data.chats).startedAt, "2026-12-14T09:10:20.000Z",
+    "balanced alone is not enough — the run must also have answered");
+});
+
+test("⑤ card rows come from the same run the metric reads", (t) => {
+  // chatRows() and realMetrics() ⑤ are two consumers of one choice. When they
+  // disagree the card table shows one run's segments while the headline number
+  // is another's — a card contradicting itself.
+  //
+  // The dangling run makes the process exit non-zero (an incomplete ledger is
+  // a failure by design), so this renders directly instead of going through
+  // renderHtmlFor(), which asserts exit 0. That assertion is right for a
+  // healthy fixture and wrong for this one.
+  //
+  // The assertion is on the run's OWN number, not just on the absence of
+  // 「日志里没有对话」: chatRows() reading chats[0] leaves the card saying
+  // "no chat" while the headline ⑤ still shows 7527ms, and an assertion that
+  // only checked for that one string let exactly that mutation through.
+  const api = [
+    chatLog({ includeEnd: false, startAt: "2026-12-09T08:32:54.000Z" }),
+    chatLog({ includeRecording: true, startAt: "2026-12-14T09:10:20.000Z", firstByteMs: 2840, tailMs: 3005 }),
+  ].join("");
+  const f = fixture({ api, shell: launchLog() });
+  t.after(() => cleanup(f));
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const out = join(f.root, "real_report.html");
+  run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", out], hist);
+  const html = readFileSync(out, "utf8");
+
+  const card = /<section class="card">[\s\S]*?⑤ 首对话[\s\S]*?<\/section>/.exec(html);
+  assert.ok(card, "the ⑤ card must be rendered");
+  assert.ok(!card[0].includes("日志里没有对话"),
+    "the card must not claim the log has no chat when it holds an answered run");
+  // The answered run's own end-to-end window, as the card table prints it.
+  // 10 + 10 + 1400 + 10 + 2840 + 5 + 3005 = 7280ms.
+  const data = JSON.parse(run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]).stdout);
+  const e2e = pickFirstChat(data.chats).durations["first-chat-e2e"];
+  assert.ok(card[0].includes(`${(e2e / 1000).toFixed(1)}s`) || card[0].includes(String(e2e)),
+    `the card table must carry the answered run's ${e2e}ms window, not another run's rows`);
+});
+
+// --- SD-PERF-② wizard: the two spans, and which one ② reports -------------
+//
+// installer.nsh writes TWO duration lines into install-diagnostics.log:
+//
+//   install duration: N ms (onInit to section tail)   — 76,671 ms, 2026-12-14
+//   wizard duration: N ms (next-click to finish page) — 58,350 ms, same install
+//
+// The 18,321 ms difference is wizard dwell. They answer different questions,
+// and ② is the second one: the owner's stopwatch runs from the 「下一步」
+// click to the finish page appearing. A reader who is handed the first number
+// under this metric's label concludes the install is 18 s slower than the
+// person standing next to them measured — which is exactly the "CI's number
+// does not match my hand measurement" complaint this work exists to close.
+
+const WIZARD_LINE = "[2026-12-14 01:00:58] wizard duration: 58350 ms (next-click to finish page)";
+const ONINIT_LINE = "[2026-12-14 01:00:50] install duration: 76671 ms (onInit to section tail)";
+
+test("SD-PERF-② wizard: a log carrying both spans reports the WIZARD one", (t) => {
+  // The load-bearing assertion of the whole change. Before it, the reader
+  // matched /install duration:/ and returned 76671 for an install the owner
+  // hand-timed at 58.35 s — the two numbers for one install that made CI
+  // look broken.
+  const dir = installDirWith(t, [
+    "[2026-12-14 01:00:00] install start: old-install-present=no",
+    ONINIT_LINE,
+    WIZARD_LINE,
+    "[2026-12-14 01:00:59] install section end: extraction+tail done",
+    "",
+  ].join("\r\n"));
+
+  const got = windowsInstallDuration(dir);
+  assert.equal(got.ms, 58350, "the wizard span is ② — the .onInit span answers a different question");
+  assert.equal(got.span, "wizard", "and the reader must say which span it read");
+  assert.notEqual(got.ms, 76671, "the .onInit number must never be reported under the wizard label");
+});
+
+test("SD-PERF-② wizard: a log with only the .onInit line still reads, labelled as that span", (t) => {
+  // A machine installed before the wizard ticks shipped. Dropping its number
+  // would turn a real measurement into a missing one; reporting it UNLABELLED
+  // would let the reader take it for the wizard span. Both are pinned here.
+  const dir = installDirWith(t, [
+    "[2026-12-11 01:00:00] install start: old-install-present=no",
+    "[2026-12-11 01:00:58] install duration: 58412 ms (onInit to section tail)",
+    "",
+  ].join("\r\n"));
+
+  const got = windowsInstallDuration(dir);
+  assert.equal(got.ms, 58412, "an older install still produces a number");
+  assert.equal(got.span, "onInit", "and is labelled as the older span, not passed off as the wizard one");
+});
+
+test("SD-PERF-② wizard: a wizard line that cannot be read never falls back to the .onInit number", (t) => {
+  // The fallback is for an ABSENT wizard line only. A wizard line that is
+  // present but unreadable means the measurement happened and was lost —
+  // reporting 76,671 there would answer the wrong question while the log
+  // says the right one was attempted.
+  for (const [label, wizardLine] of [
+    ["cut off before the unit", "[2026-12-14 01:00:58] wizard duration: 58350"],
+    ["zero (both ticks inside one millisecond)", "[2026-12-14 01:00:58] wizard duration: 0 ms (next-click to finish page)"],
+    ["negative", "[2026-12-14 01:00:58] wizard duration: -5 ms (next-click to finish page)"],
+  ]) {
+    const dir = installDirWith(t, [
+      "[2026-12-14 01:00:00] install start: old-install-present=no",
+      ONINIT_LINE,
+      wizardLine,
+      "",
+    ].join("\r\n"));
+
+    const got = windowsInstallDuration(dir);
+    assert.equal(got.ms, null, label + ": an unreadable wizard span must not be replaced by the .onInit span");
+    assert.equal(got.reason, "unparseable", label + ": and the reason must name the unreadable line");
+  }
+});
+
+test("SD-PERF-② wizard: an earlier install's wizard line never fills in for the newest one", (t) => {
+  // F19's rule applied to the new span. A machine that installed twice has two
+  // wizard lines, and the newest install's own section decides — an install
+  // that wrote no wizard line at all (its tick read failed) must report
+  // nothing rather than the previous install's 58.35 s.
+  const dir = installDirWith(t, [
+    "[2026-12-01 01:00:00] install start: old-install-present=no",
+    "[2026-12-01 01:00:58] wizard duration: 58350 ms (next-click to finish page)",
+    "[2026-12-14 01:00:00] install start: old-install-present=yes",
+    "[2026-12-14 01:00:59] install section end: extraction+tail done",
+    "",
+  ].join("\r\n"));
+
+  const got = windowsInstallDuration(dir);
+  assert.equal(got.ms, null, "the newest install wrote no wizard line, so ② has nothing to report");
+  assert.equal(got.reason, "no-duration-line", "and it must not borrow the previous install's number");
+});
+
+test("SD-PERF-② wizard: realMetrics carries the span, so the trend point is not mislabelled", (t) => {
+  // realMetrics feeds the snapshot AND the trend curve. A point plotted with
+  // the .onInit number and no span is read as a wizard-span point, which puts
+  // two different quantities on one axis — the class of lie the curve's own
+  // construction comment warns about.
+  const wizard = realMetrics(
+    { install: { installDurationMs: 58350, installDurationReason: null, installDurationSpan: "wizard" }, launches: [], chats: [] },
+    [],
+  );
+  assert.equal(wizard.install.v, 58350, "the metric-level ② value is the measured number");
+  assert.equal(wizard.install.span, "wizard", "and the span rides along with it into the snapshot");
+
+  const older = realMetrics(
+    { install: { installDurationMs: 76671, installDurationReason: null, installDurationSpan: "onInit" }, launches: [], chats: [] },
+    [],
+  );
+  assert.equal(older.install.span, "onInit", "an older install's point is labelled as the older span");
+  assert.match(older.install.note, /含向导停留时间/, "and its note says what that span includes");
+});
+
+test("SD-PERF-② wizard: the facts object carries the span so ② can label what it read", (t) => {
+  // The wiring half. windowsInstallDuration() returning a span is not the fix;
+  // the facts object CARRYING it is — a reader nobody reads is the F13 defect
+  // itself, and this is the same shape one field over.
+  //
+  // A structural pin alone is not enough: the first version of this test only
+  // read the SOURCE, and a mutation that commented out the copy line survived
+  // the whole suite, because every other ② test drives installRows() directly
+  // with a hand-built facts object. So the behavioural half drives the REAL
+  // windowsInstallFacts() through an explicit install dir and asserts the span
+  // lands on the object it returns.
+  const src = readFileSync(SCRIPT, "utf8");
+  const facts = src.slice(src.indexOf("function windowsInstallFacts("), src.indexOf("function windowsInstallDuration("));
+  assert.match(facts, /windowsInstallDuration\(installDir\)/,
+    "windowsInstallFacts must still call the reader");
+  assert.match(facts, /facts\.installDurationSpan\s*=\s*dur\.span/,
+    "and must copy the span onto the facts object, or ② cannot label which span it read");
+
+  // The behavioural half: a real install dir whose log carries BOTH spans.
+  // `installDirOverride` is the escape hatch that keeps this off the host's
+  // registry — without it this test would read whatever is installed on
+  // whatever machine runs it.
+  const dir = installDirWith(t, [
+    "[2026-12-14 01:00:00] install start: old-install-present=no",
+    ONINIT_LINE,
+    WIZARD_LINE,
+    "",
+  ].join("\r\n"));
+  const got = windowsInstallFacts(dir);
+  assert.equal(got.installDurationSpan, "wizard",
+    "the span the reader resolved must reach the facts object — a reader nobody reads is the defect");
+  assert.equal(got.installDurationMs, 58350, "and the number travels with it");
+});
+
+test("SD-PERF-② wizard: a host with no install still declares the span field", () => {
+  // Same reasoning as F21 for the three original fields: declaring it on the
+  // literal is what makes it survive any early return added later.
+  const code = windowsInstallFactsSource();
+  const [open, close] = factsLiteralRange(code);
+  const literal = code.slice(open, close);
+  assert.match(literal, /\binstallDurationSpan: null\b/,
+    "installDurationSpan must be declared inside the facts literal — a host with no install has to carry it");
+});
+
+test("SD-PERF-② wizard: the rendered card states the wizard span, not the older one", (t) => {
+  // Asserted on the RENDERED HTML rather than on the note string, because the
+  // note is only wrong if the report actually prints it — and the card's own
+  // comparability hint is the other half of the same sentence.
+  const html = renderHtmlWithInstall(t, { ...WIN_FACTS, installDurationSpan: "wizard" });
+  const card = /<section class="card">\s*<header><span class="title">② 安装时长<\/span>[\s\S]*?<\/section>/.exec(html);
+  assert.ok(card, "the ② metric card must be rendered");
+  assert.match(card[0], /下一步/, "the card must name where the real line's clock starts");
+  assert.match(card[0], /完成页出现/, "and where it stops");
+  // Lookbehind, not a bare `includes("含向导停留时间")`: the correct wording
+  // 「不含向导停留时间」 CONTAINS that substring, so a plain inclusion check
+  // went red on a card that said exactly the right thing. What is pinned is
+  // that no sentence AFFIRMS the wizard span folds in dwell.
+  assert.doesNotMatch(card[0], /(?<!不)含向导停留时间/,
+    "the wizard span does not fold in wizard dwell, and must not be described as if it did");
+});
+
+test("SD-PERF-② wizard: the older span's card says so instead of claiming the hand-measured one", (t) => {
+  const html = renderHtmlWithInstall(t, { ...WIN_FACTS, installDurationSpan: "onInit" });
+  const card = /<section class="card">\s*<header><span class="title">② 安装时长<\/span>[\s\S]*?<\/section>/.exec(html);
+  assert.ok(card, "the ② metric card must be rendered");
+  assert.match(card[0], /含向导停留时间/, "an .onInit reading must state that it folds in wizard dwell");
+  assert.ok(!card[0].includes("人工掐秒表是同一段"),
+    "an .onInit reading must never claim to be the hand-measured span");
+  // Review F6 on #2584: the two assertions above read the table note and the
+  // comparability hint, which already branched on the span — the DERIVATION
+  // line under the title did not. It was the glossary's default sentence
+  // (the wizard ticks) on every host, so an .onInit card said 「点下一步 →
+  // 完成页」 at the top and 「含向导停留时间」 two lines below it.
+  const derive = /<p class="derive">([\s\S]*?)<\/p>/.exec(card[0]);
+  assert.ok(derive, "the ② card carries a derivation line");
+  assert.match(derive[1], /\.onInit 到文件展开完/, "the derivation line follows the span that was measured");
+  assert.doesNotMatch(derive[1], /点「下一步」→ 完成页出现）/, "the derivation line must not describe the wizard ticks for an .onInit reading");
+});
+
+test("SD-PERF-② wizard: the two lines cannot be confused — the reader resolves them by prefix", (t) => {
+  // installer-nsh.test.ts pins that the two PREFIXES never converge in the
+  // .nsh. This pins the other half: the reader really does key on them, so a
+  // log whose wizard line is missing its prefix would silently report the
+  // .onInit span as ② and no test anywhere would notice.
+  const dir = installDirWith(t, [
+    "[2026-12-14 01:00:00] install start: old-install-present=no",
+    ONINIT_LINE,
+    "",
+  ].join("\r\n"));
+  assert.equal(windowsInstallDuration(dir).span, "onInit",
+    "with no wizard prefix present, the reader must name the span it actually read");
+});
+
+// --- Review F6 on #2584: ② describes the span each line REALLY measured ----
+//
+// The reviewer's finding had two halves. The first (the derivation line) is
+// pinned above, in the older-span test. The second: the ② card's comparability
+// hint described the AUTOMATION row as 「安装进程从启动到退出」 on every host.
+// That is the silent /S stopwatch's span; a wizard-driven chain records the
+// installer's own next-click-to-finish tick instead, so the hint described a
+// measurement that did not happen on exactly the machine that produced the row.
+//
+// All four tests below drive renderHtml() directly: the hint and the trend are
+// functions of TWO inputs — the real line's facts and the automation chain —
+// and the CLI fixture can only vary the second one.
+
+/** A ② card, rendered with the given real facts and automation install rows. */
+function renderInstallCard(t, { install = WIN_FACTS, rows } = {}) {
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  if (rows) {
+    const autoDir = join(hist, "perf-local", "20261201-110000");
+    mkdirSync(autoDir, { recursive: true });
+    writeFileSync(join(autoDir, "install.json"), JSON.stringify({
+      machine: "ci-win", generatedAt: "2026-12-01T03:00:00.000Z", kind: "install", rows,
+    }));
+  }
+  const html = renderHtml({
+    generatedAt: "2026-12-11T00:00:00.000Z",
+    budgetName: "real",
+    toleranceRatio: 1.4,
+    sources: {
+      api: { file: "api.log", size: 1, name: "api.log", otherCandidates: [] },
+      shell: { file: "shell.log", size: 1, name: "shell.log", otherCandidates: [] },
+    },
+    install,
+    launches: [],
+    reloadTails: [],
+    chats: [],
+    metrics: {},
+  }, { historyRoot: hist });
+  const card = /<section class="card">\s*<header><span class="title">② 安装时长<\/span>[\s\S]*?<\/section>/.exec(html);
+  assert.ok(card, "the ② metric card must be rendered");
+  const hint = /<p class="hint">([\s\S]*?)<\/p>/.exec(card[0]);
+  assert.ok(hint, "the ② card carries a comparability hint");
+  return { html, card: card[0], hint: hint[1] };
+}
+
+/** One automation install row, with the fields the report reads. */
+function autoInstallRow(component, durationMs, extra = {}) {
+  return { component, durationMs, verdict: "ok", budget: 180000, sessionKind: "install", ...extra };
+}
+
+test("SD-PERF-② F6: a wizard-driven automation row is not described as launch-to-exit", (t) => {
+  if (process.platform !== "win32") return t.skip("the ② hint's Windows wording is only reached on Windows");
+  const { hint } = renderInstallCard(t, {
+    install: { ...WIN_FACTS, installDurationSpan: "wizard" },
+    rows: [autoInstallRow("install-wizard", 57000)],
+  });
+  assert.match(hint, /脚本驱动安装向导/, "the hint must say the automation line drove the wizard");
+  assert.match(hint, /点「下一步」→ 完成页出现/, "and name the span the installer ticked");
+  assert.ok(!hint.includes("从启动到进程退出"),
+    "a wizard row is not the /S stopwatch; the hint must not describe it as launch-to-exit");
+  // The real line's half of the sentence is unchanged by the automation row.
+  assert.match(hint, /真机这一行量的是点「下一步」到完成页出现/, "the real line's span is still stated");
+});
+
+test("SD-PERF-② F6: the hint names whichever span the automation chain recorded", (t) => {
+  if (process.platform !== "win32") return t.skip("the ② hint's Windows wording is only reached on Windows");
+  const silent = renderInstallCard(t, {
+    install: { ...WIN_FACTS, installDurationSpan: "wizard" },
+    rows: [autoInstallRow("install-nsis", 205000)],
+  });
+  assert.match(silent.hint, /\/S 静默安装、从启动到进程退出的停表读数/,
+    "an install-nsis row is the silent stopwatch and the hint says so");
+
+  // The component alone cannot tell these two apart: the wizard .onInit
+  // fallback keeps `install-wizard` and stamps `span: "onInit"`.
+  const onInit = renderInstallCard(t, {
+    install: { ...WIN_FACTS, installDurationSpan: "wizard" },
+    rows: [autoInstallRow("install-wizard", 99000, { span: "onInit" })],
+  });
+  assert.match(onInit.hint, /\.onInit 到文件展开完的那一段/,
+    "an install-wizard row stamped span:onInit is described by its span, not its component");
+  assert.ok(!onInit.hint.includes("点「下一步」→ 完成页出现"),
+    "that row did not tick next-click-to-finish; the hint must not say it did");
+});
+
+test("SD-PERF-② F6: a Windows automation chain contributes ② points to the trend", (t) => {
+  // automationMetric used to look for `install-dit` only. That name exists on
+  // macOS alone; the Windows gates write `install-nsis` (silent) or
+  // `install-wizard` (interactive). So on the one platform where ② HAS a real
+  // number to compare against, the grey automation line behind it was empty —
+  // and the card read 「自动化 0 次」 next to a chain that had measured it.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  for (const [stamp, iso, component, ms] of [
+    ["20261201-110000", "2026-12-01T03:00:00.000Z", "install-nsis", 205000],
+    ["20261202-110000", "2026-12-02T03:00:00.000Z", "install-wizard", 57000],
+  ]) {
+    const autoDir = join(hist, "perf-local", stamp);
+    mkdirSync(autoDir, { recursive: true });
+    writeFileSync(join(autoDir, "install.json"), JSON.stringify({
+      machine: "ci-win", generatedAt: iso, kind: "install",
+      rows: [autoInstallRow(component, ms)],
+    }));
+  }
+  const html = renderHtml({
+    generatedAt: "2026-12-11T00:00:00.000Z", budgetName: "real", toleranceRatio: 1.4,
+    sources: {
+      api: { file: "api.log", size: 1, name: "api.log", otherCandidates: [] },
+      shell: { file: "shell.log", size: 1, name: "shell.log", otherCandidates: [] },
+    },
+    install: { ...WIN_FACTS, installDurationSpan: null }, launches: [], reloadTails: [], chats: [], metrics: {},
+  }, { historyRoot: hist });
+  // No real span on record, so both rows are kept: the point is that a Windows
+  // chain reaches the trend at all.
+  const titles = html.match(/<title>自动化 · [^<]*<\/title>/g) ?? [];
+  assert.ok(titles.some((x) => x.includes("205.0s")),
+    `the install-nsis point must reach the ② trend, saw ${titles.join(" | ")}`);
+  assert.ok(titles.some((x) => x.includes("57.0s")),
+    `the install-wizard point must reach the ② trend, saw ${titles.join(" | ")}`);
+});
+
+test("SD-PERF-② F6: the trend does not plot two install spans as one line", (t) => {
+  // A 57 s wizard tick and a 205 s /S stopwatch are different questions. With
+  // no real span on record every row is kept (the pre-existing behaviour);
+  // once the real line says which span it measured, only the rows that answer
+  // the same question are drawn beside it.
+  const chain = [
+    ["20261201-110000", "2026-12-01T03:00:00.000Z", autoInstallRow("install-nsis", 205000)],
+    ["20261202-110000", "2026-12-02T03:00:00.000Z", autoInstallRow("install-wizard", 57000)],
+    ["20261203-110000", "2026-12-03T03:00:00.000Z", autoInstallRow("install-wizard", 99000, { span: "onInit" })],
+  ];
+  const render = (realSpan) => {
+    const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+    t.after(() => rmSync(hist, { recursive: true, force: true }));
+    for (const [stamp, iso, row] of chain) {
+      const autoDir = join(hist, "perf-local", stamp);
+      mkdirSync(autoDir, { recursive: true });
+      writeFileSync(join(autoDir, "install.json"), JSON.stringify({
+        machine: "ci-win", generatedAt: iso, kind: "install", rows: [row],
+      }));
+    }
+    const out = renderHtml({
+      generatedAt: "2026-12-11T00:00:00.000Z", budgetName: "real", toleranceRatio: 1.4,
+      sources: {
+        api: { file: "api.log", size: 1, name: "api.log", otherCandidates: [] },
+        shell: { file: "shell.log", size: 1, name: "shell.log", otherCandidates: [] },
+      },
+      install: { ...WIN_FACTS, installDurationSpan: realSpan },
+      launches: [], reloadTails: [], chats: [], metrics: {},
+    }, { historyRoot: hist });
+    // Slice the ② TREND card: its hint ends with the automation point count.
+    const trend = /<details class="card trend"[^>]*>\s*<summary><span class="title">② 安装时长<\/span>[\s\S]*?<\/details>/.exec(out);
+    assert.ok(trend, "the ② trend card must be rendered");
+    const count = /自动化 (\d+) 次/.exec(trend[0]);
+    assert.ok(count, "the ② trend hint states how many automation points it drew");
+    return { html: out, count: Number(count[1]), trend: trend[0] };
+  };
+
+  const none = render(null);
+  assert.equal(none.count, 3, "with no real span on record, every automation row is kept (unchanged behaviour)");
+
+  const wizard = render("wizard");
+  assert.equal(wizard.count, 1, "a wizard real line draws only the wizard-tick automation row");
+  assert.match(wizard.trend, /<title>自动化 · [^<]*57\.0s<\/title>/, "and it is the 57 s tick");
+  assert.doesNotMatch(wizard.trend, /<title>自动化 · [^<]*205\.0s<\/title>/, "not the /S stopwatch");
+  assert.doesNotMatch(wizard.trend, /<title>自动化 · [^<]*99\.0s<\/title>/, "not the .onInit span");
+
+  const onInit = render("onInit");
+  assert.equal(onInit.count, 1, "an .onInit real line draws only the .onInit automation row");
+  assert.match(onInit.trend, /<title>自动化 · [^<]*99\.0s<\/title>/, "and it is the 99 s .onInit span");
+  assert.doesNotMatch(onInit.trend, /<title>自动化 · [^<]*57\.0s<\/title>/, "not the wizard tick");
+});
+

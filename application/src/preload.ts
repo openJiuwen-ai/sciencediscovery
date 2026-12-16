@@ -604,6 +604,29 @@ contextBridge.exposeInMainWorld("sdShell", {
   reportLocale: (locale: "zh-CN" | "en"): void => {
     try { void ipcRenderer.invoke("sd-shell:report-locale", locale); } catch { /* cosmetic mirror */ }
   },
+  /** [SD-PERF] The SPA reports that the loading page is gone and the first
+   *  real screen is drawn — the moment a user would call "the app is open".
+   *  Only the renderer knows it: `loadUi-loadURL` marks the moment the UI
+   *  ADDRESS started loading, and the frontend then fetches its bundle plus
+   *  `/api/models`, `/api/settings` and `/api/providers` before anything the
+   *  user recognises appears. One-way and best-effort, the same shape as
+   *  `reportLocale`: the shell owns the clock and shell.log, the renderer
+   *  only says "it happened". A plain browser has no bridge and never
+   *  reports; a shell whose preload predates this field simply gets no
+   *  `UI-PAINTED` line, and the metric reads as missing rather than fast.
+   *
+   *  The rejection is caught too, not just a synchronous throw: `invoke`
+   *  returns a promise, so a handler that fails (a shell tearing the window
+   *  down mid-launch, a channel that no longer exists) rejects ASYNCHRONOUSLY
+   *  and a bare `try/catch` around `void invoke(...)` would let that become
+   *  an unhandled rejection — a perf notice taking the app down, which is the
+   *  one thing this bridge promises never to do. `reportLocale` has the same
+   *  hole; it is left alone here because changing it is outside this batch. */
+  reportUiPainted: (screen?: "setup" | "ready"): void => {
+    try {
+      void ipcRenderer.invoke("sd-shell:ui-painted", screen).catch(() => { /* perf mirror */ });
+    } catch { /* perf mirror */ }
+  },
   /** Loading page: live startup stage pushed by the main process. */
   onLoadingStage: (callback: (stage: {
     stage: string;

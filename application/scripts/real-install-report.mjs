@@ -98,6 +98,7 @@ function parseArgs(argv) {
     html: true,
     budget: "real",
     historyRoot: null,
+    installDir: null,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -113,6 +114,7 @@ function parseArgs(argv) {
       case "--out": opts.out = next(); break;
       case "--budget": opts.budget = next(); break;
       case "--history-root": opts.historyRoot = next(); break;
+      case "--install-dir": opts.installDir = next(); break;
       case "--json": opts.json = true; opts.html = false; break;
       case "--no-html": opts.html = false; break;
       case "-h": case "--help": usage(); break;
@@ -129,6 +131,12 @@ Usage: node application/scripts/real-install-report.mjs [options]
 
   --data-dir <path>    dataDir containing logs/api.log (auto-probed if omitted)
   --logs-dir <path>    directory containing shell.log (auto-probed if omitted)
+  --install-dir <path> install root to read ① ② from (default: the dir NSIS
+                       recorded in the registry). Passing this makes a run
+                       independent of the host's own installation, which is
+                       what the tests do — otherwise a machine that has the
+                       product installed makes every "本机无此项" assertion
+                       read the real install instead of the fixture
   --out <path>         HTML output path
   --budget <scenario>  budget table: real | first | warm (default: real)
   --history-root <dir> tree holding perf-local/ and real-install/ (default:
@@ -318,7 +326,7 @@ function discoverWindows(opts) {
     const file = join(opts.logsDir, "shell.log");
     shellCandidates.push({ name: "explicit", dir: opts.logsDir, file, size: existsSync(file) ? statSync(file).size : 0 });
   } else {
-    const installDir = windowsInstallDirFromRegistry();
+    const installDir = opts.installDir ?? windowsInstallDirFromRegistry();
     if (installDir) {
       const dir = join(installDir, "logs");
       const file = join(dir, "shell.log");
@@ -511,8 +519,8 @@ function describeReloadTail(tail, sessionIndex, wholeSession) {
  * perf-1-installer-size.mjs reads, so ① needs no directory walk and cannot
  * drift from the gate's own numbers.
  */
-function installFacts() {
-  if (IS_WIN) return windowsInstallFacts();
+function installFacts(installDirOverride = null) {
+  if (IS_WIN) return windowsInstallFacts(installDirOverride);
   const appPath = "/Applications/ScienceDiscovery.app";
   const dataRoot = join(homedir(), "Library", "Application Support");
   const candidates = USERDATA_NAMES.map((n) => join(dataRoot, n)).filter((p) => existsSync(p));
@@ -627,9 +635,21 @@ function installFacts() {
  * spawn on APFS, not this). The walk's total is deliberately NOT compared
  * against the pieces sum as a check — the difference (283.8 MB here) is the
  * Electron shell and runtime, which the gate never budgeted.
+ *
+ * `installDirOverride` is the `--install-dir` escape hatch. Without it the
+ * install root comes from the HOST's registry, which makes every ①/② read
+ * depend on whether the machine running this happens to have the product
+ * installed — a test asserting "本机无此项" then reads the developer's real
+ * install instead of its fixture. Passing an explicit dir makes the read
+ * independent of the host.
+ *
+ * Exported for the same reason `windowsInstallDuration` is: the wiring that
+ * matters (the span reaching the facts object) can only be driven
+ * behaviourally from outside, and a structural pin on the source alone let a
+ * mutation that commented out the copy line through the whole suite.
  */
-function windowsInstallFacts() {
-  const installDir = windowsInstallDirFromRegistry();
+export function windowsInstallFacts(installDirOverride = null) {
+  const installDir = installDirOverride ?? windowsInstallDirFromRegistry();
   const facts = {
     appPath: installDir,
     appExists: installDir !== null && existsSync(installDir),
@@ -652,6 +672,13 @@ function windowsInstallFacts() {
     installDurationMs: null,
     installDurationSource: null,
     installDurationReason: null,
+    // Which of the two spans the number came from: "wizard" (the owner's
+    // stopwatch — 「下一步」 to the finish page) or "onInit" (the installer's
+    // older span, which folds in wizard dwell and stops before the finish
+    // page). Declared here for the same reason as the three above: a host
+    // with no install must still carry it, or the row cannot say which span
+    // it would have been reporting.
+    installDurationSpan: null,
   };
   // The install-dir reads are guarded, NOT short-circuited. An earlier version
   // did `if (!facts.appExists) return facts;` here and that was wrong twice
@@ -736,21 +763,42 @@ function windowsInstallFacts() {
   facts.installDurationMs = dur.ms;
   facts.installDurationSource = dur.source;
   facts.installDurationReason = dur.reason;
+  facts.installDurationSpan = dur.span;
   return facts;
 }
 
 /**
  * Read the real install's duration out of `install-diagnostics.log`.
  *
- * `installer.nsh` stamps a `GetTickCount64()` into `$PLUGINSDIR` at `.onInit`
- * and subtracts it from a fresh reading at the end of the extraction section
- * (`:646-660`), appending `install duration: N ms (onInit to section tail)`.
- * Nothing else in the product reads that line, which is why ② used to say a
- * real install cannot be timed — a claim this head makes false on Windows.
+ * TWO SPANS LIVE IN THIS LOG NOW, AND ONLY ONE OF THEM IS ②.
  *
- * The file is opened in APPEND mode at all three write sites (`:235`, `:612`,
- * `:902`) and nothing in the installer ever deletes or truncates it, so a
- * machine that has installed several times carries several lines.
+ * `installer.nsh` writes BOTH:
+ *
+ *   `install duration: N ms (onInit to section tail)`  — customInit's tick
+ *       to the install section's tail. Starts when the installer process
+ *       starts, so it folds in however long the wizard sat on screen, and
+ *       it stops before the finish page exists. Measured 76,671 ms on the
+ *       2026-12-14 install.
+ *   `wizard duration: N ms (next-click to finish page)` — the directory
+ *       page's 「下一步」 click to the finish page's SHOW callback. This is
+ *       the span a person with a stopwatch measures, and it is ②.
+ *       Measured 58,350 ms on the same install.
+ *
+ * The difference is 18,321 ms of wizard dwell, and that gap is the whole
+ * reason the two numbers used to look like a broken measurement instead of
+ * two different questions. The .onInit span is kept as a FALLBACK only: a
+ * machine whose install predates the wizard ticks still has a number, and
+ * the row says which span it is rather than printing the other one under
+ * this label. A log carrying BOTH lines reads the wizard one, always — if
+ * the newer span exists, the older one is not a second opinion on it.
+ *
+ * The prefixes are disjoint by construction (`wizard duration:` vs
+ * `install duration:`), which is what lets one reader resolve two spans in
+ * one file; installer-nsh.test.ts pins that they can never converge.
+ *
+ * The file is opened in APPEND mode at every write site and nothing in the
+ * installer ever deletes or truncates it, so a machine that has installed
+ * several times carries several lines.
  *
  * The install currently on disk is the LAST one, and it is identified by its
  * `install start:` marker rather than by "the last duration line in the file"
@@ -782,16 +830,19 @@ function windowsInstallFacts() {
  *
  * `reason` distinguishes the ways this can come back empty, because
  * "本机无此项" on its own reads as a broken feature when the truth is that
- * this machine's install predates the instrumentation.
+ * this machine's install predates the instrumentation. `span` says WHICH of
+ * the two spans the number came from, because a number without that label is
+ * read as the wizard span even when it is the .onInit one — the exact
+ * misreading the fallback exists to avoid, not to cause.
  */
 export function windowsInstallDuration(installDir) {
-  if (!installDir) return { ms: null, source: null, reason: "no-install-dir" };
+  if (!installDir) return { ms: null, source: null, reason: "no-install-dir", span: null };
   const file = join(installDir, "logs", "install-diagnostics.log");
   let text;
   try {
     text = readFileSync(file, "utf8");
   } catch {
-    return { ms: null, source: null, reason: "no-log" };
+    return { ms: null, source: null, reason: "no-log", span: null };
   }
   // A torn tail is refused BEFORE any number is attributed. Every write site
   // appends `$\r$\n` and nothing ever rewrites the file, so a log whose last
@@ -807,7 +858,7 @@ export function windowsInstallDuration(installDir) {
   // an earlier install's 99,000 ms as this install's is worse than reporting
   // nothing.
   if (text.length > 0 && !/\n$/.test(text)) {
-    return { ms: null, source: null, reason: "torn-log-tail" };
+    return { ms: null, source: null, reason: "torn-log-tail", span: null };
   }
   // Every install that writes a duration line writes its start marker first
   // (`customInit`, `:235`), so the last start marker bounds the install on
@@ -815,32 +866,48 @@ export function windowsInstallDuration(installDir) {
   // whole, which is the shape the previous code handled and the tests pin.
   const starts = [...text.matchAll(/install start:/g)];
   const section = starts.length ? text.slice(starts[starts.length - 1].index) : text;
+  // The wizard span is read FIRST and never falls through to the .onInit one.
+  // Both lines can sit in the same section, and they answer different
+  // questions: a log carrying both must report the wizard number, or the
+  // report would answer the question nobody asked while the right answer sat
+  // unread in the same file.
+  //
+  // Each span is resolved on its own terms, in this order: a usable number,
+  // else a present-but-unusable line (`unparseable`), else ABSENT — and only
+  // an absent wizard span falls through. A wizard line that exists but cannot
+  // be read must not silently yield the .onInit number: the two spans differ
+  // by 18,321 ms of wizard dwell on the same install, so a fallback there
+  // would report a different question's answer under this metric's label.
+  //
   // The sign is matched so a malformed line is reported as `unparseable`
   // rather than as `no-duration-line`: the line IS there, its number is not
   // usable. A tick read inside the same millisecond lands on 0, and a
   // truncated write can leave anything — reporting either as a real "0 ms
   // install" would be the most misleading value this metric could print.
-  const matches = [...section.matchAll(/install duration:\s*(-?\d+)\s*ms/g)];
-  if (matches.length === 0) {
-    // A bare `install duration:` in this section means the write was cut off
-    // mid-line: the line is present and its number unreadable, which is
-    // `unparseable`. Without this check a truncated line would read as
-    // `no-duration-line` and the reason would name the wrong failure.
-    if (/install duration:/.test(section)) {
-      return { ms: null, source: null, reason: "unparseable" };
+  for (const [span, pattern, prefix] of [
+    ["wizard", /wizard duration:\s*(-?\d+)\s*ms/g, "wizard duration:"],
+    ["onInit", /install duration:\s*(-?\d+)\s*ms/g, "install duration:"],
+  ]) {
+    if (!section.includes(prefix)) continue;
+    const matches = [...section.matchAll(pattern)];
+    // A bare prefix in this section means the write was cut off mid-line: the
+    // line is present and its number unreadable. Without this check a
+    // truncated line would read as "absent" and the reason would name the
+    // wrong failure — or worse, fall through to the other span.
+    if (matches.length === 0) {
+      return { ms: null, source: null, reason: "unparseable", span: null };
     }
-    // The log exists but this install carries no duration line: the install
-    // ran before the instrumentation shipped, or the line's
-    // `sd-install-tick.txt` read failed and the installer skipped the write
-    // (it is guarded by `${If} $R1 != ""`).
-    return { ms: null, source: null, reason: "no-duration-line" };
+    const ms = Number(matches[matches.length - 1][1]);
+    if (!Number.isFinite(ms) || ms <= 0) {
+      return { ms: null, source: null, reason: "unparseable", span: null };
+    }
+    return { ms, source: file, reason: null, span };
   }
-  const last = matches[matches.length - 1];
-  const ms = Number(last[1]);
-  if (!Number.isFinite(ms) || ms <= 0) {
-    return { ms: null, source: null, reason: "unparseable" };
-  }
-  return { ms, source: file, reason: null };
+  // The log exists but this install carries no duration line at all: the
+  // install ran before the instrumentation shipped, or the line's
+  // `sd-install-tick.txt` read failed and the installer skipped the write
+  // (it is guarded by `${If} $R1 != ""`).
+  return { ms: null, source: null, reason: "no-duration-line", span: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -854,8 +921,19 @@ export function windowsInstallDuration(installDir) {
  * polled api.log with no shell section) would otherwise be dropped entirely,
  * and the api ledger is precisely what this script exists to read.
  */
-function chatRuns(apiText) {
+function chatRuns(apiText, shellText = "") {
   const events = parsePerfTimeline(apiText);
+  // [SD-PERF-⑤] The model records are NOT in api.log — they are a console.info
+  // from the gateway (jiuwenswarm-model-gateway.ts:476,
+  // native-agent/index.ts:184) and land in shell.log. Without them ⑤ cannot be
+  // split at all: `first-chat-app` would be absent on every real install and
+  // the card would report "无法拆分" about a log that contains the records.
+  // shellText is optional so an api-only fragment (the shape this function was
+  // written for) still works — it just reports ⑤ as unmeasurable, which is the
+  // truth for that input.
+  const modelEvents = shellText
+    ? parsePerfTimeline(shellText).filter((e) => e.domain === "model")
+    : [];
   const starts = [];
   events.forEach((e, i) => {
     if (e.domain === "api" && e.event === "run-enqueue-enter") starts.push(i);
@@ -864,17 +942,94 @@ function chatRuns(apiText) {
   for (let k = 0; k < starts.length; k += 1) {
     const from = starts[k];
     const to = k + 1 < starts.length ? starts[k + 1] : events.length;
-    const slice = events.slice(from, to);
-    const accounting = firstChatAccounting(slice);
+    // Model events are appended rather than sorted in: a record is written when
+    // it COMPLETES, so its position relative to the api lines says nothing about
+    // which window it belongs to. Attribution is by TIME — modelTimeInWindow
+    // clamps each interval to the window and drops the ones that do not overlap.
+    const slice = [...events.slice(from, to), ...modelEvents];
+    // `events` (the whole api log) is the second argument because this
+    // function SLICES one window per run-enqueue-enter: counted inside the
+    // slice alone every run would report "the first chat", so a warm
+    // measurement would be filed as a cold one. The ordinal is what lets the
+    // report say 首对话 or 后续对话.
+    const accounting = firstChatAccounting(slice, events);
     const durations = durationsByName(slice);
     runs.push({
       index: k,
-      startedAt: isoOf(slice[0]),
+      startedAt: isoOf(events[from]),
       accounting,
       durations,
+      // The evidence that this run reached its terminal state WITH an answer,
+      // not merely that it ended. See pickFirstChat() for why these two.
+      closed: accounting.windowMs !== null,
+      answered: typeof durations["recording-done"] === "number",
     });
   }
   return runs;
+}
+
+/**
+ * The run ⑤ is reported from.
+ *
+ * ⑤ is "the first chat": the one question a user sends after the app is up.
+ * That is NOT "the first `run-enqueue-enter` in the file", which is what
+ * `data.chats[0]` used to mean, and on a real machine the two are different
+ * runs. A field log measured it:
+ *
+ *   #0..#2  2026-12-09  enqueue only — the run never reached a terminal mark
+ *           (an earlier install's leftovers, still in the same api.log)
+ *   #3      2026-12-09  closed, but residual -10226ms: four terminal marks sit
+ *           inside one slice, so its parts run past its own window
+ *   #4      2026-12-14  user CANCELLED it (run_cancelled, 36160ms)
+ *   #5      2026-12-14  FAILED — 502 model_gateway_error (25686ms)
+ *   #6      2026-12-14  the one that answered — 7527ms, residual 0
+ *
+ * `chats[0]` picked #0, whose `first-chat-e2e` does not exist, so the ⑤ card
+ * printed "日志里没有对话" and the metric went missing on a log that contains a
+ * perfectly good first chat. The parser had measured it correctly; the report
+ * chose the wrong run.
+ *
+ * The choice rests on evidence in api.log alone — run.log (which names
+ * cancelled / failed) is a separate file this script does not read, and a real
+ * install's dataDir may not even have it. Three markers carry the distinction,
+ * and none is a guess:
+ *
+ *   - `first-chat-run-end-mark` present: the run reached a terminal state.
+ *     Absent means it was abandoned mid-flight, or the slice is a fragment.
+ *   - `recording-done` present: the model actually produced a completed turn.
+ *     In jiuwenswarm-model-gateway.ts the pair's enter rides `record()`, which
+ *     only runs on the success path; the request-level catch deliberately
+ *     writes no orphan done when `record()` never ran. A cancelled or failed
+ *     run therefore has NO recording-done pair — and the same field log shows
+ *     exactly that (#4 and #5 have none, #6 does).
+ *   - `residualMs === 0`: the window equals the sum of its disjoint parts.
+ *     A non-zero residual means the window and the parts disagree, so the
+ *     window itself cannot be trusted — #3's "window" is 4156ms while the run
+ *     it belongs to took 26015ms.
+ *
+ * Tiered, most trustworthy first; within a tier the LAST run wins, because an
+ * api.log is append-only and a reader asking "how long did the first chat
+ * take" wants the most recent evidence (leftovers of a previous install sit at
+ * the head of the file). Falling all the way to the last tier still reports a
+ * run rather than nothing: a failure must stay visible, not be silently
+ * skipped into "日志里没有对话".
+ *
+ * @param {Array} chats - chatRuns() output
+ * @returns {object|null} the run to report ⑤ from, or null when none closed
+ */
+export function pickFirstChat(chats) {
+  if (!Array.isArray(chats) || chats.length === 0) return null;
+  const tiers = [
+    (c) => c.closed && c.answered && c.accounting.residualMs === 0,
+    (c) => c.closed && c.answered,
+    (c) => c.closed && c.accounting.residualMs === 0,
+    (c) => c.closed,
+  ];
+  for (const matches of tiers) {
+    const hit = chats.filter(matches);
+    if (hit.length > 0) return hit[hit.length - 1];
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -888,9 +1043,32 @@ function chatRuns(apiText) {
  */
 function durationsByName(session) {
   const map = {};
+  const splits = {};
   for (const row of componentDurations(session)) {
     map[row.component] = row.durationMs ?? null;
+    // [SD-PERF-⑤] The derived row's split travels beside the duration: a
+    // report that prints an app-time number must be able to show the model
+    // segment it removed, and judgeComponent's fixed shape drops these.
+    if (row.modelMs !== undefined) {
+      splits[row.component] = {
+        modelMs: row.modelMs,
+        modelCalls: row.modelCalls,
+        windowMs: row.windowMs,
+        modelRemoved: true,
+        // Which model the removed segment came from — a report that prints an
+        // app-time figure without it cannot be compared to a hand timing.
+        ...(row.modelNames === undefined ? {} : { modelNames: row.modelNames }),
+      };
+    }
   }
+  // Attached as a NON-ENUMERABLE property rather than returned as a second
+  // value: `durations` is read as a plain lookup table in four places
+  // (`durations["shell-ui"]`, `run.durations[name]`, `s.durations.unpack`,
+  // `typeof durations["recording-done"]`), and changing its shape would break
+  // all of them for one derived row. Non-enumerable also keeps it out of any
+  // `Object.keys` / spread / JSON of the map, so the table still enumerates as
+  // component -> ms and nothing else.
+  Object.defineProperty(map, "splits", { value: splits, enumerable: false });
   return map;
 }
 
@@ -927,7 +1105,11 @@ function judgeChat(run, budgetTable) {
     // flag and `missing` list — that is the honest place to read an
     // incomplete ledger from, and this report prints it per run.
     if (ms === null || ms === undefined) continue;
-    rows.push(withLines(judgeComponent(name, ms, null, budget), budget));
+    const split = run.durations.splits?.[name];
+    const base = judgeComponent(name, ms, null, budget);
+    // [SD-PERF-⑤] Carry the split onto the row so the card can print the model
+    // segment it removed; every other row keeps judgeComponent's exact shape.
+    rows.push(withLines(split ? { ...base, ...split } : base, budget));
   }
   return rows;
 }
@@ -941,10 +1123,39 @@ function judgeChat(run, budgetTable) {
  * 30000ms" reads like 8x of headroom when the regression line is 8638ms and
  * the row is at 43% of it. Both numbers are shown, labelled, so the slack the
  * row really has is visible.
+ *
+ * A budget line with NO baselineMs has no regression line to name — the pair
+ * was added after the log the baselines were measured on (ui-ready and the
+ * re-paired shell-ui are both in that position). `regressionLineMs` is then
+ * null, never NaN: `Math.round(undefined * 1.4)` is NaN, and a report printing
+ * "回归线 NaNms" is a number-shaped thing that means nothing. Same rule as F11
+ * for the installer row: a note must not claim a comparison the judgement never
+ * made, so the callers print the hang line alone.
  */
 function withLines(row, budget) {
-  const regressionLineMs = Math.round(budget.baselineMs * TOLERANCE_RATIO);
+  const regressionLineMs = typeof budget.baselineMs === "number"
+    ? Math.round(budget.baselineMs * TOLERANCE_RATIO)
+    : null;
   return { ...row, regressionLineMs, hangMs: budget.hangMs };
+}
+
+/**
+ * The lines a row was judged against, as one phrase.
+ *
+ * Names only the lines the judgement actually had. A row whose budget carries
+ * no baseline (ui-ready, the re-paired shell-ui) prints the hang line alone
+ * rather than "回归线 NaNms" or a regression line it never compared against —
+ * F11's rule, applied to the timing rows. A `misordered` row has no duration at
+ * all, so it prints the reason instead: the pair's two events do not describe
+ * one launch, and printing two budget lines under it would dress a
+ * contradiction up as a measurement.
+ */
+function linesNote(r) {
+  if (r.verdict === "misordered") return r.missing ?? "pair inverted — no duration to judge";
+  const hang = `挂死线 ${fmt(r.hangMs)}ms`;
+  return r.regressionLineMs === null || r.regressionLineMs === undefined
+    ? `${hang}（无本机基线，不判回归）`
+    : `回归线 ${fmt(r.regressionLineMs)}ms, ${hang}`;
 }
 
 function summarize(rows) {
@@ -953,7 +1164,11 @@ function summarize(rows) {
       acc[r.verdict] = (acc[r.verdict] ?? 0) + 1;
       return acc;
     },
-    { ok: 0, regression: 0, hang: 0, blocked: 0, skipped: 0 },
+    // `misordered` is seeded so the field always exists on the summary: a
+    // reader (or the JSON consumer) must be able to see that the count was
+    // considered, and a key that only appears when it fires reads like an
+    // afterthought.
+    { ok: 0, regression: 0, hang: 0, blocked: 0, skipped: 0, misordered: 0 },
   );
 }
 
@@ -1038,10 +1253,10 @@ function renderText(data) {
     for (const r of s.rows) {
       const value = r.durationMs === null ? "—" : `${fmt(r.durationMs)}ms`;
       const line = r.verdict === "ok"
-        ? `ok            ${value.padStart(8)}   (回归线 ${fmt(r.regressionLineMs)}ms)`
+        ? `ok            ${value.padStart(8)}   (${linesNote(r)})`
         : r.verdict === "skipped" || r.verdict === "blocked"
         ? `${r.verdict.padEnd(13)} ${value.padStart(8)}  (${r.note ?? `blocked by ${r.blockedBy}`})`
-        : `${r.verdict.padEnd(13)} ${value.padStart(8)}  (回归线 ${fmt(r.regressionLineMs)}ms, 挂死线 ${fmt(r.hangMs)}ms)`;
+        : `${r.verdict.padEnd(13)} ${value.padStart(8)}  (${linesNote(r)})`;
       out.push(`      ${r.component.padEnd(20)} ${line}`);
     }
   }
@@ -1092,10 +1307,10 @@ function renderText(data) {
       out.push(`    judged:`);
       for (const r of c.rows) {
         const line = r.verdict === "ok"
-          ? `ok           ${fmt(r.durationMs)}ms   (回归线 ${fmt(r.regressionLineMs)}ms)`
+          ? `ok           ${fmt(r.durationMs)}ms   (${linesNote(r)})`
           : r.verdict === "not-measured"
           ? `not-measured — (this run emitted no pair)`
-          : `${r.verdict.padEnd(12)} ${fmt(r.durationMs)}ms  (回归线 ${fmt(r.regressionLineMs)}ms, 挂死线 ${fmt(r.hangMs)}ms)`;
+          : `${r.verdict.padEnd(12)} ${fmt(r.durationMs)}ms  (${linesNote(r)})`;
         out.push(`      ${r.component.padEnd(20)} ${line}`);
       }
     }
@@ -1145,17 +1360,39 @@ function esc(s) {
 // numbers, never the runner's.
 const STAMP_RE = /^\d{8}-\d{6}$/;
 
-// The ninth api-domain row. sessions.json carries it and API_DOMAIN_COMPONENTS
-// does not list it, so a filter written against that list alone drops it from
-// or leaks it into the wrong card (the same trap that put a chat window inside
-// ④ in report 1 — see CHAT_ONLY_COMPONENTS there).
-const CHAT_ONLY_COMPONENTS = [...API_DOMAIN_COMPONENTS, "first-chat-e2e"];
+// The api-domain rows this report files under ⑤. first-chat-e2e USED to be the
+// ninth row that API_DOMAIN_COMPONENTS did not list, so it had to be appended
+// here; it is now in that list (along with first-chat-app), which would make
+// the spread append it a SECOND time — a duplicate entry is harmless to a
+// `.includes()` filter but it is exactly the drift this line exists to prevent,
+// and it would hide the next row that genuinely needs appending. Deduplicated,
+// so the list is exactly the shared one.
+const CHAT_ONLY_COMPONENTS = [...new Set([...API_DOMAIN_COMPONENTS, "first-chat-e2e"])];
+
+// [SD-PERF-③④] THE SPAN EACH LAUNCH CARD'S BIG NUMBER TAKES.
+// Mirrors the metricSeries branch in perf-report-html.mjs — the two reports
+// must plot the same quantity or their ③ curves stop sharing an axis.
+//
+// ③ = wizard-ui-ready  点「下一步」→ 自定义模型配置页（无用户数据冷启动）
+// ④ = ui-ready         「正在准备工作环境」→ 对话界面（热启动）
+//
+// These replace the SUM of that launch's components, which is not a span at
+// all: agent-ready already contains shell-boot and ui-ready, so adding the
+// column counted one launch several times. Measured on the 12-15 run: the sum
+// printed ③ 99.2s / ④ 40.5s while the same log's user-perceived rows read
+// 18.3s / 11.2s — the two numbers the owner hand-timed (18s / 12s).
+const LAUNCH_SPAN_COMPONENT = { first: "wizard-ui-ready", warm: "ui-ready" };
 
 // Ranking for "the worst thing these rows say". `not-applicable` and
 // `skipped` sit at the bottom: neither is a measurement, so neither may bury
 // a real verdict — but a card with ONLY those must not read green either.
+//
+// `misordered` ranks WITH hang, not below it: the row carries no trustworthy
+// number and the gate exits 1 on it (a measurement that cannot be trusted is
+// not a pass). It is a different failure from hang — nothing stalled — so the
+// LABEL says 口径错误, not 超时, but neither may be buried under an ok row.
 const SEVERITY = {
-  hang: 5, regression: 4, blocked: 3, "not-judged": 2, missing: 2,
+  hang: 5, misordered: 5, regression: 4, blocked: 3, "not-judged": 2, missing: 2,
   ok: 1, skipped: 0, "not-applicable": 0,
 };
 
@@ -1249,46 +1486,94 @@ function realHistory(historyRoot, skipSnapshot) {
 // ---------------------------------------------------------------------------
 // metric extraction: one value per metric per chain
 
+/** The automation row names that carry ②'s number, by platform and branch. */
+const INSTALL_ROW_COMPONENTS = ["install-dit", "install-nsis", "install-wizard"];
+
+/**
+ * Whether one automation ② row measures the span the real line measured.
+ *
+ * The automation chain stamps ② under three names — `install-dit` (macOS),
+ * `install-nsis` (the Windows silent /S stopwatch) and `install-wizard` (the
+ * installer's own next-click-to-finish tick) — and the wizard `.onInit`
+ * fallback keeps `install-wizard` while stamping `span: "onInit"`. They are
+ * different quantities: a 57 s wizard span and a 205 s /S stopwatch on one
+ * axis would draw a "regression" that is only a change of question. So the
+ * trend takes only the automation rows that answer the same question as the
+ * real line. With no real span on record (nothing was read) every row is
+ * kept, which is the behaviour this function had before the span existed.
+ */
+function installRowMatchesSpan(row, realSpan) {
+  if (!realSpan) return true;
+  if (realSpan === "onInit") return row.component === "install-wizard" && row.span === "onInit";
+  if (realSpan === "wizard") return row.component === "install-wizard" && row.span !== "onInit";
+  // silent, or a span this report does not know: match it by name where one
+  // exists, and otherwise refuse rather than plot two spans as one.
+  return row.span === realSpan || row.component === `install-${realSpan}`;
+}
+
 /** One automation run's point for a metric, or null when it has none. */
-function automationMetric(run, id) {
+function automationMetric(run, id, realSpan = null) {
   if (id === "size") {
     const row = (run.size?.rows || []).find((r) => r.component === "installer");
     if (!row || typeof row.durationMs !== "number") return null;
     return { v: row.durationMs, verdict: row.verdict, budget: row.budget ?? null };
   }
   if (id === "install") {
-    const row = (run.install?.rows || []).find((r) => r.component === "install-dit");
-    if (!row || typeof row.durationMs !== "number") return null;
+    // Used to find `install-dit` only, so a Windows chain — whose row is
+    // `install-nsis` or `install-wizard` — contributed no ② point at all and
+    // the real line drew with an empty automation history behind it.
+    const row = (run.install?.rows || [])
+      .find((r) => INSTALL_ROW_COMPONENTS.includes(r.component)
+        && typeof r.durationMs === "number"
+        && installRowMatchesSpan(r, realSpan));
+    if (!row) return null;
     return { v: row.durationMs, verdict: row.verdict, budget: row.budget ?? null };
   }
   if (id === "session-first" || id === "session-warm") {
-    // The card-level point is the SUM of that run's measured shell components
-    // — the same definition report 1 uses, so the two reports' ③ curves are
-    // the same quantity and can share an axis. It is a drift signal, not
-    // wall-clock: the components overlap the boot in places.
+    // The card-level point is the SPAN the owner hand-times — the same single
+    // row report 1 takes, so the two reports' ③ curves are the same quantity
+    // and can share an axis. A launch that never reached the screen the row
+    // measures reports it `skipped`, and a skipped row is an exemption, not a
+    // measurement: no point is emitted rather than falling back to a sum.
     const kind = id === "session-first" ? "first" : "warm";
     const s = (run.sessions?.sessions || []).find((x) => x.kind === kind);
     if (!s) return null;
     const rows = (s.rows || []).filter((r) => !CHAT_ONLY_COMPONENTS.includes(r.component));
-    const measured = rows.filter((r) => typeof r.durationMs === "number");
-    if (measured.length === 0) return null;
-    return {
-      v: measured.reduce((n, r) => n + r.durationMs, 0),
-      verdict: worstOf(rows),
-      budget: measured.reduce((n, r) => n + (typeof r.budget === "number" ? r.budget : 0), 0),
-    };
+    const hit = rows.find(
+      (r) => r.component === LAUNCH_SPAN_COMPONENT[kind] && typeof r.durationMs === "number",
+    );
+    if (!hit) return null;
+    return { v: hit.durationMs, verdict: hit.verdict, budget: hit.budget ?? null };
   }
   if (id === "first-chat") {
-    // The end-to-end window, never a sum of the api segments: they nest
-    // (agent-build wraps skills-import, first-byte contains model-dispatch),
-    // so adding them double-counts the very window being reported.
+    // ⑤'s headline is the APP'S OWN TIME (first-chat-app), never a sum of the
+    // api segments: they nest (agent-build wraps skills-import, first-byte
+    // contains model-dispatch), so adding them double-counts the very window
+    // being reported — and the whole window (first-chat-e2e) is dominated by
+    // the MODEL's round trip, which is why the owner asked for the model
+    // segment to be removed. The window is still carried as `windowMs` so the
+    // report can print both halves and the 「已去除模型」 label means something.
     let row = null;
+    let windowRow = null;
     for (const s of run.sessions?.sessions || []) {
-      const hit = (s.rows || []).find((r) => r.component === "first-chat-e2e" && typeof r.durationMs === "number");
-      if (hit) { row = hit; break; }
+      const rows = s.rows || [];
+      if (!row) {
+        const hit = rows.find((r) => r.component === "first-chat-app" && typeof r.durationMs === "number");
+        if (hit) row = hit;
+      }
+      if (!windowRow) {
+        const hit = rows.find((r) => r.component === "first-chat-e2e" && typeof r.durationMs === "number");
+        if (hit) windowRow = hit;
+      }
     }
     if (!row) return null;
-    return { v: row.durationMs, verdict: row.verdict, budget: row.budget ?? null };
+    return {
+      v: row.durationMs,
+      verdict: row.verdict,
+      budget: row.budget ?? null,
+      windowMs: windowRow ? windowRow.durationMs : null,
+      modelMs: typeof row.modelMs === "number" ? row.modelMs : null,
+    };
   }
   if (id === "uninstall") {
     const rows = run.uninstall?.rows || [];
@@ -1386,17 +1671,24 @@ export function realMetrics(data, automation) {
       verdict: "missing",
       note: process.platform === "darwin"
         ? "真机没有打点：安装是一次 Finder 拖拽，那一刻产品还没运行，没人给它计时"
-        : "没有读到安装耗时：日志里没有 install duration 那一行，或这台机器的安装早于打点功能",
+        : "没有读到安装耗时：日志里没有安装耗时那一行，或这台机器的安装早于打点功能",
     }
     : {
       v: installMs,
       unit: "ms",
       budget: null,
       verdict: "not-judged",
-      note: "量的是安装向导启动到文件全部展开完；含向导停留时间，不含收尾的预热和完成页",
+      // The snapshot feeds the trend curve and the NEXT run's history, so the
+      // span has to ride along with the number. A point plotted without it is
+      // read as the wizard span even when it is the older .onInit one — which
+      // is how two different questions end up on one axis.
+      span: ins.installDurationSpan ?? null,
+      note: ins.installDurationSpan === "onInit"
+        ? "量的是安装向导启动到文件全部展开完；含向导停留时间，不含收尾的预热和完成页"
+        : "量的是点「下一步」到完成页出现，和人工掐秒表是同一段",
     };
 
-  // ③④ — the two launch sessions, sum of measured shell components.
+  // ③④ — the two launch sessions, each as the ONE span the owner hand-times.
   for (const kind of ["first", "warm"]) {
     const launch = data.launches.find((s) => s.kind === kind);
     const id = `session-${kind}`;
@@ -1404,29 +1696,62 @@ export function realMetrics(data, automation) {
       out[id] = { v: null, unit: "ms", budget: null, verdict: "missing", note: `日志里没有 ${kind} 档启动` };
       continue;
     }
-    const measured = launch.rows.filter((r) => typeof r.durationMs === "number");
-    if (measured.length === 0) {
-      out[id] = { v: null, unit: "ms", budget: null, verdict: "missing", note: "该 session 没有被判定的组件" };
+    const target = LAUNCH_SPAN_COMPONENT[kind];
+    const hit = launch.rows.find((r) => r.component === target && typeof r.durationMs === "number");
+    if (!hit) {
+      out[id] = {
+        v: null, unit: "ms", budget: null, verdict: "missing",
+        note: `这一轮启动没有测到 ${target}（未到达该行量取的界面），所以没有可比的数`,
+      };
       continue;
     }
     out[id] = {
-      v: measured.reduce((n, r) => n + r.durationMs, 0),
+      v: hit.durationMs,
       unit: "ms",
-      budget: measured.reduce((n, r) => n + (typeof r.budget === "number" ? r.budget : 0), 0),
-      verdict: worstOf(launch.rows),
+      budget: hit.budget ?? null,
+      verdict: hit.verdict,
       note: null,
     };
   }
 
-  // ⑤ — the first chat's end-to-end window.
-  const chat = data.chats[0];
+  // ⑤ — the app's OWN time in the first chat, model segment removed. This is
+  // the number the owner hand-times against, so it must be the one the card
+  // shows; the whole window (which contains the provider's round trip) is
+  // carried alongside it and the note says so.
+  const chat = pickFirstChat(data.chats);
+  const app = (chat?.rows || []).find((r) => r.component === "first-chat-app" && typeof r.durationMs === "number");
   const e2e = (chat?.rows || []).find((r) => r.component === "first-chat-e2e" && typeof r.durationMs === "number");
+  // [SD-PERF-⑤] WHICH chat and WHICH model, read off the ledger the window
+  // was measured against. The owner's own vocabulary is 「首对话」 vs
+  // 「后续对话」 and mock vs real, and they are not interchangeable: on a cold
+  // data dir the adapter imports the skills (2351-4960ms measured on this
+  // machine) while a warm one is idempotent (9-10ms), so the same software
+  // reports ~10s and ~2.5s for the same question. A number printed without
+  // saying which cannot be compared to a hand timing.
+  const chatOrdinal = chat?.accounting?.chatOrdinal ?? null;
+  const dataDirCold = chat?.accounting?.dataDirCold ?? null;
+  const modelNames = chat?.accounting?.modelNames
+    ?? app?.modelNames
+    ?? [];
   out["first-chat"] = {
-    v: e2e ? e2e.durationMs : (chat?.accounting?.windowMs ?? null),
+    v: app ? app.durationMs : null,
     unit: "ms",
-    budget: e2e?.budget ?? null,
-    verdict: e2e ? e2e.verdict : chat ? "not-judged" : "missing",
-    note: e2e ? null : chat ? "没有 first-chat-e2e 行，取窗口值" : "日志里没有对话",
+    budget: app?.budget ?? null,
+    verdict: app ? app.verdict : chat ? "not-judged" : "missing",
+    windowMs: e2e ? e2e.durationMs : (chat?.accounting?.windowMs ?? null),
+    modelMs: typeof app?.modelMs === "number"
+      ? app.modelMs
+      : (typeof chat?.accounting?.modelMs === "number" ? chat.accounting.modelMs : null),
+    modelRemoved: true,
+    chatOrdinal,
+    dataDirCold,
+    modelNames,
+    // The note is the requirement: the report must SAY the model time was
+    // removed. An unlabelled app-time number is indistinguishable from a
+    // whole-window one, and the two differ by more than 2x on one machine.
+    note: app
+      ? `已去除模型：整窗 ${e2e ? e2e.durationMs : chat?.accounting?.windowMs ?? "?"}ms − 模型段 ${app.modelMs ?? "?"}ms`
+      : chat ? "没有 first-chat-app 行（窗口内没有模型记录，⑤ 无法拆分）" : "日志里没有对话",
   };
 
   // ⑥ — macOS has nothing to sweep.
@@ -1451,6 +1776,10 @@ const VERDICT_COLOR = {
   ok: "#22c55e",
   regression: "#f59e0b",
   hang: "#ef4444",
+  // Same red as hang: the gate exits 1 on both, so a card wearing amber for
+  // one and red for the other would tell a reader the two differ in severity
+  // when they do not. What differs is the WORD, not the colour.
+  misordered: "#ef4444",
   blocked: "#f59e0b",
   skipped: "#64748b",
   "not-judged": "#94a3b8",
@@ -1478,6 +1807,10 @@ const VERDICT_LABEL = {
   ok: "通过",
   regression: "回归预警",
   hang: "超时/超标",
+  // Not 超时: nothing stalled. The pair's two events arrived in an order the
+  // pair table says is impossible, so there is no number to judge — that is a
+  // different failure and the label has to say which.
+  misordered: "口径错误",
   blocked: "被上游阻塞",
   skipped: "跳过（合理）",
   "not-judged": "未判定",
@@ -1720,7 +2053,7 @@ export function sizeRows(data, automation) {
 export function installRows(data, automation) {
   let budget = null;
   for (const run of automation) {
-    const row = (run.install?.rows || []).find((r) => r.component === "install-dit" || r.component === "install-nsis");
+    const row = (run.install?.rows || []).find((r) => INSTALL_ROW_COMPONENTS.includes(r.component));
     if (row && typeof row.budget === "number") budget = row.budget;
   }
   const ins = data.install ?? {};
@@ -1733,7 +2066,7 @@ export function installRows(data, automation) {
     const why = {
       "no-install-dir": "注册表里没有本产品的安装项",
       "no-log": "安装目录下没有 logs\\install-diagnostics.log",
-      "no-duration-line": "日志里没有 install duration 那一行——这台机器的安装早于打点功能，或安装器那一次没读到起点时间戳",
+      "no-duration-line": "日志里没有安装耗时那一行——这台机器的安装早于打点功能，或安装器那一次没读到起点时间戳",
       unparseable: "日志里那一行的毫秒数读不出来",
       "torn-log-tail": "日志最后一行没写完（掉电或进程被杀）——这一行可能正是本次安装的起点标记，所以不拿上一次安装的耗时顶替，重装一次即可拿到数",
     }[ins.installDurationReason] ?? "没有读到安装耗时";
@@ -1747,18 +2080,24 @@ export function installRows(data, automation) {
     }];
   }
   // The verdict is deliberately NOT judged against the automation budget.
-  // The two numbers end at different points — this one stops when extraction
-  // finishes, the gate's stops at the installer process's exit — and an
-  // interactive install folds in however long the wizard sat on screen. A
-  // verdict here would read as "your install was fine/slow" when all the row
-  // can honestly say is what was measured. The span is stated on the card.
+  // An interactive install folds in however long a person takes to click, and
+  // the gate's own span is a different one; a verdict here would read as
+  // "your install was fine/slow" when all the row can honestly say is what
+  // was measured. The span is stated on the card.
+  //
+  // WHICH span is stated in the note, because the two differ by 18,321 ms of
+  // wizard dwell on the same install: a number printed without saying which
+  // question it answers is read as the wizard span even when it is the older
+  // .onInit one.
   return [{
     component: "install",
     value: ms,
     unit: "ms",
     budget: null,
     verdict: "not-judged",
-    note: "量的是安装向导启动到文件全部展开完；含向导停留时间，不含收尾的预热和完成页。自动化那一行计时到安装进程退出，口径不同，不能直接比",
+    note: ins.installDurationSpan === "onInit"
+      ? "量的是安装向导启动到文件全部展开完；含向导停留时间，不含收尾的预热和完成页——这台机器的安装早于「点下一步 → 完成页」那套打点，所以拿不到和手测同一段的数。自动化那一行口径也不同，不能直接比"
+      : "量的是点「下一步」到完成页出现，和人工掐秒表是同一段。自动化那一行量的是脚本自己造的一次安装，口径不同，不能直接比",
   }];
 }
 
@@ -1773,24 +2112,47 @@ function launchRows(data, kind) {
     unit: "ms",
     budget: r.budget,
     verdict: r.verdict,
-    note: r.verdict === "ok"
-      ? `回归线 ${fmt(r.regressionLineMs)}ms · 挂死线 ${fmt(r.hangMs)}ms`
-      : (r.note || `回归线 ${fmt(r.regressionLineMs)}ms · 挂死线 ${fmt(r.hangMs)}ms`),
+    // linesNote names only the lines the judgement had (no 回归线 on a row
+    // whose budget carries no baseline), and a misordered row prints its
+    // reason instead of two lines it was never measured against.
+    note: r.verdict === "ok" || r.verdict === "misordered"
+      ? linesNote(r)
+      : (r.note || linesNote(r)),
   }));
 }
 
 function chatRows(data) {
-  const chat = data.chats[0];
+  const chat = pickFirstChat(data.chats);
   if (!chat) {
     return [{ component: "首次对话", value: null, unit: "ms", budget: null, verdict: "missing", note: "日志里没有对话" }];
   }
+  // [SD-PERF-⑤] WHICH chat this is and WHICH model answered it, on the row the
+  // reader actually reads. The owner's own words are 「首对话」/「后续对话」 and
+  // mock/真实模型, and the two are not interchangeable: on a cold data dir the
+  // adapter imports the skills (2351-4960ms measured here), on a warm one the
+  // import is idempotent (9-10ms), so the same software reports ~10s and ~2.5s
+  // for the same question. An unlabelled number cannot be compared to a hand
+  // timing — which is the whole point of the report.
+  const ordinal = chat.accounting?.chatOrdinal ?? null;
+  const whichChat = ordinal === null
+    ? "第几次对话未知（日志片段无法定位窗口起点）"
+    : ordinal === 1
+      ? "首对话（该数据目录第 1 次，冷数据目录：含首次装载技能）"
+      : `后续对话（该数据目录第 ${ordinal} 次，热数据目录：技能装载幂等）`;
+  const names = chat.accounting?.modelNames ?? [];
+  const whichModel = names.length === 0
+    ? "模型名未知（窗口内没有模型记录）"
+    : names.map((n) => (/mock/i.test(n) ? `${n}（打桩 mock，非真实模型）` : `${n}（真实模型）`)).join("、");
+  const provenance = `${whichChat} · 模型 ${whichModel}`;
   return chat.rows.map((r) => ({
     component: r.component,
     value: r.durationMs,
     unit: "ms",
     budget: r.budget,
     verdict: r.verdict,
-    note: r.verdict === "ok" ? `回归线 ${fmt(r.regressionLineMs)}ms` : (r.note || `回归线 ${fmt(r.regressionLineMs)}ms`),
+    note: r.verdict === "ok"
+      ? `${provenance} · ${linesNote(r)}`
+      : `${provenance} · ${r.note || linesNote(r)}`,
   }));
 }
 
@@ -1834,20 +2196,80 @@ const METRICS = [
 // Why each metric's automation line is a yardstick and not the same quantity.
 // Stated on the card, because a reader comparing two numbers is entitled to
 // know whether they measure the same thing.
+//
+// ②'s entry is a FUNCTION of the install facts, not a fixed string: the log
+// carries two spans and the card must describe the one the table row actually
+// reported. Every other entry stays a string, so the lookup below resolves
+// either shape.
+//
+// The AUTOMATION line's span is read too. It used to be described as
+// 「安装进程从启动到退出」 on every host, which is the silent /S stopwatch's
+// span and is wrong for a wizard-driven run, whose number is the installer's
+// own next-click-to-finish tick. The description now follows the component
+// and `span` of the newest automation run that has an install row.
+const AUTOMATION_INSTALL_SPANS = {
+  "install-dit": "用 ditto 把应用拷进临时目录（拷完就结束，没有注册、没有展开）",
+  "install-nsis": "安装器以 /S 静默安装、从启动到进程退出的停表读数（无人点页面）",
+  "install-wizard": "脚本驱动安装向导装一遍，读安装器自己掐的那一段（点「下一步」→ 完成页出现）",
+};
+
+/** The newest automation run's install row, or null when the chain has none. */
+function automationInstallRow(automation) {
+  for (let i = automation.length - 1; i >= 0; i -= 1) {
+    const row = (automation[i]?.install?.rows || []).find((r) => INSTALL_ROW_COMPONENTS.includes(r.component));
+    if (row) return row;
+  }
+  return null;
+}
+
+/** How the automation line measured its install, or null when it did not. */
+function automationInstallDescription(automation) {
+  const row = automationInstallRow(automation);
+  if (!row) return null;
+  // A row may carry its span explicitly (the wizard `.onInit` fallback keeps
+  // `install-wizard` but stamps `span: "onInit"`); the component alone cannot
+  // tell those two apart.
+  if (row.span === "onInit") return "脚本造的一次安装，读的是 .onInit 到文件展开完的那一段（含向导停留时间）";
+  return AUTOMATION_INSTALL_SPANS[row.component] ?? null;
+}
+
 const COMPARABILITY = {
   size: "同一件东西：DMG 的字节数。两条线可以直接比。",
+  install: (ins, automation = []) => {
+    if (!IS_WIN) return "不可比：自动化那一行是 ditto 计时（拷进临时目录），真机安装没有打点。";
+    const automationSpan = automationInstallDescription(automation);
+    const base = automationSpan
+      ? `不可比：自动化那一行是脚本自己造的一次安装，量的是${automationSpan}。`
+      : "不可比：自动化那一行是脚本自己造的一次安装，不是用户双击安装包的耗时。";
+    if (ins?.installDurationSpan === "onInit") {
+      return `${base}真机这一行量的是安装向导启动到文件全部展开完，含向导停留时间，不含收尾的预热和完成页——这台机器的安装早于「点下一步 → 完成页」那套打点，所以拿不到和手测同一段的数。`;
+    }
+    if (ins?.installDurationSpan === "wizard") {
+      return `${base}真机这一行量的是点「下一步」到完成页出现——和人工掐秒表是同一段，不含向导停留时间，也不含完成页之后的收尾。`;
+    }
+    // Nothing was read, so nothing can be claimed about a span. Naming one
+    // here would describe a measurement that did not happen.
+    return `${base}真机这一行这次没读到数，所以无从说它量的是哪一段。`;
+  },
   // ②'s two lines stop at different points, so they are not comparable even
-  // now that Windows has a real number. The automation line times the
-  // installer PROCESS's exit; the real line stops when extraction finishes
-  // and folds in however long the wizard sat on screen. Stating the span is
-  // the point: without it a reader compares this against the gate's line and
-  // concludes their install was fast or slow on a different measurement.
-  install: IS_WIN
-    ? "不可比：自动化那一行是脚本自己造的一次 NSIS 静默安装，计时到安装进程退出；真机这一行是安装向导启动到文件全部展开完，含向导停留时间，不含收尾的预热和完成页。"
-    : "不可比：自动化那一行是 ditto 计时（拷进临时目录），真机安装没有打点。",
-  "session-first": "同一口径：该次启动里各组件实测时长的合计（漂移信号，非墙钟）。",
-  "session-warm": "同一口径：该次启动里各组件实测时长的合计（漂移信号，非墙钟）。",
-  "first-chat": "同一口径：run-enqueue 到 run 终态的端到端窗口。",
+  // now that Windows has a real number. The automation line times an install
+  // the script made itself; the real line is whichever span the log carried.
+  //
+  // The ② entry is a FUNCTION, not a string, because the log carries TWO
+  // spans and the card must not describe one while the table row reports the
+  // other. A static sentence here printed the wizard span's wording above a
+  // row that said it folded in wizard dwell — the card contradicting itself,
+  // on every machine whose install predates the wizard ticks.
+  // [SD-PERF-③④] ③④ are ONE row each (the span the owner hand-times), not a
+  // sum: the component table underneath only lists the rows whose start AND
+  // end fall inside that window (judgeSession drops the rest), so summing
+  // them would double-count overlapping segments and stray outside the span.
+  "session-first": "同一口径：取单值 wizard-ui-ready（点「下一步」→ 自定义模型配置页出图），和人工掐秒表是同一段；下方组件只列起点、终点都落在这段窗口内的。",
+  "session-warm": "同一口径：取单值 ui-ready（「正在准备工作环境」→ 对话界面出图），和人工掐秒表是同一段；下方组件只列起点、终点都落在这段窗口内的。",
+  // ⑤'s headline is the SOFTWARE's own time: the whole window minus the model
+  // segment(s) inside it (first-chat-app), never the whole window — the
+  // window contains the provider's round trip.
+  "first-chat": "同一口径：first-chat-app = 整窗（run-enqueue → run 终态）减去落在窗口内的模型段（已去除模型）。",
   // The reason ⑥ is not comparable depends on the host. Hard-coding the macOS
   // story makes the card state something false on Linux and Windows, where an
   // installer-style uninstall does exist and simply did not run here.
@@ -1863,6 +2285,14 @@ export function renderHtml(data, ctx = {}) {
   const automation = automationHistory(historyRoot);
   const realPast = realHistory(historyRoot, ctx.snapshotPath);
   const currentT = Date.parse(data.generatedAt) || Date.now();
+  // One resolver for both shapes, so a metric that needs the facts gets them
+  // and the rest stay strings. A second call site that special-cased ② would
+  // drift from this one. Defined after `automation` because ② describes the
+  // automation line by the span that chain actually recorded.
+  const comparability = (id) => {
+    const entry = COMPARABILITY[id];
+    return typeof entry === "function" ? entry(ins, automation) : (entry || "");
+  };
 
   // --- the live readings, once, for both sections -------------------------
   const live = {};
@@ -1915,16 +2345,18 @@ export function renderHtml(data, ctx = {}) {
     // two series on one time axis
     const autoPoints = automation
       .map((run) => {
-        const p = automationMetric(run, m.id);
+        // ②'s automation points are filtered to the span the real line
+        // measured (see installRowMatchesSpan); every other metric has one span.
+        const p = automationMetric(run, m.id, m.id === "install" ? (ins?.installDurationSpan ?? null) : null);
         return p ? { t: run.t, v: p.v, verdict: p.verdict } : null;
       })
       .filter(Boolean);
     // The current run's real point is the METRIC-level number from
     // realMetrics(), not the card table's first measured row. ③'s first row
-    // is shell-boot (3.7s) while the automation's ③ point is that run's SUM
-    // (17.5s): plotting the two on one axis would compare a component with a
-    // total and read the real machine as 5x faster for no reason. Same
-    // quantity on both lines, or the comparison is a lie.
+    // is runner-ready (0.7s) while the metric is the span the owner times
+    // (wizard-ui-ready, 18.3s): plotting the two on one axis would compare a
+    // component with the window and read the real machine as faster for no
+    // reason. Same quantity on both lines, or the comparison is a lie.
     const currentPoint = (() => {
       const c = card[m.id];
       if (!c || typeof c.v !== "number") return null;
@@ -1959,8 +2391,8 @@ export function renderHtml(data, ctx = {}) {
       ? "本机无此项，再跑多少次也不会有点"
       : measuredReal < 2 ? "（再跑一次即连成线）" : "";
     const hint = svg
-      ? `${esc(COMPARABILITY[m.id] || "")} 实测 ${measuredReal} 次${growth} · 自动化 ${autoPoints.length} 次`
-      : `没有可画的时长：两边都没有测量值${m.structurallyMissing ? "（本机无此项）" : ""}。${esc(COMPARABILITY[m.id] || "")}`;
+      ? `${esc(comparability(m.id))} 实测 ${measuredReal} 次${growth} · 自动化 ${autoPoints.length} 次`
+      : `没有可画的时长：两边都没有测量值${m.structurallyMissing ? "（本机无此项）" : ""}。${esc(comparability(m.id))}`;
 
     return `<details class="card trend" open>
   <summary><span class="title">${esc(m.title)}</span>${verdictBadge(worstOf(rows))}<span class="chev" aria-hidden="true">▾</span></summary>
@@ -1979,10 +2411,18 @@ export function renderHtml(data, ctx = {}) {
   // the table, which is the same reasoning the bigchart's off-scale note uses.
   const metricCards = METRICS.map((m) => {
     const rows = live[m.id];
+    // ② states WHICH span the real line measured. The derivation line used
+    // to be the glossary's default sentence — the wizard ticks — on every
+    // host, so a machine whose install log only carries the older .onInit
+    // line got a title that said 「点下一步 → 完成页」 over a table note that
+    // said the value folds in wizard dwell: the card contradicting itself
+    // (review F6 on #2584). The glossary already keys this sentence by span;
+    // the real line's span is the one to pass. Other metrics have one span.
+    const derivationSpan = m.id === "install" ? (data.install?.installDurationSpan ?? undefined) : undefined;
     return `<section class="card">
   <header><span class="title">${esc(m.title)}</span>${verdictBadge(worstOf(rows))}</header>
-  ${cardDerivationHtml(esc, m.id)}
-  <p class="hint">${esc(COMPARABILITY[m.id] || "")}</p>
+  ${cardDerivationHtml(esc, m.id, derivationSpan)}
+  <p class="hint">${esc(comparability(m.id))}</p>
   ${cardTableHtml(rows)}
 </section>`;
   }).join("\n");
@@ -2161,8 +2601,9 @@ export function renderHtml(data, ctx = {}) {
     <summary><span class="title">安装事实（从文件系统还原，不是计时）</span><span class="chev" aria-hidden="true">▸</span></summary>
     ${installFactsHtml}
     <p class="muted" style="margin-top:12px">
-      安装本身没有打点——那一刻产品还没在运行，没人给它计时。这里报的是两个可还原的事实：bundle 被拷进来的时间、dataDir 被创建的时间。
-      两者的间隔是「装完之后隔了多久才打开」，<b>不是</b>安装耗时。把它当安装耗时是错的，所以这里不叫它安装耗时——② 那一行因此记为「缺失」。
+      这里报的是两个可还原的事实：bundle 被拷进来的时间、dataDir 被创建的时间。
+      两者的间隔是「装完之后隔了多久才打开」，<b>不是</b>安装耗时——把它当安装耗时是错的，所以这里不叫它安装耗时。
+      ② 的数另有来源：安装器自己在向导里掐的那一段，写进 logs\install-diagnostics.log。macOS 上没有安装器，所以那一项在 macOS 上记为「缺失」。
     </p>
   </details>
 
@@ -2224,7 +2665,10 @@ function main() {
     return { ...s, rows: judged.rows, summary: judged.summary, note: judged.note };
   });
 
-  const chats = chatRuns(apiText).map((run) => ({
+  // [SD-PERF-⑤] shellText is passed for the model records — they are a
+  // console.info from the gateway and never reach api.log. Without it ⑤ cannot
+  // be split on a real install.
+  const chats = chatRuns(apiText, shellText).map((run) => ({
     ...run,
     rows: judgeChat(run, budgetTable),
   }));
@@ -2268,7 +2712,7 @@ function main() {
   // being written — could see two different sizes, leaving the exit code and
   // the card disagreeing about the same run. The pieces come from the same
   // object, so the count and the rendered rows cannot diverge either.
-  const sizeFacts = installFacts();
+  const sizeFacts = installFacts(opts.installDir);
   const automation = automationHistory(historyRoot);
   const sizeFailures = sizeFailureCount({ install: sizeFacts }, automation);
   const failures = launchFailures + chatFailures + sizeFailures;

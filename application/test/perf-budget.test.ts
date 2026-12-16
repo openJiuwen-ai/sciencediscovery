@@ -87,6 +87,22 @@ function syntheticFirstSession() {
     "2026-11-24T12:07:53.133Z [perf] AGENT-READY elapsed=18781ms watchAttempts=36",
     "2026-11-24T12:07:53.255Z [perf] loadUi elapsed=18899ms",
     "2026-11-24T12:07:53.259Z [perf] loadUi-loadURL elapsed=18903ms ui=http://127.0.0.1:4310",
+    // UI-PAINTED is NOT in the 2026-11-24 log — the renderer-side
+    // instrumentation postdates it, exactly like the api-domain lines below.
+    // The value is SYNTHETIC, chosen only to keep this fixture's timestamps
+    // monotonic: it sits between loadUi-loadURL (18903) and the warmup line
+    // (12:07:54.389), so shell-ui = 19603 - 18903 = 700ms and
+    // ui-ready = 19603ms. Neither figure is a measurement, and neither has a
+    // budget baseline (perf-budget.json carries only hangMs for both), so no
+    // test asserts them against a measured line.
+    //
+    // The REAL gap between loadUi-loadURL and the interface appearing was
+    // measured on a different machine (5.78s cold / 5.58s warm, from the
+    // installed app's shell.log) — far larger than 700ms, and deliberately
+    // not reproduced here: inventing a 5.78s value would push this line past
+    // the fixture's own chat lines and make the fixture describe a launch
+    // that never happened.
+    "2026-11-24T12:07:53.956Z [perf] UI-PAINTED elapsed=19603ms",
     "2026-11-24T12:07:54.389Z [warmup] first-chat /api/mcp/sources/reload -> 200",
     // First-chat S5.1-S5.3c (api domain, concatenated from api.log). The
     // wall-clock gaps are the first-table baselines exactly (100/200/2000/
@@ -122,6 +138,19 @@ function syntheticFirstSession() {
     // 100(gap) + 2000(build) + 100(gap) + 3000(first-byte) + 6400(tail) =
     // 12000. The residual assertion in perf-budget.test.ts holds this.
     "2026-11-24T12:08:08.000Z INFO [api] event=sd-perf component=first-chat-run-end phase=mark elapsed=12000ms",
+    // [SD-PERF-⑤] The gateway's wire record for this window's model request.
+    // It is a console.info, so it carries no ISO line prefix in the real log
+    // (serve.log inherits the API's stdio) — here it is written the way
+    // shell.log carries it, after the shell delta, and the parser anchors on
+    // the record's own startedAt/completedAt either way.
+    //
+    // The window is 12:07:56.400 -> 12:08:08.000 (12000ms) and the model
+    // segment is 12:07:58.600 -> 12:08:01.600 (3000ms, matching this
+    // fixture's first-byte segment), so `first-chat-app` = 9000ms. It is
+    // SYNTHETIC, like every api-domain timing in this fixture: the budgets
+    // file carries no baselineMs for it, and the number's job here is to make
+    // the subtraction checkable, not to calibrate anything.
+    "[model-sse-summary] {\"requestId\":\"fixture-first-model\",\"endpoint\":\"http://127.0.0.1:16228/v1/chat/completions\",\"protocol\":\"openai-chat-completions\",\"model\":\"sd-mock\",\"attempts\":1,\"retries\":0,\"httpStatus\":200,\"startedAt\":\"2026-11-24T12:07:58.600Z\",\"completedAt\":\"2026-11-24T12:08:01.600Z\",\"elapsedMs\":3000,\"timeToFirstByteMs\":2400,\"purpose\":\"task\"}",
   ];
   const events = parsePerfTimeline(lines.join("\n"));
   return splitSessions(events)[0];
@@ -150,6 +179,11 @@ function syntheticWarmSession() {
     "2026-11-24T12:10:36.703Z [perf] AGENT-READY elapsed=8456ms watchAttempts=19",
     "2026-11-24T12:10:36.854Z [perf] loadUi elapsed=8601ms",
     "2026-11-24T12:10:36.858Z [perf] loadUi-loadURL elapsed=8607ms ui=http://127.0.0.1:4310",
+    // UI-PAINTED, synthetic for the same reason as the first session's (see
+    // that note): placed between loadUi-loadURL (8607) and the warmup line
+    // (12:10:37.236) to keep the timestamps monotonic, so shell-ui = 300ms
+    // and ui-ready = 8907ms. Not a measurement; no budget baseline exists.
+    "2026-11-24T12:10:37.155Z [perf] UI-PAINTED elapsed=8907ms",
     "2026-11-24T12:10:37.236Z [warmup] first-chat /api/mcp/sources/reload -> 200",
     // First-chat S5.1-S5.3c (api domain, concatenated from api.log after
     // the shell.log delta). Warm-table baselines for these five components
@@ -178,6 +212,10 @@ function syntheticWarmSession() {
     // this session's run-enqueue enter, so the disjoint partition reconciles
     // with residual 0 here too.
     "2026-11-24T12:10:50.000Z INFO [api] event=sd-perf component=first-chat-run-end phase=mark elapsed=12000ms",
+    // [SD-PERF-⑤] The model record for this window — see the first session's
+    // note. Window 12:10:38.000 -> 12:10:50.000 (12000ms), model segment
+    // 12:10:40.100 -> 12:10:43.100 (3000ms), so `first-chat-app` = 9000ms.
+    "[model-sse-summary] {\"requestId\":\"fixture-warm-model\",\"endpoint\":\"http://127.0.0.1:53061/v1/chat/completions\",\"protocol\":\"openai-chat-completions\",\"model\":\"sd-mock\",\"attempts\":1,\"retries\":0,\"httpStatus\":200,\"startedAt\":\"2026-11-24T12:10:40.100Z\",\"completedAt\":\"2026-11-24T12:10:43.100Z\",\"elapsedMs\":3000,\"timeToFirstByteMs\":2400,\"purpose\":\"task\"}",
   ];
   const events = parsePerfTimeline(lines.join("\n"));
   return splitSessions(events)[0];
@@ -295,7 +333,12 @@ test("first-session durations match the 2026-11-24 measured values", () => {
   assert.equal(rows["api-ready"], 2797);
   assert.equal(rows["jw-ready"], 7868);
   assert.equal(rows["agent-ready"], 18781);
-  assert.equal(rows["shell-ui"], 122);
+  // shell-ui and ui-ready are NOT measured values: UI-PAINTED is synthetic in
+  // this fixture (the instrumentation postdates the 2026-11-24 log), so the
+  // numbers only pin the PAIRING — 19603 - 18903 = 700 and 19603 - 0 = 19603
+  // — not a measurement. A change that re-pairs either one changes these.
+  assert.equal(rows["shell-ui"], 700, "loadUi-loadURL -> UI-PAINTED, same sdPerfT0 origin");
+  assert.equal(rows["ui-ready"], 19603, "module-load -> UI-PAINTED");
   assert.equal(rows["warmup-done"], 1256);
 });
 
@@ -308,8 +351,461 @@ test("warm-session durations match the measured values (session 2)", () => {
   assert.equal(rows["api-ready"], 1660);
   assert.equal(rows["jw-ready"], 4845);
   assert.equal(rows["agent-ready"], 8456);
-  assert.equal(rows["shell-ui"], 151);
+  // synthetic UI-PAINTED, pairing only (see the first-session note)
+  assert.equal(rows["shell-ui"], 300, "loadUi-loadURL -> UI-PAINTED");
+  assert.equal(rows["ui-ready"], 8907, "module-load -> UI-PAINTED");
   assert.equal(rows["warmup-done"], 533);
+});
+
+// ---------------------------------------------------------------------------
+// W12: the launch origin must exclude wizard think-time
+//
+// main.ts:387 already measures the loadUi line from `startupFlowEnteredAt ??
+// appStartAt`, so a session parked on the wizard's data-dir step never inflates
+// it (its comment records a 34216661ms observation). The pair table lagged
+// behind, so ui-ready / agent-ready kept measuring from module-load while the
+// loadUi line in the SAME log measured from startupFlow-enter. A real
+// no-user-data launch showed the gap: the user spent 10503ms on the wizard
+// page and ui-ready reported 29419ms where the launch itself was 18483ms
+// (59.1% of the reported number was user think-time).
+//
+// These fixtures are the two shapes that must both stay correct: a wizard
+// session (fallback origin present, think-time excluded) and a plain launch
+// (no fallback origin, module-load still applies). The second is what keeps a
+// "just make it always use startupFlow-enter" shortcut from silently turning
+// a wizard-less log into a missing pair.
+
+function wizardSessionLines() {
+  // Shape of the real 2026-12-14 no-user-data launch: the user sits on the
+  // wizard page for ~10.5s between window-created and startupFlow-enter.
+  return [
+    "2026-12-14T09:53:52.087Z [perf] module-load elapsed=0ms",
+    "2026-12-14T09:53:52.515Z [perf] wizard-mode-enter elapsed=432ms",
+    "2026-12-14T09:54:03.018Z [perf] startupFlow-enter elapsed=10936ms",
+    "2026-12-14T09:54:03.323Z [perf] bootstrapPackaged-enter elapsed=11241ms provisioning=true",
+    "2026-12-14T09:54:03.658Z [perf] stack-spawned elapsed=11576ms pid=18856",
+    "2026-12-14T09:54:13.266Z [perf] HEALTH-200 elapsed=21184ms url=http://127.0.0.1:4410/api/health",
+    "2026-12-14T09:54:15.482Z [perf] loadUi-loadURL elapsed=23400ms ui=http://127.0.0.1:4310",
+    "2026-12-14T09:54:21.501Z [perf] UI-PAINTED elapsed=29419ms",
+    "2026-12-14T09:54:28.559Z [perf] AGENT-READY elapsed=36477ms watchAttempts=35",
+  ];
+}
+
+function wizardSession() {
+  return splitSessions(parsePerfTimeline(wizardSessionLines().join("\n")))[0];
+}
+
+test("W12: a wizard session measures the launch from startupFlow-enter, not module-load", () => {
+  const rows = durationRows(wizardSession());
+  // 29419 - 10936 = 18483: the user's 10503ms on the wizard page is excluded.
+  assert.equal(rows["ui-ready"], 18483, "startupFlow-enter -> UI-PAINTED");
+  assert.equal(rows["agent-ready"], 25541, "startupFlow-enter -> AGENT-READY (36477 - 10936)");
+  // The module-load origin would have reported these; assert the gap so a
+  // regression back to it fails by name rather than by a plausible number.
+  assert.notEqual(rows["ui-ready"], 29419, "module-load origin would count wizard think-time");
+});
+
+test("W12: shell-ui is unaffected by the origin choice", () => {
+  // Its pair (loadUi-loadURL -> UI-PAINTED) carries no fallback, so a wizard
+  // session must not move it. Real measurements agree: 6019ms with no user
+  // data vs 5974ms with it.
+  const rows = durationRows(wizardSession());
+  assert.equal(rows["shell-ui"], 6019, "loadUi-loadURL -> UI-PAINTED");
+});
+
+test("W12: a log without a wizard still measures from module-load", () => {
+  // The fallback is a fallback, not a replacement. Dropping the
+  // startupFlow-enter line must leave both metrics measurable from
+  // module-load — otherwise a wizard-less log (or an older package) would
+  // report a missing pair and the gate would call a healthy launch a HANG.
+  const lines = wizardSessionLines().filter((l) => !l.includes("startupFlow-enter"));
+  const session = splitSessions(parsePerfTimeline(lines.join("\n")))[0];
+  const rows = durationRows(session);
+  assert.equal(rows["ui-ready"], 29419, "module-load -> UI-PAINTED when no wizard stamp exists");
+  assert.equal(rows["agent-ready"], 36477, "module-load -> AGENT-READY");
+});
+
+test("W13: a wizard session's shell-boot excludes the wizard park-time", () => {
+  // shell-boot measures module-load -> stack-spawned, which on a wizard
+  // session spans the wizard's data-dir form. The user spent 10504ms there;
+  // that is think-time, not boot work. Charging it turned a 1072ms boot into a
+  // reported 11576ms — past first.shell-boot's regression line (6170 x 1.4 =
+  // 8638ms), so a healthy no-user-data launch was judged `regression`.
+  const rows = durationRows(wizardSession());
+  assert.equal(rows["shell-boot"], 1072, "11576 minus the 10504ms wizard dwell");
+  // Pin the raw span too, so a regression in the subtraction fails by name
+  // rather than by a plausible-looking number.
+  assert.notEqual(rows["shell-boot"], 11576, "the raw module-load -> stack-spawned span counts the dwell");
+});
+
+test("W13: the wizard subtraction cannot push a duration below its own work", () => {
+  // The fix subtracts only the OVERLAP between the pair's window and the
+  // wizard window. A pair that ends before the wizard ends must keep its full
+  // duration — a flat subtraction would drive it negative or near zero.
+  const lines = wizardSessionLines();
+  // Move stack-spawned to BEFORE startupFlow-enter so shell-boot's window
+  // closes inside the wizard park-time (overlap = stack-spawned - wizard).
+  const adjusted = lines.map((l) => (l.includes("stack-spawned")
+    ? "2026-12-14T09:53:54.515Z [perf] stack-spawned elapsed=2430ms pid=18856"
+    : l));
+  const session = splitSessions(parsePerfTimeline(adjusted.join("\n")))[0];
+  const rows = durationRows(session);
+  // Raw span 2430ms; wizard window is 432..10936, so overlap = 2430 - 432 = 1998.
+  assert.equal(rows["shell-boot"], 432, "only the covered part of the dwell is removed");
+  assert.ok(rows["shell-boot"] > 0, "never negative");
+});
+
+test("W13: shell-boot keeps its module-load origin", () => {
+  // The origin is NOT re-pointed: shell-boot is the process's own boot cost,
+  // and module-load is where that begins. Re-pointing at startupFlow-enter
+  // would report 640ms — dropping the 432ms that precedes the wizard, i.e.
+  // UNDER-counting, which is a false green and harder to notice than the false
+  // red the subtraction fixes.
+  //
+  // Note this pair ends at stack-spawned (the backend process is spawned), so
+  // it never sees the ~25s that follows — backend warmup, HEALTH-200,
+  // UI-PAINTED, AGENT-READY. Those belong to ui-ready / agent-ready. Do not
+  // read 1072ms as "the whole launch took 1s"; the whole launch is ~36s on
+  // this log.
+  const rows = durationRows(wizardSession());
+  const events = wizardSession().filter((e) => e.domain === "shell");
+  const ml = events.find((e) => e.event === "module-load");
+  const ss = events.find((e) => e.event === "stack-spawned");
+  assert.equal(rows["shell-boot"], ss.offsetMs - ml.offsetMs - 10504, "module-load origin, dwell removed");
+});
+
+test("W13: re-pointing shell-boot's origin would change a wizard-LESS session too", () => {
+  // The reason the origin is kept is usually told as "it only matters on a
+  // wizard session". Measured, that is wrong: a wizard-less log stamps
+  // startupFlow-enter ~300ms after module-load, so re-pointing would silently
+  // shorten EVERY session by that much — 1155 -> 853 and 991 -> 677 on the two
+  // real v2 sessions.
+  //
+  // The sibling test above asserts an ARITHMETIC identity (ss - ml - 10504),
+  // which a re-pointed origin also satisfies as long as the subtraction still
+  // runs. This one pins the absolute value on a wizard-less fixture, so the
+  // mutation that actually matters fails here by name.
+  const lines = wizardSessionLines().filter((l) => !l.includes("wizard-mode-enter"));
+  const session = splitSessions(parsePerfTimeline(lines.join("\n")))[0];
+  const rows = durationRows(session);
+  // module-load 0 -> stack-spawned 11576. startupFlow-enter sits at 10936, so
+  // a re-pointed origin would report 640 — the mutation's value, not this one.
+  assert.equal(rows["shell-boot"], 11576, "a wizard-less session measures module-load -> stack-spawned");
+  assert.notEqual(rows["shell-boot"], 640, "re-pointing at startupFlow-enter drops the pre-wizard work");
+});
+
+test("W13: a wizard-less session's shell-boot is unchanged", () => {
+  // The subtraction applies only when wizard-mode-enter exists. Without it the
+  // pair measures exactly what it always did — this is what keeps an older
+  // package (whose logs predate the wizard stamp) from silently shifting.
+  const lines = wizardSessionLines().filter((l) => !l.includes("wizard-mode-enter"));
+  const session = splitSessions(parsePerfTimeline(lines.join("\n")))[0];
+  const rows = durationRows(session);
+  assert.equal(rows["shell-boot"], 11576, "no wizard stamp -> no subtraction");
+});
+
+test("W13: an inverted wizard window is refused, not subtracted", () => {
+  // wizard-mode-enter AFTER startupFlow-enter is not a wizard session. The
+  // window is refused rather than producing a negative dwell, which would
+  // lengthen shell-boot instead of shortening it.
+  const lines = wizardSessionLines().map((l) => (l.includes("wizard-mode-enter")
+    ? "2026-12-14T09:54:20.018Z [perf] wizard-mode-enter elapsed=27936ms"
+    : l));
+  const session = splitSessions(parsePerfTimeline(lines.join("\n")))[0];
+  const rows = durationRows(session);
+  assert.equal(rows["shell-boot"], 11576, "inverted window -> no subtraction");
+  // Honest note: this case is ALSO covered by netOfWizardDwell's overlap clamp
+  // (a negative overlap subtracts nothing), so deleting the guard in
+  // wizardDwellWindow leaves this test green — verified by mutation. The test
+  // pins the OBSERVABLE behaviour, not the guard's existence.
+});
+
+test("W12: an inverted fallback pair names BOTH origins, so the reader can find the line", () => {
+  // pairEventsOf must not name only module-load on a pair that may have used
+  // startupFlow-enter — that sends the reader to the wrong line on exactly the
+  // sessions where the fallback applied.
+  const warm = syntheticWarmSession();
+  const painted = warm.find((e) => e.domain === "shell" && e.event === "UI-PAINTED");
+  const ml = warm.find((e) => e.domain === "shell" && e.event === "module-load");
+  const inverted = warm.map((e) => (e === ml ? { ...e, offsetMs: painted.offsetMs + 10_500 } : e));
+  const judged = judgeSession(inverted);
+  const row = judged.rows.find((r) => r.component === "ui-ready");
+  assert.equal(row?.verdict, "misordered");
+  assert.match(row?.missing ?? "", /startupFlow-enter/, "names the origin a wizard session uses");
+  assert.match(row?.missing ?? "", /module-load/, "and the origin a wizard-less session uses");
+});
+
+// ---------------------------------------------------------------------------
+// SD-PERF-③: the two cold starts are TWO measurements, not one
+//
+// The owner hand-timed two different spans on the same machine and the gate
+// reported one row for both:
+//
+//   有数据冷启动 15.04s  「正在准备工作环境」 → 对话界面          = ui-ready
+//   无数据冷启动   18s   点「下一步」      → 自定义模型配置页    = wizard-ui-ready
+//
+// The fix has three load-bearing parts, each pinned below: UI-PAINTED carries
+// WHICH screen it landed on; ui-ready only accepts the workspace; the
+// wizard row exists and measures from the CLICK, not from the wizard opening.
+// Every fixture here is the real 2026-12-14 no-user-data launch with its
+// click stamp added (the archived log predates that stamp), so the numbers
+// are the measured ones.
+
+function noUserDataLines({ screen = "setup", click = true } = {}) {
+  const lines = [
+    "2026-12-14T09:53:52.087Z [perf] module-load elapsed=0ms",
+    "2026-12-14T09:53:52.515Z [perf] wizard-mode-enter elapsed=432ms",
+    // The click on 「下一步」 — main.ts stamps it at the TOP of the confirm
+    // handler, before probing and creating the data directory.
+    ...(click ? ["2026-12-14T09:54:03.018Z [perf] wizard-next-click elapsed=10936ms dataDir=D:/tmp"] : []),
+    "2026-12-14T09:54:03.020Z [perf] startupFlow-enter elapsed=10938ms",
+    "2026-12-14T09:54:03.323Z [perf] bootstrapPackaged-enter elapsed=11241ms provisioning=true",
+    "2026-12-14T09:54:03.324Z [perf] bootstrap enter +1ms",
+    "2026-12-14T09:54:03.329Z [perf] bootstrap unpack-enter +6ms",
+    "2026-12-14T09:54:05.298Z [perf] bootstrap unpack-done +1975ms self=1969ms",
+    "2026-12-14T09:54:03.658Z [perf] stack-spawned elapsed=11576ms pid=18856",
+    "2026-12-14T09:54:03.952Z [stack:err] [SD-PERF] stack script-enter +0ms",
+    "[SD-PERF] stack runner-spawn +8ms",
+    "2026-12-14T09:54:04.180Z [stack:err] [SD-PERF] stack runner-healthy +229ms",
+    "[SD-PERF] stack memory-graph-spawn +229ms",
+    "[SD-PERF] stack evolve-spawn +236ms",
+    "2026-12-14T09:54:04.201Z [stack:err] [SD-PERF] stack api-spawn +250ms",
+    "2026-12-14T09:54:06.535Z [stack:err] [SD-PERF] jw spawn-jw-app +1687ms self=5ms pid=67073",
+    "2026-12-14T09:54:13.266Z [perf] HEALTH-200 elapsed=21184ms url=http://127.0.0.1:4410/api/health",
+    "2026-12-14T09:54:07.038Z [stack:err] [SD-PERF] stack memory-graph-healthy +3087ms",
+    "2026-12-14T09:54:07.039Z [stack:err] [SD-PERF] stack evolve-healthy +3088ms",
+    "2026-12-14T09:54:14.403Z [stack:err] [SD-PERF] jw IS-UP +9555ms loopTotal=7866ms probe#32",
+    "2026-12-14T09:54:28.559Z [perf] AGENT-READY elapsed=36477ms watchAttempts=35",
+    "2026-12-14T09:54:15.482Z [perf] loadUi-loadURL elapsed=23400ms ui=http://127.0.0.1:4310",
+    `2026-12-14T09:54:21.501Z [perf] UI-PAINTED elapsed=29419ms${screen ? ` screen=${screen}` : ""}`,
+    "2026-12-14T09:54:29.815Z [warmup] first-chat /api/mcp/sources/reload -> 200",
+  ];
+  return lines;
+}
+
+function noUserDataSession(opts) {
+  return splitSessions(parsePerfTimeline(noUserDataLines(opts).join("\n")))[0];
+}
+
+test("SD-PERF-③: the no-user-data cold start measures click → model-config page (18s shape)", () => {
+  const rows = durationRows(noUserDataSession());
+  // 29419 - 10936 = 18483ms, which is what the owner's stopwatch read as 18s.
+  assert.equal(rows["wizard-ui-ready"], 18483, "wizard-next-click → UI-PAINTED(screen=setup)");
+  // And the row a reader compares against the WITH-data figure must NOT
+  // report this launch: it painted `setup`, not the workspace.
+  assert.equal(rows["ui-ready"], null, "a no-data launch does not report under the with-data row");
+});
+
+test("SD-PERF-③: the with-data cold start measures 「正在准备工作环境」 → workspace", () => {
+  // Same log shape, but a launch that already has user data: no wizard, and
+  // the paint lands on the workspace.
+  const lines = [
+    "2026-12-14T09:53:52.087Z [perf] module-load elapsed=0ms",
+    "2026-12-14T09:53:52.515Z [perf] startupFlow-enter elapsed=432ms",
+    "2026-12-14T09:53:52.700Z [perf] bootstrapPackaged-enter elapsed=615ms provisioning=true",
+    "2026-12-14T09:53:53.658Z [perf] stack-spawned elapsed=1572ms pid=18856",
+    "2026-12-14T09:54:01.482Z [perf] loadUi-loadURL elapsed=9395ms ui=http://127.0.0.1:4310",
+    "2026-12-14T09:54:07.482Z [perf] UI-PAINTED elapsed=15395ms screen=ready",
+  ];
+  const rows = durationRows(splitSessions(parsePerfTimeline(lines.join("\n")))[0]);
+  // 15395 - 432 = 14963ms against the owner's 15.04s.
+  assert.equal(rows["ui-ready"], 14963, "startupFlow-enter → UI-PAINTED(screen=ready)");
+  assert.equal(rows["wizard-ui-ready"], null, "a launch with data never clicked 「下一步」");
+});
+
+test("SD-PERF-③: the screen label decides which row a launch files under", () => {
+  // The same log with the label flipped is the whole mechanism: without it
+  // one row reported whichever launch happened to occur, so an 18s no-data
+  // launch was filed as a 15.04s with-data measurement.
+  //
+  // Note the two rows do NOT report the same number even on the same log, and
+  // that is correct: ui-ready's origin is startupFlow-enter (W12's
+  // fromFallback, which excludes the wizard think-time), while
+  // wizard-ui-ready's origin is the click — two real, different spans, each
+  // answering its own question. What the label decides is WHICH row files.
+  const asSetup = durationRows(noUserDataSession({ screen: "setup" }));
+  const asReady = durationRows(noUserDataSession({ screen: "ready" }));
+  assert.equal(asSetup["wizard-ui-ready"], 18483, "click → UI-PAINTED(screen=setup)");
+  assert.equal(asSetup["ui-ready"], null, "nothing filed under the with-data row");
+  assert.equal(asReady["wizard-ui-ready"], null, "nothing filed under the no-data row");
+  // 29419 - 10938: fromFlow origin, i.e. excluding the 10506ms wizard dwell.
+  assert.equal(asReady["ui-ready"], 18481, "the with-data row files this launch instead");
+});
+
+test("SD-PERF-③: a screen mismatch is notApplicable, never a hang", () => {
+  // A healthy launch that simply did not reach the screen this row measures
+  // must not read as "the interface never painted". This is the W25 shape in
+  // the opposite direction: a gate that cannot tell "did not apply" from
+  // "stalled" reds every healthy run.
+  //
+  // [SD-PERF-③④] The row is `notApplicable` at the parser level, and the
+  // launch-window filter then drops it from the judged rows: a row about the
+  // OTHER launch kind's screen describes nothing inside this launch's window
+  // (owner 2026-12-15, 拍板 A).
+  const session = noUserDataSession({ screen: "setup" });
+  const parsed = componentDurations(session).find((r) => r.component === "ui-ready");
+  assert.equal(parsed?.notApplicable, true, "parser: the row never applied to this launch");
+  assert.match(parsed?.missing ?? "", /screen=setup/, "names the screen that WAS painted");
+  assert.match(parsed?.missing ?? "", /screen=ready/, "and the one this row measures");
+  const judged = judgeSession(session);
+  assert.equal(judged.rows.find((r) => r.component === "ui-ready"), undefined,
+    "judge: a notApplicable row outside the window is dropped, never shown and never a hang");
+  assert.equal(judged.summary.hang, 0, "a healthy no-data launch is not a hang");
+  assert.equal(exitCode([judged]), 0);
+});
+
+test("SD-PERF-③: a launch that never painted still hangs (the exemption is not a loophole)", () => {
+  // The exemption keys on the WRONG screen being painted. A launch that
+  // painted NOTHING must still be red — the interface never appeared.
+  const lines = noUserDataLines().filter((l) => !l.includes("UI-PAINTED"));
+  const judged = judgeSession(splitSessions(parsePerfTimeline(lines.join("\n")))[0]);
+  const uiRow = judged.rows.find((r) => r.component === "ui-ready");
+  assert.equal(uiRow.verdict, "hang", "no paint at all is a hang on both rows");
+  assert.match(uiRow.missing ?? "", /UI-PAINTED/);
+  const wizardRow = judged.rows.find((r) => r.component === "wizard-ui-ready");
+  assert.equal(wizardRow.verdict, "hang", "the click happened and the page never appeared");
+  assert.equal(judged.summary.hang, 2, "two rows, two different launches, both red");
+});
+
+test("SD-PERF-③: the wizard row distinguishes 'no wizard' from 'wizard opened, no click stamp'", () => {
+  // Both shapes leave wizard-next-click absent, and they are different facts.
+  // The archived 2026-12-14 log is the second: the wizard plainly opened
+  // (wizard-mode-enter at 432ms) but the build predates the click stamp.
+  // Calling that "this launch did not go through the first-run wizard" would
+  // be false about a launch that did, and would tell a reader the smoke
+  // never exercised the wizard.
+  const withWizard = judgeSession(noUserDataSession({ click: false }));
+  const row = withWizard.rows.find((r) => r.component === "wizard-ui-ready");
+  assert.equal(row.verdict, "skipped");
+  assert.match(row.note ?? "", /wizard-mode-enter is/, "the wizard DID open — say so");
+  assert.match(row.note ?? "", /predates the wizard-next-click stamp/, "and name the other possible reason");
+  assert.doesNotMatch(row.note ?? "", /did not go through the first-run wizard/, "never claim the wizard was skipped");
+
+  // The genuine no-wizard launch keeps the original sentence.
+  const noWizard = judgeSession(splitSessions(parsePerfTimeline(
+    noUserDataLines({ click: false }).filter((l) => !l.includes("wizard-mode-enter")).join("\n"),
+  ))[0]);
+  const row2 = noWizard.rows.find((r) => r.component === "wizard-ui-ready");
+  assert.equal(row2.verdict, "skipped");
+  assert.match(row2.note ?? "", /did not go through the first-run wizard/);
+  assert.equal(noWizard.summary.hang, 0, "a launch with data is healthy");
+});
+
+test("SD-PERF-③④: only components wholly inside the launch window are judged", () => {
+  // Owner's rule (2026-12-15, 拍板 A): 「冷启动，热启动都知道打点位置了，就把打点
+  // 之间的小指标取出来，其他外面的指标忽略」 — a component is kept only when
+  // BOTH its start and its end lie inside the hand-timed window:
+  //   ③ wizard-next-click → UI-PAINTED(screen=setup)
+  //   ④ startupFlow-enter → UI-PAINTED(screen=ready)
+  // A pair crossing either boundary is dropped whole (not trimmed), and a row
+  // that never applied to this launch kind is dropped too. The parser still
+  // reports the full table (older consumers + parser tests read it); the
+  // judge is where the window is applied.
+  // ③ fixture: window = 12-14T09:54:03.018Z (click) .. 09:54:21.501Z (paint).
+  // Every launch row whose endpoints both lie inside is kept, plus the
+  // window's own row; the boundary-crossers are gone.
+  const judgedFirst = judgeSession(noUserDataSession());
+  const firstComponents = judgedFirst.rows.map((r) => r.component);
+  // in-window in THIS fixture: unpack (3.329→5.298), runner-ready, memory-graph-ready,
+  // evolve-ready, api-ready (4.201→13.266), jw-ready (6.535→14.403), shell-ui, wizard-ui-ready
+  for (const c of ["runner-ready", "api-ready", "memory-graph-ready", "evolve-ready", "shell-ui", "wizard-ui-ready"]) {
+    assert.ok(firstComponents.includes(c), `③ keeps ${c} (inside the window)`);
+  }
+  // outside in this fixture: shell-boot starts before the click, agent-ready
+  // ends after the paint, warmup-done after the paint, ui-ready never applied
+  for (const c of ["shell-boot", "agent-ready", "warmup-done", "ui-ready"]) {
+    assert.ok(!firstComponents.includes(c), `③ drops ${c} (crosses the window or never applied)`);
+  }
+  // ④ fixture: window = 12-14T09:53:52.515Z (startupFlow-enter) .. 09:54:07.482Z (paint)
+  const warmLines = [
+    "2026-12-14T09:53:52.087Z [perf] module-load elapsed=0ms",
+    "2026-12-14T09:53:52.515Z [perf] startupFlow-enter elapsed=432ms",
+    "2026-12-14T09:53:52.700Z [perf] bootstrapPackaged-enter elapsed=615ms provisioning=true",
+    "2026-12-14T09:53:53.658Z [perf] stack-spawned elapsed=1572ms pid=18856",
+    "2026-12-14T09:54:01.482Z [perf] loadUi-loadURL elapsed=9395ms ui=http://127.0.0.1:4310",
+    "2026-12-14T09:54:07.482Z [perf] UI-PAINTED elapsed=15395ms screen=ready",
+  ];
+  const warmSession = splitSessions(parsePerfTimeline(warmLines.join("\n")))[0];
+  const warm = judgeSession(warmSession).rows.map((r) => r.component);
+  assert.ok(warm.includes("ui-ready"), "④ keeps ui-ready (the window itself)");
+  assert.ok(warm.includes("shell-ui"), "④ keeps shell-ui (loadUi-loadURL → paint, both inside)");
+  assert.ok(!warm.includes("shell-boot"), "④ drops shell-boot (starts before startupFlow-enter)");
+  assert.ok(!warm.includes("wizard-ui-ready"), "④ drops wizard-ui-ready (never applied — the wizard was not run)");
+  // A boundary-crossing component is dropped even when its span overlaps the
+  // window heavily: shell-boot starts before the window, agent-ready ends after.
+  const parsed = componentDurations(noUserDataSession());
+  for (const c of ["shell-boot", "agent-ready", "warmup-done", "ui-ready"]) {
+    const row = parsed.find((r) => r.component === c);
+    assert.ok(row, `parser still reports ${c}`);
+    assert.equal(row.outsideWindow, true, `${c} is outside the ③ window`);
+  }
+  for (const c of ["runner-ready", "api-ready", "memory-graph-ready", "evolve-ready", "shell-ui", "wizard-ui-ready"]) {
+    assert.notEqual(parsed.find((r) => r.component === c)?.outsideWindow, true, `${c} lies inside the ③ window`);
+  }
+});
+
+test("SD-PERF-③: an unlabelled UI-PAINTED is still reported, and says it was not attributed", () => {
+  // 14 days of archived artifacts predate the screen= label, and the history
+  // chain reads them. Refusing them would blank every historical ③/④, so the
+  // span is kept — but the row says the end point was never confirmed, because
+  // a reader comparing it against a hand-timed figure needs to know that.
+  const rows = componentDurations(noUserDataSession({ screen: "" }));
+  const row = rows.find((r) => r.component === "ui-ready");
+  // 29419 - 10938, the startupFlow-enter origin (see the label test above).
+  assert.equal(row.durationMs, 18481, "the archived span is still read");
+  assert.equal(row.unlabelled, true, "and flagged");
+  const judged = judgeSession(noUserDataSession({ screen: "" }));
+  const jRow = judged.rows.find((r) => r.component === "ui-ready");
+  assert.equal(jRow.unlabelled, true, "the flag survives into the verdict row");
+  assert.match(jRow.note ?? "", /carries no screen= label/);
+  assert.match(jRow.note ?? "", /screen=ready/, "names the screen the row was supposed to end on");
+});
+
+test("SD-PERF-③: parsePerfLine reads the screen label off UI-PAINTED only", () => {
+  const labelled = parsePerfLine("2026-12-14T09:54:21.501Z [perf] UI-PAINTED elapsed=29419ms screen=setup", null);
+  assert.equal(labelled.screen, "setup");
+  const bare = parsePerfLine("2026-12-14T09:54:21.501Z [perf] UI-PAINTED elapsed=29419ms", null);
+  assert.equal(bare.screen, null, "an older line carries no label");
+  // Only UI-PAINTED carries one: a screen= on any other line must not be
+  // read as a paint, or a pair could file a launch under the wrong row.
+  const other = parsePerfLine("2026-12-14T09:54:03.018Z [perf] wizard-next-click elapsed=10936ms screen=setup", null);
+  assert.equal(other.screen, undefined, "no screen field on a non-paint line");
+});
+
+test("SD-PERF-③: the wizard click stamp cannot forge a second perf line", () => {
+  // main.ts interpolates the renderer-supplied dataDir into the perf line. A
+  // value carrying a newline would let the renderer write a second `[perf]`
+  // line — the exact shape the `screen` whitelist on sd-shell:ui-painted
+  // refuses. Pin the sanitiser at the source.
+  const src = readFileSync(join(here, "..", "src", "main.ts"), "utf8");
+  assert.match(
+    src,
+    /SD_PERF\("wizard-next-click", `dataDir=\$\{clean\.replace\(\/\[\\r\\n\]\+\/g, " "\)\.slice\(0, 260\)\}`\)/,
+    "the path is newline-stripped and length-capped before it reaches the log",
+  );
+  // and the screen value is whitelisted, not interpolated verbatim.
+  assert.match(
+    src,
+    /const which = screen === "setup" \|\| screen === "ready" \? screen : "unknown";/,
+    "the screen is whitelisted to the two usable boot states",
+  );
+});
+
+test("SD-PERF-③: the screen label reaches the log from the renderer", () => {
+  // The whole mechanism stands on three hops; a break in any one silently
+  // restores the old behaviour (one row, whichever launch occurred), which no
+  // timing test can see. Pin all three at the source.
+  const src = readFileSync(join(here, "..", "src", "main.ts"), "utf8");
+  const preload = readFileSync(join(here, "..", "src", "preload.ts"), "utf8");
+  assert.match(src, /SD_PERF\("UI-PAINTED", `screen=\$\{which\}`\)/, "main.ts writes the label");
+  assert.match(preload, /reportUiPainted: \(screen\?: "setup" \| "ready"\)/, "preload forwards it");
+  // The renderer is where the two screens are actually known.
+  const app = readFileSync(join(here, "..", "..", "apps", "desktop", "src", "App.tsx"), "utf8");
+  assert.match(app, /const painted: "setup" \| "ready" = boot;/, "App.tsx pins the narrowed boot state");
+  assert.match(app, /reportUiPainted\(painted\)/, "and reports that, not the outer binding");
+  // offline is deliberately NOT a paint: the boot page a gate must refuse to
+  // call a launch is not a screen the user could have timed.
+  assert.doesNotMatch(app, /reportUiPainted\(boot\)/, "the rAF closures must never re-read the outer boot");
 });
 
 // ---------------------------------------------------------------------------
@@ -334,9 +830,24 @@ test("judgeSession judges first sessions with the first table", () => {
   assert.equal(judged.kind, "first");
   assert.equal(judged.summary.hang, 0);
   assert.equal(judged.summary.regression, 0);
-  // 19 = the 18 measured/designed components plus first-chat-e2e, the
-  // end-to-end window the disjoint partition reconciles against.
-  assert.equal(judged.summary.ok, 19);
+  // [SD-PERF-③④] 20 = the 18 measured/designed components plus first-chat-e2e
+  // (the end-to-end window the disjoint partition reconciles against) plus
+  // ui-ready (the launch a user perceives, added by the endpoint work) plus
+  // first-chat-app (⑤'s headline row: the window minus the model segment),
+  // MINUS the launch rows outside the launch window (shell-boot, jw-ready,
+  // agent-ready, warmup-done — owner 2026-12-15, 拍板 A). The parser still
+  // reports every row; the judge keeps only rows inside the window.
+  assert.equal(judged.summary.ok, 20);
+  // The derived row must carry the split it was computed from, or a report
+  // can print an app-time number with no way to show what it removed.
+  const app = judged.rows.find((r) => r.component === "first-chat-app");
+  assert.ok(app, "first-chat-app must be a JUDGED row, not a parser-only artifact");
+  assert.equal(app.durationMs, 9000, "window 12000ms minus the fixture's 3000ms model segment");
+  assert.equal(app.modelMs, 3000);
+  assert.equal(app.modelCalls, 1);
+  assert.equal(app.windowMs, 12000);
+  assert.equal(app.modelRemoved, true);
+  assert.equal(app.windowMs, app.modelMs + app.durationMs, "window === model + app, by construction");
 });
 
 test("judgeSession judges warm sessions with the warm table", () => {
@@ -344,7 +855,11 @@ test("judgeSession judges warm sessions with the warm table", () => {
   assert.equal(judged.kind, "warm");
   assert.equal(judged.summary.hang, 0);
   assert.equal(judged.summary.regression, 0);
-  assert.equal(judged.summary.ok, 18);
+  // [SD-PERF-③④] 19 = the warm table's 20 rows minus warmup-done, whose pair
+  // ends at 12:10:37.236 — AFTER the window's UI-PAINTED at 12:10:37.155, so
+  // it is outside the launch window (owner 2026-12-15, 拍板 A). The parser
+  // still reports every row; the judge keeps only rows inside the window.
+  assert.equal(judged.summary.ok, 19);
 });
 
 // ---------------------------------------------------------------------------
@@ -415,20 +930,31 @@ test("hang-only mode judges the hang layer but never reports regression", () => 
 test("hang-only mode still fails a hang (absolute line, machine-independent)", () => {
   // The hang layer is fixed seconds, valid on any machine: a missing
   // IS-UP must still fail in hang-only mode, and the subordination
-  // cascade must still paint ONE red (not four).
+  // cascade must still paint ONE red.
+  //
+  // A jw stall does NOT take the interface down with it: main.ts calls
+  // `void loadUi(...)` and `watchAgentReady(...)` back to back inside the
+  // same `if (healthy && !quitConfirmed)`, so the UI still navigates and
+  // the renderer still reports UI-PAINTED. Filtering loadUi-loadURL out
+  // here would manufacture a failure the code cannot produce and would
+  // assert a cascade that does not exist.
   const warm = syntheticWarmSession();
   const filtered = warm.filter(
     (e) =>
       !(
         (e.domain === "jw" && e.event === "IS-UP") ||
-        (e.domain === "shell" && (e.event === "AGENT-READY" || e.event === "loadUi-loadURL" || e.event === "loadUi")) ||
+        (e.domain === "shell" && e.event === "AGENT-READY") ||
         (e.domain === "warmup" && e.event === "warmup-first-chat")
       ),
   );
   const judged = judgeSession(filtered, undefined, { hangOnly: true });
   assert.equal(judged.summary.hang, 1, "the absolute hang line must still fail on a CI machine");
-  assert.equal(judged.summary.blocked, 3, "subordination is mode-independent");
+  assert.equal(judged.summary.blocked, 2, "subordination is mode-independent");
   assert.equal(exitCode([judged]), 1);
+  // The interface rows are untouched by a jw stall — a cluster that never
+  // came up is not an interface that never painted.
+  assert.equal(judged.rows.find((r) => r.component === "ui-ready").verdict, "ok");
+  assert.equal(judged.rows.find((r) => r.component === "shell-ui").verdict, "ok");
 });
 
 // ---------------------------------------------------------------------------
@@ -451,7 +977,18 @@ test("a feature-off sidecar (skipped marker) is skipped, not hang (F7)", () => {
   assert.equal(mgRow.verdict, "skipped");
   assert.match(mgRow.note, /feature off/);
   assert.equal(judged.summary.hang, 0, "a feature-off session is healthy");
-  assert.equal(judged.summary.skipped, 1);
+  // 1, not 2: the feature-off sidecar is the only judged skipped row.
+  // wizard-ui-ready is notApplicable on this wizard-less fixture and the
+  // launch-window filter drops it (owner 2026-12-15, 拍板 A) — a row about a
+  // launch the fixture never performed describes nothing inside its window.
+  // The notApplicable flag itself is still pinned at the parser level below
+  // so a regression in `missing()` cannot hide behind the filter.
+  assert.equal(judged.summary.skipped, 1, "memory-graph (feature off) only");
+  assert.equal(judged.rows.find((r) => r.component === "wizard-ui-ready"), undefined,
+    "wizard-ui-ready (never applied) is dropped from the judged rows");
+  const parsedWizard = componentDurations(withSkippedMarker).find((r) => r.component === "wizard-ui-ready");
+  assert.equal(parsedWizard?.notApplicable, true, "the parser still reports why the wizard row does not apply");
+  assert.match(parsedWizard?.missing ?? "", /did not go through the first-run wizard/);
   assert.equal(exitCode([judged]), 0);
 });
 
@@ -480,6 +1017,9 @@ test("the evolve twin of the skipped exemption works the same (F7)", () => {
   const evRow = judged.rows.find((r) => r.component === "evolve-ready");
   assert.equal(evRow.verdict, "skipped");
   assert.equal(judged.summary.hang, 0);
+  // 1 = evolve (feature off) only: wizard-ui-ready is notApplicable on this
+  // wizard-less fixture and the launch-window filter drops it (owner
+  // 2026-12-15, 拍板 A).
   assert.equal(judged.summary.skipped, 1);
 });
 
@@ -521,78 +1061,138 @@ test("a skipped marker never hides a real measurement (round 6 nit)", () => {
   const evRow = judged.rows.find((r) => r.component === "evolve-ready");
   assert.notEqual(evRow.verdict, "skipped", "a measured pair is never swallowed by a marker");
   assert.ok(evRow.durationMs !== null && evRow.durationMs !== undefined, "the measurement is preserved");
-  assert.equal(judged.summary.skipped, 0);
+  // 1, and it is wizard-ui-ready — a row that cannot exist on this fixture
+  // because it never ran the first-run wizard. The point of the assertion is
+  // that NO row was skipped because of the marker, so the skipped list is
+  // checked by identity rather than by count: a future edit that lets the
+  // marker skip evolve would show up here as a second entry.
+  const skipped = judged.rows.filter((r) => r.verdict === "skipped");
+  // The later-chat pair is `notApplicable` on this one-message fixture (⑤b
+  // did not apply: no second message). It is a verdict-skipped row with the
+  // flag set, NOT an exemption — so the exemption list stays empty.
+  const exempt = skipped.filter((r) => !r.notApplicable);
+  assert.equal(exempt.length, 0,
+    "no judged row is exempted: the marker did not swallow evolve, and wizard-ui-ready (notApplicable) is dropped by the launch-window filter");
+  assert.ok(skipped.every((r) => r.notApplicable && r.component.startsWith("later-chat")), `only the later-chat pair may be not-applicable: ${JSON.stringify(skipped.map((r) => r.component))}`);
+  assert.equal(judged.rows.find((r) => r.component === "wizard-ui-ready"), undefined);
 });
 
 // ---------------------------------------------------------------------------
 // verdict: F6 — blockedBy reports the ROOT, not the intermediate hop
 
 test("blockedBy names the transitive root, not the intermediate hop (F6)", () => {
-  // jw stalls -> agent-ready blocked by jw -> shell-ui blocked by agent-ready
-  // (intermediate). The on-call reads blockedBy to find the cause: it must
-  // say jw-ready (the root), not agent-ready (an implementation detail).
+  // jw stalls -> agent-ready blocked by jw -> warmup-done blocked by
+  // agent-ready (intermediate). The on-call reads blockedBy to find the
+  // cause: it must say jw-ready (the root), not agent-ready (an
+  // implementation detail).
+  //
+  // The interface rows are deliberately NOT part of this cascade any more.
+  // main.ts:1099-1100 calls loadUi and watchAgentReady back to back and
+  // neither waits for the other, so a jw stall does not stop the UI from
+  // loading or painting: loadUi-loadURL and UI-PAINTED still arrive. The old
+  // fixture filtered loadUi-loadURL out to manufacture a cascade that the
+  // code cannot produce; now the filter only removes what a jw stall really
+  // removes, and the UI rows are asserted HEALTHY — which is the point: a
+  // cluster stall must not paint the interface red.
   const warm = syntheticWarmSession();
   const filtered = warm.filter(
     (e) =>
       !(
         (e.domain === "jw" && e.event === "IS-UP") ||
-        (e.domain === "shell" && (e.event === "AGENT-READY" || e.event === "loadUi-loadURL" || e.event === "loadUi")) ||
+        (e.domain === "shell" && e.event === "AGENT-READY") ||
         (e.domain === "warmup" && e.event === "warmup-first-chat")
       ),
   );
   const judged = judgeSession(filtered);
-  const shellUiRow = judged.rows.find((r) => r.component === "shell-ui");
-  assert.equal(shellUiRow.verdict, "blocked");
-  assert.equal(shellUiRow.blockedBy, "jw-ready", "the ROOT cause, not the intermediate agent-ready hop");
+  const agentRow = judged.rows.find((r) => r.component === "agent-ready");
+  assert.equal(agentRow.verdict, "blocked");
+  assert.equal(agentRow.blockedBy, "jw-ready", "the ROOT cause, not the intermediate hop");
   const warmupRow = judged.rows.find((r) => r.component === "warmup-done");
-  assert.equal(warmupRow.blockedBy, "jw-ready");
+  assert.equal(warmupRow.verdict, "blocked");
+  assert.equal(warmupRow.blockedBy, "jw-ready", "the ROOT cause, not the intermediate agent-ready hop");
+  // the interface is unaffected by a cluster stall
+  for (const component of ["ui-ready", "shell-ui"]) {
+    const row = judged.rows.find((r) => r.component === component);
+    assert.equal(row.verdict, "ok", `${component}: a jw stall does not stop the UI from painting`);
+    assert.ok(row.durationMs !== null, `${component}: measured, not missing`);
+  }
+  assert.equal(judged.summary.hang, 1, "one root hang, never several");
 });
 
 test("the walk never crosses a HEALTHY hop: agent-ready-root shape (F12)", () => {
   // jw comes UP fine, but AGENT-READY never fires (the shell's own watch
   // stalled). The old walk went to the chain's end unconditionally, so
-  // shell-ui/warmup-done said "blocked by jw-ready" — naming a component
-  // that measured ok, while the real stall (agent-ready) hid among several
-  // rows. The fixed walk stops at the first hop that is not itself a
-  // missing-pair hang: blockedBy must say agent-ready here.
+  // warmup-done said "blocked by jw-ready" — naming a component that measured
+  // ok, while the real stall (agent-ready) hid among several rows. The fixed
+  // walk stops at the first hop that is not itself a missing-pair hang:
+  // blockedBy must say agent-ready here.
   const warm = syntheticWarmSession();
   const filtered = warm.filter(
     (e) =>
       !(
-        (e.domain === "shell" && (e.event === "AGENT-READY" || e.event === "loadUi-loadURL" || e.event === "loadUi")) ||
+        (e.domain === "shell" && e.event === "AGENT-READY") ||
         (e.domain === "warmup" && e.event === "warmup-first-chat")
       ),
   );
   const judged = judgeSession(filtered);
   const jwRow = judged.rows.find((r) => r.component === "jw-ready");
   assert.equal(jwRow.verdict, "ok", "precondition: jw is healthy in this shape");
+  const warmupRow = judged.rows.find((r) => r.component === "warmup-done");
+  assert.equal(warmupRow.verdict, "blocked");
+  assert.equal(warmupRow.blockedBy, "agent-ready", "the walk stops at the healthy jw hop and names the real stall");
+  assert.equal(judged.summary.hang, 1, "agent-ready is the only hang");
+});
+
+test("a UI that never paints is ONE red, not two (shell-ui is subordinate to ui-ready)", () => {
+  // Both launch rows END on UI-PAINTED, so "the interface never painted" is
+  // one cause with two rows. ui-ready owns the root (its FROM, module-load,
+  // always exists); shell-ui — the render cost inside that window — reports
+  // blocked by it, so the on-call reads one red instead of two identical ones.
+  const warm = syntheticWarmSession();
+  const filtered = warm.filter((e) => !(e.domain === "shell" && e.event === "UI-PAINTED"));
+  const judged = judgeSession(filtered);
+  const uiRow = judged.rows.find((r) => r.component === "ui-ready");
+  assert.equal(uiRow.verdict, "hang", "the root is a hang: the first real screen never appeared");
+  assert.match(uiRow.missing, /UI-PAINTED/);
   const shellUiRow = judged.rows.find((r) => r.component === "shell-ui");
   assert.equal(shellUiRow.verdict, "blocked");
-  assert.equal(shellUiRow.blockedBy, "agent-ready", "the walk stops at the healthy jw hop and names the real stall");
-  const warmupRow = judged.rows.find((r) => r.component === "warmup-done");
-  assert.equal(warmupRow.blockedBy, "agent-ready");
+  assert.equal(shellUiRow.blockedBy, "ui-ready");
+  assert.equal(judged.summary.hang, 1, "one cause, one red");
+  assert.equal(judged.summary.blocked, 1);
 });
 
 // ---------------------------------------------------------------------------
 // verdict: F13 — concurrent emitters may legally reverse a pair's order
 
-test("a pair whose to event PRECEDES its from is a note, not a hang (F13)", () => {
-  // shell-ui pairs AGENT-READY (shell's 250ms agent poll) with
-  // loadUi-loadURL (void-invoked right before the watch starts) — the two
-  // emitters are concurrent and either order is a healthy launch (the
-  // green CI run measured 2ms between them). A reversal must surface as
-  // "events out of order — measured, not judged", keeping the number,
-  // never a HANG.
+// ---------------------------------------------------------------------------
+// verdict: F13 — an inverted pair is jitter below the threshold, a
+// contradiction above it
+//
+// The pair this was written for (AGENT-READY -> loadUi-loadURL) no longer
+// exists: shell-ui was re-paired to loadUi-loadURL -> UI-PAINTED, and
+// UI-PAINTED necessarily follows loadUi-loadURL by construction, so that
+// pair cannot invert. The threshold stays because the defect it guards
+// against is one line of pair-table edit away: the old pairing measured
+// -10.5s on a real log and the fallback reported it as a green `ok`.
+//
+// Both tests mutate the PARSED event rather than the log text, because that
+// is the shape the defect actually took: two emitters with their own clock
+// origins whose offsets disagree with the file order. The parser's beforeIdx
+// branch cannot see it (the array order still looks normal), so the sign of
+// the duration is the only thing that knows which clock ran backwards.
+
+test("a pair inverted by JITTER is measured, not judged (F13)", () => {
+  // Two concurrent emitters drift in the tens of milliseconds — the parser's
+  // own comment records 2ms on the green CI run. Either order is a healthy
+  // launch, so the row keeps its number and must NOT be a hang.
   const warm = syntheticWarmSession();
-  // swap AGENT-READY and loadUi-loadURL in the event list: move AGENT-READY
-  // to AFTER loadUi-loadURL, so the pair's to event genuinely precedes from
-  const arIdx = warm.findIndex((e) => e.domain === "shell" && e.event === "AGENT-READY");
-  const luIdx = warm.findIndex((e) => e.domain === "shell" && e.event === "loadUi-loadURL");
-  assert.ok(arIdx >= 0 && luIdx > arIdx, "precondition: normal order in the synthetic session");
-  const reversed = [...warm];
-  const [ar] = reversed.splice(arIdx, 1);
-  reversed.splice(luIdx, 0, ar); // AGENT-READY now sits AFTER loadUi-loadURL
-  const judged = judgeSession(reversed);
+  const painted = warm.find((e) => e.domain === "shell" && e.event === "UI-PAINTED");
+  const loadUrl = warm.find((e) => e.domain === "shell" && e.event === "loadUi-loadURL");
+  assert.ok(painted && loadUrl, "precondition: both pair halves are in the synthetic session");
+  const jitter = warm.map((e) =>
+    e === loadUrl ? { ...e, offsetMs: painted.offsetMs + 3 } : e,
+  );
+  const judged = judgeSession(jitter);
   const shellUiRow = judged.rows.find((r) => r.component === "shell-ui");
   assert.equal(shellUiRow.verdict, "ok");
   assert.match(shellUiRow.note ?? "", /out of order/);
@@ -600,12 +1200,38 @@ test("a pair whose to event PRECEDES its from is a note, not a hang (F13)", () =
   // F19b: the reported number must be the ABSOLUTE value — the raw delta is
   // negative (to preceded from) and a text report printing "shell-ui -3ms"
   // reads like an impossible measurement.
-  assert.ok(
-    (shellUiRow.durationMs as number) >= 0,
-    `out-of-order duration must be reported as Math.abs, got ${shellUiRow.durationMs}`,
-  );
+  assert.equal(shellUiRow.durationMs, 3, "out-of-order duration is reported as Math.abs");
   assert.equal(judged.summary.hang, 0, "a concurrent-order launch is healthy");
+  assert.equal(judged.summary.misordered, 0, "3ms is jitter, not a contradiction");
   assert.equal(exitCode([judged]), 0);
+});
+
+test("a pair inverted PAST the threshold is misordered, never a green number", () => {
+  // The real magnitude: a real log measured the old shell-ui pair inverted by
+  // 10.5 SECONDS, and the fallback printed it as an absolute value on an `ok`
+  // row — a number that reads like a slow-but-healthy render and was never
+  // judged. Past the threshold the two events cannot both belong to the launch
+  // the row claims to measure, so no duration is reported at all.
+  const warm = syntheticWarmSession();
+  const painted = warm.find((e) => e.domain === "shell" && e.event === "UI-PAINTED");
+  const loadUrl = warm.find((e) => e.domain === "shell" && e.event === "loadUi-loadURL");
+  const inverted = warm.map((e) =>
+    e === loadUrl ? { ...e, offsetMs: painted.offsetMs + 10_500 } : e,
+  );
+  const judged = judgeSession(inverted);
+  const shellUiRow = judged.rows.find((r) => r.component === "shell-ui");
+  assert.equal(shellUiRow.verdict, "misordered");
+  assert.equal(shellUiRow.durationMs, null, "no duration: reporting one would be reporting fiction");
+  // The message has to name BOTH events — an "inverted pair" with no event
+  // names sends the reader hunting through the log for a pair they cannot
+  // identify. pairEventsOf keeps it from drifting from the pair table.
+  assert.match(shellUiRow.missing ?? "", /pair inverted by 10500ms/);
+  assert.match(shellUiRow.missing ?? "", /loadUi-loadURL → UI-PAINTED/);
+  assert.equal(judged.summary.misordered, 1);
+  assert.equal(judged.summary.hang, 0, "nothing stalled — this is not a hang");
+  // The gate cannot certify a launch it did not measure: an untrustworthy
+  // measurement is not a pass (the same rule the exit-3 case enforces).
+  assert.equal(exitCode([judged]), 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -615,12 +1241,20 @@ test("a jw stall cascades to blocked rows, not four hangs", () => {
   const warm = syntheticWarmSession();
   // A real jw stall means jw never came up, so AGENT-READY never fired
   // either (the shell watches the agent port jw serves) — filter both,
-  // plus everything downstream of AGENT-READY (loadUi-loadURL, warmup).
+  // plus the warmup that is issued after AGENT-READY.
+  //
+  // The interface is deliberately NOT filtered: main.ts calls
+  // `void loadUi(endpoints, readToken(dataDir))` and
+  // `watchAgentReady(endpoints, dataDir)` back to back inside the same
+  // `if (healthy && !quitConfirmed)` block, so a jw stall does not stop
+  // the UI from navigating or the renderer from reporting UI-PAINTED.
+  // Removing loadUi-loadURL here used to model a failure the code cannot
+  // produce — and it asserted that the interface was broken when it is not.
   const filtered = warm.filter(
     (e) =>
       !(
         (e.domain === "jw" && e.event === "IS-UP") ||
-        (e.domain === "shell" && (e.event === "AGENT-READY" || e.event === "loadUi-loadURL" || e.event === "loadUi")) ||
+        (e.domain === "shell" && e.event === "AGENT-READY") ||
         (e.domain === "warmup" && e.event === "warmup-first-chat")
       ),
   );
@@ -632,15 +1266,19 @@ test("a jw stall cascades to blocked rows, not four hangs", () => {
   const agentRow = judged.rows.find((r) => r.component === "agent-ready");
   assert.equal(agentRow.verdict, "blocked", "agent-ready is blocked BY the jw stall");
   assert.equal(agentRow.blockedBy, "jw-ready");
-  // shell-ui / warmup-done's FROM (AGENT-READY) is absent: blocked by
-  // agent-ready, which itself is blocked — one root, three blocked rows,
-  // exactly ONE hang for the on-call to read.
-  const shellUiRow = judged.rows.find((r) => r.component === "shell-ui");
-  assert.equal(shellUiRow.verdict, "blocked");
+  // warmup-done's FROM (AGENT-READY) is absent: blocked by agent-ready,
+  // which itself is blocked — one root, two blocked rows, exactly ONE hang
+  // for the on-call to read.
   const warmupRow = judged.rows.find((r) => r.component === "warmup-done");
   assert.equal(warmupRow.verdict, "blocked");
+  assert.equal(warmupRow.blockedBy, "jw-ready", "the walk reports the ROOT, not the hop (F6)");
+  // The two interface rows do not hang off the cluster at all: a jw stall is
+  // an agent problem, and painting the interface red would send the on-call
+  // looking at the wrong process.
+  assert.equal(judged.rows.find((r) => r.component === "ui-ready").verdict, "ok");
+  assert.equal(judged.rows.find((r) => r.component === "shell-ui").verdict, "ok");
   assert.equal(judged.summary.hang, 1);
-  assert.equal(judged.summary.blocked, 3);
+  assert.equal(judged.summary.blocked, 2);
 });
 
 // ---------------------------------------------------------------------------
@@ -687,7 +1325,15 @@ test("a no-chat session skips first-chat segments instead of hanging (D6)", () =
   assert.equal(apiRow.verdict, "skipped");
   assert.match(apiRow.note, /no chat/);
   assert.equal(judged.summary.hang, 0, "a no-chat launch is healthy");
-  assert.equal(judged.summary.skipped, 9, "all 9 first-chat rows skipped (8 segments + the e2e window)");
+  // 9 = the nine first-chat PAIRS, exempted by the no-chat rule. The three
+  // derived rows (first-chat-app and the two ⑤b later-chat rows) are
+  // `notApplicable` instead — "no window to subtract from" / "no second
+  // message" is a fact about the run, not an exemption from judging — and
+  // are counted in their own bucket so `skipped` keeps meaning "exempted".
+  // wizard-ui-ready (notApplicable on this wizard-less fixture) is dropped by
+  // the launch-window filter (owner 2026-12-15, 拍板 A).
+  assert.equal(judged.summary.skipped, 9, "the nine first-chat pairs are exempted by the no-chat rule");
+  assert.equal(judged.summary.notApplicable, 3, "first-chat-app + the two later-chat rows did not apply");
 });
 
 test("a chat that started but never finished still hangs (exemption is not a loophole)", () => {
@@ -702,7 +1348,15 @@ test("a chat that started but never finished still hangs (exemption is not a loo
   const judged = judgeSession(startedUnfinished);
   const apiRow = judged.rows.find((r) => r.component === "run-enqueue");
   assert.equal(apiRow.verdict, "hang", "an entered-but-never-done pair is a hang, never skipped");
-  assert.equal(judged.summary.hang, 9, "8 segments + the e2e window all hang when no close ever lands");
+  // 10 = 8 segments + the e2e window + first-chat-app, which has no window to
+  // subtract from either (the run never closed, so there is no window end).
+  assert.equal(judged.summary.hang, 10, "8 segments + the e2e window + first-chat-app all hang when no close ever lands");
+  // first-chat-app's reason must be the MISSING WINDOW, not "no model record":
+  // a run that never closed has no window at all, and blaming the model record
+  // would send a reader looking at the wrong file.
+  const app = judged.rows.find((r) => r.component === "first-chat-app");
+  assert.equal(app.verdict, "hang");
+  assert.match(app.missing, /first-chat-run-end-mark/);
 });
 
 // ---------------------------------------------------------------------------
@@ -714,11 +1368,17 @@ test("shell-ui uses loadUi-loadURL (SD_PERF origin), never the legacy loadUi lin
   // pair is intentional and pinned here (see parse-perf-timeline.mjs).
   const warm = syntheticWarmSession();
   const rows = durationRows(warm);
-  // AGENT-READY 8456 -> loadUi-loadURL 8607 = 151ms (same-origin diff)
-  assert.equal(rows["shell-ui"], 151);
-  // and the legacy loadUi line alone (elapsed=8601, different origin)
-  // must NOT be used: remove the loadUrl-loadURL line and the pair goes
-  // missing rather than silently falling back to the biased line.
+  // loadUi-loadURL 8607 -> UI-PAINTED 8907 = 300ms (same-origin diff). The
+  // 300ms is a synthetic fixture value, not a measurement (see the fixture
+  // note): what this test pins is WHICH two lines the pair subtracts.
+  assert.equal(rows["shell-ui"], 300);
+  // The legacy `loadUi` line (elapsed=8601, different origin) must NOT be a
+  // pair half: removing it changes nothing.
+  const withoutLegacy = warm.filter((e) => e.event !== "loadUi");
+  assert.equal(durationRows(withoutLegacy)["shell-ui"], 300, "the legacy line is not an operand");
+  // And there is no silent fallback to it: remove loadUi-loadURL and the
+  // pair goes missing rather than re-deriving a biased number from the
+  // legacy line plus UI-PAINTED.
   const without = warm.filter((e) => e.event !== "loadUi-loadURL");
   const withoutRows = durationRows(without);
   assert.equal(withoutRows["shell-ui"], null, "no loadUi-loadURL -> pair missing, no biased fallback");
@@ -732,12 +1392,20 @@ test("perf-budget.json first baselines match the measured values (n=1, tight)", 
   assert.equal(budget.toleranceRatio, 1.4);
   const first = durationRows(syntheticFirstSession());
   for (const [component, ms] of Object.entries(first)) {
-    if (budget.sessions.first[component]) {
-      assert.ok(
-        Math.abs(budget.sessions.first[component].baselineMs - ms) <= 20,
-        `first baseline ${component}: budget ${budget.sessions.first[component].baselineMs} vs measured ${ms}`,
-      );
+    const line = budget.sessions.first[component];
+    if (!line) continue;
+    // A line with NO baselineMs is judged on the hang layer alone (see
+    // judgeComponent's no-baseline branch). Its fixture value is synthetic, so
+    // there is nothing to pin — but the ABSENCE must be deliberate, so it is
+    // asserted to be absent rather than skipped silently.
+    if (typeof line.baselineMs !== "number") {
+      assert.equal(line.baselineMs, undefined, `${component}: a line with no baseline must omit the key, not carry a placeholder`);
+      continue;
     }
+    assert.ok(
+      Math.abs(line.baselineMs - ms) <= 20,
+      `first baseline ${component}: budget ${line.baselineMs} vs measured ${ms}`,
+    );
   }
 });
 
@@ -745,6 +1413,14 @@ test("perf-budget.json warm baselines are exactly the n=2 session means", () => 
   // The two real warm sessions, pair-difference values, hard-pinned:
   // any change to the warm baselines must update these measured rows.
   // (session2, session3) -> mean, per component.
+  //
+  // shell-ui is deliberately NOT here any more: it used to pair
+  // AGENT-READY -> loadUi-loadURL (means 151/68ms) and now pairs
+  // loadUi-loadURL -> UI-PAINTED, a different measurement whose real value
+  // does not exist yet (UI-PAINTED postdates both logs). Its old baseline was
+  // removed rather than carried over, because a baseline that measures a
+  // different thing would flag every healthy run as a regression. It re-enters
+  // this table once real warm runs supply a measured pair.
   const measured = {
     "shell-boot": [1577, 1516],
     "runner-ready": [214, 426],
@@ -753,7 +1429,6 @@ test("perf-budget.json warm baselines are exactly the n=2 session means", () => 
     "api-ready": [1660, 1481],
     "jw-ready": [4845, 4782],
     "agent-ready": [8456, 8178],
-    "shell-ui": [151, 68],
     "warmup-done": [533, 713],
   };
   const budget = JSON.parse(readFileSync(join(here, "..", "scripts", "perf-budget.json"), "utf8"));
@@ -763,6 +1438,24 @@ test("perf-budget.json warm baselines are exactly the n=2 session means", () => 
       budget.sessions.warm[component].baselineMs,
       expected,
       `warm baseline ${component}: expected mean(${s2},${s3})=${expected}`,
+    );
+  }
+  // and the three components that have no measured baseline yet are pinned as
+  // HAVING none — a future edit that invents one (or leaves a stale one from
+  // the old pairing) turns this red instead of quietly judging regressions
+  // against a number nobody measured. wizard-ui-ready joins them with a
+  // stronger reason than the other two: its `from` event (wizard-next-click)
+  // did not exist on EITHER log the baselines come from.
+  for (const component of ["shell-ui", "ui-ready", "wizard-ui-ready"]) {
+    assert.equal(
+      budget.sessions.warm[component].baselineMs,
+      undefined,
+      `${component}: no measured baseline exists yet — it must not carry one`,
+    );
+    assert.equal(
+      budget.sessions.first[component].baselineMs,
+      undefined,
+      `${component}: no measured baseline exists yet — it must not carry one`,
     );
   }
 });
@@ -790,9 +1483,22 @@ test("every hang line sits strictly above its regression line", () => {
   // slightly-too-tight hang would fail runs the two-strike rule was
   // supposed to warn on first. Any budget that violates this ordering is
   // a mis-edit, caught here by name.
+  //
+  // A line with NO baseline has no regression line to be above — that is the
+  // deliberate shape for a pair whose instrumentation postdates the log the
+  // baselines were measured on (ui-ready, and shell-ui since it was re-paired).
+  // Such a line is skipped here, and its hangMs must still be a positive
+  // number: the ordering check is what caught self-contradictory lines, so
+  // dropping it entirely would let a line with neither a baseline nor a real
+  // hang ceiling through.
   const budget = JSON.parse(readFileSync(join(here, "..", "scripts", "perf-budget.json"), "utf8"));
   for (const [kind, table] of Object.entries(budget.sessions)) {
     for (const [component, line] of Object.entries(table)) {
+      assert.ok(
+        typeof line.hangMs === "number" && line.hangMs > 0,
+        `${kind}/${component}: hangMs must be a positive number, got ${line.hangMs}`,
+      );
+      if (typeof line.baselineMs !== "number") continue;
       const regression = Math.round(line.baselineMs * budget.toleranceRatio);
       assert.ok(
         line.hangMs > regression,
@@ -872,6 +1578,16 @@ test("the budget header separates measured baselines from design placeholders", 
   // so "eight segments" stays a true statement about the segment set while
   // the window is still accounted for in the provenance split below.
   const e2eWindow = ["first-chat-e2e"];
+  // [SD-PERF-⑤] first-chat-app is the DERIVED headline row (the window minus
+  // the model segments). It is neither one of the eight segments nor the
+  // window, so it gets its own group — and both of its lines must carry NO
+  // baselineMs, because the window's variance is the provider's and the app
+  // value has no frozen n>=5 series yet (see the header's (3) and (5)).
+  const derivedApp = ["first-chat-app"];
+  // [SD-PERF-⑤b] the later-chat rows: the 2nd answered message onward on the
+  // same session. Derived from the whole session (window minus model time),
+  // hangMs only, in every table — a cancelled retry is not a later chat.
+  const laterChat = ["later-chat-e2e", "later-chat-app"];
   const first = budget.sessions.first;
   for (const component of apiDomain) {
     assert.ok(first[component], `${component}: api-domain baseline must stay in the first table`);
@@ -880,16 +1596,73 @@ test("the budget header separates measured baselines from design placeholders", 
   for (const component of e2eWindow) {
     assert.ok(first[component], `${component}: the end-to-end window baseline must stay in the first table`);
   }
+  for (const component of derivedApp) {
+    assert.ok(first[component], `${component}: the derived ⑤ headline row must stay in the first table`);
+  }
+  for (const component of laterChat) {
+    assert.ok(first[component], `${component}: the ⑤b later-chat row must stay in the first table`);
+    assert.equal(first[component].baselineMs, undefined, `${component}: hangMs only until an n>=5 series exists`);
+  }
   // the shell domain is the rest; together they cover the table exactly, so
   // neither list can drift out of sync with the file without this failing.
   const all = Object.keys(first);
-  assert.equal(all.length, 19, "19 first-session components: 10 measured + 8 design segments + 1 design window");
+  // (4) hang-only lines: a pair whose instrumentation postdates the log, so
+  // no measured baseline can exist. They carry hangMs and NO baselineMs, and
+  // the header must say so — a reader seeing an empty regression line needs
+  // to know it is deliberate, not a half-finished edit.
+  //
+  // wizard-ui-ready is the third (SD-PERF-③): its `from` is wizard-next-click,
+  // an event that did not exist on the 2026-11-24 log at all, and its `to` is
+  // the labelled UI-PAINTED. Nothing on that log can produce the pair.
+  const hangOnlyLines = ["ui-ready", "shell-ui", "wizard-ui-ready"];
+  assert.equal(
+    all.length, 24,
+    "24 first-session components: 9 measured + 8 design segments + 1 window + 1 derived app row + 2 later-chat rows + 3 hang-only lines",
+  );
   for (const component of all) {
     assert.ok(
-      apiDomain.includes(component) || e2eWindow.includes(component) || /^(shell-boot|unpack|runner-ready|memory-graph-ready|evolve-ready|api-ready|jw-ready|agent-ready|shell-ui|warmup-done)$/.test(component),
-      `${component}: not in either declared provenance group — the header's split no longer covers the table`,
+      apiDomain.includes(component) || laterChat.includes(component)
+        || e2eWindow.includes(component)
+        || derivedApp.includes(component)
+        || hangOnlyLines.includes(component)
+        || /^(shell-boot|unpack|runner-ready|memory-graph-ready|evolve-ready|api-ready|jw-ready|agent-ready|warmup-done)$/.test(component),
+      `${component}: not in any declared provenance group — the header's split no longer covers the table`,
     );
   }
+  // [SD-PERF-⑤] The window and the derived row must BOTH be baseline-free, and
+  // the header must say WHY — the window contains the provider's round trip
+  // (its CV was 40.6% across nine real windows) and the app value has no frozen
+  // series. A baseline creeping back in here would flag the provider, not the
+  // software.
+  for (const component of [...e2eWindow, ...derivedApp]) {
+    assert.equal(
+      first[component].baselineMs, undefined,
+      `${component}: must carry NO baselineMs — the model split is why (header (3)/(5))`,
+    );
+  }
+  for (const table of ["first", "warm", "real"]) {
+    for (const component of [...e2eWindow, ...derivedApp]) {
+      const line = budget.sessions[table][component];
+      assert.ok(line, `${table}.${component}: must exist in every table the gates read`);
+      assert.equal(
+        line.baselineMs, undefined,
+        `${table}.${component}: must carry NO baselineMs in any table`,
+      );
+    }
+  }
+  assert.match(source, /first-chat-app/, "the header accounts for the derived ⑤ row");
+  assert.match(source, /已去除模型|provider|model segment/i, "and says the model segment is what was removed");
+  for (const component of hangOnlyLines) {
+    assert.ok(first[component], `${component}: hang-only line must stay in the first table`);
+    assert.equal(
+      first[component].baselineMs, undefined,
+      `${component}: a hang-only line must carry NO baselineMs — the header declares it unmeasurable`,
+    );
+  }
+  // the header must declare this third provenance, with the reason.
+  assert.match(source, /hangMs line and NO baselineMs/i, "the header declares the hang-only lines");
+  assert.match(source, /UI-PAINTED/, "and names the event that postdates the log");
+  assert.match(source, /RE-PAIRED/, "and records that shell-ui's old baselines measured a different pair");
   // the window's budget must stay a DESIGN line and say so, with the reason
   // no sum-of-segments derivation was used (nested, not additive).
   assert.match(source, /first-chat-e2e/i, "the header accounts for the end-to-end window budget");
@@ -1078,4 +1851,207 @@ test("the e2e window hangs when the run never terminates (no mark)", () => {
   const row = judged.rows.find((r) => r.component === "first-chat-e2e");
   assert.equal(row.verdict, "hang", "an unfinished run is a hang on the window even when every segment passed");
   assert.match(row.missing, /first-chat-run-end-mark/);
+});
+
+// ---------------------------------------------------------------------------
+// ⑤b (SD-PERF-⑤b): the LATER chats of one launch
+//
+// The smoke now sends a SECOND message on the same session after the first
+// chat has finished. That second turn has its own window (run-enqueue-enter ->
+// first-chat-run-end-mark) and its own model request, and it answers a
+// different question from ⑤: the first chat pays the one-off costs (skills
+// import, cold caches), a later chat does not. The parser cuts the session at
+// every run-enqueue-enter so the two never bleed into each other.
+
+/** The first fixture's raw log lines (syntheticFirstSession returns events). */
+function firstSessionLines() {
+  return syntheticFirstSession().map((e) => e.raw);
+}
+
+const LATER_BASE = Date.parse("2026-11-24T12:08:20.000Z");
+// `offsetMs` slides the whole window forward, so a SECOND later chat can be
+// placed after the first one. Windows must not overlap in time: chatWindows
+// cuts by index at each run-enqueue-enter, and interleaved timestamps would
+// hand the second window the first one's marks.
+const laterIso = (ms, offsetMs = 0) => new Date(LATER_BASE + offsetMs + ms).toISOString();
+const laterApi = (ms, component, phase, elapsed = 0, offsetMs = 0) =>
+  `${laterIso(ms, offsetMs)} INFO [api] event=sd-perf component=${component} phase=${phase} elapsed=${elapsed}ms`;
+const laterModel = (a, z, offsetMs = 0) =>
+  "[model-sse-summary] " + JSON.stringify({
+    // requestId must be unique per window: modelTimeInWindow de-duplicates by
+    // it across the whole session, so two later chats sharing one id would
+    // have the second one's model time silently dropped.
+    requestId: `fixture-later-model-${offsetMs}`, endpoint: "http://127.0.0.1:16228/v1/chat/completions",
+    protocol: "openai-chat-completions", model: "sd-mock", attempts: 1, retries: 0, httpStatus: 200,
+    startedAt: laterIso(a, offsetMs), completedAt: laterIso(z, offsetMs), elapsedMs: z - a, timeToFirstByteMs: 100, purpose: "task",
+  });
+
+/**
+ * One later-chat window, offset from LATER_BASE: enqueue -> build -> model ->
+ * terminal mark. `windowMs` is the whole span, `modelMs` the model segment
+ * inside it (starting at 800ms), so app-own = windowMs - modelMs.
+ */
+function laterChatLines(windowMs, modelMs, offsetMs = 0) {
+  return [
+    laterApi(0, "run-enqueue", "enter", 0, offsetMs),
+    laterApi(100, "run-enqueue", "done", 100, offsetMs),
+    laterApi(200, "agent-build", "enter", 0, offsetMs),
+    laterApi(700, "agent-build", "done", 500, offsetMs),
+    laterApi(800, "model-dispatch", "enter", 0, offsetMs),
+    laterApi(800, "first-byte", "enter", 0, offsetMs),
+    ...(modelMs > 0 ? [
+      laterApi(800 + modelMs, "model-dispatch", "done", modelMs, offsetMs),
+      laterApi(800 + modelMs, "first-byte", "done", modelMs, offsetMs),
+      laterModel(800, 800 + modelMs, offsetMs),
+    ] : []),
+    // The answered evidence: a later window counts as a chat only when the
+    // model produced a completed turn (a cancelled run reaches the mark too,
+    // and must not be filed as a later chat).
+    laterApi(windowMs - 200, "recording-done", "enter", 0, offsetMs),
+    laterApi(windowMs - 100, "recording-done", "done", 100, offsetMs),
+    laterApi(windowMs, "first-chat-run-end", "mark", windowMs, offsetMs),
+  ];
+}
+
+function sessionOf(lines) {
+  return splitSessions(parsePerfTimeline(lines.join("\n")))[0];
+}
+
+function laterRows(session) {
+  const rows = componentDurations(session);
+  return {
+    e2e: rows.find((r) => r.component === "later-chat-e2e"),
+    app: rows.find((r) => r.component === "later-chat-app"),
+  };
+}
+
+test("⑤b: a session with no second message reports both later-chat rows not applicable", () => {
+  const { e2e, app } = laterRows(syntheticFirstSession());
+  assert.equal(e2e.notApplicable, true, "no second run-enqueue-enter -> ⑤b does not apply");
+  assert.equal(app.notApplicable, true);
+  assert.equal(e2e.durationMs, null, "not applicable is not a zero");
+  assert.match(e2e.missing, /no second run-enqueue-enter/);
+});
+
+test("⑤b: the first-chat rows are unchanged when a later chat is appended", () => {
+  const only = durationRows(syntheticFirstSession());
+  const both = durationRows(sessionOf([...firstSessionLines(), ...laterChatLines(7000, 4000)]));
+  for (const c of ["first-chat-e2e", "first-chat-app", "run-enqueue", "agent-build", "first-byte", "skills-import"]) {
+    assert.equal(both[c], only[c], `${c} must not move when a later chat exists`);
+  }
+  assert.equal(both["first-chat-e2e"], 12000);
+  assert.equal(both["first-chat-app"], 9000);
+});
+
+test("⑤b: the later chat is measured on its own window and its own model request", () => {
+  const { e2e, app } = laterRows(sessionOf([...firstSessionLines(), ...laterChatLines(7000, 4000)]));
+  assert.equal(e2e.durationMs, 7000, "the second window's wall-clock span");
+  assert.equal(app.durationMs, 3000, "window 7000 - model 4000 = the app's own 3000");
+  assert.equal(app.modelMs, 4000, "the model record INSIDE the second window, not the first's 3000");
+  assert.equal(app.modelCalls, 1);
+  assert.deepEqual(app.modelNames, ["sd-mock"]);
+  assert.equal(app.windowMs, 7000);
+  assert.equal(e2e.notApplicable, undefined);
+  assert.equal(app.notApplicable, undefined);
+});
+
+test("⑤b: a first chat with no model record is not healed by the later chat's model record", () => {
+  // The first window has no [model-sse-summary]; the later window does. A
+  // whole-session search would subtract the LATER model segment from the
+  // FIRST window and file a number that was never measured.
+  const lines = firstSessionLines().filter((l) => !l.includes("[model-sse-summary]"));
+  const session = sessionOf([...lines, ...laterChatLines(7000, 4000)]);
+  const rows = componentDurations(session);
+  const first = rows.find((r) => r.component === "first-chat-app");
+  assert.equal(first.notApplicable, true, "first-chat-app stays not applicable");
+  assert.equal(first.durationMs, null);
+  const { app } = laterRows(session);
+  assert.equal(app.durationMs, 3000, "the later chat is still measured");
+});
+
+test("⑤b: a later chat opened but never closed is a missing end, and the first chat is untouched", () => {
+  const session = sessionOf([
+    ...firstSessionLines(),
+    laterApi(0, "run-enqueue", "enter"),
+    laterApi(100, "agent-build", "enter"),
+  ]);
+  const { e2e, app } = laterRows(session);
+  assert.equal(e2e.durationMs, null);
+  assert.equal(e2e.missing, "to event first-chat-run-end-mark (api) not in log — 1 later chat(s) opened but never closed");
+  assert.equal(app.missing, e2e.missing);
+  assert.ok(!e2e.notApplicable, "an opened window is NOT 'not applicable' — it is a hang the gate must red");
+  const first = componentDurations(session).find((r) => r.component === "first-chat-e2e");
+  assert.equal(first.durationMs, 12000, "the first chat keeps its number");
+});
+
+test("⑤b: two later chats report the WORST app-own time, and the e2e row names the same chat", () => {
+  // The second later chat starts 20s after the first so the two windows do
+  // not overlap in time (see the offsetMs note above).
+  const session = sessionOf([
+    ...firstSessionLines(),
+    ...laterChatLines(7000, 4000), // app 3000
+    ...laterChatLines(5000, 1000, 20000), // app 4000
+  ]);
+  const { e2e, app } = laterRows(session);
+  assert.equal(app.durationMs, 4000, "the larger app-own time wins (the gate reports the worst, not the best)");
+  assert.equal(e2e.durationMs, 5000, "the e2e row describes the SAME chat as the app row, never a mix");
+  assert.equal(app.modelMs, 1000);
+  assert.equal(app.chats.length, 2, "both windows stay visible in the detail");
+  assert.deepEqual(app.chats.map((c) => c.appMs), [3000, 4000]);
+});
+
+test("⑤b: a closed later window with no model record still reports its e2e span", () => {
+  // The e2e span is pure wall-clock between two marks; it is measured the
+  // moment the window closes. Only the app row needs the model split — the
+  // same rule first-chat-e2e already follows.
+  const session = sessionOf([...firstSessionLines(), ...laterChatLines(7000, 0)]);
+  const { e2e, app } = laterRows(session);
+  assert.equal(e2e.durationMs, 7000, "the span is measured even without a model record");
+  assert.equal(e2e.notApplicable, undefined);
+  assert.equal(app.notApplicable, true, "the split is not");
+  assert.equal(app.durationMs, null);
+  assert.deepEqual(app.chats, [{ windowMs: 7000, modelMs: null, appMs: null, modelCalls: 0, modelNames: [] }]);
+});
+
+test("⑤b: the first chat's missing segment is not healed by the later chat's same-named event", () => {
+  // The first window lacks agent-build-done; the later window has one. A
+  // whole-session search would pair the first's enter with the LATER's done
+  // and file a 20-second "agent-build" under ⑤.
+  const lines = firstSessionLines().filter((l) => !l.includes("component=agent-build phase=done"));
+  const session = sessionOf([...lines, ...laterChatLines(7000, 4000)]);
+  const ab = componentDurations(session).find((r) => r.component === "agent-build");
+  assert.equal(ab.durationMs, null, "the FIRST window's agent-build stays missing");
+  assert.match(ab.missing, /agent-build-done/);
+});
+
+test("⑤b: a cancelled run followed by an answered one is not a later chat", () => {
+  // The real shape: the user cancels, then retries. Both runs reach the
+  // terminal mark, but the cancelled one is not a conversation. Counting it
+  // as a "later chat" would file a cancelled turn's wall-clock under ⑤b and
+  // report it as the app's own time with no model record to subtract.
+  const cancelled = [
+    laterApi(0, "run-enqueue", "enter"),
+    laterApi(100, "run-enqueue", "done", 100),
+    laterApi(200, "agent-build", "enter"),
+    laterApi(700, "agent-build", "done", 500),
+    laterApi(3000, "first-chat-run-end", "mark", 3000), // closed, never answered
+  ];
+  const session = sessionOf([...firstSessionLines(), ...cancelled, ...laterChatLines(7000, 4000, 10000)]);
+  const { e2e, app } = laterRows(session);
+  assert.equal(e2e.durationMs, 7000, "only the ANSWERED window is a later chat");
+  assert.equal(app.durationMs, 3000);
+  assert.equal(app.chats.length, 1, "the cancelled run is not among the later chats");
+});
+
+test("⑤b: a session whose only later runs were cancelled reports ⑤b not applicable", () => {
+  const cancelled = [
+    laterApi(0, "run-enqueue", "enter"),
+    laterApi(3000, "first-chat-run-end", "mark", 3000),
+  ];
+  const session = sessionOf([...firstSessionLines(), ...cancelled]);
+  const { e2e, app } = laterRows(session);
+  assert.equal(e2e.notApplicable, true, "no answered later chat -> ⑤b does not apply");
+  assert.equal(e2e.durationMs, null);
+  assert.match(e2e.missing, /without answering/);
+  assert.equal(app.notApplicable, true);
 });

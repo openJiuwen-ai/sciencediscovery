@@ -1864,14 +1864,26 @@ jobs:
           node application/scripts/perf-1-installer-size.mjs $installer $manifest --json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Install duration gate (D5) and verify the installed Hyperbot
+      - name: Install duration gate (D5) — wizard-driven install, installer-timed — and verify the installed Hyperbot
         env:
           SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
           SD_PERF_MACHINE: windows-latest-x64
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
         run: |
           $installer = (Get-ChildItem -Path 'application/release/ScienceDiscovery-*-win-x64-setup.exe' -File)[0].FullName
-          $installDir = Join-Path $env:TEMP ("sd-install-gate." + [guid]::NewGuid().ToString("N").Substring(0, 8))
+          # The install root is SHORT AND FIXED (D:\ProgramData\SD, owner's
+          # instruction 2026-12-15). The old %TEMP%\sd-install-gate.<guid> root
+          # was 66 characters and installer.nsh's SD_INSTALL_ROOT_MAX guard
+          # refused it, so the run measured nothing.
+          #
+          # It is resolved HERE and handed to every later step through
+          # GITHUB_ENV, so the smoke and the residue check read the SAME path
+          # instead of each re-deriving it by a %TEMP% prefix scan (which could
+          # only ever pick "the newest tree", i.e. a guess).
+          $drive = if (Test-Path 'D:\') { 'D:' } else { $env:SystemDrive }
+          $installDir = Join-Path ($drive + '\ProgramData') 'SD'
+          New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+          "SD_INSTALL_DIR=$installDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-2-install-duration-win.ps1 -Installer $installer -InstallDir $installDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:SD_PACKAGE_BACKEND -eq 'hyperbot') {
@@ -1908,9 +1920,11 @@ jobs:
           SD_SMOKE_LOG_OUT: ${{ github.workspace }}/perf-metrics/smoke-shell.log
         shell: pwsh
         run: |
-          # -ExePath is deliberately omitted: the smoke finds the D5 step's
-          # newest %TEMP%\sd-install-gate.* tree by itself, which is the
-          # install this job just measured.
+          # -ExePath is deliberately omitted: the smoke resolves the install
+          # root itself, from SD_INSTALL_DIR (the D5 step published it through
+          # GITHUB_ENV) or the same D:\ProgramData\SD default the gate uses.
+          # The search is recursive because NSIS appends "\ScienceDiscovery" to
+          # a root that does not already contain the product name.
           pwsh -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-smoke-win.ps1 -GateArgs '--hang-only'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -1968,14 +1982,14 @@ jobs:
           #      deleted path in its argv and a failed wizard restore keeps
           #      it in wizard-state.json. That is the mac chain's shape and
           #      the only way to see session residue.
-          # Newest-first, matching the smoke's own exe lookup: the smoke
-          # picks the newest sd-install-gate.* tree, so this must judge the
-          # same one when a stale dir from an earlier step is still around.
-          $gates = Get-ChildItem -Path $env:TEMP -Directory -Filter 'sd-install-gate.*' -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending
-          $target = if ($gates) { $gates[0].FullName } else { "" }
+          # The install dir comes from the D5 step's GITHUB_ENV hand-off
+          # (SD_INSTALL_DIR). The old %TEMP%\sd-install-gate.* prefix scan is
+          # gone with the throwaway root: with a FIXED root there is nothing to
+          # rediscover, and "newest wins" was a guess about which run the tree
+          # belonged to.
+          $target = if ($env:SD_INSTALL_DIR) { $env:SD_INSTALL_DIR } else { '' }
           if (-not $target) {
-            Write-Host "no install-dir found (install gate skipped?) — sweeping only the smoke hand-off, if any"
+            Write-Host "no SD_INSTALL_DIR in the environment (install gate skipped?) — sweeping only the smoke hand-off, if any"
           } else {
             $uninst = Get-ChildItem -Path $target -Recurse -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($uninst) {

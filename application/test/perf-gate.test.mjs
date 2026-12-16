@@ -138,11 +138,22 @@ test("SD_PERF_JSON_DIR files one doc per metric it measured (no --json needed)",
     // all-null ledger would read as a measurement that failed.
     const chat = JSON.parse(readFileSync(join(metrics, metricFileName("5-first-chat", tag)), "utf8"));
     assert.equal(chat.kind, "first-chat");
-    assert.equal(chat.rows.length, 9, "the nine api-domain rows");
+    // 12 = 8 segments + the e2e window + first-chat-app (⑤'s headline row,
+    // added when ⑤ became "window minus model time") + the two ⑤b later-chat
+    // rows. All twelve are filed with the other API rows even when skipped:
+    // a round with no chat skips the nine pairs, and the three derived rows
+    // (first-chat-app, later-chat-e2e, later-chat-app) are `notApplicable` —
+    // no window to subtract from, no second message — counted apart from the
+    // exemptions so `skipped` keeps meaning "excused from judging".
+    assert.equal(chat.rows.length, 12, "the twelve api-domain rows");
     assert.ok(
       chat.rows.every((r) => r.verdict === "skipped"),
-      "every ⑤ row is the no-chat exemption, never a measured verdict",
+      "every ⑤ row is skipped or not applicable, never a measured verdict",
     );
+    // The filed rows carry the flag even though the file holds no summary:
+    // nine exempted pairs, three not-applicable derived rows.
+    assert.equal(chat.rows.filter((r) => r.verdict === "skipped" && !r.notApplicable).length, 9, "the nine first-chat pairs are the no-chat exemption");
+    assert.equal(chat.rows.filter((r) => r.notApplicable).length, 3, "first-chat-app + the two later-chat rows did not apply");
     assert.equal(chat.firstChat, undefined, "no chat started -> no ledger");
 
     assert.ok(!existsSync(join(metrics, metricFileName("3-cold-start", tag))), "③ not measured -> no file");
@@ -351,3 +362,150 @@ test("F3: a reconciling ledger files an EMPTY accounting.failed (the pass shape 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// --- the three-launch shape: ③ has TWO `first` sessions -----------------------
+//
+// The smoke's round 0 (the no-user-data cold start) provisions, so it carries
+// `provisioning=true` and sessionKind() calls it `first` — exactly like round 1
+// (the with-data cold start). ③ is therefore assembled from two `first` sessions
+// and each of them can fail independently, so the artifact's single `note`
+// field has to carry every reason, not the first one found.
+//
+// Measured before the fix, with a round 0 that died before
+// bootstrapPackaged-enter: the ③ artifact held 12 rows, `note: null`, and no
+// trace that a whole cold start was never judged. An artifact-only reader would
+// read it as one measured cold start with nothing missing.
+
+/** A shell session; `provisioning` omitted entirely leaves the kind unknown. */
+function shellSession({ at, provisioning, screen, wizard = false }) {
+  const lines = [`${at(0)} INFO [perf] module-load elapsed=0ms`];
+  if (wizard) lines.push(`${at(432)} INFO [perf] wizard-mode-enter elapsed=432ms`);
+  if (wizard) lines.push(`${at(9000)} INFO [perf] wizard-next-click elapsed=9000ms`);
+  if (provisioning !== undefined) {
+    lines.push(`${at(11241)} INFO [perf] bootstrapPackaged-enter elapsed=11241ms provisioning=${provisioning}`);
+  }
+  if (screen) {
+    lines.push(`${at(23400)} INFO [perf] loadUi-loadURL elapsed=23400ms`);
+    lines.push(`${at(27000)} INFO [perf] UI-PAINTED elapsed=27000ms screen=${screen}`);
+  }
+  return lines.join("\n");
+}
+
+function threeLaunchGate(sessions, metrics) {
+  const dir = mkdtempSync(join(tmpdir(), "perf-gate-three."));
+  try {
+    const log = join(dir, "shell.log");
+    const base = Date.parse("2026-12-14T12:00:00Z");
+    const at = (ms) => new Date(base + ms).toISOString();
+    writeFileSync(log, sessions.map((s) => shellSession({ ...s, at })).join("\n"));
+    const res = gateStatus(log, { SD_PERF_JSON_DIR: metrics });
+    const cold = join(metrics, metricFileName("3-cold-start", writerPlatform()));
+    return { res, cold, doc: JSON.parse(res.stdout) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("three launches: BOTH cold starts are measured, and the screen distinction holds both ways", () => {
+  const metrics = mkdtempSync(join(tmpdir(), "perf-gate-three-m."));
+  try {
+    const { cold, doc } = threeLaunchGate(
+      [
+        { provisioning: true, screen: "setup", wizard: true }, // round 0
+        { provisioning: true, screen: "ready" },               // round 1
+        { provisioning: false, screen: "ready" },              // round 2
+      ],
+      metrics,
+    );
+    assert.equal(doc.sessions.length, 3, "each launch is its own session");
+    assert.deepEqual(doc.sessions.map((s) => s.kind), ["first", "first", "warm"]);
+
+    const coldDoc = JSON.parse(readFileSync(cold, "utf8"));
+    const wizardRows = coldDoc.rows.filter((r) => r.component === "wizard-ui-ready");
+    const uiRows = coldDoc.rows.filter((r) => r.component === "ui-ready");
+    // [SD-PERF-③④] Owner 2026-12-15, 拍板 A: a row that never applied to a
+    // launch (the other kind's screen, or the wizard on a wizard-less launch)
+    // describes nothing inside that launch's window and is dropped — so each
+    // `first` round now carries ONLY the row its own launch measures.
+    assert.equal(wizardRows.length, 1, "only the wizard round carries wizard-ui-ready");
+    assert.equal(uiRows.length, 1, "only the workspace round carries ui-ready");
+
+    // round 0 landed on setup: its ui-ready must NOT report a number (that span
+    // belongs to the other cold start), and its wizard-ui-ready must.
+    assert.equal(wizardRows[0].verdict, "ok", "round 0 measures the no-user-data cold start");
+    assert.equal(wizardRows[0].durationMs, 18000, "wizard-next-click -> UI-PAINTED(screen=setup)");
+    assert.equal(wizardRows[0].sessionIndex, 0);
+    assert.equal(uiRows[0].sessionIndex, 1, "the workspace round's ui-ready is round 1's, not round 0's");
+
+    // round 1 landed on ready: the mirror image.
+    assert.equal(uiRows[0].verdict, "ok", "round 1 measures the with-data cold start");
+    assert.equal(uiRows[0].durationMs, 27000, "startupFlow-enter/module-load -> UI-PAINTED(screen=ready)");
+  } finally {
+    rmSync(metrics, { recursive: true, force: true });
+  }
+});
+
+test("three launches: a wizard run that lands on the WORKSPACE reports neither cold start", () => {
+  // The shape the two pins above cannot see: the wizard opened and the click
+  // was delivered, but the data dir already had a catalog — so the launch
+  // painted `ready`. Neither owner's hand timing describes that span: ③
+  // no-data ends at the model-configuration page, ③ with-data starts at
+  // 「正在准备工作环境」 and ends at the workspace. Reporting `wizard-ui-ready`
+  // here would file a number under the no-data row that is not the no-data
+  // measurement.
+  //
+  // `wizardOnly` does NOT cover this case — the click is present, so the row
+  // applies. Only `toScreen: "setup"` keeps it honest. Measured: removing that
+  // field left every other pin in this file green.
+  //
+  // [SD-PERF-③④] Owner 2026-12-15, 拍板 A: the row the parser marks
+  // notApplicable (wrong screen) is dropped from the judged rows, so the
+  // report never shows a ③ row for a launch that did not paint setup. The
+  // parser-level flag still records WHY it does not apply.
+  const metrics = mkdtempSync(join(tmpdir(), "perf-gate-three-w."));
+  try {
+    const { cold, doc } = threeLaunchGate(
+      [{ provisioning: true, screen: "ready", wizard: true }],
+      metrics,
+    );
+    const coldDoc = JSON.parse(readFileSync(cold, "utf8"));
+    assert.equal(
+      coldDoc.rows.find((r) => r.component === "wizard-ui-ready"),
+      undefined,
+      "a wizard row that landed on ready is dropped — not a ③ measurement, not a ③ row",
+    );
+    const ui = coldDoc.rows.find((r) => r.component === "ui-ready");
+    assert.equal(ui.verdict, "ok", "the workspace screen is exactly what ui-ready measures");
+    void doc;
+  } finally {
+    rmSync(metrics, { recursive: true, force: true });
+  }
+});
+
+test("three launches: an unjudged cold start still reaches the ③ artifact's note", () => {
+  const metrics = mkdtempSync(join(tmpdir(), "perf-gate-three-n."));
+  try {
+    // round 0 died before bootstrapPackaged-enter: the verdict layer refuses to
+    // guess its kind, so it produces rows: [] and a note. Round 1 measures.
+    const { cold } = threeLaunchGate(
+      [
+        { wizard: true },                          // round 0, kind unknown
+        { provisioning: true, screen: "ready" },   // round 1
+      ],
+      metrics,
+    );
+    assert.ok(existsSync(cold), "③ is still filed — round 1 measured it");
+    const coldDoc = JSON.parse(readFileSync(cold, "utf8"));
+    // THE assertion: the reason a whole cold start is absent must travel with
+    // the artifact. Before the fix this was null and the file looked complete.
+    assert.ok(coldDoc.note, "the ③ artifact names the session it could not judge");
+    assert.match(coldDoc.note, /session 0/, "the note identifies WHICH launch");
+    assert.match(coldDoc.note, /refusing to guess/, "and WHY");
+    // round 1's own numbers are untouched by the orphan's note.
+    const ui = coldDoc.rows.find((r) => r.component === "ui-ready");
+    assert.equal(ui.verdict, "ok", "the healthy cold start is still measured");
+  } finally {
+    rmSync(metrics, { recursive: true, force: true });
+  }
+});
+

@@ -1,14 +1,19 @@
 // Pins the metric glossary — the ONE place both reports state what each of the
-// six metrics is and how its card-level number is derived.
+// six metrics IS and how its card-level number is derived.
 //
 // WHY THIS SUITE EXISTS
 // ---------------------
 // A card-level number with no stated derivation gets misread, and the six are
-// NOT derived the same way: ③④ are sums of overlapping components (so the
-// total is a drift signal, not wall-clock), ⑤ is a single window row that must
-// never be summed because its segments nest, and ⑥ has no number at all. Those
-// facts used to live only in code comments, so a reader of the HTML saw six
-// numbers and no way to tell which was which.
+// NOT derived the same way: ①②③④⑤ each take ONE row (③④ the span the owner
+// hand-times, ⑤ the window minus its model segment), and ⑥ has no number at
+// all. Those facts used to live only in code comments, so a reader of the HTML
+// saw six numbers and no way to tell which was which.
+//
+// ③④ used to be stated as a SUM of overlapping components, and the prose was
+// true while the number under it was wrong: measured on the 12-15 run, ③
+// printed 99.2s and ④ printed 40.5s against the owner's own hand-timed 18s and
+// 12s. The glossary's trap even warned that the sum is not what a user waits
+// for — one fold above a number that was that sum.
 //
 // The tests below pin the things that would let the two reports drift apart
 // again, or let the prose quietly start disagreeing with the code that
@@ -17,8 +22,8 @@
 //   1. shape      — six entries, the ids and titles both reports already use
 //   2. aggregation— the machine-readable form of "how", per metric
 //   3. agreement  — the stated derivation matches what the renderers compute
-//   4. trap       — the two metrics whose derivation contradicts the obvious
-//                   guess both say so in prose
+//   4. trap       — the metrics whose derivation contradicts the obvious guess
+//                   say so in prose
 //   5. html       — the fragment is escaped, and states the framing up front
 //   6. one source — a renderer states no derivation of its own
 import test from "node:test";
@@ -68,14 +73,20 @@ test("the glossary covers exactly the six metrics, with the ids both reports use
   }
 });
 
-test("each metric's aggregation is stated, and ③④ are the only sums", () => {
+test("each metric's aggregation is stated, and no metric is a sum any more", () => {
   // The one thing a reader most needs: is this number a sum or a single row?
+  //
+  // ③④ used to be "sum", and that was the bug: their components overlap
+  // (agent-ready contains shell-boot and ui-ready), so the card's big number
+  // was several times the launch a user actually waits for — measured on the
+  // 12-15 run, ③ printed 99.2s and ④ printed 40.5s while the owner's own
+  // hand-timed spans were 18s and 12s. Every metric now takes ONE row.
   const byId = Object.fromEntries(METRIC_GLOSSARY.map((m) => [m.id, m.aggregation]));
   assert.deepEqual(byId, {
     size: "single",
     install: "single",
-    "session-first": "sum",
-    "session-warm": "sum",
+    "session-first": "single",
+    "session-warm": "single",
     "first-chat": "single",
     uninstall: "none",
   });
@@ -172,6 +183,25 @@ test("a card's derivation line is the how, never the trap", () => {
   assert.equal(glossaryOf("no-such-metric"), null, "an unknown id looks up to null");
 });
 
+test("[SD-PERF-⑤b] ⑤b is a sub-metric of ⑤: the glossary keeps six entries and the later-chat card gets its own derivation", () => {
+  // The owner asked for a 后续对话 duration case NEXT TO 首对话. It is the
+  // same smoke, same session, 2nd message onward — a seventh top-level entry
+  // would make the glossary contradict 「六个指标」 on every report, so the
+  // sub-metric hangs under ⑤ and is looked up by its own id.
+  assert.equal(METRIC_GLOSSARY.length, 6, "⑤b must not become a seventh watched metric");
+  const parent = glossaryOf("first-chat");
+  assert.ok(Array.isArray(parent.subMetrics) && parent.subMetrics.some((s) => s.id === "later-chat"),
+    "⑤ carries ⑤b as a sub-metric");
+  const sub = glossaryOf("later-chat");
+  assert.ok(sub, "the later-chat id resolves");
+  assert.equal(sub.title, "⑤b 后续对话", "the sub-metric's title is the card title the report prints");
+  assert.ok(/later-chat-app/.test(sub.how) && /已去除模型/.test(sub.how), "the derivation names the row and the model-removed label");
+  assert.notEqual(sub.how, parent.how, "⑤b's derivation is its own sentence, never ⑤'s");
+  const line = cardDerivationHtml(esc, "later-chat");
+  assert.ok(line.includes(esc(sub.how)), "the ⑤b card prints its own derivation line");
+  assert.ok(!line.includes(parent.how), "and never ⑤'s");
+});
+
 test("both renderers import the glossary instead of restating a derivation", () => {
   // The reason this module exists is that the two reports used to each word
   // the same metric themselves. A renderer that grows its own derivation
@@ -250,7 +280,8 @@ test("every rendered card carries its derivation line, in all three card shapes"
           ],
         }),
       }),
-      expectLines: 6,
+      // 6 metrics + the ⑤b sub-metric card (its own derivation, never ⑤'s).
+      expectLines: 7,
     },
     {
       name: "⑤ exemption (rows-but-not-judged branch)",
@@ -276,7 +307,7 @@ test("every rendered card carries its derivation line, in all three card shapes"
           ],
         }),
       }),
-      expectLines: 6,
+      expectLines: 7,
     },
   ];
 
@@ -292,6 +323,11 @@ test("every rendered card carries its derivation line, in all three card shapes"
         `${shape.name}: one derivation line per card — a branch that dropped it shows up here`);
       for (const m of METRIC_GLOSSARY) {
         assert.ok(lines.includes(esc(m.how)), `${shape.name}: ${m.id} card prints its own derivation`);
+      }
+      // [SD-PERF-⑤b] the ⑤b card prints its own derivation whenever it renders
+      // (every shape with a sessions.json), and never ⑤'s.
+      if (shape.expectLines === 7) {
+        assert.ok(lines.includes(esc(glossaryOf("later-chat").how)), `${shape.name}: the ⑤b card carries its own derivation`);
       }
       // and the explainer is rendered once, not per card
       assert.equal((html.match(/<details class="card glossary">/g) ?? []).length, 1,

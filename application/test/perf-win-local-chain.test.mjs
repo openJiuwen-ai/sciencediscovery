@@ -212,3 +212,125 @@ test("F12: perf-2-install-duration-win.ps1 says one thing about a relaunch", () 
   assert.match(install, /payload check[\s\S]{0,120}nightly/,
     "the file must name what defends the number instead of a wait on a process that was never seen");
 });
+
+// --- F13: the wizard driver must not mistake the splash for a page -----------
+
+test("F13: the driver waits for a dialog that HAS the Next button, not the first #32770", () => {
+  // Measured 2026-12-15 against the v3 installer, sampling every 250ms from
+  // launch:
+  //
+  //   t=1250ms  title='verifying installer: 90%'  id1=0            <- splash
+  //   t=1750ms  title='ScienceDiscovery 安装'       id1='我同意(&I)'  <- license page
+  //
+  // The installer opens a #32770 splash with NO id=1 control before the
+  // license page. TopDialog returns the first visible #32770, so the driver
+  // took the splash, called GetDlgItem(hwnd, 1), got 0, and broke out with
+  // "no ID=1 button on the wizard (step 1)" — a message that reads like the
+  // wizard has no Next button when the wizard simply had not appeared yet.
+  // Every real-install run failed this way and reported `hang`, so metric 2
+  // could never be measured at all.
+  const install = readFileSync(join(here, "scripts", "perf-2-install-duration-win.ps1"), "utf8");
+  const code = install.replace(/^\s*#.*$/gm, "").replace(/^\s*;.*$/gm, "");
+
+  // The new lookup exists and gates on the button being present.
+  assert.match(code, /public static IntPtr TopDialogWithNext\(uint wantPid\)/,
+    "a button-aware lookup must exist — the first #32770 is not always a page");
+  const method = code.slice(code.indexOf("TopDialogWithNext"));
+  assert.match(method.slice(0, method.indexOf("return found;") + 200),
+    /GetDlgItem\(h, 1\) == IntPtr\.Zero\) return true/,
+    "the lookup must SKIP a #32770 that has no id=1 control, not accept it");
+
+  // The click loop must use it. Reverting to TopDialog reintroduces the bug
+  // while every other line stays identical.
+  assert.match(code, /\$hwnd = \[SdWiz\]::TopDialogWithNext\(\[uint32\]\$proc\.Id\)/,
+    "the click loop must resolve the dialog through the button-aware lookup");
+  assert.ok(!/\$hwnd = \[SdWiz\]::TopDialog\(\[uint32\]\$proc\.Id\)/.test(code),
+    "the click loop must not go back to the first-#32770 lookup");
+
+  // TopDialog itself stays, because the "window not found" message and the
+  // class filter it documents are still what the failure path relies on.
+  assert.match(code, /public static IntPtr TopDialog\(uint wantPid\)/,
+    "the original lookup must remain — the failure path still distinguishes 'no window' from 'no button'");
+
+  // The reason must be recorded where the next reader will look.
+  assert.match(install, /verifying installer/,
+    "the measured splash title must be named in the comment, or the next reader will not know why this exists");
+});
+
+// --- F14: the click must be a REAL mouse pair, and must not be sent ---------
+
+test("F14: the driver clicks with a real mouse pair, because neither SendMessage nor BM_CLICK advances every page", () => {
+  // Three separate defects were found in this driver on 2026-12-15, each by
+  // measuring against the v3 installer rather than by reading the code.
+  //
+  // 1. SendMessage is synchronous: it does not return until the button's
+  //    handler finishes, and the license page's "I agree" handler opens a
+  //    modal that cannot finish while the caller is still inside the call.
+  //    Measured: the driver hung for the full 300000ms hang budget and the run
+  //    died with only "install start" in the log.
+  //
+  // 2. A posted BM_CLICK DOES advance the license page (id=1 went from
+  //    "I agree" to "Next", and the id=1201/1202 radio pair appeared) -- which
+  //    is why the first fix looked complete. It does NOT advance the
+  //    install-mode page. Four strategies were compared by fingerprinting
+  //    every child control of the page before and after:
+  //
+  //      SetFocus(id=1) + BM_CLICK        no change
+  //      BM_CLICK on id=1202, then id=1   no change
+  //      WM_KEYDOWN/UP VK_RETURN          no change
+  //      WM_LBUTTONDOWN + WM_LBUTTONUP    page changed, install started
+  //                                       (files 1 -> 576 -> 14448, 695 MB)
+  //
+  //    The button reads enabled=True and the click IS delivered, but NSIS
+  //    navigation hangs off real mouse messages and does not treat BN_CLICKED
+  //    as an advance. So the driver sat on the install-mode page for all 12
+  //    clicks and reported `hang` with "no duration line at all" -- the
+  //    install never ran, and the gate's own wording made it look like the
+  //    installer had failed rather than the driver.
+  //
+  //    With the real mouse pair the same run measured 54078 ms on the
+  //    installer's own wizard line, against the owner's hand-timed 58.35 s.
+  const install = readFileSync(join(here, "scripts", "perf-2-install-duration-win.ps1"), "utf8");
+  const code = install.replace(/^\s*#.*$/gm, "").replace(/^\s*;.*$/gm, "");
+
+  // The messages must be declared, or the call cannot bind.
+  assert.match(code, /public const uint WM_LBUTTONDOWN = 0x0201/,
+    "WM_LBUTTONDOWN must be declared — it is half of the only pair that works");
+  assert.match(code, /public const uint WM_LBUTTONUP = 0x0202/,
+    "WM_LBUTTONUP must be declared — a lone button-down never becomes a click");
+  assert.match(code, /\[DllImport\("user32\.dll"\)\] public static extern bool GetClientRect\(/,
+    "GetClientRect must be declared, or the click has no coordinates");
+  assert.match(code, /\[DllImport\("user32\.dll"\)\] public static extern bool PostMessage\(/,
+    "PostMessage must be declared — the pair has to be posted, not sent");
+
+  // The helper must exist and must send BOTH halves.
+  assert.match(code, /public static bool ClickButton\(IntPtr btn\)/,
+    "a real-click helper must exist — inlining it is how the pair drifts apart");
+  const helper = code.slice(code.indexOf("public static bool ClickButton"));
+  const helperBody = helper.slice(0, helper.indexOf("return true;") + 20);
+  assert.match(helperBody, /PostMessage\(btn, WM_LBUTTONDOWN/,
+    "the helper must post WM_LBUTTONDOWN");
+  assert.match(helperBody, /PostMessage\(btn, WM_LBUTTONUP/,
+    "the helper must post WM_LBUTTONUP — a down without an up is not a click");
+
+  // The click loop must go through the helper, not through any of the three
+  // shapes that were measured not to work.
+  assert.match(code, /\[SdWiz\]::ClickButton\(\$next\)/,
+    "the click loop must use the real-click helper");
+  assert.ok(!/\[SdWiz\]::PostMessage\(\$next, \$BM_CLICK/.test(code),
+    "the click must not go back to a posted BM_CLICK — that is the shape that sat on the install-mode page for 12 clicks");
+  assert.ok(!/\[SdWiz\]::SendMessage\(\$next, \$BM_CLICK/.test(code),
+    "the click must not go back through SendMessage — that is the 300s deadlock");
+  assert.ok(!/\[SdWiz\]::PostMessage\(\$next, 0x0100/.test(code),
+    "the click must not be a keyboard Return — that shape was measured and did nothing");
+
+  // The measured reason must be recorded where the next reader will look. A
+  // helper that looks like a redundant wrapper around BM_CLICK is exactly the
+  // kind of thing that gets "simplified" back.
+  assert.match(install, /SetFocus\(id=1\) \+ BM_CLICK/,
+    "the measured comparison must be in the comment, or the helper reads as ceremony");
+  assert.match(install, /no duration line at all/,
+    "the failure this caused must be named — it is the message that made a driver bug look like an installer bug");
+  assert.match(install, /hung the driver for the full 300000ms hang budget/,
+    "the SendMessage failure must stay recorded — 'it hung' is not a reason someone will preserve");
+});

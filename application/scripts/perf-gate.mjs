@@ -9,7 +9,10 @@
 //      fail a single run — the two-strike rule counts consecutive runs;
 //      see scripts/lib/perf-verdict.mjs for the escalation design)
 //   1  any hang (component over its hangMs budget, or a pair whose
-//      ready/healthy event never arrived — that IS the hang signal)
+//      ready/healthy event never arrived — that IS the hang signal), or any
+//      pair whose events arrived inverted by more than the jitter threshold
+//      (misordered: nothing stalled, but the row has no trustworthy number
+//      and a measurement that cannot be trusted is not a pass)
 //   2  usage error (no log file, unreadable, or no sessions found)
 //   3  sessions exist but NONE was judged (zero verdict rows) — the
 //      gate measured nothing and must not report green (F1: a log with
@@ -140,9 +143,17 @@ const doc = {
   toleranceRatio: TOLERANCE_RATIO,
   budgetSource: join(here, "perf-budget.json"),
   mode: hangOnly ? "hang-only" : "full",
-  sessions: judged.map((j) => ({
+  sessions: judged.map((j, i) => ({
     ...j,
-    rows: j.rows.map((r) => ({ ...r, sessionKind: j.kind })),
+    // sessionIndex: WHICH launch in this log a row came from.
+    //
+    // ③ can hold TWO `first` sessions — the smoke's round 0 provisions and
+    // walks the wizard, round 1 seeds wizard-state.json and lands on the
+    // workspace — and sessionKind alone cannot tell them apart, so both
+    // rounds' rows were filed under one card as if they were one launch.
+    // The index is what lets ③ keep only the no-user-data launch the owner
+    // hand-times. It is a position in THIS log's session array, not a metric.
+    rows: j.rows.map((r) => ({ ...r, sessionKind: j.kind, sessionIndex: i })),
   })),
   accounting: {
     // Named so a reader of the JSON sees WHY the run is red without re-deriving
@@ -164,10 +175,11 @@ if (jsonOut) {
       continue;
     }
     const verdict =
-      j.summary.hang > 0 ? "HANG" : j.summary.regression > 0 ? "REGRESSION" : "ok";
+      j.summary.hang > 0 ? "HANG" : j.summary.misordered > 0 ? "MISORDERED" : j.summary.regression > 0 ? "REGRESSION" : "ok";
     const blockedNote = j.summary.blocked > 0 ? `, blocked ${j.summary.blocked}` : "";
     const skippedNote = j.summary.skipped > 0 ? `, skipped ${j.summary.skipped}` : "";
-    console.log(`  ${label}: ${verdict}  (ok ${j.summary.ok}, regression ${j.summary.regression}, hang ${j.summary.hang}${blockedNote}${skippedNote})`);
+    const misorderedNote = j.summary.misordered > 0 ? `, misordered ${j.summary.misordered}` : "";
+    console.log(`  ${label}: ${verdict}  (ok ${j.summary.ok}, regression ${j.summary.regression}, hang ${j.summary.hang}${misorderedNote}${blockedNote}${skippedNote})`);
     for (const r of j.rows) {
       const ms = r.durationMs === null ? "missing" : `${r.durationMs}ms`;
       const line = `      ${r.component.padEnd(22)} ${String(ms).padStart(10)}  (budget ${r.budget}ms)`;
@@ -175,6 +187,10 @@ if (jsonOut) {
       else if (r.verdict === "skipped") console.log(`  SKP ${line}  <- ${r.note}`);
       else if (r.verdict === "regression") console.log(`  REG ${line}`);
       else if (r.verdict === "blocked") console.log(`  BLK ${line}  <- blocked by ${r.blockedBy}`);
+      // MIS, not HANG: nothing stalled. The pair's two events arrived in an
+      // order the pair table says cannot happen, so there is no duration to
+      // judge — the reason names both events so the reader can go look.
+      else if (r.verdict === "misordered") console.log(`  MIS ${line}  <- ${r.missing ?? "pair inverted"}`);
       else console.log(`  HANG ${line}${r.missing ? `  <- ${r.missing}` : ""}`);
     }
     // The reconciliation, printed where a human reads the numbers: the
@@ -194,21 +210,47 @@ if (jsonOut) {
       } else {
         console.log(`      first-chat window: INCOMPLETE — ${a.missing.join("; ")}`);
       }
+      // [SD-PERF-⑤] The split, printed next to the window it splits. ⑤'s
+      // headline number is the app's own time, and a reader who sees only the
+      // window cannot tell whether the subtraction happened — so the model
+      // segment is always shown, and "已去除模型" is what makes the number
+      // comparable to a hand-timed one.
+      if (a.modelMs !== null) {
+        console.log(
+          `      first-chat ⑤ app own time: ${a.appMs}ms  (window ${a.windowMs}ms - model ${a.modelMs}ms over ${a.modelCalls} call(s); 已去除模型)`,
+        );
+      } else if (a.modelRecordMissing) {
+        console.log("      first-chat ⑤ app own time: NOT MEASURED — no [model-sse-summary] record overlaps this window");
+      }
     }
   }
   if (accountingFailures.length > 0) {
     // Spelled out, because the exit code alone does not say which session or
-    // which of the two shapes reddened the run.
+    // which of the shapes reddened the run.
     for (const f of accountingFailures) {
-      console.log(
-        f.reason === "residual"
-          ? `  FAIL session ${f.session}: the first-chat parts do not reconcile (residual ${f.residualMs}ms, must be 0)`
-          : `  FAIL session ${f.session}: the first-chat window never closed — ${f.missing.join("; ")}`,
-      );
+      if (f.reason === "residual") {
+        console.log(`  FAIL session ${f.session}: the first-chat parts do not reconcile (residual ${f.residualMs}ms, must be 0)`);
+      } else if (f.reason === "no-model-record") {
+        console.log(`  FAIL session ${f.session}: ⑤ could not be measured — ${f.missing.join("; ")}`);
+      } else if (f.reason === "misordered") {
+        // The window DID close; one of its spans is inverted. Saying "never
+        // closed" here would send a reader hunting for a missing run-end mark
+        // that is in the log.
+        console.log(`  FAIL session ${f.session}: a first-chat span is inverted — ${f.missing.join("; ")}`);
+      } else {
+        console.log(`  FAIL session ${f.session}: the first-chat window never closed — ${f.missing.join("; ")}`);
+      }
     }
   }
   if (escalated === 1 && code === 0 && accountingCode === 0) {
     console.log("  (escalated: --fail-on-regression and regressions present)");
+  }
+  if (code === 1 && judged.some((j) => j.summary.hang === 0 && j.summary.misordered > 0)) {
+    // Spelled out because the exit code alone does not distinguish the two
+    // reds: a misordered run failed without anything stalling, and a reader
+    // who assumes "exit 1 = something hung" would go looking for the wrong
+    // thing.
+    console.log("  (red: a pair's events arrived inverted by more than the jitter threshold — no duration was judged)");
   }
 }
 
@@ -242,13 +284,41 @@ if (process.env.SD_PERF_JSON_DIR) {
     // The session-level note rides its own metric's file: it is the reason that
     // session was not judged, and a note filed under the wrong metric would
     // explain a gap in a card that has no gap.
-    const noteOf = (kind) => docSessions.find((s) => s.kind === kind)?.note;
+    //
+    // `.find()` picked ONE session per kind, which was right when a kind named
+    // exactly one launch. The smoke's round 0 is a `first` session too (it
+    // provisions, so provisioning=true), so ③ now has TWO `first` sessions and
+    // one of them can be unjudged while the other measures. Measured with a
+    // round 0 that died before bootstrapPackaged-enter: the ③ artifact carried
+    // 12 rows, `note: null`, and no trace that a whole cold start was never
+    // judged -- an artifact-only reader would read it as one measured cold start
+    // with nothing missing. That is the W25 shape in the artifact layer.
+    //
+    // So: collect EVERY note that belongs to the metric, naming the session it
+    // came from. A kind that was never seen at all (kind === null, the verdict
+    // layer refusing to guess) has no rows in any file, so its note would
+    // otherwise vanish entirely -- it rides ③, because ③ is the metric whose
+    // precondition failed.
+    const notesFor = (kind) =>
+      docSessions
+        .map((s, i) => ({ s, i }))
+        .filter(({ s }) => s.note && (s.kind === kind || s.kind === null))
+        .map(({ s, i }) => `session ${i} (${s.kind ?? "unknown kind"}): ${s.note}`);
+    const noteOf = (kind) => {
+      const notes = notesFor(kind);
+      return notes.length ? notes.join(" | ") : undefined;
+    };
     for (const [id, rows, note] of [
       ["3-cold-start", split.coldStart, noteOf("first")],
       ["4-warm-start", split.warmStart, noteOf("warm")],
       ["5-first-chat", split.firstChat, undefined],
     ]) {
-      if (rows.length === 0) continue;
+      // A metric with no rows writes no file at all, so "file absent" keeps
+      // meaning "not measured". An unknown-kind session's note must still
+      // reach a reader, so ③ is written when it holds rows OR when a session
+      // that should have fed it was refused.
+      const hasOrphanedNote = id === "3-cold-start" && note !== undefined && rows.length === 0;
+      if (rows.length === 0 && !hasOrphanedNote) continue;
       // ⑤ carries its own ledger (the first-chat window's parts, their sum and
       // the residual) — it accounts the ⑤ window, so filing it under ③ would be
       // the same "one measurement, two sections" error the renderer's F24 note
