@@ -108,6 +108,9 @@ export interface EvolveFixture {
 export interface MockOptions {
   /** Fail the health probe, for the offline screen. */
   healthStatus?: number;
+  /** Extra fields merged into the `/api/health` body, such as the Hyperbot
+   *  backend's `hyperbotConfigured`. */
+  healthExtra?: Record<string, unknown>;
   /** Fail the first authenticated read, for the rejected-credential screen. */
   modelsStatus?: number;
   models?: ModelRecord[];
@@ -719,6 +722,7 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
           // reports, so the mock derives the answer from the same state the
           // page writes.
           memoryGraph: state.memorySettings.enabled ? state.memorySettings.memoryGraphStatus : "disabled",
+          ...options.healthExtra,
         });
       }
 

@@ -577,7 +577,13 @@ test("an incomplete Hyperbot connection opens its own settings pane", async ({ p
   let turn = 0;
   const session = makeSession({ title: "未配置的 Hyperbot" });
   const runs: ReplayRecord[] = [];
-  const mock = await installMockApi(page, { sessions: [session], runsBySession: { [session.id]: runs } });
+  const mock = await installMockApi(page, {
+    sessions: [session],
+    runsBySession: { [session.id]: runs },
+    // This build's executor is Hyperbot, so the settings directory lists its
+    // connection page.
+    healthExtra: { hyperbotConfigured: false, hyperbotMissing: ["url", "token"] },
+  });
   await page.addInitScript(({ key, token }) => {
     localStorage.setItem(key, token);
     if (localStorage.getItem("sciencediscovery-desktop:locale") === null) {
@@ -628,7 +634,13 @@ test("an incomplete Hyperbot connection opens its own settings pane", async ({ p
   const cards = page.locator(".run-failure");
   const openSession = async () => {
     await page.goto("/");
+    // A Hyperbot build whose connection is incomplete opens its setup guide
+    // first; this scenario continues past it to the workspace. Wait for either
+    // surface so the health response cannot swap the page under the check.
+    const skipGuide = page.locator(".boot-actions .secondary-button");
     const project = page.locator(".side-project-toggle").filter({ hasText: "默认项目" });
+    await expect.poll(async () => (await skipGuide.count()) + (await project.count())).toBeGreaterThan(0);
+    if (await skipGuide.count() > 0) await skipGuide.click();
     await expect(project).toBeVisible();
     if (await project.getAttribute("aria-expanded") === "false") await project.click();
     const group = page.locator(".side-project").filter({ has: project }).locator("..");

@@ -98,7 +98,10 @@ test("D4: 设置 › 关于 is one click away at the bottom of the menu, and the
   // moved to the primary navigation (技能, MCP 服务器 and 专家): the menu must
   // not lose a page, and 关于 must not be the reason one is missing.
   const inPrimaryRail = ["skills", "mcp", "specialists"];
-  const expected = Object.keys(TEXT.settings.system.groups).filter((group) => !inPrimaryRail.includes(group));
+  // This dialog is rendered without a Hyperbot backend, so the Hyperbot page
+  // is not listed (#2580).
+  const expected = Object.keys(TEXT.settings.system.groups)
+    .filter((group) => !inPrimaryRail.includes(group) && group !== "hyperbot");
   assert.deepEqual([...entries].sort(), expected.sort(), "the menu does not list exactly the settings pages");
   // Design D4: the category heading that repeated the page's name is gone, so
   // the word is written once in the menu instead of twice.
