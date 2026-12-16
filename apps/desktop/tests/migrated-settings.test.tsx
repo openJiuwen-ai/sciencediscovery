@@ -758,6 +758,13 @@ test("an external environment names its authorization and installs only after co
     external: {
       architecture: "x86_64",
       inputPath: "/venvs/venv",
+      installAudit: [{
+        after: [],
+        at: "2026-01-01T00:00:00Z",
+        before: [{ name: "numpy", version: "2.0.0" }],
+        error: "ERROR: Could not find a version that satisfies the requirement missing==9.9.9 (from versions: none) https://user:secret@example/simple",
+        packages: ["missing==9.9.9"],
+      }],
       installAuthorized: false,
       interpreterPath: "/venvs/venv/bin/python",
       platform: "linux",
@@ -811,6 +818,49 @@ test("an external environment names its authorization and installs only after co
       await handler(form, "onSubmit", { preventDefault() {} });
     });
     assert.deepEqual(writes(client)[1]?.body, { manager: "pip", packages: ["pandas"] });
+  } finally { await close(view); }
+});
+
+test("a failed external install shows the package manager reason in the red error", async () => {
+  const failure = "ERROR: Could not find a version that satisfies the requirement missing==9.9.9 (from versions: none)\n"
+    + "ERROR: No matching distribution found for missing==9.9.9 https://user:secret@example/simple";
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "arm64", inputPath: "/tmp/sd-ext-venv", installAuthorized: true,
+      installAudit: [{ after: [], at: "2026-01-01T00:00:00Z", before: [{ name: "numpy", version: "2.0.0" }], error: failure, packages: ["missing==9.9.9"] }],
+      interpreterPath: "/tmp/sd-ext-venv/bin/python", platform: "macos", prefixPath: "/tmp/sd-ext-venv",
+      provenanceId: "provenance", pythonVersion: "3.12.15",
+      validation: { checkedAt: "", packages: [{ name: "numpy", version: "2.0.0" }], status: "valid" },
+    },
+    kind: "external",
+  };
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return setup;
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("/install")) throw new Error("The package installation failed.");
+    if (call.path.endsWith("/environments")) return [external];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    await act(async () => { handler(button(view, "venv"), "onClick"); });
+    await act(async () => {
+      handler(view.root.findByProps({ "aria-label": `venv · ${text.packages}` }), "onChange", { target: { value: "missing==9.9.9" } });
+    });
+    await act(async () => {
+      const form = view.root.findAllByType("form").at(-1); assert.ok(form);
+      await handler(form, "onSubmit", { preventDefault() {} });
+    });
+    const card = markup(view);
+    assert.ok(card.includes("The package installation failed."));
+    assert.ok(card.includes("ERROR: No matching distribution found for missing==9.9.9"));
+    assert.ok(!card.includes("ERROR: Could not find a version"));
+    assert.ok(card.includes("[url]"));
+    assert.ok(!card.includes("user:secret"));
   } finally { await close(view); }
 });
 
