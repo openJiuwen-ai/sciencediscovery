@@ -266,6 +266,11 @@ if (!process.env.SCIENCE_DISCOVERY_DATA_DIR) {
   }
 }
 
+// Shared by the API and Hyperbot's host extension for per-skill switches.
+process.env.SCIENCE_AGENT_HYPERBOT_SKILLS_STATE ||= join(dataDir, "hyperbot", "skills-state.json");
+// Managed skill packages the user creates or imports into the catalog.
+process.env.SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT ||= join(dataDir, "skills");
+
 // Hyperbot connection settings saved from the product live in the data
 // directory, with a read-only preset under the install's config/hyperbot/. Fill
 // only variables the operator has not set, so an explicit environment still

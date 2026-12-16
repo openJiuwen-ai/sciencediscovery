@@ -10,6 +10,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { singlePageReader } from "./single-page-reader.mjs";
 import { noteRelayFailure, searchFeedback } from "./search-feedback.mjs";
 import { nativeSkillReadLimits, stageNativeSkills } from "./stage-native-skills.mjs";
+import { skillSwitchSource } from "./skill-switch-state.mjs";
+import { managedSkillSource } from "./managed-skills.mjs";
 
 function setting(name) {
   const value = process.env[name]?.trim();
@@ -89,14 +91,23 @@ const configDir = dirname(fileURLToPath(import.meta.url));
 const skillsRoot = await realpath(process.env.SCIENCE_AGENT_HYPERBOT_SKILLS_ROOT?.trim()
   || resolve(configDir, "../../skills"));
 const cacheDir = await realpath(await mkdtemp(join(tmpdir(), "sd-hb-native-skills-")));
+const dataDir = resolve(process.env.SCIENCE_DISCOVERY_DATA_DIR?.trim() || process.env.SCIENCE_AGENT_DATA_DIR?.trim()
+  || resolve(configDir, "../../.sciencediscovery-data"));
+// The product writes per-skill switches here; the skill source below reads it
+// on every catalog lookup, so a toggle applies without restarting Hyperbot.
+const skillsStatePath = process.env.SCIENCE_AGENT_HYPERBOT_SKILLS_STATE?.trim()
+  || join(dataDir, "hyperbot", "skills-state.json");
+// Managed packages the user created or imported into the skill catalog live
+// beside the catalog index; they are staged on demand like bundled skills.
+const managedSkillsRoot = process.env.SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT?.trim()
+  || join(dataDir, "skills");
+const grants = [{ botId, userId, applicationId: appId }];
+const readLimits = nativeSkillReadLimits(skillReadCapabilities);
+const stagedSkills = await stageNativeSkills({ skillsRoot, cacheDir, grants, readLimits });
+const managedSkills = managedSkillSource({ grants, cacheDir, managedSkillsRoot, readLimits });
 // Service-principal runs carry applicationId on the tool scope; omitting it
 // makes nativeSkillsPlugin treat every grant as non-matching.
-const nativeSkills = nativeSkillsPlugin(await stageNativeSkills({
-  skillsRoot,
-  cacheDir,
-  grants: [{ botId, userId, applicationId: appId }],
-  readLimits: nativeSkillReadLimits(skillReadCapabilities),
-}));
+const nativeSkills = nativeSkillsPlugin(skillSwitchSource(stagedSkills, skillsStatePath, managedSkills));
 
 export default {
   apiVersion: 1,

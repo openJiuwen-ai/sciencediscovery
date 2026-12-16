@@ -94,6 +94,9 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
       SCIENCE_HYPERBOT_BINDING_FILE: bindingFile,
       SCIENCE_HYPERBOT_MODEL_GATEWAY_URL: `http://127.0.0.1:${options.publicPort}/internal/hyperbot-model`,
       SCIENCE_HYPERBOT_MODEL_ROUTE_VERSION: "1",
+      // The API writes per-skill switches here; the host extension reads it.
+      SCIENCE_AGENT_HYPERBOT_SKILLS_STATE: join(directory, "skills-state.json"),
+      SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT: join(options.dataDir, "skills"),
       HYPERBOT_MODEL: "sciencediscovery-gateway",
       HYPERBOT_MODEL_URL: "http://127.0.0.1:1/v1",
       HYPERBOT_MODEL_KEY: randomBytes(32).toString("hex"),
@@ -131,6 +134,8 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
       SCIENCE_AGENT_HYPERBOT_TOKEN: token,
       SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN: ownerToken,
       SCIENCE_AGENT_HYPERBOT_BOT_ID: botId,
+      SCIENCE_AGENT_HYPERBOT_SKILLS_STATE: join(directory, "skills-state.json"),
+      SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT: join(options.dataDir, "skills"),
       HYPERBOT_HOME: home,
       HYPERBOT_PYTHON: options.python,
     };

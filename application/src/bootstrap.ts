@@ -189,6 +189,10 @@ export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: She
     // deployment modes put the dot-dirs under the same subdirectory.
     JIUWENSWARM_HOME: join(dataDir, "jiuwenswarm-home"),
     JIUWENSWARM_SRC: paths.jwSrc,
+    // Shared by the API and the bundled Hyperbot extension for per-skill switches.
+    SCIENCE_AGENT_HYPERBOT_SKILLS_STATE: join(dataDir, "hyperbot", "skills-state.json"),
+    // Managed skill packages the user creates or imports into the catalog.
+    SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT: join(dataDir, "skills"),
     ...(readBuildManifest(paths.resourcesPath)?.agentBackend === "hyperbot" ? { SCIENCE_AGENT_EXECUTOR: "hyperbot" } : {}),
     // [PR #1806 review] The frozen exe name is platform-sensitive: PyInstaller
     // onedirs carry an .exe on win32 and a bare Mach-O name on darwin (the

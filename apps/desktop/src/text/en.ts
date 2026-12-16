@@ -1701,6 +1701,7 @@ export const EN: Text = {
 
       heading: "Skills",
       jiuwenSwarmOnly: "The current agent backend is not JiuwenSwarm, so skill switches are unavailable.",
+      hyperbotUnsupported: "The Hyperbot backend does not load this skill.",
       noProject: "No project is available, so skill choices cannot be read.",
       off: "Off",
       on: "On",

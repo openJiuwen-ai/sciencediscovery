@@ -32,7 +32,7 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 - **产物。** 使用 Hyperbot 后端时，`download_public_file` 等原生工具返回的任务附件 ID 用 `read_artifact` 读取。ScienceDiscovery 项目产物及其版本用 `read_project_artifact` 读取。
 
 - **记忆。** Hyperbot 后端以 Bot memory（`propose_bot_memory` / `revise_bot_memory` / `search_bot_memory`，以及自动抽取与召回）为准。propose/revise 仍需 Hyperbot owner 审批。打包版 ScienceDiscovery 会签发 human owner 凭证（`SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN`）并以权限卡展示审批；无该凭证的无头/CI 更适合用 `remember:`、capture 或预置笔记验证记忆。
-- **Skills。** profile 通过 `nativeSkillsPlugin` 把捆绑 Skills 贡献为 Hyperbot `skillSources`；平台 `skillCatalogPlugin` 再按需暴露 `read_skill`（目录较大时还有 `search_skills`）。超大 Skill 会拆成 `references/part-NN.md`。包内 `references/`、`assets/`、`scripts/` 资源在剩余槽位内按原包路径附加，上游每个 Skill 最多 12 个资源、每个不超过 4096 字节；超限的 Markdown 资源拆成 `references/x.part-NN.md`，首段保留原路径，后续段在文末给出下一段路径；其余超限资源不附加，脚本仍按正文给出的包路径执行。Hyperbot 主机目录会**去掉**产品侧 `read_skill` / `read_skill_resource`，避免与原生工具重名导致运行期 Duplicate scoped tool。非 Hyperbot 执行器仍使用产品 Skill 工具。
+- **Skills。** profile 通过 `nativeSkillsPlugin` 把捆绑 Skills 贡献为 Hyperbot `skillSources`；平台 `skillCatalogPlugin` 再按需暴露 `read_skill`（目录较大时还有 `search_skills`）。超大 Skill 会拆成 `references/part-NN.md`。包内 `references/`、`assets/`、`scripts/` 资源在剩余槽位内按原包路径附加，上游每个 Skill 最多 12 个资源、每个不超过 4096 字节；超限的 Markdown 资源拆成 `references/x.part-NN.md`，首段保留原路径，后续段在文末给出下一段路径；其余超限资源不附加，脚本仍按正文给出的包路径执行。Hyperbot 主机目录会**去掉**产品侧 `read_skill` / `read_skill_resource`，避免与原生工具重名导致运行期 Duplicate scoped tool。非 Hyperbot 执行器仍使用产品 Skill 工具。设置 › 技能 列出 Hyperbot 实际可加载的技能——捆绑技能根目录（`skills/`）以及用户在技能目录中创建或导入的托管技能包——并通过共享状态文件 `<dataDir>/hyperbot/skills-state.json` 控制开关；扩展在每次查询技能目录时按状态过滤，因此切换、新建、导入、编辑或删除都无需重启 Hyperbot。托管技能包从 `<dataDir>/skills` 的目录索引按 revision 动态暂存，遵守与捆绑技能相同的体积和资源限制；不满足 Hyperbot 目录规则（如缺少描述或 frontmatter 超过 2048 字节）的包会保留在目录中但不会被加载，设置页也不提供开关。单独启动的 Hyperbot 服务需在 Hyperbot 侧把 `SCIENCE_AGENT_HYPERBOT_SKILLS_STATE` 指向 API 使用的同一文件，并把 `SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT` 指向 API 的技能目录（随包启动和 `start-stack` 会自动设置）。
 - **Specialists。** 上游 Hyperbot `#95` 私有 specialist（`spawn_agent` / `fork_agent` / `list_agents` / `wait_agent` / `send_message` / `interrupt_agent`）需要开启 `subagents`。产品 profile 使用 `personal`（不用会关掉 specialist 的 `minimal`），并继续关闭 schedules/webhooks/desktop/app-connections 与 handoff/steering。ScienceDiscovery 的研究委派仍走产品 `task`；Hyperbot 私有 run 内可使用原生 specialist。
 
 ### 2. 配置两个服务
@@ -45,6 +45,8 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 | `SCIENCE_HYPERBOT_BINDING_FILE` | Hyperbot | provisioning 生成的 `binding.json` 的绝对路径 |
 | `SCIENCE_HYPERBOT_MODEL_GATEWAY_URL` | Hyperbot | `http://127.0.0.1:4310/internal/hyperbot-model` |
 | `SCIENCE_HYPERBOT_MODEL_ROUTE_VERSION` | Hyperbot | `1` |
+| `SCIENCE_AGENT_HYPERBOT_SKILLS_STATE` | Hyperbot 与 SD | 共享技能开关状态文件绝对路径，例如 `<dataDir>/hyperbot/skills-state.json`（随包启动和 `start-stack` 会自动设置） |
+| `SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT` | Hyperbot | 托管技能包目录绝对路径，例如 `<dataDir>/skills`（随包启动和 `start-stack` 会自动设置） |
 | `SCIENCE_AGENT_HYPERBOT_URL` | SD | `http://127.0.0.1:8701`。远程地址需用 HTTPS |
 | `SCIENCE_AGENT_HYPERBOT_TOKEN` | SD | provisioning 生成的应用令牌 |
 | `SCIENCE_AGENT_HYPERBOT_BOT_ID` | SD | `binding.json` 中的 `botId`，用于检查 Bot 已授权的原生工具 |
@@ -111,7 +113,7 @@ Hyperbot 版使用 Hyperbot 执行器。Windows x64 安装包、macOS ARM64 DMG 
 | `SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS` | `task` | 平台 `task` 派发独立子运行，子运行也由 JiuwenSwarm 执行，并保留产品沙箱、权限、交接和审计；`jiuwenswarm` 改用原生 `subagent_spawn`/`subagent_wait`。 |
 | `SCIENCE_AGENT_JIUWENSWARM_SKILLS` | `jiuwenswarm` | 默认提示词和工具模式下，把选中的技能安装给 `skill_tool`；`ours` 使用产品技能加载方式。JiuwenSwarm 加载失败时可回退到 `read_skill` 和 `read_skill_resource`。 |
 
-使用默认 JiuwenSwarm 技能机制时，其持久化全局开关是唯一依据：运行不会改写开关，读取开关状态失败会中止启用了技能的运行。ScienceDiscovery 内置技能默认启用。任务启动时会在首轮模型请求前导入所选且已启用的内置技能包，不会延迟到实际加载技能时才导入；已有全局禁用状态仍然优先。Desktop（`SCIENCE_AGENT_SKILL_SELECTION=desktop`）自建目录技能包在首次显式启用时导入；非 Desktop 部署选中的技能和召回的 Skill Library 技能包保留首次运行导入行为。已有的全局禁用始终优先，包括 Library 技能包。这些开关不控制 `ours` 技能/工具模式或 `replace` 提示词模式。native 模式保留目录浏览和新建功能，不提供 JiuwenSwarm 开关。
+使用默认 JiuwenSwarm 技能机制时，其持久化全局开关是唯一依据：运行不会改写开关，读取开关状态失败会中止启用了技能的运行。ScienceDiscovery 内置技能默认启用。任务启动时会在首轮模型请求前导入所选且已启用的内置技能包，不会延迟到实际加载技能时才导入；已有全局禁用状态仍然优先。Desktop（`SCIENCE_AGENT_SKILL_SELECTION=desktop`）自建目录技能包在首次显式启用时导入；非 Desktop 部署选中的技能和召回的 Skill Library 技能包保留首次运行导入行为。已有的全局禁用始终优先，包括 Library 技能包。这些开关不控制 `ours` 技能/工具模式或 `replace` 提示词模式。native 模式保留目录浏览和新建功能，不提供 JiuwenSwarm 开关。Hyperbot 模式列出并切换其可加载的技能（捆绑技能根目录与托管技能包），状态写入共享状态文件，切换后立即生效；托管技能包按 revision 动态暂存，不满足 Hyperbot 目录规则的包不会被加载。
 
 使用默认 JiuwenSwarm 工具时，模型工具表里保留产品的 `web_search`/`web_fetch`，隐藏 JiuwenSwarm 的 `free_search`、`paid_search` 和 `fetch_webpage`，产品 Web 设置随之生效。设置 `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=jiuwenswarm` 则改回 JiuwenSwarm 自己的网页工具。没有对应替代的产品工具继续可用。Swarm 原生子代理不具备平台 `task` 的工作区、产品工具、审批、交接、溯源及任务卡片，需要这些能力时应保持默认的 `task`。
 

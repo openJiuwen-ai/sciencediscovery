@@ -1740,6 +1740,7 @@ export const ZH = {
 
       heading: "技能",
       jiuwenSwarmOnly: "当前执行器不是 JiuwenSwarm，技能开关不可用。",
+      hyperbotUnsupported: "Hyperbot 后端不会加载此技能。",
       noProject: "还没有可用的项目，无法读取技能选择。",
       off: "已停用",
       on: "已启用",
