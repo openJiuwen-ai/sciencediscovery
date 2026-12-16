@@ -138,6 +138,24 @@ describe("retry on a failed run (#1844)", () => {
     assert.doesNotMatch(cancelled, /status-divider-retry/u);
   });
 
+  it("names the control for what it repeats, in both languages", () => {
+    // Literal labels on purpose: the labels are the change this PR carries,
+    // and a reading through the dictionary would keep passing if the copy were
+    // reverted.
+    const before = getLanguage();
+    try {
+      for (const [locale, label] of [["zh-CN", "重试本轮"], ["en", "Retry this turn"]] as const) {
+        setLanguage(locale);
+        const failed = render({ error: { code: "timeout", message: "opaque" }, status: "failed", terminal: true }, { onRetry: () => {} });
+        assert.match(failed, new RegExp(`class="run-failure-retry"[^>]*>${label}<`, "u"), locale);
+        const interrupted = render({ status: "interrupted", terminal: true }, { onRetry: () => {} });
+        assert.match(interrupted, new RegExp(`status-divider-retry"[^>]*>${label}<`, "u"), locale);
+      }
+    } finally {
+      setLanguage(before);
+    }
+  });
+
   it("sorts the codes a retry can clear from the ones that need a setting first", () => {
     // Every class whose own copy advises a retry must also offer the control:
     // a card that says "retry" while withholding the button contradicts itself.
