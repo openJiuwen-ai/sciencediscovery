@@ -106,6 +106,15 @@ For `workswarm0.2.6`:
 - `chat.error`, `execution.error`, `runtime.error` and `error` are terminal
   failures: the adapter reports them without waiting for a later completion
   marker or the platform idle timeout. Transport heartbeats are not progress.
+- Platform streams emit `runtime.stream_closed` after the response iterator
+  and its cleanup finish. The Gateway consumes this transport EOF without
+  waiting through the legacy 700 ms tail window; late processing status and
+  duplicate completion frames before EOF are preserved. Native callers and
+  older servers retain the legacy window. A transport EOF without an agent
+  completion remains an error.
+- Cold-session permission logs skip the expensive named-key redaction scan
+  only when its required quoted-value separator is absent. All credential/PII
+  matchers, their order, and fingerprint behavior remain unchanged.
 - Startup latency: the consolidated compatibility patch
   `0010-jw-startup-latency.patch` keeps heavy imports (feishu SDK, heartbeat
   chain, tui_connect, AgentServer's pandas/pdfplumber/milvus) off the
