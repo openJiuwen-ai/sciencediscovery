@@ -148,8 +148,10 @@ test("the upload names the version, never a date", () => {
   assert.match(job, /^      gitcode-tag: \$\{\{ needs\.version\.outputs\.version \}\}$/m);
   assert.match(job, /^      gitcode-version: \$\{\{ needs\.version\.outputs\.version \}\}$/m);
   assert.match(job, /^      require-unified-version: true$/m);
-  // The release must point at the commit the gate tested, not at a branch.
-  assert.match(job, /^      gitcode-target: \$\{\{ github\.sha \}\}$/m);
+  // GitCode has its own commit history, so the GitHub sha is not a commit
+  // there and GitCode rejects it when the release is created. Point at the
+  // GitCode branch the mirror lives on instead.
+  assert.match(job, /^      gitcode-target: main$/m);
   // A build that skipped notarization says so in the file name.
   assert.match(job, /^      macos-dmg-unsigned: \$\{\{ needs\.version\.outputs\.sign_macos != 'true' \}\}$/m);
   // No build-label: the uploader derives the label from the version for a
