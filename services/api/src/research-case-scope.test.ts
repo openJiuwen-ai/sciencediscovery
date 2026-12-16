@@ -213,9 +213,9 @@ test("two copies of one import keep separate identities and never read each othe
 
     // A new observation is recorded in the copy that made it only.
     const changed = await publish(context, b.sessionId, "value\n6");
-    const savedChanged = await saveResearchCase(store, cas, b.sessionId, { ...caseInput(changed.versionId), goal: "清洗 2" });
-    assert.equal((await recallCases(store, cas, b.sessionId, { query: "清洗 2" })).hits[0]!.caseId, savedChanged.version.content.hash);
-    assert.equal((await recallCases(store, cas, a.sessionId, { query: "清洗 2" })).total, 0);
+    const savedChanged = await saveResearchCase(store, cas, b.sessionId, { ...caseInput(changed.versionId), goal: "清洗差异" });
+    assert.equal((await recallCases(store, cas, b.sessionId, { query: "清洗差异" })).hits[0]!.caseId, savedChanged.version.content.hash);
+    assert.equal((await recallCases(store, cas, a.sessionId, { query: "清洗差异" })).total, 0);
 
     // Deleting a copy's evidence makes the cases citing it unavailable there, and
     // leaves the other copy's records readable.
