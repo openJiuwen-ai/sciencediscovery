@@ -47,10 +47,12 @@ async function fixture() {
 
 /** Publish one readable version; the caller decides which Session owns it. */
 let published = 0;
-function publish(context: Fixture, sessionId: string, content: string): Promise<ScientificArtifact & { versionId: string }> {
-  return context.cas.put(content).then((ref) => context.store.createArtifactVersion({
+async function publish(context: Fixture, sessionId: string, content: string): Promise<ScientificArtifact & { versionId: string; sha256: string }> {
+  const ref = await context.cas.put(content);
+  const version = await context.store.createArtifactVersion({
     sessionId, kind: "dataset", mediaType: "text/csv", logicalName: `samples-${published++}.csv`, content: ref,
-  })).then((version) => ({ ...version.artifact, versionId: version.version.id }));
+  });
+  return { ...version.artifact, versionId: version.version.id, sha256: ref.hash };
 }
 
 /** Mark a Session as belonging to one restore operation, as an import or a copy does. */
@@ -147,7 +149,7 @@ test("a snapshot scope is read-only, shares nothing with the source, and a copy 
     const copied = await recallCases(store, cas, copy.id, { query: "清洗" });
     assert.equal(copied.total, 1);
     assert.equal(copied.hits[0]!.evidence[0]!.versionId, local.versionId);
-    assert.equal(copied.hits[0]!.evidence[0]!.sha256, (await store.getArtifactVersion(source.id, evidence.versionId))!.content.hash);
+    assert.equal(copied.hits[0]!.evidence[0]!.sha256, evidence.sha256);
     assert.equal(copied.hits[0]!.evidence[0]!.version, 1);
     // Provenance records where the observation was made, so a copy of a case made
     // in another Session is its own record.
@@ -169,7 +171,7 @@ test("two copies of one import keep separate identities and never read each othe
     const original = await publish(context, source.id, "value\n4");
     const saved = await saveResearchCase(store, cas, source.id, caseInput(original.versionId));
     // The bytes a copy must keep naming, whichever local version it resolves to.
-    const originalSha256 = (await store.getArtifactVersion(source.id, original.versionId))!.content.hash;
+    const originalSha256 = original.sha256;
 
     const copies: Array<{ sessionId: string; versionId: string }> = [];
     for (const name of ["copy-a", "copy-b"]) {
