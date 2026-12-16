@@ -61,6 +61,7 @@ PROBE_ENV = {
     "verify_adapter_openjiuwen_metadata": "jw",
     "verify_gateway_mcp_config_files": "both",
     "verify_paper_worker_entry": "services",
+    "verify_gateway_ink_reader": "services",
     "verify_package_presence_matrix": "jw",
     "verify_frozen_manifest": "both",
 }
