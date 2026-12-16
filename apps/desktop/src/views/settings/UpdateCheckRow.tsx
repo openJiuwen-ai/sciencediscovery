@@ -64,9 +64,17 @@ type CheckResult =
   | { kind: "busy" }
   | { kind: "error"; reason: CheckFailureReason };
 
+/** Mirror of the shell's CheckStep (application/src/updater.ts): the steps a
+ *  check really goes through, as emitted from its HTTP layer. Duplicated for
+ *  the same reason as CheckResult. */
+type CheckStep = "resolve-release" | "fetch-manifest" | "fetch-artifact" | "waiting";
+
 interface UpdateBridge {
   checkNow?: () => Promise<CheckResult | null>;
   checkResult?: () => Promise<CheckResult | null>;
+  /** Optional: an older shell has no progress channel, and the row still
+   *  works with the two methods above. */
+  checkProgress?: () => Promise<CheckStep | null>;
 }
 
 /** How long to keep asking for the verdict after a click. */
@@ -88,7 +96,7 @@ function bridge(): UpdateBridge | undefined {
 
 type Status =
   | { kind: "idle" }
-  | { kind: "checking" }
+  | { kind: "checking"; step: CheckStep | null }
   | { kind: "done"; result: CheckResult };
 
 /** The dictionary this row reads. Named once: three functions share it. */
@@ -153,6 +161,19 @@ function describeFailure(reason: CheckFailureReason, t: UpdateText): string {
   }
 }
 
+/** The sentence for the step a running check is on. Pure, like `describe`.
+ *  `null` is the moment just after the click, before the shell has reported
+ *  anything: the honest sentence then is the connection one. */
+export function describeStep(step: CheckStep | null, t: UpdateText = TEXT.settings.about.update): string {
+  switch (step) {
+    case "resolve-release": return t.stepResolveRelease;
+    case "fetch-manifest": return t.stepFetchManifest;
+    case "fetch-artifact": return t.stepFetchArtifact;
+    case "waiting": return t.stepWaiting;
+    default: return t.stepWaiting;
+  }
+}
+
 export function UpdateCheckRow({ autoCheck, onAutoCheck, version }: { autoCheck?: boolean; onAutoCheck?: () => void; version: string }) {
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   // Read the bridge synchronously, not in an effect: whether the shell can
@@ -162,6 +183,9 @@ export function UpdateCheckRow({ autoCheck, onAutoCheck, version }: { autoCheck?
     const shell = bridge();
     return shell?.checkNow !== undefined && shell.checkResult !== undefined;
   });
+  /** Whether this shell can narrate steps at all. False on an old shell:
+   *  then a running check shows only the button's 检查中… as before. */
+  const [narrates] = useState(() => bridge()?.checkProgress !== undefined);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const clearTimers = useCallback(() => {
@@ -177,7 +201,7 @@ export function UpdateCheckRow({ autoCheck, onAutoCheck, version }: { autoCheck?
     // methods are there, and it cannot change after mount.
     if (shell?.checkNow === undefined || shell.checkResult === undefined) return;
     clearTimers();
-    setStatus({ kind: "checking" });
+    setStatus({ kind: "checking", step: null });
     let immediate: CheckResult | null = null;
     try {
       immediate = await shell.checkNow();
@@ -196,6 +220,17 @@ export function UpdateCheckRow({ autoCheck, onAutoCheck, version }: { autoCheck?
     // Otherwise poll for the verdict the updater stores when the probe ends.
     const deadline = Date.now() + RESULT_POLL_TIMEOUT_MS;
     const poll = async (): Promise<void> => {
+      // The step is a nicety; the verdict is the answer (W48). Read them in
+      // two separate guarded calls so a broken progress channel can never
+      // turn a successful check into a network failure.
+      let step: CheckStep | null = null;
+      if (shell.checkProgress !== undefined) {
+        try {
+          step = await shell.checkProgress();
+        } catch {
+          step = null;
+        }
+      }
       let result: CheckResult | null = null;
       try {
         result = await shell.checkResult!();
@@ -212,6 +247,7 @@ export function UpdateCheckRow({ autoCheck, onAutoCheck, version }: { autoCheck?
         settle({ kind: "error", reason: "timeout" });
         return;
       }
+      setStatus({ kind: "checking", step });
       timers.current.push(setTimeout(() => void poll(), RESULT_POLL_INTERVAL_MS));
     };
     timers.current.push(setTimeout(() => void poll(), RESULT_POLL_INTERVAL_MS));
@@ -274,6 +310,23 @@ export function UpdateCheckRow({ autoCheck, onAutoCheck, version }: { autoCheck?
   }
 
   const result = status.kind === "done" ? status.result : null;
+  const running = status.kind === "checking";
+  // While running, the step sentence narrates the check; on an old shell
+  // without the progress channel there is nothing to narrate and the line
+  // is absent (the button's 检查中… is the only thing shown).
+  const outcome = result !== null
+    ? (
+      <div className="about-update-note">
+        <Outcome sentence={describe(result)} sign={outcomeSign(result)} tone={outcomeTone(result)} />
+      </div>
+    )
+    : running && narrates
+      ? (
+        <div className="about-update-note">
+          <Outcome sentence={describeStep(status.step)} sign="" tone="neutral" />
+        </div>
+      )
+      : null;
   return line(
     <button
       className="secondary-button about-update-button"
@@ -283,10 +336,6 @@ export function UpdateCheckRow({ autoCheck, onAutoCheck, version }: { autoCheck?
     >
       {status.kind === "checking" ? text.checking : text.action}
     </button>,
-    result === null ? null : (
-      <div className="about-update-note">
-        <Outcome sentence={describe(result)} sign={outcomeSign(result)} tone={outcomeTone(result)} />
-      </div>
-    ),
+    outcome,
   );
 }

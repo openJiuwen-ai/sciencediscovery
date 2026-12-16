@@ -23,6 +23,7 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 import type { CheckResult, CheckStep, UpdateCardModel } from "./updater.ts";
+import { cardBottomPx } from "./update-card-position.ts";
 
 const TOKEN_KEY = "sciencediscovery-token";
 
@@ -65,6 +66,8 @@ const CARD_HOST_ID = "sd-update-card-host";
 interface CardRefs {
   host: HTMLElement;
   shadow: ShadowRoot;
+  /** The card panel itself (inside the shadow root), positioned by positionCard. */
+  card: HTMLElement;
   title: HTMLElement;
   version: HTMLElement;
   note: HTMLElement;
@@ -77,6 +80,8 @@ interface CardRefs {
 
 let cardRefs: CardRefs | null = null;
 let cardModel: UpdateCardModel | null = null;
+/** Re-measures the card position on window resize; registered once in ensureCard. */
+let cardResizeBound = false;
 
 function cardMarkup(): string {
   // Styles are inside the shadow root: page CSS cannot reach them and these
@@ -285,6 +290,7 @@ function ensureCard(): CardRefs | null {
   const refs: CardRefs = {
     host,
     shadow,
+    card: get<HTMLElement>(".card"),
     title: get<HTMLElement>(".title"),
     version: get<HTMLElement>(".version"),
     note: get<HTMLElement>(".note"),
@@ -302,7 +308,74 @@ function ensureCard(): CardRefs | null {
     void ipcRenderer.invoke("sd-shell:update-card-dismiss");
   });
   cardRefs = refs;
+  // The card sits above the avatar area at the bottom of the SPA rail. The
+  // rail is SPA DOM (outside this shadow root) and reflows on window resize,
+  // so the position is measured rather than hard-coded. Bound once: ensureCard
+  // returns the cached refs on every later call.
+  if (!cardResizeBound) {
+    cardResizeBound = true;
+    window.addEventListener("resize", () => positionCard(cardRefs));
+    watchAnchor(refs);
+  }
+  positionCard(refs);
   return refs;
+}
+
+/** The SPA elements the card's vertical position is anchored to, in order of
+ *  preference: the whole account entry area (`.rail-foot`, which includes
+ *  its top padding), then the avatar itself if the area is not rendered. */
+const CARD_ANCHOR_SELECTORS = [".rail-foot", ".rail-user-avatar"] as const;
+
+/** The element the card must sit above, or null when the SPA has no account
+ *  entry (or it is not in the DOM yet — the SPA mounts after this preload
+ *  runs). Queried from the page document, never the shadow root. */
+function cardAnchor(): Element | null {
+  for (const selector of CARD_ANCHOR_SELECTORS) {
+    const found = document.querySelector(selector);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Measure the anchor and move the card above it.
+ *
+ *  The card keeps `left: 16px` and its `bottom: 16px` fallback from the
+ *  stylesheet; only the measured offset is written inline. When the anchor is
+ *  missing the inline value is cleared so the stylesheet fallback applies and
+ *  the card returns to its original bottom-left corner position. */
+function positionCard(refs: CardRefs | null): void {
+  if (!refs) return;
+  const anchor = cardAnchor();
+  const top = anchor ? anchor.getBoundingClientRect().top : null;
+  const bottom = cardBottomPx(top, window.innerHeight);
+  // No anchor (or a measurement that did not give a usable number): fall back
+  // to the stylesheet's bottom: 16px rather than writing a guessed offset.
+  if (top === null || !Number.isFinite(top)) {
+    refs.card.style.bottom = "";
+    return;
+  }
+  refs.card.style.bottom = `${bottom}px`;
+}
+
+/** Re-measure when the anchor moves because the SPA reflows its rail (font
+ *  scale, a layout change), and late-mount the anchor if the card was built
+ *  before the SPA rendered. The MutationObserver disconnects the moment the
+ *  anchor is found, so it never observes for the life of the window. */
+function watchAnchor(refs: CardRefs): void {
+  const anchor = cardAnchor();
+  if (anchor && typeof ResizeObserver !== "undefined") {
+    const observer = new ResizeObserver(() => positionCard(refs));
+    observer.observe(anchor);
+    return;
+  }
+  if (anchor || typeof MutationObserver === "undefined") return;
+  const observer = new MutationObserver(() => {
+    if (!cardAnchor()) return;
+    observer.disconnect();
+    positionCard(refs);
+    watchAnchor(refs);
+  });
+  observer.observe(document.documentElement, { childList: true, subtree: true });
 }
 
 /** Last announce text, so a progress tick does not re-announce the same phase. */
@@ -312,8 +385,7 @@ function paintCard(model: UpdateCardModel | null): void {
   cardModel = model;
   const refs = ensureCard();
   if (!refs) return;
-  const card = refs.shadow.querySelector(".card") as HTMLElement | null;
-  if (!card) return;
+  const card = refs.card;
   if (!model || !model.visible) {
     card.hidden = true;
     card.classList.remove("failed");
@@ -323,6 +395,9 @@ function paintCard(model: UpdateCardModel | null): void {
     return;
   }
   card.hidden = false;
+  // Re-measure on every paint: the SPA may have re-rendered its rail since
+  // the last time the card was shown (login/logout, a window resize).
+  positionCard(refs);
   refs.title.textContent = model.title;
   // The version line is informational: hidden when the model has none.
   refs.version.textContent = model.version ? `v${model.version.replace(/^v/, "")}` : "";
@@ -342,9 +417,16 @@ function paintCard(model: UpdateCardModel | null): void {
   refs.close.title = model.dismissLabel;
   // Announce the TRANSITION, not every percentage tick: strip the " 42%" tail
   // so "Downloading 41%" → "Downloading 42%" stays silent to a screen reader.
-  const announcement = model.busy
+  const base = model.busy
     ? model.title.replace(/\s*\d+%$/, "").trim()
     : model.title;
+  // Issue #2546 small issue 2: a stop-failed card keeps its normal title
+  // (the download really did finish) and carries the explanation on the note
+  // line. Without the note the transition announce would be the SAME title as
+  // before the click, so nothing would be spoken — include the note then.
+  const announcement = !model.failed && model.note
+    ? `${base} ${model.note}`
+    : base;
   if (announcement !== lastAnnounced) {
     lastAnnounced = announcement;
     refs.announce.textContent = announcement;

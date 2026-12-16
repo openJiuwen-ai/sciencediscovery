@@ -1612,6 +1612,11 @@ export const ZH = {
       update: {
         action: "检查更新",
         checking: "检查中…",
+        // 进行中按壳层实际发出的请求分步说明（W45）；shell 没报告的瞬间用「连接」句。
+        stepWaiting: "正在连接更新服务器…",
+        stepResolveRelease: "正在获取发布版本列表…",
+        stepFetchManifest: "正在读取更新清单 latest.yml…",
+        stepFetchArtifact: "正在获取安装包信息…",
         // 没有连接桌面程序（用浏览器打开设置页）时，这一行只有一句说明。
         unavailable: "没有连接到桌面程序，无法检查更新",
         // 每种结果一句话，说清是什么情况、接下来该做什么。

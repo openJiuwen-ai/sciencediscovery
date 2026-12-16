@@ -67,6 +67,56 @@
 !macroend
 
 !macro customInit
+  ; ---------------------------------------------------------------------------
+  ; [Issue #2546 ④] Per-machine UPDATE keeps its scope without a wizard page.
+  ;
+  ; The stock flow elevates per-machine installs in two places only:
+  ;   - the install-mode page's Leave callback (multiUserUi.nsh), which is
+  ;     now SKIPPED on ${isUpdated} (patched assistedInstaller.nsh), and
+  ;   - the silent section path in installer.nsi (${Silent} && per-machine).
+  ; A visible update of a per-machine install (electron-updater passes
+  ; --updated --force-run, no /S) runs neither, so extracting to Program
+  ; Files would fail with access denied. Elevate here, in .onInit, before
+  ; any page or section runs, with the same UAC::_ call the stock flow uses.
+  ; The elevated child re-runs .onInit as an inner admin instance: it passes
+  ; initMultiUser's UAC_IsInnerInstance guard, resolves the same per-machine
+  ; scope from HKLM, and skips this block (${UAC_IsAdmin} is true there).
+  ; Per-user updates never enter (installMode is CurrentUser) and never see
+  ; an elevation prompt.
+  ; ---------------------------------------------------------------------------
+  ${If} ${isUpdated}
+  ${AndIf} $installMode == "all"
+  ${AndIfNot} ${UAC_IsAdmin}
+    DetailPrint "update: per-machine install without admin rights — elevating"
+    !insertmacro UAC_RunElevated
+    ${If} $0 == 0
+      ${If} $1 == 1
+        ; outer wrapper: the elevated child did the install (exit code $2)
+        DetailPrint "update: elevated installer finished (exit $2)"
+        Quit
+      ${ElseIf} $1 == 3
+        MessageBox mb_IconStop|mb_TopMost|mb_SetForeground "Unable to elevate this update, error $0"
+        SetErrorLevel 1
+        Quit
+      ${ElseIf} $1 == 2
+        ; already running elevated — continue below
+      ${Else}
+        ; $1 == 0: UAC not supported on this OS — cannot write Program Files
+        MessageBox mb_IconStop|mb_TopMost|mb_SetForeground "Unable to elevate this update, error $0"
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
+    ${ElseIf} $0 == 1223
+      DetailPrint "update: elevation was cancelled by the user"
+      SetErrorLevel 1
+      Quit
+    ${Else}
+      MessageBox mb_IconStop|mb_TopMost|mb_SetForeground "Unable to elevate this update, error $0"
+      SetErrorLevel 1
+      Quit
+    ${EndIf}
+  ${EndIf}
+
   !ifndef BUILD_UNINSTALLER
     ; Default-initialize archive timing globals so standalone syntax checks
     ; (without app-builder-lib's installSection.nsh) see them as set and
@@ -461,6 +511,17 @@
   Page custom SdCheckInstallDirLength ""
 
   Function SdCheckInstallDirLength
+    ; [Issue #2546 ④] A ${isUpdated} run (the app's update card) keeps the
+    ; install directory of the previous install (initMultiUser + customInit
+    ; resolved it) and shows no interactive page: this custom page is skipped
+    ; like the stock pages are via skipPageIfUpdated. Abort in a page CREATOR
+    ; skips just this page; the two directory guards below still cancel with
+    ; Quit (a declined guard must never advance to InstFiles).
+    ${If} ${isUpdated}
+      DetailPrint "install-dir checks: update keeps the existing install dir — skipping the directory check page"
+      Abort
+    ${EndIf}
+
     ; -------------------------------------------------------------------------
     ; [SD-PERF-② wizard] The user-口径 START tick — 「点下一步」.
     ;
@@ -752,6 +813,13 @@
   !endif
 
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW SdFinishPageShown
+  ; [Issue #2546 ④] customFinishPage replaces the default finish page branch,
+  ; where the app-builder patch puts `skipPageIfUpdated`; an update must skip
+  ; this page too, or the wizard ends on a 完成 button that waits for a click
+  ; (the installSection.nsh updated arm has already launched the app).
+  ; skipPageIfUpdated defines MUI_PAGE_CUSTOMFUNCTION_PRE; MUI_PAGE_FINISH
+  ; consumes it via MUI_PAGE_FUNCTION_CUSTOM, so it sits right before the page.
+  !insertmacro skipPageIfUpdated
   !insertmacro MUI_PAGE_FINISH
 
   Function SdFinishPageShown

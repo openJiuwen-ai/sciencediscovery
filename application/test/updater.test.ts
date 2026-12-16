@@ -9,7 +9,7 @@ import {
   UPDATE_FIRST_CHECK_DELAY_MS,
   checkStepForUrl,
   classifyCheckFailure,
-  drainGateMessage,
+  drainBlockedDialog,
   drainGateVerdict,
   nextCheckDelayMs,
   shouldPromptForUpdate,
@@ -64,19 +64,57 @@ test("drain gate: running stack blocks (F19 inheritance)", () => {
   const v = drainGateVerdict("running");
   assert.equal(v.ok, false);
   if (!v.ok) assert.equal(v.reason, "stack-running");
-  const msg = drainGateMessage(v);
-  assert.ok(msg && msg.length > 0);
 });
 
-test("drain gate: stopping stack blocks with its own message", () => {
+test("drain gate: stopping stack blocks with its own reason", () => {
   const v = drainGateVerdict("stopping");
   assert.equal(v.ok, false);
   if (!v.ok) assert.equal(v.reason, "stack-stopping");
-  assert.ok(drainGateMessage(v) !== null);
 });
 
-test("drain gate: ok verdict has no message", () => {
-  assert.equal(drainGateMessage(drainGateVerdict("none")), null);
+// Issue #2546 small issue 3: the "stop and install" dialog used to be a single
+// English message with a hard-coded Chinese title/detail/buttons. The whole
+// dialog (title, message, detail, buttons) is copy now, in both languages.
+test("drain-blocked dialog: every field follows the locale (zh + en, both reasons)", () => {
+  const zhRun = drainBlockedDialog("stack-running", "zh-CN");
+  const zhStop = drainBlockedDialog("stack-stopping", "zh-CN");
+  const enRun = drainBlockedDialog("stack-running", "en");
+  const enStop = drainBlockedDialog("stack-stopping", "en");
+
+  assert.equal(zhRun.title, "ScienceDiscovery 更新");
+  assert.equal(enRun.title, "ScienceDiscovery Update");
+  assert.deepEqual(zhRun.buttons, ["暂不安装", "停止并安装"]);
+  assert.deepEqual(enRun.buttons, ["Not now", "Stop and install"]);
+  assert.equal(zhRun.detail,
+    "选择「停止并安装」将停止后端进程并立即重启安装更新；选「暂不安装」将在下次检查时再次提醒。");
+  assert.equal(enRun.detail,
+    "Choose “Stop and install” to stop the backend and restart to install the update now; choose “Not now” to be reminded at the next check.");
+
+  // Both reasons have their own message, and the two differ.
+  assert.notEqual(zhRun.message, zhStop.message);
+  assert.notEqual(enRun.message, enStop.message);
+  assert.equal(zhRun.message, "后端仍在运行，请先完成或停止正在运行的任务——后端完全停止后才会安装更新。");
+  assert.equal(zhStop.message, "后端仍在停止中，等它完全停止后会继续安装更新。");
+  assert.match(enRun.message, /still running/i);
+  assert.match(enStop.message, /still shutting down/i);
+
+  // Language purity: the English dialog has no CJK at all (this is the bug —
+  // the title/detail/buttons used to stay Chinese on an English UI); the
+  // Chinese dialog has no English sentence.
+  for (const d of [enRun, enStop]) {
+    const all = [d.title, d.message, d.detail, ...d.buttons].join(" | ");
+    assert.ok(!/[\u4e00-\u9fff]/u.test(all), `English dialog contains CJK: ${all}`);
+  }
+  for (const d of [zhRun, zhStop]) {
+    const all = [d.title, d.message, d.detail, ...d.buttons].join(" | ");
+    assert.ok(/[\u4e00-\u9fff]/u.test(all), "Chinese dialog must be Chinese");
+    assert.ok(!/ScienceDiscovery (Update|Update downloaded)/.test(all));
+  }
+  // Same shape for both: 2 buttons, detail non-empty.
+  for (const d of [zhRun, zhStop, enRun, enStop]) {
+    assert.equal(d.buttons.length, 2);
+    assert.ok(d.detail.length > 0);
+  }
 });
 
 // --- stackStateFrom -----------------------------------------------------------
@@ -180,6 +218,36 @@ test("card model: only a failed download carries a note or the failure flag", ()
       assert.equal(m.note, "", `${phase} ${locale}: no note`);
       assert.equal(m.failed, false, `${phase} ${locale}: not a failure`);
     }
+  }
+});
+
+test("card model: a failed stop keeps the ready title but adds a retry note (small issue 2)", () => {
+  // Issue #2546 small issue 2: stopStack() rejected, so nothing installed.
+  // The download itself is fine (title stays "更新已下载，可以安装", not the red
+  // "下载失败"), the button stays 「重启并安装」, and a note explains what
+  // happened so the user knows to click again.
+  const zh = updateCardModel("ready", "0.4.1", 100, "zh-CN", false, true);
+  assert.equal(zh.visible, true);
+  assert.equal(zh.title, "更新已下载，可以安装", "the download succeeded — the title is not the failure one");
+  assert.equal(zh.failed, false, "the title is not painted in the failure colour");
+  assert.equal(zh.busy, false);
+  assert.equal(zh.installing, false);
+  assert.equal(zh.actionLabel, "重启并安装", "still the retry offer");
+  assert.equal(zh.note, "停止后端失败，更新尚未安装，请重试");
+
+  const en = updateCardModel("ready", "0.4.1", 100, "en", false, true);
+  assert.equal(en.title, "Update downloaded");
+  assert.equal(en.actionLabel, "Restart and install");
+  assert.equal(en.failed, false);
+  assert.equal(en.note, "Could not stop the backend, so the update was not installed. Please try again.");
+  assert.ok(!/[\u4e00-\u9fa5]/.test(en.title + en.note + en.actionLabel + en.dismissLabel), "en copy must carry no CJK");
+
+  // While an install is actually in progress the note is not shown.
+  assert.equal(updateCardModel("ready", "0.4.1", 100, "zh-CN", true, true).note, "");
+  // stopFailed only means anything on a ready card.
+  for (const phase of ["idle", "available", "downloading", "failed"] as const) {
+    assert.equal(updateCardModel(phase, "0.4.1", null, "zh-CN", false, true).note,
+      phase === "failed" ? "下载失败，请重试" : "", `${phase}: stopFailed must not add a note`);
   }
 });
 
@@ -322,6 +390,7 @@ function makeSetupHarness(opts?: {
   const logs: string[] = [];
   /** [W41] Every card model pushed to the renderer, in order. */
   const cards: UpdateCardModel[] = [];
+  /** Issue #2546 small issue 3: onDrainBlocked now receives the REASON. */
   const drainBlockedMessages: string[] = [];
   const drainDismissedEvents: number[] = [];
   /** [W45] Every progress step the manual check narrated, in order. */
@@ -665,13 +734,11 @@ test("flow (W41): clicking ready runs the drain gate, stops the stack, installs 
 });
 
 test("flow (W41): a second click on a ready card never jumps ahead of the stop in flight", async () => {
-  // F12. The drain gate reads the stack facts at click time, and main.ts's
-  // stopStack clears the handle on entry — so once the stop begins, a later
-  // click reads "nothing running", passes the gate and starts a second stop,
-  // which finds nothing left to stop and resolves at once. That installs
-  // while the first stop is still tearing the backend down. The fake below
-  // mirrors main.ts exactly (handle cleared on entry, stop flag raised for
-  // the duration) and holds the stop open to keep that window open.
+  // F12. The drain gate reads the stack facts at click time. The fake below
+  // mirrors main.ts exactly: the stop flag is raised for the duration, and
+  // (review F1) the handle is cleared only once the stop RESOLVED. A later
+  // click therefore reads "stopping" — blocked, never a second stop — and
+  // holds the stop open to keep that window open.
   let stack: { stop: () => Promise<void> } | null = null;
   let stopInFlight = false;
   let finishStop: () => void = () => {};
@@ -682,10 +749,13 @@ test("flow (W41): a second click on a ready card never jumps ahead of the stop i
     stackFacts: () => ({ hasHandle: stack !== null, stopInFlight }),
     stopStack: async () => {
       const s = stack;
-      if (!s) return; // the second call: nothing left to stop
-      stack = null;
+      if (!s) return;
       stopInFlight = true;
-      try { stopCalls++; await s.stop(); } finally { stopInFlight = false; }
+      try {
+        stopCalls++;
+        await s.stop();
+        if (stack === s) stack = null; // main.ts (F1): only after success
+      } finally { stopInFlight = false; }
     },
   });
   h.fire("update-available", { version: "0.3.1" });
@@ -697,11 +767,12 @@ test("flow (W41): a second click on a ready card never jumps ahead of the stop i
   h.clickDrainRetry(); // "stop and install": the stop starts and stays in flight
   assert.equal(stopCalls, 1, "the stop starts with the retry click");
   assert.equal(h.card.busy, true, "the card is busy from the moment the stop starts");
-  h.clickCard(); // reads "nothing running" now — must not start a second stop
+  h.clickCard(); // reads "stopping" now — must not start a second stop
   h.clickCard();
   await flush(2);
   assert.equal(stopCalls, 1, "the backend is stopped once, not once per click");
   assert.equal(h.updater.installs.length, 0, "nothing installs while the stop is in flight");
+  assert.equal(h.drainBlockedMessages.length, 3, "the clicks during the stop are turned away by the gate");
   finishStop();
   await flush(3);
   assert.equal(h.updater.installs.length, 1, "the install happens once, after the stop resolves");
@@ -732,13 +803,120 @@ test("flow (W52): a stop that fails puts the ready card back, and the install ca
   await flush(2);
   assert.equal(h.updater.installs.length, 0, "nothing installs when the stop failed");
   assert.equal(h.card.busy, false, "the card is no longer busy after a failed stop");
+  assert.equal(h.card.note, "停止后端失败，更新尚未安装，请重试", "the card says why nothing installed");
+  assert.equal(h.card.failed, false, "the download is still fine — no red failure title");
+  assert.equal(h.card.actionLabel, "重启并安装", "the card still offers the retry");
   assert.match(h.logs.join("\n"), /update install aborted/, "the failure is written to the log");
   h.clickCard(); // the gate blocks again, since the backend is still running
+  assert.equal(h.card.note, "", "clicking again clears the stale failure note");
   assert.equal(h.drainBlockedMessages.length, 2, "the card answers a click again");
   h.clickDrainRetry(); // the second attempt stops the backend and installs
   await flush(3);
   assert.equal(attempts, 2, "a click after the failure starts a new attempt");
   assert.equal(h.updater.installs.length, 1, "the retried install happens once");
+});
+
+test("flow (review F1): a failed stop keeps the handle, so the retry click is still gated", async () => {
+  // The fake mirrors the fixed main.ts stopStack exactly: the stop flag is
+  // raised for the duration, and the handle is cleared only once stop()
+  // resolved. The first stop REJECTS, so the handle must still be there when
+  // the user clicks again — the gate answers "running" again instead of
+  // letting a second stop resolve at once and install over a live backend.
+  let stack: { stop: () => Promise<void> } | null = {
+    stop: async () => { throw new Error("the backend would not stop"); },
+  };
+  let stopInFlight = false;
+  let attempts = 0;
+  const h = makeSetupHarness({
+    stackFacts: () => ({ hasHandle: stack !== null, stopInFlight }),
+    stopStack: async () => {
+      const s = stack;
+      if (!s) return;
+      stopInFlight = true;
+      try {
+        attempts++;
+        await s.stop();
+        if (stack === s) stack = null;
+      } finally { stopInFlight = false; }
+    },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks: the backend is running
+  assert.equal(h.drainBlockedMessages.length, 1);
+  h.clickDrainRetry(); // stop fails
+  await flush(2);
+  assert.equal(attempts, 1);
+  assert.equal(h.updater.installs.length, 0, "nothing installs when the stop failed");
+  assert.ok(stack !== null, "the handle survives a failed stop");
+  assert.equal(h.card.busy, false);
+  assert.equal(h.card.note, "停止后端失败，更新尚未安装，请重试");
+  h.clickCard(); // gate blocks AGAIN — the handle is still there
+  assert.equal(h.drainBlockedMessages.length, 2, "a retry click is turned away by the drain gate, not installed over");
+  assert.equal(attempts, 1, "the gate did not start a second stop");
+  // Second attempt succeeds: the handle clears after the stop resolved and
+  // the install goes through.
+  stack = { stop: async () => {} };
+  h.clickDrainRetry();
+  await flush(3);
+  assert.equal(attempts, 2);
+  assert.equal(stack, null, "the handle clears once the stop succeeded");
+  assert.equal(h.updater.installs.length, 1, "the retried install happens once");
+});
+
+test("flow (small issue 2): the stop-failure note follows the language and goes away on dismiss", async () => {
+  const h = makeSetupHarness({
+    stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
+    stopStack: async () => { throw new Error("the backend would not stop"); },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks
+  h.clickDrainRetry(); // the stop fails
+  await flush(2);
+  assert.equal(h.card.note, "停止后端失败，更新尚未安装，请重试");
+  h.switchLocale("en");
+  assert.equal(h.card.note, "Could not stop the backend, so the update was not installed. Please try again.",
+    "a repaint carries the note in the new language");
+  assert.equal(h.card.title, "Update downloaded");
+  h.clickCardClose();
+  assert.equal(h.card.visible, false);
+  // A new offer of the same (dismissed) version is a fresh card again — no
+  // stale note from the previous episode survives the dismiss.
+  h.updater.reportOnCheck("0.3.1");
+  await h.checkNow();
+  assert.ok(h.card.visible, "the manual check re-offers the dismissed version");
+  assert.equal(h.card.note, "", "dismissing clears the stop-failure note");
+});
+
+test("flow (review F2): a stop-failure note does not carry over onto a newly offered version", async () => {
+  // Version X's stop failed, leaving the note on X's ready card. The feed then
+  // offers Y. Y's card has never had a stop attempted — its ready card must
+  // not say "Could not stop the backend".
+  const h = makeSetupHarness({
+    locale: "en",
+    stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
+    stopStack: async () => { throw new Error("the backend would not stop"); },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks
+  h.clickDrainRetry(); // the stop fails
+  await flush(2);
+  assert.equal(h.card.version, "0.3.1");
+  assert.match(h.card.note, /Could not stop the backend/u);
+  // A newer version arrives and is offered.
+  h.fire("update-available", { version: "0.3.2" });
+  assert.equal(h.card.version, "0.3.2");
+  assert.equal(h.card.note, "", "the new offer's available card carries no stale note");
+  h.clickCard(); // download Y
+  h.fire("update-downloaded");
+  assert.equal(h.card.version, "0.3.2");
+  assert.equal(h.card.note, "", "Y's ready card has no stop-failure note");
+  assert.equal(h.card.failed, false);
 });
 
 test("flow (W19): a failed stop drops the pending install, so the periodic check is not answered as busy", async () => {
@@ -1038,6 +1216,7 @@ test("flow: running stack blocks install at the drain gate", async () => {
   assert.equal(h.updater.installs.length, 0, "install must NOT run over a live stack");
   assert.equal(h.stopCalls, 0);
   assert.equal(h.drainBlockedMessages.length, 1, "the drain dialog is offered");
+  assert.equal(h.drainBlockedMessages[0], "stack-running", "the dialog is handed the reason, not a pre-rendered sentence");
   assert.equal(h.card.actionLabel, "重启并安装", "card stays ready — the user can retry");
 });
 

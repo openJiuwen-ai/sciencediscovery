@@ -1569,6 +1569,13 @@ export const EN: Text = {
       update: {
         action: "Check for updates",
         checking: "Checking…",
+        // Step-by-step narration while a check runs (W45), mirroring the
+        // requests the shell really sends; before the first step is reported
+        // the connecting sentence is the honest default.
+        stepWaiting: "Connecting to the update server…",
+        stepResolveRelease: "Fetching the list of published releases…",
+        stepFetchManifest: "Reading the update manifest latest.yml…",
+        stepFetchArtifact: "Fetching the installer details…",
         // Without the desktop app (settings opened in a browser) the line is
         // only this one sentence.
         unavailable: "The desktop app is not connected, so there is nothing to check with",

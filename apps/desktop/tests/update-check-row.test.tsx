@@ -190,10 +190,11 @@ test("D2 place 2: a result is withdrawn a few seconds after it is shown", async 
   assert.equal(text.includes("已是最新版本"), false, `the result must be withdrawn after a few seconds, got: ${text}`);
 });
 
-test("D2 place 2: a running check says only that it is checking", async (context) => {
-  // While the check runs, the button reads 检查中… and nothing else narrates.
-  // The step-by-step sentences (fetching the list of releases…, reading the
-  // manifest…) were removed from the row in the confirmed design.
+test("D2 place 2: a running check narrates the step it is on, the button says 检查中…", async (context) => {
+  // While the check runs, the step sentence under the card names what the
+  // shell is doing (restored by the three small issues agreed on issue #2546:
+  // the confirmed design had removed the narration, owner asked for it back),
+  // the button reads 检查中… once and cannot be pressed again.
   context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   withBridge({
     checkNow: async () => null,
@@ -206,14 +207,82 @@ test("D2 place 2: a running check says only that it is checking", async (context
   await act(async () => { context.mock.timers.tick(500); });
 
   const text = textOf(renderer.toJSON());
-  // The sentences themselves are gone from the dictionary, so they are written
-  // out here: whatever the shell reports as its step, none of it may appear.
-  for (const step of ["正在获取发布版本列表", "正在读取", "正在检查"]) {
-    assert.equal(text.includes(step), false, `a step sentence (${step}) is still narrated, got: ${text}`);
-  }
+  assert.ok(text.includes(t.stepFetchManifest), `the running step is not narrated, got: ${text}`);
   assert.equal(text.split(t.checking).length - 1, 1, "检查中… appears exactly once, on the button");
   const [running] = actionButtons(renderer);
   assert.equal(running.props.disabled, true, "the button cannot be pressed again while the check runs");
+  // The step sentence is a neutral (grey-dot) outcome line under the card.
+  const line = renderer.root.findAllByProps({ role: "status" })[0];
+  assert.ok(line, "the step sentence needs the outcome line under the card");
+  assert.ok(String(line.props.className).includes("is-neutral"), `the step line must be neutral, got: ${String(line.props.className)}`);
+  assert.equal(line.findAllByProps({ className: "about-update-sign" })[0].children.join(""), "",
+    "the step line carries the empty mark the grey dot is drawn on");
+});
+
+test("W45: the step sentence follows the shell's progress while the check runs", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const steps = ["waiting", "resolve-release", "fetch-manifest"] as const;
+  let reads = 0;
+  withBridge({
+    checkNow: async () => null,
+    checkResult: async () => null,
+    checkProgress: async () => steps[Math.min(reads++, steps.length - 1)],
+  });
+  const renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
+  const [button] = actionButtons(renderer);
+  await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+  const seen: string[] = [];
+  for (let i = 0; i < steps.length; i += 1) {
+    await act(async () => { context.mock.timers.tick(500); });
+    seen.push(textOf(renderer.toJSON()));
+  }
+  assert.ok(seen[0].includes(t.stepWaiting), `first poll should narrate waiting, got: ${seen[0]}`);
+  assert.ok(seen[1].includes(t.stepResolveRelease), `second poll should narrate resolving the release list, got: ${seen[1]}`);
+  assert.ok(seen[2].includes(t.stepFetchManifest), `third poll should narrate reading the manifest, got: ${seen[2]}`);
+  assert.equal(seen[2].includes(t.stepResolveRelease), false, "the previous step must be replaced, not kept alongside");
+});
+
+test("W45: a null step (nothing reported yet) shows the connecting sentence", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  withBridge({ checkNow: async () => null, checkResult: async () => null, checkProgress: async () => null });
+  const renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
+  const [button] = actionButtons(renderer);
+  await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+  await act(async () => { context.mock.timers.tick(500); });
+  const text = textOf(renderer.toJSON());
+  assert.ok(text.includes(t.stepWaiting), `a null step must fall back to the connecting sentence, got: ${text}`);
+});
+
+test("W45: an old shell without checkProgress shows only 检查中…, no step line", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  withBridge({ checkNow: async () => null, checkResult: async () => null, checkProgress: undefined });
+  const renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
+  const [button] = actionButtons(renderer);
+  await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+  await act(async () => { context.mock.timers.tick(500); });
+  const text = textOf(renderer.toJSON());
+  assert.equal(text.split(t.checking).length - 1, 1, "检查中… is the only running text");
+  assert.equal(renderer.root.findAllByProps({ role: "status" }).length, 0,
+    "without a progress channel there is no step line to draw");
+  for (const sentence of [t.stepWaiting, t.stepResolveRelease, t.stepFetchManifest, t.stepFetchArtifact]) {
+    assert.equal(text.includes(sentence), false, `an old shell must not narrate steps: ${sentence}`);
+  }
+});
+
+test("W45: the four step sentences exist in both dictionaries and English has no Chinese", () => {
+  for (const key of ["stepWaiting", "stepResolveRelease", "stepFetchManifest", "stepFetchArtifact"] as const) {
+    const zh = TEXT.settings.about.update[key];
+    const en = EN.settings.about.update[key];
+    assert.ok(zh.length > 0, `${key} missing in zh`);
+    assert.ok(en.length > 0, `${key} missing in en`);
+    assert.equal(/[\u4e00-\u9fff]/u.test(en), false, `${key} English sentence contains Chinese: ${en}`);
+    assert.ok(/[\u4e00-\u9fff]/u.test(zh), `${key} zh sentence should be Chinese: ${zh}`);
+  }
+  // The four Chinese sentences are distinct, and the fallback equals the
+  // waiting sentence.
+  const zhSteps = new Set(["stepWaiting", "stepResolveRelease", "stepFetchManifest", "stepFetchArtifact"]
+    .map((k) => TEXT.settings.about.update[k as keyof typeof TEXT.settings.about.update] as string));
+  assert.equal(zhSteps.size, 4, "the four step sentences must differ");
 });
 
 test("D2 place 2: each outcome carries its mark — a tick for good news, a dot for everything else", async () => {
@@ -420,9 +489,8 @@ test("W42: a verdict that never arrives times out instead of spinning forever", 
 
 test("W45: a shell without the progress channel still offers the button", async () => {
   // An older shell (or a downgrade) has checkNow/checkResult but no
-  // checkProgress. The row no longer reads the step at all (design D2 place 2
-  // removed the step-by-step sentences), so the two methods are all it needs
-  // and the button must still work.
+  // checkProgress. The row narrates nothing then (covered above), but the
+  // two methods are all it needs and the button must still work.
   withBridge({ checkNow: async () => ({ kind: "up-to-date", current: "0.4.2" }), checkResult: async () => null, checkProgress: undefined });
   const html = renderToStaticMarkup(React.createElement(UpdateCheckRow, { version: VERSION }));
   assert.ok(html.includes("secondary-button"), "a two-method bridge must still get a working row");
@@ -432,10 +500,8 @@ test("W48: a broken progress channel does not turn a successful check into a net
   // The step is a nicety: it names what the probe is doing while it runs. The
   // verdict is the answer. Reading both in one guarded block let a failure in
   // the first abort the second, and a check that succeeded was then reported
-  // as a network problem the user does not have.
-  // The row no longer reads the step, so this can no longer happen by that
-  // route; the case stays as a guard on the outcome, with a shell whose
-  // progress channel throws.
+  // as a network problem the user does not have. The progress read therefore
+  // has its own try/catch and never stops the verdict read.
   context.mock.timers.enable({ apis: ["setTimeout"] });
   let verdictReads = 0;
   withBridge({

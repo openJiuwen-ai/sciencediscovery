@@ -1,7 +1,99 @@
+diff --git a/out/targets/nsis/NsisTarget.js b/out/targets/nsis/NsisTarget.js
+index 92cac56..e572d5d 100644
+--- a/out/targets/nsis/NsisTarget.js
++++ b/out/targets/nsis/NsisTarget.js
+@@ -551,6 +551,19 @@ class NsisTarget extends core_1.Target {
+             // fix for an issue caused by virus scanners, locking the file during write
+             // https://github.com/electron-userland/electron-builder/issues/5005
+             await ensureNotBusy(commands["OutFile"].replace(/"/g, ""));
++            // [local patch] the same scanner-lock window hits the *embedded* uninstaller:
++            // phase 1 WriteUninstaller -> signIf -> phase 2 `File "/oname=..."` reads it
++            // back within milliseconds. ensureNotBusy above only guards OutFile, and the
++            // macOS branch's exists() retry loop has no Windows counterpart, so a scanner
++            // touching the fresh uninstaller makes makensis fail with
++            //   File: failed opening file "...__uninstaller.exe"
++            // https://github.com/electron-userland/electron-builder/issues/5005
++            {
++                const uninstallerOut = defines.UNINSTALLER_OUT_FILE;
++                if (uninstallerOut != null) {
++                    await ensureNotBusy(String(uninstallerOut).replace(/"/g, ""));
++                }
++            }
+         }
+         const makensis = await (0, windows_1.getMakeNsisPath)((_a = this.packager.config.toolsets) === null || _a === void 0 ? void 0 : _a.nsis, this.options.customNsisBinary);
+         const { stdout, stderr } = await (0, builder_util_1.spawnAndWriteWithOutput)(makensis.path, args, script, {
+diff --git a/templates/nsis/assistedInstaller.nsh b/templates/nsis/assistedInstaller.nsh
+index b7f4752..f8bee7c 100644
+--- a/templates/nsis/assistedInstaller.nsh
++++ b/templates/nsis/assistedInstaller.nsh
+@@ -16,6 +16,7 @@
+   !endif
+ 
+   !ifndef INSTALL_MODE_PER_ALL_USERS
++    !insertmacro skipPageIfUpdated
+     !insertmacro PAGE_INSTALL_MODE
+   !endif
+ 
+@@ -31,9 +32,20 @@
+ 
+     # sanitize the MUI_PAGE_DIRECTORY result to make sure it has a application name sub-folder
+     Function instFilesPre
+-      ${StrContains} $0 "${APP_FILENAME}" $INSTDIR
+-      ${If} $0 == ""
+-        StrCpy $INSTDIR "$INSTDIR\${APP_FILENAME}"
++      # [local patch] an update keeps the directory of the previous install
++      # verbatim. Stock appends APP_FILENAME whenever $INSTDIR does not
++      # contain it; that holds for a first interactive install (the directory
++      # page picked a bare root), but an update takes $INSTDIR from the
++      # registry InstallLocation / the /D= switch, and a root without the
++      # product name in it would move one level deeper (root\ScienceDiscovery),
++      # miss the same-root inplace gate in installSection.nsh (registry !=
++      # $INSTDIR) and run the old-uninstaller handshake instead of the
++      # in-place update.
++      ${IfNot} ${isUpdated}
++        ${StrContains} $0 "${APP_FILENAME}" $INSTDIR
++        ${If} $0 == ""
++          StrCpy $INSTDIR "$INSTDIR\${APP_FILENAME}"
++        ${endIf}
+       ${endIf}
+     FunctionEnd
+   !endif
+@@ -60,6 +72,7 @@
+       !define MUI_FINISHPAGE_RUN
+       !define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"
+     !endif
++    !insertmacro skipPageIfUpdated
+     !insertmacro MUI_PAGE_FINISH
+   !endif
+ !else
+diff --git a/templates/nsis/common.nsh b/templates/nsis/common.nsh
+index 5050279..d97e00f 100644
+--- a/templates/nsis/common.nsh
++++ b/templates/nsis/common.nsh
+@@ -120,8 +120,17 @@ Name "${PRODUCT_NAME}" "${DoubleAmpersand}"
+   !undef UniqueID
+ !macroend
+ 
+-!macro StartApp
++!ifndef BUILD_UNINSTALLER
++  # [local patch] declared ONCE here instead of inside StartApp: the updated
++  # assisted arm in installSection.nsh expands doStartApp a second time, and
++  # the stock `Var /GLOBAL startAppArgs` inside the macro would be declared
++  # twice (makensis: variable "startAppArgs" already declared). Not visible to
++  # the uninstaller build (BUILD_UNINSTALLER), where nothing references it and
++  # -WX turns warning 6001 (never referenced) into an error.
+   Var /GLOBAL startAppArgs
++!endif
++
++!macro StartApp
+   ${if} ${isUpdated}
+     StrCpy $startAppArgs "--updated"
+   ${else}
 diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
+index f5470bf..51c7976 100644
 --- a/templates/nsis/include/extractAppPackage.nsh
 +++ b/templates/nsis/include/extractAppPackage.nsh
-@@ -6,12 +6,49 @@
+@@ -6,13 +6,50 @@
    Var /GLOBAL packageArch
    
    !insertmacro identify_package
@@ -51,6 +143,7 @@ diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/inclu
 +  !endif
    !insertmacro custom_files_post_decompression
  !macroend
+ 
 @@ -90,6 +127,25 @@
  !macroend
  
@@ -78,7 +171,7 @@ diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/inclu
    CreateDirectory "$PLUGINSDIR\7z-out"
    ClearErrors
 diff --git a/templates/nsis/installSection.nsh b/templates/nsis/installSection.nsh
-index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..8d7408b1171a5c9ab3acc6945ebf7ab07d225082 100644
+index 053772f..327109a 100644
 --- a/templates/nsis/installSection.nsh
 +++ b/templates/nsis/installSection.nsh
 @@ -3,11 +3,113 @@
@@ -301,25 +394,16 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..8d7408b1171a5c9ab3acc6945ebf7ab0
  !insertmacro registryAddInstallInfo
  !insertmacro addStartMenuLink $keepShortcuts
  !insertmacro addDesktopLink $keepShortcuts
-diff --git a/out/targets/nsis/NsisTarget.js b/out/targets/nsis/NsisTarget.js
-index 92cac56..e572d5d 100644
-@@ -551,6 +551,19 @@
-             // fix for an issue caused by virus scanners, locking the file during write
-             // https://github.com/electron-userland/electron-builder/issues/5005
-             await ensureNotBusy(commands["OutFile"].replace(/"/g, ""));
-+            // [local patch] the same scanner-lock window hits the *embedded* uninstaller:
-+            // phase 1 WriteUninstaller -> signIf -> phase 2 `File "/oname=..."` reads it
-+            // back within milliseconds. ensureNotBusy above only guards OutFile, and the
-+            // macOS branch's exists() retry loop has no Windows counterpart, so a scanner
-+            // touching the fresh uninstaller makes makensis fail with
-+            //   File: failed opening file "...__uninstaller.exe"
-+            // https://github.com/electron-userland/electron-builder/issues/5005
-+            {
-+                const uninstallerOut = defines.UNINSTALLER_OUT_FILE;
-+                if (uninstallerOut != null) {
-+                    await ensureNotBusy(String(uninstallerOut).replace(/"/g, ""));
-+                }
-+            }
-         }
-         const makensis = await (0, windows_1.getMakeNsisPath)((_a = this.packager.config.toolsets) === null || _a === void 0 ? void 0 : _a.nsis, this.options.customNsisBinary);
-         const { stdout, stderr } = await (0, builder_util_1.spawnAndWriteWithOutput)(makensis.path, args, script, {
+@@ -106,5 +286,12 @@ ${endIf}
+   ${if} ${isForceRun}
+   ${andIf} ${Silent}
+     !insertmacro doStartApp
++  ${elseif} ${isForceRun}
++  ${andIf} ${isUpdated}
++    # [local patch] updated assisted (non-silent) upgrade: the finish page is
++    # skipped on ${isUpdated} (assistedInstaller.nsh), so this is the only
++    # place left to bring the app back after the install — the silent branch
++    # above never runs for a visible upgrade.
++    !insertmacro doStartApp
+   ${endIf}
+ !endif

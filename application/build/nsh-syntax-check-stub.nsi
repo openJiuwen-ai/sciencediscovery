@@ -118,6 +118,36 @@ Var launchLink
 !include "${SD_NSI_TEMPLATES}\include\StdUtils.nsh"
 !include "${SD_NSI_TEMPLATES}\include\StrContains.nsh"
 
+; The second flag the patched templates test: electron-builder's NsisTarget.js
+; emits it via scriptGenerator.flags([...]) for every real build, before the
+; templates are included. The stub has no generator, so it mirrors the shape
+; here — otherwise ${isForceRun} references an undefined symbol in the stub
+; only (a false syntax failure).
+; Keep in sync with NsisTarget.js: `scriptGenerator.flags([...])`.
+!macro _isForceRun _a _b _t _f
+  ${StdUtils.TestParameter} $R9 "force-run"
+  StrCmp "$R9" "true" `${_t}` `${_f}`
+!macroend
+!define isForceRun `"" isForceRun ""`
+
+; common.nsh (app-builder-lib templates, included by installer.nsi BEFORE
+; assistedInstaller.nsh) defines skipPageIfUpdated. installer.nsh's
+; customFinishPage expands it, so the stub mirrors its shape here; the stub
+; does not include common.nsh (it pulls in the whole stock script header).
+; Keep in sync with app-builder-lib templates/nsis/common.nsh: skipPageIfUpdated.
+!macro skipPageIfUpdated
+  !define UniqueID ${__LINE__}
+
+  Function skipPageIfUpdated_${UniqueID}
+    ${if} ${isUpdated}
+      Abort
+    ${endif}
+  FunctionEnd
+
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE skipPageIfUpdated_${UniqueID}
+  !undef UniqueID
+!macroend
+
 ; The file under test — next to this stub, so the script-dir lookup finds it.
 !include "installer.nsh"
 
