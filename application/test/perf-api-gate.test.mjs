@@ -16,6 +16,10 @@
 //   7. hang-only     — a CI machine with no baseline judges the hang layer and
 //                      reports "no baseline for this machine" instead of
 //                      failing on a regression line it cannot mean
+//   8. misordered    — an api pair inverted past the jitter line is counted in
+//                      the summary, printed MISORDERED / MIS, fails the run
+//                      (exit 1), and the ledger refuses the inverted span
+//                      instead of letting it cancel to a zero residual
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -23,6 +27,12 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from "no
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  parsePerfTimeline,
+  firstChatAccounting,
+  LEDGER_OUT_OF_ORDER_JITTER_MS,
+} from "../scripts/lib/parse-perf-timeline.mjs";
+import { accountingVerdict, OUT_OF_ORDER_JITTER_MS } from "../scripts/lib/perf-verdict.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
 const SCRIPT = join(here, "scripts", "perf-api-gate.mjs");
@@ -38,8 +48,34 @@ function tmpLog(text, name = "api.log") {
   const dir = mkdtempSync(join(tmpdir(), "perf-api-gate-test."));
   const path = join(dir, name);
   writeFileSync(path, text);
-  return { dir, path, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  // [SD-PERF-⑤] ⑤'s headline is first-chat-app = window − the model segment
+  // overlapping it, and `[model-sse-summary]` lives in a SEPARATE log (serve.log
+  // on Linux — the gateway's console.info inherited through the supervisor).
+  // Every COMPLETE-derived fixture therefore ships with one record covering
+  // 12:07:58.400 → 12:08:01.400 (3000ms, inside the 11900ms window), and the
+  // gate is invoked with --model-log. Without it the gate honestly refuses ⑤
+  // as no-model-record (exit 1) — the right verdict for a log without the
+  // record, and the wrong fixture for a healthy first chat.
+  const modelPath = join(dir, "serve.log");
+  writeFileSync(modelPath, `[model-sse-summary] ${JSON.stringify({
+    requestId: "fixture-model",
+    endpoint: "http://127.0.0.1:16228/v1/chat/completions",
+    protocol: "openai-chat-completions",
+    model: "sd-mock",
+    attempts: 1,
+    retries: 0,
+    httpStatus: 200,
+    startedAt: "2026-11-24T12:07:58.400Z",
+    completedAt: "2026-11-24T12:08:01.400Z",
+    elapsedMs: 3000,
+    timeToFirstByteMs: 3000,
+    purpose: "task",
+  })}\n`);
+  return { dir, path, modelPath, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
+
+/** argv for a healthily-measured window: the api log + its model record log. */
+const withModel = (log) => [log.path, "--model-log", log.modelPath];
 
 // --- fixtures ---------------------------------------------------------------
 // Mirrors the real shape services/api writes to <dataDir>/logs/api.log: all
@@ -81,6 +117,59 @@ const NO_RUN_END = COMPLETE.split("\n")
   .filter((l) => !l.includes("first-chat-run-end"))
   .join("\n") + "\n";
 
+// A run that ENDED WITHOUT ANSWERING — the user cancelled it, or the model
+// returned a 502. It reached a terminal mark (so it has a real window and a
+// real `first-chat-e2e` row) but carries NO recording-done pair, because in
+// jiuwenswarm-model-gateway.ts that pair's enter rides `record()`, which only
+// runs on the success path.
+//
+// This is the shape that made the gate unreadable on a real machine: the v2
+// field log holds a cancelled run (36160ms), a failed one (25686ms) and one
+// that answered (7527ms). Judging all three scored the two unanswered ones as
+// HANG on their missing recording-done, so the gate exited 1 while the log
+// contained a perfectly good first chat — and the red said "a segment hung"
+// about a user pressing cancel.
+const ENDED_UNANSWERED = COMPLETE.split("\n")
+  .filter((l) => !l.includes("component=recording-done"))
+  .join("\n") + "\n";
+
+// A HALF pair — recording-done's enter landed, its done did not. This is NOT
+// the cancelled shape: the enter's presence proves record() ran, and the
+// gateway only writes the done after setting `recordingEntered` (both the
+// `finally` at record() and the catch's backfill are gated on it). So one
+// half exists and the other is a lost write or a broken pair, which is a real
+// defect — it must be judged, never laundered into the exemption.
+//
+// The shape is reachable even though the done sits in a `finally`:
+// operational-logging wraps every write in try/catch and drops the line on
+// failure (full disk, permission error, rotation race past
+// SCIENCE_AGENT_LOG_MAX_BYTES) while the surrounding lines land normally.
+const HALF_PAIR = COMPLETE.split("\n")
+  .filter((l) => !l.includes("component=recording-done phase=done"))
+  .join("\n") + "\n";
+
+// The mirror: the done landed and the enter did not. Same defect class, and
+// the parser cannot pair a done without a from — it reports the missing `from`
+// event by name, which is the row the gate must hang on.
+const ORPHAN_DONE = COMPLETE.split("\n")
+  .filter((l) => !l.includes("component=recording-done phase=enter"))
+  .join("\n") + "\n";
+
+// Three runs in one log, in the order a real machine produces them: cancelled,
+// failed, then the one that answered. The third is COMPLETE verbatim, so this
+// fixture is the field shape rather than an approximation of it.
+const THREE_RUNS = [
+  // run 1 — user cancelled at 12:00:36. The window closes; no answer.
+  ENDED_UNANSWERED.split("\n").filter(Boolean)
+    .map((l) => l.replace("2026-11-24T12:07:", "2026-11-24T12:00:").replace("2026-11-24T12:08:", "2026-11-24T12:01:")),
+  // run 2 — model 502, same shape.
+  ENDED_UNANSWERED.split("\n").filter(Boolean)
+    .map((l) => l.replace("2026-11-24T12:07:", "2026-11-24T12:02:").replace("2026-11-24T12:08:", "2026-11-24T12:03:")),
+  // run 3 — the one that answered.
+  COMPLETE.split("\n").filter(Boolean)
+    .map((l) => l.replace("2026-11-24T12:07:", "2026-11-24T12:07:").replace("2026-11-24T12:08:", "2026-11-24T12:08:")),
+].flat().join("\n") + "\n";
+
 // A launch-only log: shell/stack lines, no chat at all. There is no window to
 // judge, and the gate must say so rather than fabricate one.
 const LAUNCH_ONLY = [
@@ -93,15 +182,26 @@ const LAUNCH_ONLY = [
 test("a complete api-only window judges the api components and reconciles", () => {
   const log = tmpLog(COMPLETE);
   try {
-    const res = run([log.path, "--json"]);
+    const res = run([...withModel(log), "--json"]);
     assert.equal(res.status, 0, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
     const doc = JSON.parse(res.stdout);
     assert.equal(doc.sessions.length, 1);
     const s = doc.sessions[0];
-    // The nine api-domain components, including the e2e window row.
-    assert.equal(s.rows.length, 9);
+    // The twelve api-domain components: eight segments, the e2e window, the
+    // derived first-chat-app row, and (⑤b) the two later-chat rows. This log
+    // holds ONE message, so the later-chat rows report not applicable — a
+    // different fact from an exemption, and counted apart from `skipped`.
+    assert.equal(s.rows.length, 12);
     assert.ok(s.rows.some((r) => r.component === "first-chat-e2e"));
-    assert.ok(s.rows.every((r) => r.verdict === "ok"), `rows: ${JSON.stringify(s.rows)}`);
+    const judged = s.rows.filter((r) => !r.notApplicable);
+    assert.equal(judged.length, 10, "the ten first-chat rows");
+    assert.ok(judged.every((r) => r.verdict === "ok"), `rows: ${JSON.stringify(s.rows)}`);
+    const later = s.rows.filter((r) => r.component.startsWith("later-chat"));
+    assert.equal(later.length, 2);
+    assert.ok(later.every((r) => r.verdict === "skipped" && r.notApplicable === true));
+    assert.ok(later.every((r) => /no second run-enqueue-enter/.test(r.note)), `notes: ${JSON.stringify(later.map((r) => r.note))}`);
+    assert.equal(s.summary.skipped, 0, "a not-applicable row is not an exemption");
+    assert.equal(s.summary.notApplicable, 2);
     // No shell/stack component may appear: Linux has no desktop shell, and a
     // row for a pair this platform never had would be a fabricated judgement.
     assert.ok(
@@ -169,7 +269,7 @@ test("a non-zero residual is escalated to the exit code, not just printed", asyn
   // And the gate's own escalation rule: any accounting failure means exit 1.
   const log = tmpLog(COMPLETE);
   try {
-    const res = run([log.path, "--json"]);
+    const res = run([...withModel(log), "--json"]);
     const doc = JSON.parse(res.stdout);
     // On an honest log there is nothing to fail, so the run is green — the
     // escalation path is the one above, asserted through the shared verdict.
@@ -214,7 +314,7 @@ test("SD_PERF_JSON_DIR gets perf-5-first-chat-linux.json, and nothing else", () 
   const log = tmpLog(COMPLETE);
   try {
     const jsonDir = join(log.dir, "perf-metrics");
-    const res = run([log.path], { SD_PERF_JSON_DIR: jsonDir, SD_PERF_MACHINE: "linux-x64" });
+    const res = run(withModel(log), { SD_PERF_JSON_DIR: jsonDir, SD_PERF_MACHINE: "linux-x64" });
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const out = join(jsonDir, "perf-5-first-chat-linux.json");
     assert.ok(existsSync(out), "the contracted file name was not written");
@@ -240,7 +340,7 @@ test("hang-only judges the hang layer and says it has no baseline", () => {
   );
   const log = tmpLog(overHang);
   try {
-    const res = run([log.path, "--json", "--hang-only"]);
+    const res = run([...withModel(log), "--json", "--hang-only"]);
     assert.equal(res.status, 1, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
     const doc = JSON.parse(res.stdout);
     assert.equal(doc.mode, "hang-only");
@@ -255,12 +355,13 @@ test("hang-only judges the hang layer and says it has no baseline", () => {
   // only meaningful on the machine the baselines were measured on.
   const log2 = tmpLog(COMPLETE);
   try {
-    const res = run([log2.path, "--json", "--hang-only"]);
+    const res = run([...withModel(log2), "--json", "--hang-only"]);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const doc = JSON.parse(res.stdout);
     assert.equal(doc.mode, "hang-only");
     const rows = doc.sessions[0].rows;
-    assert.ok(rows.every((r) => r.verdict === "ok"));
+    // Every row that applied is ok; the later-chat pair did not (one message).
+    assert.ok(rows.filter((r) => !r.notApplicable).every((r) => r.verdict === "ok"));
     assert.ok(rows.some((r) => r.note === "no baseline for this machine"));
     // No regression verdict may be produced in this mode.
     assert.ok(!rows.some((r) => r.verdict === "regression"));
@@ -387,4 +488,505 @@ test("a missing path is a usage error, not a verdict", () => {
   const res = run([]);
   assert.equal(res.status, 2);
   assert.match(res.stderr, /missing <api\.log> path/);
+});
+
+// --- 9. an unanswered run is not a timing measurement -----------------------
+// A cancelled or failed run reached a terminal mark, so it HAS a window and a
+// real first-chat-e2e number — but it never answered, so it carries no
+// recording-done pair. Judging it scored that absent pair as HANG and reddened
+// the gate over a user pressing cancel.
+//
+// This asserts the SHAPE of the exemption (skipped, named, duration preserved,
+// no accounting failure). The exit code is NOT asserted here: with no answered
+// window anywhere in the log, exit 3 is the correct answer and test 12 pins
+// it. Asserting 0 here would have demanded a green the gate must not give.
+test("a run that ended without answering is exempt, not a hang", () => {
+  const log = tmpLog(ENDED_UNANSWERED);
+  try {
+    const res = run([...withModel(log), "--json"]);
+    const doc = JSON.parse(res.stdout);
+    const s = doc.sessions[0];
+    assert.equal(s.outcome, "ended-without-answer");
+    // Every row that applied is skipped with the reason named — never ok,
+    // never hang. (The later-chat rows carry their own "no second message"
+    // reason: that is a fact about the run, not the exemption under test.)
+    assert.ok(s.rows.length > 0, "the window must stay visible in the JSON");
+    const exempt = s.rows.filter((r) => !r.notApplicable);
+    assert.ok(
+      exempt.every((r) => r.verdict === "skipped"),
+      `rows: ${JSON.stringify(exempt.map((r) => [r.component, r.verdict]))}`,
+    );
+    assert.ok(
+      exempt.every((r) => /ended without an answer/.test(r.note ?? "")),
+      "an exempt row must say why it was exempt",
+    );
+    // And the exemption count is the exempt rows only — notApplicable is
+    // counted apart, so this number stays a faithful count of exemptions.
+    assert.equal(s.summary.skipped, exempt.length);
+    // The absent recording-done must NOT be read as a hang.
+    assert.equal(s.summary.hang, 0, "an unanswered run's missing pair is not a hang");
+    // The measurement it does carry is preserved, not erased: a reader can
+    // still see how long the cancelled run took.
+    const e2e = s.rows.find((r) => r.component === "first-chat-e2e");
+    assert.equal(e2e.durationMs, 11900);
+    // And it does not enter the accounting verdict either.
+    assert.equal(doc.accounting.failed.length, 0);
+  } finally {
+    log.cleanup();
+  }
+});
+
+// --- 10. the exemption must not become a false green ------------------------
+// The exemption above is NARROW. A run that never reached a terminal mark at
+// all is still the hang this gate exists to catch — exempting it would trade a
+// false red for a false green, which is the worse failure.
+test("a run that never closed is still a hang — the exemption is narrow", () => {
+  const log = tmpLog(NO_RUN_END);
+  try {
+    const res = run([log.path, "--json"]);
+    assert.equal(res.status, 1, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    const doc = JSON.parse(res.stdout);
+    assert.equal(doc.sessions[0].outcome, "never-closed");
+    assert.equal(doc.sessions[0].summary.hang > 0, true);
+  } finally {
+    log.cleanup();
+  }
+});
+
+// --- 11. the field shape: cancelled, failed, then one that answered ---------
+// The v2 log's three runs, in the order a real machine produced them. The gate
+// must report the run that answered and must not be reddened by the two that
+// did not.
+test("three runs — cancelled, failed, answered — the gate reports the answered one", () => {
+  const log = tmpLog(THREE_RUNS);
+  try {
+    const res = run([...withModel(log), "--json"]);
+    assert.equal(res.status, 0, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    const doc = JSON.parse(res.stdout);
+    assert.equal(doc.sessions.length, 3, "each run is its own window");
+    assert.deepEqual(
+      doc.sessions.map((s) => s.outcome),
+      ["ended-without-answer", "ended-without-answer", "answered"],
+    );
+    // Only the answered run is judged.
+    const answered = doc.sessions[2];
+    assert.ok(answered.rows.filter((r) => !r.notApplicable).every((r) => r.verdict === "ok"), `rows: ${JSON.stringify(answered.rows)}`);
+    assert.equal(answered.firstChat.residualMs, 0);
+    // The two unanswered ones stay visible with their real durations.
+    for (const i of [0, 1]) {
+      const e2e = doc.sessions[i].rows.find((r) => r.component === "first-chat-e2e");
+      assert.equal(e2e.verdict, "skipped");
+      assert.equal(typeof e2e.durationMs, "number");
+    }
+    assert.equal(doc.accounting.failed.length, 0);
+  } finally {
+    log.cleanup();
+  }
+});
+
+// --- 12b. the failure names the window the reader sees ----------------------
+// Review F3 on #2584. `judgedWindows` drops the exempt runs, and the accounting
+// failure's `session` used to be its index in THAT list — while the window
+// list and `doc.sessions` number the ORIGINAL one. With two cancelled runs in
+// front, a failure in the third window printed "FAIL window 1".
+test("an accounting failure names the window by its ORIGINAL index, past the exempt runs", () => {
+  // Same shape as THREE_RUNS, minus the model record: the answered run is then
+  // a `no-model-record` failure — the only way to fail the accounting on an
+  // otherwise honest log.
+  const log = tmpLog(THREE_RUNS);
+  try {
+    const res = run([log.path, "--json"]);
+    assert.equal(res.status, 1, "a missing model record on the answered window is a failure");
+    const doc = JSON.parse(res.stdout);
+    assert.equal(doc.sessions.length, 3);
+    assert.deepEqual(doc.accounting.failed.map((f) => f.reason), ["no-model-record"]);
+    // The answered window is the THIRD one. Index 0 would be the filtered
+    // list's numbering — the bug.
+    assert.equal(doc.accounting.failed[0].session, 2,
+      "the failure must point at window 3 (index 2), the one the window list and doc.sessions number that way");
+    // ...and the text report says the same number as the window list prints.
+    const text = run([log.path]);
+    assert.match(text.stdout, /FAIL window 3: /, `stdout:\n${text.stdout}`);
+    assert.ok(!/FAIL window 1: /.test(text.stdout), "the filtered-list index must not leak into the text report");
+  } finally {
+    log.cleanup();
+  }
+});
+
+// --- 13b. an inverted api pair is not a fast measurement --------------------
+// Review F4 on #2584. judgeSession (the desktop gate) already splits an
+// inverted pair on its magnitude; judgeRows did not, so judgeComponent read a
+// NEGATIVE duration as a fast `ok` and the api gate printed it.
+test("an api pair inverted beyond the jitter line is misordered, never a negative ok", () => {
+  // `run-schedule`: its `done` is stamped 10s BEFORE its `enter`, while the
+  // lines keep their file order (the parser pairs on order and detects the
+  // inversion on the clocks).
+  const inverted = COMPLETE.split("\n").map((l) =>
+    l.includes("component=run-schedule phase=done") ? l.replace("12:07:56.700", "12:07:46.600") : l).join("\n");
+  const log = tmpLog(inverted);
+  try {
+    const res = run([...withModel(log), "--json"]);
+    const doc = JSON.parse(res.stdout);
+    const row = doc.sessions[0].rows.find((r) => r.component === "run-schedule");
+    assert.ok(row, `run-schedule row present:\n${JSON.stringify(doc.sessions[0].rows)}`);
+    assert.equal(row.verdict, "misordered", "a 10-second inversion cannot be one window's measurement");
+    assert.equal(row.durationMs, null, "a misordered pair reports no duration — the number would be fiction");
+    assert.match(row.missing, /pair inverted by \d+ms/);
+    assert.ok(!doc.sessions[0].rows.some((r) => r.component === "run-schedule" && r.durationMs < 0),
+      "no negative duration is reported as a measurement");
+    // Review F5 on #2584. The row carried `misordered` but nothing counted
+    // it: the summary said ok=9/hang=0 and the gate exited 0 while the text
+    // report printed HANG for the same row. The desktop gate treats an
+    // inverted pair as a hard failure; this gate must too.
+    assert.equal(doc.sessions[0].summary.misordered, 1, "the summary counts the inverted pair");
+    assert.equal(doc.sessions[0].summary.ok, 9, "the inverted pair is not filed as ok");
+    assert.equal(res.status, 1, "an inverted pair beyond the jitter line fails the run");
+    assert.equal(doc.exitCode, 1);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("a misordered pair prints MISORDERED and MIS, and the accounting names the inverted span", () => {
+  const inverted = COMPLETE.split("\n").map((l) =>
+    l.includes("component=run-schedule phase=done") ? l.replace("12:07:56.700", "12:07:46.600") : l).join("\n");
+  const log = tmpLog(inverted);
+  try {
+    const res = run(withModel(log));
+    const out = res.stdout;
+    assert.equal(res.status, 1);
+    assert.match(out, /window 1\/1 \[first\]: MISORDERED/, "the window verdict names the contradiction");
+    assert.match(out, /misordered 1/, "the window line carries the counter");
+    assert.match(out, /MIS\s+run-schedule\s+missing/, "the row is tagged MIS, not HANG");
+    // The ledger must not vouch for a window whose parts contradict each
+    // other: before this, the inverted segment (−9900ms) and the oversized
+    // idle gap that followed it (+10100ms) cancelled to a residual of 0.
+    assert.match(out, /first-chat window: INCOMPLETE — run-schedule: run-schedule-enter -> run-schedule-done inverted by \d+ms/);
+    assert.match(out, /FAIL window 1: a first-chat span is inverted/, "the failure is worded as an inversion");
+    assert.ok(!out.includes("the first-chat window never closed"), "the window DID close — that wording would be false");
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("the accounting layer refuses an inverted span on its own — it cannot cancel to a zero residual", () => {
+  // Called directly, without the gate: firstChatAccounting feeds six callers
+  // (both gates, the timeline, the real-install report, reconcile-report),
+  // so the fix belongs here rather than in one gate's row loop.
+  const events = parsePerfTimeline(COMPLETE.split("\n").map((l) =>
+    l.includes("component=run-schedule phase=done") ? l.replace("12:07:56.700", "12:07:46.600") : l).join("\n"));
+  const ledger = firstChatAccounting(events);
+  assert.equal(ledger.complete, false, "an inverted span leaves the ledger incomplete");
+  assert.equal(ledger.residualMs, null, "no residual is reported for a ledger that does not reconcile");
+  assert.equal(ledger.sumMs, null);
+  assert.ok(ledger.missing.some((m) => /run-schedule: run-schedule-enter -> run-schedule-done inverted by \d+ms/.test(m)),
+    `the missing list names the inverted span:\n${JSON.stringify(ledger.missing)}`);
+  const runSchedule = ledger.parts.find((p) => p.key === "run-schedule");
+  assert.equal(runSchedule.ms, null, "the inverted part carries no duration — a negative one is not a measurement");
+  const failed = accountingVerdict([{ firstChat: ledger }]);
+  assert.equal(failed[0]?.reason, "misordered", "reported apart from `incomplete`: the window closed");
+});
+
+test("a ledger span inverted within the jitter line still reconciles, signed", () => {
+  // 100ms the other way is concurrent emitters — the row layer calls it
+  // healthy (outOfOrderRow: "measured, not judged") — so the ledger must not
+  // refuse to reconcile the run. The part keeps its RAW signed difference on
+  // purpose: a gap is the clock difference between neighbouring events, so
+  // an inverted part makes the gap after it shorter by twice the inversion,
+  // and only the signed parts add up to the window (abs() was tried and
+  // measured a residual of -200). The row layer's absolute value is right for
+  // one pair judged alone; the ledger reconciles a chain.
+  const events = parsePerfTimeline(COMPLETE.split("\n").map((l) =>
+    l.includes("component=run-schedule phase=done") ? l.replace("12:07:56.700", "12:07:56.500") : l).join("\n"));
+  const ledger = firstChatAccounting(events);
+  assert.equal(ledger.complete, true);
+  assert.equal(ledger.residualMs, 0, "the chained partition still sums to the window");
+  assert.equal(ledger.parts.find((p) => p.key === "run-schedule").ms, -100, "the part is its true clock difference");
+  assert.equal(ledger.windowMs, 11900);
+  // The ledger is called directly with no model record, so `no-model-record`
+  // is the honest answer here and is not what this test is about; what must
+  // NOT appear is an inversion verdict for a jitter-level inversion.
+  const failed = accountingVerdict([{ firstChat: ledger }]);
+  assert.deepEqual(failed.filter((f) => f.reason !== "no-model-record"), [], "jitter is not a misordered or incomplete ledger");
+});
+
+test("the ledger's jitter line is the verdict layer's jitter line", () => {
+  // Two constants, one number: the ledger cannot import perf-verdict.mjs
+  // (that module imports this one), so the value is restated and pinned here.
+  assert.equal(LEDGER_OUT_OF_ORDER_JITTER_MS, OUT_OF_ORDER_JITTER_MS);
+});
+
+test("an api pair inverted within the jitter line is measured, not judged", () => {
+  // 100ms the other way (done stamped 12:07:56.500, enter 12:07:56.600):
+  // concurrent emitters, either order healthy — the same reading judgeSession
+  // gives the desktop gate's pairs.
+  const inverted = COMPLETE.split("\n").map((l) =>
+    l.includes("component=run-schedule phase=done") ? l.replace("12:07:56.700", "12:07:56.500") : l).join("\n");
+  const log = tmpLog(inverted);
+  try {
+    const res = run([...withModel(log), "--json"]);
+    const doc = JSON.parse(res.stdout);
+    const row = doc.sessions[0].rows.find((r) => r.component === "run-schedule");
+    assert.ok(row);
+    assert.equal(row.verdict, "ok");
+    assert.equal(row.durationMs, 100, "the ABSOLUTE value is reported — a text report printing -100ms reads like an impossible measurement");
+    assert.match(row.note ?? "", /out of order by 100ms/);
+  } finally {
+    log.cleanup();
+  }
+});
+
+// --- 13. a half pair is a defect, not a cancellation -----------------------
+// The exemption's whole argument is "record() never ran, so there is no
+// recording-done line at all". A half pair DISPROVES that: one half is in the
+// log, so record() ran and the other half is a lost write or a broken pair.
+// Exempting it would state something false about the log AND bury a real
+// missing pair under a `skipped` — the one thing this file's own rule forbids
+// ("a missing segment is a HANG, not a skip: the pair was budgeted, the run
+// happened, and half of it never arrived").
+//
+// This is the test that caught mutation M5 (answered reading only the enter).
+test("a half recording-done pair is judged as a hang, never exempted", () => {
+  for (const [name, text, missingEvent] of [
+    ["enter without done", HALF_PAIR, "recording-done-done"],
+    ["done without enter", ORPHAN_DONE, "recording-done-enter"],
+  ]) {
+    const log = tmpLog(text);
+    try {
+      const res = run([...withModel(log), "--json"]);
+      assert.equal(res.status, 1, `${name}: stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+      const doc = JSON.parse(res.stdout);
+      const s = doc.sessions[0];
+      // Neither "answered" nor "cancelled" — a half pair is its own thing.
+      assert.equal(s.outcome, "half-pair", `${name}: outcome`);
+      // The recording-done row hangs and names the half that never arrived.
+      const rec = s.rows.find((r) => r.component === "recording-done");
+      assert.equal(rec.verdict, "hang", `${name}: ${JSON.stringify(rec)}`);
+      assert.equal(rec.durationMs, null);
+      assert.ok(
+        rec.missing?.includes(missingEvent),
+        `${name}: the missing half must be named, got: ${rec.missing}`,
+      );
+      // Nothing in this window may be skipped: a skipped row is the
+      // "not a timing measurement" claim, which a half pair disproves.
+      assert.equal(s.summary.skipped, 0, `${name}: rows: ${JSON.stringify(s.rows.map((r) => [r.component, r.verdict]))}`);
+      assert.ok(s.summary.hang > 0);
+    } finally {
+      log.cleanup();
+    }
+  }
+});
+
+// --- 14. the exemption stays one exact shape --------------------------------
+// The exemption must cover ONLY "terminal mark, no recording-done at all".
+// Widening it to anything else trades a false red for a false green — and a
+// half pair is the shape most likely to be widened into, because it looks
+// close to the cancelled one.
+//
+// The probe table is exhaustive over the three signals (enter / done /
+// terminal mark) so a future edit that re-widens the exemption in ANY
+// direction fails here rather than on a machine.
+test("the exemption covers exactly one of the eight enter/done/mark shapes", () => {
+  const shapes = [];
+  for (const enter of [true, false]) {
+    for (const done of [true, false]) {
+      for (const closed of [true, false]) {
+        const lines = COMPLETE.split("\n").filter(Boolean).filter((l) => {
+          if (!enter && l.includes("component=recording-done phase=enter")) return false;
+          if (!done && l.includes("component=recording-done phase=done")) return false;
+          if (!closed && l.includes("first-chat-run-end")) return false;
+          return true;
+        });
+        shapes.push({ enter, done, closed, text: `${lines.join("\n")}\n` });
+      }
+    }
+  }
+  assert.equal(shapes.length, 8);
+
+  // Expected per shape. Only the one shape with a terminal mark and NO
+  // recording-done line at all is exempt.
+  const expected = (s) => {
+    if (!s.closed) return "never-closed";
+    if (!s.enter && !s.done) return "ended-without-answer";
+    if (s.enter && s.done) return "answered";
+    return "half-pair";
+  };
+
+  for (const s of shapes) {
+    const log = tmpLog(s.text);
+    try {
+      const res = run([...withModel(log), "--json"]);
+      const doc = JSON.parse(res.stdout);
+      const got = doc.sessions[0].outcome;
+      const label = `enter=${s.enter} done=${s.done} closed=${s.closed}`;
+      assert.equal(got, expected(s), `${label}: outcome`);
+      // The exemption is the only shape whose rows are all skipped, and the
+      // only one allowed to exit 3 instead of a verdict.
+      const exempt = got === "ended-without-answer";
+      assert.equal(
+        doc.sessions[0].summary.skipped > 0,
+        exempt,
+        `${label}: skipped rows must exist only for the exempt shape`,
+      );
+      if (exempt) assert.equal(res.status, 3, `${label}: an exempt-only log measures nothing`);
+      else assert.notEqual(res.status, 3, `${label}: a judged window must not report "nothing measured"`);
+    } finally {
+      log.cleanup();
+    }
+  }
+});
+
+// --- 12. an exempt run must not be counted as measured ----------------------
+// `rowCount` drives exit 3 ("windows exist but none produced a verdict row").
+// Counting an exempt window's skipped rows as measured would let a log whose
+// ONLY run was cancelled exit 0 while having measured no timing at all.
+test("a log whose only run was cancelled measures nothing — exit 3, not green", () => {
+  const log = tmpLog(ENDED_UNANSWERED);
+  try {
+    const res = run([log.path, "--json"]);
+    // Exempt rows are skipped, so no verdict row exists → nothing measured.
+    // The gate must refuse to report green on a log with no timing in it.
+    assert.equal(res.status, 3, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+  } finally {
+    log.cleanup();
+  }
+});
+
+// --- ⑤b: the later chat, judged --------------------------------------------
+// The smoke now sends a second message on the same session after the first
+// chat has finished (SD-PERF-⑤b, owner 2026-12-16). The gate must judge it on
+// its own window with its own model record, must red when it opens and never
+// closes, and must count a session with no second message as "not applicable"
+// rather than as an exemption.
+
+/** A second, healthy chat appended after COMPLETE's mark: window 7000ms, model 4000ms. */
+const LATER_BASE = "2026-11-24T12:08:20.000Z";
+const laterIso = (ms) => new Date(Date.parse(LATER_BASE) + ms).toISOString();
+const laterApi = (ms, c, p, e = 0) =>
+  `${laterIso(ms)} INFO [api] event=sd-perf component=${c} phase=${p} elapsed=${e}ms`;
+const LATER_LINES = [
+  laterApi(0, "run-enqueue", "enter"),
+  laterApi(100, "run-enqueue", "done", 100),
+  laterApi(200, "run-schedule", "enter"),
+  laterApi(300, "run-schedule", "done", 100),
+  laterApi(400, "agent-build", "enter"),
+  laterApi(500, "skills-list", "enter"),
+  laterApi(600, "skills-list", "done", 100),
+  // skills-import on a WARM data dir: the adapter is idempotent, so the
+  // second chat pays ~2ms where the first paid 1100ms. The pair is present
+  // because a missing segment is a hang on this gate, whatever its size.
+  laterApi(600, "skills-import", "enter"),
+  laterApi(602, "skills-import", "done", 2),
+  laterApi(700, "agent-build", "done", 300),
+  laterApi(800, "first-byte", "enter"),
+  laterApi(900, "model-dispatch", "enter"),
+  laterApi(2900, "model-dispatch", "done", 2000),
+  laterApi(3000, "first-byte", "done", 2200),
+  laterApi(5100, "recording-done", "enter"),
+  laterApi(6100, "recording-done", "done", 1000),
+  laterApi(7000, "first-chat-run-end", "mark", 7000),
+];
+/** The later chat's model record: 12:08:20.900 -> 12:08:24.900 (4000ms). */
+const LATER_MODEL_RECORD = {
+  requestId: "fixture-later-model",
+  endpoint: "http://127.0.0.1:16228/v1/chat/completions",
+  protocol: "openai-chat-completions",
+  model: "sd-mock",
+  attempts: 1,
+  retries: 0,
+  httpStatus: 200,
+  startedAt: laterIso(900),
+  completedAt: laterIso(2900),
+  elapsedMs: 2000,
+  timeToFirstByteMs: 3000,
+  purpose: "task",
+};
+
+/** tmpLog with BOTH model records (the first chat's and the later chat's). */
+function tmpLogWithLater(text) {
+  const log = tmpLog(text);
+  const first = readFileSync(log.modelPath, "utf8").trimEnd();
+  writeFileSync(log.modelPath, `${first}\n[model-sse-summary] ${JSON.stringify(LATER_MODEL_RECORD)}\n`);
+  return log;
+}
+
+test("⑤b: a later chat that completed is judged once, on the last window, from the whole log", () => {
+  const log = tmpLogWithLater(`${COMPLETE}${LATER_LINES.join("\n")}\n`);
+  try {
+    const res = run([...withModel(log), "--json"]);
+    assert.equal(res.status, 0, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    const doc = JSON.parse(res.stdout);
+    assert.equal(doc.sessions.length, 2, "one session per run-enqueue-enter");
+    const [first, later] = doc.sessions;
+    // Window 1 is the first chat and carries ONLY the ⑤ rows: no "not
+    // applicable" later-chat pair on a log that plainly has a second message.
+    const fApp = first.rows.find((r) => r.component === "first-chat-app");
+    assert.equal(fApp.durationMs, 8900);
+    assert.equal(fApp.modelMs, 3000);
+    assert.equal(first.rows.some((r) => r.component.startsWith("later-chat")), false, "the later-chat rows are judged once, not per window");
+    assert.equal(first.summary.notApplicable, 0);
+    // Window 2 (the last) carries the ⑤b rows and NOT a second "first chat".
+    const e2e = later.rows.find((r) => r.component === "later-chat-e2e");
+    const lApp = later.rows.find((r) => r.component === "later-chat-app");
+    assert.ok(e2e && lApp, `rows: ${JSON.stringify(later.rows.map((r) => r.component))}`);
+    assert.equal(e2e.verdict, "ok");
+    assert.equal(e2e.durationMs, 7000, "the later window's wall-clock span");
+    assert.equal(lApp.verdict, "ok");
+    assert.equal(lApp.durationMs, 5000, "7000 window - 2000 model = the app's own 5000");
+    assert.equal(lApp.modelRemoved, true, "the headline row says the model was removed");
+    assert.equal(lApp.modelMs, 2000, "the LATER model record, not the first chat's 3000");
+    assert.deepEqual(lApp.modelNames, ["sd-mock"]);
+    assert.equal(lApp.windowMs, 7000);
+    assert.equal(later.rows.some((r) => r.component === "first-chat-app" || r.component === "first-chat-e2e"), false, "the second message is not a second FIRST chat");
+    // Its own segments are still judged — they are this run's real cost.
+    assert.ok(later.rows.some((r) => r.component === "agent-build" && r.verdict === "ok"));
+    assert.equal(later.summary.notApplicable, 0);
+    assert.equal(later.summary.skipped, 0);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("⑤b: a later chat that opened and never closed is a hang, and the gate goes red", () => {
+  const opened = LATER_LINES.filter((l) => !l.includes("first-chat-run-end")).join("\n");
+  const log = tmpLog(`${COMPLETE}${opened}\n`);
+  try {
+    const res = run([...withModel(log), "--json"]);
+    assert.equal(res.status, 1, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    const doc = JSON.parse(res.stdout);
+    const [first, later] = doc.sessions;
+    const e2e = later.rows.find((r) => r.component === "later-chat-e2e");
+    const app = later.rows.find((r) => r.component === "later-chat-app");
+    assert.ok(e2e && app, `rows: ${JSON.stringify(later.rows.map((r) => r.component))}`);
+    assert.equal(e2e.verdict, "hang", "an opened window that never closed is the hang the gate exists for");
+    assert.equal(e2e.durationMs, null);
+    assert.match(e2e.missing ?? e2e.note ?? "", /first-chat-run-end-mark/);
+    assert.equal(app.verdict, "hang");
+    assert.ok(later.summary.hang >= 2, `hang: ${later.summary.hang}`);
+    // Not "not applicable": a stall is never laundered into an absent row.
+    assert.equal(later.summary.notApplicable, 0);
+    // The first chat's own numbers still stand, untouched.
+    const fApp = first.rows.find((r) => r.component === "first-chat-app");
+    assert.equal(fApp.verdict, "ok");
+    assert.equal(fApp.durationMs, 8900);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("⑤b: the budget table carries both later-chat rows in all three session tables, hangMs only", () => {
+  const budget = JSON.parse(readFileSync(join(here, "scripts", "perf-budget.json"), "utf8"));
+  for (const kind of ["first", "warm"]) {
+    const t = budget.sessions[kind];
+    for (const c of ["later-chat-e2e", "later-chat-app"]) {
+      assert.ok(t[c], `${kind}.${c} is budgeted`);
+      assert.equal(typeof t[c].hangMs, "number");
+      assert.equal(t[c].baselineMs, undefined, `${kind}.${c}: no baseline until n>=5 (the README's freeze rule)`);
+    }
+  }
+  const real = budget.realScenario.components;
+  assert.ok(real["later-chat-e2e"] && real["later-chat-app"], "the real scenario glosses both rows");
+  assert.match(real["later-chat-app"], /已去除模型/, "the gloss says the model was removed");
+  // The window row and the app row share the first chat's hang ceiling.
+  assert.equal(budget.sessions.first["later-chat-app"].hangMs, budget.sessions.first["first-chat-app"].hangMs);
 });

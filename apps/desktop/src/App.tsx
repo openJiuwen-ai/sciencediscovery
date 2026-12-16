@@ -61,7 +61,7 @@ import { openTrajectoryExport } from "./api/trajectory.js";
 import { retryBlockedReason } from "./app/send-gate.js";
 import { sessionReadOnly, writableAction } from "./app/session-read-only.js";
 import { useIdeaResearches } from "./app/use-idea-researches.js";
-import { useJiuwenReadiness, jwReadyFromBridge, wizardIntroHandled } from "./app/shell-bridge.js";
+import { useJiuwenReadiness, jwReadyFromBridge, reportUiPainted, wizardIntroHandled } from "./app/shell-bridge.js";
 import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
 import { useFileDrop } from "./app/use-file-drop.js";
@@ -1396,6 +1396,56 @@ export function App({ initialToken }: Props) {
   // The search palette floats over the workspace below the panel's full-screen
   // layer, so the reading mode stands down while it is open.
   const [searchPaletteOpen, setSearchPaletteOpen] = useState(false);
+
+  // [SD-PERF] Tell the shell once the loading page is gone and the first real
+  // screen is drawn — the moment a user would call "the app is open". This is
+  // the one signal that marks it: `loadUi-loadURL` is stamped before the
+  // navigation starts, and `AGENT-READY` answers a different question (is the
+  // agent cluster reachable) from a poll running in parallel with the UI load,
+  // so neither existing event marks this boundary.
+  //
+  // Only the two USABLE boot states report. "setup" is the model-configuration
+  // wizard a cold start lands on, "ready" the workspace a warm start lands on.
+  // "offline" is deliberately excluded: the window did paint, but what it
+  // painted is an error screen with a retry button, and counting that as
+  // "the app is open" would turn a broken launch into a fast green one — the
+  // W25 shape this gate exists to refuse. A launch that never reaches a usable
+  // screen therefore leaves the event missing, and the metric reads as a hang
+  // rather than as a number. The two token gates above render a login page
+  // rather than the loading page, so they are excluded for the same reason.
+  //
+  // After the frame is committed, not during render: the shell stamps the
+  // moment with its own clock, and a stamp taken mid-render would be a
+  // promise rather than a fact. The ref keeps it to ONE report per page — a
+  // later `boot` change (a retry, a re-bootstrap) is a different event and
+  // must not overwrite the launch's own measurement.
+  //
+  // The scheduled callback is deliberately NOT cancelled on cleanup: `boot`
+  // can move again within a frame or two (offline -> loading -> ready across a
+  // retry), and cancelling would drop the report for good — the ref is already
+  // set, so the next run returns early and the launch reads as "never
+  // painted". Two frames is ~32ms; a pending callback that outlives its effect
+  // is harmless because the ref makes it fire at most once.
+  const uiPaintedReported = useRef(false);
+  useEffect(() => {
+    if (boot !== "setup" && boot !== "ready") return;
+    if (settlingAuth || requiresLocalToken(token)) return;
+    if (uiPaintedReported.current) return;
+    uiPaintedReported.current = true;
+    // Captured into a local before the callbacks are scheduled: the guard above
+    // narrows `boot` to the two usable states here, but the rAF closures below
+    // would re-read the outer binding, and a label that could ever say
+    // "offline"/"loading" is exactly the mislabel this argument exists to
+    // prevent.
+    const painted: "setup" | "ready" = boot;
+    // Two frames: the first commits this render, the second runs after the
+    // browser has actually presented it. A single frame fires before the
+    // pixels are on screen, which is exactly the gap this metric exists to
+    // close — measuring it would rebuild the bug it was added to fix.
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : null;
+    if (!raf) { reportUiPainted(painted); return; }
+    raf(() => { raf(() => { reportUiPainted(painted); }); });
+  }, [boot, settlingAuth, token]);
 
   // Returning from HUAWEI ID takes priority over every other gate: the ticket
   // has to be exchanged even when the machine already has its local token (and

@@ -1489,6 +1489,24 @@ function registerWizardIpc(proxyEnv: NodeJS.ProcessEnv | null): void {
   ipcMain.handle("sd-shell:wizard-confirm-dir", async (_event, path: unknown) => {
     const clean = String(path ?? "").trim();
     if (!clean) return { ok: false, message: "路径不能为空。" };
+    // [SD-PERF-③] The START of the no-user-data cold start. The owner hand-
+    // times this span from the click on 「下一步」 to 「自定义模型配置」 appearing
+    // (18 s on the 2026-12-14 install), and neither end existed as an event:
+    // `wizard-mode-enter` fires when the wizard OPENS (before the user reads
+    // or types anything) and `UI-PAINTED` fires at the far end, so subtracting
+    // the two folded in however long a person sat on the wizard page.
+    //
+    // Stamped here, at the top of the handler, because this is the moment the
+    // click has actually reached the main process — the renderer's own click
+    // handler runs before the IPC round trip and would date the line earlier
+    // than the work it measures.
+    //
+    // The path is NOT interpolated verbatim: it is renderer-supplied text, and
+    // a value carrying a newline would let the renderer forge a second `[perf]`
+    // line in shell.log — the exact shape the `screen` whitelist on
+    // `sd-shell:ui-painted` refuses. Newlines become spaces and the value is
+    // length-capped, which keeps the line greppable and single.
+    SD_PERF("wizard-next-click", `dataDir=${clean.replace(/[\r\n]+/g, " ").slice(0, 260)}`);
     const check = probeDataDir(clean, installRootForWizard());
     if (!check.ok) return { ok: false, message: check.reason ?? "目录不可用。" };
     // Confirm-time creation: the input probe is deliberately mkdir-free
@@ -1945,6 +1963,42 @@ ipcMain.handle("sd-shell:update-check-result", () => lastCheckResult);
 // once the verdict landed, so the renderer stops narrating on its own without
 // a second piece of state to keep in sync.
 ipcMain.handle("sd-shell:update-check-progress", () => lastCheckStep);
+
+// [SD-PERF] The renderer says "the loading page is gone, the first real
+// screen is drawn" — the moment a user would call "the app is open". This is
+// the only event that marks it: `loadUi-loadURL` is stamped BEFORE navigateUi
+// and therefore marks the moment the UI ADDRESS started loading, after which
+// the frontend still fetches its bundle plus /api/models, /api/settings and
+// /api/providers. `AGENT-READY` is the other end of the same launch but means
+// "the agent cluster is reachable" — a different question, answered by an
+// independent poll (watchAgentReady) that runs in parallel with loadUi.
+//
+// The pair is deliberately shell-domain and same-origin as module-load, so
+// `ui-ready` subtracts offsets exactly (no wall-clock crossing). Once per
+// launch: a window reload re-renders the SPA and the renderer reports again,
+// so only the FIRST report in this process is stamped — the second belongs to
+// a reload, and `real-install-report.mjs` already cuts reload tails at the
+// second `loadUi`. Reporting twice would put a second UI-PAINTED after the
+// first launch's pair and let the reader misread it.
+let uiPaintedReported = false;
+ipcMain.handle("sd-shell:ui-painted", (_event, screen?: unknown) => {
+  if (uiPaintedReported) return true;
+  uiPaintedReported = true;
+  // WHICH screen was painted rides along, because the two usable boot states
+  // answer two different measurements. A machine with NO user data lands on
+  // 「自定义模型配置」 (`setup`) and a warm start lands on the workspace
+  // (`ready`); the owner's two hand-timed cold starts stop at those two
+  // different screens (18 s to the model-config page, 15.04 s to the chat UI).
+  // Without the label a single `UI-PAINTED` cannot tell them apart, and a
+  // no-data run's number would be read as a warm-start number.
+  //
+  // `screen` is untrusted renderer input, so it is whitelisted rather than
+  // interpolated: a renderer that sent a newline could otherwise forge a line
+  // in shell.log.
+  const which = screen === "setup" || screen === "ready" ? screen : "unknown";
+  SD_PERF("UI-PAINTED", `screen=${which}`);
+  return true;
+});
 
 // --- account session: OS-keychain-backed storage -----------------------------
 // The renderer's `localStorage` would hold the 30-day refresh token in clear

@@ -27,10 +27,25 @@
 # a terminal status. The wait is bounded by the SUM of the eight api hang
 # budgets (read from perf-budget.json - node one-liner, same as mac).
 #
-# ROUNDS: round 1 = first session (fresh copy + fresh dataDir + one real
-# chat). Round 2 relaunches the same exe on the same dataDir (warm
-# session, bootstrap short-circuits) with NO chat - the no-chat exemption
-# covers its (5) rows. SD_SMOKE_ROUNDS=1 keeps single-round behaviour.
+# ROUNDS: three launches, because the two cold starts are two DIFFERENT
+# spans and only one of them can be produced by a given precondition pair
+# (see the "seed helpers" note in the try for the full table):
+#   round 0 - no-user-data cold start: no wizard-state.json AND an empty
+#     catalog, on its own throwaway data dir, so the shell wizard opens and
+#     the SPA lands on the model-configuration page. The click on Next is
+#     delivered over CDP by scripts/click-wizard-next.mjs; the measured span
+#     is that click -> the model-configuration page. No chat.
+#   round 1 - with-data cold start: wizard-state seeded step=done AND a
+#     catalog that already lists a model, so the launch lands on the
+#     workspace. Fresh copy + fresh dataDir + two real chats on one session:
+#     the first is metric 5 (the FIRST chat), the second is metric 5b (a
+#     LATER chat, the data dir's 2nd - sent only after the first has COMPLETED).
+#   round 2 - relaunches the same exe on the same dataDir (warm session,
+#     bootstrap short-circuits) with NO chat - the no-chat exemption covers
+#     its (5) rows. SD_SMOKE_ROUNDS=1 keeps single-round behaviour for the
+#     two measured rounds.
+# SD_SMOKE_NO_WIZARD_ROUND=1 drops round 0 only (the two-round shape this
+# script had before the no-data cold start was measured).
 #
 # Exit codes (gate codes pass through; smoke-specific ones beyond them):
 #   0  smoke ran AND the gate passed
@@ -44,7 +59,13 @@
 #   SD_SMOKE_TIMEOUT_MS   AGENT-READY wait budget, default 300000
 #   SD_SMOKE_KEEP=1       keep the throwaway dirs (paths printed on exit)
 #   SD_SMOKE_NO_CHAT=1    skip the chat (launch-only; (5) = no-chat exemption)
+#   SD_SMOKE_NO_LATER_CHAT=1  send the first chat only - no second message, so
+#                         the metric-5b later-chat rows report "not measured".
 #   SD_SMOKE_SKIP_LOCK=1  bypass the single-instance preflight (mock runs)
+#   SD_SMOKE_NO_WIZARD_ROUND=1  skip round 0 (the wizard launch). Rounds 1 and
+#                         2 keep measuring the with-data cold start and the
+#                         warm start; the no-user-data cold start's row then
+#                         reads "not applicable" rather than a number.
 #   SD_SMOKE_PROBE_WAIT_MS  how long to wait out the installer's detached
 #                         probes before the preflight judges what is left
 #                         (default 180000; 0 = do not wait)
@@ -84,6 +105,18 @@ function Die([string]$Message, [int]$Code) {
   try { Preserve-Evidence } catch {}
   exit $Code
 }
+# A launch that lost the single-instance lock exits in ~100ms having measured
+# nothing. Every round below would then read "not applicable" and the gate
+# would still report green, so the loss has to be fatal where it happens
+# rather than something a reader has to notice in the rows. (Measured: a
+# dev-run electron.exe holding %APPDATA%\sd-shell made rounds 0 and 1 both
+# exit this way, and the run still judged.)
+function Assert-NotLockLoss {
+  param([string]$Delta, [string]$Round)
+  if ($Delta -and $Delta -match "single-instance lock not acquired") {
+    Die "${Round} lost the single-instance lock - another shell owns %APPDATA%\sd-shell, so this launch exited immediately and measured NOTHING. Quit it and re-run." 2
+  }
+}
 function Step([string]$Message) { Write-Host "`n[perf-smoke-win] $Message" -ForegroundColor Cyan }
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -91,23 +124,47 @@ $AppRoot = Split-Path -Parent $ScriptDir
 $Gate = Join-Path $ScriptDir "perf-gate.mjs"
 
 # --- resolve the exe --------------------------------------------------------------
+# The install root is FIXED now (owner's instruction 2026-12-15: D:\ProgramData\SD,
+# because the old %TEMP%\sd-install-gate.<guid> root was 66 characters and
+# installer.nsh's length guard refused to install into it). Nothing is guessed
+# from timestamps any more: the root is either handed in, or taken from
+# SD_INSTALL_DIR (which perf-local-metrics-win.ps1 sets), or the same default
+# the install gate uses.
+#
+# The search is RECURSIVE on purpose: NSIS appends "\ScienceDiscovery" to a root
+# that does not already contain the product name (assistedInstaller.nsh:33-38
+# instFilesPre), so with /D=D:\ProgramData\SD the exe lands at
+# D:\ProgramData\SD\ScienceDiscovery\ScienceDiscovery.exe while a root that
+# already carries the name keeps it flat. Both spellings must resolve.
+function Get-DefaultInstallRoot {
+  foreach ($drive in @("D:", $env:SystemDrive)) {
+    if (-not $drive) { continue }
+    if (Test-Path -LiteralPath ($drive + "\")) {
+      return (Join-Path ($drive + "\ProgramData") "SD")
+    }
+  }
+  return (Join-Path $env:SystemDrive "SD")
+}
 if (-not $ExePath) {
-  # the install gate's throwaway (newest %TEMP%\sd-install-gate.*) first -
-  # the one-click chain calls the smoke right after installing
-  $gates = Get-ChildItem -Path $env:TEMP -Directory -Filter "sd-install-gate.*" -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending
-  if ($gates) {
-    $exe = Get-ChildItem -Path $gates[0].FullName -Recurse -Filter "ScienceDiscovery.exe" -ErrorAction SilentlyContinue |
-      Select-Object -First 1
+  $root = if ($env:SD_INSTALL_DIR) { $env:SD_INSTALL_DIR } else { Get-DefaultInstallRoot }
+  if (Test-Path -LiteralPath $root) {
+    $exe = Get-ChildItem -LiteralPath $root -Recurse -Filter "ScienceDiscovery.exe" -File -ErrorAction SilentlyContinue |
+      Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($exe) { $ExePath = $exe.FullName }
   }
 }
 if (-not $ExePath) {
+  # A stale %TEMP%\sd-install-gate.* tree is NOT consulted any more: it would
+  # be an older run's install, and picking it up silently measures a build
+  # nobody asked for. release\ is the only fallback, and it is reported.
   $rel = Get-ChildItem -Path (Join-Path $AppRoot "release") -Filter "ScienceDiscovery.exe" -Recurse -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if ($rel) { $ExePath = $rel.FullName }
 }
-if (-not $ExePath) { Die "no ScienceDiscovery.exe found - pass -ExePath (or run the install gate first)" 2 }
+if (-not $ExePath) {
+  $rootForMsg = if ($env:SD_INSTALL_DIR) { $env:SD_INSTALL_DIR } else { Get-DefaultInstallRoot }
+  Die "no ScienceDiscovery.exe found - pass -ExePath, or run the install gate first (it installs into $rootForMsg)" 2
+}
 if (-not (Test-Path $ExePath)) { Die "exe not found: $ExePath" 2 }
 Step "smoke target: $ExePath"
 
@@ -219,6 +276,45 @@ if ($env:SD_SMOKE_SKIP_LOCK -ne "1") {
       Die "a ScienceDiscovery instance is already running (pid $($real[0].Id)) - quit it first" 2
     }
   }
+
+  # --- rail 3b: the lock file itself, which a process name cannot see ---------
+  # Rail 3 above asks "is a process named ScienceDiscovery running". That
+  # question has a hole, and it is not hypothetical: Electron's single-instance
+  # lock is keyed on the USER DATA DIR, not on the executable. Measured on this
+  # host: a throwaway Electron pointed at %APPDATA%\sd-shell got LOCK=false
+  # while the owner's installed app held it, and LOCK=true on a dir of its own.
+  #
+  # So a shell running under a DIFFERENT process name -- the repo's own
+  # electron.exe in a dev run, which shares %APPDATA%\sd-shell -- holds the very
+  # lock this smoke's launch needs, and the name check above cannot see it. The
+  # smoke then launches, loses the lock, exits at once, and every row reads
+  # "not applicable" while the gate reports green.
+  #
+  # What closes the hole is asking the lock instead of the process: Chromium
+  # holds <userData>\lockfile open with no sharing, so a FileShare.None open
+  # fails exactly when somebody owns it. Measured here with the owner's app
+  # running: "the process cannot access the file because it is being used by
+  # another process". Nothing else on the machine reads this file, and the
+  # installer's ELECTRON_RUN_AS_NODE probes never take it (plain Node, no
+  # browser process), so a held lock means a real shell.
+  #
+  # Both userData names are probed because rail 1 already writes wizard state to
+  # both (the packaged app uses sd-shell, older trees used ScienceDiscovery).
+  $lockHeld = $null
+  foreach ($name in @("sd-shell", "ScienceDiscovery")) {
+    $lockPath = Join-Path (Join-Path $env:APPDATA $name) "lockfile"
+    if (Test-Path $lockPath) {
+      $held = $false
+      try {
+        $probe = [System.IO.File]::Open($lockPath, "Open", "Read", "None")
+        $probe.Dispose()
+      } catch { $held = $true }
+      if ($held) { $lockHeld = $lockPath }
+    }
+  }
+  if ($lockHeld) {
+    Die "the single-instance lock is held ($lockHeld) - another shell owns this userData, so this smoke's launch would lose the lock and measure nothing. Quit it first (a dev run of the repo's electron.exe counts)." 2
+  }
 }
 
 # --- throwaway dirs ---------------------------------------------------------------
@@ -242,8 +338,68 @@ $SmokeDir = Join-Path $env:TEMP ("s." + [guid]::NewGuid().ToString("N").Substrin
 if ($env:SD_SMOKE_DATA_DIR) {
   $DataDir = $env:SD_SMOKE_DATA_DIR
   New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+  # Round 0's wizard dir still needs a PARENT to live under, and it must never
+  # be the override dir itself (round 0 needs an EMPTY catalog; the override is
+  # deliberately warm). The parent of the override is the natural place, and it
+  # is recorded so Cleanup can refuse to remove it.
+  $script:DataDirParent = Split-Path -Parent $DataDir
+  if (-not $script:DataDirParent) { $script:DataDirParent = $env:SystemDrive }
 } else {
-  $DataDir = Join-Path $SmokeDir "d"
+  # The data dir must be SHORT. A skill-snapshot path under it reaches 218
+  # characters below the data root (projects\<uuid>\sessions\<uuid>\
+  # skill-snapshots\<sha256>\<skill>\scripts\<file>), and Windows refuses any
+  # path over 260 without LongPathsEnabled -- which a CI runner and most dev
+  # boxes do not have.
+  #
+  # Measured on this box with the temp default: the prefix was 54 characters,
+  # the full path 272, and every skill import failed with "[WinError 3] the
+  # system cannot find the path specified" from shutil.copytree
+  # (skills.py:236). Those failures are caught per skill (skills.py:225, "a
+  # refused package must not stop the run") and retried, which cost 3084-4122 ms
+  # inside metric 5 -- an artifact of this script's own path choice, not
+  # anything the product does. The owner's own data dir D:\tmp has a 7
+  # character prefix and the same path measures 225.
+  #
+  # WHERE IT LIVES NOW: under D:\tmp, on the owner's instruction (2026-12-15:
+  # the default data path is D:/tmp) -- the same drive and root their hand
+  # timing used.
+  #
+  # WHY A UNIQUE SUBDIR AND NOT D:\tmp ITSELF. Two hard reasons, both measured
+  # or stated by the owner:
+  #
+  #   1. D:\tmp is the OWNER'S REAL data directory. They said so when a full
+  #      uninstall deleted it: a complete uninstall removed the install
+  #      directory AND the whole of d:/tmp. A smoke that pointed the app at
+  #      D:\tmp and then wiped it would destroy their data, so the throwaway is
+  #      a CHILD of D:\tmp and D:\tmp itself is never removed (see Cleanup's
+  #      guard).
+  #   2. Metrics 3 and 5 need a COLD dir. Metric 5's provenance reads the
+  #      ordinal of this data dir's chat (ordinal 1 = first chat), and a reused
+  #      dir would make every run report a FOLLOW-UP chat -- so the dir must
+  #      start EMPTY. Round 0 and round 1 also cannot share one path (round 0
+  #      needs an empty catalog, round 1 seeds one).
+  #
+  # The prefix stays SHORT: D:\tmp\s<6>d is 15 characters, so 15 + 218 = 233
+  # is under 260 with the same 27 characters of headroom D:\tmp itself has.
+  # SD_SMOKE_DATA_DIR still overrides; a too-long override is reported.
+  $dataRoot = $null
+  foreach ($drive in @("D:", $env:SystemDrive)) {
+    if (-not $drive) { continue }
+    if (Test-Path -LiteralPath ($drive + "\")) { $dataRoot = Join-Path ($drive + "\") "tmp"; break }
+  }
+  if (-not $dataRoot) { $dataRoot = Join-Path $env:SystemDrive "tmp" }
+  New-Item -ItemType Directory -Force -Path $dataRoot | Out-Null
+  $DataDir = Join-Path $dataRoot ("s" + [guid]::NewGuid().ToString("N").Substring(0, 6) + "d")
+  New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+  $script:DataDirIsThrowaway = $true
+  $script:DataDirParent = $dataRoot
+}
+$script:WizardDataDir = ""
+# 218 = the measured depth of a skill-snapshot file below the data root. The
+# check is on the PREFIX only: the suffix is identical for every data dir, so a
+# prefix that keeps the total under 260 keeps every real path under it too.
+if ($DataDir.Length -gt 42) {
+  Write-Host "[perf-smoke-win] WARN: data dir prefix is $($DataDir.Length) characters ($DataDir) - a skill-snapshot path under it would exceed the 260-character Windows limit and every skill import would fail, costing metric 5 seconds"
 }
 $AppDir = Join-Path $SmokeDir "A"
 New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
@@ -253,6 +409,9 @@ $script:AppProc = $null
 $script:MockProc = $null
 $script:HyperbotProc = $null
 $script:HyperbotEnvKeys = @()
+# Round 0's delta, captured before round 1 re-seeds $LogOffset (see its launch
+# site). Empty when round 0 is skipped via SD_SMOKE_NO_WIZARD_ROUND=1.
+$script:W0Delta = ""
 $script:Backups = @()   # @{ UserData; Backup } pairs - restore first, wipe second
 $script:JudgeLogPath = $null
 $script:SseLogPath = $null
@@ -267,6 +426,58 @@ function Kill-AppTree {
     cmd /c "taskkill /PID $($Proc.Id) /T /F 2>nul" | Out-Null
     Start-Sleep -Seconds 2
     try { if (-not $Proc.HasExited) { Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue } } catch {}
+  }
+}
+function Stop-JwApp {
+  # The jw app is spawned DETACHED (jiuwenswarm.mjs:722 spawnDetached), so
+  # taskkill /T from the shell cannot reach it: it has no parent link back to
+  # the Electron tree. It also binds fixed instance ports (gateway 20001, web
+  # 20000, agent 19092) that do NOT depend on this smoke's data dir.
+  #
+  # That combination is why this function exists. Round 0 now waits for jw
+  # IS-UP before terminating (so jw-ready's pair is not cut off), which means
+  # the jw app is really up when the round ends. Killing only the Electron tree
+  # left it running and its port held: the next round's API could not bind, so
+  # the stack never wrote <dataDir>\secrets\auth-token and the first-chat chain
+  # died with "no auth token". Measured after three consecutive runs: port
+  # 20000 still OPEN with no ScienceDiscovery process left on the box.
+  #
+  # So the detached jw is stopped explicitly, by name, and the ports are
+  # checked afterwards -- a kill that does not release the port is reported
+  # rather than assumed to have worked.
+  $jwNames = @("sd-jw.exe", "sd-jw", "jiuwenswarm.exe")
+  $killed = @()
+  foreach ($n in $jwNames) {
+    $procs = Get-Process -Name ($n -replace '\.exe$','') -ErrorAction SilentlyContinue
+    foreach ($p in $procs) {
+      try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; $killed += "$($p.Id)" } catch {}
+    }
+  }
+  if ($killed.Count -gt 0) {
+    Write-Host "[perf-smoke-win] stopped the detached jw app (pids $($killed -join ', ')) - taskkill /T cannot reach it"
+    Start-Sleep -Seconds 2
+  }
+  # The ports are the thing that actually matters: a lingering listener is what
+  # breaks the next round, whether or not a process by that name is visible.
+  #
+  # But a held port is NOT proof it is jw. Measured on this box, port 20000 was
+  # held by ToDesk (a remote-desktop tool) while no jw process existed at all --
+  # the instance's nominal web port is simply a port some other software may
+  # also use. So the owner is resolved and only jw-shaped owners are reported;
+  # an unrelated listener would otherwise be printed as "jw is still up" and
+  # send the next round's failure in the wrong direction.
+  $held = @()
+  foreach ($port in @(20000, 20001, 19092)) {
+    $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+    foreach ($c in $conn) {
+      $owner = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+      if (-not $owner) { continue }
+      $isJw = $owner.ProcessName -like '*jw*' -or $owner.ProcessName -like '*jiuwenswarm*'
+      if ($isJw) { $held += "$port($($owner.ProcessName))" }
+    }
+  }
+  if ($held.Count -gt 0) {
+    Write-Host "[perf-smoke-win] WARN: jw instance ports still answered by a jw process after the kill: $($held -join ', ') - the next round's stack may fail to bind"
   }
 }
 function Restore-Wizard {
@@ -372,6 +583,10 @@ function Cleanup {
   # clear injected env -> wizard restore -> wipe.
   try { Preserve-Evidence } catch {}
   if ($script:AppProc) { Kill-AppTree $script:AppProc }
+  # The jw app is detached from the Electron tree (jiuwenswarm.mjs spawnDetached),
+  # so the tree kill above never reaches it. It must be stopped explicitly or it
+  # outlives the smoke and holds its instance ports.
+  Stop-JwApp
   if ($script:MockProc -and -not $script:MockProc.HasExited) {
     cmd /c "taskkill /PID $($script:MockProc.Id) /T /F 2>nul" | Out-Null
     Start-Sleep -Seconds 1
@@ -389,8 +604,55 @@ function Cleanup {
   Restore-Wizard
   if ($Keep -eq "1") {
     Write-Host "[perf-smoke-win] KEEP=1 - kept for debugging: $SmokeDir"
+    if ($script:DataDirIsThrowaway) { Write-Host "[perf-smoke-win] KEEP=1 - kept data dir: $DataDir" }
+    if ($script:WizardDataDir) { Write-Host "[perf-smoke-win] KEEP=1 - kept wizard data dir: $($script:WizardDataDir)" }
   } else {
     Remove-Item -Recurse -Force $SmokeDir -ErrorAction SilentlyContinue
+    # The data dirs live OUTSIDE $SmokeDir (under the data root, short prefix --
+    # see their sites), so they are removed by name. SD_SMOKE_DATA_DIR is the
+    # owner's own dir: never touched.
+    #
+    # THE GUARD BELOW IS THE ONE THAT MATTERS. D:\tmp is the OWNER'S REAL data
+    # directory, and a full uninstall already deleted it once (the owner
+    # reported that a complete uninstall removed the install directory AND the
+    # whole of d:/tmp). The throwaway dirs are CHILDREN of that root, so a
+    # typo, a future edit, or an SD_SMOKE_DATA_DIR pointing at the root itself
+    # would otherwise delete the owner's data. So a path is only removed when it
+    # is NOT the data root and NOT a drive root, and the refuse is printed
+    # rather than silent.
+    foreach ($victim in @($DataDir, $script:WizardDataDir)) {
+      if (-not $victim) { continue }
+      if (-not (Test-Path -LiteralPath $victim)) { continue }
+      $full = $null
+      try { $full = [IO.Path]::GetFullPath($victim).TrimEnd('\') } catch { $full = $null }
+      if (-not $full) {
+        Write-Host "[perf-smoke-win] NOT removing data dir (path could not be resolved): $victim" -ForegroundColor Yellow
+        continue
+      }
+      # A drive root ("D:" / "D:\") is never a throwaway dir.
+      if ($full -match '^[A-Za-z]:$') {
+        Write-Host "[perf-smoke-win] NOT removing data dir (it is a drive root): $full" -ForegroundColor Yellow
+        continue
+      }
+      # The data root itself (D:\tmp) holds the owner's own data.
+      $rootFull = $null
+      if ($script:DataDirParent) {
+        try { $rootFull = [IO.Path]::GetFullPath($script:DataDirParent).TrimEnd('\') } catch { $rootFull = $null }
+      }
+      if ($rootFull -and $full -ieq $rootFull) {
+        Write-Host "[perf-smoke-win] NOT removing data dir (it IS the data root $rootFull, which holds the owner's own data): $full" -ForegroundColor Yellow
+        continue
+      }
+      # And the smoke only ever creates its own throwaways -- anything else is
+      # not ours to delete.
+      if ($full -notmatch '\\s[0-9a-f]{6}[dw]$') {
+        Write-Host "[perf-smoke-win] NOT removing data dir (name is not one of this script's throwaways): $full" -ForegroundColor Yellow
+        continue
+      }
+      # The override dir belongs to the owner even if it happens to match.
+      if (-not $script:DataDirIsThrowaway -and $victim -eq $DataDir) { continue }
+      Remove-Item -LiteralPath $victim -Recurse -Force -ErrorAction SilentlyContinue
+    }
   }
 }
 # trap / try-finally: PowerShell has no bash-style EXIT trap - the try
@@ -411,14 +673,82 @@ try {
     $existing = Join-Path $ud "wizard-state.json"
     if (Test-Path $existing) { Copy-Item $existing $bak }
     $script:Backups += @{ UserData = $ud; Backup = $bak }
-    $seed = @{
-      step = "done"
-      dataDir = $DataDir
-      completedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-    } | ConvertTo-Json -Compress
-    [System.IO.File]::WriteAllText($existing, $seed, $script:utf8NoBom)
   }
-  Step "wizard state seeded (step=done, dataDir=$DataDir, real APPDATA, backups taken)"
+
+  # --- seed helpers: the two shapes the two cold starts need ---------------
+  # The app decides which screen it lands on from TWO independent things, and
+  # the smoke has to set BOTH to get a specific measurement:
+  #
+  #   wizard-state.json absent  -> the shell wizard opens (the data-dir page)
+  #   catalog has no model      -> the SPA lands on model configuration (setup)
+  #   catalog has a model       -> the SPA lands on the workspace (ready)
+  #
+  # So the no-user-data cold start needs BOTH absent, and the with-data cold
+  # start needs wizard-state seeded AND a catalog that already lists a model.
+  # Seeding only the wizard state (what this script used to do) produced the
+  # setup screen with no click stamp: the row that measures the no-data launch
+  # read "not applicable" and the row that measures the with-data launch
+  # measured a different span entirely.
+  function Seed-WizardDone {
+    param([Parameter(Mandatory=$true)][string]$DataDirPath)
+    foreach ($name in $names) {
+      $ud = Join-Path $env:APPDATA $name
+      $seed = @{
+        step = "done"
+        dataDir = $DataDirPath
+        completedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+      } | ConvertTo-Json -Compress
+      [System.IO.File]::WriteAllText((Join-Path $ud "wizard-state.json"), $seed, $script:utf8NoBom)
+    }
+  }
+
+  function Clear-WizardState {
+    foreach ($name in $names) {
+      Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path (Join-Path $env:APPDATA $name) "wizard-state.json")
+    }
+  }
+
+  # The with-data cold start's other half: a data dir that already lists a
+  # model, so the SPA's resolveCatalog finds profiles[0] and boots "ready"
+  # (apps/desktop/src/app/bootstrap.ts:39 returns { boot: "setup" } only when
+  # the catalog is EMPTY).
+  #
+  # Written as the legacy catalog.json the store imports when its sqlite
+  # catalog_state row is absent (services/api/src/store.ts:1132-1138), because
+  # that is the one shape reachable without an API call -- the API is not
+  # listening yet at this point in a first launch, and registering through it
+  # would mean measuring a launch that already had a model configured by a
+  # different code path.
+  #
+  # hasApiToken is false on purpose: the token is stored encrypted in a separate
+  # table, so the profile exists (which is all the boot decision reads) while no
+  # credential is invented. The first chat registers its own mock model and
+  # points the session at it, so this placeholder never has to answer a request.
+  function Seed-Catalog {
+    param([Parameter(Mandatory=$true)][string]$DataDirPath)
+    New-Item -ItemType Directory -Force -Path $DataDirPath | Out-Null
+    $now = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+    $catalog = @{
+      models = @(
+        @{
+          id = "sd-smoke-seeded"
+          name = "sd-smoke-seeded"
+          model = "sd-smoke-seeded"
+          baseUrl = "http://127.0.0.1:1/v1"
+          apiProtocol = "openai-chat-completions"
+          apiVariant = "openai"
+          thinkingMode = "auto"
+          thinkingEffort = "high"
+          vision = $false
+          createdAt = $now
+          updatedAt = $now
+        }
+      )
+      providers = @()
+    } | ConvertTo-Json -Depth 6 -Compress
+    [System.IO.File]::WriteAllText((Join-Path $DataDirPath "catalog.json"), $catalog, $script:utf8NoBom)
+  }
+
 
   # --- fresh copy of the install (first-launch shape) ----------------------------------
   Step "copying install -> $AppDir"
@@ -440,48 +770,151 @@ try {
   # DirectoryNotFoundException on the deepest .xsd. After: target root 49 ->
   # deepest 245, all 29639 files copied.
   $targetRoot = $AppDir
-  $copyTimer = [System.Diagnostics.Stopwatch]::StartNew()
-  & {
-    $PSNativeCommandUseErrorActionPreference = $false
-    $rc = robocopy $installRoot $targetRoot /E /COPY:DAT /DCOPY:DA /SL /SJ /MT:8 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
-    # Robocopy exit codes 0-7 are successful.
-    if ($LASTEXITCODE -ge 8) { Die "copying the install tree failed (robocopy exit $LASTEXITCODE): $installRoot -> $targetRoot" 2 }
+  # --- let the install-time frozen-verify probe settle BEFORE copying -----------
+  # installer.nsh's probe 5 runs detached and writes <resources>\.frozen-verified
+  # when it finishes; while it runs, <resources>\.frozen-verified.inflight is
+  # there instead. Which one exists at copy time decides what metric 3 measures,
+  # so the copy must not race it.
+  #
+  # WHAT THE OWNER'S HAND TIMING CONTAINS, AND WHY THIS WAITS INSTEAD OF DELETING.
+  # This block used to DELETE both markers from the copy, on the argument that a
+  # first-install shape must pay the full hash and that macOS has no probes so
+  # its metric 3 always does. Measured 2026-12-15 against the v3 installer, that
+  # argument does not survive the owner's own number:
+  #
+  #   full hash (stamp absent)   30579 ms   <- what deleting forces
+  #   stat+size fast tier        219 ms     <- what a real first launch gets
+  #   owner's metric-3 no-data cold start  18 s
+  #
+  # 18 s is LESS than the 30.5 s hash alone, so the owner's span cannot contain
+  # it: the stamp was present when they timed. On Windows the probe writes it
+  # during the install (measured: SD5's stamp landed 29 s after the install
+  # section finished), so a real user's first launch takes the fast tier too.
+  # Deleting the stamp therefore measured a launch no Windows user has -- the
+  # exact "CI's number is not my number" complaint metric 3 exists to prevent.
+  #
+  # So the copy keeps the install's stamps, and the race is removed by WAITING
+  # for the probe to settle rather than by forcing a shape. Bounded and
+  # fail-open: a probe that never settles is reported, and the copy proceeds
+  # with whatever marker is there (that state is also reachable by a real user
+  # who launches while the probe still runs).
+  $stampWaitMs = 120000
+  if ($env:SD_SMOKE_STAMP_WAIT_MS) {
+    $t = 0
+    if ([int]::TryParse($env:SD_SMOKE_STAMP_WAIT_MS, [ref]$t) -and $t -ge 0) { $stampWaitMs = $t }
   }
-  Step "install copy completed in $($copyTimer.ElapsedMilliseconds) ms"
-  $Bin = Join-Path $targetRoot "ScienceDiscovery.exe"
-  if (-not (Test-Path $Bin)) { Die "copied install lost its exe at $Bin" 2 }
-
-  # --- drop the install-time probe's stamps from the COPY --------------------------
-  # The copy must be a first-install shape, and the W39 probe makes that
-  # timing-dependent. installer.nsh's probe 5 (frozen-verify) runs detached and
-  # writes <resources>\.frozen-verified into the INSTALL tree; robocopy /E
-  # copies it into the smoke's tree whenever the probe finished before the
-  # copy, and copies the .inflight marker instead whenever it did not. Two
-  # runs of this same script would then measure two different metric 3s:
-  #
-  #   - stamp present -> bootstrapPackaged demotes to the stat+size fast tier
-  #     (<1s) and metric 3 never pays the hash;
-  #   - .inflight present -> bootstrap's L4 gate (bootstrap.ts:882-890) parks
-  #     up to 10s waiting for the probe, and that wait lands inside metric 3.
-  #
-  # Neither is what metric 3 is supposed to be, and macOS has no equivalent: the mac
-  # install chain runs no probes and perf-smoke-mac.sh never touches a stamp, so
-  # its metric 3 always pays the full hash. Removing both here puts the two platforms
-  # on the same measurement rather than on whatever the probe's race happened
-  # to leave behind.
-  #
-  # Only the COPY is cleaned, never the D5 install tree: that tree is the
-  # install this job just measured, and the probe's own stamp is legitimate
-  # there (it is what a real user's first launch would find).
-  foreach ($stamp in @(".frozen-verified", ".frozen-verified.inflight", ".frozen-verified.tmp")) {
-    $stampPath = Join-Path $targetRoot "resources\$stamp"
-    if (Test-Path -LiteralPath $stampPath) {
-      Remove-Item -LiteralPath $stampPath -Force -ErrorAction SilentlyContinue
-      Write-Host "[perf-smoke-win] removed the install probe's $stamp from the copy - metric 3 judges the full first-install hash"
+  $stampSrc = Join-Path $installRoot "resources"
+  $stampDeadline = [DateTime]::UtcNow.AddMilliseconds($stampWaitMs)
+  $stampSettled = $false
+  while ([DateTime]::UtcNow -lt $stampDeadline) {
+    $done = Test-Path -LiteralPath (Join-Path $stampSrc ".frozen-verified")
+    $busy = Test-Path -LiteralPath (Join-Path $stampSrc ".frozen-verified.inflight")
+    if ($done -and -not $busy) { $stampSettled = $true; break }
+    if (-not $done -and -not $busy) { break }   # no probe ever ran: nothing to wait for
+    Start-Sleep -Seconds 2
+  }
+  if ($stampSettled) {
+    Write-Host "[perf-smoke-win] install probe settled (`.frozen-verified` present) - metric 3 gets the same fast tier a real first launch gets"
+  } else {
+    $have = @()
+    foreach ($s in @(".frozen-verified", ".frozen-verified.inflight")) {
+      if (Test-Path -LiteralPath (Join-Path $stampSrc $s)) { $have += $s }
+    }
+    if ($have.Count -eq 0) {
+      Write-Host "[perf-smoke-win] no install probe marker in the source tree - metric 3 will pay the full first-install hash (30579 ms measured), which the owner's 18 s span cannot contain"
+    } else {
+      Write-Host "[perf-smoke-win] install probe did not settle within ${stampWaitMs}ms (present: $($have -join ', ')) - metric 3 may carry its L4 gate wait"
     }
   }
+  # SD_SMOKE_FORCE_FULL_HASH=1 restores the pre-2026-12-15 shape (markers deleted
+  # from the copy, full hash inside metric 3). Kept because the mac smoke has
+  # always measured that shape and a cross-platform comparison against it is
+  # still meaningful; the default is the one that matches the owner's timing.
+  $forceFullHash = $env:SD_SMOKE_FORCE_FULL_HASH -eq "1"
+  # --- run the INSTALLED tree directly, the way metric 2 does --------------------
+  # Metric 2 (perf-2-install-duration-win.ps1) drives the REAL installer: it
+  # launches the real setup.exe, finds the real wizard window, clicks it with a
+  # real mouse message, and reads the duration line the installer itself wrote.
+  # No copy, no pre-warming, no compensation -- and it lined up with the owner's
+  # hand timing at 54078 ms vs 58.35 s.
+  #
+  # Metrics 3/4/5 used to do the opposite: robocopy the install tree to a temp
+  # dir and launch the COPY. That measures a tree no user has. Measured on this
+  # box, the control API's own bind took 32.3 s on a cold copy, 5.1 s on the
+  # same copy's second launch, 3.6 s on its third, and 8.05 s in the owner's own
+  # log -- because the installed tree had already been read end to end by the
+  # installer's probe 5 during the INSTALL, and a fresh copy had not. A warm
+  # pass was then added to compensate for the copy, which is a correction to a
+  # shape that should never have been built: the owner's number was taken by
+  # double-clicking the installed exe, so that is what this launches.
+  #
+  # Isolation is kept where it does not change what is measured: the DATA dir is
+  # still the throwaway one (a real user's data dir must not be provisioned by a
+  # throwaway smoke) and the wizard state is still backed up and restored. What
+  # is gone is the copy of the install tree.
+  #
+  # The install tree is never cleaned: Cleanup removes only $SmokeDir, and
+  # $targetRoot now points outside it.
+  $directRun = $env:SD_SMOKE_DIRECT_RUN -ne "0"
+  if ($directRun) {
+    $targetRoot = $installRoot
+    $Bin = $ExePath
+    if (-not (Test-Path $Bin)) { Die "direct run: exe not found at $Bin" 2 }
+    Write-Host "[perf-smoke-win] DIRECT RUN: launching the installed exe at $Bin (no copy, no warm pass) - this is the launch the owner double-clicked"
+    Write-Host "[perf-smoke-win] direct run: this smoke writes its own log into $installRoot\logs\shell.log; the install tree is never deleted"
+  } else {
+    $copyTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    & {
+      $PSNativeCommandUseErrorActionPreference = $false
+      $rc = robocopy $installRoot $targetRoot /E /COPY:DAT /DCOPY:DA /SL /SJ /MT:8 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
+      # Robocopy exit codes 0-7 are successful.
+      if ($LASTEXITCODE -ge 8) { Die "copying the install tree failed (robocopy exit $LASTEXITCODE): $installRoot -> $targetRoot" 2 }
+    }
+    Step "install copy completed in $($copyTimer.ElapsedMilliseconds) ms"
+    $Bin = Join-Path $targetRoot "ScienceDiscovery.exe"
+    if (-not (Test-Path $Bin)) { Die "copied install lost its exe at $Bin" 2 }
 
-  # Use the installed Hyperbot runtime when it is present.
+    # --- optionally drop the install-time probe's stamps from the COPY ------------
+    # OFF by default -- see the wait above for why a real first launch does not
+    # pay the hash. Only the COPY is ever cleaned, never the D5 install tree:
+    # that tree is the install this job just measured, and the probe's own stamp
+    # is legitimate there (it is what a real user's first launch would find).
+    if ($forceFullHash) {
+      foreach ($stamp in @(".frozen-verified", ".frozen-verified.inflight", ".frozen-verified.tmp")) {
+        $stampPath = Join-Path $targetRoot "resources\$stamp"
+        if (Test-Path -LiteralPath $stampPath) {
+          Remove-Item -LiteralPath $stampPath -Force -ErrorAction SilentlyContinue
+          Write-Host "[perf-smoke-win] SD_SMOKE_FORCE_FULL_HASH=1 - removed the install probe's $stamp from the copy; metric 3 pays the full first-install hash"
+        }
+      }
+    }
+  }
+  # --- the launch must not inherit this shell's Node/Electron session state ---
+  # A user double-clicking the exe has none of these, and each one changes what
+  # the launch does. ELECTRON_RUN_AS_NODE=1 in particular turns the packaged
+  # Electron into plain Node: no window is ever created, app is undefined, and
+  # Node parses argv itself -- measured here, --remote-debugging-port was
+  # rejected as a bad option and the process exited within 6 s, which is why an
+  # earlier round produced no log delta at all. NODE_OPTIONS carries a
+  # --require shim that every node process and every child it spawns pays to
+  # load. Both were set by the surrounding tooling session, not by this
+  # product, so they are removed before anything is launched -- and reported,
+  # so a run that needed them is visible rather than silently different.
+  $clearedEnv = @()
+  foreach ($name in @("ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "CODEBUDDY_NODE_BIN", "WORKBUDDY_NODE_ENV")) {
+    if (Test-Path "Env:\$name") {
+      Remove-Item "Env:\$name" -ErrorAction SilentlyContinue
+      $clearedEnv += $name
+    }
+  }
+  if ($clearedEnv.Count -gt 0) {
+    Write-Host "[perf-smoke-win] cleared inherited session environment: $($clearedEnv -join ', ') - a double-clicked launch has none of these"
+  }
+
+  # Use the installed Hyperbot runtime when it is present. No-op for a
+  # jiuwenswarm package (Test-HyperbotPackage reads resources\version.json's
+  # agentBackend), so the repository default is untouched and a jiuwen run
+  # never starts the stub. In a direct run $targetRoot IS the install tree.
   Start-HyperbotFixture $targetRoot
 
   # rail 2: the smoke's copied install logs to <copy>\logs\shell.log
@@ -526,6 +959,218 @@ try {
     if ([int]::TryParse($env:SD_SMOKE_TIMEOUT_MS, [ref]$t) -and $t -gt 0) { $timeoutMs = $t }
   }
 
+  # --- round 0: the no-user-data cold start (the wizard launch) ---------------
+  # SD-PERF-3. Measured from the click on the wizard's Next button to the
+  # model-configuration page appearing -- the owner's own 18s hand timing on
+  # the 2026-12-14 install.
+  #
+  # This round exists because the other two cannot produce that span at all:
+  # with wizard-state seeded the wizard never opens, so there is no click to
+  # time; and with a seeded catalog the launch lands on the workspace, which is
+  # the OTHER cold start's end point. Both halves are absent here: no
+  # wizard-state.json and no catalog, which is exactly a machine's first run.
+  #
+  # The click itself is produced by scripts/click-wizard-next.mjs over CDP. See
+  # that file for why keyboard Enter, SendMessage(BM_CLICK) and a direct IPC
+  # call were each refused -- every one of them would measure a span a person
+  # could not have timed.
+  $wizardRound = $env:SD_SMOKE_NO_WIZARD_ROUND -ne "1"
+  if ($wizardRound) {
+    Step "round 0: no-user-data cold start (full wizard, click Next -> model-config page)"
+    Clear-WizardState
+    # A data dir of its own: this round must see an EMPTY catalog (that is what
+    # makes the SPA land on the model-config page), while round 1's dir is
+    # seeded. Sharing one dir would make the two rounds disagree about which
+    # screen they are supposed to reach.
+    # Same rule as the round-1 data dir (see its site): a child of the data
+    # root, never the root itself -- the root is the owner's real data dir.
+    $wizardDataDir = Join-Path $script:DataDirParent ("s" + [guid]::NewGuid().ToString("N").Substring(0, 6) + "w")
+    New-Item -ItemType Directory -Force -Path $wizardDataDir | Out-Null
+    $script:WizardDataDir = $wizardDataDir
+    $script:PriorDataDirEnv = $env:SCIENCE_DISCOVERY_DATA_DIR
+    $wizardPort = 39471
+    $wizardStdout = Join-Path $SmokeDir "app-stdout-wizard.log"
+    # The data dir rides the environment, the same way a user picks it in the
+    # wizard: `defaultDataDir` (wizard-data-dir.ts:25-33) reads
+    # SCIENCE_DISCOVERY_DATA_DIR first, so the page PREFILLS this path and the
+    # click confirms it. Without it the page would prefill %LOCALAPPDATA%\
+    # ScienceDiscovery -- the REAL user's dir -- and this run's click would
+    # point a first-run launch at it, provisioning the user's own data dir
+    # from a throwaway smoke. That is the same class of damage the F11
+    # registry guard exists to prevent on the uninstall side.
+    $env:SCIENCE_DISCOVERY_DATA_DIR = $wizardDataDir
+    $script:AppProc = Start-Process -FilePath $Bin -PassThru `
+      -ArgumentList "--remote-debugging-port=$wizardPort" `
+      -RedirectStandardOutput $wizardStdout -RedirectStandardError (Join-Path $SmokeDir "app-stderr-wizard.log") `
+      -WorkingDirectory $targetRoot
+    Write-Host "[perf-smoke-win] wizard app pid $($script:AppProc.Id) (cdp port $wizardPort)"
+
+    # The wizard round writes to the SAME shell.log as the other rounds (the
+    # copied tree's own log), so its delta has to be read from an offset taken
+    # BEFORE this launch or everything it wrote would be lost. $LogOffset is not
+    # re-seeded afterwards: the later rounds each re-seed their own from where
+    # the log stands at their own launch, and the judge log is assembled from
+    # the whole span at the end.
+    $w0Offset = 0
+    if (Test-Path $LogPath) { $w0Offset = (Get-Item $LogPath).Length }
+
+    # The click. A failure here is NOT fatal: the wizard row would then read
+    # "the wizard opened and no click was recorded", which is a true statement
+    # about this run and is reported as skipped rather than as a hang. Dying
+    # would throw away the two launches that do measure.
+    $clicker = Join-Path $ScriptDir "click-wizard-next.mjs"
+    $clicked = $false
+    try {
+      $null = & node $clicker $wizardPort $timeoutMs 2>&1
+      $clicked = ($LASTEXITCODE -eq 0)
+    } catch { $clicked = $false }
+    if (-not $clicked) {
+      Write-Host "[perf-smoke-win] round 0: the Next click was not delivered - this row will read skipped, not hang"
+    }
+
+    # Wait for the far end: UI-PAINTED. The click handler returns immediately
+    # and startupFlow runs in the background, so this can take a full cold
+    # start (measured 18.4s) plus first-run provisioning on a slower machine.
+    $w0Deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
+    $w0State = "timeout"
+    while ([DateTime]::UtcNow -lt $w0Deadline) {
+      $d0 = Get-LogDelta $LogPath $w0Offset
+      if ($d0 -match "UI-PAINTED") { $w0State = "painted"; break }
+      if ($script:AppProc.HasExited) { $w0State = "exited"; break }
+      Start-Sleep -Seconds 1
+    }
+    Assert-NotLockLoss (Get-LogDelta $LogPath $w0Offset) "round 0"
+    Write-Host "[perf-smoke-win] round 0: $w0State"
+    # Round 0 ends on UI-PAINTED, but the gate also judges jw-ready, and the jw
+    # IS-UP pair lands AFTER the paint. Measured on this box: IS-UP came 4.4 s
+    # after UI-PAINTED in session 2 and 4.1 s after it in session 3. Killing at
+    # the paint therefore cut the pair off every time and the row read HANG --
+    # a timeout this script created, not one the product hit. Wait for the pair
+    # here, bounded by jw-ready's own hang budget, and report which way it went.
+    #
+    # Settle-Jw is defined further down (rounds 1 and 2 use it), and PowerShell
+    # needs a function defined before the call, so this round carries its own
+    # inline wait rather than reaching for a function that does not exist yet.
+    $w0JwRaw = & node (Join-Path $ScriptDir "read-perf-budget.cjs") "jw-ready" "first" (Join-Path $ScriptDir "perf-budget.json")
+    $w0JwBudget = -1
+    $null = [int]::TryParse([string]$w0JwRaw, [ref]$w0JwBudget)
+    if ($w0JwBudget -le 0) {
+      Write-Host "[perf-smoke-win] WARN: cannot read the jw-ready budget - settling by the 20s floor"
+      $w0JwBudget = 20000
+    }
+    if ($w0JwBudget -lt 20000) { $w0JwBudget = 20000 }
+    Step "round 0: settling (jw-ready window ${w0JwBudget}ms)"
+    $w0JwSeen = $false
+    $w0JwDeadline = [DateTime]::UtcNow.AddMilliseconds($w0JwBudget)
+    while ([DateTime]::UtcNow -lt $w0JwDeadline) {
+      $dJw = Get-LogDelta $LogPath $w0Offset
+      if ($dJw -match "\[SD-PERF\] jw IS-UP") { $w0JwSeen = $true; break }
+      # Nothing spawned means nothing to wait for (same rule Settle-Jw uses).
+      if ($dJw -notmatch "\[SD-PERF\] jw spawn-jw-app") { break }
+      if ($script:AppProc.HasExited) { break }
+      Start-Sleep -Seconds 1
+    }
+    # WHY the exit is named: the sentence used to be printed unconditionally
+    # whenever IS-UP was not seen, so on a package with no jiuwen runtime at
+    # all (the default backend's) it read "the row will read hang, and that is
+    # a real one" over a round that had exited in 3 s by the rule directly
+    # above. That sentence sent the reader after a jw-ready hang that the
+    # gate had not reported (fork package run 49762948616: the jw-ready row
+    # was `skipped`, the only hang was warmup-done).
+    $w0JwWhy = if ($script:AppProc.HasExited) { "the app exited" }
+      elseif (-not ($dJw -match "\[SD-PERF\] jw spawn-jw-app")) { "this package spawned no jw app - nothing to wait for" }
+      else { "no IS-UP within ${w0JwBudget}ms - the jw-ready row will read hang" }
+    if ($w0JwSeen) {
+      Write-Host "[perf-smoke-win] round 0: jw IS-UP seen - terminating"
+    } else {
+      Write-Host "[perf-smoke-win] round 0: jw wait ended without IS-UP ($w0JwWhy)"
+    }
+    # The warmup pair the gate judges for THIS round (warmup-done:
+    # AGENT-READY -> "[warmup] first-chat ... -> 200") is still in flight at the
+    # paint. Rounds 1 and 2 call Settle-Warmup before going on; this round
+    # could not (the function is defined further down, and PowerShell needs a
+    # definition before the call), so it killed the app about 5 s after the
+    # request went out and the "-> 200" line never reached the log. The gate
+    # then read warmup-done as a 60 s hang on a request the other two rounds
+    # closed in 2.5 s -- a hang the script created (fork package run
+    # 49762948616, the default-backend package). Same wait, same budget, read
+    # from this round's own offset.
+    $w0WarmRaw = & node (Join-Path $ScriptDir "read-perf-budget.cjs") "warmup-done" (Join-Path $ScriptDir "perf-budget.json")
+    $w0WarmBudget = -1
+    $null = [int]::TryParse([string]$w0WarmRaw, [ref]$w0WarmBudget)
+    if ($w0WarmBudget -le 0) {
+      Write-Host "[perf-smoke-win] WARN: cannot read the warmup budget - settling by the 20s floor"
+      $w0WarmBudget = 20000
+    }
+    if ($w0WarmBudget -lt 20000) { $w0WarmBudget = 20000 }
+    Step "round 0: settling (warmup window ${w0WarmBudget}ms)"
+    $w0WarmSeen = $false
+    $w0WarmDeadline = [DateTime]::UtcNow.AddMilliseconds($w0WarmBudget)
+    while ([DateTime]::UtcNow -lt $w0WarmDeadline) {
+      $dW = Get-LogDelta $LogPath $w0Offset
+      if ($dW -match "\[warmup\] first-chat .*-> 200") { $w0WarmSeen = $true; break }
+      if ($script:AppProc.HasExited) { break }
+      Start-Sleep -Seconds 1
+    }
+    if ($w0WarmSeen) {
+      Write-Host "[perf-smoke-win] round 0: warmup -> 200 seen - terminating"
+    } elseif ($script:AppProc.HasExited) {
+      Write-Host "[perf-smoke-win] round 0: the app exited before the warmup answered - the warmup-done row will read what the log holds"
+    } else {
+      Write-Host "[perf-smoke-win] round 0: no warmup -> 200 within ${w0WarmBudget}ms - the warmup-done row will read hang, and that is a real one"
+    }
+    Kill-AppTree $script:AppProc
+    # The jw app is detached and now really running (this round waited for it),
+    # so the Electron tree kill above does NOT take it with it. Stop it here or
+    # it holds port 20000 into round 1 and the stack never writes the auth token.
+    Stop-JwApp
+    # Round 0's delta is the ONLY record of the no-user-data cold start, and the
+    # final judgement reads from $LogOffset, which round 1 re-seeds to the end of
+    # round 0. Without capturing it here the whole round vanishes from the judged
+    # log: measured after the re-seed was added, both runs' logs held only
+    # screen=ready paints and wizard-ui-ready was gone. Captured before the
+    # re-seed, so nothing is lost and nothing is read twice.
+    $script:W0Delta = Get-LogDelta $LogPath $w0Offset
+    if ($script:W0Delta) {
+      Write-Host "[perf-smoke-win] round 0: captured $(($script:W0Delta -split "`n").Count) lines of delta for the no-user-data cold start"
+    }
+    # The env seed belongs to THIS launch only. Rounds 1 and 2 must resolve
+    # their data dir from the seeded wizard-state.json (effectiveDataDir prefers
+    # state, so the env would lose anyway) -- but leaving a throwaway path in
+    # the environment for the rest of the run would make any later code that
+    # reads it directly see a dir that is about to be deleted.
+    if ($script:PriorDataDirEnv -eq $null) {
+      Remove-Item Env:\SCIENCE_DISCOVERY_DATA_DIR -ErrorAction SilentlyContinue
+    } else {
+      $env:SCIENCE_DISCOVERY_DATA_DIR = $script:PriorDataDirEnv
+    }
+  }
+
+  # Round 1+ measure the WITH-data cold start and the warm start, so they need
+  # the wizard skipped and a catalog that already lists a model. Seeding the
+  # catalog is what makes round 1 land on the workspace: without it a fresh
+  # data dir boots to the model-config page and round 1's ui-ready row reads
+  # "not applicable" -- i.e. CI would report neither cold start at all.
+  Seed-WizardDone $DataDir
+  Seed-Catalog $DataDir
+  Step "wizard state seeded (step=done, dataDir=$DataDir, real APPDATA, backups taken); catalog seeded so round 1 lands on the workspace"
+
+  # Round 1 must judge ONLY what ITS launch appended. $LogOffset was taken
+  # before round 0, and round 0 now runs long enough to emit AGENT-READY itself
+  # (it waits for jw IS-UP), so a delta read from the old offset contains round
+  # 0's AGENT-READY and round 1 reports "AGENT-READY seen" the instant it
+  # launches -- while its own backend has not started at all.
+  #
+  # That is not hypothetical: three consecutive runs all ended with "no auth
+  # token at <dataDir>\secrets\auth-token", and the kept run's app-stdout.log
+  # stopped at startupFlow-enter with an EMPTY stderr, while round 0's own data
+  # dir was fully populated. Round 1 had been declared ready off round 0's line.
+  # Round 2 already re-seeds its offset (see its launch site); round 1 did not.
+  $LogOffset = 0
+  if (Test-Path $LogPath) { $LogOffset = (Get-Item $LogPath).Length }
+  Step "round 1: log offset re-seeded to $LogOffset (this round judges only its own delta)"
+
+
   # --- launch + wait for AGENT-READY ----------------------------------------------
   Step "launching ($timeoutMs ms budget for AGENT-READY)"
   # the copied exe: minimal env. ELECTRON_NO_ATTACH_CONSOLE keeps the GUI
@@ -550,6 +1195,8 @@ try {
     Start-Sleep -Seconds 2
   }
 
+  Assert-NotLockLoss (Get-LogDelta $LogPath $LogOffset) "round 1"
+
   # --- chat fixture helpers (the (5) measurement) ------------------------------------
   function Read-HealthOrigin {
     # the API origin from the run's own HEALTH-200 evidence line.
@@ -567,6 +1214,106 @@ try {
     if ($hits.Count -eq 0) { return $null }
     $u = $hits[$hits.Count - 1].Value.Substring(4)   # strip 'url='
     $u.Substring(0, $u.Length - "/api/health".Length)
+  }
+
+  # Send ONE chat message on an already-prepared session and wait for the run
+  # to reach a terminal status. Shared by the first chat and the later chat so
+  # the two can never differ in how they wait or in how they read the outcome.
+  #   $ChatLabel              "first-chat" | "later-chat" - names the SSE file and the log lines
+  #   $ChatText               the message body
+  #   $Origin/$Token/$SessionId/$BudgetS  the fixture Send-FirstChat prepared
+  # Returns $true only on a terminal COMPLETED status (F34/F40: the drain's
+  # exit is not a verdict).
+  function Send-ChatMessage {
+    param(
+      [Parameter(Mandatory=$true)][string]$ChatLabel,
+      [Parameter(Mandatory=$true)][string]$ChatText,
+      [Parameter(Mandatory=$true)][string]$Origin,
+      [Parameter(Mandatory=$true)][string]$Token,
+      [Parameter(Mandatory=$true)][string]$SessionId,
+      [Parameter(Mandatory=$true)][int]$BudgetS
+    )
+    $sseLog = Join-Path $SmokeDir "$ChatLabel-sse.log"
+    # SSE streaming: Invoke-WebRequest buffers by default - use a raw
+    # HttpClient with ReadAsStream + StreamReader to drain as it arrives
+    # (the terminal status event is the done signal; the mock closes fast,
+    # but a stalled stream must still hit the budget and fall through).
+    # PS 5.1: HttpClient.Timeout does NOT cut a stalled ReadAsStream under
+    #    ResponseHeadersRead - a CancellationTokenSource is the real bound.
+    Add-Type -AssemblyName System.Net.Http
+    $client = New-Object System.Net.Http.HttpClient
+    $cts = New-Object System.Threading.CancellationTokenSource
+    $null = $cts.CancelAfter([TimeSpan]::FromSeconds($BudgetS))
+    $req = New-Object System.Net.Http.HttpRequestMessage("POST", "$Origin/api/sessions/$SessionId/messages")
+    $req.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $Token)
+    $req.Content = New-Object System.Net.Http.StringContent((@{ content = $ChatText } | ConvertTo-Json -Compress), [Text.Encoding]::UTF8, "application/json")
+    try {
+      $resp = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead, $cts.Token).GetAwaiter().GetResult()
+      $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+      $sr = New-Object System.IO.StreamReader($stream)
+      $sb = New-Object System.Text.StringBuilder
+      $deadline2 = [DateTime]::UtcNow.AddSeconds($BudgetS)
+      while (-not $sr.EndOfStream -and [DateTime]::UtcNow -lt $deadline2) {
+        $line = $sr.ReadLine()
+        if ($null -ne $line) {
+          [void]$sb.AppendLine($line)
+          if ($line -match '"status":"(completed|failed|cancelled|interrupted)"' -or $line -match "run\.(completed|failed|cancelled|interrupted)") { break }
+        }
+      }
+      # F71: BOM-less like the judged log. This file is read with -match only,
+      # so a BOM would not change the verdict - but it ships as evidence, and
+      # an EF BB BF prefix in a captured artifact is the same defect as the one
+      # the judged log had. One writer shape for every file this script emits.
+      [System.IO.File]::WriteAllText($sseLog, $sb.ToString(), $script:utf8NoBom)
+    } catch {
+      [System.IO.File]::WriteAllText($sseLog, "SSE error: $($_.Exception.Message)", $script:utf8NoBom)
+    } finally {
+      $cts.Dispose()
+      $client.Dispose()
+    }
+    # [SD-PERF-5b] The mock is NOT killed here. This used to taskkill it at
+    # the end of EVERY call, which was correct when the function was
+    # Send-FirstChat (one message, then done) and wrong the moment a second
+    # message was sent through the same path: the later chat then hit
+    # ECONNREFUSED 127.0.0.1:<port>, the run failed with [181001], and 5b
+    # reported "not answered" on every real run. Measured on 2026-12-16:
+    # first-chat drained, later-chat dead 2s later. Stop-MockModel (the
+    # caller's finally) owns the mock's lifetime for the whole round.
+    # F34/F40: the drain's exit is NOT a verdict - consult the terminal status
+    $sse = if (Test-Path $sseLog) { Get-Content -Raw $sseLog } else { "" }
+    # F12 (win twin): the old test was a bare `-match '"status":"completed"'`
+    # over the WHOLE file, so any frame that merely carried that value - a
+    # tool's own completed status, a nested artefact - satisfied it. -Raw makes
+    # it worse: one string, so any two halves anywhere in the log would match
+    # an ordered pattern too. Split into frames first (each SSE event is one
+    # `data: {json}` line) and require each half on the SAME line. Key order is
+    # not pinned by the schema, so both orders are accepted rather than
+    # assuming one. `run.completed` is a real terminal EVENT TYPE here (not a
+    # status value; see services/api/src/runs/index.ts), so it stays a valid
+    # signal on its own - but R-C19 anchored it to the serialised key
+    # `"type":"run..."`. The bare substring it used to be was satisfied by any
+    # frame mentioning the name in its text, e.g. a tool trace quoting it,
+    # which read a still-running chat as drained. JSON.stringify escapes a
+    # nested copy as \"type\":\"run.completed\", so anchoring costs nothing and
+    # removes the false green.
+    $sseFrames = @($sse -split "`r?`n")
+    $doneFrame = @($sseFrames | Where-Object {
+      ($_ -match '"type":"run\.status"' -and $_ -match '"status":"completed"') -or $_ -match '"type":"run\.completed"'
+    })
+    $deadFrame = @($sseFrames | Where-Object {
+      ($_ -match '"type":"run\.status"' -and $_ -match '"status":"(failed|cancelled|interrupted)"') -or
+      $_ -match '"type":"run\.(failed|cancelled|interrupted)"'
+    })
+    if ($deadFrame.Count -gt 0) {
+      Write-Host "[perf-smoke-win] $ChatLabel run reached a FAILED/CANCELLED/INTERRUPTED terminal status (sse log: $sseLog) - the 5 chain broke mid-run, not a segment hang"
+      return $false
+    }
+    if ($doneFrame.Count -eq 0) {
+      Write-Host "[perf-smoke-win] $ChatLabel run never reached a terminal status within the budget (${BudgetS}s, sse log: $sseLog) - the run stalled"
+      return $false
+    }
+    Write-Host "[perf-smoke-win] $ChatLabel drained (budget ${BudgetS}s, sse log: $sseLog)"
+    return $true
   }
 
   function Send-FirstChat {
@@ -704,85 +1451,47 @@ try {
     }
     $budgetS = [int]($budgetMsVal / 1000)
     Step "first chat: session=$sessionId model=$($model.id) mock=127.0.0.1:$mockPort (budget ${budgetS}s)"
-    $sseLog = Join-Path $SmokeDir "first-chat-sse.log"
-    $script:SseLogPath = $sseLog
-    # SSE streaming: Invoke-WebRequest buffers by default - use a raw
-    # HttpClient with ReadAsStream + StreamReader to drain as it arrives
-    # (the terminal status event is the done signal; the mock closes fast,
-    # but a stalled stream must still hit the budget and fall through).
-    # PS 5.1: HttpClient.Timeout does NOT cut a stalled ReadAsStream under
-    #    ResponseHeadersRead - a CancellationTokenSource is the real bound.
-    Add-Type -AssemblyName System.Net.Http
-    $client = New-Object System.Net.Http.HttpClient
-    $cts = New-Object System.Threading.CancellationTokenSource
-    $null = $cts.CancelAfter([TimeSpan]::FromSeconds($budgetS))
-    $req = New-Object System.Net.Http.HttpRequestMessage("POST", "$origin/api/sessions/$sessionId/messages")
-    $req.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $token)
-    $req.Content = New-Object System.Net.Http.StringContent('{"content":"smoke first chat"}', [Text.Encoding]::UTF8, "application/json")
-    try {
-      $resp = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead, $cts.Token).GetAwaiter().GetResult()
-      $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
-      $sr = New-Object System.IO.StreamReader($stream)
-      $sb = New-Object System.Text.StringBuilder
-      $deadline2 = [DateTime]::UtcNow.AddSeconds($budgetS)
-      while (-not $sr.EndOfStream -and [DateTime]::UtcNow -lt $deadline2) {
-        $line = $sr.ReadLine()
-        if ($null -ne $line) {
-          [void]$sb.AppendLine($line)
-          if ($line -match '"status":"(completed|failed|cancelled|interrupted)"' -or $line -match "run\.(completed|failed|cancelled|interrupted)") { break }
-        }
-      }
-      # F71: BOM-less like the judged log. This file is read with -match only,
-      # so a BOM would not change the verdict - but it ships as evidence, and
-      # an EF BB BF prefix in a captured artifact is the same defect as the one
-      # the judged log had. One writer shape for every file this script emits.
-      [System.IO.File]::WriteAllText($sseLog, $sb.ToString(), $script:utf8NoBom)
-    } catch {
-      [System.IO.File]::WriteAllText($sseLog, "SSE error: $($_.Exception.Message)", $script:utf8NoBom)
-    } finally {
-      $cts.Dispose()
-      $client.Dispose()
+    # Preserve-Evidence ships the FIRST chat's SSE log as evidence, so the
+    # path it looks at is pinned here and is not overwritten by the later chat.
+    $script:SseLogPath = Join-Path $SmokeDir "first-chat-sse.log"
+    $ok = Send-ChatMessage -ChatLabel "first-chat" -ChatText "smoke first chat" -Origin $origin -Token $token -SessionId $sessionId -BudgetS $budgetS
+    if (-not $ok) {
+      Stop-MockModel
+      return $false
     }
+    # --- the LATER chat (SD-PERF-5b) -------------------------------------------
+    # The owner asked for a duration case for a later chat next to the first
+    # one (12-16: "add a duration case for a later chat next to the first
+    # chat?"). It is the same session and
+    # the same mock, sent right after the first chat has COMPLETED - never
+    # concurrently, or the two runs would interleave in api.log and neither
+    # window could be cut cleanly.
+    #
+    # Its failure does NOT fail the smoke: the first chat is the measurement the
+    # gate has always judged, and a later-chat fault must not take it down. The
+    # gate judges the later chat from whatever reached the log, and a missing
+    # window reports "not measured" - never a number.
+    $script:LaterChatSent = $false
+    if ($env:SD_SMOKE_NO_LATER_CHAT -ne "1") {
+      Step "later chat: same session $sessionId (the data dir's 2nd chat)"
+      $script:LaterChatSent = Send-ChatMessage -ChatLabel "later-chat" -ChatText "smoke later chat" -Origin $origin -Token $token -SessionId $sessionId -BudgetS $budgetS
+      if (-not $script:LaterChatSent) {
+        Write-Host "[perf-smoke-win] WARN: the later chat did not complete - the later-chat rows will report not measured (the first chat above is unaffected)" -ForegroundColor Yellow
+      }
+    }
+    Stop-MockModel
+    return $true
+  }
+
+  # The mock model runs under a cmd host whose child is the node listener;
+  # stopping the host alone would orphan the listener (F22), so the whole tree
+  # is killed. Used when a chat fails and when both chats are done.
+  function Stop-MockModel {
     if ($script:MockProc -and -not $script:MockProc.HasExited) {
       cmd /c "taskkill /PID $($script:MockProc.Id) /T /F 2>nul" | Out-Null
       Start-Sleep -Seconds 1
       try { if (-not $script:MockProc.HasExited) { Stop-Process -Id $script:MockProc.Id -Force -ErrorAction SilentlyContinue } } catch {}
     }
-    # F34/F40: the drain's exit is NOT a verdict - consult the terminal status
-    $sse = if (Test-Path $sseLog) { Get-Content -Raw $sseLog } else { "" }
-    # F12 (win twin): the old test was a bare `-match '"status":"completed"'`
-    # over the WHOLE file, so any frame that merely carried that value - a
-    # tool's own completed status, a nested artefact - satisfied it. -Raw makes
-    # it worse: one string, so any two halves anywhere in the log would match
-    # an ordered pattern too. Split into frames first (each SSE event is one
-    # `data: {json}` line) and require each half on the SAME line. Key order is
-    # not pinned by the schema, so both orders are accepted rather than
-    # assuming one. `run.completed` is a real terminal EVENT TYPE here (not a
-    # status value; see services/api/src/runs/index.ts), so it stays a valid
-    # signal on its own - but R-C19 anchored it to the serialised key
-    # `"type":"run..."`. The bare substring it used to be was satisfied by any
-    # frame mentioning the name in its text, e.g. a tool trace quoting it,
-    # which read a still-running chat as drained. JSON.stringify escapes a
-    # nested copy as \"type\":\"run.completed\", so anchoring costs nothing and
-    # removes the false green.
-    $sseFrames = @($sse -split "`r?`n")
-    $doneFrame = @($sseFrames | Where-Object {
-      ($_ -match '"type":"run\.status"' -and $_ -match '"status":"completed"') -or $_ -match '"type":"run\.completed"'
-    })
-    $deadFrame = @($sseFrames | Where-Object {
-      ($_ -match '"type":"run\.status"' -and $_ -match '"status":"(failed|cancelled|interrupted)"') -or
-      $_ -match '"type":"run\.(failed|cancelled|interrupted)"'
-    })
-    if ($deadFrame.Count -gt 0) {
-      Write-Host "[perf-smoke-win] first chat run reached a FAILED/CANCELLED/INTERRUPTED terminal status (sse log: $sseLog) - the 5 chain broke mid-run, not a segment hang"
-      return $false
-    }
-    if ($doneFrame.Count -eq 0) {
-      Write-Host "[perf-smoke-win] first chat run never reached a terminal status within the chat budget (${budgetS}s, sse log: $sseLog) - the run stalled"
-      return $false
-    }
-    Write-Host "[perf-smoke-win] first chat drained (budget ${budgetS}s, sse log: $sseLog)"
-    return $true
   }
 
   # Settle-Warmup: wait for the `[warmup] first-chat ... -> 200` line that
@@ -915,6 +1624,10 @@ try {
         }
       }
       Kill-AppTree $script:AppProc
+      # Round 2 is a WARM START: the app closed and reopened, exactly as a user
+      # relaunches it. The detached jw must go down with it or round 2 measures
+      # a relaunch against a jw that never stopped.
+      Stop-JwApp
     }
     "exited" {
       Step "app exited during the smoke window - judging whatever it logged"
@@ -930,7 +1643,11 @@ try {
   }
 
   # --- extract the delta and judge --------------------------------------------------
+  # Round 0's delta is prepended: the final read starts at round 1's offset (round
+  # 1 re-seeds it so it cannot mistake round 0's AGENT-READY for its own), which
+  # means round 0's no-user-data cold start is no longer inside this read.
   $deltaMain = Get-LogDelta $LogPath $LogOffset
+  if ($script:W0Delta) { $deltaMain = $script:W0Delta + "`n" + $deltaMain }
   # F71: the judged log MUST be written BOM-less. This is the one file the gate
   # parses, and Set-Content -Encoding utf8 prepends EF BB BF on PS 5.1 - which
   # makes the FIRST line ("[perf] module-load") fail the parser's ^-anchored
@@ -977,6 +1694,7 @@ try {
       if ($d2 -match "backend stack exited early") { $r2State = "stack-exited"; break }
       Start-Sleep -Seconds 2
     }
+    Assert-NotLockLoss (Get-LogDelta $LogPath $LogOffset) "round 2"
     switch ($r2State) {
       "ready" {
         # The same settle as round 1 (see Settle-Warmup): the warm session
@@ -994,6 +1712,7 @@ try {
       default { Step "round 2: no AGENT-READY within ${timeoutMs}ms - judging the log" }
     }
     Kill-AppTree $script:AppProc
+    Stop-JwApp
     # fold round 2's delta into the judge log (both sessions judge together)
     $d2 = Get-LogDelta $LogPath $LogOffset
     if ($d2) { Add-Content -Path $JudgeLog -Value $d2 }

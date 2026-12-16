@@ -87,6 +87,15 @@ interface SdShellJiuwen {
     pick: () => Promise<{ path: string } | null>;
     open: (path: string) => Promise<{ ok: boolean; reason?: string; message?: string }>;
   };
+  /** [SD-PERF] One-way notice: the loading page is gone and the first real
+   *  screen is drawn. The shell owns the clock and shell.log; the renderer
+   *  only says it happened, and WHICH screen it was — the two usable boot
+   *  states answer two different measurements, and a log line that says only
+   *  "painted" cannot tell the owner's two hand-timed cold starts apart
+   *  (18 s to the model-config page, 15.04 s to the chat UI). Absent in a
+   *  plain browser and in a shell whose preload predates this field — the
+   *  metric then reads as missing, never as fast. */
+  reportUiPainted?: (screen: "setup" | "ready") => void;
 }
 
 export interface ProjectFolderBridge {
@@ -238,6 +247,39 @@ export function wizardIntroHandled(): boolean {
   if (typeof window === "undefined") return false;
   const shell = (window as typeof window & { sdShell?: SdShellJiuwen }).sdShell;
   return shell?.wizardIntroDone === true;
+}
+
+/**
+ * [SD-PERF] Tell the shell the loading page is gone and the first real screen
+ * is drawn — the moment a user would call "the app is open".
+ *
+ * Only the renderer can know it. `loadUi-loadURL` is stamped before the
+ * navigation starts, and `AGENT-READY` answers a different question (is the
+ * agent cluster reachable) from a poll that runs in parallel with the UI load.
+ * So neither existing event marks this boundary, which is why a launch measured
+ * to `AGENT-READY` counted seconds the user already spent looking at a working
+ * interface.
+ *
+ * `screen` says WHICH of the two usable boot states was painted, because they
+ * are the ends of two different hand-timed spans: `setup` is the
+ * model-configuration page a no-user-data cold start lands on (the owner times
+ * 18 s from the 「下一步」 click to that page), `ready` is the workspace a
+ * start with data lands on (15.04 s from 「正在准备工作环境」). A line that
+ * recorded only "painted" would leave the two indistinguishable in shell.log.
+ * The shell whitelists the value before it reaches the log, so an older preload
+ * that ignores the argument and a newer renderer that sends it can coexist.
+ *
+ * One-way and best-effort, exactly like `reportLocale`: the shell owns the
+ * clock and shell.log, this only says it happened. No bridge (plain browser,
+ * or a shell whose preload predates the field) is a silent no-op — the metric
+ * then reads as missing, never as fast. Never throws: a perf notice must not
+ * be able to take the app down.
+ */
+export function reportUiPainted(screen: "setup" | "ready"): void {
+  if (typeof window === "undefined") return;
+  const report = (window as typeof window & { sdShell?: SdShellJiuwen }).sdShell?.reportUiPainted;
+  if (typeof report !== "function") return;
+  try { report(screen); } catch { /* perf mirror: nothing here may break the app */ }
 }
 
 const POLL_AFTER_MS = 5_000;

@@ -1154,3 +1154,206 @@ test("W38 installer.nsh contract: diagnostics rotation and patch pin live in the
   assert.ok(appBuilderPatch.includes("sdInplaceUpgrade"),
     "the app-builder patch lost the W38 gate while installer.nsh still ships the rotation");
 });
+
+// [SD-PERF-② wizard] The two ticks that make ② the owner's stopwatch span:
+// 「点下一步」 → 「完成页出现」.
+//
+// Before these, ② measured .onInit -> install-section tail. That span folds in
+// however long the wizard sat on screen and stops before the finish page, so the
+// same install read 76.7 s here against the owner's 58.35 s — two numbers for one
+// install, which is not a rounding difference but two different questions.
+//
+// Every assertion below pins a coupling whose failure is SILENT: the installer
+// still installs, still writes its markers, and ② simply reports the wrong span
+// (or none) forever. Where a placement is load-bearing it was MEASURED with a
+// probe installer (出包记录/probe-wizard-ticks.nsi + out-probe/drive-probe.ps1):
+//
+//   click 1 (install-mode page -> directory page)   no tick
+//   click 2 (directory page -> install)             guard-creator, then
+//                                                   section-begin 31 ms later
+//   finish page                                     finish-pre, finish-show
+//   guard-leave                                     NEVER fires
+//   /S silent install                               no page callback at all
+// ---------------------------------------------------------------------------
+
+/** The directory-page creator's body, comments stripped. */
+function dirGuardBody(): string {
+  const m = /Function SdCheckInstallDirLength([\s\S]*?)FunctionEnd/.exec(installerNsh);
+  assert.ok(m, "SdCheckInstallDirLength function not found in installer.nsh");
+  return m![1].split(/\r?\n/).filter((l) => !/^\s*;/.test(l)).join("\n");
+}
+
+/** The customFinishPage macro body, comments stripped. */
+function finishPageBody(): string {
+  const m = /!macro customFinishPage([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customFinishPage macro not found in installer.nsh");
+  return m![1].split(/\r?\n/).filter((l) => !/^\s*;/.test(l)).join("\n");
+}
+
+/** The finish page's SHOW callback body, comments stripped. */
+function finishShownBody(): string {
+  const m = /Function SdFinishPageShown([\s\S]*?)FunctionEnd/.exec(installerNsh);
+  assert.ok(m, "SdFinishPageShown function not found in installer.nsh");
+  return m![1].split(/\r?\n/).filter((l) => !/^\s*;/.test(l)).join("\n");
+}
+
+test("SD-PERF-② wizard: the start tick sits in the directory-page creator, not in customInit/customInstall", () => {
+  // The owner's stopwatch starts at the click that leaves the directory page.
+  // A tick taken in customInit would fold in the whole wizard wait (the 18.3 s
+  // gap between the installer's 76.7 s and the owner's 58.35 s is exactly that
+  // wait), and a tick taken in customInstall would start the clock 31 ms AFTER
+  // the click — silently shorter than what a person measures.
+  const guard = dirGuardBody();
+  assert.ok(guard.includes("System::Call 'kernel32::GetTickCount64() i .r0'"),
+    "the directory-page creator takes no tick at all — the wizard span has no start");
+
+  const { init, install } = perfMacroBodies();
+  assert.ok(!init.includes("sd-install-wizard-tick.txt"),
+    "the wizard start tick was moved into customInit — that runs before the wizard, "
+    + "so ② would fold the user's page time into the duration again");
+  assert.ok(!install.includes("sd-install-wizard-tick.txt"),
+    "the wizard start tick was moved into customInstall — the probe measured the "
+    + "section starting 31 ms after the click, so the span would be shorter than "
+    + "the one a person measures");
+});
+
+test("SD-PERF-② wizard: the start tick is taken BEFORE the length guard's StrLen $0", () => {
+  // GetTickCount64's only working output form is '.r0', so the call CLOBBERS
+  // $0 — the same trap the .onInit tick documents. The length guard counts into
+  // $0 ('StrLen $0 $INSTDIR') and compares it against SD_INSTALL_ROOT_MAX.
+  // Take the tick after that StrLen and $0 holds a tick value (~215,000,000)
+  // instead of a character count, so '$0 > 66' is true on EVERY install and the
+  // guard prompts a user who picked a perfectly short directory.
+  const guard = dirGuardBody();
+  const tickAt = guard.indexOf("System::Call 'kernel32::GetTickCount64() i .r0'");
+  const strlenAt = guard.indexOf("StrLen $0 $INSTDIR");
+  assert.ok(tickAt >= 0, "the directory-page creator takes no tick at all");
+  assert.ok(strlenAt >= 0, "the length guard's StrLen $0 $INSTDIR not found");
+  assert.ok(tickAt < strlenAt,
+    "the start tick is taken AFTER StrLen $0 — GetTickCount64 writes $0, so the "
+    + "length guard would compare a tick value against the 66-char limit and "
+    + "prompt on every install");
+});
+
+test("SD-PERF-② wizard: the start tick file carries no trailing newline", () => {
+  // FileRead reads the file back and IntOp subtracts it directly. A trailing
+  // newline would have to be stripped first; keeping the file newline-free is
+  // what makes the read-back a bare integer (same rule as sd-install-tick.txt).
+  const guard = dirGuardBody();
+  assert.ok(/FileWrite \$9 "\$0"/.test(guard),
+    'the tick must be written as a bare "$0" — a newline or any other text would '
+    + "have to be stripped before IntOp");
+});
+
+test("SD-PERF-② wizard: the end tick rides the finish page's SHOW callback, never LEAVE", () => {
+  // The probe measured all three finish-page callbacks:
+  //   finish-pre   215807171   before the dialog is built
+  //   finish-show  215807187   immediately before nsDialogs::Show
+  //   finish-leave 215809187   when the user clicks 完成 (2 s later)
+  // LEAVE depends on how long the user READS the page, so it is not a duration
+  // end at all — it would add arbitrary human time to ②.
+  const body = finishPageBody();
+  assert.ok(body.includes("!define MUI_PAGE_CUSTOMFUNCTION_SHOW SdFinishPageShown"),
+    "the end tick must ride MUI_PAGE_CUSTOMFUNCTION_SHOW — that is the callback "
+    + "adjacent to the page actually appearing");
+  assert.ok(!/MUI_PAGE_CUSTOMFUNCTION_LEAVE/.test(body),
+    "the finish page defines a LEAVE callback — the probe measured it firing 2 s "
+    + "after the page appeared, when the user clicks 完成, which would fold "
+    + "reading time into ②");
+});
+
+test("SD-PERF-② wizard: taking customFinishPage re-creates the run-after-finish branch", () => {
+  // assistedInstaller.nsh:47-49 is an if/else: defining customFinishPage means
+  // its else branch — StartApp + MUI_FINISHPAGE_RUN — never compiles. Without
+  // re-creating it here, the 「运行」 checkbox this installer ships with
+  // (electron-builder.yml: runAfterFinish: true) would vanish silently.
+  const body = finishPageBody();
+  assert.ok(body.includes("!define MUI_FINISHPAGE_RUN"),
+    "customFinishPage takes over the finish page but does not re-define "
+    + "MUI_FINISHPAGE_RUN — runAfterFinish would be lost");
+  assert.ok(body.includes("!define MUI_FINISHPAGE_RUN_FUNCTION"),
+    "MUI_FINISHPAGE_RUN is defined without a function to call — the checkbox "
+    + "would be inert");
+  const startApp = /Function SdStartApp([\s\S]*?)FunctionEnd/.exec(installerNsh);
+  assert.ok(startApp, "the re-created StartApp function is missing");
+  // The original reads $launchLink and passes --updated on an upgrade
+  // (assistedInstaller.nsh:51-58). Dropping either changes what launches.
+  assert.ok(startApp![1].includes("$launchLink"),
+    "the re-created StartApp does not use $launchLink — it would not launch the "
+    + "installed app");
+  assert.ok(startApp![1].includes("--updated"),
+    "the re-created StartApp dropped the --updated flag an upgrade launch needs");
+  assert.ok(startApp![1].includes("\${isUpdated}"),
+    "the re-created StartApp no longer tests isUpdated — every launch would look "
+    + "like a fresh install to the app");
+});
+
+test("SD-PERF-② wizard: the end tick is guarded on a non-empty start tick", () => {
+  // A /S install never reaches the directory page, so the start tick file is
+  // absent and FileRead leaves the outVar empty (measured). IntOp on an empty
+  // operand would print garbage — an absent number is correct, a wrong one is
+  // not (the same rule customInstall follows).
+  const shown = finishShownBody();
+  const guardAt = shown.indexOf('\${If} $R1 != ""');
+  const writeAt = shown.indexOf("wizard duration: $R3 ms");
+  assert.ok(guardAt >= 0, "the end tick's write is not guarded on a non-empty tick");
+  assert.ok(writeAt >= 0, "the wizard duration line not found");
+  assert.ok(guardAt < writeAt,
+    "the wizard duration is written before/outside the non-empty guard — a missing "
+    + "start tick would then print a duration computed from an empty operand");
+});
+
+test("SD-PERF-② wizard: the end tick subtracts in END - START order and carries $R* registers", () => {
+  const shown = finishShownBody();
+  // The other order gives a negative duration on every interactive install.
+  assert.ok(/IntOp \$R3 \$0 - \$R1/.test(shown),
+    "the duration must be computed as end($0) - start($R1); the reversed order "
+    + "would write a negative duration");
+  // \${GetTime} clobbers $1-$7 (this file's stated convention), and the read value
+  // and the difference both have to survive it.
+  assert.ok(/FileRead \$R2 \$R1/.test(shown),
+    "the read-back must land in an $R* register — \${GetTime} clobbers $1-$7");
+});
+
+test("SD-PERF-② wizard: the duration line re-stamps GetTime instead of borrowing one", () => {
+  // The W34R lesson: the 15th package's log printed three probe lines all stamped
+  // 9:10:53 while the file's mtime said 9:11:43, and that 50 s gap was misread as
+  // proof of a non-blocking tail. A line that borrows another line's stamp is the
+  // same class of lie.
+  const shown = finishShownBody();
+  const writeAt = shown.indexOf("wizard duration: $R3 ms");
+  assert.ok(writeAt >= 0, "the wizard duration line not found");
+  const before = shown.slice(0, writeAt);
+  const guardAt = before.lastIndexOf('\${If} $R1 != ""');
+  const stampAt = before.lastIndexOf("\${GetTime}");
+  assert.ok(stampAt > guardAt,
+    "the wizard duration line borrows a GetTime taken before its own guard — it "
+    + "would be dated to another line's moment, the W34R stale-stamp shape");
+});
+
+test("SD-PERF-② wizard: the wizard duration line cannot be confused with the .onInit one", () => {
+  // The report reads ONE of these as ②. If the two lines ever shared a prefix,
+  // windowsInstallDuration()'s regex would match the wrong span and the card
+  // would report the .onInit number under the wizard label.
+  assert.ok(installerNsh.includes("wizard duration: $R3 ms"),
+    "the wizard duration line not found");
+  assert.ok(installerNsh.includes("install duration: $R3 ms"),
+    "the .onInit duration line not found — both spans must stay distinguishable");
+  assert.ok(!/install duration:[^\n]*next-click to finish page/.test(installerNsh),
+    "the wizard duration is written with the 'install duration:' prefix — the "
+    + "report's regex would match it and attribute the wizard span to the "
+    + ".onInit measurement");
+});
+
+test("SD-PERF-② wizard: the end tick opens and closes its own log handle in append mode", () => {
+  // customInstall's single $9 handle is closed at that macro's tail, long before
+  // any page runs, so this is a separate open/close pair on the same file — not a
+  // second live handle. APPEND matters because nothing ever truncates this log
+  // and a machine that installed several times carries several sections.
+  const shown = finishShownBody();
+  assert.ok(/FileOpen \$9 "\$INSTDIR\\logs\\install-diagnostics\.log" a/.test(shown),
+    "the end tick must open install-diagnostics.log in APPEND mode — the log "
+    + "accumulates across installs and nothing truncates it");
+  assert.ok(shown.includes("FileClose $9"),
+    "the end tick opens a log handle it never closes");
+});

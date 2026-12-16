@@ -21,7 +21,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
 
@@ -375,11 +375,15 @@ test("F28: one hanging api row counts once — the meta reads hang 1, never hang
     const res = runReport(dir);
     assert.equal(res.status, 0);
     const html = readFileSync(join(dir, "perf_report.html"), "utf8");
-    // the meta line: `hang N · regression N · 未测量 N/6`
-    const m = html.match(/hang (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
+    // the meta line: `hang N · 口径错误 N · regression N · 未测量 N/6`.
+    // 口径错误 sits between hang and regression because perf-gate exits 1 on
+    // it exactly as it does on hang — a banner that counted only hang would
+    // read 全部通过 over a run the gate rejected.
+    const m = html.match(/hang (\d+) · 口径错误 (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
     assert.ok(m, "the meta line renders");
     assert.equal(m[1], "1", "F28: the single hanging api row counts ONCE (session-summary + ⑤-block used to double it)");
-    assert.equal(m[2], "0");
+    assert.equal(m[2], "0", "no inverted pair in this fixture");
+    assert.equal(m[3], "0");
     // the ⑤ card still owns the row's verdict
     const cards = html.split('<section class="card"').slice(1);
     const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
@@ -515,9 +519,10 @@ test("F30: a warm-round api hang never vanishes — merged into ⑤ and counted 
     assert.equal(res.status, 0);
     const html = readFileSync(join(dir, "perf_report.html"), "utf8");
     // the measured hang is visible in the meta — counted ONCE
-    const m = html.match(/hang (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
+    const m = html.match(/hang (\d+) · 口径错误 (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
     assert.ok(m, "the meta line renders");
     assert.equal(m[1], "1", "F30: the warm round's hang must survive the merge (the one-session selection dropped it)");
+    assert.equal(m[2], "0", "no inverted pair in this fixture");
     assert.ok(!html.includes("六指标全部通过"), "a measured hang can never coexist with the green banner");
     // the ⑤ table shows the merged row ONCE with the worse verdict
     const cards = html.split('<section class="card"').slice(1);
@@ -591,11 +596,16 @@ test("maintainer-round: the warm round's no-chat skipped never buries the first 
     const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue(?:<div class="row-gloss">.*?<\/div>)?<\/td>/g) || []).length;
     assert.equal(runEnqueueRows, 1, "merged: one row per component");
     assert.ok(chatCard.includes("310"), "the first round's measured duration renders");
-    assert.ok(chatCard.includes("first 轮判定（warm 轮 skipped）"), "the warm round's exemption is noted, not laundered into the verdict");
+    // T6: a round that never sent a chat (all skipped) is NOT a second
+    // judgement — the note used to print "first 轮判定（warm 轮 skipped）",
+    // which read like two verdicts disagreeing about the same component.
+    // Only a round that actually judged competes for the note.
+    assert.ok(!chatCard.includes("轮 skipped"), "a skipped (no-chat) round carries no judgement note");
+    assert.ok(!/first 轮判定（warm 轮|warm 轮判定（first 轮/.test(chatCard), "one judged round only -> no cross-round note");
     // the banner does NOT name ⑤ as unmeasured — the real round judged it
-    const m = html.match(/hang (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
+    const m = html.match(/hang (\d+) · 口径错误 (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
     assert.ok(m, "the meta line renders");
-    assert.equal(m[3], "0", "⑤ is judged: the warm round's exemption cannot un-judge the first round's measurement");
+    assert.equal(m[4], "0", "⑤ is judged: the warm round's exemption cannot un-judge the first round's measurement");
     // the one shape that earns the green banner: ①②③④⑤⑥ all judged
     assert.ok(html.includes("六指标全部通过"), "a really-chatted round 1 keeps the all-green label earnable");
   } finally {
@@ -1388,7 +1398,7 @@ test("win chain: perf-local-metrics-win.ps1 writes the same contract (D3 JSONs, 
   const ps1 = readFileSync(join(here, "scripts", "perf-local-metrics-win.ps1"), "utf8");
   // the FIVE-step chain drives the win twins of the gates the CI win job
   // runs, plus the smoke the CI macOS job owns — the full six metrics
-  assert.ok(ps1.includes("perf-2-install-duration-win.ps1"), "step 1: the win install gate (NSIS /S)");
+  assert.ok(ps1.includes("perf-2-install-duration-win.ps1"), "step 1: the win install gate (wizard-driven, installer-timed)");
   assert.ok(ps1.includes("perf-1-installer-size.mjs"), "step 2: the size gate (node, platform-shared)");
   assert.ok(ps1.includes("perf-smoke-win.ps1"), "step 3: the win smoke — the ③④⑤ session chain on real win hardware");
   assert.ok(ps1.includes("perf-6-uninstall-residue-win.ps1"), "step 4: the win residue check — the user's explicit ask: win needs uninstall");
@@ -1570,25 +1580,86 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   assert.match(cimNonNull, /\$cmdline\s*=\s*\$cim\.CommandLine/,
     "rail 3: a readable $cim contributes its command line to the probe check");
 
-  // ③ measures a first-install shape, so the copy must not carry the install
-  // probe's stamps. Both would change what ③ means, and which one lands depends
-  // on whether the probe finished before robocopy ran: a warm stamp demotes
-  // bootstrapPackaged to the stat+size fast tier, and an .inflight marker parks
-  // it on the L4 gate (bootstrap.ts:882-890) for up to 10s INSIDE ③. macOS has
-  // no equivalent — its install chain runs no probes and perf-smoke-mac.sh never
-  // touches a stamp — so leaving the race in place would make the Windows ③
-  // incomparable with the mac one and non-repeatable against itself.
-  assert.ok(/\.frozen-verified/.test(ps1),
-    "win smoke: the copy's install-probe stamp is removed so ③ judges the full first-install hash");
-  assert.ok(/\.frozen-verified\.inflight/.test(ps1),
-    "win smoke: the probe's inflight marker is removed too — it parks bootstrap's L4 gate inside ③");
-  // And the D5 install tree itself must be left alone: it is the install this
-  // job measured, and the probe's stamp there is what a real first launch finds.
-  const copyBlock = ps1.slice(ps1.indexOf("drop the install-time probe's stamps"), ps1.indexOf("# rail 2: the smoke's copied install logs"));
-  assert.ok(copyBlock.length > 0, "the stamp-cleanup block must be locatable");
-  assert.ok(!/installRoot/.test(copyBlock),
+  // ③ must measure the shape the owner timed by hand, and the owner's own
+  // number decides what that shape is: full hash 30579 ms, stat+size fast tier
+  // 219 ms, owner's no-data cold start 18 s. 18 s is LESS than the hash alone,
+  // so the span that was timed cannot contain it -- the stamp was present. On
+  // Windows probe 5 writes it during the install (measured: 29 s after the
+  // install section finished), so a real first launch takes the fast tier too.
+  // Deleting it therefore measured a launch no Windows user has.
+  //
+  // The two assertions this replaces only checked that the STRINGS
+  // ".frozen-verified" / ".frozen-verified.inflight" appear somewhere in the
+  // file, which stays true as long as the opt-in branch exists. Mutation proof
+  // (scripts/tmp-mutate-stamp.mjs, M1): with the whole deletion branch removed,
+  // both still passed. A string-presence check cannot tell "the default keeps
+  // the stamp" from "the default deletes the stamp".
+  //
+  // What is asserted instead is the DEFAULT's behaviour, read off the control
+  // flow rather than the vocabulary: the deletion is reachable only through a
+  // guard that is false unless SD_SMOKE_FORCE_FULL_HASH=1, and the default path
+  // waits for the probe to settle instead.
+  assert.ok(/\$forceFullHash = \$env:SD_SMOKE_FORCE_FULL_HASH -eq "1"/.test(ps1),
+    "win smoke: the stamp deletion is gated on an opt-in env var, so the default keeps the stamp");
+  const stampDeleteBlock = ps1.slice(
+    ps1.indexOf("optionally drop the install-time probe's stamps"),
+    ps1.indexOf("# rail 2: the smoke's copied install logs"),
+  );
+  assert.ok(stampDeleteBlock.length > 0, "the stamp-deletion block must be locatable");
+  const deleteGuardAt = stampDeleteBlock.indexOf("if ($forceFullHash)");
+  assert.ok(deleteGuardAt >= 0,
+    "win smoke: the deletion must sit inside `if ($forceFullHash)` — outside it, the default run deletes a stamp a real first launch has");
+  const afterGuard = stampDeleteBlock.slice(deleteGuardAt);
+  const removeAt = afterGuard.indexOf("Remove-Item");
+  assert.ok(removeAt >= 0, "the guarded branch must actually contain the removal");
+  assert.ok(!/Remove-Item[\s\S]{0,200}\.frozen-verified/.test(stampDeleteBlock.slice(0, deleteGuardAt)),
+    "win smoke: no .frozen-verified removal may precede the $forceFullHash guard — that would run on every launch");
+  assert.ok(!/installRoot/.test(stampDeleteBlock),
     "the cleanup must touch only the smoke's COPY ($targetRoot), never the D5 install tree ($installRoot)");
-  assert.ok(/\$targetRoot/.test(copyBlock), "the cleanup operates on the copy's root");
+  assert.ok(/\$targetRoot/.test(stampDeleteBlock), "the cleanup operates on the copy's root");
+  // And the default waits for the probe to settle rather than forcing a shape,
+  // so which marker the copy carries is decided by the install, not by the
+  // smoke -- and a probe that never settles is reported, not hidden.
+  assert.ok(/\$stampSettled/.test(ps1) && /Start-Sleep -Seconds 2/.test(ps1),
+    "win smoke: the default waits for the install probe to settle before copying, instead of forcing a shape");
+  assert.ok(/install probe did not settle within/.test(ps1),
+    "win smoke: a probe that never settles is REPORTED — a silent wait would hide why ③ differs");
+
+  // [SD-PERF-③④] THE COPY + WARM PASS IS GONE — the smoke now launches the
+  // INSTALLED tree directly, the way metric 2 and the owner do. The owner's
+  // tree had been read end to end by the installer's probe 5 during the
+  // INSTALL (outside the timed span); a robocopy copy had been read by nobody,
+  // so ③ paid a cold read the owner's launch never paid. The fix was not
+  // another compensation pass — it was to stop measuring a tree no user has.
+  // Default is direct run; SD_SMOKE_DIRECT_RUN=0 keeps the old copy path for a
+  // cross-platform comparison, and it is named in the log.
+  assert.ok(/\$directRun = \$env:SD_SMOKE_DIRECT_RUN -ne "0"/.test(ps1),
+    "win smoke: direct run of the installed tree is the DEFAULT");
+  assert.ok(/DIRECT RUN: launching the installed exe/.test(ps1),
+    "win smoke: the direct run is reported, so a run that took the copy path is visible rather than silently different");
+  assert.ok(ps1.includes("no copy, no warm pass"),
+    "win smoke: the direct run says it does no copy and no warm pass — the compensation was removed with the copy it compensated for");
+  // The warm pass must be GONE from the default path: reviving it would put a
+  // pass back that only ever existed to repair the copy shape.
+  assert.ok(!/warm the copy's file set BEFORE any timed launch/.test(ps1),
+    "win smoke: the copy-only warm pass must not come back — the installed tree is already warm from the install probe");
+  // The launch must not inherit this shell's Node/Electron session state. A user
+  // double-clicking the exe has none of these, and ELECTRON_RUN_AS_NODE=1 turns
+  // the packaged Electron into plain Node (no window, app undefined, Node
+  // parses argv) — measured here: --remote-debugging-port rejected as a bad
+  // option and the process gone within 6 s, which is why an earlier round
+  // produced no log delta at all.
+  const envBlock = ps1.slice(
+    ps1.indexOf("the launch must not inherit this shell's Node/Electron session state"),
+    ps1.indexOf("# rail 2: the smoke's copied install logs"),
+  );
+  assert.ok(envBlock.length > 0, "the session-environment block must be locatable");
+  for (const name of ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS"]) {
+    assert.ok(envBlock.includes(`"${name}"`) && envBlock.includes("Remove-Item"),
+      `win smoke: ${name} must be removed before launch — a double-clicked launch does not have it`);
+  }
+  assert.ok(/cleared inherited session environment/.test(envBlock),
+    "win smoke: the cleared variables are REPORTED, so a run that needed them is visible rather than silently different");
 
   // the chat chain (⑤'s own measurement): every mac step, win spelling
   // chat 1: the HEALTH-200 regex as written in the ps1 (dots escaped PS-style)
@@ -1696,12 +1767,63 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   const finallyIdx = ps1.indexOf("} finally {");
   const cleanupCallIdx = ps1.indexOf("Cleanup", finallyIdx);
   assert.ok(finallyIdx > 0 && cleanupCallIdx > finallyIdx, "cleanup wired through try/finally — runs on failure/Ctrl-C too");
-  // the try opens BEFORE the wizard seeding: a copy failure must not
+  // the try opens BEFORE every wizard-state mutation: a copy failure must not
   // leave the user's real wizard-state pointing at a deleted throwaway.
-  // (Search from the try onward — the header comment also says "rail 1".)
-  const tryIdx = ps1.indexOf("try {");
-  const seedIdx = ps1.indexOf("WriteAllText($existing", tryIdx);
-  assert.ok(tryIdx >= 0 && seedIdx > tryIdx, "try opens before the wizard seeding — no mutation happens outside the guarded region");
+  //
+  // This used to pin one inline statement (`WriteAllText($existing`). The smoke
+  // now sets the two cold starts' preconditions apart, so the mutation lives in
+  // helpers — Seed-WizardDone for rounds 1/2, Clear-WizardState for round 0 —
+  // called from two different places. The old pin asserted that a particular
+  // inline statement exists, which says nothing about the OTHER mutation sites,
+  // and it went red on a refactor that moved the statement into a helper WITHOUT
+  // moving it outside the try. What the property needs is stated directly: the
+  // backup pair is recorded inside the guarded region, and EVERY occurrence of
+  // the mutating helpers — definition and call alike, since a call is the only
+  // thing that can move above the try — sits after the try opens.
+  //
+  // The guarded region is anchored on rail 1's own marker, NOT on the first
+  // `try {` in the file: the preflight and the log helpers above it open their
+  // own try blocks, so `indexOf("try {")` points at a helper's try roughly 120
+  // lines above the real one. Measured: a mutant that hoisted Seed-WizardDone
+  // above the main try survived that version of this pin, because the call still
+  // sat after the helper's try.
+  // Both coordinates must live in the SAME string. Stripping comments
+  // shortens the text, so an offset taken from the stripped copy cannot be
+  // compared against one taken from the raw file — doing that put the helper
+  // DEFINITIONS (which sit inside the try) "before" the try and failed the
+  // whole suite. The strip exists only to keep a pin from passing on a
+  // comment; it must never be mixed with a raw offset.
+  const ps1Code = ps1
+    .split("\n")
+    .filter((line) => !/^\s*#/.test(line))
+    .join("\n");
+  const rail1Idx = ps1Code.indexOf("$script:utf8NoBom = New-Object");
+  assert.ok(rail1Idx > 0, "rail 1's own first statement is present");
+  const tryIdx = ps1Code.lastIndexOf("try {", rail1Idx);
+  assert.ok(tryIdx > 0, "the guarded region opens before rail 1");
+  const backupIdx = ps1Code.indexOf("$script:Backups +=");
+  assert.ok(backupIdx > tryIdx,
+    "rail 1: the wizard-state backup pair is recorded inside the guarded region");
+  const mutators = ["Seed-WizardDone", "Clear-WizardState"];
+  for (const name of mutators) {
+    const sites = [...ps1Code.matchAll(new RegExp(name, "g"))].map((m) => m.index);
+    assert.ok(sites.length > 0, `rail 1: ${name} exists (the smoke still mutates wizard-state)`);
+    for (const at of sites) {
+      assert.ok(at > tryIdx,
+        `rail 1: every ${name} site is inside the guarded region — a mutation outside the try is not restored on failure`);
+    }
+    // Being inside the try is not the same as being CALLED. The loop above is
+    // satisfied by the helper's own DEFINITION, which sits inside the try, so a
+    // mutant that commented out the single call site kept it green — and a
+    // smoke that never seeds step=done runs rounds 1 and 2 through the wizard,
+    // measuring neither cold start while the gate reports both. (Measured.)
+    const calls = [...ps1Code.matchAll(new RegExp(`^\\s*${name}\\b`, "gm"))].map((m) => m.index);
+    assert.ok(calls.length > 0,
+      `rail 1: ${name} is actually CALLED — a defined-but-uncalled seeder leaves the rounds on the wizard screen`);
+    for (const at of calls) {
+      assert.ok(at > tryIdx, `rail 1: the ${name} call is inside the guarded region`);
+    }
+  }
 
   // evidence hand-offs the chain consumes
   assert.ok(/SD_SMOKE_LOG_OUT/.test(ps1), "SD_SMOKE_LOG_OUT: the judged delta copy the chain tees");
@@ -2480,15 +2602,34 @@ test("F62: the README's stated domain count matches the domains in the budget", 
   // regex over names like `api-ready` (a STACK component, not api-domain)
   // is how the first version of this test got the wrong answer.
   const DOMAINS = {
-    shell: ["shell-boot", "shell-ui", "warmup-done"],
+    // ui-ready and shell-ui are BOTH shell-domain and BOTH end on UI-PAINTED:
+    // ui-ready is the launch a user perceives (module-load -> UI-PAINTED) and
+    // shell-ui is the render cost inside that window (loadUi-loadURL ->
+    // UI-PAINTED). Listing ui-ready here matters because the budget carries a
+    // hangMs line for it, so an unlisted entry reads as an orphan.
+    //
+    // wizard-ui-ready (SD-PERF-③) is the no-user-data twin of ui-ready and is
+    // shell-domain for the same reason — its two events are both [perf] lines.
+    // It carries a hangMs line too, so leaving it out would read as an orphan
+    // and hide the fact that the budget grew a third launch row.
+    shell: ["shell-boot", "ui-ready", "wizard-ui-ready", "shell-ui", "warmup-done"],
     stack: ["unpack", "runner-ready", "memory-graph-ready", "evolve-ready", "api-ready"],
     jw: ["jw-ready", "agent-ready"],
     // first-chat-e2e is the end-to-end window the eight segments sit
     // inside — same api domain, and it must be listed here or the orphan
     // check below reads it as an ungrouped component.
+    //
+    // first-chat-app (SD-PERF-⑤) is the SAME window minus the model segment,
+    // so it is api-domain for the same reason: both of its endpoints are api
+    // events. It carries a hangMs line, so leaving it out would read as an
+    // orphan and hide the fact that the budget grew a derived row.
+    //
+    // later-chat-e2e / later-chat-app (SD-PERF-⑤b) are the same two shapes
+    // for the session's 2nd answered message onward — api-domain, derived from
+    // the whole log, hangMs only in every table.
     api: ["run-enqueue", "run-schedule", "agent-build", "skills-list",
       "skills-import", "model-dispatch", "first-byte", "recording-done",
-      "first-chat-e2e"],
+      "first-chat-e2e", "first-chat-app", "later-chat-e2e", "later-chat-app"],
   };
   const all = new Set();
   for (const sess of Object.values(budget.sessions || {})) {
@@ -2671,13 +2812,16 @@ test("F65: a single-row card curves its series once, in the always-visible slot"
   }
 });
 
-test("F65: a multi-row sum card KEEPS its metric curve — the aggregate is a different view", () => {
+test("F65: a multi-row launch card KEEPS its metric curve — the span is a different view", () => {
+  // [SD-PERF-③④] ③'s card-top curve is the ONE span the owner times
+  // (wizard-ui-ready), while the rows below it are the in-window components.
+  // They are different views, so both charts stay.
   const { parent, dir } = trendFixture();
   try {
     const sess = (ms) => JSON.stringify({
       machine: "m", generatedAt: "t", mode: "full", exitCode: 0,
       sessions: [{ kind: "first", rows: [
-        { component: "shell-boot", durationMs: ms, verdict: "ok", budget: 30000, sessionKind: "first" },
+        { component: "wizard-ui-ready", durationMs: ms, verdict: "ok", budget: 180000, sessionKind: "first" },
         { component: "shell-ui", durationMs: 3000, verdict: "ok", budget: 10000, sessionKind: "first" },
       ] }],
     });
@@ -2688,9 +2832,9 @@ test("F65: a multi-row sum card KEEPS its metric curve — the aggregate is a di
     const html = readFileSync(join(dir, "perf_report.html"), "utf8");
     const card = html.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("③ 首次初始化"));
     assert.ok(card, "the ③ trend card renders");
-    assert.ok(card.includes("指标曲线 ·"), "F65: the sum card keeps its aggregate curve — it is not a duplicate of any row");
+    assert.ok(card.includes("指标曲线 ·"), "F65: the launch card keeps its span curve — it is not a duplicate of any row");
     const bigs = (card.match(/<svg class="bigchart"/g) || []).length;
-    assert.ok(bigs >= 2, `F65: aggregate + at least one row chart (found ${bigs})`);
+    assert.ok(bigs >= 2, `F65: span + at least one row chart (found ${bigs})`);
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
@@ -2800,10 +2944,21 @@ const SESSIONS_E2E = {
       { component: "agent-build", durationMs: 1500, verdict: "ok", budget: 30000, sessionKind: "first" },
       { component: "first-byte", durationMs: 3000, verdict: "ok", budget: 120000, sessionKind: "first" },
       { component: "first-chat-e2e", durationMs: 12000, verdict: "ok", budget: 180000, sessionKind: "first" },
+      // ⑤'s headline row: the window minus the model segment. Without it the
+      // metric curve emits NOTHING for this run (see the ⑤ series builder), so
+      // every assertion about the curve below would pass against a card that
+      // drew no chart at all — the false green this fixture exists to prevent.
+      { component: "first-chat-app", durationMs: 11000, verdict: "ok", budget: 180000, sessionKind: "first" },
     ],
-    summary: { hang: 0, regression: 0, ok: 4, blocked: 0, skipped: 0 },
+    summary: { hang: 0, regression: 0, ok: 5, blocked: 0, skipped: 0 },
     firstChat: {
       windowMs: 12000, sumMs: 12000, residualMs: 0, complete: true, missing: [],
+      // The split the ⑤ card prints: window - model = app's own time. A
+      // fixture with no modelMs made `acct.appMs` undefined, and the card's
+      // hint then rendered "软件自身 undefined" — which no assertion caught,
+      // because they only looked for substrings that the fallback also has.
+      modelMs: 1000, appMs: 11000, modelCalls: 1,
+      modelNames: ["sd-mock"], chatOrdinal: 1, dataDirCold: true,
       parts: [
         { key: "run-enqueue", kind: "segment", ms: 100 },
         { key: "idle:enqueue->schedule", kind: "gap", ms: 100 },
@@ -2825,10 +2980,23 @@ test("⑤ renders the end-to-end window row and the reconciliation residual", ()
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "perf_report.html"), "utf8");
     assert.ok(html.includes("first-chat-e2e"), "the window must be a visible row, not a hidden artifact");
-    // the reconciliation reads as an equality with a zero residual — that is
+    // The reconciliation reads as an equality with a zero residual — that is
     // the literal claim "the end-to-end time and the parts add up".
-    assert.match(html, /端到端 12\.0s = 各部分之和 12\.0s/, "the hint states the reconciliation");
+    //
+    // The wording changed when the owner settled metric 5's definition
+    // (2026-12-15): ⑤ watches how long the SOFTWARE itself took, so the
+    // headline is now the window minus the model segment and the sentence
+    // leads with that. The equality this pin exists to protect is unchanged —
+    // it is the 整窗 = 各部分之和 half, which must still be stated with its
+    // residual. Pinning the old "端到端 12.0s = ..." spelling would have made
+    // this test fail on the very change it was supposed to allow.
+    assert.match(html, /整窗 = 各部分之和 12\.0s/, "the hint states the reconciliation");
     assert.match(html, /余量 0ms/, "and the residual, which is what makes it checkable");
+    // The split itself must be visible with its numbers, not just the label:
+    // app 11.0s = window 12.0s - model 1.0s. A card that said 已去除模型
+    // without showing what was removed would be unverifiable by eye.
+    assert.match(html, /软件自身 11\.0s（已去除模型）= 整窗 12\.0s − 模型段 1\.0s（1 次调用）/,
+      "the hint states the split with its numbers");
     // and it must NOT claim the segments simply add up — they are nested.
     assert.ok(html.includes("8 段互相嵌套，不可相加"), "the nesting caveat travels with the numbers");
   } finally {
@@ -2836,7 +3004,62 @@ test("⑤ renders the end-to-end window row and the reconciliation residual", ()
   }
 });
 
-test("⑤'s metric curve shows the window, never a sum of nested segments", () => {
+test("⑤ names the model kind beside its number: a mock run is labelled mock in the banner, the headline and the curve", () => {
+  // [SD-PERF-⑤] The owner read "first-chat-app 11.8s / first-chat-e2e 11.8s",
+  // asked why removing the model changed nothing, and then: 「需要写清楚是
+  // 真实模型还是 mock，不然谁知道」. The run had used the smoke's mock (a 12ms
+  // round trip), and the only sentence saying so sat in a hint BELOW the
+  // component table. The kind now leads: the banner, the card's headline
+  // (next to the big number) and the curve's label all say mock.
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    // The banner: read first, so the kind is there before any card is opened.
+    assert.match(html, /⑤ 首对话本次使用 <b>mock 模型（打桩，非真实模型）（sd-mock，模型段 1\.0s）<\/b>/,
+      "the banner says which model answered ⑤");
+    // The headline: the kind is a tag beside the big number, not a hint below.
+    assert.match(html, /<span class="span-label">软件自身耗时<\/span>\s*<span class="span-value">11\.0s<\/span>\s*<span class="model-kind kind-mock">mock 模型（打桩）<\/span>/,
+      "the big number wears a mock tag");
+    assert.match(html, /mock 几乎不花时间，所以软件自身耗时与整窗接近；这个数不能和真实模型的手测整段直接比/,
+      "a mock run says why app time ≈ window and that it is not comparable to a real-model timing");
+    // The curve: a reader who only sees the chart is told the kind too.
+    assert.match(html, /指标曲线 · 软件自身耗时（已去除模型 · mock 模型（打桩））/,
+      "the curve's label names the mock");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("⑤ names the model kind beside its number: a real-model run is labelled 真实模型 and carries no mock caveat", () => {
+  // The other direction of the same rule (L13): a real provider's run must
+  // read 真实模型 everywhere the mock run reads mock, and must NOT carry the
+  // mock caveat — a real-model app time IS comparable to the owner's hand
+  // timing once the model's own time is taken out of both.
+  const dir = tmp();
+  try {
+    const real = JSON.parse(JSON.stringify(SESSIONS_E2E));
+    real.sessions[0].firstChat.modelNames = ["DeepSeek-V4-Pro"];
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(real));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.match(html, /⑤ 首对话本次使用 <b>真实模型（DeepSeek-V4-Pro，模型段 1\.0s）<\/b>/,
+      "the banner names the real model");
+    assert.match(html, /<span class="model-kind kind-real">真实模型<\/span>/,
+      "the big number wears the real-model tag");
+    assert.match(html, /指标曲线 · 软件自身耗时（已去除模型 · 真实模型）/,
+      "the curve's label names the real model");
+    assert.doesNotMatch(html, /class="model-kind kind-mock"/, "no mock tag on a real-model run");
+    assert.doesNotMatch(html, /mock 几乎不花时间/, "no mock caveat on a real-model run");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("⑤'s metric curve shows the app's own time, never a sum of nested segments", () => {
   // The metric-level curve only renders once the history carries more than
   // one run (a single point is not a trend), so this uses the two-run
   // fixture shape the other trend tests use.
@@ -2857,9 +3080,13 @@ test("⑤'s metric curve shows the window, never a sum of nested segments", () =
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "perf_report.html"), "utf8");
-    // The label names the window. A "组件时长合计" label here would mean the
-    // curve summed the parts — which double-counts (100+1500+3000+12000).
-    assert.ok(html.includes("端到端窗口"), "the metric curve is labeled as the window");
+    // The label names the quantity the curve plots. The owner's definition of
+    // ⑤ is the software's OWN time (the window minus the model segment), so
+    // that is what the curve must be labeled with — a label still reading
+    // "端到端窗口" would plot one quantity under another quantity's name, which
+    // is the exact mismatch this metric's provenance work exists to prevent.
+    assert.ok(html.includes("软件自身耗时"), "the metric curve is labeled as the app's own time");
+    assert.ok(html.includes("已去除模型"), "and says the model segment was removed");
     assert.match(html, /非各段求和/, "and says outright that it is not a sum of segments");
   } finally {
     rmSync(parent, { recursive: true, force: true });
@@ -2936,17 +3163,20 @@ test("first-chat-e2e belongs to ⑤, never to the launch cards", () => {
 });
 
 test("a budget far from the data stops setting the y scale, and says so", () => {
-  // ③'s per-component budgets SUM to 557s (ten independent hang lines) while
-  // the measured runs are 17.5s and 56.7s. Letting the budget set yMax spent
-  // ~90% of the plot on empty space and flattened every point onto the axis.
+  // ③'s budget (wizard-ui-ready hang line 180 s) sits far above the measured
+  // runs, so letting the budget set yMax spent ~90% of the plot on empty space
+  // and flattened every point onto the axis.
+  //
+  // [SD-PERF-③④] ③'s card-top chart is the ONE span the owner times
+  // (wizard-ui-ready), so the fixture carries that row at ~2s against its
+  // 180s budget.
   const { parent, dir } = trendFixture();
   try {
     mkdirSync(join(parent, "20261201-110000"), { recursive: true });
-    // each component carries a 30000ms hang line: ten of them sum to 300s
     const rows = (boot) => [
-      ...Array.from({ length: 10 }, (_, k) => ({
-        component: `shell-${k}`, durationMs: boot + k * 100, verdict: "ok", budget: 30000, sessionKind: "first",
-      })),
+      { component: "wizard-ui-ready", durationMs: boot, verdict: "ok", budget: 180000, sessionKind: "first" },
+      { component: "api-ready", durationMs: boot + 300, verdict: "ok", budget: 60000, sessionKind: "first" },
+      { component: "shell-ui", durationMs: 3000, verdict: "ok", budget: 15000, sessionKind: "first" },
     ];
     const doc = (boot) => JSON.stringify({
       machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
@@ -2959,10 +3189,196 @@ test("a budget far from the data stops setting the y scale, and says so", () => 
     const html = readFileSync(join(dir, "perf_report.html"), "utf8");
     const trend = html.split("历史趋势曲线")[1].split("六指标卡片")[0];
     assert.ok(trend.includes("超出本图范围"), "the off-scale budget is stated, never silently missing");
-    // the axis follows the data (~2s), not the summed budget (~300s)
+    // the axis follows the data (~2s), not the off-scale budget line (180s)
     const ticks = [...trend.matchAll(/class="tick">([\d.]+)(s|ms)</g)]
       .map((m) => Number(m[1]) * (m[2] === "s" ? 1000 : 1));
     assert.ok(Math.max(...ticks) < 60_000, `the axis must follow the data, got a max tick of ${Math.max(...ticks)}ms`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("W9③: the 合计 budget line comes from the table, so it cannot move with the measurement", () => {
+  // The defect: `row.budget` is hangMs when a row is ok and the regression
+  // line when it regressed, so a run that got WORSE swapped a large number for
+  // a small one and the dashed reference line DROPPED. The line must be the
+  // same for a given budget table whatever was measured.
+  const { parent, dir } = trendFixture();
+  try {
+    mkdirSync(join(parent, "20261201-110000"), { recursive: true });
+    // Same components, same table — only the verdict differs between the runs.
+    const rows = (verdict) => [
+      { component: "api-ready", durationMs: 9000, verdict, budget: verdict === "ok" ? 60000 : 3920, sessionKind: "first" },
+      { component: "shell-boot", durationMs: 5000, verdict, budget: verdict === "ok" ? 30000 : 8638, sessionKind: "first" },
+    ];
+    const doc = (verdict) => JSON.stringify({
+      machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{ kind: "first", rows: rows(verdict) }],
+    });
+    writeFileSync(join(parent, "20261201-110000", "sessions.json"), doc("ok"));
+    writeFileSync(join(dir, "sessions.json"), doc("regression"));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("六指标卡片")[0];
+    // The 合计 dashed line: api-ready 3920 + shell-boot 8638 = 12558ms,
+    // identical in both runs. Under the old mixed sum the two runs differed
+    // (90000 vs 12558), so the reference line depended on the measurement.
+    const budgetTicks = [...trend.matchAll(/预算 ([\d.]+)(s|ms)/g)]
+      .map((m) => Number(m[1]) * (m[2] === "s" ? 1000 : 1));
+    assert.ok(budgetTicks.length > 0, "the 合计 card must state its budget");
+    for (const t of budgetTicks) {
+      assert.ok(t < 20_000, `the 合计 budget must be the regression-line sum (12558ms), got ${t}ms — a hangMs leaked in`);
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("SD-PERF-③: the ③ trend curve is wizard-ui-ready alone — never a sum of the rows", () => {
+  // [SD-PERF-③④] Owner 2026-12-15: the card's number IS the span he times
+  // (wizard-ui-ready), never the sum of the window's components. The old
+  // "合计" line was the sum of the table and swung by tens of seconds between
+  // a wizard run and a wizard-less one — not a drift signal, a different
+  // launch. This pins the OTHER renderer (real-install-report.mjs has the
+  // sibling), because the two must plot the same quantity or their ③ curves
+  // stop sharing an axis.
+  //
+  // Fixture: wizard-ui-ready 18.0s, plus unrelated rows that would have been
+  // summed to 44.0s (with ui-ready) or 62.0s (with agent-ready too).
+  const { parent, dir } = trendFixture();
+  try {
+    mkdirSync(join(parent, "20261201-110000"), { recursive: true });
+    const rows = [
+      { component: "shell-boot", durationMs: 1000, verdict: "ok", budget: 30000, sessionKind: "first" },
+      { component: "wizard-ui-ready", durationMs: 18000, verdict: "ok", budget: 180000, sessionKind: "first" },
+      { component: "ui-ready", durationMs: 18000, verdict: "ok", budget: 180000, sessionKind: "first" },
+      { component: "agent-ready", durationMs: 25000, verdict: "ok", budget: 180000, sessionKind: "first" },
+    ];
+    const doc = JSON.stringify({
+      machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{ kind: "first", rows }],
+    });
+    writeFileSync(join(parent, "20261201-110000", "sessions.json"), doc);
+    writeFileSync(join(dir, "sessions.json"), doc);
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("六指标卡片")[0];
+    const card = trend.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("③ 首次初始化"));
+    assert.ok(card, "the ③ trend card renders");
+    const metricBlock = card.split('class="metric-curve"')[1] || "";
+    // The card-top metric curve is the span: 18.0s. Sums of the rows would be
+    // 44.0s (incl. ui-ready) or 62.0s (incl. agent-ready too).
+    assert.ok(/18\.0s/.test(metricBlock), "the ③ metric curve plots wizard-ui-ready = 18.0s");
+    assert.ok(!/44\.0s/.test(metricBlock), "the metric curve is never a sum incl. ui-ready");
+    assert.ok(!/62\.0s/.test(metricBlock), "nor a sum incl. agent-ready");
+    // ...and the row itself stays visible: it is the number the user timed.
+    assert.ok(card.includes("wizard-ui-ready"), "the row stays in the card's rows");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- ③ with two `first` rounds: the other round can still FAIL the run ---------
+// perf-gate stamps each row with `sessionIndex` when one report holds two
+// `first` sessions (a wizard round and a with-data round). The report shows
+// only the wizard round's rows under ③ — but narrowing what is MEASURED must
+// not narrow what can FAIL. Before these tests a hang in the other round
+// vanished from the card AND from the banner, which then read 「六指标全部通过」
+// over a gate that had exited 1 (review F1 on #2584).
+
+/** A two-round `first` fixture: `wizardRound` rows + `otherRound` rows. */
+const twoRoundFirst = (wizardRound, otherRound) => ({
+  machine: "ci", generatedAt: "t", mode: "full", exitCode: 1,
+  sessions: [{ kind: "first", rows: [...wizardRound, ...otherRound] }],
+});
+const stamp0 = (o) => ({ verdict: "ok", budget: 180000, sessionKind: "first", sessionIndex: 0, ...o });
+const stamp1 = (o) => ({ verdict: "ok", budget: 180000, sessionKind: "first", sessionIndex: 1, ...o });
+
+test("③ two rounds: a hang in the OTHER round keeps the banner red and is counted", () => {
+  // Round 0 (the wizard round) is fine; round 1's ui-ready hung. The gate is
+  // red for it; the report must be too.
+  const { parent, dir } = trendFixture();
+  try {
+    const doc = JSON.stringify(twoRoundFirst(
+      [
+        stamp0({ component: "shell-boot", durationMs: 1000 }),
+        stamp0({ component: "wizard-ui-ready", durationMs: 18000 }),
+      ],
+      [
+        stamp1({ component: "shell-boot", durationMs: 1200 }),
+        stamp1({ component: "ui-ready", durationMs: null, verdict: "hang" }),
+      ],
+    ));
+    writeFileSync(join(dir, "sessions.json"), doc);
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = stripTags(readFileSync(join(dir, "perf_report.html"), "utf8"));
+    assert.ok(!html.includes("六指标全部通过"), "a hang in the other round must not read as all-green");
+    assert.match(html, /hang 1\b/, "the other round's hang is counted in the banner");
+    // Scoped to the ③ card (split on its <section>, not on a phrase: the
+    // glossary at the top of the page mentions every title first) and matched
+    // as the rendered row (component + value together), not a bare number.
+    const card = readFileSync(join(dir, "perf_report.html"), "utf8")
+      .split('<section class="card"').find((s) => s.slice(0, 200).includes("③ 首次初始化"));
+    assert.ok(card, "the ③ card renders");
+    const cardText = stripTags(card);
+    // The card says where the red came from, so the banner is no mystery...
+    assert.ok(cardText.includes("另一轮启动有 1 项失败"), "the ③ card names the other round's failure");
+    // ...and the badge agrees with the banner. A red banner over a green card
+    // is the mystery the note alone does not solve.
+    assert.ok(!/>通过<\/span><\/header>/.test(card.slice(0, 400)), "the ③ badge must not read 通过 while the other round hung");
+    // ...and the other round's duration rows stay OUT of ③ (a different launch).
+    assert.ok(!/shell-boot\s+1\.2s/.test(cardText), "the other round's shell-boot (1200ms) is not shown under ③");
+    // The wizard round's span leads the card as its big number.
+    assert.ok(card.includes('class="span-value">18.0s<'), "the wizard round's wizard-ui-ready (18.0s) IS the card's number");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("③ two rounds: a wizard round whose own wizard-ui-ready hung is a hang, not 「没有走首次向导」", () => {
+  // The first fix detected the wizard round by a NUMERIC durationMs. A hang
+  // carries null, so a wizard round whose wizard-ui-ready itself hung was
+  // taken for "no wizard was walked" and the hang was hidden behind a
+  // not-measured card.
+  const { parent, dir } = trendFixture();
+  try {
+    const doc = JSON.stringify(twoRoundFirst(
+      [
+        stamp0({ component: "shell-boot", durationMs: 1000 }),
+        stamp0({ component: "wizard-ui-ready", durationMs: null, verdict: "hang" }),
+      ],
+      [stamp1({ component: "ui-ready", durationMs: 20000 })],
+    ));
+    writeFileSync(join(dir, "sessions.json"), doc);
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = stripTags(readFileSync(join(dir, "perf_report.html"), "utf8"));
+    assert.ok(!html.includes("本次启动没有走首次向导"), "a hung wizard-ui-ready IS the wizard round — it must not be reported as a launch that skipped the wizard");
+    assert.match(html, /hang 1\b/, "the wizard round's own hang is counted");
+    assert.ok(!html.includes("六指标全部通过"), "and the banner stays red");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("③ two rounds: a healthy other round adds no failure note and no red", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    const doc = JSON.stringify(twoRoundFirst(
+      [
+        stamp0({ component: "wizard-ui-ready", durationMs: 18000 }),
+      ],
+      [stamp1({ component: "ui-ready", durationMs: 20000 })],
+    ));
+    writeFileSync(join(dir, "sessions.json"), doc);
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = stripTags(readFileSync(join(dir, "perf_report.html"), "utf8"));
+    assert.ok(!html.includes("另一轮启动"), "a healthy other round needs no failure note");
+    assert.match(html, /hang 0\b/, "nothing is counted as hung");
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
@@ -3009,14 +3425,16 @@ test("⑤'s curve draws no point for a run with no window row (never a segment a
   mkdirSync(older, { recursive: true });
   mkdirSync(dir, { recursive: true });
   try {
-    // The older run: segments only, no window row at all.
+    // The older run: segments only, no window row and no app-time row at all —
+    // the pre-upgrade shape. ⑤'s series takes first-chat-app, so a run without
+    // it must contribute NOTHING to the curve.
     const legacy = JSON.parse(JSON.stringify(SESSIONS_E2E));
     legacy.generatedAt = "2026-01-01T00:00:00.000Z";
     legacy.sessions[0].rows = legacy.sessions[0].rows.filter(
-      (r) => r.component !== "first-chat-e2e");
+      (r) => r.component !== "first-chat-e2e" && r.component !== "first-chat-app");
     delete legacy.sessions[0].firstChat;
     writeFileSync(join(older, "sessions.json"), JSON.stringify(legacy));
-    // The current run: carries the window.
+    // The current run: carries the window and the app-time row.
     writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
 
     const res = runReport(dir);
@@ -3026,17 +3444,35 @@ test("⑤'s curve draws no point for a run with no window row (never a segment a
     // Isolate the ⑤ card's METRIC CURVE — the first svg after the label —
     // and stop at its closing tag. Slicing further would run into the card's
     // component-detail rows, where a 3.0s first-byte is CORRECT and expected.
-    const curveIdx = html.indexOf("端到端窗口（run-enqueue → run 终态）");
+    //
+    // The anchor follows the label: it read 端到端窗口 until the owner settled
+    // ⑤ as the software's OWN time (window minus the model segment), at which
+    // point the curve's label became 软件自身耗时（已去除模型）. An anchor
+    // pinned to the old wording would have made this test pass for the wrong
+    // reason — indexOf returning -1 and the asserts below reading the whole
+    // document instead of the curve.
+    //
+    // [SD-PERF-⑤] The label now also names WHICH model answered — 软件自身耗时
+    // （已去除模型 · mock 模型（打桩）） or … · 真实模型 — so the anchor is the
+    // stable PREFIX up to the closing parenthesis, not the whole string: it
+    // must find the curve whichever kind of model the run used.
+    const curveIdx = html.indexOf("软件自身耗时（已去除模型");
     assert.ok(curveIdx > 0, "the ⑤ metric curve must be rendered at all");
     const svgStart = html.indexOf("<svg", curveIdx);
     const svgEnd = html.indexOf("</svg>", svgStart);
     assert.ok(svgStart > 0 && svgEnd > svgStart, "the ⑤ metric curve carries a chart");
     const curve = html.slice(svgStart, svgEnd);
-    // The window is 12.0s; the legacy run's longest segment was 3.0s. If the
-    // fallback came back, a 3.0s point would be drawn on this very axis and
-    // read as a window measurement.
-    assert.ok(!/>3\.0s?</.test(curve), "no segment-length point is drawn on the window axis");
-    assert.ok(/>12\.0s?</.test(curve), "the real window point is still drawn");
+    // What the curve plots is the APP'S OWN TIME: window 12.0s minus the model
+    // segment 1.0s = 11.0s. The legacy run's longest segment was 3.0s, so:
+    //   - a 3.0s point would mean the old fallback came back (a segment drawn
+    //     on this axis and read as the metric);
+    //   - a 12.0s point would mean the curve fell back to the WINDOW, which
+    //     includes the model's round trip and would be plotted under a label
+    //     that says 已去除模型 — the same "two quantities, one axis" error in
+    //     the other direction.
+    assert.ok(!/>3\.0s?</.test(curve), "no segment-length point is drawn on the app-time axis");
+    assert.ok(!/>12\.0s?</.test(curve), "the whole window is not drawn on an axis labelled 已去除模型");
+    assert.ok(/>11\.0s?</.test(curve), "the real app-own-time point is drawn");
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
@@ -3428,6 +3864,466 @@ test("W13: no gloss states an implementation detail that another platform contra
     // must simply not claim one.
     const linuxNote = "extract-only path; serve not started by this gate";
     assert.ok(!html.includes(linuxNote), "the Linux note is the gate's to write, not the renderer's");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SD-PERF-③: every launch pair the parser knows carries a gloss", async () => {
+  // W13's lesson, generalized. Six components once had NO gloss at all, and
+  // nothing caught it: the gates judge numbers, the renderer writes prose. A
+  // new pair that reaches the budget table without a gloss renders as a bare
+  // row — a number whose meaning is only guessable from its identifier.
+  //
+  // This reads the pair table rather than restating a list, so the NEXT pair
+  // added to parse-perf-timeline.mjs turns this red instead of shipping a
+  // bare row.
+  const { COMPONENT_NAMES } = await import(pathToFileURL(join(here, "scripts", "lib", "parse-perf-timeline.mjs")).href);
+  const src = readFileSync(join(here, "scripts", "perf-report-html.mjs"), "utf8");
+  // COMPONENT_GLOSS is a plain object literal; pull its keys out of the source.
+  const block = /const COMPONENT_GLOSS = \{([\s\S]*?)\n\};/.exec(src);
+  assert.ok(block, "COMPONENT_GLOSS must stay a plain object literal this test can read");
+  const glossed = new Set([...block[1].matchAll(/^\s*"([^"]+)":/gm)].map((m) => m[1]));
+  const missing = COMPONENT_NAMES.filter((c) => !glossed.has(c));
+  assert.deepEqual(missing, [], `these pairs have no gloss: ${missing.join(", ")}`);
+  // and the two ③ rows say they are DIFFERENT measurements — a reader with
+  // both rows side by side must not read them as one thing measured twice.
+  assert.match(src, /"wizard-ui-ready": "[^"]*无用户数据冷启动/, "wizard-ui-ready names its own launch");
+  assert.match(src, /"ui-ready": "[^"]*有数据启动/, "ui-ready names its own launch");
+});
+
+// --- D5 wizard gate: metric 2 must read the installer's OWN page ticks ------
+//
+// The gate used to run setup.exe /S and time the process's exit. A probe
+// against the real wizard measured that /S fires NO page callback at all
+// (oninit/section-begin/section-tail present; guard-creator, guard-leave,
+// finish-pre, finish-show, finish-leave all absent), so the two ends of the
+// owner's span — the "Next" click and the finish page — never existed in a
+// silent run. The gate was measuring a third span under metric 2's name.
+//
+// The .ps1 cannot execute here, so these are structural pins. Each one names
+// a decision whose revert would silently restore the wrong span.
+
+const d5Gate = () => readFileSync(join(here, "scripts", "perf-2-install-duration-win.ps1"), "utf8");
+
+test("D5 wizard gate: on a jiuwenswarm package it drives the wizard and never passes /S", () => {
+  // The single most load-bearing line. With /S the wizard has no pages, so
+  // neither end of the measured span exists and the installer writes no
+  // wizard duration line at all.
+  //
+  // Scope note (2026-12-16, after the Hyperbot rebase): the gate now installs
+  // ONE of two ways, chosen by the package's agent backend. The wizard branch
+  // is the jiuwenswarm one; the repository-default hyperbot package keeps
+  // upstream's /S silent install. So "/S must not appear" is no longer a
+  // file-wide truth — it is a truth about the wizard branch, and that branch
+  // must be reached by the backend switch rather than being unconditional.
+  const ps1 = d5Gate();
+  assert.match(ps1, /\$wizardMode\s*=\s*\(\$env:SD_PACKAGE_BACKEND\s*-eq\s*"jiuwenswarm"\)/,
+    "the wizard branch must be selected by the package's backend, exactly as the installer step was");
+  const wizardLaunch = /if\s*\(\$wizardMode\)\s*\{[\s\S]{0,500}?-ArgumentList\s+"\/D=\$InstallDir"/.exec(ps1);
+  assert.ok(wizardLaunch, "the wizard branch must launch the installer interactively, targeting its own throwaway dir");
+  // Scope to the launch statement's own line: the silent branch's "/S /D="
+  // follows a few lines later inside the `else`, and a wider slice would
+  // read that as the wizard branch passing /S.
+  const launchLine = ps1.slice(wizardLaunch.index).split(/\r?\n/).find((l) => l.includes("-ArgumentList"));
+  assert.ok(launchLine && !/\/S/.test(launchLine),
+    "the wizard branch must not pass /S - a silent run fires no page callback, so the span cannot be measured");
+});
+
+test("D5 wizard gate: the reported number comes from the installer's log, not a stopwatch here", () => {
+  // A stopwatch started in this script begins when the installer PROCESS
+  // starts, which folds in wizard dwell — the exact defect the change exists
+  // to remove. The script's own stopwatch may only act as a deadline guard.
+  const ps1 = d5Gate();
+  // Asserted by substring, not regex: in the .ps1 the pattern is a
+  // double-quoted PowerShell string, so `\s` is written `\\s` on disk and the
+  // surrounding quotes are `\"`. A regex here spent three rounds fighting that
+  // escaping and would go red on an equivalent rewrite — the pin is "the gate
+  // reads the wizard line", not "it is spelled this way".
+  assert.ok(ps1.includes(String.raw`wizard duration:\s*(-?\d+)\s*ms`),
+    "the gate must read the wizard duration line the installer wrote");
+  assert.match(ps1, /\$wizardMs/,
+    "and the reported elapsed must be that value");
+  assert.ok(!/\$elapsedMs\s*=\s*\[int\]\$sw\.ElapsedMilliseconds/.test(ps1),
+    "the reported number must never be this script's own stopwatch — that span folds in wizard dwell");
+});
+
+test("D5 wizard gate: the .onInit span is a labelled fallback, never judged as metric 2", () => {
+  // An install that predates the wizard ticks still produces a number. It is
+  // a DIFFERENT quantity (it folds in wizard dwell and stops before the finish
+  // page), so it must be reported, labelled, and not judged.
+  const ps1 = d5Gate();
+  assert.match(ps1, /\$span\s*=\s*"onInit"/,
+    "the fallback span must be named as what it is");
+  // `onInit` rather than `not wizard`: after the backend split the silent
+  // branch reports span="silent", which IS judged (against upstream's
+  // baseline) — so "everything that is not the wizard span is not judged"
+  // would wrongly make the repository-default branch unjudged.
+  assert.match(ps1, /elseif\s*\(\$span\s*-eq\s*"onInit"\)\s*\{[\s\S]{0,200}not-judged/,
+    "the .onInit span must be reported and NOT judged — judging it would fail the build on a quantity nobody watches");
+});
+
+test("D5 wizard gate: no regression baseline is carried over from the /S span", () => {
+  // The old baseline (71000 ms) was measured on process-exit time. Reusing it
+  // would judge metric 2 against a number that was never metric 2.
+  //
+  // The FIRST version of this test only asserted the env var is READ, and a
+  // mutation that restored `else { 71000 }` as the default survived the whole
+  // suite — reading an env var and defaulting to the wrong number are not the
+  // same defect. So the default itself is pinned, by value.
+  //
+  // After the backend split the 71000 default is back IN THE FILE — inside the
+  // silent branch, where it belongs (upstream's baseline for upstream's span).
+  // So the pin is scoped to the wizard branch: the wizard span's default must
+  // still be 0, and the two branches must not share a baseline.
+  const ps1 = d5Gate();
+  assert.match(ps1, /SD_INSTALL_BASELINE_MS/,
+    "a baseline must come from the environment once one has been measured on THIS span");
+  const wizardBranch = /if\s*\(\$wizardMode\)\s*\{\s*\r?\n\s*\$baselineMs\s*=/.exec(ps1);
+  assert.ok(wizardBranch, "the wizard branch must set its own baseline");
+  const wizardTail = ps1.slice(wizardBranch.index, wizardBranch.index + 400);
+  assert.match(wizardTail, /\$baselineMs\s*=\s*if[\s\S]{0,200}else\s*\{\s*0\s*\}/,
+    "with no measured baseline the WIZARD default must be 0 (nothing to judge against), not a number from another span");
+  assert.ok(!/71000/.test(wizardTail),
+    "the /S-span baseline must not leak into the wizard branch — it would judge metric 2 against a number that was never metric 2");
+});
+
+test("D5 silent gate: the repository-default branch is upstream's, unchanged", () => {
+  // The inverse pin. The Hyperbot rebase made the wizard install the
+  // jiuwenswarm branch; everything else (the hyperbot package, and any run
+  // that does not name a backend) must keep the upstream silent install
+  // exactly: /S, timed to process exit, judged against perf-budget.json's
+  // install baseline with 71000 as the floor, and reported under the
+  // `install-nsis` marker the reader already parses.
+  //
+  // Without this pin a later edit to the wizard branch (a shared variable, a
+  // moved line) could silently change what the default package measures.
+  const ps1 = d5Gate();
+  const silentLaunch = /else\s*\{\s*\r?\n\s*#[^\n]*\r?\n(?:\s*#[^\n]*\r?\n)*\s*\$proc\s*=\s*Start-Process[\s\S]{0,160}?-ArgumentList\s*"\/S \/D=\$InstallDir"/.exec(ps1);
+  assert.ok(silentLaunch, "the non-wizard branch must run the SILENT install: /S plus /D, as upstream does");
+  assert.match(ps1, /\$span\s*=\s*"silent"/,
+    "the silent branch must name its span, so the row can never be mislabelled as the wizard span");
+  assert.match(ps1, /\$silentMs\s*=\s*\[int\]\$sw\.ElapsedMilliseconds/,
+    "the silent span is this script's stopwatch to process exit — upstream's definition, kept");
+  assert.match(ps1, /\$defaultBaselineMs\s*=\s*71000/,
+    "upstream's silent-install baseline floor must stay: it is the number measured on that span");
+  assert.match(ps1, /Write-Output\s+"\$iso \[perf\] install-nsis elapsed=/,
+    "the silent branch must emit upstream's `install-nsis` marker — the reader parses that name for the silent sample");
+  // And the silent stopwatch must not feed the wizard number: the wizard
+  // branch reports the installer's own page ticks, never $sw.
+  assert.ok(!/\$elapsedMs\s*=\s*\[int\]\$sw\.ElapsedMilliseconds/.test(ps1),
+    "the wizard branch's reported number must never be this script's own stopwatch — it is assigned through $silentMs in the silent branch only");
+});
+
+test("D5 wizard gate: the row names its span, so the report cannot mislabel it", () => {
+  const ps1 = d5Gate();
+  // The component names the BRANCH that ran. The Hyperbot rebase made the
+  // default pack a silent install, and that row used to be stamped
+  // `install-wizard` too — so the ② trend (keyed on component) drew the
+  // wizard's page-tick span and the /S stopwatch on one axis, and a report
+  // labelled upstream's silent sample 「向导计时」. The timeline line above it
+  // already said `install-nsis`; the row must agree with it.
+  assert.match(ps1, /component\s*=\s*if\s*\(\$wizardMode\)\s*\{\s*"install-wizard"\s*\}\s*else\s*\{\s*"install-nsis"\s*\}/,
+    "the row's component must follow the branch: the wizard drove it, or the silent install did — never one name for both");
+  // The first version asserted `span = $span` and a mutation that wrote
+  // `span = $null` survived it: the ASSIGNMENT SHAPE was pinned, not the value
+  // that reaches the JSON. What matters is that the span variable — the one
+  // the verdict logic branches on — is what lands in the ROW.
+  //
+  // Scoped to the row literal, not the whole file: `$span = $null` also
+  // appears legitimately as the variable's initialisation, and a file-wide
+  // ban would forbid that while missing the row it is meant to protect.
+  const row = /\$doc\s*=\s*\[ordered\]@\{[\s\S]*?\r?\n\}/.exec(ps1);
+  assert.ok(row, "the D3 JSON document literal must be locatable");
+  assert.match(row[0], /span\s*=\s*\$span\b/,
+    "the span must ride in the row so the report can label which quantity it read");
+  assert.ok(!/span\s*=\s*\$null/.test(row[0]),
+    "a row that carries a null span is a number the report cannot label — the defect this field exists to prevent");
+});
+
+test("D5 wizard gate: a run that measured nothing is a hang, never a green", () => {
+  // The F1 shape: a gate that measured nothing must not report ok. This holds
+  // for every way the wizard can fail to produce a number.
+  //
+  // The first version asserted only that `$wizardError` appears somewhere, and
+  // a mutation that disabled the whole branch (`elseif ($false)`) survived it:
+  // the variable was still assigned, so the pin stayed green while the gate
+  // went back to reporting a failed drive as a pass. What is pinned now is
+  // that each failure mode actually REACHES a hang verdict.
+  const ps1 = d5Gate();
+  // `$wizardMode -and $wizardError`: after the backend split a silent install
+  // never drives the wizard, so $wizardError stays null there; gating it on
+  // the mode keeps the branch reachable in the wizard branch only.
+  assert.match(ps1, /elseif\s*\(\$wizardMode\s*-and\s*\$wizardError\)\s*\{[\s\S]{0,400}\$verdict\s*=\s*"hang"/,
+    "a wizard that could not be driven must reach a hang verdict — reporting it as a pass would let a broken gate read green");
+  assert.match(ps1, /elseif\s*\(\$elapsedMs\s*-eq\s*\$null\)\s*\{[\s\S]{0,400}\$verdict\s*=\s*"hang"/,
+    "an absent duration line must reach a hang verdict, not be reported as zero");
+  assert.match(ps1, /elseif\s*\(-not\s*\$payloadOk\)\s*\{[\s\S]{0,400}\$verdict\s*=\s*"hang"/,
+    "and an install that wrote nothing must reach a hang verdict — a short elapsed must never read as green");
+  // The silent branch carries upstream's failed-install check: a non-zero
+  // exit that still left a payload is a failed install, not a duration sample.
+  assert.match(ps1, /elseif\s*\(-not\s*\$wizardMode\s*-and\s*\$exitCode\s*-ne\s*\$null\s*-and\s*\$exitCode\s*-ne\s*0\)\s*\{[\s\S]{0,400}\$verdict\s*=\s*"hang"/,
+    "the silent branch must keep upstream's rule: a failed install is a hang, never a duration sample");
+});
+
+test("D5: the payload check ignores an exe that was there BEFORE the install (reused fixed root)", () => {
+  // Review on #2584 (zhaozhaozz): the install root is now the fixed
+  // D:\ProgramData\SD, so a local re-run meets the PREVIOUS run's tree. The
+  // payload check used to take the first ScienceDiscovery.exe under the root,
+  // which an installer that wrote nothing would still find — "payload landed"
+  // about the old build. The pre-existing exe's fingerprint is recorded before
+  // the install and excluded from the check.
+  const ps1 = d5Gate();
+  assert.match(ps1, /function Get-ExeFingerprint\(\$f\)/,
+    "the fingerprint helper must exist — the check is keyed on it");
+  assert.match(ps1, /\$existingExeFingerprint\s*=\s*Get-ExeFingerprint\s+\$existingExe/,
+    "the pre-existing exe's fingerprint must be taken BEFORE the installer runs");
+  const payloadScan = /\$payloadExe\s*=\s*Get-ChildItem[\s\S]{0,260}?Where-Object\s*\{\s*\(Get-ExeFingerprint\s+\$_\)\s*-ne\s*\$existingExeFingerprint\s*\}/.exec(ps1);
+  assert.ok(payloadScan,
+    "the payload scan must exclude the pre-existing exe — without the filter a reused root vouches for a no-op install");
+  // And when only the old exe is left, the run is a hang with a reason that
+  // names the reused root, so the reader knows which of the two shapes it was.
+  assert.match(ps1, /if\s*\(\$existingExe\)\s*\{[\s\S]{0,300}was there BEFORE this install/,
+    "a no-op install over an old tree must say so, not just 'no exe found'");
+});
+
+test("D5 wizard gate: the timeline line carries the span", () => {
+  const ps1 = d5Gate();
+  assert.match(ps1, /\[perf\] install-wizard elapsed=/,
+    "the timeline contract line must name the new component");
+  assert.match(ps1, /span=\$span/,
+    "and say which span the number came from");
+});
+
+test("D5 wizard gate: the report's glossary and timer label know the new component", () => {
+  // The gate writes install-wizard; a report that only knew install-nsis would
+  // render a bare, unglossed row — a number whose meaning is only guessable
+  // from its identifier, the exact W13 shape.
+  const report = readFileSync(join(here, "scripts", "perf-report-html.mjs"), "utf8");
+  assert.match(report, /"install-wizard":/,
+    "the glossary must define the new component, or a win report falls back to a bare row");
+  assert.match(report, /row\?\.component === "install-wizard"/,
+    "and the timer label must branch on it rather than falling through to a neutral string");
+  // …and the silent row is a CURRENT measurement (the default pack), not a
+  // retired one: it keeps its gloss and its own timer label, so the two
+  // spans are told apart on the card too.
+  assert.match(report, /"install-nsis":/,
+    "the glossary must still define install-nsis — it is the default pack's measurement, not a retired one");
+  assert.ok(!/install-nsis":\s*"[^"]*(旧口径|已停用)/.test(report),
+    "install-nsis must not be described as retired: the hyperbot package measures with it on every run");
+  assert.match(report, /row\?\.component === "install-nsis"/,
+    "and the timer label must branch on it rather than falling through to a neutral string");
+});
+
+test("② timer label reads the span first, so a pre-stamp wizard row and a silent row are told apart", () => {
+  // The label is what tells a reader WHICH quantity a ② number is. It reads
+  // `span` first (the quantity), then the component (the branch): a row from
+  // before the span was stamped still gets the right label from its
+  // component, and a silent row is never called 向导计时.
+  const htmlFor = (row) => {
+    const d = tmp();
+    try {
+      writeFileSync(join(d, "perf-2-install-duration-win.json"), JSON.stringify({
+        machine: "t", generatedAt: "t", kind: "install", installer: "ScienceDiscovery-setup.exe",
+        rows: [row], exitCode: 0,
+      }));
+      const res = runReport(d);
+      assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+      return readFileSync(join(d, "perf_report.html"), "utf8");
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
+  };
+  const stamp = { verdict: "ok", budget: 300000, sessionKind: "install" };
+  const cases = [
+    [{ component: "install-wizard", durationMs: 90000, ...stamp, span: "wizard" }, "向导计时（点下一步→完成页）"],
+    [{ component: "install-nsis", durationMs: 200000, ...stamp, span: "silent" }, "NSIS /S 计时（静默安装）"],
+    [{ component: "install-wizard", durationMs: 40000, ...stamp, verdict: "not-judged", span: "onInit" }, ".onInit 计时（向导开始→解压，旧包回退）"],
+    // Pre-stamp rows: no `span`, the component alone must decide.
+    [{ component: "install-nsis", durationMs: 200000, ...stamp }, "NSIS /S 计时（静默安装）"],
+    [{ component: "install-wizard", durationMs: 90000, ...stamp }, "向导计时（点下一步→完成页）"],
+  ];
+  for (const [row, want] of cases) {
+    const html = stripTags(htmlFor(row));
+    assert.ok(html.includes(want), `row ${JSON.stringify(row)} must be labelled ${want}`);
+  }
+  // The ② card's own timer line must name the silent span, never the wizard
+  // one. (The glossary and the derive line legitimately MENTION 向导计时 to
+  // say the two spans differ — so this is scoped to the ② card's own
+  // <section>, not the whole document.)
+  const silentHtml = htmlFor({ component: "install-nsis", durationMs: 200000, ...stamp, span: "silent" });
+  const silentCard = stripTags(silentHtml.split('<section class="card"').find((s) => s.slice(0, 200).includes("② 安装时长")) ?? "");
+  assert.ok(silentCard.includes("NSIS /S 计时（静默安装）"), "the ② card's timer line names the /S stopwatch");
+  assert.ok(!silentCard.includes("向导计时（点下一步→完成页）"), "a /S stopwatch sample must never be labelled as the wizard span");
+  assert.ok(silentCard.includes("脚本自己的停表"), "and the derive line describes the quantity this run measured, not the wizard ticks");
+});
+
+// --- [SD-PERF-⑤b] ⑤b 后续对话: its own card next to ⑤ --------------------------
+// The owner asked 「首对话加个后续对话 的时长用例？」. Both are measured on the
+// same smoke (2nd message onward), both are the window minus the model segment,
+// and both must say WHICH model answered — so the report shows two numbers on
+// two cards, never one card with mixed rows.
+
+// Two later chats in ONE first session: the parser files the WORST app time
+// (5000) and lists both windows on `chats`; window = app + model per chat.
+const SESSIONS_LATER = {
+  machine: "ci-test", generatedAt: "2026-12-16T12:00:00.000Z", toleranceRatio: 1.4,
+  sessions: [{
+    kind: "first",
+    rows: [
+      { component: "run-enqueue", durationMs: 100, verdict: "ok", budget: 10000, sessionKind: "first" },
+      { component: "first-chat-e2e", durationMs: 12000, verdict: "ok", budget: 180000, sessionKind: "first" },
+      { component: "first-chat-app", durationMs: 11000, verdict: "ok", budget: 180000, sessionKind: "first" },
+      { component: "later-chat-e2e", durationMs: 7000, verdict: "ok", budget: 180000, sessionKind: "first", note: "later chat 2/2" },
+      { component: "later-chat-app", durationMs: 5000, verdict: "ok", budget: 180000, sessionKind: "first",
+        windowMs: 7000, modelMs: 2000, modelCalls: 1, modelNames: ["sd-mock"],
+        chats: [{ windowMs: 5000, modelMs: 1500, appMs: 3500, modelCalls: 1 }, { windowMs: 7000, modelMs: 2000, appMs: 5000, modelCalls: 1 }] },
+    ],
+    summary: { hang: 0, regression: 0, ok: 5, blocked: 0, skipped: 0 },
+    firstChat: {
+      windowMs: 12000, sumMs: 12000, residualMs: 0, complete: true, missing: [],
+      modelMs: 1000, appMs: 11000, modelCalls: 1,
+      modelNames: ["sd-mock"], chatOrdinal: 1, dataDirCold: true,
+      parts: [{ key: "run-enqueue", kind: "segment", ms: 100 }],
+      nested: [],
+    },
+  }],
+  exitCode: 0,
+};
+
+const laterCards = (html) => html.split('<section class="card"').slice(1).filter((s) => s.includes("⑤b 后续对话"));
+const firstCards = (html) => html.split('<section class="card"').slice(1).filter((s) => s.includes("⑤ 首对话"));
+
+test("[SD-PERF-⑤b] a measured later chat renders its own ⑤b card: big number = later-chat-app, mock-labelled, with the spread", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_LATER));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    const card = laterCards(html)[0];
+    assert.ok(card, "the ⑤b card renders");
+    // The big number is the SOFTWARE's own time (worst of the two chats), not
+    // the window and not a sum — and it wears the model-kind tag like ⑤ does.
+    assert.match(card, /<span class="span-label">软件自身耗时（后续对话）<\/span>\s*<span class="span-value">5\.0s<\/span>\s*<span class="model-kind kind-mock">mock 模型（打桩）<\/span>/,
+      "big number = later-chat-app 5000ms with a mock tag");
+    assert.match(card, /整窗 7\.0s − 模型段 2\.0s（1 次调用）= 5\.0s/,
+      "the split beside the number is the filed (worst) chat's");
+    assert.match(card, /共 2 条后续对话，取软件自身耗时最大的一条（3\.5s \/ 5\.0s）/,
+      "every window's app time is listed so the worst is seen next to the spread");
+    // ⑤ and ⑤b never mix rows.
+    assert.ok(card.includes("later-chat-app") && card.includes("later-chat-e2e"), "⑤b carries both later-chat rows");
+    assert.ok(!card.includes("first-chat-app") && !card.includes("first-chat-e2e"), "⑤b never carries a first-chat row");
+    const five = firstCards(html)[0];
+    assert.ok(five, "the ⑤ card still renders");
+    assert.ok(!five.includes("later-chat-app") && !five.includes("later-chat-e2e"), "⑤ never carries a later-chat row");
+    assert.match(five, /<span class="span-value">11\.0s<\/span>/, "⑤'s big number is untouched by the later chat");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[SD-PERF-⑤b] a real-model later chat is labelled 真实模型 and carries no mock caveat", () => {
+  const dir = tmp();
+  try {
+    const doc = JSON.parse(JSON.stringify(SESSIONS_LATER));
+    const app = doc.sessions[0].rows.find((r) => r.component === "later-chat-app");
+    app.modelNames = ["deepseek-v3"];
+    app.chats = [{ windowMs: 7000, modelMs: 2000, appMs: 5000, modelCalls: 1 }];
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(doc));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    const card = laterCards(html)[0];
+    assert.match(card, /<span class="model-kind kind-real">真实模型<\/span>/, "real model -> 真实模型 tag");
+    assert.ok(!/mock 几乎不花时间/.test(card), "no mock caveat on a real-model run");
+    assert.ok(!/共 \d+ 条后续对话/.test(card), "one chat -> no spread sentence");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[SD-PERF-⑤b] a not-applicable ⑤b (one message sent) reads 不适用 on its card and never un-passes the six metrics", () => {
+  const dir = tmp();
+  try {
+    // The maintainer's no-later-chat shape: ⑤ judged, ⑤b rows present but
+    // all notApplicable (the smoke sent ONE message).
+    const doc = JSON.parse(JSON.stringify(SESSIONS_E2E));
+    doc.sessions[0].rows.push(
+      { component: "later-chat-e2e", durationMs: null, verdict: "skipped", budget: 180000, sessionKind: "first", notApplicable: true, note: "no later chat was answered, so ⑤b does not apply" },
+      { component: "later-chat-app", durationMs: null, verdict: "skipped", budget: 180000, sessionKind: "first", notApplicable: true, note: "no later chat was answered, so ⑤b does not apply" },
+    );
+    // a warm session so ④ is judged too — the all-green banner needs all six.
+    doc.sessions.push({
+      kind: "warm",
+      rows: [{ component: "shell-boot", durationMs: 1547, verdict: "ok", budget: 30000, sessionKind: "warm" }],
+      summary: { hang: 0, regression: 0, ok: 1, blocked: 0, skipped: 0 },
+    });
+    writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", app: "/gone.app", exitCode: 0,
+      rows: [
+        { component: "processes", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "ports", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+      ],
+    }));
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(doc));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    const card = laterCards(html)[0];
+    assert.ok(card, "the ⑤b card still renders (never dropped)");
+    assert.match(card, /<header><span class="title">⑤b 后续对话<\/span>[^<]*<span[^>]*>不适用<\/span>/,
+      "the badge reads 不适用, not 跳过（合理） and not 未判定");
+    assert.match(card, /不适用——no later chat was answered/, "the reason is relayed verbatim");
+    assert.ok(!/通过/.test(card.split("<table>")[0]), "a not-applicable card is never green");
+    // The whole point: ⑤b is a sub-metric of ⑤, so "no 2nd message" must not
+    // read as a seventh metric left unmeasured — nor may the card claim ⑤b
+    // was measured when nothing answered.
+    assert.ok(html.includes("六指标全部通过"), "one-message smoke still earns the all-green banner when the six are judged");
+    assert.ok(html.includes("未测量 0/6"), "⑤b does not count toward /6");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[SD-PERF-⑤b] a product with no later-chat rows at all (pre-⑤b smoke) still reads 不适用 and keeps the six-metric banner honest", () => {
+  const dir = tmp();
+  try {
+    // SESSIONS_E2E has no later-chat rows: the smoke pre-dates ⑤b. The card
+    // must not claim the metric was measured, and must not un-pass the six.
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    const card = laterCards(html)[0];
+    assert.ok(card, "the ⑤b card renders even with no rows");
+    assert.match(card, /不适用/, "it reads 不适用");
+    assert.ok(card.includes("本次产物不含后续对话行"), "the reason says the product has no later-chat rows");
+    // Read ONLY the banner label: a loose regex would run past it into the
+    // cards below, where ⑤b legitimately appears.
+    const label = html.match(/<span class="label">([^<]+)<\/span>/)?.[1] ?? "";
+    assert.ok(!label.includes("⑤b"), `⑤b is never named in the 未测完 list (label: ${label})`);
+    assert.ok(label.startsWith("未测完"), "the genuinely missing metrics are still named");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[SD-PERF-⑤b] ⑤b's trend curve is later-chat-app alone, model-labelled, and ⑤'s curve never draws it", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_LATER));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.match(html, /指标曲线 · 软件自身耗时（后续对话 · 已去除模型 · mock 模型（打桩））/,
+      "⑤b's curve label names the later chat and the mock");
+    // ⑤'s curve stays ⑤'s: the app's own time of the FIRST chat, labelled so.
+    assert.match(html, /指标曲线 · 软件自身耗时（已去除模型 · mock 模型（打桩））/,
+      "⑤'s curve label is unchanged and does not say 后续对话");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

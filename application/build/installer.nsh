@@ -461,6 +461,75 @@
   Page custom SdCheckInstallDirLength ""
 
   Function SdCheckInstallDirLength
+    ; -------------------------------------------------------------------------
+    ; [SD-PERF-② wizard] The user-口径 START tick — 「点下一步」.
+    ;
+    ; WHY THIS FUNCTION IS THE START, AND NOT instFilesPre / customInstall.
+    ; ② is the install duration, and the owner's stopwatch runs from the click
+    ; on 下一步 to the finish page appearing (58.35 s on the 2026-12-14
+    ; install). The installer already timed a DIFFERENT span — customInit's
+    ; tick to the install section's tail — which folds in however long the
+    ; wizard sat on screen and stops before the finish page, so it reads
+    ; 76.7 s against the owner's 58.35 s for the same install. Two numbers for
+    ; one install is not a rounding difference, it is two different questions,
+    ; and CI could only ever answer the wrong one.
+    ;
+    ; The click that starts the work is the one that leaves the DIRECTORY page.
+    ; A probe installer (出包记录/probe-wizard-ticks.nsi, driven by
+    ; out-probe/drive-probe.ps1) measured the real page order and where each
+    ; callback lands:
+    ;
+    ;   click 1 (安装模式页 → 目录页)      no tick
+    ;   click 2 (目录页 → 安装)            guard-creator, then section-begin
+    ;                                      16 ms later
+    ;   完成页                              finish-pre, finish-show
+    ;
+    ; So this creator fires at the user's click and the section starts 16 ms
+    ; later — the tick is the click, not the work. That is the point: a tick
+    ; taken inside customInstall would start the clock after the click, and the
+    ; span would silently be shorter than the one a person measures.
+    ;
+    ; WHY THE PAGE ITSELF IS NOT A PROBLEM. `Page custom SdCheckInstallDirLength
+    ; ""` has no leave callback and its creator never calls nsDialogs::Show, so
+    ; the page never becomes visible — the same probe measured guard-leave
+    ; NEVER firing, and the wizard advanced straight to InstFiles. This page
+    ; therefore costs the user no extra click, and its creator is exactly
+    ; "the moment the directory page was left".
+    ;
+    ; SILENT INSTALLS DO NOT REACH THIS. The same probe ran the installer with
+    ; /S and recorded only oninit / section-begin / section-tail: every page
+    ; callback is skipped, this one included. A /S install has no 下一步 and no
+    ; 完成页, so it has no user-口径 duration to report — the finish-page end
+    ; tick simply never fires and no number is written. Absent is correct;
+    ; wrong is not. That is also why perf-2-install-duration-win.ps1 has to
+    ; DRIVE the wizard instead of running /S.
+    ;
+    ; CARRIER: the same $PLUGINSDIR side file the .onInit tick uses, for the
+    ; same reason (installer.nsh:78-88 — a Var declared here is declared after
+    ; the code that reads it; $R0-$R5 are rewritten by template macros between
+    ; pages). $PLUGINSDIR is already initialised by customInit's own
+    ; InitPluginsDir (":104") and by installer.nsi:84 long before this page, so
+    ; this block deliberately does NOT call InitPluginsDir again: the call is
+    ; idempotent, but re-issuing it here would make the sentinel's own
+    ; $PLUGINSDIR a dependency of this file's page ordering for no benefit.
+    ;
+    ; THE FILE CARRIES NO TRAILING NEWLINE — FileRead reads it back as a bare
+    ; integer, exactly like sd-install-tick.txt.
+    ;
+    ; REGISTERS: $9 is the file handle. It is free here for the reason
+    ; .onVerifyInstDir already documents (:589-591) — NSIS is single-threaded,
+    ; these callbacks never overlap, and every reader assigns before use. $0
+    ; holds the tick and is consumed by the FileWrite immediately below, before
+    ; the length guard's own `StrLen $0 $INSTDIR` overwrites it.
+    System::Call 'kernel32::GetTickCount64() i .r0'
+    ClearErrors
+    FileOpen $9 "$PLUGINSDIR\sd-install-wizard-tick.txt" w
+    ${IfNot} ${Errors}
+      FileWrite $9 "$0"
+      FileClose $9
+    ${EndIf}
+    ClearErrors
+
     ; Replicate instFilesPre's append: when $INSTDIR lacks the product name it
     ; will get "\<APP_FILENAME>" appended later, so count it now.
     StrLen $0 $INSTDIR
@@ -593,6 +662,122 @@
       DetailPrint "install-dir collision guard: user accepted a root $5 the data dir"
     ${Else}
       DetailPrint "install-dir collision guard: root is clear of the data dir ($4)"
+    ${EndIf}
+  FunctionEnd
+!macroend
+
+; -----------------------------------------------------------------------------
+; [SD-PERF-② wizard] The user-口径 END tick — 「完成页出现」.
+;
+; WHY THIS MACRO HAS TO EXIST AT ALL. The owner's stopwatch for ② stops when the
+; finish page appears. NSIS offers no way to observe that from outside the page,
+; and the only hook electron-builder leaves is assistedInstaller.nsh:47-49:
+;
+;   !ifmacrodef customFinishPage
+;     !insertmacro customFinishPage
+;   !else
+;     ... StartApp + MUI_FINISHPAGE_RUN ...
+;     !insertmacro MUI_PAGE_FINISH
+;   !endif
+;
+; Defining customFinishPage therefore REPLACES the finish page wholesale, and
+; the else branch above never compiles — including its StartApp function and its
+; MUI_FINISHPAGE_RUN wiring. Taking the hook and not re-creating that branch
+; would silently drop the 「运行」 checkbox this installer ships with
+; (electron-builder.yml: runAfterFinish: true). So the block below re-creates it
+; line for line, and a probe installer measured that the re-creation works:
+; the finish page's run checkbox still launched its target
+; (out-probe/drive-probe.ps1, "LAUNCHED" line).
+;
+; WHICH CALLBACK IS "THE PAGE APPEARED". Three are available and they are not
+; interchangeable — the probe measured all three:
+;
+;   finish-pre    215391953   runs BEFORE the dialog is built
+;   finish-show   215391953   runs immediately before nsDialogs::Show
+;   finish-leave  215393984   runs when the user clicks 完成
+;
+; finish-leave is 2 s after the page appeared and depends on how long the user
+; reads the page, so it is not a duration end at all. finish-pre and finish-show
+; measured identical to the millisecond on the probe, but finish-show is the one
+; adjacent to the actual show (Pages/Finish.nsh calls it between
+; muiPageLoadFullWindow and nsDialogs::Show), so it is the one used here; the
+; note below records that the choice is deliberate rather than accidental.
+;
+; WHAT IS WRITTEN. The wizard duration, computed as finish-show minus the
+; directory-page tick, into the install diagnostics log under $INSTDIR. That
+; file is the one the report reads for ② (real-install-report.mjs
+; windowsInstallDuration), so no new artifact is introduced for the reader to
+; discover.
+;
+; WHY THE LOG IS OPENED HERE AND NOT REUSED. customInstall's single $9 handle is
+; closed at that macro's tail (:821) — long before any page runs — so this is a
+; separate open/close pair on the same file, not a second live handle. It is
+; APPEND mode for the same reason every other write to this file is: the log
+; accumulates across installs and nothing ever truncates it.
+;
+; WHY A MISSING START TICK WRITES NOTHING. If the directory-page tick file is
+; absent (a /S install never reaches that page, or the write failed), FileRead
+; leaves the outVar empty and IntOp on an empty operand would print garbage.
+; The same discipline customInstall already follows (:640-643): an absent number
+; is correct, a wrong one is not.
+;
+; $INSTDIR IS FINAL HERE. instFilesPre has already appended \<APP_FILENAME> by
+; the time the install section ran, so the log lands in the real install
+; directory — unlike customInit's "start" marker, which lands in the default
+; one (:218-222 calls that out as a known edge).
+;
+; REGISTERS: $R1/$R2/$R3 carry the tick, the handle and the difference. The
+; Finish page's own callbacks do not run between the read and the write, but
+; ${GetTime} clobbers $1-$7 (this file's stated convention), so the values that
+; must survive it are $R* — the same rule customInstall's tick follows.
+;
+; MUI_PAGE_CUSTOMFUNCTION_* is consumed by MUI_PAGE_FUNCTION_CUSTOM, which
+; `!undef`s each one after calling it (Pages.nsh). The three defines below
+; therefore have to sit immediately before MUI_PAGE_FINISH, inside this macro,
+; and nowhere else.
+!macro customFinishPage
+  ; --- re-create assistedInstaller.nsh:50-62, which this hook replaces ----------
+  !ifndef HIDE_RUN_AFTER_FINISH
+    Function SdStartApp
+      ${if} ${isUpdated}
+        StrCpy $1 "--updated"
+      ${else}
+        StrCpy $1 ""
+      ${endif}
+      ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
+    FunctionEnd
+
+    !define MUI_FINISHPAGE_RUN
+    !define MUI_FINISHPAGE_RUN_FUNCTION "SdStartApp"
+  !endif
+
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW SdFinishPageShown
+  !insertmacro MUI_PAGE_FINISH
+
+  Function SdFinishPageShown
+    StrCpy $R1 ""
+    ClearErrors
+    FileOpen $R2 "$PLUGINSDIR\sd-install-wizard-tick.txt" r
+    ${IfNot} ${Errors}
+      FileRead $R2 $R1
+      FileClose $R2
+    ${EndIf}
+    ClearErrors
+    ${If} $R1 != ""
+      System::Call 'kernel32::GetTickCount64() i .r0'
+      IntOp $R3 $0 - $R1
+      ; Re-stamped, not reusing a neighbour's GetTime — the W34R lesson
+      ; (:654-658): a line that borrows another line's stamp is dated to that
+      ; line's moment, and the 50 s gap that produced was misread as proof of
+      ; something it was not.
+      ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
+      ClearErrors
+      FileOpen $9 "$INSTDIR\logs\install-diagnostics.log" a
+      ${IfNot} ${Errors}
+        FileWrite $9 "[$3-$2-$1 $5:$6:$7] wizard duration: $R3 ms (next-click to finish page)$\r$\n"
+        FileClose $9
+      ${EndIf}
+      ClearErrors
     ${EndIf}
   FunctionEnd
 !macroend

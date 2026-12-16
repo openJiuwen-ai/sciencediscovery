@@ -168,10 +168,25 @@ test("a child with neither stream falls back to the error message", () => {
 test("assemble imports failureDetail from the shared module and no longer slices the head", () => {
   const source = readFileSync(join(SCRIPTS, "assemble-backend.mjs"), "utf8");
   assert.match(source, /import \{ failureDetail \} from "\.\/lib\/freeze-build-guards\.mjs";/);
-  // Both freeze builds (5.5 jw and 5.5b services) must go through it.
-  assert.equal((source.match(/failureDetail\(error\)/g) ?? []).length, 2);
+  // W10: the bytecode precompile joined the two freeze builds. It runs with
+  // stdio: "pipe", so execFileSync's message is a bare "Command failed: ..."
+  // and the Python traceback — which names the file and the reason — was never
+  // printed. The 2026-12-14 run died this way after 40 minutes of dist with
+  // only "Command failed" in the output.
+  assert.equal((source.match(/failureDetail\(error\)/g) ?? []).length, 4);
   // The defect itself: a head-only slice of the child's output.
   assert.doesNotMatch(source, /detail\.slice\(0, 4000\)/);
+});
+
+test("W10: the bytecode precompile reports the child's output, not just error.message", () => {
+  const source = readFileSync(join(SCRIPTS, "assemble-backend.mjs"), "utf8");
+  // The precompile's catch block must not fall back to error.message alone.
+  const block = source.slice(source.indexOf("bytecode precompile FAILED"));
+  const catchRegion = block.slice(0, block.indexOf("Belt and suspenders"));
+  assert.doesNotMatch(catchRegion, /FAILED for \$\{label\}: \$\{error\.message\}/,
+    "error.message is only the execFileSync wrapper line — the traceback lives in the piped streams");
+  assert.match(catchRegion, /failureDetail\(error\)/,
+    "both the jw hard failure and the soft warning must show the child's output");
 });
 
 test("the Windows packaging preflight reads the budget from this module instead of hard-coding it", async () => {

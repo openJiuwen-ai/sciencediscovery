@@ -31,7 +31,10 @@
 //
 // hang rows never strike: the absolute hang layer already hard-fails
 // its own gate every run — two-strike is exclusively for the tolerance
-// band where noise lives.
+// band where noise lives. `misordered` is in the same position and for the
+// same reason: perf-gate exits 1 on it the moment it happens, so there is
+// nothing for a second strike to add. Both are still COUNTED in the entry's
+// summary, because a trend reader must be able to see them.
 //
 // Usage:
 //   node scripts/perf-two-strike.mjs --current <metrics-dir> [--previous <prev-dir>]
@@ -46,7 +49,7 @@
 //     gates: [ { gate, machine, rows: [ { component, sessionKind,
 //       durationMs, verdict } ] } ],
 //     regressions: [ "machine/kind/component", ... ],
-//     summary: { ok, regression, hang, skipped } }
+//     summary: { ok, regression, hang, misordered, skipped } }
 import { existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -165,7 +168,8 @@ const strikes = currentRegressions.filter((x) => prevRegressionKeys.has(keyOf(x.
 // --- report -----------------------------------------------------------------------
 console.log(
   `perf-two-strike: ${currentRows.length} rows across ${currentGates.length} gates ` +
-    `(regression ${currentRegressions.length}, hang ${currentRows.filter((x) => x.row.verdict === "hang").length})`,
+    `(regression ${currentRegressions.length}, hang ${currentRows.filter((x) => x.row.verdict === "hang").length}, ` +
+    `misordered ${currentRows.filter((x) => x.row.verdict === "misordered").length})`,
 );
 if (previousEntry) {
   console.log(
@@ -208,6 +212,7 @@ const entry = {
     ok: currentRows.filter((x) => x.row.verdict === "ok").length,
     regression: currentRegressions.length,
     hang: currentRows.filter((x) => x.row.verdict === "hang").length,
+    misordered: currentRows.filter((x) => x.row.verdict === "misordered").length,
     skipped: currentRows.filter((x) => x.row.verdict === "skipped").length,
   },
 };

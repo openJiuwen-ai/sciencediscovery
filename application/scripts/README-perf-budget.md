@@ -9,7 +9,7 @@
 
 ```bash
 # 本地一键六指标（macOS，对现成 DMG 跑全链：安装时长→包大小→
-# 首启/热启两轮冒烟→卸载残留→HTML 报告，约 5 分钟）
+# 三轮冒烟（无数据冷启/有数据冷启/热启）→卸载残留→HTML 报告，约 5 分钟）
 bash scripts/perf-local-metrics.sh --dmg <path-to-DMG>
 #   DMG 缺省依次找 application/release/*-mac*.dmg、$SD_PERF_DMG_DIR
 #   --skip-smoke        只跑安装时长+包大小+报告（快速模式）
@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（49 项，fixture 钉死 2026-11-24 真机实数）
+# 单测（82 项，fixture 钉死 2026-11-24 真机实数；含 ⑤b 后续对话切窗 10 项）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -38,10 +38,11 @@ shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切
         {component: durationMs}
               │
               ▼ perf-verdict.mjs + perf-budget.json
-        五态判定：ok / regression / hang / blocked（从属归因）/ skipped（合法禁用）
+        六态判定：ok / regression / hang / blocked（从属归因）/ skipped（合法禁用）
+                  / misordered（事件对顺序颠倒超阈值）
               │
               ▼ perf-gate.mjs（CLI）
-        报告 + 退出码（hang=1；regression 默认 warn=0，
+        报告 + 退出码（hang=1、misordered=1；regression 默认 warn=0，
         --fail-on-regression 或两连击时=1）
 ```
 
@@ -53,9 +54,10 @@ shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切
 | `regression` | 超 `baselineMs × 1.4` 但未超 `hangMs` | **warn**（退出码仍 0）；连续第 2 次由外层升为 fail |
 | `hang` | 超 `hangMs`；**或事件对缺失**（ready/healthy 行从未出现） | **fail**（退出码 1，带缺失事件归因） |
 | `blocked` | 事件对缺失**仅因上游组件挂死**（如 jw 没起来 → AGENT-READY 不会发） | 归因到**根**（`BLK ... blocked by jw-ready`——报根因不报中间跳，F6），不重复计数 |
-| `skipped` | 组件被合法禁用——会话里有栈侧显式 `*-skipped` 打点（F7：`SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE=0` 等文档化配置） | 可见不判定（`SKP ... feature off`），不算 hang |
+| `skipped` | 组件被合法禁用——会话里有栈侧显式 `*-skipped` 打点（F7：`SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE=0` 等文档化配置）；**或这一行本来就不适用于本次启动**（SD-PERF-③：屏幕不符 / 没走向导） | 可见不判定（`SKP ...`），不算 hang |
+| `misordered` | 事件对两半都在，但**顺序颠倒超过 `OUT_OF_ORDER_JITTER_MS`（1s）**——两个事件不可能同属这一行声称测量的那次启动 | **fail**（退出码 1），`durationMs` 报 `null` 不报数；1s 以内的颠倒仍算并发抖动，报 `ok` 带绝对值（F13） |
 
-**退出码**：0 过 / 1 有 hang / 2 用法错 / **3 会话存在但零判定行**（什么都没测到——reuse / wizard 路径目前不发 kind 标记，属覆盖缺口信号而非通过）。
+**退出码**：0 过 / 1 有 hang 或 misordered / 2 用法错 / **3 会话存在但零判定行**（什么都没测到——reuse / wizard 路径目前不发 kind 标记，属覆盖缺口信号而非通过）。
 
 规则细节：
 
@@ -66,15 +68,77 @@ shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切
   形态的 CI 版）。
 - **分档判定**：`first`（首启）与 `warm`（热启短路）用各自预算表；
   混档必误报。识别不了档位（reuse/wizard 路径无标记）报 note 拒猜。
-- **从属归因**：`BLOCKED_BY` 表实现（jw→agent-ready→shell-ui/warmup
+- **从属归因**：`BLOCKED_BY` 表实现（`jw-ready → agent-ready → warmup-done`
   传递闭包求根）——一次 jw 挂死只红一条，级联行标 blocked；
   `agent-ready` 的 180s 与运行时常量 `AGENT_READY_TIMEOUT_MS` 对齐
-  （单测从 `src/main.ts` 读源码钉死耦合）。
+  （单测从 `src/main.ts` 读源码钉死耦合）。**界面那两行不在这条链上**：
+  `main.ts` 把 `void loadUi(...)` 与 `watchAgentReady(...)` 并排调用，
+  jw 挂死不挡界面加载，所以 `ui-ready` / `shell-ui` 不会因集群卡住而变红；
+  两行都止于同一个 `UI-PAINTED`，故「界面从没出图」只红一条
+  （`ui-ready` 持根，`shell-ui` 报 blocked by `ui-ready`）。
+- **无基线的预算行**：打点晚于 2026-11-24 那份日志的组件
+  （`ui-ready`，以及重新配对后的 `shell-ui`）只有 `hangMs`、没有
+  `baselineMs`。这种行只判挂死层并在 note 里说明缺哪一层，**不报
+  绿色 `ok`**——`ok` 声称两层都过了，而它只过了一层。旧实现里
+  `Math.round(undefined * 1.4)` 是 `NaN`、`durationMs > NaN` 恒假，
+  于是无基线的行会穿着 `ok` 悄悄通过，正是这一层要拒绝的
+  「看着像测过、其实没意义」。
+- **顺序颠倒分两档**（F13）：两个并发发射器可能任意顺序落地
+  （实测相隔 2ms），所以 1s 以内的颠倒按抖动处理、报 `ok` 带绝对值；
+  超过 `OUT_OF_ORDER_JITTER_MS` 则判 `misordered`、不报数。旧实现对
+  任意幅度的颠倒都吸收成绿色 `ok`，一份真机日志里事件对颠倒了
+  10.5 秒，被印成「10.5s，ok」——一个读起来像「渲染慢但健康」、
+  实际从未被判定过的数。
 - **copy 路径豁免**（原 warm unpack 豁免推广）：unpack 对缺失时看
   **证据而非档位**——会话里有 `bootstrap short-circuit` 或
   `bootstrap in-place-fix-enter`（win32 in-place 分支在 unpack 之前
   return）即豁免；provisioning=true + in-place 的健康 win32 首启不会
   误报。
+- **两次冷启动是两行、两个口径**（SD-PERF-③）：`UI-PAINTED` 行带
+  `screen=setup|ready` 标签（主进程白名单后写日志），`ui-ready` 只认
+  工作台（`screen=ready`），新增的 `wizard-ui-ready` 量
+  「点『下一步』→ 自定义模型配置页」（`wizard-next-click` →
+  `UI-PAINTED screen=setup`）。手工掐秒表的两段是：
+
+  | 口径 | 手测 | 起点 | 终点 | 门禁行 |
+  | --- | --- | --- | --- | --- |
+  | 有数据冷启动 | 15.04s | 「正在准备工作环境」= `startupFlow-enter` | 对话界面 | `ui-ready` |
+  | 无用户数据冷启动 | 18s | 点「下一步」= `wizard-next-click` | 自定义模型配置页 | `wizard-ui-ready` |
+
+  起点差的不只是名字：`wizard-next-click` 打在 confirm handler **顶部**，
+  之后还要探测并创建数据目录才到 `startupFlow-enter`，所以原来的
+  `ui-ready` 量不到手测那一段。屏幕不符 / 没走向导时报 `notApplicable`
+  → `skipped`，**不报 hang**（否则每次健康启动都红）；`wizard-mode-enter`
+  在场而缺 `wizard-next-click` 时，note 会写明「向导开了但没记到点击」
+  （包早于该打点，或用户没点），不会谎称没走向导。旧日志的
+  `UI-PAINTED` 没有标签时仍被接受并打 `unlabelled` 标记——14 天历史链
+  还要读它们，但那行会说明终点屏幕未经确认。`wizard-ui-ready` 与
+  `ui-ready` / `agent-ready` 的窗口高度重叠，故和 `ui-ready` 一样不进
+  ③④ 卡片的合计。
+- **两条冷启动各需各的前提，冒烟因此是三轮**（SD-PERF-③）：落屏由两个
+  正交维度决定——`wizard-state.json` 在不在（决定 shell 向导开不开）与
+  catalog 里有没有模型（`bootstrap.ts` 的 `resolveCatalog` 只在
+  `profiles[0] === undefined` 时回 `boot: "setup"`）。所以
+
+  | 轮次 | wizard-state | catalog | 落屏 | 量的行 |
+  | --- | --- | --- | --- | --- |
+  | round 0 | 删掉 | 空（独立数据目录） | `setup` | `wizard-ui-ready` = ③ 无数据冷启动 |
+  | round 1 | 预置 `step=done` | 预置 legacy `catalog.json` | `ready` | `ui-ready` = ③ 有数据冷启动 |
+  | round 2 | 同 round 1 | 同 round 1 | `ready` | `ui-ready` = ④ 热启动 |
+
+  **round 1 预置 catalog 是必需的，不是冗余**：不预置时 round 1 用全新
+  数据目录（catalog 空）会落到 `setup` 屏，而 `ui-ready` 只认 `ready`——
+  于是 `ui-ready` 变 `notApplicable`、`wizard-ui-ready` 又没有点击打点，
+  **CI 每天两条 ③ 一条都量不出来**，且 `notApplicable` 判 `skipped`
+  不判 hang，不报警。
+  round 0 的「下一步」由 `scripts/click-wizard-next.mjs` 走 CDP 送达
+  （驱动渲染进程自己的 click handler）；键盘 Enter 对该页无效
+  （`type="button"`、无 `<form>`、无 keydown 监听）、`SendMessage(BM_CLICK)`
+  只作用于原生 `#32770` 控件、直接调 IPC 会跳过页面自己的
+  `if (!lastCheckOk) return` 守卫——三条都被排除，理由见该文件头部。
+  round 0 的数据目录走 `SCIENCE_DISCOVERY_DATA_DIR` 并在结束后按原值恢复，
+  否则向导页会预填真实用户目录，冒烟的点击会从 throwaway 给它做
+  provisioning。`SD_SMOKE_NO_WIZARD_ROUND=1` 可只跳过 round 0。
 - **hang-only 模式**（`--hang-only`）：CI 机器没有在本机采过基线时，
   回归层（基线×容差）无意义（构建机基线铁律：跨机器比较无意义），
   只判挂死层（绝对秒数跨机器成立），其余行报
@@ -132,6 +196,13 @@ P3-2 发布跑补到 n≥5 冻结——`first` 表的 `skills-import`（1341ms�
 `first-chat-e2e`（端到端窗口）另有一条预算行，同样是**设计值**：尚无
 真机端到端样本。它不取八段之和——八段嵌套不可加，而且任何一段重定
 预算都会让和自动漂移，与窗口脱节。
+
+`later-chat-e2e` / `later-chat-app`（⑤b 后续对话，2026-12-16 加）是同一
+会话里**第 2 条答完的消息起**的两个衍生行：前者是它自己的窗口，后者是窗口
+减去窗口内模型段（软件自身耗时，报告标「已去除模型」）。多次后续对话取软件
+自身耗时**最大**的那条。取消/失败的 run 到达终态标记也不算后续对话；没发第
+2 条时两行报「不适用」。三张表都只有 hangMs、无 baselineMs：真机实测后续
+对话 app 2638ms / 2355ms（n=2，未到 n≥5 冻结线）。
 
 ## 预算维护（改 perf-budget.json 前必读）
 
@@ -224,7 +295,7 @@ dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI �
 的 hang 线一个都没动；#1770 finding 2 只动了 `first` 表的回归基线：`skills-import`
 改用冷启动 DMG 实测 1341ms，`agent-build` 相应提到 2000ms 以包住两段往返，
 `skills-list` 保留设计值 500ms，`warm` 表一个数都没动——CI 仍跑 `--hang-only`，
-语义不变，46 项预算测试仍全绿。
+语义不变，48 项预算测试仍全绿。
 
 
 **两种口径为什么必须都支持**：`event=sd-perf` 由 api 的可操作日志写出，

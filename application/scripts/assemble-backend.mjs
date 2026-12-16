@@ -1498,10 +1498,21 @@ for (const { label, python, path: target, exclude } of compileTargets) {
     // >260-char payload path broke compileall atomically and this warning
     // was the only signal). JW failures must kill the build; the service
     // venvs keep the soft warning.
+    //
+    // W10: `error.message` alone is useless here. compileall runs with
+    // stdio: "pipe", so execFileSync's message is the literal "Command
+    // failed: <python> -m compileall ...", and the Python traceback — which
+    // names the file that failed and WHY — is in the piped stdout/stderr,
+    // which this never printed. The 2026-12-14 run died this way after 40
+    // minutes of dist and the output said only "Command failed".
+    //
+    // failureDetail() exists for exactly this (it is already used for the two
+    // frozen builds at :848 and :931) and is biased to the TAIL, where a
+    // traceback sits after thousands of jw INFO lines.
     if (label.startsWith("jiuwenswarm")) {
-      fail(`bytecode precompile FAILED for ${label}: ${error.message}`);
+      fail(`bytecode precompile FAILED for ${label}:\n${failureDetail(error)}`);
     }
-    say(`warning: bytecode precompile skipped for ${label}: ${error.message}`);
+    say(`warning: bytecode precompile skipped for ${label}:\n${failureDetail(error)}`);
   }
 }
 // Belt and suspenders: whatever re-created test bytecode above (regex misses,

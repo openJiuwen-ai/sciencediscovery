@@ -3,8 +3,9 @@
 #
 # WHAT THIS RUNS (the same gates CI runs, against a setup.exe you already
 # have - no build needed):
-#   1. install gate   perf-2-install-duration-win.ps1  (NSIS /S silent install,
-#                                                wall-clock)
+#   1. install gate   perf-2-install-duration-win.ps1  (drives the install
+#                                                wizard and reads the
+#                                                installer's own page ticks)
 #   2. size gate      perf-1-installer-size.mjs         (setup.exe bytes +
 #                                                version.json piecesMB)
 #   3. smoke          perf-smoke-win.ps1         (first + warm sessions,
@@ -146,22 +147,35 @@ function Tee-Run([string]$LogPath, [scriptblock]$Block) {
 Step "output: $out (machine $machine)"
 Step "installer: $Installer ($([math]::Round((Get-Item $Installer).Length / 1MB, 1)) MB)"
 
-# --- 1. install gate (NSIS /S, timed) - also produces the install dir the
-#        smoke (step 3) and the hygiene uninstall (step 4b) use. Keep the
-#        dir: perf-2-install-duration-win cleans its own throwaway per its CI
-#        contract; the chain re-discovers it by the same prefix scan. ------
-Step "1/5 install gate (NSIS silent install, timed)"
+# --- 1. install gate (drives the wizard, installer-timed) - also produces the
+#        install dir the smoke (step 3) and the hygiene uninstall (step 4b)
+#        use. ------
+Step "1/5 install gate (wizard-driven install, installer-timed)"
+# The install root is DECIDED HERE and handed to the gate explicitly, so every
+# later step resolves the SAME path instead of guessing. The gate's default is
+# D:\ProgramData\SD (owner's instruction 2026-12-15: the old %TEMP% throwaway
+# was 66 chars and installer.nsh's length guard refused it), and this chain
+# passes that same root down rather than re-deriving it.
+#
+# Why no %TEMP% prefix scan any more: the scan picked the newest
+# sd-install-gate.* directory, which is a guess about which run it is. With a
+# fixed root there is nothing to guess - and the scan could only ever find
+# THIS run's tree by luck of timestamps, which is how a stale tree from an
+# earlier run could be picked up instead.
+$installDir = $null
+foreach ($drive in @("D:", $env:SystemDrive)) {
+  if (-not $drive) { continue }
+  if (-not (Test-Path -LiteralPath ($drive + "\"))) { continue }
+  $installDir = Join-Path ($drive + "\ProgramData") "SD"
+  break
+}
+if (-not $installDir) { $installDir = Join-Path (Join-Path $env:SystemDrive "ProgramData") "SD" }
+New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+$env:SD_INSTALL_DIR = $installDir
 $rc = Tee-Run (Join-Path $out "install-gate.log") {
-  powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptDir "perf-2-install-duration-win.ps1") -Installer $Installer
+  powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptDir "perf-2-install-duration-win.ps1") -Installer $Installer -InstallDir $installDir
 }
 Note-Rc "install-gate" $rc
-# the gate installs into $env:TEMP\sd-install-gate.<guid> and (by design)
-# neither cleans it on success nor exports the path - CI rediscovers it by
-# the same prefix scan; the chain does too (newest wins: THIS run's dir).
-$installDir = $null
-$gates = Get-ChildItem -Path $env:TEMP -Directory -Filter "sd-install-gate.*" -ErrorAction SilentlyContinue |
-  Sort-Object LastWriteTime -Descending
-if ($gates) { $installDir = $gates[0].FullName }
 
 # --- 2. size gate -------------------------------------------------------------------
 Step "2/5 size gate (installer + payload composition)"

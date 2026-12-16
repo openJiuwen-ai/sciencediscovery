@@ -174,10 +174,18 @@ test("F12: the script consults the helpers, not an inline duplicate pattern", ()
   // F65's lesson: removing a feature means removing its entry points too.
   // If the loop went back to an inline grep, the patterns above would stop
   // describing what actually runs.
-  assert.ok(/chat_is_done\s*&&\s*break/.test(script), "the drain loop must call chat_is_done");
-  assert.ok(/chat_is_dead\s*&&\s*break/.test(script), "the drain loop must call chat_is_dead");
-  assert.ok(/if chat_is_dead; then/.test(script), "the post-loop verdict must call chat_is_dead");
-  assert.ok(/if ! chat_is_done; then/.test(script), "the post-loop verdict must call chat_is_done");
+  //
+  // The helpers take the SSE log path as `$1` since the later-chat split
+  // (send_chat_message serves both chats), so a call may carry one quoted
+  // argument; what must NOT appear is a bare `grep -q` in their place.
+  const arg = '(?:\\s+"\\$[a-z_]+")?';
+  assert.ok(new RegExp(`chat_is_done${arg}\\s*&&\\s*break`).test(script), "the drain loop must call chat_is_done");
+  assert.ok(new RegExp(`chat_is_dead${arg}\\s*&&\\s*break`).test(script), "the drain loop must call chat_is_dead");
+  assert.ok(new RegExp(`if chat_is_dead${arg}; then`).test(script), "the post-loop verdict must call chat_is_dead");
+  assert.ok(new RegExp(`if ! chat_is_done${arg}; then`).test(script), "the post-loop verdict must call chat_is_done");
+  // And the helpers themselves must still be defined over the named patterns.
+  assert.match(script, /chat_is_done\(\)\s*\{\s*grep -q "\$chat_done_re" "\$1"/, "chat_is_done must read the named pattern from the log it is given");
+  assert.match(script, /chat_is_dead\(\)\s*\{\s*grep -q "\$chat_dead_re" "\$1"/, "chat_is_dead must read the named pattern from the log it is given");
 });
 
 // --- F12 (win twin): `perf-smoke-win.ps1` carried the same bare match --------
@@ -247,4 +255,105 @@ test("F12 (win): the script splits into frames instead of -matching one raw stri
   );
   assert.ok(/\$doneFrame\.Count -eq 0/.test(winScript), "the stall verdict must be driven by the per-frame result");
   assert.ok(/\$deadFrame\.Count -gt 0/.test(winScript), "the dead verdict must be driven by the per-frame result");
+});
+
+// --- SD-PERF-⑤b: the LATER chat -----------------------------------------------
+// The owner asked for a duration case for a later chat next to the first one
+// (2026-12-16). All three smokes now send a SECOND message on the same session
+// after the first has completed. These pins hold each script to the three
+// facts that make the second window measurable at all:
+//   1. it is sent at all, and through the SAME send path as the first chat
+//      (one drain/verdict implementation, so the two cannot drift apart);
+//   2. it is sent AFTER the first chat completed, never concurrently — two
+//      interleaved runs in api.log cannot be cut into two clean windows;
+//   3. it can be switched off, and its failure does not fail the smoke.
+
+/** Strip whole-line comments so a pin cannot be satisfied by prose. */
+const code = (src) => src.split(/\r?\n/).filter((l) => !/^\s*(#|\/\/)/.test(l)).join("\n");
+const linuxScript = readFileSync(resolve(here, "..", "scripts", "perf-smoke-linux.sh"), "utf8");
+
+test("⑤b: every smoke sends the later chat through the same send path as the first chat", () => {
+  // win: both calls name Send-ChatMessage with a distinct label and text
+  assert.match(winScript, /Send-ChatMessage -ChatLabel "first-chat" -ChatText "smoke first chat"/, "win: the first chat goes through Send-ChatMessage");
+  assert.match(winScript, /Send-ChatMessage -ChatLabel "later-chat" -ChatText "smoke later chat"/, "win: the later chat goes through the same Send-ChatMessage");
+  // mac: both calls name send_chat_message
+  assert.match(code(script), /send_chat_message first-chat 'smoke first chat'/, "mac: the first chat goes through send_chat_message");
+  assert.match(code(script), /send_chat_message later-chat 'smoke later chat'/, "mac: the later chat goes through the same send_chat_message");
+  // linux: ditto
+  assert.match(code(linuxScript), /send_chat_message first 'smoke first chat'/, "linux: the first chat goes through send_chat_message");
+  assert.match(code(linuxScript), /send_chat_message later 'smoke later chat'/, "linux: the later chat goes through the same send_chat_message");
+});
+
+test("⑤b: the later chat is sent only after the first chat has completed", () => {
+  // Positional: the later-chat send must come after the first-chat send AND
+  // after the first chat's completion has been acted on (an early return /
+  // exit that guards the first chat). A concurrent send would sit before it.
+  // NOTE: `code()` re-joins lines with "\n" (the CRLF is split away), so every
+  // needle below is written with "\n" — never "\r\n", which can never match.
+  const winCode = code(winScript);
+  const firstWin = winCode.indexOf('Send-ChatMessage -ChatLabel "first-chat"');
+  const laterWin = winCode.indexOf('Send-ChatMessage -ChatLabel "later-chat"');
+  const firstFailWin = winCode.indexOf("Stop-MockModel\n      return $false", firstWin);
+  assert.ok(firstWin > 0 && laterWin > firstFailWin && firstFailWin > firstWin,
+    "win: the later chat must follow the first chat's failure guard");
+
+  const macCode = code(script);
+  const firstMac = macCode.indexOf("send_chat_message first-chat");
+  const laterMac = macCode.indexOf("send_chat_message later-chat");
+  const failMac = macCode.indexOf("return 1", firstMac);
+  assert.ok(firstMac > 0 && laterMac > failMac && failMac > firstMac, "mac: the later chat must follow the first chat's failure guard");
+
+  const linuxCode = code(linuxScript);
+  const firstLinux = linuxCode.indexOf("send_chat_message first");
+  const laterLinux = linuxCode.indexOf("send_chat_message later");
+  const failLinux = linuxCode.indexOf("exit 7", firstLinux);
+  assert.ok(firstLinux > 0 && laterLinux > failLinux && failLinux > firstLinux, "linux: the later chat must follow the first chat's failure guard");
+});
+
+test("⑤b: the later chat can be switched off, and its failure does not fail the smoke", () => {
+  for (const [name, src] of [["win", winScript], ["mac", script], ["linux", linuxScript]]) {
+    assert.match(src, /SD_SMOKE_NO_LATER_CHAT/, `${name}: SD_SMOKE_NO_LATER_CHAT must be documented and read`);
+    // The later-chat call must sit inside the opt-out guard.
+    const c = code(src);
+    const guard = c.indexOf("SD_SMOKE_NO_LATER_CHAT");
+    const send = name === "win" ? c.indexOf('Send-ChatMessage -ChatLabel "later-chat"') : c.indexOf("send_chat_message later");
+    assert.ok(guard > 0 && send > guard, `${name}: the later-chat send must follow the SD_SMOKE_NO_LATER_CHAT guard`);
+  }
+  // win: a failed later chat only warns; the function still returns $true.
+  assert.match(winScript, /WARN: the later chat did not complete/);
+  assert.match(code(winScript), /\$script:LaterChatSent = Send-ChatMessage[\s\S]*?Stop-MockModel\s+return \$true/, "win: a failed later chat must not fail the first chat");
+  // mac / linux: the later chat is an `if ! ...; then` whose body only warns.
+  assert.match(code(script), /if ! send_chat_message later-chat[\s\S]*?WARN: the later chat did not complete/, "mac: a failed later chat must only warn");
+  assert.match(code(linuxScript), /if ! send_chat_message later[\s\S]*?WARN: the later chat did not complete/, "linux: a failed later chat must only warn");
+});
+
+test("⑤b: the send function never kills the mock — the later chat needs it alive (win regression, 2026-12-16)", () => {
+  // The first real win run with two messages: first-chat drained, then the
+  // later chat died with [181001] "Model endpoint is unavailable: connect
+  // ECONNREFUSED 127.0.0.1:<port>" two seconds later. Send-ChatMessage still
+  // carried Send-FirstChat's old tail — a taskkill of the mock after EVERY
+  // call — so the function that was right for one message was wrong for two.
+  // The "same send path" test above passed the whole time: it checked WHICH
+  // function was called, not what that function did on its way out.
+  //
+  // The mock's lifetime belongs to the caller: kill it on a first-chat
+  // failure and once after both chats (Stop-MockModel / the trap). The send
+  // function itself must be kill-free on all three platforms.
+  const winBody = (src) => {
+    const c = code(src);
+    const start = c.indexOf("function Send-ChatMessage {");
+    const end = c.indexOf("\n  function Send-FirstChat {", start);
+    return c.slice(start, end);
+  };
+  assert.ok(!/taskkill|Stop-Process/.test(winBody(winScript)),
+    "win: Send-ChatMessage must not kill the mock — the later chat is sent after it returns");
+  assert.match(code(winScript), /Send-ChatMessage -ChatLabel "later-chat"[\s\S]*?Stop-MockModel/, "win: Stop-MockModel runs only after the later chat");
+  // mac: send_chat_message must not kill MOCK_PID; the kill sits after the
+  // later-chat block in the caller.
+  const macFn = code(script).slice(code(script).indexOf("send_chat_message() {"));
+  const macFnBody = macFn.slice(0, macFn.indexOf("\n}\n") + 3);
+  assert.ok(!/kill .*\$MOCK_PID/.test(macFnBody), "mac: send_chat_message must not kill the mock");
+  const linuxFn = code(linuxScript).slice(code(linuxScript).indexOf("send_chat_message() {"));
+  const linuxFnBody = linuxFn.slice(0, linuxFn.indexOf("\n}\n") + 3);
+  assert.ok(!/kill .*\$MOCK_PID/.test(linuxFnBody), "linux: send_chat_message must not kill the mock");
 });
