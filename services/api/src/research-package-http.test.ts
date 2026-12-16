@@ -23,6 +23,7 @@ import type { ServerConfig } from "./bootstrap/config.js";
 import type { ArtifactVersionProvenance, WorkspaceFileProvenance, SessionRun, AgentShellExecution, SessionRunEvent, ArtifactReviewRun, Claim, EvidenceItem, EvidenceLink } from "@sciencediscovery/schema";
 import type { SessionDetail, ResearchContinuationOperation } from "@sciencediscovery/schema";
 import { waitUntil } from "../../../test/helpers/wait-until.js";
+import { CaseIndexService, FileCaseIndex } from "./research-case-index.js";
 
 /**
  * Follow a Research continuation from the answer that started it until it leaves `copying`.
@@ -1373,5 +1374,99 @@ test("the same content referenced twice is counted once in the download estimate
     `download ${preview.downloadBytes} must fit the ${preview.archiveBytes} B archive`);
   assert.ok(preview.downloadBytes! < download.byteLength * 1.5,
     `shared content: estimate ${preview.downloadBytes} vs download ${download.byteLength}`);
+});
+
+/**
+ * T10: one case through every route, across an export, an import and a restart.
+ *
+ * Each earlier work item was tested at its own seam. This walks the whole path in
+ * one Session, because the failures worth catching now live between the seams: a
+ * status surface reporting work the retry does not do, an imported copy whose
+ * citations still point at the environment it came from, or a verification that
+ * disagrees with the recall that produced the candidate.
+ */
+test("a case keeps its conclusion, its citations and its index across export, import and restart", async (context) => {
+  const indexRoot = await mkdtemp(resolve(tmpdir(), "case-index-e2e-"));
+  context.after(() => rm(indexRoot, { recursive: true, force: true }));
+  const index = new CaseIndexService(new FileCaseIndex(indexRoot));
+  const withIndex = (): Partial<ApiServerDependencies> => ({ caseIndex: index });
+  const { request, project, restart } = await fixture(context, false, false, withIndex());
+  const post = (body: unknown) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const cases = (id: string) => "/api/sessions/" + id + "/research-cases";
+
+  const source = await project();
+  const session = source.firstSession.id;
+  await request(`/api/projects/${source.id}/research-package/import?sessionId=${session}`,
+    { method: "POST", body: Buffer.from(researchHistoryFixture().bytes) });
+  const artifacts = await (await request(`/api/sessions/${session}/artifacts`)).json() as Array<{ id: string }>;
+  const versions = await (await request(`/api/sessions/${session}/artifacts/${artifacts[0]!.id}/versions`)).json() as Array<{ id: string }>;
+  const versionId = versions[0]!.id;
+
+  // 1. Save. The case is durable before the index runs, which the status shows.
+  const input = { goal: "清洗对均值的影响", action: "比较去重前后", outcome: "均值未变",
+    conditions: "Batch A", limitations: "只检查一个批次", evidenceVersionIds: [versionId] };
+  const saved = await (await request(cases(session), post(input))).json() as { caseId: string };
+  const queued = await (await request(`${cases(session)}/index`)).json() as { counts: Record<string, number> };
+  assert.equal(queued.counts.pending! + queued.counts.building! + queued.counts.ready!, 1,
+    "the save must have queued exactly one index entry");
+
+  // 2. Retry finishes it, and the recall agrees with the index.
+  const retried = await (await request(`${cases(session)}/index/retry`, { method: "POST" })).json() as
+    { ready: number; failed: number };
+  assert.equal(retried.failed, 0);
+  assert.equal(retried.ready, 1);
+  const recalled = await (await request(`${cases(session)}?query=清洗`)).json() as
+    { hits: Array<{ caseId: string; indexed?: boolean; evidence: Array<{ versionId: string; sha256: string }> }>; total: number };
+  assert.equal(recalled.total, 1);
+  assert.equal(recalled.hits[0]!.caseId, saved.caseId);
+  assert.equal(recalled.hits[0]!.indexed, true, "a recall must say when the index contributed");
+  const cited = recalled.hits[0]!.evidence[0]!;
+
+  // 3. Verification agrees with what recall returned, and names what to cite.
+  const verified = await (await request(`${cases(session)}/${saved.caseId}/verify`)).json() as
+    { status: string; limitations?: string; citations?: Array<{ versionId: string; sha256: string; name: string }> };
+  assert.equal(verified.status, "usable");
+  assert.equal(verified.citations![0]!.versionId, cited.versionId);
+  assert.equal(verified.citations![0]!.sha256, cited.sha256);
+  assert.equal(verified.limitations, "只检查一个批次");
+  assert.ok(verified.citations![0]!.name, "a citation must name the artifact a reader can open");
+
+  // 4. Export and import into a fresh Project.
+  const exported = await (await request(`/api/projects/${source.id}/research-package?sessionId=${session}&level=complete`)).arrayBuffer();
+  const target = await project();
+  const snapshot = target.firstSession.id;
+  const imported = await (await request(`/api/projects/${target.id}/research-package/import?sessionId=${snapshot}`,
+    { method: "POST", body: Buffer.from(exported) })).json() as { importedSessionIds: string[] };
+  assert.equal(imported.importedSessionIds.length, 1);
+
+  // 5. Restart the API over the same data, with a fresh index over the same root:
+  //    the case must still be verifiable and its citations must be local.
+  await restart();
+  const reopened = await (await request(`${cases(snapshot)}/${saved.caseId}/verify`)).json() as
+    { status: string; citations?: Array<{ versionId: string; sha256: string }> };
+  assert.equal(reopened.status, "usable");
+  assert.equal(reopened.citations![0]!.sha256, cited.sha256, "the import must preserve the cited bytes");
+  assert.notEqual(reopened.citations![0]!.versionId, cited.versionId,
+    "the import must remap the citation to its own local version");
+
+  // 6. A copy of the import gets its own scope, and neither scope answers for the other.
+  const copyPath = `/api/sessions/${snapshot}/research-continuations`;
+  const task = await (await request(copyPath, post({ requestId: "copy-e2e" }))).json() as { id: string; entrySessionId?: string };
+  let copy = task.entrySessionId;
+  for (let attempt = 0; attempt < 100 && !copy; attempt++) {
+    const current = await (await request(`${copyPath}/${task.id}`)).json() as { state: string; entrySessionId?: string };
+    if (current.state === "ready") copy = current.entrySessionId;
+    else if (current.state === "failed") break;
+    else await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(copy, "the continuation must produce a writable Session");
+  const copyStatus = await (await request(`/api/sessions/${copy}/research-cases/index`)).json() as { scopeId: string };
+  const snapshotStatus = await (await request(`/api/sessions/${snapshot}/research-cases/index`)).json() as { scopeId: string };
+  assert.notEqual(copyStatus.scopeId, snapshotStatus.scopeId, "a copy must partition its own index");
+  // The copy can cite the case it carries, resolved to its own version.
+  const copyVerified = await (await request(`${cases(copy)}/${saved.caseId}/verify`)).json() as
+    { status: string; citations?: Array<{ versionId: string }> };
+  assert.equal(copyVerified.status, "usable");
+  assert.notEqual(copyVerified.citations![0]!.versionId, reopened.citations![0]!.versionId);
 });
 
