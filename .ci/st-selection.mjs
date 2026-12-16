@@ -215,7 +215,9 @@ export function selectDesktopSt(
     `${desktopDir}system-fixture.ts`, `${desktopDir}system.config.ts`, '.ci/run-desktop-e2e.mjs', 'test/sync-e2e.mjs',
   ].includes(path) || toolchain.test(path) || sharedRuntime.test(path));
   const graph = dependencyGraph ?? (repositoryRoot && paths.length
-    ? buildDependencyGraph(repositoryRoot, specFiles.map(name => desktopDir + name), { requireBabel: false, changedPaths: paths })
+    ? buildDependencyGraph(repositoryRoot, specFiles.map(name => desktopDir + name), {
+      requireBabel: false, changedPaths: paths, directImportsOnly: true,
+    })
     : null);
   const graphImpacted = new Set();
   if (graph?.directImports) {

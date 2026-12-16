@@ -10,6 +10,7 @@ import { createTest } from '../test/support/tagged/compat.mjs';
 import { planGroups } from '../test/support/tagged/scheduler.mjs';
 import { filterStIds, selectDesktopSt, selectMainSt } from './st-selection.mjs';
 import { buildDependencyGraph } from './dependency-graph.mjs';
+import * as dependencyGraphModule from './dependency-graph.mjs';
 import { gate, route } from './tier-policy.mjs';
 
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
@@ -449,4 +450,103 @@ test('selectDesktopSt uses static dependency graph for mocked and system specs',
     { repositoryRoot: tmp },
   );
   assert.deepEqual(JSON.parse(apiServer.system[0].specs), ['apps/desktop/e2e/system-readiness.spec.ts']);
+});
+
+test('parse cache reuses content across builds while keeping per-build graph stats', async (context) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'dep-cache-reuse-'));
+  context.after(() => rm(tmp, { recursive: true, force: true }));
+  await mkdir(join(tmp, 'packages/tools/src'), { recursive: true });
+  await mkdir(join(tmp, 'services/api/src'), { recursive: true });
+  await writeFile(join(tmp, 'packages/tools/src/value.ts'), 'export const value = 1;\n');
+  await writeFile(join(tmp, 'packages/tools/src/index.ts'),
+    "export { value } from './value.ts';\nconst load = name => import(name);\n");
+  const testFile = 'services/api/src/cache-reuse.st.test.ts';
+  await writeFile(join(tmp, testFile),
+    "import { value } from '../../../packages/tools/src/index.ts';\nexport const used = value;\n");
+
+  const cacheStats = dependencyGraphModule.getDependencyGraphCacheStats;
+  assert.equal(typeof cacheStats, 'function', 'dependency graph must expose parse cache diagnostics');
+  const before = cacheStats();
+  const first = buildDependencyGraph(tmp, [testFile], { requireBabel: true });
+  const afterFirst = cacheStats();
+  const second = buildDependencyGraph(tmp, [testFile], { requireBabel: true });
+  const afterSecond = cacheStats();
+
+  const firstMisses = afterFirst.misses - before.misses;
+  const firstParses = afterFirst.parserInvocations - before.parserInvocations;
+  assert.equal(firstMisses, 3, 'first build parses the test and its two module dependencies');
+  assert.equal(firstParses, 3, 'every cache miss invokes the parser once');
+  assert.equal(afterSecond.misses, afterFirst.misses, 'repeated build must not parse cached content again');
+  assert.equal(afterSecond.parserInvocations, afterFirst.parserInvocations, 'repeated build must not invoke the parser');
+  assert.ok(afterSecond.hits - afterFirst.hits >= 3, 'repeated build serves modules from the parse cache');
+  assert.equal(second.stats.parserMode, 'babel');
+  assert.equal(second.stats.parsedFiles, first.stats.parsedFiles);
+  assert.equal(second.stats.parsedFiles, 3, 'per-build stats still count every module in the build');
+  assert.equal(second.stats.dynamicImports, 1);
+  assert.equal(second.stats.jsFallbackCount, 0);
+  assert.equal(second.stats.pythonStatus, first.stats.pythonStatus);
+  const normalize = graph => Object.fromEntries(['directImports', 'transitiveImports', 'reverseImports'].map(name => [
+    name,
+    [...graph[name]].map(([file, tests]) => [file, [...tests].sort()]).sort((left, right) => left[0].localeCompare(right[0])),
+  ]));
+  assert.deepEqual(normalize(second), normalize(first), 'cache hits must return the same dependency edges');
+});
+
+test('parse cache invalidates a file rewritten in place', async (context) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'dep-cache-invalidation-'));
+  context.after(() => rm(tmp, { recursive: true, force: true }));
+  await mkdir(join(tmp, 'packages/tools/src'), { recursive: true });
+  await mkdir(join(tmp, 'services/api/src'), { recursive: true });
+  const midPath = join(tmp, 'packages/tools/src/mid.ts');
+  await writeFile(join(tmp, 'packages/tools/src/a.ts'), 'export const target = "a";\n');
+  await writeFile(join(tmp, 'packages/tools/src/b.ts'), 'export const target = "b";\n');
+  await writeFile(midPath, "export { target } from './a.ts';\n");
+  const testFile = 'services/api/src/cache-invalidation.st.test.ts';
+  await writeFile(join(tmp, testFile),
+    "import { target } from '../../../packages/tools/src/mid.ts';\nexport const used = target;\n");
+
+  const first = buildDependencyGraph(tmp, [testFile], { requireBabel: true });
+  assert.ok(first.transitiveImports.get('packages/tools/src/a.ts')?.has(testFile));
+  assert.equal(first.transitiveImports.has('packages/tools/src/b.ts'), false);
+
+  const cacheStats = dependencyGraphModule.getDependencyGraphCacheStats;
+  assert.equal(typeof cacheStats, 'function', 'dependency graph must expose parse cache diagnostics');
+  const before = cacheStats();
+  await writeFile(midPath, "export { target } from './b.ts';\n");
+  const second = buildDependencyGraph(tmp, [testFile], { requireBabel: true });
+  const after = cacheStats();
+
+  assert.ok(after.misses > before.misses, 'rewritten content must miss the parse cache');
+  assert.ok(after.parserInvocations > before.parserInvocations, 'rewritten content must be parsed again');
+  assert.ok(second.transitiveImports.get('packages/tools/src/b.ts')?.has(testFile));
+  assert.equal(second.transitiveImports.has('packages/tools/src/a.ts'), false);
+  assert.ok(second.directImports.get('packages/tools/src/mid.ts')?.has(testFile));
+});
+
+test('directImportsOnly matches full direct imports without parsing transitive dependencies', async (context) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'dep-direct-only-'));
+  context.after(() => rm(tmp, { recursive: true, force: true }));
+  await mkdir(join(tmp, 'packages/tools/src'), { recursive: true });
+  await mkdir(join(tmp, 'services/api/src'), { recursive: true });
+  await writeFile(join(tmp, 'packages/tools/src/leaf.ts'), 'export const leaf = 1;\n');
+  await writeFile(join(tmp, 'packages/tools/src/mid.ts'), "export { leaf } from './leaf.ts';\n");
+  const testFile = 'services/api/src/direct-only.st.test.ts';
+  await writeFile(join(tmp, testFile),
+    "import { leaf } from '../../../packages/tools/src/mid.ts';\nexport const used = leaf;\n");
+
+  const full = buildDependencyGraph(tmp, [testFile], { requireBabel: true });
+  const cacheStats = dependencyGraphModule.getDependencyGraphCacheStats;
+  assert.equal(typeof cacheStats, 'function');
+  const before = cacheStats();
+  const direct = buildDependencyGraph(tmp, [testFile], { requireBabel: true, directImportsOnly: true });
+  const after = cacheStats();
+
+  const normalize = map => [...map].map(([file, tests]) => [file, [...tests].sort()])
+    .sort((left, right) => left[0].localeCompare(right[0]));
+  assert.deepEqual(normalize(direct.directImports), normalize(full.directImports));
+  assert.equal(direct.transitiveImports.size, 0);
+  assert.equal(after.parserInvocations, before.parserInvocations, 'direct-only build reuses cached test parses');
+  assert.ok(after.hits > before.hits);
+  assert.equal(direct.stats.parsedFiles, 1, 'direct-only build parses only the test files themselves');
+  assert.ok(direct.stats.parsedFiles < full.stats.parsedFiles);
 });

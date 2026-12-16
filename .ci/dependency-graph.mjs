@@ -297,18 +297,24 @@ function parseJsModuleFallback(content) {
   return { imports, reexports: [], ownExports: new Set(), dynamicImports: 0, parsedAsEsm: false, hasSideEffects: true, usedFallback: true };
 }
 
-/**
- * Parse a JS/TS module via `@babel/parser` (falling back to regex only when
- * `@babel/parser` is unavailable in a bare checkout). Extracts runtime imports,
- * aliased/wildcard re-exports, own value exports, top-level side effects, and
- * whether the file is clean ESM.
- */
-function parseJsModule(content, relPath, babelParser) {
-  if (!babelParser) return parseJsModuleFallback(content);
+// Parse results are immutable module facts: they depend only on the file
+// content and the TSX/JSX parser mode. Cache them across graph builds so
+// repeated route()/selection calls do not reparse the same ~hundreds of files,
+// while an in-place content rewrite always misses the cache.
+const parseCaches = new Map();
+const parseCacheCounters = { hits: 0, misses: 0, parserInvocations: 0 };
 
+/** Diagnostics for the process-local parse cache; intended for regression tests. */
+export function getDependencyGraphCacheStats() {
+  let entries = 0;
+  for (const bucket of parseCaches.values()) entries += bucket.size;
+  return { ...parseCacheCounters, entries };
+}
+
+function parseJsModuleWithBabel(content, isTsx, babelParser) {
   let ast;
   try {
-    const isTsx = /\.[cm]?tsx$/u.test(relPath) || /\.jsx$/u.test(relPath);
+    parseCacheCounters.parserInvocations += 1;
     ast = babelParser.parse(content, {
       sourceType: 'unambiguous',
       plugins: isTsx ? ['typescript', 'jsx'] : ['typescript'],
@@ -458,6 +464,30 @@ function parseJsModule(content, relPath, babelParser) {
   visitNode(ast.program);
   const parsedAsEsm = ast.program?.sourceType === 'module' && !hasCjsExports;
   return { imports, reexports, ownExports, dynamicImports, parsedAsEsm, hasSideEffects, hasTypeDeclarations, usedFallback: false };
+}
+
+/**
+ * Parse a JS/TS module via `@babel/parser` (falling back to regex only when
+ * `@babel/parser` is unavailable in a bare checkout), reusing content-keyed
+ * results across builds. Extracts runtime imports, aliased/wildcard re-exports,
+ * own value exports, top-level side effects, and whether the file is clean ESM.
+ */
+function parseJsModule(content, relPath, babelParser) {
+  const isTsx = /\.[cm]?tsx$/u.test(relPath) || /\.jsx$/u.test(relPath);
+  const cacheKey = `${babelParser ? 'babel' : 'fallback'}:${isTsx ? 'tsx' : 'ts'}`;
+  let bucket = parseCaches.get(cacheKey);
+  if (!bucket) {
+    bucket = new Map();
+    parseCaches.set(cacheKey, bucket);
+  }
+  if (bucket.has(content)) {
+    parseCacheCounters.hits += 1;
+    return bucket.get(content);
+  }
+  parseCacheCounters.misses += 1;
+  const result = babelParser ? parseJsModuleWithBabel(content, isTsx, babelParser) : parseJsModuleFallback(content);
+  bucket.set(content, result);
+  return result;
 }
 
 function resolveJsSpecifier(repositoryRoot, fromRelPath, specifier, workspace, tsAliases) {
@@ -641,7 +671,7 @@ function mergeNeededSymbols(seenSymbols, file, neededSymbols) {
  * depend on them, distinguishing direct imports from transitive/barrel edges,
  * alongside workspace reverse dependencies and resolution statistics.
  */
-export function buildDependencyGraph(repositoryRoot, testSources, { requireBabel = process.env.CI === '1', changedPaths = [] } = {}) {
+export function buildDependencyGraph(repositoryRoot, testSources, { requireBabel = process.env.CI === '1', changedPaths = [], directImportsOnly = false } = {}) {
   const started = Date.now();
   const changedSet = new Set(changedPaths.map(toPosix));
   const normalizedTests = testSources.map(toPosix).filter(rel => isFile(join(repositoryRoot, rel)));
@@ -869,9 +899,11 @@ export function buildDependencyGraph(repositoryRoot, testSources, { requireBabel
     for (const imp of info.imports) {
       addEdge(directImports, imp.target, testFile);
       addEdge(reverseImports, imp.target, testFile);
+      if (directImportsOnly) continue;
       const delta = mergeNeededSymbols(seenSymbols, imp.target, imp.symbols);
       if (delta) queue.push({ file: imp.target, neededSymbols: delta });
     }
+    if (directImportsOnly) continue;
 
     while (queue.length) {
       const { file, neededSymbols } = queue.shift();
