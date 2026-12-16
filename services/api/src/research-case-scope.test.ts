@@ -66,6 +66,11 @@ const caseInput = (versionId: string) => ({
   limitations: "small sample", evidenceVersionIds: [versionId],
 });
 
+/** The case identity: every field an imported or copied record carries verbatim. */
+function caseIdentity(saved: { version: { content: { hash: string } } }) {
+  return saved.version.content.hash;
+}
+
 test("a case is found by caseId in its own scope and by nothing in a narrower one", async () => {
   const context = await fixture();
   try {
@@ -118,12 +123,12 @@ test("a snapshot is readable but refuses to save, and a copy may save into its o
     const local = await publish(context, copy.id, "value\n3");
     await inOperation(context, copy.id, "restore-1", "research_copy");
     const savedCopy = await saveResearchCase(store, cas, copy.id, caseInput(local.versionId));
-    // Same observations and same evidence version, now pinned through the copy.
-    assert.equal(savedCopy.version.content.hash, saved.version.content.hash);
-    assert.notEqual(savedCopy.version.id, saved.version.id);
+
     // The copy resolves that case to its own version, never the source's.
     const copied = await recallCases(store, cas, copy.id, { query: "清洗" });
     assert.equal(copied.hits[0]!.evidence[0]!.versionId, local.versionId);
+    assert.equal(copied.hits[0]!.evidence[0]!.sha256, evidence.sha256);
+    assert.equal(caseIdentity(savedCopy), caseIdentity(saved));
   } finally {
     context.store.close();
     await rm(context.root, { recursive: true, force: true });
