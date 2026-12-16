@@ -48,6 +48,7 @@ import { CandidateSources } from "../evolution/candidates.js";
 import { RunTokenRegistry } from "../evolution/llm-proxy.js";
 import { EvolveOrchestrator } from "../evolution/orchestrator.js";
 import { EvolveAvailability } from "../evolution/availability.js";
+import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-case-index.js";
 import { EvolveSidecarClient } from "../evolution/sidecar.js";
 import { EvolutionStore } from "../evolution/store.js";
 import { probeEvolveSandbox } from "../evolution/sandbox.js";

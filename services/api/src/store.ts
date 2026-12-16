@@ -648,6 +648,39 @@ export class SessionEvidenceLockedError extends SessionStoreHttpError {
 }
 
 /**
+ * Announces deletions to stores that derived data from them.
+ *
+ * A subscriber sees only what has already gone, and its own failure is logged
+ * rather than propagated: derived data is rebuildable, and a deleted Project must
+ * stay deleted even if the index behind it cannot be reached.
+ */
+export class SessionDeletionObserver {
+  readonly #listeners = new Set<(scopes: readonly string[]) => void | Promise<void>>();
+  readonly #log: (event: string, fields: Record<string, unknown>) => void;
+
+  constructor(log: (event: string, fields: Record<string, unknown>) => void = () => {}) {
+    this.#log = log;
+  }
+
+  subscribe(listener: (scopes: readonly string[]) => void | Promise<void>): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** Wait for every subscriber; one failure never stops the others. */
+  async notify(scopes: readonly string[]): Promise<void> {
+    if (!scopes.length) return;
+    for (const listener of this.#listeners) {
+      try {
+        await listener(scopes);
+      } catch (error) {
+        this.#log("deletion_observer_failed", { scopes, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  }
+}
+
+/**
  * Identity of an Artifact's logical workspace path on the desktop targets.
  *
  * Windows and macOS compare workspace paths case-insensitively, and macOS also
@@ -708,8 +741,34 @@ export class SessionStore {
   researchOperationSessions(operationId: string): Session[] {
     return this.catalog.sessions.filter((session) => session.researchSnapshot?.operationId === operationId);
   }
+
+  /**
+   * The scopes among `deleted` that no surviving Session can still read.
+   *
+   * A scope outlives one of its Sessions: deleting a single ordinary Session must
+   * not drop the Project's shared index, and deleting one copy must not touch the
+   * other. Only the last reader's departure retires the scope.
+   */
+  #emptyScopesOf(deleted: readonly Session[]): string[] {
+    const retired = new Set(deleted.map((session) => session.researchSnapshot
+      ? `snapshot:${session.researchSnapshot.operationId}` : `project:${session.projectId}`));
+    for (const session of this.catalog.sessions) {
+      retired.delete(session.researchSnapshot
+        ? `snapshot:${session.researchSnapshot.operationId}` : `project:${session.projectId}`);
+    }
+    return [...retired];
+  }
   readonly executionBlocks = new ExecutionBlocks<ConfigurationLiveActivation>();
   readonly dataDir: string;
+  /**
+   * Called after a Session or Project is durably deleted, with the scopes whose
+   * derived data should now go.
+   *
+   * Derived stores (the research-case index today) subscribe here instead of the
+   * delete paths knowing about them: the delete has already committed by this
+   * point, and a subscriber failing must not resurrect a deleted Project.
+   */
+  readonly deletions: SessionDeletionObserver;
   // Ephemeral provenance: after a restart, stale rename requests fail closed.
   // Weak keys avoid retaining deleted sessions solely for title tracking.
   private readonly refinedSessionTitles = new WeakMap<Session, { previous: string; title: string }>();
@@ -785,6 +844,7 @@ export class SessionStore {
     this.initialQuotaSettings = initialQuotaSettings;
     this.initialNeo4jPassword = initialNeo4jPassword?.trim() || undefined;
     this.memoryGraphAvailable = memoryGraphAvailable;
+    this.deletions = new SessionDeletionObserver();
   }
 
   get notifications(): AgentNotifications {
@@ -6856,6 +6916,9 @@ export class SessionStore {
     this.cleanupConfigurationSession(session.id);
     this.notifications.deleteSession(session.id);
     this.retireDeletedData(operation, roots);
+    // The Session is gone; its scope may still hold other Sessions' cases, so the
+    // scope itself is only dropped below when this was its last Session.
+    await this.deletions.notify(this.#emptyScopesOf([session]));
     });
   }
 
@@ -6913,6 +6976,8 @@ export class SessionStore {
       this.notifications.deleteSession(session.id);
     }
     this.retireDeletedData(operation, roots);
+    // Every Session of the Project is gone, so its whole scope has no reader left.
+    await this.deletions.notify([`project:${projectId}`]);
     }, projectId);
   }
 

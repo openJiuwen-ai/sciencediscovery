@@ -348,6 +348,18 @@ export class CaseIndexService {
     }
   }
 
+  /**
+   * Drop every retired scope's entries, as a deletion reports them.
+   *
+   * Subscribed rather than called from the delete path so that adding a derived
+   * store never means editing deletion, and a backend that fails here leaves only
+   * stale entries behind — which a rebuild clears and recall ignores.
+   */
+  async retire(scopes: readonly string[]): Promise<void> {
+    if (!this.enabled) return;
+    for (const scopeId of scopes) await this.forget(scopeId);
+  }
+
   #degrade(error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
     if (this.#unavailable === message) return;

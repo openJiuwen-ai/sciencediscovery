@@ -170,6 +170,28 @@ import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 
 import { SessionStore, SessionStoreHttpError } from "../store.js";
 import { researchCaseTools } from "../research-cases.js";
+import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-case-index.js";
+
+/**
+ * One case index per data directory in this process.
+ *
+ * The save path and the deletion subscription must reach the same instance: two
+ * would drift, and the one watching deletions would not be the one holding the
+ * entries. Keyed by directory so a test that opens several stores stays isolated.
+ */
+const caseIndexes = new Map<string, CaseIndexService>();
+
+function caseIndexFor(store: SessionStore, serverConfig: ServerConfig): CaseIndexService {
+  const key = store.dataDir;
+  const existing = caseIndexes.get(key);
+  if (existing) return existing;
+  const created = new CaseIndexService(serverConfig.caseIndex?.enabled
+    ? new FileCaseIndex(key)
+    : new DisabledCaseIndex("case index disabled by configuration"));
+  caseIndexes.set(key, created);
+  store.deletions.subscribe((scopes) => created.retire(scopes));
+  return created;
+}
 import { RunnerClient } from "@sciencediscovery/executor";
 import { classifyRunFailure, runFailureMessage } from "../run-failure.js";
 import { runnerNpuBrokerEnabled } from "./runner-health.js";
@@ -2579,7 +2601,7 @@ async function executeAgentRun(
   // Register lazy configuration callbacks only after every captured tool dependency
   // is initialized. MCP construction above may synchronously emit readiness.
   const leadExtraTools = [
-    ...researchCaseTools(store, provenanceRecorder.cas, sessionId, runId, emit),
+    ...researchCaseTools(store, provenanceRecorder.cas, sessionId, runId, emit, caseIndexFor(store, serverConfig)),
     ...ideaTreeTools,
     ...authorityTools,
     ...createConfigurationAgentTools({ store, sessionId, runId,
