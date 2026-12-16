@@ -176,6 +176,7 @@ say(`out     = ${out}`);
 for (const p of [
   join(repo, "scripts", "start-stack.mjs"),
   join(repo, "scripts", "lib", "stack-platform.mjs"),
+  join(repo, "scripts", "lib", "stack-lockfile-mutex.mjs"),
   join(repo, "services", "api", "dist", "server.js"),
   join(repo, "services", "runner", "dist", "server.js"),
   join(repo, "services", "paper", "paper_worker.py"),
@@ -533,6 +534,9 @@ const copySet = [
     src: join(repo, "scripts", "lib", name), dest: join(backendOut, "scripts", "lib", name),
   })) : []),
   { src: join(repo, "scripts", "lib", "stack-platform.mjs"), dest: join(backendOut, "scripts", "lib", "stack-platform.mjs") },
+  // start-stack imports the stale-lock mutex helpers at module load; omitting
+  // it kills the packaged stack with ERR_MODULE_NOT_FOUND (same class as #2173).
+  { src: join(repo, "scripts", "lib", "stack-lockfile-mutex.mjs"), dest: join(backendOut, "scripts", "lib", "stack-lockfile-mutex.mjs") },
   // start-stack reads the Hyperbot connection file the product writes; a
   // payload without this module cannot start at all (#2173).
   { src: join(repo, "scripts", "lib", "hyperbot-connection.mjs"), dest: join(backendOut, "scripts", "lib", "hyperbot-connection.mjs") },
