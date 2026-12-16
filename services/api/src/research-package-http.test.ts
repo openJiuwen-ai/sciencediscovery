@@ -1438,12 +1438,14 @@ test("a case keeps its conclusion, its citations and its index across export, im
   assert.equal(recalled.hits[0]!.caseId, saved.caseId);
   assert.equal(recalled.hits[0]!.indexed, true,
     `entries=${JSON.stringify(scopeEcho.entries)} hit=${JSON.stringify(recalled.hits)} degraded=${recalled.degraded}`);
-  const cited = recalled.hits[0]!.evidence[0]!;
+  const cited = recalled.hits[0]!.evidence?.[0];
+  assert.ok(cited?.versionId && cited.sha256, `recall hit: ${JSON.stringify(recalled.hits[0])}`);
 
   // 3. Verification agrees with what recall returned, and names what to cite.
   const verified = await (await request(`${cases(session)}/${saved.caseId}/verify`)).json() as
     { status: string; limitations?: string; citations?: Array<{ versionId: string; sha256: string; name: string }> };
-  assert.equal(verified.status, "usable");
+  assert.equal(verified.status, "usable", `verify: ${JSON.stringify(verified)}`);
+  assert.ok(verified.citations?.[0], `verify citations: ${JSON.stringify(verified)}`);
   assert.equal(verified.citations![0]!.versionId, cited.versionId);
   assert.equal(verified.citations![0]!.sha256, cited.sha256);
   assert.equal(verified.limitations, "只检查一个批次");
