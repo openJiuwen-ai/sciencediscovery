@@ -24,6 +24,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { PermissionCards, PermissionGrantManager } from "../src/Permissions.js";
 import { permissionMatchingKey } from "../src/PermissionDecisionActions.js";
+import { formatPermissionRequest } from "../src/permission-summary.js";
 import { LocaleProvider } from "../src/i18n/index.js";
 import { activityCardId } from "../src/session/run-activity.js";
 
@@ -36,6 +37,21 @@ function networkRequest(): PermissionRequest {
     projectId: "project-1", resource: `sandbox-network:${"a".repeat(64)}`, sessionId: "session-1", state: "pending",
     summary: "Sandbox network on local for this Agent run: eutils.ncbi.nlm.nih.gov:443. Purpose: Retrieve requested PubMed records." };
 }
+
+test("a web environment card names the environment when the description carries it", () => {
+  const text = formatPermissionRequest({
+    action: "code",
+    description: {
+      environmentId: "external-f553f5d4-5167-461e-8b2c-04a97aff123b",
+      kind: "environment",
+      manager: "pip",
+      name: "mac-venv",
+      operation: "install",
+    },
+    summary: "Install pip packages in named environment external-f553f5d4-5167-461e-8b2c-04a97aff123b",
+  }, "zh-CN", undefined);
+  assert.equal(text, "在命名环境 mac-venv 中安装 pip 软件包");
+});
 
 test("allow-matching UI groups the same permission resources as the backend", () => {
   const request = {

@@ -795,19 +795,24 @@ test("main and child execution bindings route by Runner ID and record isolated w
 
 test("main and child scientific environment operations use the selected Runner and recheck authorization", async () => {
   const calls: Array<{ method: string; args: unknown[] }> = [];
+  const descriptions: Array<{ name?: string; operation?: string }> = [];
   let allowed = true;
   let revokeOnApproval = false;
   let approvals = 0;
   const remote = Object.fromEntries(["createEnvironment", "deleteEnvironment", "installEnvironment", "uninstallEnvironment",
     "listEnvironments", "getEnvironmentSetup", "setupScientificEnvironments"].map((method) => [method, async (...args: unknown[]) => {
     calls.push({ method, args });
-    return method === "listEnvironments" ? [] : {};
+    return method === "listEnvironments" ? [{ id: "task-test", name: "Remote Science" }] : {};
   }])) as unknown as RunnerClient;
   for (const agentId of ["main", "subagent:child"]) {
     const workspaceKey = agentId === "main" ? "project/session" : "project/session/agents/child";
     const binding = createWorkspaceExecutionBindings({
       agentId, executionId: "test", sessionId: "session", permissionScopeLabel: "test", workspaceRoot: "/local/workspace",
-      permission: { requirePrivilege: async () => { approvals++; if (revokeOnApproval) allowed = false; } } as unknown as AgentPermissionRuntime,
+      permission: { requirePrivilege: async (input: { description?: { name?: string; operation?: string } }) => {
+        approvals++;
+        if (input.description) descriptions.push(input.description);
+        if (revokeOnApproval) allowed = false;
+      } } as unknown as AgentPermissionRuntime,
       store: { assertSessionWritable() {}, assertSessionAllowsRunner() {}, getEnvironmentSourceSettings: () => ({ condaSource: "upstream", pipSource: "upstream" }),
         replaceScientificEnvironmentCatalog: async () => { throw new Error("remote catalog must not replace local catalog"); },
       } as unknown as SessionStore,
@@ -825,20 +830,26 @@ test("main and child scientific environment operations use the selected Runner a
     }]);
     await binding.uninstall("task-test", { packages: ["numpy"] }, undefined, "runner-1");
     await binding.delete("task-test", undefined, "runner-1");
+    const remoteMutations = descriptions.filter(item => ["delete", "install", "uninstall"].includes(item.operation ?? ""));
+    assert.ok(remoteMutations.length >= 3);
+    assert.ok(remoteMutations.every(item => item.name === "Remote Science"), JSON.stringify(remoteMutations));
     const beforeStatus = approvals;
     await binding.setup!(false, undefined, "runner-1");
     assert.equal(approvals, beforeStatus);
     await binding.setup!(true, undefined, "runner-1");
     assert.equal(approvals, beforeStatus + 1);
     await assert.rejects(binding.create({ name: "no", language: "r" }, undefined, "not-allowed"), /may not run/);
-    const beforeRevocation = calls.length;
+    // Reading the catalog to name the environment in the approval description
+    // is allowed before approval; mutations are not.
+    const mutations = () => calls.filter(item => item.method !== "listEnvironments").length;
+    const beforeRevocation = mutations();
     revokeOnApproval = true;
     await assert.rejects(binding.delete("task-test", undefined, "runner-1"), /revoked/);
-    assert.equal(calls.length, beforeRevocation);
+    assert.equal(mutations(), beforeRevocation);
     revokeOnApproval = false;
     allowed = true;
   }
-  assert.equal(calls.length, 14);
+  assert.equal(calls.length, 22);
 });
 
 test("scientific executions forward the current outbound route and omit it for no-network epochs", async () => {
