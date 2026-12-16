@@ -146,8 +146,10 @@ test("two copies of one import keep separate identities and never read each othe
     const source = await store.createSession(project.id, "source", {}, {}, { allowUnconfiguredModel: true });
     const original = await publish(context, source.id, "value\n4");
     const saved = await saveResearchCase(store, cas, source.id, caseInput(original.versionId));
+    // The bytes a copy must keep naming, whichever local version it resolves to.
+    const originalSha256 = (await store.getArtifactVersion(source.id, original.versionId))!.content.hash;
 
-    const copies: Array<{ sessionId: string; versionId: string; sha256: string }> = [];
+    const copies: Array<{ sessionId: string; versionId: string }> = [];
     for (const name of ["copy-a", "copy-b"]) {
       const session = await store.createSession(project.id, name, {}, {}, { allowUnconfiguredModel: true });
       // The import remaps identities, so each copy holds the same bytes under a
@@ -155,10 +157,9 @@ test("two copies of one import keep separate identities and never read each othe
       const local = await publish(context, session.id, "value\n4");
       assert.notEqual(local.versionId, original.versionId);
       await inOperation(context, session.id, `restore-${name}`, "research_copy");
-      copies.push({ sessionId: session.id, versionId: local.versionId, sha256: local.version.content.hash });
+      copies.push({ sessionId: session.id, versionId: local.versionId });
     }
-    type Copy = { sessionId: string; versionId: string; sha256: string };
-    const [a, b] = copies as [Copy, Copy];
+    const [a, b] = copies as [{ sessionId: string; versionId: string }, { sessionId: string; versionId: string }];
     assert.notEqual(researchScopeId(store, a.sessionId), researchScopeId(store, b.sessionId));
 
     // Each copy records the same case from its own local version. The case name
@@ -166,17 +167,25 @@ test("two copies of one import keep separate identities and never read each othe
     // evidence it owns.
     const savedA = await saveResearchCase(store, cas, a.sessionId, caseInput(a.versionId));
     const savedB = await saveResearchCase(store, cas, b.sessionId, caseInput(b.versionId));
-    // Same Session name, same bytes, two different records: the citing Session is
-    // part of the record, so the identities must not collapse into one.
-    assert.notEqual(savedA.version.content.hash, savedB.version.content.hash);
+    assert.equal(savedA.version.content.hash, savedB.version.content.hash);
+    // A byte difference is a different case, even at the same version number.
+    const changed = await publish(context, a.sessionId, "value\n5");
+    const savedChanged = await saveResearchCase(store, cas, a.sessionId, { ...caseInput(changed.versionId), goal: "清洗 2" });
+    assert.notEqual(savedChanged.version.content.hash, savedA.version.content.hash);
 
     // ... and each resolves the evidence to the version it owns, not the source's
     // original version and not the other copy's.
     for (const copy of copies) {
-      const result = await recallCases(store, cas, copy.sessionId, { query: "清洗" });
+      const result = await recallCases(store, cas, copy.sessionId, { query: "清洗 2" });
+      assert.equal(result.total, 1);
+      assert.equal(result.hits[0]!.evidence[0]!.versionId, copy.sessionId === a.sessionId ? changed.versionId : copy.versionId);
+      assert.equal(result.hits[0]!.evidence[0]!.version, 1);
+    }
+    for (const copy of copies) {
+      const result = await recallCases(store, cas, copy.sessionId, { query: "DEDUPLICATE" });
       assert.equal(result.total, 1);
       assert.equal(result.hits[0]!.evidence[0]!.versionId, copy.versionId);
-      assert.equal(result.hits[0]!.evidence[0]!.sha256, copy.sha256);
+      assert.equal(result.hits[0]!.evidence[0]!.sha256, originalSha256);
     }
 
     // Deleting a copy's evidence makes that copy's hit unavailable, not the other's.
