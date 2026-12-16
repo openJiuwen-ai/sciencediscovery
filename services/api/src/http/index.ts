@@ -4536,9 +4536,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           const saved = await saveResearchCase(store, provenanceRecorder.cas, sessionId, await readJson(request));
           // The case is already durable; indexing is the same follow-up the Agent
           // tool performs, so both routes leave a scope the status surface agrees
-          // with.
+          // with. The body is the tool's shape, not the raw publication: a caller
+          // needs the case identity, not the catalog rows behind it.
           await indexResearchCaseForVersion(store, provenanceRecorder.cas, caseIndex, sessionId, saved);
-          sendJson(response, 201, saved);
+          sendJson(response, 201, { caseId: saved.version.content.hash, artifactId: saved.artifact.id,
+            versionId: saved.version.id });
         } else {
           const params = url.searchParams;
           sendJson(response, 200, await recallCases(store, provenanceRecorder.cas, sessionId, {
