@@ -887,6 +887,7 @@ test("scientific executions forward the current outbound route and omit it for n
 
 test("environment install forwards the trusted workspace only from the Agent binding", async () => {
   const installInputs: unknown[] = [];
+  const permissionDescriptions: unknown[] = [];
   const permissionSummaries: string[] = [];
   const revision = {
     channels: ["https://pypi.org/simple"], createdAt: new Date().toISOString(), environmentId: "task-python",
@@ -899,7 +900,10 @@ test("environment install forwards the trusted workspace only from the Agent bin
     executionId: "run-1",
     permission: {
       getEpoch: () => ({ id: "epoch-1" }),
-      requirePrivilege: async (input: { summary: string }) => { permissionSummaries.push(input.summary); },
+      requirePrivilege: async (input: { description?: unknown; summary: string }) => {
+        permissionDescriptions.push(input.description);
+        permissionSummaries.push(input.summary);
+      },
     } as unknown as AgentPermissionRuntime,
     permissionScopeLabel: "in test",
     provenanceRecorder: { cas: { verify: async () => true } } as unknown as ProvenanceRecorder,
@@ -913,6 +917,7 @@ test("environment install forwards the trusted workspace only from the Agent bin
     store: {
       assertSessionWritable() {}, assertSessionAllowsRunner() {},
       getEnvironmentSourceSettings: () => ({ condaSource: "tsinghua", pipSource: "ustc" }),
+      listEnvironments: () => [{ id: "task-python", name: "Task Python" }],
       replaceScientificEnvironmentCatalog: async () => undefined,
     } as unknown as SessionStore,
     workspaceRoot: "/data/projects/session-1",
@@ -945,6 +950,10 @@ test("environment install forwards the trusted workspace only from the Agent bin
   assert.deepEqual(permissionSummaries, [
     "Install pip packages in named environment task-python",
     "Install pip packages in named environment task-python",
+  ]);
+  assert.deepEqual(permissionDescriptions, [
+    { environmentId: "task-python", kind: "environment", manager: "pip", name: "Task Python", operation: "install" },
+    { environmentId: "task-python", kind: "environment", manager: "pip", name: "Task Python", operation: "install" },
   ]);
 });
 

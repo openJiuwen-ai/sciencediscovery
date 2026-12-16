@@ -56,6 +56,18 @@ test("a zh-CN card says a shell request in Chinese, not the API's English senten
   assert.doesNotMatch(html, /Run a shell script/);
 });
 
+test("an environment install card names the environment instead of its id", () => {
+  const html = card(request({
+    environmentId: "external-f553f5d4-5167-461e-8b2c-04a97aff123b",
+    kind: "environment",
+    manager: "pip",
+    name: "mac-venv",
+    operation: "install",
+  }, "Install pip packages in named environment external-f553f5d4-5167-461e-8b2c-04a97aff123b"));
+  assert.match(html, /在命名环境 mac-venv 中安装 pip 软件包/);
+  assert.doesNotMatch(html, /external-f553f5d4/);
+});
+
 test("a direct-host request keeps its command and warning in Chinese", () => {
   const html = card(request({
     account: "user:1000:1000",

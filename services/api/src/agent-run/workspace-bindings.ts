@@ -143,6 +143,10 @@ export function createWorkspaceExecutionBindings(
   const refreshEnvironmentCatalog = async () => {
     await syncScientificEnvironmentCatalog(options.store, options.runnerClient, options.provenanceRecorder);
   };
+  // The catalog carries the user-facing name; a permission card that shows the
+  // id instead cannot be matched to the environment the user chose.
+  const environmentDisplayName = (environmentId: string): string | undefined =>
+    options.store.listEnvironments().find(item => item.id === environmentId)?.name;
   /**
    * Resolve the egress route for this execution at call time, so a proxy
    * registry edit lands on the next run without waiting for an epoch rotation.
@@ -911,8 +915,9 @@ export function createWorkspaceExecutionBindings(
         },
         delete: async (environmentId: string, signal?: AbortSignal, runnerId?: string) => {
           resolveExecutionTarget(runnerId);
+          const name = environmentDisplayName(environmentId);
           await requireEnvironmentMutation(`Delete named environment ${environmentId}`,
-            { kind: "environment", operation: "delete", environmentId }, signal, runnerId);
+            { kind: "environment", operation: "delete", environmentId, ...(name ? { name } : {}) }, signal, runnerId);
           const target = resolveExecutionTarget(runnerId);
           await target.runnerClient.deleteEnvironment(environmentId);
           if (!target.runnerWorkspaceKey) await refreshEnvironmentCatalog();
@@ -925,8 +930,9 @@ export function createWorkspaceExecutionBindings(
         ) => {
           resolveExecutionTarget(runnerId);
           const manager = input.manager ?? "conda";
+          const name = environmentDisplayName(environmentId);
           await requireEnvironmentMutation(`Install ${manager} packages in named environment ${environmentId}`,
-            { kind: "environment", operation: "install", environmentId, manager }, signal, runnerId);
+            { kind: "environment", operation: "install", environmentId, manager, ...(name ? { name } : {}) }, signal, runnerId);
           const target = resolveExecutionTarget(runnerId);
           const resolved = resolveEnvironmentInstallRequest(input, options.store.getEnvironmentSourceSettings(),
             target.runnerWorkspaceKey ? undefined : options.workspaceRoot);
@@ -957,8 +963,9 @@ export function createWorkspaceExecutionBindings(
           runnerId?: string,
         ) => {
           resolveExecutionTarget(runnerId);
+          const name = environmentDisplayName(environmentId);
           await requireEnvironmentMutation(`Uninstall packages from named environment ${environmentId}`,
-            { kind: "environment", operation: "uninstall", environmentId }, signal, runnerId);
+            { kind: "environment", operation: "uninstall", environmentId, ...(name ? { name } : {}) }, signal, runnerId);
           const target = resolveExecutionTarget(runnerId);
           const revision = await target.runnerClient.uninstallEnvironment(environmentId, input);
           if (!target.runnerWorkspaceKey) await refreshEnvironmentCatalog();
