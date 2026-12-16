@@ -108,6 +108,7 @@ export class FileCaseIndex implements CaseIndexBackend {
   readonly #entries = new Map<string, Map<string, CaseIndexEntry>>();
   readonly #loaded = new Set<string>();
   #writeChain: Promise<void> = Promise.resolve();
+  #loadChain: Promise<void> = Promise.resolve();
 
   constructor(root: string) {
     this.#root = resolve(root, "case-index");
@@ -116,7 +117,7 @@ export class FileCaseIndex implements CaseIndexBackend {
   async put(entries: readonly CaseIndexCandidate[]): Promise<void> {
     const now = new Date().toISOString();
     for (const entry of entries) {
-      const scope = this.#scope(entry.scopeId);
+      const scope = await this.#ready(entry.scopeId);
       scope.set(entry.caseId, { scopeId: entry.scopeId, caseId: entry.caseId,
         evidenceSignature: entry.evidenceSignature, state: "ready", text: entry.text, updatedAt: now });
     }
@@ -126,17 +127,16 @@ export class FileCaseIndex implements CaseIndexBackend {
   async remove(scopeId: string, caseIds?: readonly string[]): Promise<void> {
     if (!caseIds) {
       this.#entries.delete(scopeId);
-      this.#loaded.delete(scopeId);
       await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
       return;
     }
-    const scope = this.#scope(scopeId);
+    const scope = await this.#ready(scopeId);
     for (const caseId of caseIds) scope.delete(caseId);
     await this.#flush([scopeId]);
   }
 
   async search(query: CaseIndexQuery): Promise<CaseIndexHit[]> {
-    const scope = this.#scope(query.scopeId);
+    const scope = await this.#ready(query.scopeId);
     const terms = [...new Set(query.terms)];
     const hits: CaseIndexHit[] = [];
     for (const entry of scope.values()) {
@@ -155,21 +155,24 @@ export class FileCaseIndex implements CaseIndexBackend {
   }
 
   async state(scopeId: string, caseId: string): Promise<CaseIndexState | undefined> {
-    return this.#scope(scopeId).get(caseId)?.state;
+    return (await this.#ready(scopeId)).get(caseId)?.state;
   }
 
   async states(scopeId: string): Promise<Array<{ caseId: string; state: CaseIndexState }>> {
-    return [...this.#scope(scopeId).values()]
+    return [...(await this.#ready(scopeId)).values()]
       .map(({ caseId, state }) => ({ caseId, state }))
       .sort((left, right) => left.caseId.localeCompare(right.caseId));
   }
 
   async stats(): Promise<CaseIndexStats> {
     const states: Record<CaseIndexState, number> = { pending: 0, building: 0, ready: 0, failed: 0 };
+    // Counts what this process has loaded. A scope's file is read on first use,
+    // and the rebuildable nature of the index makes an under-count harmless:
+    // a rebuild reports the full picture, and no case depends on this number.
     let scopes = 0;
-    for (const scopeId of await this.#scopeIds()) {
+    for (const scopeId of this.#entries.keys()) {
       scopes++;
-      for (const entry of this.#scope(scopeId).values()) states[entry.state]++;
+      for (const entry of (await this.#ready(scopeId)).values()) states[entry.state]++;
     }
     return { enabled: true, states, scopes };
   }
@@ -179,13 +182,14 @@ export class FileCaseIndex implements CaseIndexBackend {
     for (const entry of entries) byScope.set(entry.scopeId, [...(byScope.get(entry.scopeId) ?? []), entry]);
     const now = new Date().toISOString();
     for (const [scopeId, scopeEntries] of byScope) {
+      // A rebuild is the authoritative answer for its scope, so it replaces the
+      // map rather than merging into whatever was loaded.
       const scope = new Map<string, CaseIndexEntry>();
       for (const entry of scopeEntries) {
         scope.set(entry.caseId, { scopeId, caseId: entry.caseId, evidenceSignature: entry.evidenceSignature,
           state: "ready", text: entry.text, updatedAt: now });
       }
       this.#entries.set(scopeId, scope);
-      this.#loaded.add(scopeId);
     }
     await this.#flush([...byScope.keys()]);
   }
@@ -193,15 +197,31 @@ export class FileCaseIndex implements CaseIndexBackend {
   #scope(scopeId: string): Map<string, CaseIndexEntry> {
     const cached = this.#entries.get(scopeId);
     if (cached) return cached;
+    return this.#scopeAfterLoad(scopeId);
+  }
+
+  /**
+   * The scope, once its file has been read.
+   *
+   * A cold scope used to be handed back empty on the first read, which read as
+   * "this scope holds nothing" and made a restart look like data loss. The load
+   * is queued instead and every entry point awaits it, so a scope is either its
+   * file's contents or the empty set a never-written scope really has.
+   */
+  #scopeAfterLoad(scopeId: string): Map<string, CaseIndexEntry> {
+    const existing = this.#entries.get(scopeId);
+    if (existing) return existing;
     const loaded = new Map<string, CaseIndexEntry>();
     this.#entries.set(scopeId, loaded);
-    // Loading is lazy because a Session only ever reads its own scope. A cold
-    // read returns an empty scope for one turn; the next read has the contents.
-    if (!this.#loaded.has(scopeId)) {
-      this.#loaded.add(scopeId);
-      void this.#load(scopeId, loaded);
-    }
+    this.#loadChain = this.#loadChain.then(() => this.#load(scopeId, loaded));
     return loaded;
+  }
+
+  /** Await the file read for every scope touched so far, then read it again. */
+  async #ready(scopeId: string): Promise<Map<string, CaseIndexEntry>> {
+    const scope = this.#scope(scopeId);
+    await this.#loadChain;
+    return scope;
   }
 
   async #load(scopeId: string, into: Map<string, CaseIndexEntry>): Promise<void> {
@@ -210,7 +230,10 @@ export class FileCaseIndex implements CaseIndexBackend {
       const parsed: unknown = JSON.parse(raw);
       if (!Array.isArray(parsed)) return;
       for (const entry of parsed as CaseIndexEntry[]) {
-        if (typeof entry?.caseId === "string" && entry.scopeId === scopeId) into.set(entry.caseId, entry);
+        // A write that arrived while the file was loading wins over the file.
+        if (typeof entry?.caseId === "string" && entry.scopeId === scopeId && !into.has(entry.caseId)) {
+          into.set(entry.caseId, entry);
+        }
       }
     } catch (error) {
       // A missing file is a scope that was never indexed; anything else is
@@ -220,15 +243,6 @@ export class FileCaseIndex implements CaseIndexBackend {
       }
     }
   }
-
-  async #scopeIds(): Promise<string[]> {
-    try {
-      return (await readdir(this.#root)).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5));
-    } catch {
-      return [];
-    }
-  }
-
   #flush(scopeIds: readonly string[]): Promise<void> {
     // Serialize writes so two saves in one turn cannot interleave a rename.
     const next = this.#writeChain.then(async () => {
