@@ -113,7 +113,7 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
   }, [loaded.value?.setup.state, loaded.reload, dialogOpen]);
   const run = (operation: () => Promise<unknown>, creation = false) => {
     setCreationWrite(creation);
-    return write.run(async () => { await operation(); loaded.reload(); });
+    return write.run(async () => { try { await operation(); } finally { void loaded.reload(); } });
   };
   return <LoadGate loaded={loaded}>{({ setup, environments, revisions, defaultEnvironmentId }) => {
     const disabled = write.busy || loaded.loading;
@@ -192,7 +192,14 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
           {selected.error ? <p className="row-note is-error" role="alert">{selected.error}</p> : null}
           {selected.kind === "task" ?
             <InstallPackages key={selected.id} environment={selected} disabled={disabled}
-              onInstall={async (manager, packages) => run(() => api.install(selected.id, { manager, packages }))} />
+              onInstall={async (manager, packages) => run(async () => {
+                try { await api.install(selected.id, { manager, packages }); }
+                catch (error) {
+                  const reason = await installFailureReason(api, selected.id);
+                  const message = error instanceof Error ? error.message : String(error);
+                  throw new Error(reason ? `${message} ${reason}` : message);
+                }
+              })} />
           : external ? <>
             <ExternalDetails environment={external} busy={disabled} onAuthorize={async authorized => {
               if (!authorized) return await run(() => api.setAuthorization(selected.id, false));
@@ -203,7 +210,14 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
             }} />
             {external.external?.installAuthorized ? <InstallPackages key={selected.id} environment={external} disabled={disabled}
               managers={["pip"]} initialManager="pip"
-              onInstall={async (_manager, packages) => run(() => api.install(selected.id, { manager: "pip", packages }))} /> : null}
+              onInstall={async (_manager, packages) => run(async () => {
+                try { await api.install(selected.id, { manager: "pip", packages }); }
+                catch (error) {
+                  const reason = await installFailureReason(api, selected.id);
+                  const message = error instanceof Error ? error.message : String(error);
+                  throw new Error(reason ? `${message} ${reason}` : message);
+                }
+              })} /> : null}
           </>
           : <p className="settings-note">{text.base}</p>}
           <WriteStatus state={write} />
@@ -212,6 +226,31 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
       </SettingsModal> : null}
     </Group>;
   }}</LoadGate>;
+}
+
+/**
+ * The package manager's reason for a failed install, reduced to the ERROR lines
+ * and stripped of URLs (an index URL can carry credentials). The audit keeps
+ * the full text on disk; this is only what the details pane shows.
+ */
+export function installFailureDetail(error: string): string | undefined {
+  const lines = error.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  const errors = lines.filter(line => /^ERROR:/iu.test(line));
+  // pip repeats the failure twice (the unsatisfied requirement, then the
+  // summary). Keep the last one: it is the actionable sentence.
+  const chosen = errors.at(-1) ?? lines.at(-1) ?? "";
+  const sanitized = chosen.replace(/https?:\/\/\S+/giu, "[url]").slice(0, 300);
+  return sanitized || undefined;
+}
+
+/** The failed install's audit reason, read after the API has re-synced the catalog. */
+async function installFailureReason(
+  api: ReturnType<typeof runnerEnvironmentApi>,
+  environmentId: string,
+): Promise<string | undefined> {
+  const environments = await api.list().catch(() => [] as Environment[]);
+  const error = environments.find(item => item.id === environmentId)?.external?.installAudit?.at(-1)?.error;
+  return error ? installFailureDetail(error) : undefined;
 }
 
 function ExternalDetails({ environment, busy, onAuthorize }: { environment: Environment; busy: boolean; onAuthorize: (authorized: boolean) => Promise<boolean> }) {
@@ -317,7 +356,7 @@ function CreateEnvironment({ onClose, onCreate, busy, write }: {
   </SettingsModal>;
 }
 
-function InstallPackages({ environment, disabled, onInstall, managers = ["conda", "pip", "cran", "bioconductor"], initialManager = "conda" }: {
+export function InstallPackages({ environment, disabled, onInstall, managers = ["conda", "pip", "cran", "bioconductor"], initialManager = "conda" }: {
   environment: Environment; disabled: boolean;
   onInstall: (manager: EnvironmentPackageManager, packages: string[]) => Promise<boolean>;
   managers?: EnvironmentPackageManager[]; initialManager?: EnvironmentPackageManager;
