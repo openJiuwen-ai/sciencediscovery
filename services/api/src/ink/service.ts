@@ -24,7 +24,7 @@
  * outcome, so a reading's credential lives exactly as long as the reading.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
@@ -95,9 +95,20 @@ interface WorkerAnswer {
   error?: unknown;
 }
 
+/**
+ * How the worker is spawned. `windowsHide`: the worker is a console program,
+ * and a desktop build's API has no console, so Windows would open one for
+ * every status check and every reading.
+ */
+export function workerSpawnOptions(
+  options: { env: NodeJS.ProcessEnv; signal: AbortSignal; timeoutMs: number },
+): SpawnOptionsWithoutStdio & { stdio: ["pipe", "pipe", "pipe"] } {
+  return { env: options.env, signal: options.signal, stdio: ["pipe", "pipe", "pipe"], timeout: options.timeoutMs, windowsHide: true };
+}
+
 /** Run the worker with the request on stdin; output is capped, the clock and the signal stop it. */
 export const runWorker: WorkerRunner = (python, args, { env, input, signal, timeoutMs }) => new Promise((done, fail) => {
-  const child = spawn(python, args, { env, signal, stdio: ["pipe", "pipe", "pipe"], timeout: timeoutMs });
+  const child = spawn(python, args, workerSpawnOptions({ env, signal, timeoutMs }));
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
