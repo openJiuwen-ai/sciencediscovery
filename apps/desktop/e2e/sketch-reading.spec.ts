@@ -93,8 +93,22 @@ test("a formula drawn on the pad is read, corrected and put into the message wit
   const ink = await answerInk(page);
   await page.goto("/");
 
-  await page.getByRole("button", { name: "手写或草图" }).click();
+  const opener = page.getByRole("button", { name: "手写或草图" });
+  await opener.click();
   const pad = page.getByRole("dialog", { name: "手写或草图" });
+  await expect(pad).toBeVisible();
+  // A modal dialog: the focus moves into it, Tab stays in it, and closing gives the focus back to the pen button.
+  const focusInPad = () => pad.evaluate((node) => node.contains(document.activeElement));
+  await expect(pad).toHaveAttribute("aria-modal", "true");
+  await expect.poll(focusInPad).toBe(true);
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  expect(await focusInPad()).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(pad).toHaveCount(0);
+  await expect(opener).toBeFocused();
+  await opener.click();
   await expect(pad).toBeVisible();
   const read = pad.getByRole("button", { name: "识别", exact: true });
   await expect(read).toBeDisabled();
@@ -109,6 +123,8 @@ test("a formula drawn on the pad is read, corrected and put into the message wit
   await read.click();
 
   await expect(pad.locator(".sketch-shown")).toBeVisible();
+  // The button that was pressed is gone with the drawing step; the focus is still in the pad.
+  expect(await focusInPad()).toBe(true);
   expect(ink.reads).toHaveLength(1);
   const sent = ink.reads[0]!;
   expect(sent.modelId).toBe("vision-1");

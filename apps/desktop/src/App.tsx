@@ -993,8 +993,8 @@ export function App({ initialToken }: Props) {
    * than looking like a gesture the app never saw.
    */
   const upload = useCallback(
-    async (files: File[]) => {
-      await startUpload(files, {
+    async (files: File[]) =>
+      startUpload(files, {
         bootReady,
         readOnly,
         reveal: () => {
@@ -1004,8 +1004,7 @@ export function App({ initialToken }: Props) {
         toast: actions.toast,
         uploadFiles: actions.uploadFiles,
         uploading: state.uploading,
-      });
-    },
+      }),
     [actions, bootReady, readOnly, state.uploading],
   );
 
@@ -2091,7 +2090,7 @@ export function App({ initialToken }: Props) {
       restoreRecalledSentence(seed.text);
     },
     onStop: () => void actions.stop(),
-    onUpload: (files) => void upload(files),
+    onUpload: (files) => upload(files),
     // No name when the next conversation goes into no Project: the strip then
     // shows its invitation to choose one, which is what the inbox means from
     // the welcome page — 会话 is the column's word for the result, not a

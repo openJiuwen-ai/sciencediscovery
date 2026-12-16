@@ -22,6 +22,7 @@ import {
   MOUSE_PRESSURE,
   appendToDraft,
   beginStroke,
+  dropWhenAttached,
   extendStroke,
   hasRoom,
   pressureOf,
@@ -100,4 +101,20 @@ test("a reading is inserted after the draft, with its items only when kept", () 
   assert.equal(readingText(reading, { withItems: true }), "$x > 0$\n\n- Claim: x > 0\n- Question: Why?");
   assert.equal(readingText({ kind: "diagram", text: "A triangle ABC." }), "A triangle ABC.");
   assert.equal(readingText(reading, { body: "edited $y$" }), "edited $y$");
+  // The message names a kind as the pad's list did, in the interface's language.
+  const zh: Record<string, string> = { claim: "论断" };
+  assert.equal(readingText(reading, { kindLabel: (kind) => zh[kind] ?? kind, withItems: true }), "$x > 0$\n\n- 论断: x > 0\n- question: Why?");
+});
+
+test("a drawing is dropped once its image is attached, and kept when the upload is refused or fails", async () => {
+  const outcome = async (uploaded: void | Promise<boolean | void>) => {
+    let dropped = false;
+    dropWhenAttached(uploaded, () => { dropped = true; });
+    await new Promise((done) => setTimeout(done, 0));
+    return dropped;
+  };
+  assert.equal(await outcome(Promise.resolve(true)), true);
+  assert.equal(await outcome(undefined), true, "an upload that does not say is taken at its word");
+  assert.equal(await outcome(Promise.resolve(false)), false, "a refused upload leaves the drawing to insert again");
+  assert.equal(await outcome(Promise.reject(new Error("network"))), false);
 });

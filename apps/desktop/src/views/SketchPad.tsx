@@ -31,6 +31,7 @@ import {
 } from "../app/ink-strokes.js";
 import { getLanguageSnapshot, TEXT } from "../text.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
+import { useDialogFocusTrap } from "./use-dialog-focus-trap.js";
 
 const ITEMS_KEY = "sciencediscovery-desktop:sketch-items";
 const PROFILE_KEY = "sciencediscovery-desktop:sketch-profile";
@@ -109,7 +110,8 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
   const [profile, setProfile] = useState(() => remembered(PROFILE_KEY) ?? "mathematics");
   const [withItems, setWithItems] = useState(() => remembered(ITEMS_KEY) === "1");
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const live = useRef<{ eraser: boolean; stroke?: LiveStroke; done: InkStroke[] } | null>(null);
+  // One pointer writes or erases at a time: the one that went down first, until it is lifted.
+  const live = useRef<{ eraser: boolean; pointerId: number; stroke?: LiveStroke; done: InkStroke[] } | null>(null);
   const strokesRef = useRef(strokes);
   strokesRef.current = strokes;
   const request = useRef<AbortController | null>(null);
@@ -118,6 +120,14 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
     request.current?.abort();
     onClose();
   });
+  // Tab stays inside the pad while it is open, and the focus returns to the pen or the card that opened it.
+  const panel = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(panel);
+  // A step's buttons go away with the step; the focus they held stays in the pad.
+  useEffect(() => {
+    const node = panel.current;
+    if (node && typeof document !== "undefined" && !node.contains(document.activeElement)) node.focus();
+  }, [phase]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -186,6 +196,9 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
     request.current = controller;
     setPhase("reading");
     setError(undefined);
+    // What an earlier reading said is not offered beside the outcome of this one.
+    setReading(undefined);
+    setBody("");
     try {
       const answer = await readInk(client, sessionId, { items: withItems, language: getLanguageSnapshot(), modelId, profile, source }, controller.signal);
       if (controller.signal.aborted) return;
@@ -209,6 +222,12 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
 
   const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (phase !== "draw" || (event.pointerType === "mouse" && event.button !== 0)) return;
+    // A second finger, or a palm beside the pen, neither replaces the stroke being drawn nor erases.
+    // The same pointer down again means its lift was never seen: what it drew is kept first.
+    if (live.current) {
+      if (live.current.pointerId !== event.pointerId) return;
+      finish(event);
+    }
     const canvas = event.currentTarget;
     try {
       canvas.setPointerCapture(event.pointerId);
@@ -218,7 +237,7 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
     event.preventDefault();
     const native = event.nativeEvent;
     if (isEraser(native)) {
-      live.current = { done: [], eraser: true };
+      live.current = { done: [], eraser: true, pointerId: event.pointerId };
       erase(native, canvas);
       return;
     }
@@ -228,7 +247,7 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
     }
     setError(undefined);
     const [first] = samplesOf(native, canvas.getBoundingClientRect());
-    live.current = { done: [], eraser: false, stroke: beginStroke(first!, newStrokeId(), Date.now()) };
+    live.current = { done: [], eraser: false, pointerId: event.pointerId, stroke: beginStroke(first!, newStrokeId(), Date.now()) };
     paintFrom(live.current.stroke!.stroke, 0);
   };
 
@@ -240,13 +259,13 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
 
   const onPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const current = live.current;
-    if (!current) return;
+    if (!current || event.pointerId !== current.pointerId) return;
     const canvas = event.currentTarget;
     if (current.eraser) {
       erase(event.nativeEvent, canvas);
       return;
     }
-    if (!current.stroke || event.pointerId !== current.stroke.stroke.pointerId) return;
+    if (!current.stroke) return;
     const before = current.stroke.stroke.points.length;
     const next = extendStroke(current.stroke, samplesOf(event.nativeEvent, canvas.getBoundingClientRect()), newStrokeId);
     current.done.push(...next.done);
@@ -256,10 +275,11 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
     else paintFrom(next.live.stroke, before);
   };
 
-  const finish = () => {
+  const finish = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const current = live.current;
+    if (!current || event.pointerId !== current.pointerId) return;
     live.current = null;
-    if (!current || current.eraser) return;
+    if (current.eraser) return;
     const drawn = [...current.done, ...(current.stroke ? [current.stroke.stroke] : [])];
     if (drawn.length) onStrokes([...strokesRef.current, ...drawn]);
   };
@@ -271,17 +291,26 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
       const bytes = Uint8Array.from(atob(reading.png), (char) => char.charCodeAt(0));
       drawing = new File([bytes], t.fileName(stamp(new Date())), { type: "image/png" });
     }
-    onInsert(readingText(reading, { body, withItems }), drawing);
+    onInsert(readingText(reading, { body, kindLabel: (kind) => t.itemKinds[kind] ?? kind, withItems }), drawing);
   };
 
   const unavailable = status && !status.available ? status.why ?? t.noVisionModel : undefined;
   const noModel = status?.available && !usable.length;
   const blocked = unavailable ?? (noModel ? t.noVisionModel : undefined);
   const close = () => { request.current?.abort(); onClose(); };
+  const source: Parameters<typeof readInk>[2]["source"] = image ? { kind: "workspace-file", path: image.path } : { kind: "strokes", strokes: [...strokes] };
 
   return (
     <div className="modal-backdrop" onPointerDown={close}>
-      <div aria-labelledby="sketch-title" className="modal-panel sketch-panel" onPointerDown={(event) => event.stopPropagation()} role="dialog">
+      <div
+        aria-labelledby="sketch-title"
+        aria-modal="true"
+        className="modal-panel sketch-panel"
+        onPointerDown={(event) => event.stopPropagation()}
+        ref={panel}
+        role="dialog"
+        tabIndex={-1}
+      >
         <header className="modal-header">
           <h2 id="sketch-title">{t.title}</h2>
           <p>{t.hint}</p>
@@ -298,6 +327,10 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
                 onLostPointerCapture={finish}
                 onPointerCancel={finish}
                 onPointerDown={onPointerDown}
+                onPointerLeave={(event) => {
+                  // A pointer that could not be captured ends its stroke where it leaves the pad.
+                  if (!event.currentTarget.hasPointerCapture?.(event.pointerId)) finish(event);
+                }}
                 onPointerMove={onPointerMove}
                 onPointerUp={finish}
                 ref={canvasRef}
@@ -363,15 +396,12 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
         <footer className="modal-footer">
           {phase === "result" && !image ? <button className="secondary-button" onClick={() => { setPhase("draw"); setReading(undefined); }} type="button">{t.back}</button> : null}
           <button className="secondary-button" onClick={close} type="button">{t.cancel}</button>
+          {/* A reading that failed or was refused can be asked for again, with another model if the person chooses one. */}
+          {phase === "result" && status?.available && modelId ? (
+            <button className={reading?.ok ? "secondary-button" : "primary-button"} onClick={() => void start(source)} type="button">{t.again}</button>
+          ) : null}
           {phase === "result" && reading?.ok ? (
-            <>
-              <button
-                className="secondary-button"
-                onClick={() => void start(image ? { kind: "workspace-file", path: image.path } : { kind: "strokes", strokes: [...strokes] })}
-                type="button"
-              >{t.again}</button>
-              <button className="primary-button" disabled={!body.trim()} onClick={() => void insert()} type="button">{t.insert}</button>
-            </>
+            <button className="primary-button" disabled={!body.trim()} onClick={() => void insert()} type="button">{t.insert}</button>
           ) : null}
           {phase === "draw" ? (
             <button

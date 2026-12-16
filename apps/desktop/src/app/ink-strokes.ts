@@ -178,16 +178,29 @@ export function appendToDraft(draft: string, inserted: string): string {
 }
 
 /**
+ * A drawing is dropped from the pad once its image is attached. `uploaded` is
+ * what the upload answered: nothing (it does not say) or a promise of whether
+ * the file landed. A refused or failed upload leaves the drawing, so that it
+ * can be inserted again.
+ */
+export function dropWhenAttached(uploaded: void | Promise<boolean | void>, drop: () => void): void {
+  void Promise.resolve(uploaded).then((landed) => { if (landed !== false) drop(); }, () => undefined);
+}
+
+/**
  * What a reading puts into the message: the text as read (LaTeX between `$`,
  * a drawing described in words); then, when the person kept them, the items,
- * one line each with its kind.
+ * one line each with its kind. `kindLabel` names a kind as the interface shows
+ * it, so the message says what the pad's list said; without it a kind is the
+ * library's own word, capitalised.
  */
 export function readingText(
   reading: { items?: ReadonlyArray<{ kind: string; text: string }>; kind?: string; text?: string },
-  options: { body?: string; withItems?: boolean } = {},
+  options: { body?: string; kindLabel?: (kind: string) => string; withItems?: boolean } = {},
 ): string {
   const body = (options.body ?? reading.text ?? "").trim();
   const items = options.withItems ? (reading.items ?? []) : [];
-  const lines = items.map((item) => `- ${item.kind.charAt(0).toUpperCase()}${item.kind.slice(1)}: ${item.text.trim()}`);
+  const label = options.kindLabel ?? ((kind: string) => `${kind.charAt(0).toUpperCase()}${kind.slice(1)}`);
+  const lines = items.map((item) => `- ${label(item.kind)}: ${item.text.trim()}`);
   return [body, lines.join("\n")].filter(Boolean).join("\n\n");
 }
