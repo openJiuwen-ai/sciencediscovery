@@ -19,7 +19,7 @@
 2. Project 旁齿轮动作中的 Project 覆盖
 3. Session 标题栏 **Settings** 中的 Session 覆盖
 
-全局设置直接定义系统默认。在 Project / Session 编辑器中，字段保持 **Inherit** 时会跟随上一级可用值（含父级之后的变更）。作用域编辑器会显示生效值及其来源（global / Project / Session）。连接器列表是**整表替换**而非合并：显式覆盖为空列表会禁用全部继承项。这张列表包含三类条目，输入区的连接器选择和各级设置编辑器都按同样的分组显示：**数据源**（内置文献与数据库连接器）、**Web 访问**（`web`）和**自定义 MCP**（每个已保存的服务器一项，id 为 `custom-…`，显示服务器名称）。Web 访问是内置默认：新数据目录只启用 `web`，全局设置清空回默认后也一样；任何一层保存的列表（包括空列表）都会替换这个默认。取消勾选 `web` 后，Agent 既拿不到 `web_search`、`web_fetch`，也拿不到 Hyperbot 原生网页工具或 JiuwenSwarm 执行器自带的搜索与抓取工具，因此不会出现 Web 权限卡；勾选后用哪些搜索引擎和密钥，仍由 Web 设置页决定。自定义 MCP 服务器的工具只有在 Session 列表包含它**并且**系统设置里“启用此 MCP 服务器”已打开时才会提供给 Agent，只满足其中一项不够。技能选择从 Project 层起独立解析：默认模式为 **all**，即所有已安装技能对运行与 `/` 均可用，Global 不携带技能设置；Project 可切换为 **selected** 并以白名单收窄，Session 可继承或覆盖 Project 的模式与白名单。在 selected 模式下，`/` 只提示生效集合内的技能，运行会拒绝白名单外的技能附件。
+全局设置直接定义系统默认。在 Project / Session 编辑器中，字段保持 **Inherit** 时会跟随上一级可用值（含父级之后的变更）。作用域编辑器会显示生效值及其来源（global / Project / Session）。连接器列表是**整表替换**而非合并：显式覆盖为空列表会禁用全部继承项。这张列表包含三类条目，输入区的连接器选择和各级设置编辑器都按同样的分组显示：**数据源**（内置文献与数据库连接器）、**Web 访问**（`web`）和**自定义 MCP**（每个已保存的服务器一项，id 为 `custom-…`，显示服务器名称）。Web 访问是内置默认：新数据目录只启用 `web`，全局设置清空回默认后也一样；任何一层保存的列表（包括空列表）都会替换这个默认。取消勾选 `web` 后，Agent 既拿不到产品 `web_search`、`web_fetch`，也拿不到 JiuwenSwarm 执行器自带的搜索与抓取工具，因此不会出现 Web 权限卡；Hyperbot 原生网页工具由 Bot 授权决定，不受这个开关影响；勾选后用哪些搜索引擎和密钥，仍由 Web 设置页决定。自定义 MCP 服务器的工具只有在 Session 列表包含它**并且**系统设置里“启用此 MCP 服务器”已打开时才会提供给 Agent，只满足其中一项不够。技能选择从 Project 层起独立解析：默认模式为 **all**，即所有已安装技能对运行与 `/` 均可用，Global 不携带技能设置；Project 可切换为 **selected** 并以白名单收窄，Session 可继承或覆盖 Project 的模式与白名单。在 selected 模式下，`/` 只提示生效集合内的技能，运行会拒绝白名单外的技能附件。
 
 新 Session 默认继承。创建 Session 时仍要求解析后的任务模型存在且已保存提供方 token。运行开始时会快照设置；修改父级只影响之后的运行，不会改写进行中或历史运行已记录的配置。
 
@@ -49,7 +49,7 @@ my-skill/
 
 技能只在全局库中存一份。创建或导入后默认即可用（all 模式），无需在 Global 中勾选——Global 不参与技能设置；如需收窄，在 Project 或 Session 运行时设置中切换为 selected 并勾选白名单。每次托管编辑产生不可变 revision；运行开始时冻结所选 revision，Prompt Manifest 记录技能 ID、revision、version 与包哈希。仅在 selected 模式下引用某技能的 Project 或 Session 会阻止该技能删除；all 模式下的存储列表不阻止删除。
 
-下述按沙箱路径加载技能的说明适用于 **native executor**。Hyperbot 后端只使用原生 `read_skill` / `search_skills`：不提交产品 `read_skill` / `read_skill_resource`，也不通过 `read_file` 直读包。JiuwenSwarm 后端将选中技能安装给 `skill_tool`；加载失败时 `read_skill` 和 `read_skill_resource` 仍可回退。见 [Agent 后端](agent-backends.md)。
+下述按沙箱路径加载技能的说明适用于 **native executor**。Hyperbot 后端不提交产品 `read_skill` / `read_skill_resource`，并在提示词中要求模型只用原生 `read_skill` / `search_skills`、不要用 `read_file` 直读包。JiuwenSwarm 后端将选中技能安装给 `skill_tool`；加载失败时 `read_skill` 和 `read_skill_resource` 仍可回退。见 [Agent 后端](agent-backends.md)。
 
 导入内容视为不可信本地数据。ZIP 条目会检查路径穿越、符号链接、加密、重复路径，以及归档限制（上传 25 MiB、解压 50 MiB、500 个文件、单资源 10 MiB、`SKILL.md` 512 KiB）。运行时 Prompt 列出生效技能的名称、描述、revision、包路径与包 hash，而不是包正文。沙箱启动前，每个已选技能的**完整冻结包**已放入只读的 `$SCIENCEDISCOVERY_SKILLS_DIR/<skillId>`，因此模型把 `SKILL.md`、supporting text 和捆绑文件当作普通路径读取，并可直接在包路径上用显式 argv 执行捆绑脚本。引用时一律走该变量：它在 bubblewrap 下展开为 bind 路径 `/skills`，在 macOS Seatbelt 下展开为宿主真实目录，写死 `/skills` 只在 Linux 成立。同一个已选技能集合在一个 Session 内按内容寻址只放入一次，选择相同冻结 revision 的多次运行共享同一份。`read_skill` 与有界的 `read_skill_resource` 作为兼容通道保留。**放入不等于安装**：仅选择技能不会自动运行 `scripts/`，也不会自动安装依赖，且默认包目录拒绝写入和删除。`$SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR` 是为后续自演进预留的可写目录，初始为空。不要为寻找包资源而全盘搜索文件系统（Prompt 已给出路径），也不要把捆绑大脚本重新读回上下文。
 

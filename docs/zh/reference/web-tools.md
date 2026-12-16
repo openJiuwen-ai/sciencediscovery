@@ -1,6 +1,6 @@
 # Web Search 与 Web Fetch
 
-本文描述**产品自有**的 `web_search` 和 `web_fetch` 工具。native 与 JiuwenSwarm 两个后端默认都用它们：在 JiuwenSwarm 下替代它的 `free_search`/`paid_search` 和 `fetch_webpage`，要改回 Swarm 自带的网页工具可设置 `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=jiuwenswarm`；`SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours` 则选择整套产品工具。Hyperbot 后端不提交产品 `web_search`，并在 Bot 已授权 `fetch_webpage` 时改用原生网页读取，其余情况保留产品 `web_fetch`。以下权限、供应商、缓存、审计与斜杠命令细节针对产品 Web 调用，不能直接套用到 Hyperbot 或 Swarm 自有工具。见 [Agent 后端](agent-backends.md)。
+本文描述**产品自有**的 `web_search` 和 `web_fetch` 工具。native 与 JiuwenSwarm 两个后端默认都用它们：在 JiuwenSwarm 下替代它的 `free_search`/`paid_search` 和 `fetch_webpage`，要改回 Swarm 自带的网页工具可设置 `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=jiuwenswarm`；`SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours` 则选择整套产品工具。Hyperbot 后端在会话启用 Web 时，Bot 授权的原生 `web_search` / `fetch_webpage` 各自替换对应的产品工具；没有对应授权的产品工具照常提交。以下权限、供应商、缓存、审计与斜杠命令细节针对产品 Web 调用，不能直接套用到 Hyperbot 或 Swarm 自有工具。见 [Agent 后端](agent-backends.md)。
 
 ## 边界
 

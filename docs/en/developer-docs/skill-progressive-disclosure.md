@@ -1,6 +1,6 @@
 # Skill Progressive Disclosure
 
-The staged-package and progressive-load path below describes the **native executor**. The Hyperbot backend uses only native `read_skill` / `search_skills`: it submits neither product `read_skill` nor `read_skill_resource`, and never reads a package through `read_file`. By default, JiuwenSwarm installs selected Skills for `skill_tool`, with `read_skill` and `read_skill_resource` as fallbacks; see [Agent backends](../reference/agent-backends.md).
+The staged-package and progressive-load path below describes the **native executor**. The Hyperbot backend submits neither product `read_skill` nor `read_skill_resource` and instructs the model to use only native `read_skill` / `search_skills`, not to read a package through `read_file`. By default, JiuwenSwarm installs selected Skills for `skill_tool`, with `read_skill` and `read_skill_resource` as fallbacks; see [Agent backends](../reference/agent-backends.md).
 
 This page explains how a model discovers, reads, and audits Agent Skills during a run. Selected Skills are staged into the sandbox as complete frozen packages, and the prompt still stays light by carrying metadata and paths rather than content.
 

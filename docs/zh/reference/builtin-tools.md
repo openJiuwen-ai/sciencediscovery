@@ -29,7 +29,7 @@
 显式 `recovery_context` 仅在当前前提条件与正常权限通过后建立关联的新尝试；
 读取元数据不会启动任务。
 
-## 产品 Web 工具（native 默认可见；Hyperbot 目录不提交 `web_search`，`web_fetch` 只在原生 `fetch_webpage` 未授权时提交）
+## 产品 Web 工具（native 默认可见；Hyperbot 目录在 Bot 授权原生 `web_search` / `fetch_webpage` 时不提交对应的产品工具）
 
 | 工具 | 参数 | 行为与边界 |
 |---|---|---|
@@ -104,7 +104,7 @@
 | `propose_skill_library_update` | 本次运行有可写的 Skill Library（内置库只读） | 根据 `libraryId`、可选 `baseVersionId`、1–16 个操作和理由创建待处理的自进化提案；执行 dry-run 提交并返回 diff、诊断与冲突，不移动库的 head |
 | `publish_skill_library_update` | 本次运行有可写的 Skill Library，且用户已授权 | 在 `host` 权限提示下（资源 `skill-library-proposals:<ids>`，审批卡片 `skill-publish`）发布同一库的 1–50 个提案。所有仍待处理的提案会合并为一个新的不可变库版本；已发布的 id 视为已满足并返回其既有 `publishedVersionId`，因此重试丢失的响应是安全的，全部为已发布提案的批次不会创建新版本。已拒绝或不存在的 id 会报错，并点明 id 与状态 |
 
-技能加载流程见 [skill-progressive-disclosure.md](../developer-docs/skill-progressive-disclosure.md)。本次运行已选技能的**完整冻结包**在沙箱启动前就已放入只读的 `$SCIENCEDISCOVERY_SKILLS_DIR/<skillId>`，Prompt 逐个给出包路径和包 hash。引用时用该变量而不是它展开后的值——`/skills` 只在 bubblewrap 下成立。`read_file` 与 `list_files` 可直接分页读取包内文件，并接受 `$SCIENCEDISCOVERY_SKILLS_DIR/...`、`${SCIENCEDISCOVERY_SKILLS_DIR}/...` 和裸 bind 路径三种写法；`run_shell` 的 `scriptPath` 也可以直接指向包内脚本并用 `arguments` 传显式 argv，无需先复制到工作区。`$SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR` 是为后续自演进预留的可写目录，默认为空。放入技能包**不等于**自动执行或安装其中的 `scripts/`；执行必须由 Agent 显式发起。`read_skill` / `read_skill_resource` 作为兼容通道保留。Hyperbot 后端不提交这两个工具，也不通过 `read_file` 直读包：只使用原生 `read_skill` / `search_skills`。
+技能加载流程见 [skill-progressive-disclosure.md](../developer-docs/skill-progressive-disclosure.md)。本次运行已选技能的**完整冻结包**在沙箱启动前就已放入只读的 `$SCIENCEDISCOVERY_SKILLS_DIR/<skillId>`，Prompt 逐个给出包路径和包 hash。引用时用该变量而不是它展开后的值——`/skills` 只在 bubblewrap 下成立。`read_file` 与 `list_files` 可直接分页读取包内文件，并接受 `$SCIENCEDISCOVERY_SKILLS_DIR/...`、`${SCIENCEDISCOVERY_SKILLS_DIR}/...` 和裸 bind 路径三种写法；`run_shell` 的 `scriptPath` 也可以直接指向包内脚本并用 `arguments` 传显式 argv，无需先复制到工作区。`$SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR` 是为后续自演进预留的可写目录，默认为空。放入技能包**不等于**自动执行或安装其中的 `scripts/`；执行必须由 Agent 显式发起。`read_skill` / `read_skill_resource` 作为兼容通道保留。Hyperbot 后端不提交这两个工具，并在提示词中要求模型只用原生 `read_skill` / `search_skills`、不要用 `read_file` 直读包。
 
 `run_npu_job` 是独立、显式启用的 Host NPU Broker，不是通用宿主 Shell。Broker 只启动白名单固定入口并校验 Session 归属。Agent 传 `environment_id`，API 将其最新版转换为 Broker 内部审计字段；旧 Revision ID 不能作为环境选择项。通过 `environment_list` 和受控环境工具准备依赖后传入环境 ID。NPU 硬件可用性和特定 workload 验证与常规沙箱 Shell 分开管理。
 
