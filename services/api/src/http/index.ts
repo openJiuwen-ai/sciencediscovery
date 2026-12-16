@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
-import { recallCases, researchScopeId, saveResearchCase } from "../research-cases.js";
+import { recallCases, researchScopeId, saveResearchCase, verifyResearchCase } from "../research-cases.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { handleExecutionReadiness } from "./execution-readiness.js";
@@ -4563,6 +4563,16 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           if (request.method !== "GET") return sendError(response, 405, "Method not allowed");
           sendJson(response, 200, await caseIndex.scopeStatus(scopeId));
         }
+        return;
+      }
+
+      // Verification answers whether one recalled case is still citable, and what
+      // a report would cite. It never executes the case's text.
+      const verifyMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-cases\/([a-f0-9]{64})\/verify$/);
+      if (verifyMatch && request.method === "GET") {
+        const sessionId = verifyMatch[1]!;
+        if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
+        sendJson(response, 200, await verifyResearchCase(store, provenanceRecorder.cas, sessionId, verifyMatch[2]!));
         return;
       }
 
