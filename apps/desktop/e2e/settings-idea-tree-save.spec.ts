@@ -1,9 +1,10 @@
 /**
  * E2E-META
- * Purpose: Prove the 研究思路树 save button keeps its position when its confirmation or its failure sentence appears beside it.
+ * Purpose: Prove the 研究思路树 save button keeps its position when its confirmation or its failure sentence appears beside it, and that both stacked labels are centered in the button.
  * Steps:
  *   1. Open 设置 → 研究思路树 in the Desktop Vite app and read the 保存 button's box.
  *   2. Save, and fail a save, then require the box to stay within 1px of where it was.
+ *   3. Require the visible 保存 / 保存中… label text to be centered horizontally and vertically within the button, without the button moving while the label switches.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -36,7 +37,7 @@
  * has no layout, so the unit suite cannot see it; this case measures the button in
  * the browser and requires its box to stay put across idle → saved and idle → failed.
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { DEFAULT_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
 
@@ -52,15 +53,37 @@ const DETAILS = {
   templateId: "scientific-hypothesis-general/v1",
 };
 
-/** Answer the idea-tree settings route: `saveStatus` makes the write fail. */
-async function mockIdeaTreeSettings(page: Page, saveStatus?: number): Promise<void> {
+/** Answer the idea-tree settings route: `saveStatus` makes the write fail, and
+ *  `holdPut` keeps a successful write pending so the 保存中… state can be measured. */
+async function mockIdeaTreeSettings(page: Page, saveStatus?: number, holdPut?: () => Promise<void>): Promise<void> {
   await page.route("**/api/settings/idea-tree", async (route) => {
     if (route.request().method() === "PUT" && saveStatus !== undefined) {
       await route.fulfill({ status: saveStatus, contentType: "application/json", body: JSON.stringify({ detail: "boom" }) });
       return;
     }
+    if (route.request().method() === "PUT" && holdPut) await holdPut();
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(DETAILS) });
   });
+}
+
+/** Require the visible label's rendered text box to sit at the button's center.
+ *  Range measures the glyph box, not the stretched grid-item span, so a span that
+ *  fills the button while its text sits at the top fails this check. */
+async function expectVisibleLabelCentered(save: Locator): Promise<void> {
+  const offset = await save.evaluate((button) => {
+    const label = button.querySelector<HTMLElement>('.settings-action-label[data-visible="true"]');
+    if (!label) throw new Error("no visible settings-action-label");
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const text = range.getBoundingClientRect();
+    const box = button.getBoundingClientRect();
+    return {
+      dx: Math.abs((text.left + text.width / 2) - (box.left + box.width / 2)),
+      dy: Math.abs((text.top + text.height / 2) - (box.top + box.height / 2)),
+    };
+  });
+  expect(offset.dx, "label text is horizontally centered").toBeLessThanOrEqual(1);
+  expect(offset.dy, "label text is vertically centered").toBeLessThanOrEqual(1);
 }
 
 async function openIdeaTreePane(page: Page) {
@@ -108,6 +131,38 @@ test("保存 keeps its box when the confirmation appears and when it is cleared 
   await expect(dialog.locator(".settings-actions.is-end [role=status]")).toHaveCount(0);
   const afterClear = await save.boundingBox();
   expect(Math.abs(afterClear!.x - before!.x)).toBeLessThanOrEqual(1);
+});
+
+test("保存 and 保存中… centered while the button keeps its box @mocked", async ({ page }) => {
+  let releasePut!: () => void;
+  const holdPut = new Promise<void>((resolve) => { releasePut = resolve; });
+  await mockIdeaTreeSettings(page, undefined, () => holdPut);
+  const dialog = await openIdeaTreePane(page);
+  const save = dialog.locator(".settings-actions.is-end button.primary-button");
+  await expect(save.locator('.settings-action-label[data-visible="true"]')).toHaveText("保存");
+  // The hidden 保存中… label stays rendered so the button is as wide as the longer label.
+  await expect(save.locator('.settings-action-label[data-visible="false"]')).toHaveText("保存中…");
+  await expectVisibleLabelCentered(save);
+
+  const before = await save.boundingBox();
+  expect(before).not.toBeNull();
+  await dialog.getByLabel("最大深度", { exact: true }).fill("6");
+  await save.click();
+  await expect(save.locator('.settings-action-label[data-visible="true"]')).toHaveText("保存中…");
+
+  // Switching 保存 → 保存中… must neither move the button nor change its width.
+  const during = await save.boundingBox();
+  expect(Math.abs(during!.x - before!.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(during!.width - before!.width)).toBeLessThanOrEqual(1);
+  await expectVisibleLabelCentered(save);
+
+  releasePut();
+  await expect(dialog.locator(".settings-actions.is-end [role=status]")).toBeVisible();
+  await expect(save.locator('.settings-action-label[data-visible="true"]')).toHaveText("保存");
+  await expectVisibleLabelCentered(save);
+  const after = await save.boundingBox();
+  expect(Math.abs(after!.x - before!.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(after!.width - before!.width)).toBeLessThanOrEqual(1);
 });
 
 test("保存 keeps its box when the save fails with a sentence @mocked", async ({ page }) => {
