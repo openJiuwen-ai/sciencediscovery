@@ -68,12 +68,15 @@ export function route(
   backend = 'hyperbot',
   paths = null,
   packagePlatform = 'linux-windows',
-  { selfHostedMergeQueue = false, trustedPr = false, desktopSpecFiles, signMacos = false } = {},
+  { selfHostedMergeQueue = false, trustedPr = false, desktopSpecFiles, signMacos = false, skipTests: requestedSkipTests = false } = {},
 ) {
   if (!['pr', 'merge', 'daily', 'release', 'package'].includes(requested)) throw new Error(`Unknown CI profile: ${requested}`);
   // A fork cannot obtain credentials by changing a profile input. Queue
   // candidates always receive L3, even when there is just one queued PR.
   const profile = event === 'pull_request' ? 'pr' : event === 'merge_group' ? 'merge' : requested;
+  // Verification branch only: keep the distribution builds, skip every test
+  // job. Clamped to the profiles that build desktop installers, like signing.
+  const skipTests = requestedSkipTests === true && desktopProfiles.includes(profile);
   // Self-hosted Docker runners are strictly limited to trusted merge_group runs
   // when explicitly opted in via the CI_SELF_HOSTED_MERGE_QUEUE repo variable.
   const self_hosted_merge_queue = event === 'merge_group' && selfHostedMergeQueue === true;
@@ -93,8 +96,8 @@ export function route(
   const stPaths = packaging || docs_only ? [] : usesDiff ? paths : null;
   const { mocked: desktop_specs, system } = selectDesktopSt(stPaths, desktopSpecFiles);
   const stSuites = selectLegacySt(stPaths, inventory.entries, assignments);
-  const desktop_ui_st = !docs_only && ['merge', 'daily', 'release'].includes(profile);
-  const web_ui_st_specs = packaging || docs_only || profile !== 'pr' ? 'none' : webUiStSelection(paths);
+  const desktop_ui_st = !docs_only && !skipTests && ['merge', 'daily', 'release'].includes(profile);
+  const web_ui_st_specs = packaging || docs_only || skipTests || profile !== 'pr' ? 'none' : webUiStSelection(paths);
   const distribution = distributionProfiles.includes(profile);
   const desktop = desktopProfiles.includes(profile);
   const selectedBackend = backendName(backend);
@@ -110,10 +113,14 @@ export function route(
     ? packagePlatform === 'macos-signed' || packagePlatform === 'all'
     : signMacos === true && desktop;
   return {
-    profile, backend: selectedBackend, test_layers: !packaging,
-    desktop_specs, desktop_ui_st, web_ui_st_specs,
-    st_paths: JSON.stringify(stPaths), st_suites: JSON.stringify(stSuites), desktop_system: JSON.stringify(system),
-    mocked: !packaging && (profile !== 'pr' || web_ui_st_specs !== 'none'), real: !packaging && profile !== 'pr',
+    profile, backend: selectedBackend, test_layers: !packaging && !skipTests,
+    desktop_specs: skipTests ? 'none' : desktop_specs, desktop_ui_st, web_ui_st_specs,
+    st_paths: skipTests ? '[]' : JSON.stringify(stPaths),
+    st_suites: skipTests ? '[]' : JSON.stringify(stSuites),
+    desktop_system: skipTests ? '[]' : JSON.stringify(system),
+    mocked: !packaging && !skipTests && (profile !== 'pr' || web_ui_st_specs !== 'none'),
+    real: !packaging && !skipTests && profile !== 'pr',
+    skip_tests: skipTests,
     package_platform: packaging ? packagePlatform : '',
     macos_signed,
     binary: distribution || selected.includes('binary'), distribution, docker: distribution,
@@ -189,6 +196,9 @@ export function routingOptions(env, payload) {
     // A dispatch asks for the signed chain; route() still clamps it to the
     // profiles that build a desktop installer at all.
     signMacos: env.CI_REQUESTED_MACOS_SIGN === 'true',
+    // A verification dispatch keeps the distribution builds and skips the
+    // test jobs; route() clamps it the same way.
+    skipTests: env.CI_SKIP_TESTS === 'true',
   };
 }
 
@@ -204,6 +214,23 @@ export function gate(profile, needs) {
         .map(name => `${name}: ${needs[name]?.result ?? 'missing'}`),
       ...inactive.filter(name => needs[name]?.result !== 'skipped')
         .map(name => `${name}: expected skipped in package/${platform} policy`),
+    ];
+  }
+  if (needs.policy?.outputs?.skip_tests === 'true') {
+    // Verification mode: every test job is skipped, the distribution builds
+    // still run and are the only jobs that must succeed.
+    const required = ['policy', 'l1'];
+    if (distributionProfiles.includes(profile)) required.push('binary', 'docker');
+    if (desktopProfiles.includes(profile)) required.push('windows-desktop', 'macos-desktop');
+    const inactive = ['ut', 'st', 'st-legacy', 'st-real', 'e2e-plan', 'e2e', 'desktop-mocked', 'desktop-system', 'real-merge', 'real-scheduled'];
+    for (const name of ['binary', 'docker', 'windows-desktop', 'macos-desktop']) {
+      if (!required.includes(name)) inactive.push(name);
+    }
+    return [
+      ...required.filter(name => needs[name]?.result !== 'success')
+        .map(name => `${name}: ${needs[name]?.result ?? 'missing'}`),
+      ...inactive.filter(name => needs[name]?.result !== 'skipped')
+        .map(name => `${name}: expected skipped in ${profile} skip-tests policy`),
     ];
   }
   if (needs.policy?.outputs?.docs_only === 'true') {

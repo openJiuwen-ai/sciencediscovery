@@ -57,6 +57,12 @@ on:
         description: "Skip UT/ST coverage collection and reporting for a version tag push"
         type: boolean
         default: false
+      skip-tests:
+        description: >-
+          Verification only: skip every test job and keep the distribution
+          builds, so a throwaway branch can exercise packaging and publishing.
+        type: boolean
+        default: false
       release-version:
         description: >-
           Version stamped into the release binaries and their file names. Left
@@ -133,6 +139,7 @@ jobs:
       st_suites: ${{ steps.policy.outputs.st_suites }}
       real: ${{ steps.policy.outputs.real }}
       test_layers: ${{ steps.policy.outputs.test_layers }}
+      skip_tests: ${{ steps.policy.outputs.skip_tests }}
       binary: ${{ steps.policy.outputs.binary }}
       distribution: ${{ steps.policy.outputs.distribution }}
       docker: ${{ steps.policy.outputs.docker }}
@@ -160,6 +167,7 @@ jobs:
           CI_REQUESTED_PROFILE: ${{ inputs.profile || 'pr' }}
           CI_REQUESTED_PACKAGE_PLATFORM: ${{ inputs['package-platform'] }}
           CI_REQUESTED_MACOS_SIGN: ${{ inputs['macos-signed'] }}
+          CI_SKIP_TESTS: ${{ inputs['skip-tests'] }}
           CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'hyperbot' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
           # Dispatch/call always have a profile input, even if explicitly empty.
@@ -286,7 +294,7 @@ jobs:
     name: L4/L5 real E2E
     needs: [policy]
     if: >-
-      ${{ !cancelled() && needs.policy.outputs.docs_only != 'true' && github.event_name != 'pull_request' && needs.policy.result == 'success' &&
+      ${{ !cancelled() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.skip_tests != 'true' && github.event_name != 'pull_request' && needs.policy.result == 'success' &&
           (needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'release') }}
     uses: ./.github/workflows/real-e2e.yml
     secrets: inherit
@@ -299,7 +307,7 @@ jobs:
   st-real:
     name: Real model ST
     needs: [policy, l1]
-    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && github.event_name != 'pull_request' && (needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'release') }}
+    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.skip_tests != 'true' && github.event_name != 'pull_request' && (needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'release') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: nightly-research

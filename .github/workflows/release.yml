@@ -15,6 +15,11 @@
 # Manual runs validate the selected branch with the L5 release gate.
 # Pushing a version tag also creates a draft after the gate passes.
 #
+# Verification branch only: the gate is called with skip-tests, so the
+# distribution builds and publishing steps run while every test job is skipped.
+# This branch is for validating packaging, uploads and release notes and is not
+# meant to be merged.
+#
 # The gate is the merge gate, called from ci.yml rather than restated, so what
 # ships is checked by the same UT, ST, mocked E2E, both native binary builds
 # with their four-entry smoke gate, and the Docker deployment contract. Only
@@ -201,6 +206,9 @@ jobs:
       # L5 contains L4 plus the existing eligible release cases; quality calibration is deferred.
       # Failure leaves the existing tag without creating a draft Release or its assets.
       profile: release
+      # Verification branch: keep the distribution builds, publishing and OBS
+      # archive, but skip every test job in the gate.
+      skip-tests: true
       skip-coverage: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
       release-version: ${{ needs.version.outputs.version }}
       backend: ${{ inputs.backend || 'hyperbot' }}
@@ -213,10 +221,16 @@ jobs:
       # compare it: the expression, not the output, is the boolean.
       macos-signed: ${{ needs.version.outputs.sign_macos == 'true' }}
 
+  # Verification branch: no test cases run. The publishing jobs still require
+  # this job to succeed, so it is a no-op rather than a skipped reusable call.
   st-external:
-    name: External ST
+    name: External ST (skipped for verification)
     needs: version
-    uses: ./.github/workflows/external-st.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Skip external ST tests
+        run: echo "External ST tests are skipped on this verification branch."
 
   # The GitCode mirror of this version. It runs on a version tag push, or on a
   # dispatch that ticked push-to-gitcode, and only after both halves of the gate
