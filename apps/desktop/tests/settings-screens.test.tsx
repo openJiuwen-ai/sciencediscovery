@@ -27,7 +27,7 @@ import type { ReactTestRenderer } from "./support/dom-renderer.js";
 import type { ModelProfile, ModelProvider } from "../src/api/types.js";
 import type { WorkspaceActions, WorkspaceState } from "../src/app/use-workspace.js";
 import { CREDITS_PROVIDER_NAME } from "../src/auth/credits-model.js";
-import { TEXT } from "../src/text.js";
+import { setLanguage, TEXT } from "../src/text.js";
 import { SystemSettingsDialog } from "../src/views/SystemSettingsDialog.js";
 import { ModelSettings } from "../src/views/settings/ModelSettings.js";
 import { McpServers } from "../src/views/settings/system/McpServers.js";
@@ -594,6 +594,33 @@ describe("the directory's search box", () => {
       assert.equal(list.props["hidden"], false, "the category is still expanded once the query is gone");
     } finally {
       await act(async () => view.unmount());
+    }
+  });
+
+  it("describes the search box without advertising the panel's slash shortcut", async () => {
+    const view = await mountDialog();
+    try {
+      const placeholder = String(box(view).props.placeholder);
+      assert.equal(placeholder, "搜索设置页");
+      assert.equal(TEXT.settings.system.navSearchPlaceholder, "搜索设置页");
+      assert.doesNotMatch(placeholder, /\/|聚焦/);
+    } finally {
+      await act(async () => view.unmount());
+    }
+
+    setLanguage("en");
+    try {
+      const english = await mountDialog();
+      try {
+        const placeholder = String(box(english).props.placeholder);
+        assert.equal(placeholder, "Search settings");
+        assert.equal(TEXT.settings.system.navSearchPlaceholder, "Search settings");
+        assert.doesNotMatch(placeholder, /\/|press/i);
+      } finally {
+        await act(async () => english.unmount());
+      }
+    } finally {
+      setLanguage("zh-CN");
     }
   });
 
