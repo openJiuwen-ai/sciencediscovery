@@ -51,12 +51,15 @@
 # Exit codes: 0 pass, 1 hang, 2 usage/environment error.
 #
 # Usage:
-#   powershell -NoProfile -File scripts/perf-2-install-duration-win.ps1 [-Installer <setup.exe>] [-InstallDir <dir>]
+#   powershell -NoProfile -File scripts/perf-2-install-duration-win.ps1 [-Installer <setup.exe>] [-InstallDir <dir>] [-Silent]
 # Installer defaults to the release dir's newest setup*.exe (electron-builder
 # output). CI passes the artifact path explicitly.
 #
 # Environment: SD_PERF_MACHINE (machine tag), SD_INSTALL_BUDGET (hang ms,
-# default 300000), SD_INSTALL_BASELINE_MS (regression baseline, default none).
+# default 300000), SD_INSTALL_BASELINE_MS (regression baseline, default none),
+# SD_INSTALL_MODE (wizard | silent, default wizard). The WIZARD is the default
+# for every package regardless of agent backend (Q3): `-Silent` or
+# SD_INSTALL_MODE=silent is the explicit opt-in for upstream's /S stopwatch.
 #
 # ASCII-only on purpose: PowerShell 5.1 reads a BOM-less .ps1 as ANSI, so
 # non-ASCII text here is mangled AT PARSE TIME (a string literal loses its
@@ -64,7 +67,8 @@
 # rule is kept so a re-save without one cannot silently break it.
 param(
   [string]$Installer = "",
-  [string]$InstallDir = ""
+  [string]$InstallDir = "",
+  [switch]$Silent
 )
 
 $ErrorActionPreference = "Stop"
@@ -83,19 +87,26 @@ if (-not (Test-Path $Installer)) { Die "installer not found: $Installer" }
 
 $hangMs = if ($env:SD_INSTALL_BUDGET) { [int]$env:SD_INSTALL_BUDGET } else { 300000 }
 
-# HOW this gate installs depends on the package's agent backend, frozen into
-# the package at build time by SD_PACKAGE_BACKEND (this gate reads the same
-# variable the installer step was given; unset means the repository default,
-# hyperbot).
+# HOW this gate installs (Q3, 2026-12-16 owner-confirmed).
 #
-# jiuwenswarm package: the WIZARD is driven and metric 2 is the span the
-# installer stamps between its two page ticks (next-click to finish page,
-# see the header). That span matches what a person with a stopwatch measures.
+# The owner's metric 2 is the span a person with a stopwatch measures: the
+# click on "Next" at the directory page to the finish page appearing. That
+# span only exists when the WIZARD runs, so the WIZARD is now the default for
+# EVERY package - hyperbot (the repository default) and jiuwenswarm alike.
+# The package's agent backend no longer selects the branch; the installer's
+# own page ticks (wizard duration line, see the header) are metric 2.
 #
-# hyperbot package (the repository default): the upstream SILENT install
-# (/S), timed to the installer process's exit, judged against the baseline
-# perf-budget.json records for that package. Unchanged from upstream.
-$wizardMode = ($env:SD_PACKAGE_BACKEND -eq "jiuwenswarm")
+# Upstream's SILENT install (/S, timed to the installer process's exit) is
+# kept as a SECOND, explicitly opted-in span: -Silent or
+# SD_INSTALL_MODE=silent. It is a different quantity and is never mixed into
+# the wizard trend (component install-nsis vs install-wizard).
+$installMode = "wizard"
+if ($env:SD_INSTALL_MODE) { $installMode = $env:SD_INSTALL_MODE.ToLower() }
+if ($Silent) { $installMode = "silent" }
+if ($installMode -ne "wizard" -and $installMode -ne "silent") {
+  Die "unknown SD_INSTALL_MODE '$installMode' (expected wizard or silent)"
+}
+$wizardMode = ($installMode -eq "wizard")
 
 # The regression line belongs to the span being measured, and the two spans
 # are different quantities: the silent-install baseline was measured on the
@@ -639,8 +650,9 @@ $doc = [ordered]@{
     [ordered]@{
       # The component names the quantity that was timed, so the report and the
       # install-duration trend never put two different spans on one axis. The
-      # wizard branch drives the installer's own page ticks; the silent branch
-      # (/S, the default-backend pack) is upstream's stopwatch, which upstream
+      # wizard branch drives the installer's own page ticks (the DEFAULT for
+      # every package, Q3); the silent branch (/S, explicit opt-in via -Silent
+      # or SD_INSTALL_MODE=silent) is upstream's stopwatch, which upstream
       # already names `install-nsis` on the timeline line above.
       component   = if ($wizardMode) { "install-wizard" } else { "install-nsis" }
       durationMs  = $elapsedMs

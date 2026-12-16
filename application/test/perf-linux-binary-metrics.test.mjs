@@ -226,6 +226,79 @@ test("residue scan targets name the paths the sweep actually used", async () => 
   );
 });
 
+// [SD-PERF] G9 (three-end alignment): the Linux collector must read
+// payloadManifest.agentBackend from the payload manifest BEFORE removing the
+// extract dir, and surface it — with the fixture vocabulary shared with the
+// win smoke — on the size doc, the scan-targets hand-off and the capability
+// doc. Otherwise a Linux artifact cannot name the backend it measured and the
+// report falls back to inference.
+test("G9: the payload manifest's agentBackend + fixture ride the size, scan-targets and capability docs", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sd-linux-perf-g9-"));
+  const binary = join(root, "ScienceDiscovery-g9-linux-x86_64");
+  writeFileSync(binary, Buffer.alloc(1024, 1));
+  chmodSync(binary, 0o755);
+  const jsonDir = join(root, "perf-metrics");
+  mkdirSync(jsonDir);
+
+  const result = await collectLinuxBinaryMetrics({
+    binary,
+    machine: "linux-x64",
+    jsonDir,
+    runExtractFn: async (_bin, extractDir) => {
+      mkdirSync(join(extractDir, "app"), { recursive: true });
+      writeFileSync(join(extractDir, "manifest.json"), JSON.stringify({
+        formatVersion: 2,
+        product: "sciencediscovery",
+        version: "0.4.0",
+        agentBackend: "hyperbot",
+        architecture: "x86_64",
+        runtimeArchitecture: "x64",
+        hyperbot: { home: "hyperbot" },
+      }));
+      return { code: 0, output: "" };
+    },
+    listResidueFn: () => [],
+    now: () => new Date("2026-12-16T00:00:00.000Z"),
+  });
+
+  const size = JSON.parse(readFileSync(join(jsonDir, "perf-1-installer-size-linux.json"), "utf8"));
+  const targets = JSON.parse(readFileSync(join(jsonDir, "perf-6-residue-scan-targets-linux.json"), "utf8"));
+  assert.equal(size.agentBackend, "hyperbot", "the size doc carries the backend read before the extract dir was removed");
+  assert.equal(targets.agentBackend, "hyperbot", "the scan-targets hand-off carries the same agentBackend key as win/mac");
+  assert.equal(targets.fixture, "bundled-runtime", "a hyperbot manifest with the hyperbot section is a bundled-runtime fixture");
+  assert.equal(result.capabilityDoc.agentBackend, "hyperbot");
+  assert.equal(result.capabilityDoc.fixture, "bundled-runtime");
+  assert.deepEqual(result.capabilityDoc.coverage.notMeasured, ["3-cold-start", "4-warm-start"],
+    "the Linux coverage boundary names ③④ as unmeasured (desktop shell only)");
+  assert.ok(result.capabilityDoc.coverage.apiGate.includes("5-first-chat"),
+    "⑤ is measured by the Linux api gate, not this extract-only collector");
+});
+
+test("G9: a manifest without agentBackend records null + fixture none (never a guessed backend)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sd-linux-perf-g9-null-"));
+  const binary = join(root, "ScienceDiscovery-g9b-linux-x86_64");
+  writeFileSync(binary, Buffer.alloc(1024, 1));
+  chmodSync(binary, 0o755);
+  const jsonDir = join(root, "perf-metrics");
+  mkdirSync(jsonDir);
+
+  const result = await collectLinuxBinaryMetrics({
+    binary,
+    machine: "linux-x64",
+    jsonDir,
+    runExtractFn: async (_bin, extractDir) => {
+      writeFileSync(join(extractDir, "manifest.json"), JSON.stringify({ formatVersion: 2, version: "0.4.0" }));
+      return { code: 0, output: "" };
+    },
+    listResidueFn: () => [],
+    now: () => new Date("2026-12-16T00:00:00.000Z"),
+  });
+
+  assert.equal(result.sizeDoc.agentBackend, null, "a legacy manifest records null, never a fabricated backend");
+  assert.equal(result.scanTargetsDoc.agentBackend, null);
+  assert.equal(result.scanTargetsDoc.fixture, "none");
+});
+
 // The file names are a contract with the shared trend chain and the report
 // renderer. Renaming one silently drops the metric from both, and neither
 // script errors when a file is missing — they read it as "gate did not run".

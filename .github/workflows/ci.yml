@@ -1667,7 +1667,9 @@ jobs:
           retention-days: 7
 
       # D4/D5/D7 (six-metric guard, Windows side): installer size + payload
-      # composition, silent-install duration, and post-uninstall residue.
+      # composition, install duration (wizard-driven, installer-timed — Q3:
+      # the default for every package, hyperbot included), and post-uninstall
+      # residue.
       # All gates emit D3-unified JSON rows; SD_PERF_MACHINE tags every row.
       # D3 collection: each gate files its JSON under perf-metrics/ (the
       # job-level env), uploaded at the end of the job.

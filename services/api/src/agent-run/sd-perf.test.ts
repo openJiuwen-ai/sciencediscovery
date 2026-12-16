@@ -89,6 +89,8 @@ test("the segment names stay the frozen parser contract", () => {
   const expected: SdPerfApiSegment[] = [
     "run-enqueue", "run-schedule", "agent-build",
     "skills-list", "skills-import",
+    // [SD-PERF] G3 Hyperbot submit/dispatch (added with the guard work).
+    "hyperbot-submit", "hyperbot-dispatch",
     "model-dispatch", "first-byte", "recording-done",
   ];
   // The parser's API_RE pairs `<seg>-<phase>` events; any new segment must
@@ -97,6 +99,7 @@ test("the segment names stay the frozen parser contract", () => {
     assert.ok([
       "run-enqueue", "run-schedule", "agent-build",
       "skills-list", "skills-import",
+      "hyperbot-submit", "hyperbot-dispatch",
       "model-dispatch", "first-byte", "recording-done",
     ].includes(name));
   }

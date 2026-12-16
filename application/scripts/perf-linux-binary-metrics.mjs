@@ -290,6 +290,13 @@ export async function collectLinuxBinaryMetrics({
 
   let installRow;
   let installExit = 0;
+  // [SD-PERF] G9: the payload manifest (manifest.json at the extract root,
+  // written by scripts/binary-release/build-payload.sh with the same
+  // `agentBackend` field version.json carries on desktop) is read HERE, right
+  // after the extract and BEFORE the extract dir is removed. The size doc and
+  // the scan-targets hand-off then name the backend this binary was built
+  // with, aligned with the win/mac hand-off keys the report already reads.
+  let payloadManifest = null;
   const t0 = Date.now();
   try {
     await runExtractFn(binary, extractDir, process.env);
@@ -300,6 +307,11 @@ export async function collectLinuxBinaryMetrics({
       tolerance: budgets.tolerance,
     });
     if (installRow.verdict === "hang") installExit = 1;
+    try {
+      payloadManifest = JSON.parse(readFileSync(join(extractDir, "manifest.json"), "utf8"));
+    } catch {
+      payloadManifest = null;
+    }
   } catch (error) {
     const elapsed = Date.now() - t0;
     installRow = {
@@ -312,6 +324,20 @@ export async function collectLinuxBinaryMetrics({
     };
     installExit = 1;
   }
+  const rawBackend = payloadManifest?.agentBackend;
+  const agentBackend = typeof rawBackend === "string" && rawBackend.trim()
+    ? rawBackend.trim().toLowerCase()
+    : null;
+  // What answered Hyperbot in this artifact: the binary embeds its runtime
+  // when the manifest carries the `hyperbot` section (build-payload.sh writes
+  // it for --backend hyperbot). This extract-only gate starts no chat, so the
+  // fixture records what the PACKAGE ships, not a stub/external process it
+  // never launched.
+  const fixture = agentBackend === "hyperbot" && payloadManifest?.hyperbot
+    ? "bundled-runtime"
+    : "none";
+  // sizeDoc was built before the extract; attach the backend it was built with.
+  sizeDoc.agentBackend = agentBackend;
 
   const installDoc = {
     machine,
@@ -381,6 +407,11 @@ export async function collectLinuxBinaryMetrics({
     generatedAt: now().toISOString(),
     kind: "residue-scan-targets",
     product: "single-file-binary",
+    // [SD-PERF] G9: same backend/fixture keys as the win/mac hand-off —
+    // payloadManifest.agentBackend (read before the extract dir was removed)
+    // and whether the binary embeds its Hyperbot runtime.
+    agentBackend,
+    fixture,
     app: extractDir,
     appCopy: extractDir,
     dataDir: payloadCacheDir,
@@ -398,6 +429,19 @@ export async function collectLinuxBinaryMetrics({
     machine,
     generatedAt: now().toISOString(),
     product: "linux-single-file-binary",
+    // [SD-PERF] G9: the backend the package was built with + the fixture the
+    // measurement is based on (the embedded runtime, never a mock stub on this
+    // extract-only path). `coverage` spells out the Linux boundary next to the
+    // measurement: ③④ are desktop-shell only (not measured here), ⑤ comes from
+    // perf-smoke-linux.sh's api gate, and ① / ② / ⑥ are the rows above.
+    agentBackend,
+    fixture,
+    coverage: {
+      measuredHere: ["1-installer-size", "2-install-duration", "6-uninstall-residue"],
+      apiGate: ["5-first-chat"],
+      notMeasured: ["3-cold-start", "4-warm-start"],
+      note: "Linux ships a single-file binary with no Electron desktop shell; ③④ stay unmeasured until a Linux desktop package exists.",
+    },
     measured: [
       "size.installer",
       "install.install-extract",

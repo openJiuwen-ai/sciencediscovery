@@ -30,7 +30,7 @@
 # perf-3-cold-start-mac.json / perf-4-warm-start-mac.json /
 # perf-5-first-chat-mac.json / perf-6-uninstall-residue-mac.json /
 # perf-6-residue-scan-targets-mac.json), every gate's captured log (*.log),
-# and perf_report.html.
+# and win安装包性能报告.html.
 # Open the report; everything else is evidence.
 #
 # A gate FAILING does not abort the chain (each step's rc is recorded and
@@ -193,5 +193,5 @@ REPORT_RC=0
 node "$SCRIPT_DIR/perf-report-html.mjs" "$OUT" 2>&1 | tee "$OUT/report-build.log" || REPORT_RC=$?
 note_rc "report" "$REPORT_RC"
 
-step "done — report: $OUT/perf_report.html (worst gate code: $worst)"
+step "done — report: $OUT/win安装包性能报告.html (worst gate code: $worst)"
 exit "$worst"

@@ -409,6 +409,12 @@ $script:AppProc = $null
 $script:MockProc = $null
 $script:HyperbotProc = $null
 $script:HyperbotEnvKeys = @()
+# [SD-PERF] G7: which backend this package carries and which Hyperbot fixture
+# the smoke used. Reported in the scan-targets hand-off so the report can say
+# what the run measured (backend hyperbot / jiuwenswarm, fixture
+# bundled-runtime / stub / external / none). Values: see $script:HyperbotFixture.
+$script:HyperbotFixture = "none"
+$script:AgentBackend = $null
 # Round 0's delta, captured before round 1 re-seeds $LogOffset (see its launch
 # site). Empty when round 0 is skipped via SD_SMOKE_NO_WIZARD_ROUND=1.
 $script:W0Delta = ""
@@ -523,13 +529,29 @@ function Test-HyperbotPackage([string]$InstallRoot) {
   } catch { return $false }
 }
 
+function Read-AgentBackend([string]$InstallRoot) {
+  $manifest = Join-Path $InstallRoot "resources\version.json"
+  if (-not (Test-Path $manifest)) { return $null }
+  try {
+    $v = Get-Content -Raw $manifest | ConvertFrom-Json
+    if ($v.agentBackend) { return [string]$v.agentBackend }
+    return $null
+  } catch { return $null }
+}
+
 function Start-HyperbotFixture([string]$InstallRoot) {
+  # [SD-PERF] G7: record WHICH fixture answers Hyperbot in this run - the
+  # report must tell a measured bundled runtime from the mock stub (a stub
+  # chat cannot be compared with a real-model hand timing, and the two must
+  # not share a trend line). One of: bundled-runtime / stub / external / none.
+  $script:AgentBackend = Read-AgentBackend $InstallRoot
   if ($env:SD_SMOKE_HYPERBOT -eq "0") {
     Write-Host "[perf-smoke-win] SD_SMOKE_HYPERBOT=0 - skipping Hyperbot stub"
     return
   }
   if ($env:SCIENCE_AGENT_HYPERBOT_URL) {
     Write-Host "[perf-smoke-win] SCIENCE_AGENT_HYPERBOT_URL already set - using the operator's Hyperbot"
+    $script:HyperbotFixture = "external"
     return
   }
   if (-not (Test-HyperbotPackage $InstallRoot)) {
@@ -538,6 +560,7 @@ function Start-HyperbotFixture([string]$InstallRoot) {
   }
   if (Test-Path -LiteralPath (Join-Path $InstallRoot "resources\backend\hyperbot\bin\node.exe")) {
     Write-Host "[perf-smoke-win] Using the bundled Hyperbot runtime"
+    $script:HyperbotFixture = "bundled-runtime"
     return
   }
   $hbLog = Join-Path $SmokeDir "mock-hyperbot.log"
@@ -575,6 +598,7 @@ function Start-HyperbotFixture([string]$InstallRoot) {
     $script:HyperbotEnvKeys += $k
   }
   Write-Host "[perf-smoke-win] Hyperbot stub ready at 127.0.0.1:$hbPort (injected SCIENCE_AGENT_HYPERBOT_* for the app process)"
+  $script:HyperbotFixture = "stub"
 }
 
 function Cleanup {
@@ -1824,7 +1848,14 @@ try {
     # PS 5.1: Set-Content -Encoding utf8 writes a BOM the report's node
     # JSON.parse chokes on - WriteAllText + UTF8Encoding($false) is BOM-less.
     New-Item -ItemType Directory -Force -Path $env:SD_PERF_JSON_DIR -ErrorAction SilentlyContinue | Out-Null
-    $pathsJson = @{ appCopy = $targetRoot; dataDir = $DataDir; smokeDir = $SmokeDir } | ConvertTo-Json -Compress
+    # [SD-PERF] G7: agentBackend + fixture ride the same hand-off (the report
+    # reads this file today for smokeInfo; the two extra keys let it say which
+    # backend was measured and whether a bundled runtime or the stub answered).
+    $pathsJson = @{
+      appCopy = $targetRoot; dataDir = $DataDir; smokeDir = $SmokeDir
+      agentBackend = $(if ($script:AgentBackend) { $script:AgentBackend } else { $null })
+      fixture = $script:HyperbotFixture
+    } | ConvertTo-Json -Compress
     [System.IO.File]::WriteAllText((Join-Path $env:SD_PERF_JSON_DIR "perf-6-residue-scan-targets-win.json"), $pathsJson, $script:utf8NoBom)
   }
 

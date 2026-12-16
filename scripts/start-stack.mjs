@@ -816,6 +816,10 @@ try {
         + "continuing so the Hyperbot connection guide can open.");
       hyperbot = undefined;
     }
+  } else {
+    // [SD-PERF] G1：非打包 Hyperbot 会话（JiuwenSwarm / 源码模式 / 外部 URL）
+    // 不启动内嵌 runtime，发 skipped 标记让 hyperbot-ready 判 skipped 而非 hang。
+    perf("hyperbot-skipped", "feature-off");
   }
 
   say("Starting the sandbox runner daemon...");
