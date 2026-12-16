@@ -405,7 +405,9 @@ test("saving a case indexes it, and a broken index still lets the save through",
     const result = await save.execute("save-1", caseInput(evidence.versionId));
     const caseId = (result.details as { caseId: string }).caseId;
     const queued = await index.scopeStatus(scopeId);
-    assert.equal(queued.counts.pending + queued.counts.ready, 1);
+    // The save queued one entry; where it sits depends on whether the background
+    // build has started, and all three non-empty states are legitimate here.
+    assert.equal(queued.counts.pending + queued.counts.building + queued.counts.ready, 1);
     await index.retry(scopeId);
     assert.equal(await new FileCaseIndex(context.root).state(scopeId, caseId), "ready");
 
