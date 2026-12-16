@@ -260,7 +260,7 @@ async function runEnable(api: ApiClient, job: GitSkillImportJob): Promise<Enable
   if (created.length === 0) return { failed: [] };
   try {
     const state = await getJiuwenSwarmSkills(api);
-    if (state.backend !== "jiuwenswarm") return { failed: [] };
+    if (state.backend !== "jiuwenswarm" && state.backend !== "hyperbot") return { failed: [] };
   } catch (reason) {
     // Without the switch list there is no way to know these packages are on;
     // report them all so the retry says what it was for.
@@ -278,9 +278,10 @@ async function runEnable(api: ApiClient, job: GitSkillImportJob): Promise<Enable
   return { failed };
 }
 
-/** Switch on the packages this job created, when JiuwenSwarm is the agent
- *  backend. The job store owns this rather than the settings pane: the pane
- *  may be closed by the time the import finishes. */
+/** Switch on the packages this job created, when the active backend loads
+ *  managed packages (JiuwenSwarm or Hyperbot). The job store owns this rather
+ *  than the settings pane: the pane may be closed by the time the import
+ *  finishes. */
 export function enableCreatedSkills(client: ApiClient, job: GitSkillImportJob): Promise<EnableOutcome> {
   const existing = enablePromises.get(job.id);
   if (existing) return existing;

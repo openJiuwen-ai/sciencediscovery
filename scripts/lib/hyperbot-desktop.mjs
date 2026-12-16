@@ -3,7 +3,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -48,6 +48,9 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
       SCIENCE_HYPERBOT_BINDING_FILE: bindingFile,
       SCIENCE_HYPERBOT_MODEL_GATEWAY_URL: `http://127.0.0.1:${publicPort}/internal/hyperbot-model`,
       SCIENCE_HYPERBOT_MODEL_ROUTE_VERSION: "1",
+      // The API writes per-skill switches here; the host extension reads it.
+      SCIENCE_AGENT_HYPERBOT_SKILLS_STATE: join(directory, "skills-state.json"),
+      SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT: resolve(directory, "..", "skills"),
       // Host executions select their model through the SD gateway.
       HYPERBOT_MODEL: "sciencediscovery-gateway",
       HYPERBOT_MODEL_URL: "http://127.0.0.1:1/v1",
@@ -81,6 +84,8 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
     SCIENCE_AGENT_HYPERBOT_URL: address,
     SCIENCE_AGENT_HYPERBOT_TOKEN: token,
     SCIENCE_AGENT_HYPERBOT_BOT_ID: botId,
+    SCIENCE_AGENT_HYPERBOT_SKILLS_STATE: join(directory, "skills-state.json"),
+    SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT: resolve(directory, "..", "skills"),
     HYPERBOT_HOME: home,
     HYPERBOT_PYTHON: python,
   })).finally(() => {

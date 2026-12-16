@@ -45,6 +45,14 @@ import { recoverHyperbotRuns } from "../agent-run/hyperbot-run-recovery.js";
 import { handleHyperbotModelGateway } from "../agent-run/hyperbot-model-gateway.js";
 import { handleHyperbotSearchGateway } from "./hyperbot-search.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, setJiuwenSwarmLanguage, setJiuwenSwarmSkillEnabled, setJiuwenSwarmSkillsEnabled } from "../agent-run/jiuwenswarm-skills.js";
+import {
+  HyperbotSkillNotFoundError,
+  hyperbotSkillsRoot,
+  hyperbotSkillsStatePath,
+  listHyperbotSkills,
+  setHyperbotSkillEnabled as setHyperbotSkillEnabledByName,
+  switchHyperbotSkills,
+} from "../agent-run/hyperbot-skills.js";
 import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-settings.js";
 import { drainRecordingWork } from "../agent-run/recording-wait.js";
 import { dirname, join, resolve } from "node:path";
@@ -1297,6 +1305,23 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // With the JiuwenSwarm backend its web search is configured from the web settings: pushed once the store has
   // loaded (a few tries, the adapter may still be starting) and again on every change.
   const jiuwenSwarm = jiuwenSwarmConfigFromEnv();
+  /** Hyperbot's own staged skill catalog and the switch state its host extension reads. */
+  const hyperbotSkillsOptions = () => {
+    const catalog = skillCatalog.list();
+    return {
+      catalogIds: new Set(catalog.map((skill) => skill.id)),
+      // Managed packages live in the catalog root; the Hyperbot extension
+      // stages them from the same directory through its dynamic skill source.
+      managedSkills: catalog.flatMap((skill) => (
+        skill.source === "managed" && skill.loadFailure === undefined
+          ? [{ id: skill.id, currentRevision: skill.currentRevision }]
+          : []
+      )),
+      managedSkillsRoot: join(config.dataDir, "skills"),
+      skillsRoot: hyperbotSkillsRoot(bundledSkillsRoot),
+      statePath: hyperbotSkillsStatePath(config.dataDir),
+    };
+  };
   store.setSkillSelectionAvailable(!jiuwenSwarm || jiuwenSwarm.skillSelection === "desktop");
   // The Web implementation can be the product's own even when JiuwenSwarm runs the loop. The Web pages read
   // `webBackend`; `backend` stays the executor signal that skills, specialists and the UI language follow.
@@ -2540,9 +2565,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 200, { applied: true, backend: "jiuwenswarm", language });
         return;
       }
-      // With the JiuwenSwarm backend, skills are JiuwenSwarm's: what it has installed, and one on/off switch per skill.
+      // Skills belong to the active backend: JiuwenSwarm's installed catalog,
+      // or the skills Hyperbot stages from its own root. Both expose one on/off
+      // switch per skill.
       if (url.pathname === "/api/jiuwenswarm/skills" && request.method === "GET") {
         if (!jiuwenSwarm) {
+          if (agentExecutor === "hyperbot") {
+            sendJson(response, 200, { backend: "hyperbot", skills: await listHyperbotSkills(hyperbotSkillsOptions()) });
+            return;
+          }
           sendJson(response, 200, { backend: "native", skills: [] });
           return;
         }
@@ -2560,7 +2591,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // because the by-name route below is one path segment wide and a skill may
       // itself be named `state`.
       if (url.pathname === "/api/jiuwenswarm/skills-batch" && request.method === "PUT") {
-        if (!jiuwenSwarm) throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
         const body = await readJson<{ enabled?: unknown; targets?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         if (!Array.isArray(body.targets) || body.targets.length > 1000) {
@@ -2590,41 +2621,52 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         });
         sendJson(response, 200, {
           enabled: body.enabled,
-          results: await switchJiuwenSwarmSkills({
-            bundledSkillIds: BUNDLED_SKILL_IDS,
-            config: jiuwenSwarm,
-            enabled: body.enabled,
-            resolveSkill: (id) => {
-              const snapshot = skillCatalog.resolve([id])[0];
-              // `resolve` throws its own `Skill not found: <id>`, so this only
-              // keeps the row's message named instead of a TypeError if a
-              // catalog ever answers an empty list. The throw stays inside the
-              // per-target try, which is what turns it into a result row.
-              if (!snapshot) throw new Error(`Skill not found: ${id}`);
-              return snapshot;
-            },
-            targets,
-          }),
+          results: jiuwenSwarm
+            ? await switchJiuwenSwarmSkills({
+              bundledSkillIds: BUNDLED_SKILL_IDS,
+              config: jiuwenSwarm,
+              enabled: body.enabled,
+              resolveSkill: (id) => {
+                const snapshot = skillCatalog.resolve([id])[0];
+                // `resolve` throws its own `Skill not found: <id>`, so this only
+                // keeps the row's message named instead of a TypeError if a
+                // catalog ever answers an empty list. The throw stays inside the
+                // per-target try, which is what turns it into a result row.
+                if (!snapshot) throw new Error(`Skill not found: ${id}`);
+                return snapshot;
+              },
+              targets,
+            })
+            : await switchHyperbotSkills({ ...hyperbotSkillsOptions(), enabled: body.enabled, targets }),
         });
         return;
       }
       const jiuwenSwarmSkillMatch = url.pathname.match(/^\/api\/jiuwenswarm\/skills\/([^/]+)$/);
       if (jiuwenSwarmSkillMatch && request.method === "PUT") {
-        if (!jiuwenSwarm) throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
         const body = await readJson<{ enabled?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         const name = decodePathParam(jiuwenSwarmSkillMatch[1]!, "name");
-        try {
-          await setJiuwenSwarmSkillEnabled(jiuwenSwarm, name, body.enabled);
-        } catch (error) {
-          throw new ApiStatusError(502, error instanceof Error ? error.message : String(error));
+        if (jiuwenSwarm) {
+          try {
+            await setJiuwenSwarmSkillEnabled(jiuwenSwarm, name, body.enabled);
+          } catch (error) {
+            throw new ApiStatusError(502, error instanceof Error ? error.message : String(error));
+          }
+        } else {
+          try {
+            await setHyperbotSkillEnabledByName({ ...hyperbotSkillsOptions(), enabled: body.enabled, name });
+          } catch (error) {
+            if (error instanceof HyperbotSkillNotFoundError) throw new ApiStatusError(404, error.message);
+            throw error;
+          }
         }
         sendJson(response, 200, { enabled: body.enabled, name });
         return;
       }
       const jiuwenSwarmSkillByIdMatch = url.pathname.match(/^\/api\/jiuwenswarm\/skills-by-id\/([^/]+)$/);
       if (jiuwenSwarmSkillByIdMatch && request.method === "PUT") {
-        if (!jiuwenSwarm) throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
         const body = await readJson<{ enabled?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         const skillId = decodePathParam(jiuwenSwarmSkillByIdMatch[1]!, "skillId");
@@ -2640,6 +2682,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           snapshot = resolved;
         } catch (error) {
           throw new ApiStatusError(404, error instanceof Error ? error.message : String(error));
+        }
+        if (!jiuwenSwarm) {
+          const skills = await listHyperbotSkills(hyperbotSkillsOptions());
+          const existing = skills.find((skill) => skill.skillId === skillId);
+          if (!existing) throw new ApiStatusError(404, `Skill not found: ${skillId}`);
+          await setHyperbotSkillEnabledByName({ ...hyperbotSkillsOptions(), enabled: body.enabled, name: existing.name });
+          sendJson(response, 200, { enabled: body.enabled, name: existing.name, skillId });
+          return;
         }
         let existingName: string | undefined;
         try {

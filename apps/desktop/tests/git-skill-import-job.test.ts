@@ -74,6 +74,20 @@ test("a native backend has no switches to turn on", async () => {
   assert.deepEqual(stub.calls.map((call) => call.path), ["/api/jiuwenswarm/skills"]);
 });
 
+test("a Hyperbot backend also switches on the packages the import created", async () => {
+  const stub = new StubClient()
+    .reply({ backend: "hyperbot", skills: [] })
+    .reply({});
+  await enableCreatedSkills(stub.asClient(), job([{ created: true, id: "new-skill" }], "job-hyperbot"));
+  assert.deepEqual(
+    stub.calls.map((call) => [call.path, call.init.method ?? "GET"]),
+    [
+      ["/api/jiuwenswarm/skills", "GET"],
+      ["/api/jiuwenswarm/skills-by-id/new-skill", "PUT"],
+    ],
+  );
+});
+
 test("an enable run that failed is reported and can be tried again", async () => {
   const stub = new StubClient()
     // First run: the runtime is unreachable.

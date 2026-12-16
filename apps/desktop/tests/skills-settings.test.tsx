@@ -492,3 +492,62 @@ test("a partial import that also left a package switched off still offers the en
     await act(async () => { view.unmount(); });
   } finally { dismissGitSkillImportJob(); }
 });
+
+test("Hyperbot lists its staged skills with working switches and marks unlisted packages", async () => {
+  const staged = {
+    ...skill, id: "evolve-design", name: "evolve-design", description: "Evolve a design.", source: "built-in" as const,
+  };
+  const managed = { ...skill, id: "review", name: "review", description: "Review a draft" };
+  const hyperbotSkill = {
+    name: "evolve-design", skillId: "evolve-design", enabled: true,
+    description: "Evolve a design.", source: "sciencediscovery",
+  };
+  const page = { backend: "hyperbot", skills: [hyperbotSkill] };
+  const stub = new StubClient().reply([staged, managed]).reply(page);
+  const view = await mount(stub.asClient());
+  try {
+    assert.deepEqual(switchValues(view), [true], "only the skill Hyperbot stages has a switch");
+    assert.ok(text(view).includes(TEXT.settings.skills.hyperbotUnsupported),
+      "a catalog package Hyperbot does not stage is not explained");
+    assert.ok(view.root.findAllByType("button").some((node) => node.children.includes(TEXT.settings.disableAll)),
+      "the bulk controls are hidden on Hyperbot");
+    stub.reply({}).reply([staged, managed]).reply({ backend: "hyperbot", skills: [{ ...hyperbotSkill, enabled: false }] });
+    await act(async () => { view.root.findAllByProps({ role: "switch" })[0]!.props.onClick(); });
+    const write = stub.calls.find((call) => call.path.includes("skills-by-id"));
+    assert.equal(write?.path, "/api/jiuwenswarm/skills-by-id/evolve-design");
+    assert.deepEqual(json(write!), { enabled: false });
+    assert.deepEqual(switchValues(view), [false]);
+  } finally { await act(async () => { view.unmount(); }); }
+});
+
+test("a package created under Hyperbot is switched on through Hyperbot's catalog", async () => {
+  const staged = {
+    ...skill, id: "evolve-design", name: "evolve-design", description: "Evolve a design.", source: "built-in" as const,
+  };
+  const hyperbotSkill = {
+    name: "evolve-design", skillId: "evolve-design", enabled: true,
+    description: "Evolve a design.", source: "sciencediscovery",
+  };
+  const page = { backend: "hyperbot", skills: [hyperbotSkill] };
+  const stub = new StubClient().reply([staged]).reply(page);
+  const view = await mount(stub.asClient());
+  try {
+    await openAuthoringForm(view);
+    const created = { ...hyperbotSkill, name: "review", skillId: "review", description: "Review a draft" };
+    stub.reply({ enabled: true, name: "review", skillId: "review" }).reply([staged, skill]).reply({
+      backend: "hyperbot",
+      skills: [hyperbotSkill, created],
+    });
+    await act(async () => {
+      const onSaved = view.root.findByType(SkillForm).props.onSaved;
+      assert.ok(typeof onSaved === "function");
+      await onSaved(detail);
+    });
+    const enable = stub.calls.find((call) => call.path === "/api/jiuwenswarm/skills-by-id/review");
+    assert.equal(enable?.init.method, "PUT");
+    assert.deepEqual(json(enable!), { enabled: true });
+    assert.equal(text(view).includes(TEXT.settings.skills.hyperbotUnsupported), false,
+      "a managed package Hyperbot loads was reported as unsupported");
+    assert.deepEqual(switchValues(view), [true, true]);
+  } finally { await act(async () => { view.unmount(); }); }
+});

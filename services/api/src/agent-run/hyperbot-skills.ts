@@ -1,0 +1,246 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { randomUUID } from "node:crypto";
+import type { Dirent } from "node:fs";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+
+import type { JiuwenSwarmSkill, JiuwenSwarmSkillSwitchResult, JiuwenSwarmSkillSwitchTarget } from "@sciencediscovery/schema";
+
+/** Format of the file the Hyperbot host extension reads on every skill catalog
+ *  lookup. Keep in step with `config/hyperbot/skill-switch-state.mjs`. */
+export const HYPERBOT_SKILL_SWITCH_STATE_VERSION = 1;
+
+/** Same name rule `stageNativeSkills` accepts for a staged directory. */
+const VALID_SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
+/** Hyperbot reads the catalog header through this fixed window. */
+const MAX_FRONTMATTER_BYTES = 2048;
+
+export class HyperbotSkillNotFoundError extends Error {
+  constructor(readonly skillName: string) {
+    super(`Skill not found: ${skillName}`);
+    this.name = "HyperbotSkillNotFoundError";
+  }
+}
+
+/** Where the shared on/off state lives. The Hyperbot host extension reads the
+ *  same file through `SCIENCE_AGENT_HYPERBOT_SKILLS_STATE`. */
+export function hyperbotSkillsStatePath(dataDir: string, env: NodeJS.ProcessEnv = process.env): string {
+  return env.SCIENCE_AGENT_HYPERBOT_SKILLS_STATE?.trim() || join(dataDir, "hyperbot", "skills-state.json");
+}
+
+/** The directory Hyperbot stages as its native skill catalog. */
+export function hyperbotSkillsRoot(repositoryRoot: string, env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.SCIENCE_AGENT_HYPERBOT_SKILLS_ROOT?.trim();
+  return configured ? resolve(configured) : join(repositoryRoot, "skills");
+}
+
+function frontmatterField(header: string, key: string): string {
+  const match = new RegExp(`^${key}:[ \\t]*(.+)$`, "m").exec(header);
+  return match?.[1]?.trim().replace(/^["']|["']$/g, "") ?? "";
+}
+
+/** The description Hyperbot's catalog accepts for a package, or undefined when
+ *  the header breaks Hyperbot's rules (missing/oversized frontmatter, a name
+ *  that differs from the directory, or an empty description). */
+function hyperbotSkillDescription(text: string, name: string): string | undefined {
+  const match = FRONTMATTER.exec(text);
+  if (!match || Buffer.byteLength(match[0], "utf8") > MAX_FRONTMATTER_BYTES) return undefined;
+  const header = match[1]!;
+  if (frontmatterField(header, "name") !== name) return undefined;
+  return frontmatterField(header, "description") || undefined;
+}
+
+/** Disabled skill names from the shared state file; missing or malformed means
+ *  every staged skill stays enabled. */
+export async function readHyperbotSkillSwitchState(statePath: string): Promise<Set<string>> {
+  let raw: string;
+  try {
+    raw = await readFile(statePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();
+    throw error;
+  }
+  try {
+    const parsed = JSON.parse(raw) as { disabled?: unknown; version?: unknown };
+    if (parsed.version !== HYPERBOT_SKILL_SWITCH_STATE_VERSION || !Array.isArray(parsed.disabled)
+      || parsed.disabled.some((name) => typeof name !== "string")) return new Set();
+    return new Set(parsed.disabled as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+let stateWriteQueue: Promise<unknown> = Promise.resolve();
+
+function serializeStateWrite<T>(task: () => Promise<T>): Promise<T> {
+  const next = stateWriteQueue.then(task, task);
+  stateWriteQueue = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+/** Apply one or more switches to the shared state file atomically. Writes are
+ *  serialized in this process so two concurrent requests cannot lose a change. */
+export async function setHyperbotSkillSwitches(
+  statePath: string,
+  updates: ReadonlyArray<{ enabled: boolean; name: string }>,
+): Promise<Set<string>> {
+  return serializeStateWrite(async () => {
+    const disabled = await readHyperbotSkillSwitchState(statePath);
+    for (const { enabled, name } of updates) {
+      if (enabled) disabled.delete(name);
+      else disabled.add(name);
+    }
+    await mkdir(dirname(statePath), { recursive: true });
+    const temporary = `${statePath}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, `${JSON.stringify({
+        version: HYPERBOT_SKILL_SWITCH_STATE_VERSION,
+        disabled: [...disabled].sort(),
+      }, null, 2)}\n`, { mode: 0o600 });
+      await rename(temporary, statePath);
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    return disabled;
+  });
+}
+
+export interface HyperbotManagedSkill {
+  currentRevision: number;
+  id: string;
+}
+
+export interface HyperbotSkillListOptions {
+  /** ScienceDiscovery catalog ids; a staged skill whose name is one of them is
+   *  reported as that catalog skill, so the settings page merges the row. */
+  catalogIds?: ReadonlySet<string>;
+  /** Managed packages the user created or imported into the skill catalog.
+   *  Hyperbot loads them through the same dynamic skill source as its bundled
+   *  skills, so they are listed and switched alongside them. */
+  managedSkills?: readonly HyperbotManagedSkill[];
+  /** The catalog root that holds `<id>/revisions/<revision>/package`. */
+  managedSkillsRoot?: string;
+  skillsRoot: string;
+  statePath: string;
+}
+
+/** The skills Hyperbot can actually load, bundled and managed, with their on/off state. */
+export async function listHyperbotSkills(options: HyperbotSkillListOptions): Promise<JiuwenSwarmSkill[]> {
+  const disabled = await readHyperbotSkillSwitchState(options.statePath);
+  let entries: Dirent[];
+  try {
+    entries = await readdir(options.skillsRoot, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") entries = [];
+    else throw error;
+  }
+  const names = entries
+    .filter((entry) => entry.isDirectory() && VALID_SKILL_NAME.test(entry.name))
+    .map((entry) => entry.name)
+    .sort((left, right) => left.localeCompare(right));
+  const skills: JiuwenSwarmSkill[] = [];
+  for (const name of names) {
+    let text: string;
+    try {
+      text = await readFile(join(options.skillsRoot, name, "SKILL.md"), "utf8");
+    } catch {
+      continue;
+    }
+    const description = hyperbotSkillDescription(text, name);
+    if (description === undefined) continue;
+    const catalogId = options.catalogIds?.has(name) === true;
+    skills.push({
+      name,
+      description,
+      enabled: !disabled.has(name),
+      source: catalogId ? "sciencediscovery" : "builtin",
+      ...(catalogId ? { skillId: name } : {}),
+    });
+  }
+  if (options.managedSkills?.length && options.managedSkillsRoot) {
+    const listed = new Set(skills.map((skill) => skill.name));
+    for (const managed of options.managedSkills) {
+      if (!VALID_SKILL_NAME.test(managed.id) || !Number.isInteger(managed.currentRevision)
+        || managed.currentRevision < 1 || listed.has(managed.id)) continue;
+      let text: string;
+      try {
+        text = await readFile(join(
+          options.managedSkillsRoot,
+          managed.id,
+          "revisions",
+          String(managed.currentRevision),
+          "package",
+          "SKILL.md",
+        ), "utf8");
+      } catch {
+        continue;
+      }
+      const description = hyperbotSkillDescription(text, managed.id);
+      if (description === undefined) continue;
+      skills.push({
+        name: managed.id,
+        description,
+        enabled: !disabled.has(managed.id),
+        source: "sciencediscovery",
+        skillId: managed.id,
+      });
+    }
+  }
+  return skills.sort((left, right) => left.name.localeCompare(right.name));
+}
+
+export async function setHyperbotSkillEnabled(options: HyperbotSkillListOptions & {
+  enabled: boolean;
+  name: string;
+}): Promise<void> {
+  const listed = await listHyperbotSkills(options);
+  if (!listed.some((skill) => skill.name === options.name)) throw new HyperbotSkillNotFoundError(options.name);
+  await setHyperbotSkillSwitches(options.statePath, [{ name: options.name, enabled: options.enabled }]);
+}
+
+/** Apply one state to many targets, reporting unknown targets per row so the
+ *  rest of a bulk action still lands. */
+export async function switchHyperbotSkills(options: HyperbotSkillListOptions & {
+  enabled: boolean;
+  targets: readonly JiuwenSwarmSkillSwitchTarget[];
+}): Promise<JiuwenSwarmSkillSwitchResult[]> {
+  const listed = await listHyperbotSkills(options);
+  const byName = new Map(listed.map((skill) => [skill.name, skill]));
+  const byId = new Map(listed.flatMap((skill) => skill.skillId === undefined ? [] : [[skill.skillId, skill] as const]));
+  const results: JiuwenSwarmSkillSwitchResult[] = options.targets.map((target) => ({
+    ...(target.name === undefined ? {} : { name: target.name }),
+    ...(target.skillId === undefined ? {} : { skillId: target.skillId }),
+    ok: true,
+  }));
+  const updates: string[] = [];
+  for (const [index, target] of options.targets.entries()) {
+    const skill = target.name !== undefined
+      ? byName.get(target.name)
+      : target.skillId !== undefined ? byId.get(target.skillId) : undefined;
+    if (skill) {
+      updates.push(skill.name);
+      continue;
+    }
+    const label = target.name ?? target.skillId ?? "";
+    results[index] = { ...results[index]!, ok: false, error: `Skill not found: ${label}` };
+  }
+  if (updates.length) {
+    await setHyperbotSkillSwitches(options.statePath, updates.map((name) => ({ name, enabled: options.enabled })));
+  }
+  return results;
+}
