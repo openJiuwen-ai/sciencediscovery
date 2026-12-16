@@ -51,6 +51,7 @@ async function stage(t: TestContext) {
   await put(previous, marker);
   for (const relative of [
     "scripts/start-stack.mjs", "scripts/jiuwenswarm.mjs", "scripts/lib/stack-platform.mjs",
+    "scripts/lib/stack-lockfile-mutex.mjs",
     "services/api/dist/server.js", "services/runner/dist/server.js", "services/paper/paper_worker.py", "extensions_config.json",
   ]) await put(join(repo, relative), "Input for the packaging preflight.");
   // [#2209] assemble-backend.mjs resolves the sidecar/package list from the
@@ -240,4 +241,19 @@ test("an existing but unusable Python executable reports the snapshot failure an
   assert.match(result.stderr, /jiuwenswarm\.mjs setup/u);
   assert.doesNotMatch(result.stdout, /deploying prod closure/u);
   await fixture.retained();
+});
+
+test("every scripts/lib module imported by the packaged stack launcher is staged by assemble-backend", async () => {
+  const launcher = await readFile(repositoryPath("scripts/start-stack.mjs"), "utf8");
+  const assembler = await readFile(repositoryPath("application/scripts/assemble-backend.mjs"), "utf8");
+  const imports = [...launcher.matchAll(/from\s+["']\.\/lib\/([^"']+)["']/gu)].map(m => m[1]);
+  assert.ok(imports.includes("stack-lockfile-mutex.mjs"), "the lock mutex import disappeared from the launcher");
+  for (const name of imports) {
+    // The staged backend resolves scripts/start-stack.mjs -> scripts/lib/<name>;
+    // a module missing from copySet crashes the packaged app at module load.
+    assert.ok(
+      assembler.includes(`src: join(repo, "scripts", "lib", "${name}")`),
+      `scripts/lib/${name} is imported by start-stack.mjs but not copied into the packaged backend`,
+    );
+  }
 });
