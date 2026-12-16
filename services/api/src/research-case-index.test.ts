@@ -34,6 +34,17 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 const entry = (scopeId: string, caseId: string, text: string, evidenceSignature = "sig") =>
   ({ scopeId, caseId, text, evidenceSignature });
 
+/**
+ * Put entries in the state a finished build leaves them.
+ *
+ * `put` now records work to do, which is what the lifecycle tests exercise. The
+ * tests below are about answering and isolation, so they start from a built
+ * index the way a completed build would leave it.
+ */
+async function built(index: FileCaseIndex, entries: ReturnType<typeof entry>[]): Promise<void> {
+  await index.rebuild(entries);
+}
+
 async function withRoot(run: (root: string) => Promise<void>) {
   const root = await mkdtemp(resolve(tmpdir(), "case-index-"));
   try {
@@ -47,9 +58,9 @@ test("an index answers within one scope and never across scopes", async () => {
   await withRoot(async (root) => {
     const index = new FileCaseIndex(root);
     // The same case id in two scopes: one import, two copies, one observation.
-    await index.put([entry("project:p1", "case-a", "清洗 deduplicate")]);
-    await index.put([entry("snapshot:op1", "case-a", "清洗 deduplicate")]);
-    await index.put([entry("snapshot:op2", "case-a", "完全不同")]);
+    await built(index, [entry("project:p1", "case-a", "清洗 deduplicate")]);
+    await built(index, [entry("snapshot:op1", "case-a", "清洗 deduplicate")]);
+    await built(index, [entry("snapshot:op2", "case-a", "完全不同")]);
 
     const first = await index.search({ scopeId: "project:p1", terms: ["清洗"], limit: 10 });
     assert.deepEqual(first.map((hit) => hit.caseId), ["case-a"]);
@@ -67,7 +78,7 @@ test("an index answers within one scope and never across scopes", async () => {
 test("hits keep the keyword path's ordering and report the terms that matched", async () => {
   await withRoot(async (root) => {
     const index = new FileCaseIndex(root);
-    await index.put([
+    await built(index, [
       entry("project:p1", "one", "清洗"),
       entry("project:p1", "two", "清洗 deduplicate"),
       entry("project:p1", "three", "unrelated"),
@@ -87,7 +98,7 @@ test("hits keep the keyword path's ordering and report the terms that matched", 
 test("an index survives a restart, and a rebuild replaces it rather than adding to it", async () => {
   await withRoot(async (root) => {
     const first = new FileCaseIndex(root);
-    await first.put([entry("project:p1", "kept", "清洗")]);
+    await built(first, [entry("project:p1", "kept", "清洗")]);
     // A fresh instance over the same root reads what the first one wrote.
     const reopened = new FileCaseIndex(root);
     const loaded = await reopened.search({ scopeId: "project:p1", terms: ["清洗"], limit: 5 });
@@ -106,7 +117,7 @@ test("an index survives a restart, and a rebuild replaces it rather than adding 
 test("a corrupt index file costs a rebuild, never the cases it described", async () => {
   await withRoot(async (root) => {
     const index = new FileCaseIndex(root);
-    await index.put([entry("project:p1", "case-a", "清洗")]);
+    await built(index, [entry("project:p1", "case-a", "清洗")]);
     // Corrupt every stored scope file behind the index's back.
     const dir = resolve(root, "case-index");
     for (const file of await readdir(dir)) await writeFile(resolve(dir, file), "{ not json");
@@ -181,21 +192,23 @@ test("a build that fails leaves a retryable entry with its reason", async () => 
 
     // The step that moves an entry to ready is where a real backend would embed
     // text or call a service; failing there must not lose the entry.
-    backend.mark = async (_scope, _case, state) => {
-      if (state === "ready") throw new Error("embedder unavailable");
-      return undefined;
+    const original = backend.mark.bind(backend);
+    let broken = true;
+    backend.mark = async (scopeId, caseId, state, error) => {
+      if (broken && state === "ready") throw new Error("embedder unavailable");
+      return original(scopeId, caseId, state, error);
     };
     const failedAttempt = await service.retry("project:p1");
     assert.equal(failedAttempt.unavailable, "embedder unavailable");
-    // The entry is still there, still not ready, so recall ignores it and a
+    // The entry is still there and still not ready, so recall ignores it and a
     // later retry can pick it up.
     const status = await service.scopeStatus("project:p1");
     assert.equal(status.counts.ready, 0);
     assert.equal(status.counts.pending + status.counts.building, 1);
 
     // With the fault gone the same entry reaches ready.
-    delete (backend as { mark?: unknown }).mark;
-    const recovered = await new CaseIndexService(backend).retry("project:p1");
+    broken = false;
+    const recovered = await service.retry("project:p1");
     assert.equal(recovered.failed, 0);
     assert.equal((await backend.scopeStatus("project:p1")).counts.ready, 1);
   });
@@ -210,3 +223,4 @@ test("status and retry answer a switched-off index without pretending it worked"
   assert.equal(retried.attempted, 0);
   assert.equal(retried.unavailable, "off");
 });
+
