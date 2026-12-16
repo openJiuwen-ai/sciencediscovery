@@ -181,17 +181,25 @@ frontmatter, and that every `references/` file a SKILL.md links exists and is no
 
 ### Updating the mathematics Skills when Stevin's prompts change
 
-1. Find what moved, without a model. In a Stevin checkout, for each Skill:
+1. Find what moved, without a model. In a Stevin checkout, for each Skill, name its
+   `source-prompts`; `--tool` takes one tool, so repeat it for each name in `source-tools`:
 
    ```bash
-   uv run python scripts/prompt-drift.py --since <commit> --until <new> <source-prompts…> --tool <source-tools…>
-   git diff <commit> <new> -- <source-files…>
+   uv run python scripts/prompt-drift.py --since <commit> --until <new> <source-prompts…> \
+     --tool <tool₁> --tool <tool₂> …
+   ```
+
+   Only `stevin-mathematics` records `source-tools` and `source-files`; for the other four Skills
+   the command has no `--tool`, and there is no `git diff`. For `stevin-mathematics`, also run:
+
+   ```bash
+   git diff <commit> <new> -- agents/workspace.md
    ```
 
    The script compares each prompt as Stevin's agents receive it and each tool as `tools/list`
-   lists it; it exits 0 when nothing named moved. When it exits 0 and the diff is empty, the
-   Skill's prose stays and only its `commit` moves (step 3). Otherwise read the diffs, and the
-   new prompts at that real commit where needed. Note the commit sha you read; never guess one.
+   lists it; it exits 0 when nothing named moved. When it exits 0 and the diff, where there is
+   one, is empty, the Skill's prose stays and only its `commit` moves (step 3). Otherwise read the
+   diffs, and the new prompts at that real commit where needed. Note the commit sha you read; never guess one.
 2. Rewrite the affected `SKILL.md` prose and its `references/` files, keeping the structure the
    review can check: the four derivation labels, the enumerated attacks, quote plus locator plus
    restatement plus second reading, and the machine-readable verdict.

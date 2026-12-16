@@ -11,7 +11,7 @@ Stevin's own MCP server, `stevin-mcp`, on a loopback address with its bearer tok
 | Configuration | `SCIENCE_AGENT_STEVIN_URL` (default `http://127.0.0.1:8620/mcp`) and `SCIENCE_AGENT_STEVIN_TOKEN`, in the API's environment |
 | Tool names | `mcp__stevin__<tool>`, for the sixteen tools below |
 | Finding a tool | `stevin_status`, `page_list` and `page_read` are preferred when a conversation is about Stevin, Lean or Mathlib; a tool not yet offered is found by name with `tool_search` (`select:mcp__stevin__row_request`) before its first call |
-| Permission | each tool is a connector permission of its own (`stevin:<tool>`); the person decides, once or as a standing grant |
+| Permission | each tool is a connector permission of its own (`stevin:<tool>`), except `row_request`, whose permission is per verb (`stevin:row_request.<verb>`): a standing grant for `formalise` does not cover `prove`; the person decides, once or as a standing grant |
 | Citable records | `page_read` and `row_read` return rows as database records; a row's id is `stevin:<board>/<page>/<ref>` |
 | Exports | a finished export lists its files as artifact candidates at `/files/<key>/<name>` on Stevin's origin; fetch them with `artifact_download` |
 | A stopped Stevin, a wrong token, a refusal | one sentence in the tool's error, to relay as it stands |

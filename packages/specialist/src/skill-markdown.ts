@@ -152,4 +152,19 @@ export function validateMathematicsSkillSource(bytes: Buffer, directoryName: str
   if (metadata.commit !== STEVIN_MATHEMATICS_SKILLS.commit) {
     throw new Error(`${directoryName}: metadata.commit must pin ${STEVIN_MATHEMATICS_SKILLS.commit}`);
   }
+  // The update procedure reads these lists to find what moved in Stevin
+  // without a model, so each must be a space-separated list of names.
+  const lists = [
+    ["source-prompts", /^[A-Z][A-Z0-9_]*$/u, true],
+    ["source-tools", /^[a-z][a-z0-9_]*$/u, false],
+    ["source-files", /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/u, false],
+  ] as const;
+  for (const [key, name, required] of lists) {
+    const value = metadata[key];
+    if (value === undefined && !required) continue;
+    const names = typeof value === "string" ? value.trim().split(/\s+/u).filter(Boolean) : [];
+    if (names.length === 0 || names.some((entry) => !name.test(entry) || entry.split("/").includes(".."))) {
+      throw new Error(`${directoryName}: metadata.${key} must be a space-separated list of names`);
+    }
+  }
 }

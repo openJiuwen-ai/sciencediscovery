@@ -55,6 +55,27 @@ test("the five mathematics Skills record their Stevin license and commit", async
     const metadata = frontmatter(bytes.toString("utf8")).metadata as Record<string, unknown>;
     assert.equal(metadata.commit, STEVIN_MATHEMATICS_SKILLS.commit, `${id}: the package pins the one recorded Stevin commit`);
     assert.equal(metadata.version, BUILT_IN_VERSIONS[id], `${id}: the package declares the version the registry serves`);
+    // Only the Skill that conducts a page restates Stevin's tools and its
+    // workspace notes; the four method Skills restate prompts alone.
+    const conducts = id === "stevin-mathematics";
+    assert.equal(typeof metadata["source-prompts"], "string", `${id}: records the prompts it restates`);
+    assert.equal(metadata["source-tools"] !== undefined, conducts, `${id}: source-tools only on stevin-mathematics`);
+    assert.equal(metadata["source-files"] !== undefined, conducts, `${id}: source-files only on stevin-mathematics`);
+  }
+});
+
+test("each Stevin prompt a method section restates is recorded on that Skill", async () => {
+  // A section that restates a prompt names it in the Skill's own
+  // source-prompts, so the drift check for that Skill sees it move.
+  const sections: ReadonlyArray<readonly [(typeof MATHEMATICS_SKILLS)[number], string, string]> = [
+    ["claim-testing", "## Testing whether two statements are the same", "EXPERIMENTER_SAME"],
+    ["verbatim-citation", "## Naming a theorem", "SENSE_CHECK_NAMED"],
+  ];
+  for (const [id, heading, prompt] of sections) {
+    const source = await readFile(new URL("SKILL.md", skillRoot(id)), "utf8");
+    assert.ok(source.includes(heading), `${id}: has the section ${heading}`);
+    const prompts = String((frontmatter(source).metadata as Record<string, unknown>)["source-prompts"]).split(/\s+/u);
+    assert.ok(prompts.includes(prompt), `${id}: source-prompts names ${prompt}`);
   }
 });
 
@@ -72,6 +93,17 @@ test("the pin rejects an unpinned, wrongly licensed or moved package", async () 
   assert.throws(() => validateMathematicsSkillSource(withPin(STEVIN_MATHEMATICS_SKILLS.commit, "MIT"), id), /license must be Apache-2\.0/u);
   assert.throws(() => validateMathematicsSkillSource(withPin(STEVIN_MATHEMATICS_SKILLS.commit, STEVIN_MATHEMATICS_SKILLS.license, "https://example.com/stevin"), id),
     /metadata\.source must be https:\/\/github\.com\/ThinkFlowLab\/stevin/u);
+  const withMetadata = (key: string, value: string | null) => {
+    const line = new RegExp(`^  ${key}: .*\\n`, "mu");
+    const text = line.test(source) ? source.replace(line, value === null ? "" : `  ${key}: ${value}\n`)
+      : source.replace(/^(  commit: .*\n)/mu, `$1  ${key}: ${value}\n`);
+    return Buffer.from(text);
+  };
+  assert.throws(() => validateMathematicsSkillSource(withMetadata("source-prompts", null), id), /metadata\.source-prompts must be/u);
+  assert.throws(() => validateMathematicsSkillSource(withMetadata("source-prompts", "attack"), id), /metadata\.source-prompts must be/u);
+  assert.throws(() => validateMathematicsSkillSource(withMetadata("source-tools", "page-read"), id), /metadata\.source-tools must be/u);
+  assert.throws(() => validateMathematicsSkillSource(withMetadata("source-files", "../agents/workspace.md"), id), /metadata\.source-files must be/u);
+  assert.doesNotThrow(() => validateMathematicsSkillSource(withMetadata("source-files", "agents/workspace.md"), id));
   // A package outside the pin is not asked for one.
   assert.doesNotThrow(() => validateMathematicsSkillSource(Buffer.from("---\nname: evolve-design\ndescription: x\n---\n"), "evolve-design"));
 });

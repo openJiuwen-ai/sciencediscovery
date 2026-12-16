@@ -213,15 +213,23 @@ POST      /api/skill-library-proposals/publish
 
 ### Stevin 提示词变更时如何更新数学 Skill
 
-1. 先不借助模型找出变化。在 Stevin 的代码目录中，对每个 Skill 执行：
+1. 先不借助模型找出变化。在 Stevin 的代码目录中，对每个 Skill 列出其 `source-prompts`；
+   `--tool` 每次只接受一个工具，因此对 `source-tools` 中的每个名称各写一次：
 
    ```bash
-   uv run python scripts/prompt-drift.py --since <commit> --until <new> <source-prompts…> --tool <source-tools…>
-   git diff <commit> <new> -- <source-files…>
+   uv run python scripts/prompt-drift.py --since <commit> --until <new> <source-prompts…> \
+     --tool <tool₁> --tool <tool₂> …
+   ```
+
+   只有 `stevin-mathematics` 记录了 `source-tools` 与 `source-files`；其余四个 Skill 的命令不带
+   `--tool`，也不需要 `git diff`。对 `stevin-mathematics` 还需执行：
+
+   ```bash
+   git diff <commit> <new> -- agents/workspace.md
    ```
 
    该脚本按 Stevin 的 agent 实际收到的形式比较每个提示词，按 `tools/list` 列出的形式比较每个工具；
-   所列内容都未变化时退出码为 0。退出码为 0 且 diff 为空时，Skill 正文不变，只改其 `commit`（第 3 步）。
+   所列内容都未变化时退出码为 0。退出码为 0 且 diff（如有）为空时，Skill 正文不变，只改其 `commit`（第 3 步）。
    否则阅读这些 diff，必要时在该真实 commit 上阅读新提示词。记下实际读取到的 commit sha，不要猜。
 2. 修改受影响的 `SKILL.md` 正文及其 `references/` 文件，并保留评审可核验的结构：四种推导标签、
    枚举的攻击顺序、引用与定位与复述与二次阅读，以及机器可读的裁定。

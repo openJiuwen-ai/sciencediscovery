@@ -6,7 +6,7 @@ metadata:
   version: 1.1.0
   source: https://github.com/ThinkFlowLab/stevin
   commit: f94c95504267c89103d7775022bd070d45231c1d
-  source-prompts: LIBRARIAN SENSE_CHECK SENSE_CHECK_NAMED EXPERIMENTER_SAME
+  source-prompts: LIBRARIAN SENSE_CHECK SENSE_CHECK_NAMED
 ---
 
 # Verbatim citation

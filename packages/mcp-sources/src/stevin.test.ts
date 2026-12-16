@@ -15,6 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 import { toolGraphSpec, type JsonValue, type McpRawResult } from "@sciencediscovery/schema";
 import { createBuiltinMcpSourceRegistry } from "./builtins.js";
@@ -318,4 +319,13 @@ test("the address is an MCP endpoint without credentials, and an invalid one lea
     delete process.env.SCIENCE_AGENT_STEVIN_URL;
   }
   assert.ok(createBuiltinMcpSourceRegistry().has("stevin"));
+});
+
+test("the stevin-mathematics Skill records exactly the tools this source offers", async () => {
+  // The Skill's source-tools is what its update procedure checks for drift;
+  // a tool added here and not there would change unseen.
+  const skill = await readFile(new URL("../../../skills/stevin-mathematics/SKILL.md", import.meta.url), "utf8");
+  const line = skill.match(/^  source-tools: (.+)$/mu);
+  assert.ok(line, "stevin-mathematics records source-tools");
+  assert.deepEqual(line[1]!.trim().split(/\s+/u).sort(), Object.keys(source.manifest.tools).sort());
 });
