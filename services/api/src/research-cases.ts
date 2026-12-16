@@ -200,7 +200,17 @@ export async function verifyResearchCase(store: SessionStore, cas: CasStore, ses
   // lookup here is an identity lookup rather than a scan of every case.
   const logicalName = "research-cases/" + caseId + ".json";
   const artifact = store.getArtifactByName(sessionId, logicalName);
-  if (!artifact || artifact.deletedAt) return { status: "unavailable", caseId, reason: "case not found in this scope" };
+  if (!artifact || artifact.deletedAt) {
+    // `getArtifactByName` already refuses a case from another restore operation,
+    // which would report "missing" for one that exists. Asking the Project
+    // without the scope filter is what keeps the two answers apart.
+    const elsewhere = store.listProjectArtifacts(session.projectId)
+      .find((candidate) => candidate.name === logicalName && !candidate.deletedAt);
+    if (elsewhere && !store.artifactSharesResearchScope(sessionId, elsewhere.createdInSessionId)) {
+      return { status: "out-of-scope", caseId, reason: "case belongs to another research scope" };
+    }
+    return { status: "unavailable", caseId, reason: "case not found in this scope" };
+  }
   if (artifact.originMeta?.kind !== RESEARCH_CASE_FORMAT) {
     return { status: "unavailable", caseId, reason: "artifact is not a research case" };
   }
