@@ -193,10 +193,9 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
           {selected.kind === "task" ?
             <InstallPackages key={selected.id} environment={selected} disabled={disabled}
               onInstall={async (manager, packages) => run(async () => {
-                const startedAt = Date.now();
                 try { await api.install(selected.id, { manager, packages }); }
                 catch (error) {
-                  const reason = await installFailureReason(api, selected.id, startedAt, packages);
+                  const reason = await installFailureReason(api, selected.id, undefined, packages);
                   const message = error instanceof Error ? error.message : String(error);
                   throw new Error(reason ? `${message} ${reason}` : message);
                 }
@@ -212,10 +211,10 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
             {external.external?.installAuthorized ? <InstallPackages key={selected.id} environment={external} disabled={disabled}
               managers={["pip"]} initialManager="pip"
               onInstall={async (_manager, packages) => run(async () => {
-                const startedAt = Date.now();
+                const previous = external.external?.installAudit?.at(-1);
                 try { await api.install(selected.id, { manager: "pip", packages }); }
                 catch (error) {
-                  const reason = await installFailureReason(api, selected.id, startedAt, packages);
+                  const reason = await installFailureReason(api, selected.id, previous, packages);
                   const message = error instanceof Error ? error.message : String(error);
                   throw new Error(reason ? `${message} ${reason}` : message);
                 }
@@ -245,21 +244,24 @@ export function installFailureDetail(error: string): string | undefined {
   return sanitized || undefined;
 }
 
+type InstallAuditMarker = { at: string; packages: string[] } | undefined;
+
 /** The failed install's audit reason, read after the API has re-synced the catalog. */
 async function installFailureReason(
   api: ReturnType<typeof runnerEnvironmentApi>,
   environmentId: string,
-  startedAt: number,
+  previous: InstallAuditMarker,
   packages: string[],
 ): Promise<string | undefined> {
   const environments = await api.list().catch(() => [] as Environment[]);
   const entry = environments.find(item => item.id === environmentId)?.external?.installAudit?.at(-1);
   if (!entry?.error) return undefined;
   // A failure before the package manager runs leaves the previous entry as the
-  // latest one; only a fresh entry (and one for the same packages) belongs to
-  // this attempt.
-  const at = Date.parse(entry.at);
-  if (!Number.isFinite(at) || at < startedAt - 1_000) return undefined;
+  // latest one. Compare with the pre-install snapshot instead of host clocks:
+  // a remote Runner's timestamp is written by another machine.
+  if (previous && entry.at === previous.at && entry.packages.join("\u0000") === previous.packages.join("\u0000")) {
+    return undefined;
+  }
   const requested = packages.map(value => value.trim()).filter(Boolean);
   if (requested.length && !requested.every(value => entry.packages.includes(value))) return undefined;
   return installFailureDetail(entry.error);
