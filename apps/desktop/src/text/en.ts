@@ -1042,8 +1042,19 @@ export const EN: Text = {
     autoContinuedStalled: "The automatic continuation also produced no result.",
     droppedEvents: (count: number) =>
       `${count} earlier ${count === 1 ? "event" : "events"} could not be replayed; the recoverable part is below.`,
-    unknownEvents: (count: number) =>
-      `Skipped ${count} ${count === 1 ? "event" : "events"} this version does not recognise.`,
+    unknownEventsSummary: (count: number, kinds?: number) => kinds !== undefined && kinds > 1
+      ? `This version skipped ${count} unsupported ${count === 1 ? "event" : "events"} (${kinds} types).`
+      : `This version skipped ${count} unsupported ${count === 1 ? "event" : "events"}.`,
+    unknownEventsGuidance: "This usually means the server is newer. Update the desktop app and try again; if the issue persists after updating, please send feedback.",
+    unknownEventsUnnamed: "(unnamed event)",
+    unknownEventsCheckUpdate: "Check for updates",
+    unknownEventsFeedback: "Send feedback",
+    unknownEventsDetails: "View event details",
+    unknownEventsFirstSeen: (sequence: number) => `first #${sequence}`,
+    unknownEventsLastSeen: (sequence: number) => `last #${sequence}`,
+    unknownEventsOtherEvents: (count: number) => `plus ${count} ${count === 1 ? "event" : "events"} of other types`,
+    unknownEventsFeedbackTitle: "This version skipped unsupported events",
+    unknownEventsFeedbackBody: "The UI reported that this version skipped unsupported events. If the issue persists after updating, please add details here.",
     /** Full access auto-approved a sandbox egress request without showing a
      *  card; the transcript still has to say what was opened. */
     sandboxNetworkAuthorized: ({ hosts, purpose, runner }: { hosts: string; purpose: string; runner: string }) =>

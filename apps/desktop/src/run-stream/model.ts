@@ -119,6 +119,16 @@ export type ModelInputObservation = {
   metrics: ModelInputMetrics;
 };
 
+/** One unrecognised run-stream event type, aggregated for the status strip. */
+export interface UnknownEventKind {
+  /** Normalized event type name, bounded so a malformed frame cannot bloat the UI. */
+  type: string;
+  count: number;
+  /** Stream sequence of the first and latest occurrence, when the frame carried one. */
+  firstSequence?: number;
+  lastSequence?: number;
+}
+
 /**
  * The live half of the transcript, rebuilt from the event stream.
  *
@@ -253,6 +263,8 @@ export interface RunStreamState {
   modelInputs: ModelInputObservation[];
   /** Events this version does not render, counted rather than swallowed. */
   unknownEvents: number;
+  /** Unrecognised events grouped by type, in first-seen order (bounded). */
+  unknownEventKinds: UnknownEventKind[];
 }
 
 export function emptyRunStream(): RunStreamState {
@@ -268,6 +280,7 @@ export function emptyRunStream(): RunStreamState {
     modelInputs: [],
     turns: [],
     unknownEvents: 0,
+    unknownEventKinds: [],
   };
 }
 

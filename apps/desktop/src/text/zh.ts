@@ -1062,7 +1062,19 @@ export const ZH = {
     /** #1583: the one automatic continuation also stopped on a preamble. */
     autoContinuedStalled: "自动继续一次后仍未产出结果",
     droppedEvents: (count: number) => `有 ${count} 条更早的事件未能重放，以下是可恢复的部分。`,
-    unknownEvents: (count: number) => `有 ${count} 个本版本不认识的事件被跳过。`,
+    unknownEventsSummary: (count: number, kinds?: number) => kinds !== undefined && kinds > 1
+      ? `当前版本跳过 ${count} 个不支持的事件（${kinds} 种类型）。`
+      : `当前版本跳过 ${count} 个不支持的事件。`,
+    unknownEventsGuidance: "这可能是因为服务端版本较新，请升级桌面端后重试；如果升级后仍未解决，请提交反馈。",
+    unknownEventsUnnamed: "未命名事件",
+    unknownEventsCheckUpdate: "检查更新",
+    unknownEventsFeedback: "提交反馈",
+    unknownEventsDetails: "查看事件详情",
+    unknownEventsFirstSeen: (sequence: number) => `首次 #${sequence}`,
+    unknownEventsLastSeen: (sequence: number) => `最近 #${sequence}`,
+    unknownEventsOtherEvents: (count: number) => `另有 ${count} 个其它类型的事件`,
+    unknownEventsFeedbackTitle: "当前版本跳过不支持的事件",
+    unknownEventsFeedbackBody: "界面提示“当前版本跳过不支持的事件”。如果升级后仍未解决，请在这里补充说明。",
     sandboxNetworkAuthorized: ({ hosts, purpose, runner }: { hosts: string; purpose: string; runner: string }) =>
       `完全访问已自动批准本次执行的沙箱网络访问（${runner}）：${hosts}。用途：${purpose}。范围：仅本次执行。`,
     autoApprovedCount: (count: number) => `自动审批已放行 ${count} 次`,

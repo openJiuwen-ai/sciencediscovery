@@ -69,6 +69,8 @@ import type { SettingsGroup } from "./SystemSettingsDialog.js";
 
 interface Props {
   onOpenConfigurationSettings?: (group: SettingsGroup) => void;
+  /** Open About and start its update check in one step. */
+  onAboutUpdateCheck?: () => void;
   onBranch?: (messageId: string) => void;
   onConfigurationChange?: (request: DesktopConfigurationRequest) => void;
   configurationReadOnly?: boolean;
@@ -437,6 +439,7 @@ function rememberScroll(id: string, offset: number, stick: boolean) {
  */
 export function Conversation({
   onOpenConfigurationSettings,
+  onAboutUpdateCheck,
   onBranch,
   onConfigurationChange,
   configurationReadOnly = false,
@@ -899,6 +902,7 @@ export function Conversation({
                   onPreviewArtifact={onPreviewArtifact}
                   onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
+                  onAboutUpdateCheck={onAboutUpdateCheck}
                   onOpenTool={onOpenTool}
                   onReferenceClick={referenceClick}
                   // The answer being replaced is the message whose chips the
@@ -932,6 +936,7 @@ export function Conversation({
                   onPreviewArtifact={onPreviewArtifact}
                   onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
+                  onAboutUpdateCheck={onAboutUpdateCheck}
                   onOpenTool={onOpenTool}
                   onReferenceClick={referenceClick}
                   run={replay.state}
@@ -960,6 +965,7 @@ export function Conversation({
             onPreviewArtifact={onPreviewArtifact}
             onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}
+            onAboutUpdateCheck={onAboutUpdateCheck}
             onOpenTool={onOpenTool}
             onReferenceClick={referenceClick}
             run={replay.state}
@@ -1002,6 +1008,7 @@ export function Conversation({
             onPreviewArtifact={onPreviewArtifact}
             onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}
+            onAboutUpdateCheck={onAboutUpdateCheck}
             onOpenTool={onOpenTool}
             onReferenceClick={referenceClick}
             run={visibleRun}

@@ -25,6 +25,7 @@ import type { Subagent } from "../src/api/types.js";
 import { emptyRunStream, type AssistantTurn, type RunStreamState } from "../src/run-stream/model.js";
 import { setLanguage } from "../src/text.js";
 import { AssistantTurns, WORKSPACE_LISTING_BOUND } from "../src/views/AssistantTurn.js";
+import { subscribeFeedbackOpen, type FeedbackSeed } from "../src/feedback/open.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -39,13 +40,15 @@ function turn(overrides: Partial<AssistantTurn> = {}): AssistantTurn {
 
 function render(
   run: Partial<RunStreamState>,
-  options: { onPublishArtifact?: (path: string, runId: string) => Promise<void> } = {},
+  options: { onAboutUpdateCheck?: () => void; onOpenSettings?: (group: string) => void; onPublishArtifact?: (path: string, runId: string) => Promise<void> } = {},
   usage?: React.ReactNode,
 ): string {
   return renderToStaticMarkup(
     <AssistantTurns
       client={client}
+      onAboutUpdateCheck={options.onAboutUpdateCheck}
       onDecide={() => Promise.resolve()}
+      onOpenSettings={options.onOpenSettings}
       onPublishArtifact={options.onPublishArtifact}
       run={{ ...emptyRunStream(), modelName: "m", runId: "r1", ...run }}
       sessionId="s1"
@@ -1235,5 +1238,147 @@ describe("Auto approvals are one summary line", () => {
     // The newline became a space, the command stopped at 120 characters and
     // the reason is still on the same row.
     assert.match(html, /运行本地代码 · ls y{117}…：The command only reads files/u);
+  });
+});
+
+describe("unknown run events explain themselves and offer a next step", () => {
+  const base = {
+    terminal: true,
+    turns: [turn({ responses: [{ content: "done", responseId: "a", settled: true, truncated: false }] })],
+  };
+  const onOpenSettings = () => undefined;
+
+  it("shows the upgrade guidance and keeps the types behind the details disclosure", () => {
+    const html = render({
+      ...base,
+      unknownEventKinds: [{ count: 1, firstSequence: 12, lastSequence: 12, type: "run.steered" }],
+      unknownEvents: 1,
+    }, { onOpenSettings });
+    assert.match(html, /class="run-failure unknown-events-card"/u);
+    assert.doesNotMatch(html, /class="status-strip unknown-events-strip"/u);
+    assert.match(html, /当前版本跳过 1 个不支持的事件。/u);
+    assert.match(html, /这可能是因为服务端版本较新，请升级桌面端后重试；如果升级后仍未解决，请提交反馈。/u);
+    assert.match(html, /<button[^>]*>检查更新<\/button>/u);
+    assert.match(html, /<button[^>]*>提交反馈<\/button>/u);
+    assert.match(html, /<summary>查看事件详情<\/summary>/u);
+    assert.match(html, /<code>run\.steered<\/code>/u);
+    assert.match(html, /× 1/u);
+    assert.match(html, /首次 #12/u);
+  });
+
+  it("summarizes multiple types and lists each count and span", () => {
+    const html = render({
+      ...base,
+      unknownEventKinds: [
+        { count: 2, firstSequence: 12, lastSequence: 18, type: "run.steered" },
+        { count: 1, firstSequence: 15, lastSequence: 15, type: "run.steer.applied" },
+      ],
+      unknownEvents: 3,
+    }, { onOpenSettings });
+    assert.match(html, /当前版本跳过 3 个不支持的事件（2 种类型）。/u);
+    assert.match(html, /run\.steered/u);
+    assert.match(html, /× 2/u);
+    assert.match(html, /首次 #12 · 最近 #18/u);
+    assert.match(html, /run\.steer\.applied/u);
+  });
+
+  it("renders the English copy after a language switch", () => {
+    setLanguage("en");
+    try {
+      const html = render({
+        ...base,
+        unknownEventKinds: [{ count: 1, type: "run.steered" }],
+        unknownEvents: 1,
+      }, { onOpenSettings });
+      assert.match(html, /This version skipped 1 unsupported event\./u);
+      assert.match(html, /This usually means the server is newer\./u);
+      assert.match(html, /Check for updates/u);
+      assert.match(html, /Send feedback/u);
+    } finally {
+      setLanguage("zh-CN");
+    }
+  });
+
+  it("opens About for updates and seeds the feedback dialog with the event summary", async () => {
+    const settings: string[] = [];
+    const seeds: Array<FeedbackSeed | undefined> = [];
+    const unsubscribe = subscribeFeedbackOpen((seed) => seeds.push(seed));
+    let view!: ReactTestRenderer;
+    try {
+      await act(async () => {
+        view = create(
+          <AssistantTurns
+            client={client}
+            onDecide={() => Promise.resolve()}
+            onOpenSettings={(group) => settings.push(group)}
+            run={{
+              ...emptyRunStream(),
+              ...base,
+              modelName: "m",
+              runId: "run-42",
+              unknownEventKinds: [{ count: 2, firstSequence: 12, lastSequence: 18, type: "run.steered" }],
+              unknownEvents: 2,
+            }}
+            sessionId="s1"
+          />,
+        );
+      });
+      const button = (label: string) =>
+        view.root.findAllByType("button").find((node) => node.children.includes(label));
+      await act(async () => { button("检查更新")!.props.onClick(); });
+      assert.deepEqual(settings, ["about"]);
+      await act(async () => { button("提交反馈")!.props.onClick(); });
+      assert.equal(seeds.length, 1);
+      assert.equal(seeds[0]?.kind, "bug");
+      assert.match(seeds[0]?.body ?? "", /当前版本跳过 2 个不支持的事件/u);
+      assert.match(seeds[0]?.diagnostics ?? "", /unknownEvents: 2/u);
+      assert.match(seeds[0]?.diagnostics ?? "", /runId: run-42/u);
+      assert.match(seeds[0]?.diagnostics ?? "", /run\.steered × 2 \(首次 #12 · 最近 #18\)/u);
+    } finally {
+      unsubscribe();
+      await act(async () => { view.unmount(); });
+    }
+  });
+
+  it("localizes unnamed events and accounts for entries beyond the type cap", () => {
+    const html = render({
+      ...base,
+      unknownEventKinds: [{ count: 1, type: "" }],
+      unknownEvents: 3,
+    }, { onOpenSettings });
+    assert.match(html, /<code>未命名事件<\/code>/u);
+    assert.match(html, /另有 2 个其它类型的事件/u);
+  });
+
+  it("starts About's update check directly when the callback is available", async () => {
+    const settings: string[] = [];
+    const checks: string[] = [];
+    let view!: ReactTestRenderer;
+    try {
+      await act(async () => {
+        view = create(
+          <AssistantTurns
+            client={client}
+            onAboutUpdateCheck={() => checks.push("check")}
+            onDecide={() => Promise.resolve()}
+            onOpenSettings={(group) => settings.push(group)}
+            run={{
+              ...emptyRunStream(),
+              ...base,
+              modelName: "m",
+              unknownEventKinds: [{ count: 1, type: "run.steered" }],
+              unknownEvents: 1,
+            }}
+            sessionId="s1"
+          />,
+        );
+      });
+      const update = view.root.findAllByType("button").find((node) => node.children.includes("检查更新"));
+      await act(async () => { update!.props.onClick(); });
+      assert.deepEqual(checks, ["check"]);
+      assert.deepEqual(settings, [], "the direct check path does not need the navigation fallback");
+    } finally {
+      await act(async () => { view.unmount(); });
+    }
   });
 });

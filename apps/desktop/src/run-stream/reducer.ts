@@ -19,6 +19,7 @@ import {
   type AssistantTurn,
   type AutoAuthorizedAction,
   type RunStreamState,
+  type UnknownEventKind,
   isTerminalRunStatus,
   mergeText,
   turnFor,
@@ -85,6 +86,50 @@ const DEFERRED_EVENT_TYPES: ReadonlySet<string> = new Set([
  *    make the reconnect ask for the same bytes twice.
  */
 const STREAMED_ELSEWHERE: ReadonlySet<string> = new Set(["tool.output"]);
+
+/** Keep the per-type summary bounded; older clients can at most send a few
+ *  unknown types, but a malformed or version-skewed stream must not grow the
+ *  transcript's state without limit. */
+const MAX_UNKNOWN_EVENT_KINDS = 32;
+const MAX_UNKNOWN_EVENT_TYPE_LENGTH = 80;
+
+function unknownEventType(event: RunStreamEvent): string {
+  const raw = (event as { type?: unknown }).type;
+  const text = typeof raw === "string" ? raw.trim() : "";
+  // Keep the placeholder language-neutral in state; the transcript maps an
+  // empty type to its localized "unnamed event" label.
+  return text ? text.slice(0, MAX_UNKNOWN_EVENT_TYPE_LENGTH) : "";
+}
+
+function recordUnknownEvent(state: RunStreamState, type: string, sequence?: number): RunStreamState {
+  const kinds = state.unknownEventKinds ?? [];
+  const index = kinds.findIndex((kind) => kind.type === type);
+  if (index >= 0) {
+    const current = kinds[index]!;
+    const updated: UnknownEventKind = {
+      ...current,
+      count: current.count + 1,
+      ...(sequence === undefined ? {} : {
+        firstSequence: current.firstSequence ?? sequence,
+        lastSequence: sequence,
+      }),
+    };
+    const nextKinds = kinds.slice();
+    nextKinds[index] = updated;
+    return { ...state, unknownEvents: state.unknownEvents + 1, unknownEventKinds: nextKinds };
+  }
+  if (kinds.length >= MAX_UNKNOWN_EVENT_KINDS) {
+    // The UI derives how many events beyond the cap exist from the total, so
+    // the state stays bounded without losing the count.
+    return { ...state, unknownEvents: state.unknownEvents + 1 };
+  }
+  const added: UnknownEventKind = {
+    type,
+    count: 1,
+    ...(sequence === undefined ? {} : { firstSequence: sequence, lastSequence: sequence }),
+  };
+  return { ...state, unknownEvents: state.unknownEvents + 1, unknownEventKinds: [...kinds, added] };
+}
 
 /**
  * Fold one stream event into the live transcript.
@@ -362,7 +407,7 @@ export function reduceRunStream(
 
     default:
       if (DEFERRED_EVENT_TYPES.has(event.type) || STREAMED_ELSEWHERE.has(event.type)) return advanced;
-      return { ...advanced, unknownEvents: advanced.unknownEvents + 1 };
+      return recordUnknownEvent(advanced, unknownEventType(event), sequence);
   }
 }
 
