@@ -12,16 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
 import type { ApiClient } from "../api/client.js";
 import { readToolOutput } from "../api/stream.js";
 import type { SessionRunBlockedReason, ToolTrace } from "../api/types.js";
 import { formatToolInput, parseToolResultSections, type ToolDetail } from "../app/tool-io.js";
+import { ToolCardStore, toolCardStateKey } from "../app/tool-card-state.js";
 import { TEXT } from "../text.js";
 import { localizeToolDiagnostics } from "../tool-diagnostics.js";
 import { collapseHint } from "./collapse-hint.js";
 import { ToolIoBlock } from "./ToolIoBlock.js";
+import { useToolCardStore } from "./ToolCardState.js";
 
 function statusLabel(trace: ToolTrace): string {
   let args = trace.args;
@@ -58,7 +60,10 @@ function statusLabel(trace: ToolTrace): string {
  * when it was opened is read a second time once it completes. A failed read is
  * remembered too, deliberately: the placeholder then says the result is
  * unavailable rather than retrying against a server that is already
- * misbehaving on every toggle, and reopening the session starts clean.
+ * misbehaving on every toggle, and reopening the session starts clean. That
+ * memory is shared with the replay a finished run hands its cards to, so a run
+ * settling right after a tool call neither collapses the card nor loses the
+ * final read it already started.
  */
 export function ToolCard({
   authorized,
@@ -83,34 +88,33 @@ export function ToolCard({
   sessionId?: string;
   trace: ToolTrace;
 }) {
-  const [open, setOpen] = useState(false);
-  const [fetched, setFetched] = useState<string>();
-  const [loaded, setLoaded] = useState<string>();
-  const [unreadable, setUnreadable] = useState(false);
-
+  const sharedStore = useToolCardStore();
+  const fallbackStore = useRef<ToolCardStore | undefined>(undefined);
+  if (fallbackStore.current === undefined) fallbackStore.current = new ToolCardStore();
   const streamId = trace.outputStream;
+  const scopedKey = sharedStore === undefined
+    ? undefined
+    : toolCardStateKey(sessionId, runId, trace.id, streamId);
+  const store = scopedKey === undefined ? fallbackStore.current : sharedStore!;
+  const stateKey = scopedKey ?? "local";
+  const state = useSyncExternalStore(
+    useCallback((listener) => store.subscribe(stateKey, listener), [stateKey, store]),
+    () => store.getState(stateKey),
+    () => store.getState(stateKey),
+  );
+  const { fetched, loaded, open, unreadable } = state;
+
   useEffect(() => {
-    if (!open || trace.output !== undefined || streamId === undefined) return;
+    if (!open) {
+      store.deactivate(stateKey);
+      return;
+    }
+    if (trace.output !== undefined || streamId === undefined) return;
     if (runId === undefined || sessionId === undefined) return;
     const key = `${streamId}:${trace.status}`;
     if (loaded === key) return;
-    let cancelled = false;
-    void readToolOutput(client, sessionId, runId, streamId)
-      .then((text) => {
-        if (cancelled) return;
-        setFetched(text);
-        setLoaded(key);
-        setUnreadable(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setLoaded(key);
-        setUnreadable(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, loaded, open, runId, sessionId, streamId, trace.output, trace.status]);
+    store.beginRead(stateKey, key, () => readToolOutput(client, sessionId, runId, streamId));
+  }, [client, loaded, open, runId, sessionId, stateKey, store, streamId, trace.output, trace.status]);
 
   const inputText = formatToolInput(trace);
   const label = statusLabel(trace);
@@ -150,7 +154,7 @@ export function ToolCard({
   return (
     <details
       className={`msg-collapse tool-card is-${trace.status}`}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
+      onToggle={(event) => store.setOpen(stateKey, event.currentTarget.open)}
       open={open}
     >
       <summary>
