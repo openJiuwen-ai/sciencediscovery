@@ -119,6 +119,7 @@ test("a snapshot scope is read-only, shares nothing with the source, and a copy 
     // that environment (`restore-1` below), so the two keep separate scopes ...
     const importedHits = await recallCases(store, cas, snapshot.id, { query: "" });
     assert.equal(importedHits.total, 0);
+    console.log("DEBUG snapshot", importedHits, researchScopeId(store, snapshot.id));
     assert.equal(researchScopeId(store, snapshot.id), "snapshot:import-1");
     // ... and the snapshot cannot append to either.
     await assert.rejects(saveResearchCase(store, cas, snapshot.id, caseInput(imported.versionId), "t2"));
