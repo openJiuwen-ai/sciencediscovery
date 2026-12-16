@@ -341,21 +341,40 @@ had to ask for, and a Package dispatch is the hand-run that puts a fixed build i
 place of a night's bad one.
 
 Release is the third caller and never touches that table. A **Release** dispatch
-with `push-to-gitcode` set publishes the version the gate built into a release
-tagged with that version, named `v<version> Release Note`, with assets named
+with `push-to-gitcode` set, and every version tag push, publish the version the
+gate built into a release tagged with that version, named
+`v<version> Release Note`, with assets named
 `ScienceDiscovery-<version>-<platform>`; the uploader proves every artifact
 records that one version before it renames anything, and the job only runs after
-the gate and the external ST both passed. A version tag push publishes nothing to
-gitcode.com by itself — both switches start off and only a dispatch can turn
-them on.
+the gate and the external ST both passed. On a dispatch, `push-to-gitcode` starts
+off and must be ticked; a version tag push turns it on by itself. A dispatch
+never creates or edits the GitHub Release Note: only a version tag push creates
+the GitHub draft Release and its note.
 
 A Nightly signs its macOS DMG on the schedule and on a dispatch that sets
 `sign-macos`; a Release dispatch signs when `sign-macos` is set (the L5 gate
 builds the installer for both, so the signed chain is one input away). Only an
 ad-hoc signed DMG publishes as `-mac-arm64-unsigned.dmg`, so the download table
-never shows an unsigned build under the signed name. Queue
+never shows an unsigned build under the signed name. A version tag push does not
+sign: signing stays a dispatch input. Queue
 success merges automatically,
 without Environment approval or a final approval job.
+
+A Nightly that mirrored, and a Release run with `push-to-gitcode` on (a version
+tag push, or a dispatch that ticked it), then archive the same four packages to
+Huawei Cloud OBS through `publish-obs.yml` —
+`daily/<date>/` and `release/<version>/`, each file under the name the release
+itself publishes plus a `.sha256` sidecar — and point the release notes at OBS:
+every row of the Daily Builds table on gitcode.com and GitHub whose package is
+readable from OBS, and the four-row download table of a version's note. On a
+version tag push that note is the GitHub draft Release created by `publish`, so
+both hosts are updated; a dispatch passes no GitHub tag and updates only the
+GitCode note. A link is written only after an anonymous HEAD answered 200 for
+it, so a
+date that is not in OBS keeps its GitCode link; `.ci/obs-backfill.mjs` copies the
+dates already published so the whole table can move. OBS is never pruned by CI.
+Repository settings are in
+[.ci/README.md](.ci/README.md#obs-archive-repository-setup).
 
 The `policy` job also enforces one content rule, and it is the only thing that
 can fail a pull request before L1: a change to `application/package.json`'s

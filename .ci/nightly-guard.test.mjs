@@ -201,9 +201,19 @@ test('the guard uses actions:read with the workflow token and no new secret', ()
   assert.match(guardJob, /outputs:\n      run: \$\{\{ steps\.check\.outputs\.run \}\}/);
   assert.doesNotMatch(guardJob, /\$\{\{ secrets\.|secrets: inherit/);
   // The only broad credential is the existing reusable workflow's inherit; the
-  // GitCode upload is handed the one token it needs, by name, and nothing else.
+  // GitCode upload is handed the one token it needs and the OBS archive the one
+  // key it needs, each by name, and nothing else.
   const withoutInherit = nightly.replace('    secrets: inherit\n', '');
-  assert.doesNotMatch(withoutInherit.replace(/^ {6}GITCODE_TOKEN: \$\{\{ secrets\.GITCODE_TOKEN \}\}$/m, ''),
+  const handed = [...withoutInherit.matchAll(/^ {6}([A-Z_]+): \$\{\{ secrets\.([A-Z_]+) \}\}$/gm)]
+    .map(([, key, secret]) => `${key}=${secret}`);
+  assert.deepEqual(handed.sort(), [
+    // once for the GitCode upload, once for the OBS archive that edits its note
+    'GITCODE_TOKEN=GITCODE_TOKEN',
+    'GITCODE_TOKEN=GITCODE_TOKEN',
+    'OBS_ACCESS_KEY_ID=OBS_ACCESS_KEY_ID',
+    'OBS_SECRET_ACCESS_KEY=OBS_SECRET_ACCESS_KEY',
+  ]);
+  assert.doesNotMatch(withoutInherit.replace(/^ {6}[A-Z_]+: \$\{\{ secrets\.[A-Z_]+ \}\}$/gm, ''),
     /\$\{\{ secrets\./);
 });
 
@@ -219,7 +229,8 @@ test('stamp, gate, external ST and report obey the nightly guard', () => {
   assert.match(gate, /profile: daily/);
   assert.match(gate, /release-version: \$\{\{ needs\.stamp\.outputs\.version \}\}/);
   assert.match(external, /needs: \[guard, stamp\]\n    if: needs\.guard\.outputs\.run == 'true'/);
-  assert.match(report, /needs: \[guard, stamp, gate, st-external, publish-gitcode\]\n    if: always\(\) && needs\.guard\.outputs\.run == 'true'/);
+  assert.match(report, /needs: \[guard, stamp, gate, st-external, publish-gitcode, publish-obs\]\n    if: always\(\) && needs\.guard\.outputs\.run == 'true'/);
+  assert.match(report, /OBS_RESULT: \$\{\{ needs\.publish-obs\.result \}\}/);
   assert.match(report, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
 });
 
@@ -253,6 +264,27 @@ test('the GitCode upload runs on the schedule, on request, and behind the gate',
   // signed it), so the value has to be an expression over the run's decision.
   assert.match(publish, /macos-dmg-unsigned: \$\{\{ needs\.stamp\.outputs\.sign_macos != 'true' \}\}/,
     "the DMG name must follow the run's signing decision, not a constant");
+});
+
+test('the OBS archive runs after the GitCode upload, and points the daily table at OBS', () => {
+  // OBS is an archive, not a second download page with a switch of its own: a
+  // night that mirrored is a night that archives, and a night that did not
+  // mirror has no rows for this build to repoint. The GitCode upload is what
+  // writes the night's rows, so the archive has to follow it, not race it.
+  const obs = jobBlock(nightly, 'publish-obs');
+  assert.match(obs, /needs: \[guard, stamp, gate, st-external, publish-gitcode\]\n/);
+  assert.match(obs, /if: \$\{\{ needs\.stamp\.outputs\.publish == 'true' && needs\.guard\.outputs\.run == 'true' && needs\.gate\.result == 'success' && needs\.st-external\.result == 'success' && needs\.publish-gitcode\.result == 'success' \}\}/);
+  assert.match(obs, /uses: \.\/\.github\/workflows\/publish-obs\.yml/);
+  // The same label and the same DMG name the GitCode upload used: the archive
+  // holds the release's own names, and a night that did not sign says so.
+  assert.match(obs, /kind: daily\n/);
+  assert.match(obs, /build-label: \$\{\{ needs\.stamp\.outputs\.date \}\}/);
+  assert.match(obs, /gitcode-tag: daily\n/);
+  assert.match(obs, /github-tag: daily\n/);
+  assert.match(obs, /require-unified-version: false/);
+  assert.match(obs, /macos-dmg-unsigned: \$\{\{ needs\.stamp\.outputs\.sign_macos != 'true' \}\}/);
+  // Editing the body of the `daily` release on GitHub is the only write.
+  assert.match(obs, /permissions:\n(?:      #.*\n)*      contents: write/);
 });
 
 test('the macOS signing choice is on for the schedule, off for a dispatch, and reaches the build', () => {
