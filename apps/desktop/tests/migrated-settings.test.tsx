@@ -829,19 +829,29 @@ test("a failed external install shows the package manager reason in the red erro
     currentRevisionId: "external-rev-1",
     external: {
       architecture: "arm64", inputPath: "/tmp/sd-ext-venv", installAuthorized: true,
-      installAudit: [{ after: [], at: new Date(Date.now() + 1_000).toISOString(), before: [{ name: "numpy", version: "2.0.0" }], error: failure, packages: ["missing==9.9.9"] }],
+      installAudit: [{ after: [], at: "2026-01-01T00:00:00Z", before: [{ name: "numpy", version: "2.0.0" }], error: "ERROR: No matching distribution found for previous==1.0.0", packages: ["previous==1.0.0"] }],
       interpreterPath: "/tmp/sd-ext-venv/bin/python", platform: "macos", prefixPath: "/tmp/sd-ext-venv",
       provenanceId: "provenance", pythonVersion: "3.12.15",
       validation: { checkedAt: "", packages: [{ name: "numpy", version: "2.0.0" }], status: "valid" },
     },
     kind: "external",
   };
+  let attempted = false;
+  const current = (): Environment => attempted ? {
+    ...external,
+    external: {
+      ...external.external!,
+      installAudit: [...external.external!.installAudit!, {
+        after: [], at: "2026-01-01T00:00:05Z", before: [{ name: "numpy", version: "2.0.0" }], error: failure, packages: ["missing==9.9.9"],
+      }],
+    },
+  } : external;
   const client = new Client(call => {
     if (call.path === "/api/runners") return [];
     if (call.path.endsWith("environment-setup")) return setup;
     if (call.path.endsWith("environment-revisions")) return [];
-    if (call.path.endsWith("/install")) throw new Error("The package installation failed.");
-    if (call.path.endsWith("/environments")) return [external];
+    if (call.path.endsWith("/install")) { attempted = true; throw new Error("The package installation failed."); }
+    if (call.path.endsWith("/environments")) return [current()];
     throw new Error(`Unexpected ${call.path}`);
   });
   const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
