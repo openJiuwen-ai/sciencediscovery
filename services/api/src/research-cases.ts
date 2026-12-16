@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 import type { CasStore } from "@sciencediscovery/cas";
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { ScientificArtifact, ScientificArtifactVersion } from "@sciencediscovery/schema";
 import type { AgentTool } from "@sciencediscovery/tools";
 import { Type } from "typebox";
@@ -106,16 +108,12 @@ export async function saveResearchCase(store: SessionStore, cas: CasStore, sessi
   };
   const content = await cas.put(JSON.stringify(record, null, 2));
   const logicalName = "research-cases/" + content.hash + ".json";
-  // A case is immutable for as long as the evidence it names resolves to the same
-  // bytes. A Session that moved between scopes (an ordinary Session that later
-  // became an imported snapshot) resolves the same version numbers against
-  // different local objects, so the pinned evidence — not the local version IDs —
-  // is what makes a repeated save a no-op instead of a 409.
+  // A retry names the same immutable publication, including its original evidence identities.
   const existing = store.getArtifactByName(sessionId, logicalName);
   if (existing) {
     const latest = store.listArtifactVersions(sessionId, existing.id).at(-1);
     if (existing.originMeta?.kind === RESEARCH_CASE_FORMAT && latest?.content.hash === content.hash
-      && latest.sessionId === sessionId && await pinsSameEvidence(store, cas, sessionId, latest, sources)) {
+      && latest.sessionId === sessionId && isDeepStrictEqual(latest.inputArtifactVersionIds, ids)) {
       return { artifact: existing, version: latest };
     }
     throw new SessionStoreHttpError("Research case name is already in use", 409);
@@ -124,18 +122,6 @@ export async function saveResearchCase(store: SessionStore, cas: CasStore, sessi
     content, logicalName, description: goal, kind: "json", mediaType: "application/json",
     origin: "server_generated", originMeta: { kind: RESEARCH_CASE_FORMAT }, inputArtifactVersionIds: ids, sessionId, turnId,
   });
-}
-
-/** Whether the record already published at `latest` still names these exact bytes. */
-async function pinsSameEvidence(store: SessionStore, cas: CasStore, sessionId: string, latest: ScientificArtifactVersion,
-  sources: Array<{ version: number; sha256: string }>): Promise<boolean> {
-  if (latest.inputArtifactVersionIds.length !== sources.length) return false;
-  for (const [index, source] of sources.entries()) {
-    const { evidence } = readEvidence(store, sessionId, latest.inputArtifactVersionIds[index]!);
-    if (!evidence || evidence.version !== source.version || evidence.sha256 !== source.sha256
-      || await cas.storedSize(evidence.sha256) !== evidence.size) return false;
-  }
-  return true;
 }
 
 async function readCase(store: SessionStore, cas: CasStore, sessionId: string, version: ScientificArtifactVersion) {
@@ -153,11 +139,31 @@ async function readCase(store: SessionStore, cas: CasStore, sessionId: string, v
   }
   const { goal, action, outcome, conditions, limitations } = record;
   return { caseId: version.content.hash, artifactId: version.artifactId, versionId: version.id,
-    sessionId: version.sessionId, goal, action, outcome, conditions, limitations, evidence };
+    sessionId: version.sessionId, goal, action, outcome, conditions, limitations,
+    // Auxiliary comparison only: two cases may cite the same bytes and still be
+    // separate records, so this never merges or keys them.
+    evidenceSignature: evidenceSignature(evidence), evidence };
 }
 
 function normalize(text: string) {
   return text.normalize("NFKC").trim().toLowerCase();
+}
+
+/**
+ * A digest of the evidence a case pins, for comparing two cases without treating
+ * them as one.
+ *
+ * Two cases citing the same bytes may still reach different conclusions under
+ * different conditions, so this is never a merge key or an index key: it only
+ * answers "did these two observations rest on the same evidence". Version numbers
+ * are part of it because a re-published series with the same bytes is the same
+ * evidence only at the same version.
+ */
+export function evidenceSignature(evidence: ReadonlyArray<{ version: number; sha256: string }>): string {
+  const canonical = evidence
+    .map(({ version, sha256 }) => ({ version, sha256 }))
+    .toSorted((left, right) => left.version - right.version || left.sha256.localeCompare(right.sha256));
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
 /**

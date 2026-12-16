@@ -30,7 +30,7 @@ import { resolve } from "node:path";
 import { CasStore } from "@sciencediscovery/cas";
 import type { ResearchSnapshot, ScientificArtifact } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { recallCases, researchScopeId, saveResearchCase } from "./research-cases.js";
+import { evidenceSignature, recallCases, researchScopeId, saveResearchCase } from "./research-cases.js";
 import { SessionStore } from "./store.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -211,6 +211,13 @@ test("two copies of one import keep separate identities and never read each othe
     }
     assert.notEqual(a.caseId, b.caseId);
 
+    // Re-submitting the same observation inside a copy is a new publication, not a
+    // retry: the record the copy carries names the source environment, so it is a
+    // different artifact name and the case name is already taken here.
+    await assert.rejects(saveResearchCase(store, cas, b.sessionId, caseInput(b.versionId)), /already in use/);
+    // The copy still serves exactly the record its restore wrote.
+    assert.equal((await recallCases(store, cas, b.sessionId, { query: "清洗" })).total, 1);
+
     // A new observation is recorded in the copy that made it only.
     const changed = await publish(context, b.sessionId, "value\n6");
     const savedChanged = await saveResearchCase(store, cas, b.sessionId, { ...caseInput(changed.versionId), goal: "清洗差异" });
@@ -260,6 +267,61 @@ test("a refusal names its reason without confirming a version outside the scope"
   } finally {
     // The CAS pool writes in the background, so a copy started before its writes
     // settle would race the removal below.
+    await settle(context);
+    context.store.close();
+    await rm(context.root, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Identity across the three moves a case can make.
+ *
+ * Import and continuation rewrite the dependency edges, never the record: the
+ * case keeps one `caseId` and each environment resolves the evidence to its own
+ * local version. Re-submitting the same observation in a copy is a second act —
+ * it collides with the record the restore already published — and must stay
+ * distinguishable from both.
+ */
+test("an imported and a copied case keep one caseId while re-submitting is a separate act", async () => {
+  const context = await fixture();
+  try {
+    const { store, cas, project } = context;
+    const source = await store.createSession(project.id, "source", {}, {}, { allowUnconfiguredModel: true });
+    const evidence = await publish(context, source.id, "value\n7");
+    const saved = await saveResearchCase(store, cas, source.id, caseInput(evidence.versionId));
+
+    // Import: the same record, its own local version.
+    const snapshot = await store.createSession(project.id, "snapshot", {}, {}, { allowUnconfiguredModel: true });
+    const imported = await restoreCase(context, snapshot.id, "import-1", "imported_snapshot", "value\n7");
+    const importedHit = (await recallCases(store, cas, snapshot.id, { query: "清洗" })).hits[0]!;
+    assert.equal(importedHit.caseId, imported.caseId);
+    assert.equal(importedHit.evidence[0]!.versionId, imported.versionId);
+    assert.notEqual(importedHit.evidence[0]!.versionId, evidence.versionId);
+
+    // Continuation: same again, under a different operation.
+    const copy = await store.createSession(project.id, "copy", {}, {}, { allowUnconfiguredModel: true });
+    const copied = await restoreCase(context, copy.id, "restore-1", "research_copy", "value\n7");
+    const copiedHit = (await recallCases(store, cas, copy.id, { query: "清洗" })).hits[0]!;
+    assert.equal(copiedHit.caseId, copied.caseId);
+    assert.equal(copiedHit.evidence[0]!.versionId, copied.versionId);
+    assert.notEqual(copiedHit.evidence[0]!.versionId, imported.versionId);
+
+    // Every environment names the same bytes, which is what a cross-scope
+    // comparison uses once the caseId is scoped.
+    assert.equal(importedHit.evidence[0]!.sha256, evidence.sha256);
+    assert.equal(copiedHit.evidence[0]!.sha256, evidence.sha256);
+    assert.equal(evidenceSignature(importedHit.evidence), evidenceSignature(copiedHit.evidence));
+
+    // Re-submitting in the copy collides with the record the restore already
+    // published; it does not silently become a second identity.
+    await assert.rejects(saveResearchCase(store, cas, copy.id, caseInput(copied.versionId)), /already in use/);
+    assert.equal((await recallCases(store, cas, copy.id, { query: "" })).total, 1);
+
+    // The source keeps its own record and its own evidence.
+    const sourceHit = (await recallCases(store, cas, source.id, { query: "清洗" })).hits[0]!;
+    assert.equal(sourceHit.caseId, saved.version.content.hash);
+    assert.equal(sourceHit.evidence[0]!.versionId, evidence.versionId);
+  } finally {
     await settle(context);
     context.store.close();
     await rm(context.root, { recursive: true, force: true });
