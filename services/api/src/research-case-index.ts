@@ -1,0 +1,343 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+
+/**
+ * The switchable index behind research-case recall (T04).
+ *
+ * Recall has two independent paths. Keyword scoring runs inside `recallCases`
+ * against the case records themselves and needs nothing from this module, so it
+ * keeps working whatever happens here. This module adds a second, optional path:
+ * a per-scope index that can answer "which cases mention this" without reading
+ * every record, and whose absence is a degradation rather than an outage.
+ *
+ * Three rules follow from that, and the whole design is shaped by them:
+ *
+ * 1. **The index is derived data.** Every entry can be rebuilt from the cases.
+ *    Deleting an index never deletes a case, and a case saved while the backend
+ *    is down is still saved, exported and restorable.
+ * 2. **State is per (scope, case), never global.** Two copies of one import hold
+ *    the same `caseId` in different scopes, and one may be ready while the other
+ *    is failing. T09 reads this state by that pair.
+ * 3. **Nothing here decides access.** An entry says a case may exist; the caller
+ *    still resolves the evidence through the store, which re-checks the scope.
+ */
+
+import { createHash } from "node:crypto";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+
+import { apiLog } from "./logging.js";
+
+/** A case index status is per scope and case; see the table in the docs. */
+export type CaseIndexState = "pending" | "building" | "ready" | "failed";
+
+export type CaseIndexEntry = {
+  scopeId: string;
+  caseId: string;
+  /** The digest from `evidenceSignature`: comparison only, never a key. */
+  evidenceSignature: string;
+  state: CaseIndexState;
+  /** Normalized text the term index was built from, kept for debugging a hit. */
+  text?: string;
+  /** Why the last build failed; cleared by a successful one. */
+  error?: string;
+  updatedAt: string;
+};
+
+/** What a recall asks for. Every field is already scope-resolved by the caller. */
+export type CaseIndexCandidate = {
+  scopeId: string;
+  caseId: string;
+  /** The searchable text of the case record, as the keyword path would build it. */
+  text: string;
+  evidenceSignature: string;
+};
+
+export type CaseIndexQuery = {
+  scopeId: string;
+  terms: readonly string[];
+  limit: number;
+};
+
+/** One hit: the identity plus the terms it matched, so a caller can rank and explain. */
+export type CaseIndexHit = { caseId: string; matches: string[] };
+
+export type CaseIndexStats = {
+  /** False when the operator switched the index off, or it could not start. */
+  enabled: boolean;
+  /** Counts across every scope, for the status surface T09 builds. */
+  states: Record<CaseIndexState, number>;
+  scopes: number;
+  /** Why the index is unavailable, when it is. */
+  unavailable?: string;
+};
+
+/**
+ * The index contract. A backend may be the on-disk term index below, or a remote
+ * service; callers only ever see this shape, which is what lets the Protea
+ * adapter arrive later without touching recall.
+ */
+export interface CaseIndexBackend {
+  put(entries: readonly CaseIndexCandidate[]): Promise<void>;
+  remove(scopeId: string, caseIds?: readonly string[]): Promise<void>;
+  search(query: CaseIndexQuery): Promise<CaseIndexHit[]>;
+  state(scopeId: string, caseId: string): Promise<CaseIndexState | undefined>;
+  states(scopeId: string): Promise<Array<{ caseId: string; state: CaseIndexState }>>;
+  stats(): Promise<CaseIndexStats>;
+  rebuild(entries: readonly CaseIndexCandidate[]): Promise<void>;
+}
+
+const STATE_FILE = "case-index.json";
+
+function scopeFileName(scopeId: string): string {
+  // The scope id already carries a prefix and an opaque id; hashing it keeps a
+  // project or operation name with path characters off the filesystem entirely.
+  return createHash("sha256").update(scopeId).digest("hex").slice(0, 32);
+}
+
+/**
+ * An on-disk term index: one file per scope, rewritten atomically.
+ *
+ * The data set is small by design — a project's cases, not its artifacts — so a
+ * whole-file rewrite avoids a dependency and keeps rebuilds trivially correct.
+ * If measurements later show a bottleneck, this is the class to replace, not the
+ * recall path above it.
+ */
+export class FileCaseIndex implements CaseIndexBackend {
+  readonly #root: string;
+  readonly #entries = new Map<string, Map<string, CaseIndexEntry>>();
+  readonly #loaded = new Set<string>();
+  #writeChain: Promise<void> = Promise.resolve();
+
+  constructor(root: string) {
+    this.#root = resolve(root, "case-index");
+  }
+
+  async put(entries: readonly CaseIndexCandidate[]): Promise<void> {
+    const now = new Date().toISOString();
+    for (const entry of entries) {
+      const scope = this.#scope(entry.scopeId);
+      scope.set(entry.caseId, { scopeId: entry.scopeId, caseId: entry.caseId,
+        evidenceSignature: entry.evidenceSignature, state: "ready", text: entry.text, updatedAt: now });
+    }
+    await this.#flush([...new Set(entries.map((entry) => entry.scopeId))]);
+  }
+
+  async remove(scopeId: string, caseIds?: readonly string[]): Promise<void> {
+    if (!caseIds) {
+      this.#entries.delete(scopeId);
+      this.#loaded.delete(scopeId);
+      await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
+      return;
+    }
+    const scope = this.#scope(scopeId);
+    for (const caseId of caseIds) scope.delete(caseId);
+    await this.#flush([scopeId]);
+  }
+
+  async search(query: CaseIndexQuery): Promise<CaseIndexHit[]> {
+    const scope = this.#scope(query.scopeId);
+    const terms = [...new Set(query.terms)];
+    const hits: CaseIndexHit[] = [];
+    for (const entry of scope.values()) {
+      if (entry.state !== "ready") continue;
+      const text = entry.text ?? "";
+      const matches = terms.filter((term) => text.includes(term));
+      // An empty query lists what the scope holds, which is what the keyword path
+      // does too; a non-empty one must match at least once to be a hit.
+      if (terms.length && !matches.length) continue;
+      hits.push({ caseId: entry.caseId, matches });
+    }
+    // Same ordering rule as the keyword path: more distinct terms first, then a
+    // stable identity so paging does not reshuffle equal hits.
+    hits.sort((left, right) => right.matches.length - left.matches.length || left.caseId.localeCompare(right.caseId));
+    return hits.slice(0, query.limit);
+  }
+
+  async state(scopeId: string, caseId: string): Promise<CaseIndexState | undefined> {
+    return this.#scope(scopeId).get(caseId)?.state;
+  }
+
+  async states(scopeId: string): Promise<Array<{ caseId: string; state: CaseIndexState }>> {
+    return [...this.#scope(scopeId).values()]
+      .map(({ caseId, state }) => ({ caseId, state }))
+      .sort((left, right) => left.caseId.localeCompare(right.caseId));
+  }
+
+  async stats(): Promise<CaseIndexStats> {
+    const states: Record<CaseIndexState, number> = { pending: 0, building: 0, ready: 0, failed: 0 };
+    let scopes = 0;
+    for (const scopeId of await this.#scopeIds()) {
+      scopes++;
+      for (const entry of this.#scope(scopeId).values()) states[entry.state]++;
+    }
+    return { enabled: true, states, scopes };
+  }
+
+  async rebuild(entries: readonly CaseIndexCandidate[]): Promise<void> {
+    const byScope = new Map<string, CaseIndexCandidate[]>();
+    for (const entry of entries) byScope.set(entry.scopeId, [...(byScope.get(entry.scopeId) ?? []), entry]);
+    const now = new Date().toISOString();
+    for (const [scopeId, scopeEntries] of byScope) {
+      const scope = new Map<string, CaseIndexEntry>();
+      for (const entry of scopeEntries) {
+        scope.set(entry.caseId, { scopeId, caseId: entry.caseId, evidenceSignature: entry.evidenceSignature,
+          state: "ready", text: entry.text, updatedAt: now });
+      }
+      this.#entries.set(scopeId, scope);
+      this.#loaded.add(scopeId);
+    }
+    await this.#flush([...byScope.keys()]);
+  }
+
+  #scope(scopeId: string): Map<string, CaseIndexEntry> {
+    const cached = this.#entries.get(scopeId);
+    if (cached) return cached;
+    const loaded = new Map<string, CaseIndexEntry>();
+    this.#entries.set(scopeId, loaded);
+    // Loading is lazy because a Session only ever reads its own scope. A cold
+    // read returns an empty scope for one turn; the next read has the contents.
+    if (!this.#loaded.has(scopeId)) {
+      this.#loaded.add(scopeId);
+      void this.#load(scopeId, loaded);
+    }
+    return loaded;
+  }
+
+  async #load(scopeId: string, into: Map<string, CaseIndexEntry>): Promise<void> {
+    try {
+      const raw = await readFile(resolve(this.#root, `${scopeFileName(scopeId)}.json`), "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      for (const entry of parsed as CaseIndexEntry[]) {
+        if (typeof entry?.caseId === "string" && entry.scopeId === scopeId) into.set(entry.caseId, entry);
+      }
+    } catch (error) {
+      // A missing file is a scope that was never indexed; anything else is
+      // reported and treated the same way, because recall has a keyword path.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        apiLog.warn("case_index_load_failed", { scopeId, error: (error as Error).message });
+      }
+    }
+  }
+
+  async #scopeIds(): Promise<string[]> {
+    try {
+      return (await readdir(this.#root)).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5));
+    } catch {
+      return [];
+    }
+  }
+
+  #flush(scopeIds: readonly string[]): Promise<void> {
+    // Serialize writes so two saves in one turn cannot interleave a rename.
+    const next = this.#writeChain.then(async () => {
+      await mkdir(this.#root, { recursive: true });
+      for (const scopeId of scopeIds) {
+        const scope = this.#entries.get(scopeId);
+        if (!scope) continue;
+        const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
+        const temporary = `${target}.${process.pid}.tmp`;
+        await writeFile(temporary, JSON.stringify([...scope.values()]));
+        await rename(temporary, target);
+      }
+    });
+    this.#writeChain = next.catch((error: unknown) => {
+      apiLog.warn("case_index_write_failed", { error: (error as Error).message });
+    });
+    return this.#writeChain;
+  }
+}
+
+/** An index that is switched off: every call is a no-op, every query is empty. */
+export class DisabledCaseIndex implements CaseIndexBackend {
+  readonly reason: string;
+
+  constructor(reason: string) {
+    this.reason = reason;
+  }
+
+  async put(): Promise<void> {}
+  async remove(): Promise<void> {}
+  async search(): Promise<CaseIndexHit[]> { return []; }
+  async state(): Promise<CaseIndexState | undefined> { return undefined; }
+  async states(): Promise<Array<{ caseId: string; state: CaseIndexState }>> { return []; }
+  async stats(): Promise<CaseIndexStats> {
+    return { enabled: false, states: { pending: 0, building: 0, ready: 0, failed: 0 }, scopes: 0, unavailable: this.reason };
+  }
+  async rebuild(): Promise<void> {}
+}
+
+/**
+ * The index as recall uses it: failures never propagate into a request.
+ *
+ * A case must remain saveable when the index backend is down, and a recall must
+ * still answer from keywords. So every call here catches, records a failure
+ * state where it can, and reports the degradation through `stats()`.
+ */
+export class CaseIndexService {
+  readonly backend: CaseIndexBackend;
+  #unavailable?: string;
+
+  constructor(backend: CaseIndexBackend) {
+    this.backend = backend;
+  }
+
+  get enabled(): boolean {
+    return !(this.backend instanceof DisabledCaseIndex);
+  }
+
+  /** Why recall fell back to keywords, if it did. */
+  get unavailable(): string | undefined {
+    return this.#unavailable ?? (this.backend instanceof DisabledCaseIndex ? this.backend.reason : undefined);
+  }
+
+  async index(entries: readonly CaseIndexCandidate[]): Promise<void> {
+    if (!entries.length) return;
+    try {
+      await this.backend.put(entries);
+      this.#unavailable = undefined;
+    } catch (error) {
+      this.#degrade(error);
+    }
+  }
+
+  async forget(scopeId: string, caseIds?: readonly string[]): Promise<void> {
+    try {
+      await this.backend.remove(scopeId, caseIds);
+    } catch (error) {
+      this.#degrade(error);
+    }
+  }
+
+  /** Hits, or an empty list when the index is off or broken. Never throws. */
+  async search(query: CaseIndexQuery): Promise<CaseIndexHit[] | undefined> {
+    if (!this.enabled) return undefined;
+    try {
+      const hits = await this.backend.search(query);
+      this.#unavailable = undefined;
+      return hits;
+    } catch (error) {
+      this.#degrade(error);
+      return undefined;
+    }
+  }
+
+  async stats(): Promise<CaseIndexStats> {
+    try {
+      const stats = await this.backend.stats();
+      return this.#unavailable ? { ...stats, unavailable: this.#unavailable } : stats;
+    } catch (error) {
+      this.#degrade(error);
+      return { enabled: this.enabled, states: { pending: 0, building: 0, ready: 0, failed: 0 }, scopes: 0,
+        unavailable: this.#unavailable };
+    }
+  }
+
+  #degrade(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    if (this.#unavailable === message) return;
+    this.#unavailable = message;
+    apiLog.warn("case_index_degraded", { error: message });
+  }
+}

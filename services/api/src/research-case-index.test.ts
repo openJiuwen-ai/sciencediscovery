@@ -1,0 +1,154 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * T04: the switchable index.
+ *
+ * Two properties carry the design and both are asserted here. The index is
+ * derived data — dropping a scope, corrupting a file, or switching the service
+ * off must never lose a case — and it is scoped — two scopes holding the same
+ * caseId must not answer for each other.
+ */
+
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "./research-case-index.js";
+
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+
+const entry = (scopeId: string, caseId: string, text: string, evidenceSignature = "sig") =>
+  ({ scopeId, caseId, text, evidenceSignature });
+
+async function withRoot(run: (root: string) => Promise<void>) {
+  const root = await mkdtemp(resolve(tmpdir(), "case-index-"));
+  try {
+    await run(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test("an index answers within one scope and never across scopes", async () => {
+  await withRoot(async (root) => {
+    const index = new FileCaseIndex(root);
+    // The same case id in two scopes: one import, two copies, one observation.
+    await index.put([entry("project:p1", "case-a", "清洗 deduplicate")]);
+    await index.put([entry("snapshot:op1", "case-a", "清洗 deduplicate")]);
+    await index.put([entry("snapshot:op2", "case-a", "完全不同")]);
+
+    const first = await index.search({ scopeId: "project:p1", terms: ["清洗"], limit: 10 });
+    assert.deepEqual(first.map((hit) => hit.caseId), ["case-a"]);
+    const other = await index.search({ scopeId: "snapshot:op2", terms: ["清洗"], limit: 10 });
+    assert.deepEqual(other, [], "a scope must not be answered from another scope's entry");
+    assert.deepEqual(await index.search({ scopeId: "snapshot:nothing", terms: ["清洗"], limit: 10 }), []);
+
+    // Removing one scope leaves the others alone.
+    await index.remove("snapshot:op1");
+    assert.deepEqual(await index.search({ scopeId: "snapshot:op1", terms: ["清洗"], limit: 10 }), []);
+    assert.equal((await index.search({ scopeId: "project:p1", terms: ["清洗"], limit: 10 })).length, 1);
+  });
+});
+
+test("hits keep the keyword path's ordering and report the terms that matched", async () => {
+  await withRoot(async (root) => {
+    const index = new FileCaseIndex(root);
+    await index.put([
+      entry("project:p1", "one", "清洗"),
+      entry("project:p1", "two", "清洗 deduplicate"),
+      entry("project:p1", "three", "unrelated"),
+    ]);
+    const hits = await index.search({ scopeId: "project:p1", terms: ["清洗", "deduplicate"], limit: 5 });
+    assert.deepEqual(hits, [
+      { caseId: "two", matches: ["清洗", "deduplicate"] },
+      { caseId: "one", matches: ["清洗"] },
+    ]);
+    // An empty query lists the scope rather than matching nothing.
+    assert.equal((await index.search({ scopeId: "project:p1", terms: [], limit: 5 })).length, 3);
+    // The page is bounded.
+    assert.equal((await index.search({ scopeId: "project:p1", terms: [], limit: 2 })).length, 2);
+  });
+});
+
+test("an index survives a restart, and a rebuild replaces it rather than adding to it", async () => {
+  await withRoot(async (root) => {
+    const first = new FileCaseIndex(root);
+    await first.put([entry("project:p1", "kept", "清洗")]);
+    // A fresh instance over the same root reads what the first one wrote.
+    const reopened = new FileCaseIndex(root);
+    const loaded = await reopened.search({ scopeId: "project:p1", terms: ["清洗"], limit: 5 });
+    assert.deepEqual(loaded.map((hit) => hit.caseId), ["kept"]);
+
+    // Rebuilding from the cases is the only supported way back, so it must clear
+    // what an older build left behind.
+    await reopened.rebuild([entry("project:p1", "rebuilt", "清洗")]);
+    assert.deepEqual((await reopened.search({ scopeId: "project:p1", terms: ["清洗"], limit: 5 }))
+      .map((hit) => hit.caseId), ["rebuilt"]);
+    assert.equal(await reopened.state("project:p1", "kept"), undefined);
+    assert.equal(await reopened.state("project:p1", "rebuilt"), "ready");
+  });
+});
+
+test("a corrupt index file costs a rebuild, never the cases it described", async () => {
+  await withRoot(async (root) => {
+    const index = new FileCaseIndex(root);
+    await index.put([entry("project:p1", "case-a", "清洗")]);
+    // Corrupt every stored scope file behind the index's back.
+    const dir = resolve(root, "case-index");
+    for (const file of await readdir(dir)) await writeFile(resolve(dir, file), "{ not json");
+
+    const reopened = new FileCaseIndex(root);
+    assert.deepEqual(await reopened.search({ scopeId: "project:p1", terms: ["清洗"], limit: 5 }), []);
+    // And it recovers by rebuilding rather than staying broken.
+    await reopened.rebuild([entry("project:p1", "case-a", "清洗")]);
+    assert.equal(await reopened.state("project:p1", "case-a"), "ready");
+  });
+});
+
+test("a switched-off index reports why and answers nothing, without failing a caller", async () => {
+  const service = new CaseIndexService(new DisabledCaseIndex("switched off"));
+  assert.equal(service.enabled, false);
+  assert.equal(await service.search({ scopeId: "project:p1", terms: ["清洗"], limit: 5 }), undefined);
+  assert.equal(service.unavailable, "switched off");
+  const stats = await service.stats();
+  assert.equal(stats.enabled, false);
+  assert.equal(stats.unavailable, "switched off");
+  // Writes are accepted and dropped, so a caller needs no branch of its own.
+  await service.index([entry("project:p1", "case-a", "清洗")]);
+  await service.forget("project:p1");
+});
+
+test("a backend that throws degrades the service instead of failing the request", async () => {
+  const broken = new FileCaseIndex("unused");
+  // Every write and read fails, as a full disk or a revoked mount would.
+  broken.put = async () => { throw new Error("disk full"); };
+  broken.search = async () => { throw new Error("disk full"); };
+  broken.stats = async () => { throw new Error("disk full"); };
+  const service = new CaseIndexService(broken);
+
+  await service.index([entry("project:p1", "case-a", "清洗")]);
+  assert.equal(service.unavailable, "disk full");
+  // Recall treats this as "no narrowing", which falls back to reading the cases.
+  assert.equal(await service.search({ scopeId: "project:p1", terms: ["清洗"], limit: 5 }), undefined);
+  const stats = await service.stats();
+  assert.equal(stats.unavailable, "disk full");
+
+  // Once the backend answers again the degradation clears.
+  broken.put = async () => {};
+  await service.index([entry("project:p1", "case-a", "清洗")]);
+  assert.equal(service.unavailable, undefined);
+});

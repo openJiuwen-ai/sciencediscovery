@@ -31,6 +31,7 @@ import { CasStore } from "@sciencediscovery/cas";
 import type { ResearchSnapshot, ScientificArtifact } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { evidenceSignature, recallCases, researchScopeId, saveResearchCase } from "./research-cases.js";
+import { CaseIndexService, FileCaseIndex } from "./research-case-index.js";
 import { SessionStore } from "./store.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -330,6 +331,51 @@ test("an imported and a copied case keep one caseId while re-submitting is a sep
     const sourceHit = (await recallCases(store, cas, source.id, { query: "清洗" })).hits[0]!;
     assert.equal(sourceHit.caseId, saved.version.content.hash);
     assert.equal(sourceHit.evidence[0]!.versionId, evidence.versionId);
+  } finally {
+    await settle(context);
+    context.store.close();
+    await rm(context.root, { recursive: true, force: true });
+  }
+});
+
+test("the index narrows recall and its absence never hides a case", async () => {
+  const context = await fixture();
+  try {
+    const { store, cas, project } = context;
+    const source = await store.createSession(project.id, "source", {}, {}, { allowUnconfiguredModel: true });
+    const evidence = await publish(context, source.id, "value\n8");
+    const saved = await saveResearchCase(store, cas, source.id, caseInput(evidence.versionId));
+    const scopeId = researchScopeId(store, source.id)!;
+
+    // A second case the query must not return.
+    const other = await publish(context, source.id, "value\n9");
+    await saveResearchCase(store, cas, source.id, { ...caseInput(other.versionId), goal: "无关主题" });
+
+    // With the index populated, the narrowing pass runs and agrees with keywords.
+    const index = new CaseIndexService(new FileCaseIndex(context.root));
+    await index.index([{ scopeId, caseId: saved.version.content.hash,
+      evidenceSignature: "sig", text: "清洗\ndeduplicate" }]);
+    const narrowed = await recallCases(store, cas, source.id, { query: "清洗" }, index);
+    assert.deepEqual(narrowed.hits.map((hit: { caseId: string }) => hit.caseId), [saved.version.content.hash]);
+    assert.equal(narrowed.degraded, undefined);
+
+    // An empty index is not an empty answer: recall still reads the cases, so a
+    // case saved before the index existed is found.
+    const empty = new CaseIndexService(new FileCaseIndex(resolve(context.root, "cold")));
+    const cold = await recallCases(store, cas, source.id, { query: "清洗" }, empty);
+    assert.equal(cold.total, 1);
+
+    // A switched-off index is the same as no index at all.
+    const off = new CaseIndexService(new DisabledCaseIndex("off"));
+    assert.equal((await recallCases(store, cas, source.id, { query: "清洗" }, off)).total, 1);
+
+    // An index entry can never widen access: it names a case in another Project.
+    const elsewhere = await store.createProject("elsewhere");
+    const foreign = await store.createSession(elsewhere.id, "foreign", {}, {}, { allowUnconfiguredModel: true });
+    const leaking = new CaseIndexService(new FileCaseIndex(resolve(context.root, "leak")));
+    await leaking.index([{ scopeId: researchScopeId(store, foreign.id)!, caseId: saved.version.content.hash,
+      evidenceSignature: "sig", text: "清洗" }]);
+    assert.equal((await recallCases(store, cas, foreign.id, { query: "清洗" }, leaking)).total, 0);
   } finally {
     await settle(context);
     context.store.close();
