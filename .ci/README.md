@@ -309,6 +309,56 @@ gh workflow run package.yml --ref <branch> -f package-platform=all
 gh workflow run package.yml --ref <branch> -f package-platform=macos-signed
 ```
 
+### OBS archive: repository setup
+
+`publish-obs.yml` archives the four packages of a nightly build and of a version
+to Huawei Cloud OBS, and points the release notes at them. It runs after
+`publish-gitcode.yml` in Nightly, so it runs on the nights that mirror, and after
+`publish-gitcode` in Release, so it runs on a version tag push or a dispatch that
+ticked `push-to-gitcode`. On a tag push it waits for `publish` and updates both
+the GitHub draft Release Note and the GitCode note; a dispatch updates only the
+GitCode note and never creates or edits the GitHub Release Note. The notes link
+to objects anonymously, so every upload sets a public-read ACL on the object;
+the bucket itself may stay private. Uploading needs the key.
+
+| Setting | Kind | Value |
+| --- | --- | --- |
+| `OBS_BUCKET` | variable | bucket name, e.g. `sciencediscovery-releases` |
+| `OBS_ENDPOINT` | variable | `obs.<region>.myhuaweicloud.com` |
+| `OBS_PUBLIC_BASE_URL` | variable | optional; defaults to `https://<bucket>.<endpoint>` |
+| `OBS_ACCESS_KEY_ID` | secret | an IAM user that may write the bucket |
+| `OBS_SECRET_ACCESS_KEY` | secret | its secret key |
+| `GITCODE_TOKEN` | secret | already required by `publish-gitcode.yml` |
+
+`.ci/obs-setup.sh` creates the bucket (public-read, standard storage), checks
+that an anonymous reader can download from it, and prints these settings. The key
+needs to write and read objects under `<bucket>/daily/` and `<bucket>/release/`
+only; an account-wide administrator key works but is not needed. A bucket created
+in the console works with a private bucket ACL as long as the key may write the
+bucket: the upload's object ACL is what makes each link download without a key.
+The IAM user has to belong to the account that owns the bucket, or be granted
+access through the bucket ACL with that team's account ID.
+
+Object keys are `daily/<YYYYMMDD>/<file>` and `release/<version>/<file>`, where
+`<file>` is `ScienceDiscovery-<label>-<platform>` plus a `.sha256` sidecar.
+Nothing in CI deletes from OBS; retention, if it is wanted, is a bucket lifecycle
+rule. `obsutil` is downloaded from Huawei's `current` path and pinned by SHA-256
+in the workflow: when Huawei publishes a new build the install step fails with
+the name of the pin to update, and nothing is uploaded.
+
+The dates published before OBS existed keep their GitCode links until their
+packages are in OBS. `.ci/obs-backfill.mjs` copies them — one file at a time, tens
+of gigabytes — and repoints both notes from what OBS serves. `.ci/obs-release-note.mjs`
+is the part both that script and the workflow share: it edits a release note body,
+and its cases run with the rest of `.ci`.
+
+A release's DMG follows the dispatch's `sign-macos` switch, exactly as it does on
+GitCode: signed and notarized it is archived and listed as `mac-arm64.dmg`, and
+ad-hoc signed as `mac-arm64-unsigned.dmg`; a version tag push does not sign. On a
+version tag push the GitHub draft Release Note is created by `publish` and then
+updated with the OBS table; a dispatch never creates or edits the GitHub Release
+Note.
+
 ### Merge queue and credentials: repository setup
 
 The workflow defines a stable **merge-gate** check. In the default branch

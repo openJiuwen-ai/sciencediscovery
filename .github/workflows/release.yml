@@ -23,15 +23,26 @@
 # reviews and publishes the draft from the Releases page.
 #
 # A Release run can also do the two things a version needs before anyone can
-# download it, both OFF unless a dispatch ticks them:
+# download it:
 #   push-to-gitcode  mirror the packaged binaries to gitcode.com, into a release
 #                    tagged with the version (never the `daily` table a Nightly
-#                    maintains, and never under a date-shaped name)
+#                    maintains, and never under a date-shaped name). A dispatch
+#                    starts with it off and ticks it to upload; a version tag
+#                    push turns it on by itself because releasing the tag
+#                    includes mirroring it.
 #   sign-macos       Developer ID sign, notarize and staple the DMG (~35-45 min,
 #                    needs the SD_MAC_* secrets), which otherwise ships ad-hoc
-#                    signed and publishes as `-mac-arm64-unsigned.dmg`
-# A tag push carries no inputs, so it does neither: publishing binaries and
-# notarizing them are acts somebody asks for, not side effects of tagging.
+#                    signed and publishes as `-mac-arm64-unsigned.dmg`. It stays
+#                    off on a tag push: notarizing is still an act someone asks
+#                    for on a dispatch.
+#
+# A run with push-to-gitcode on is then archived to Huawei Cloud OBS by
+# `publish-obs`, behind the same switch: the four packages the gate built go to
+# release/<version>/, and the release notes get a download table that points
+# there. A version tag push creates the GitHub draft Release and its note first,
+# then updates it. A dispatch never creates or edits the GitHub Release Note; it
+# only updates the GitCode note. A dispatch that did not tick push-to-gitcode
+# uploads nothing and touches no note.
 #
 # The binaries are not rebuilt for publication. They are the artifacts the
 # gate already smoke-tested, downloaded and checked against the SHA256SUMS the
@@ -65,16 +76,16 @@ on:
         type: choice
         options: ['1', '2', '4', '8']
         default: '2'
-      # Both of these are OFF by default, on purpose, and a version-tag push
-      # carries no inputs so it stays off there too: publishing a version is a
-      # visible act (binaries on a public download page) and signing costs
-      # ~35-45 minutes of notarization. A person who wants them ticks them on
-      # dispatch, exactly like the Nightly switches. The tag a publish writes is
-      # the version itself, never a date, so this workflow can only ever touch a
-      # versioned GitCode release — the `daily` table a Nightly fills is a
-      # different tag with a different name and body.
+      # Both are OFF by default on a dispatch, and a version-tag push carries no
+      # inputs. A dispatch that wants them ticks them on. A version tag push turns
+      # push-to-gitcode on by itself — releasing the tag includes mirroring it to
+      # GitCode and archiving it to OBS — while sign-macos stays off there because
+      # notarization costs ~35-45 minutes and needs the SD_MAC_* secrets. The tag
+      # a publish writes is the version itself, never a date, so this workflow
+      # can only ever touch a versioned GitCode release — the `daily` table a
+      # Nightly fills is a different tag with a different name and body.
       push-to-gitcode:
-        description: "Upload the packaged binaries to the GitCode release named after this version (off by default)"
+        description: "Upload the packaged binaries to GitCode and OBS (a version tag push always does; off by default for a dispatch)"
         type: boolean
         default: false
       # The signed chain needs the repo's Developer ID and notary secrets and
@@ -98,7 +109,8 @@ jobs:
       prerelease: ${{ steps.resolve.outputs.prerelease }}
       # What this run does beyond building, decided once here instead of in each
       # job's `if:` and `with:`, so there is one place that says what a release
-      # run ships. Both start off; only a dispatch can turn either on.
+      # run ships. A dispatch starts both off and its inputs turn them on; a
+      # version tag push turns push-to-gitcode on and leaves sign-macos off.
       publish: ${{ steps.decide.outputs.publish }}
       sign_macos: ${{ steps.decide.outputs.sign_macos }}
     steps:
@@ -142,10 +154,10 @@ jobs:
           echo "Release gate for version ${version} on ${GITHUB_REF}."
 
       - id: decide
-        # A tag push and a plain dispatch both leave these off: an event that
-        # carries no inputs is not a request, and a version tag arriving from a
-        # maintainer's laptop is not consent to publish or to spend 45 minutes
-        # notarizing. Only an input set to true turns either on.
+        # A plain dispatch leaves both off unless it ticks them. A version tag
+        # push turns push-to-gitcode on — mirroring and archiving are part of
+        # releasing the tagged version — but leaves sign-macos off, since
+        # notarizing is still an act somebody asks for.
         env:
           INPUT_PUBLISH: ${{ inputs['push-to-gitcode'] }}
           INPUT_SIGN: ${{ inputs['sign-macos'] }}
@@ -163,6 +175,11 @@ jobs:
               *) echo "::error::expected a boolean input, got '${flag}'"; exit 1 ;;
             esac
           done
+          # A real version tag is a release request: mirror and archive it
+          # without asking. sign-macos stays input-only.
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            publish=true
+          fi
           echo "publish=${publish}" >> "$GITHUB_OUTPUT"
           echo "sign_macos=${sign_macos}" >> "$GITHUB_OUTPUT"
           echo "event ${GITHUB_EVENT_NAME}: push-to-gitcode=${publish} sign-macos=${sign_macos}"
@@ -201,9 +218,9 @@ jobs:
     needs: version
     uses: ./.github/workflows/external-st.yml
 
-  # The GitCode mirror of this version. It runs only when the dispatch asked
-  # for it and only after both halves of the gate — the build, and the external
-  # ST that says its binaries are usable — because a public download page cannot
+  # The GitCode mirror of this version. It runs on a version tag push, or on a
+  # dispatch that ticked push-to-gitcode, and only after both halves of the gate
+  # — the build, and the external ST that says its binaries are usable — because a public download page cannot
   # take a binary back. The tag is the version itself, never a date: the files
   # are named ScienceDiscovery-<version>-<platform> and land on a release called
   # "v<version> Release Note", so this job cannot touch the `daily` table a
@@ -354,3 +371,38 @@ jobs:
             cat release/SHA256SUMS
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The archive the nightly keeps for a date, for a version: the four packages
+  # the gate built go to OBS under release/<version>/, and the release notes on
+  # GitHub and GitCode get a download table that points there. It follows the
+  # same switch as the GitCode mirror and runs after it: a release that mirrors
+  # is a release that archives, and the GitCode release has to exist before its
+  # note can carry the table. On a version tag push it also waits for `publish`,
+  # which creates the GitHub draft Release and its note, and then adds the OBS
+  # table to that note. A dispatch never creates or edits the GitHub note: it
+  # passes an empty github-tag, so only the GitCode note is updated.
+  publish-obs:
+    name: Archive the release to OBS
+    needs: [version, gate, st-external, publish-gitcode, publish]
+    if: ${{ always() && needs.version.outputs.publish == 'true' && needs.gate.result == 'success' && needs.st-external.result == 'success' && needs.publish-gitcode.result == 'success' && (github.event_name != 'push' || needs.publish.result == 'success') }}
+    uses: ./.github/workflows/publish-obs.yml
+    permissions:
+      # Editing the body of the draft Release.
+      contents: write
+    secrets:
+      OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_ID }}
+      OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+      GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+    with:
+      kind: release
+      # The version the gate stamped into every artifact, which the job verifies
+      # before anything is uploaded.
+      build-label: ${{ needs.version.outputs.version }}
+      gitcode-repo: openJiuwen/sciencediscovery
+      gitcode-tag: ${{ needs.version.outputs.version }}
+      # Only a tag push has a GitHub Release Note to edit. A dispatch passes an
+      # empty tag, so publish-obs leaves the GitHub side alone and updates only
+      # the GitCode note.
+      github-tag: ${{ github.event_name == 'push' && github.ref_type == 'tag' && needs.version.outputs.version || '' }}
+      # The name follows the run's signing decision, exactly as it does on GitCode.
+      macos-dmg-unsigned: ${{ needs.version.outputs.sign_macos != 'true' }}

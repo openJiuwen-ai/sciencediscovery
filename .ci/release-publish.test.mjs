@@ -1,13 +1,11 @@
 // Copyright (C) 2026 Huawei Technologies Co., Ltd
 // SPDX-License-Identifier: Apache-2.0
 //
-// Release can mirror a version to GitCode and sign its macOS DMG, both opt-in.
+// Release can mirror a version to GitCode and sign its macOS DMG.
 //
-// Two things are worth protecting here, and neither is visible from a green
-// gate run:
-//   1. the switches start OFF for every event that is not an explicit request —
-//      a version tag push carries no inputs, and "no inputs" must never read as
-//      consent to publish binaries or to spend 45 minutes notarizing;
+// What is worth protecting here is not visible from a green gate run:
+//   1. a dispatch starts with both switches off unless it ticks them; a version
+//      tag push turns push-to-gitcode on by itself, but never starts signing;
 //   2. the upload can only ever write a VERSIONED release. The tag it passes is
 //      the resolved version, never a date, so the `daily` table a Nightly
 //      maintains cannot be touched from this workflow.
@@ -50,7 +48,7 @@ function blockScalar(block, key) {
 }
 
 /** Run the decide step's script the way the runner does, with $GITHUB_OUTPUT. */
-function runDecide(inputs = {}, event = "workflow_dispatch") {
+function runDecide(inputs = {}, event = "workflow_dispatch", refType = "") {
   const job = jobBlock(release, "version");
   const steps = job.split("\n      - id: ");
   const decide = steps.find((step) => step.startsWith("decide\n"));
@@ -64,6 +62,7 @@ function runDecide(inputs = {}, event = "workflow_dispatch") {
       PATH: process.env.PATH,
       GITHUB_OUTPUT: output,
       GITHUB_EVENT_NAME: event,
+      GITHUB_REF_TYPE: refType,
       ...Object.fromEntries(Object.entries(inputs).map(([key, value]) => [`INPUT_${key}`, value])),
     };
     const run = spawnSync("bash", ["-c", script], { env, encoding: "utf8" });
@@ -91,10 +90,18 @@ test("a dispatch that asks for nothing signs and publishes nothing", () => {
   assert.match(run.stdout, /event workflow_dispatch: push-to-gitcode=false sign-macos=false/);
 });
 
-test("a version tag push carries no inputs and therefore stays off", () => {
-  // `push` supplies no inputs at all; the empty string must read as false, not
-  // as an error and certainly not as true.
-  const run = runDecide({}, "push");
+test("a version tag push enables push-to-gitcode but not signing", () => {
+  // A version tag is a release request: it mirrors and archives the version
+  // without an input, while notarization still waits for a dispatch to ask.
+  const run = runDecide({}, "push", "tag");
+  assert.equal(run.status, 0, run.stdout);
+  assert.match(run.outputs, /^publish=true$/m);
+  assert.match(run.outputs, /^sign_macos=false$/m);
+  assert.match(run.stdout, /event push: push-to-gitcode=true sign-macos=false/);
+});
+
+test("a non-tag push does not turn push-to-gitcode on", () => {
+  const run = runDecide({}, "push", "branch");
   assert.equal(run.status, 0, run.stdout);
   assert.match(run.outputs, /^publish=false$/m);
   assert.match(run.outputs, /^sign_macos=false$/m);

@@ -1,0 +1,497 @@
+# Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The one place that archives packaged binaries to Huawei Cloud OBS and points
+# the release notes at them. Nightly calls it for the daily build, after the
+# GitCode upload wrote that night's rows; Release calls it for a version, after
+# the GitCode mirror of that version exists. The caller owns the decision to run
+# and the label the files carry; this file owns the artifact download, the
+# checksum and version checks, the upload, the public-URL check and the release
+# note edit.
+#
+# Object layout: daily/<YYYYMMDD>/<file> and release/<version>/<file>, where
+# <file> is the name the release itself publishes (ScienceDiscovery-<label>-
+# <platform>) plus a .sha256 sidecar. Nothing is deleted here: OBS is the
+# archive, and pruning is GitCode's job (publish-gitcode.yml keeps 15 dates).
+#
+# Each object is uploaded public-read, so the bucket itself may stay private,
+# and a link reaches a release note only after an anonymous HEAD answered 200
+# for it. A row whose package is not in OBS keeps the link it had rather than
+# pointing at an object nobody can download, and a build whose own packages are
+# not readable fails the job before any note is touched.
+#
+# Repository settings this job reads:
+#   variables  OBS_BUCKET            bucket name
+#              OBS_ENDPOINT          obs.<region>.myhuaweicloud.com
+#              OBS_PUBLIC_BASE_URL   optional; defaults to https://<bucket>.<endpoint>
+#   secrets    OBS_ACCESS_KEY_ID     an IAM user that may write the bucket
+#              OBS_SECRET_ACCESS_KEY
+#              GITCODE_TOKEN         only for the note on gitcode.com
+
+name: Publish to OBS
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: >-
+          daily: repoint every row of the Daily Builds table whose package is
+          in OBS and add the rows of this build; release: add or repoint the
+          download table of a version.
+        type: string
+        required: true
+      build-label:
+        description: >-
+          Date a daily build is labelled with, as YYYYMMDD, or the version a
+          release publishes. Names the OBS prefix and the files.
+        type: string
+        required: true
+      package-backend:
+        description: "Backend in the Linux artifact name: hyperbot or jiuwenswarm"
+        type: string
+        default: hyperbot
+      require-unified-version:
+        description: >-
+          Whether every artifact must record build-label as its version. A
+          release does; a daily build stamps its Linux binary with the nightly
+          version and leaves the desktop installers on the product version.
+        type: boolean
+        default: true
+      macos-dmg-unsigned:
+        description: >-
+          Set when the caller's macOS DMG is only ad-hoc signed. The upload then
+          names it mac-arm64-unsigned.dmg, so it never sits under the name a
+          signed build occupies.
+        type: boolean
+        default: false
+      gitcode-repo:
+        description: "GitCode owner/repo whose release note is edited; empty skips GitCode"
+        type: string
+        default: ""
+      gitcode-tag:
+        description: "GitCode release whose note is edited: daily, or the version a release is named after"
+        type: string
+        default: ""
+      github-tag:
+        description: "GitHub release whose note is edited: daily, or the version a release is named after, with or without a leading v; empty skips GitHub"
+        type: string
+        default: ""
+    secrets:
+      OBS_ACCESS_KEY_ID:
+        description: "Access key ID of an IAM user that may write the OBS bucket"
+        required: false
+      OBS_SECRET_ACCESS_KEY:
+        description: "Secret access key of that IAM user"
+        required: false
+      GITCODE_TOKEN:
+        description: "GitCode API token that may write releases on gitcode-repo"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish-obs:
+    name: Upload packages to OBS
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      # Editing the body of a GitHub release is the only write here.
+      contents: write
+    env:
+      OBS_KIND: ${{ inputs.kind }}
+      OBS_LABEL: ${{ inputs['build-label'] }}
+      OBS_BACKEND: ${{ inputs['package-backend'] }}
+      OBS_UNIFIED_VERSION: ${{ inputs['require-unified-version'] }}
+      OBS_MACOS_UNSIGNED: ${{ inputs['macos-dmg-unsigned'] }}
+      OBS_BUCKET: ${{ vars.OBS_BUCKET }}
+      OBS_ENDPOINT: ${{ vars.OBS_ENDPOINT }}
+      OBS_PUBLIC_BASE_URL: ${{ vars.OBS_PUBLIC_BASE_URL }}
+      OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_ID }}
+      OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+      GC_REPO: ${{ inputs['gitcode-repo'] }}
+      GC_TAG: ${{ inputs['gitcode-tag'] }}
+      GH_TAG: ${{ inputs['github-tag'] }}
+      GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # Shallow, and only for .ci/obs-release-note.mjs: every file this job
+      # publishes comes from the gate's artifacts, not from this checkout.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # The same set publish-gitcode.yml takes, so a package that reached
+      # GitCode reaches OBS under the same name.
+      - name: Download the packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '{package-*,binary-release-*,windows-desktop-installer}'
+          path: artifacts
+
+      - name: Assemble the upload set
+        run: |
+          set -euo pipefail
+
+          for setting in OBS_BUCKET OBS_ENDPOINT OBS_ACCESS_KEY_ID OBS_SECRET_ACCESS_KEY; do
+            if [ -z "${!setting:-}" ]; then
+              echo "::error::${setting} is not configured for this repository"
+              exit 1
+            fi
+          done
+
+          # The gate wrote these sums beside the bytes it smoke-tested; check
+          # them before renaming, the same contract publish-gitcode.yml enforces.
+          sums=0
+          while IFS= read -r sums_file; do
+            ( cd "$(dirname "$sums_file")" && sha256sum --check SHA256SUMS )
+            sums=$((sums + 1))
+          done < <(find artifacts -name SHA256SUMS -type f)
+          echo "verified $sums checksum file(s) written by the gate"
+
+          # The version is read from the artefacts that passed the gate, never
+          # from the input: Linux records it in VERSION, the desktop installers
+          # carry it in their file names.
+          case "$OBS_BACKEND" in
+            hyperbot) linux_backend_suffix="-hyperbot" ;;
+            jiuwenswarm) linux_backend_suffix="" ;;
+            *) echo "::error::unexpected Linux package backend: $OBS_BACKEND"; exit 1 ;;
+          esac
+          : > versions.txt
+          while IFS= read -r vf; do
+            sed -n 's/^sciencediscovery=//p' "$vf" >> versions.txt
+          done < <(find artifacts -name VERSION -type f)
+          while IFS= read -r f; do
+            b=$(basename "$f")
+            v=$(printf '%s\n' "$b" | sed -E "s/^ScienceDiscovery-(.+)(${linux_backend_suffix}-linux-(x86_64|aarch64)|-win-x64-setup\.exe|-mac-arm64\.dmg)$/\1/")
+            case "$b" in
+              ScienceDiscovery-*-linux-x86_64|ScienceDiscovery-*-linux-aarch64)
+                if [ "$v" = "$b" ] || { [ "$OBS_BACKEND" = jiuwenswarm ] && [[ "$v" = *-hyperbot ]]; }; then
+                  echo "::error::unexpected Linux package for backend ${OBS_BACKEND}: ${b}"
+                  exit 1
+                fi
+                ;;
+            esac
+            [ "$v" = "$b" ] || printf '%s\n' "$v" >> versions.txt
+          done < <(find artifacts -type f)
+          sort -u versions.txt | grep -v '^$' > versions.uniq || true
+          if [ "$(wc -l < versions.uniq)" -eq 0 ]; then
+            echo "::error::no package artefact records a version"
+            exit 1
+          fi
+          BUILT_VERSION=$(head -n 1 versions.uniq)
+          if [ "$OBS_UNIFIED_VERSION" = "true" ]; then
+            # A release hands one version to every platform, so a disagreement
+            # means an artifact was labelled from something other than the
+            # gate's input. Archiving it would publish the wrong name.
+            if [ "$(wc -l < versions.uniq)" -gt 1 ]; then
+              echo "::error::the packaged artefacts disagree on the version:"
+              cat versions.uniq
+              exit 1
+            fi
+            if [ "$BUILT_VERSION" != "$OBS_LABEL" ]; then
+              echo "::error::build-label is ${OBS_LABEL} but the gate built ${BUILT_VERSION}"
+              exit 1
+            fi
+          else
+            # A nightly stamps its Linux binary with the nightly version and
+            # leaves the desktop installers on the product version, so these
+            # artifacts cannot agree on one. Only the date labels them.
+            if [ "$OBS_KIND" != "daily" ]; then
+              echo "::error::a ${OBS_KIND} upload needs one version for every artifact; only daily is archived without it"
+              exit 1
+            fi
+            if ! printf '%s' "$OBS_LABEL" | grep -Eq '^[0-9]{8}$'; then
+              echo "::error::build-label must be a YYYYMMDD date, not '${OBS_LABEL}'"
+              exit 1
+            fi
+            echo "artifact versions:"
+            sed 's/^/  /' versions.uniq
+          fi
+
+          # Every name below starts ScienceDiscovery-<label>-<platform>, the
+          # name the release's own build writes, plus the checksum sidecar the
+          # GitCode upload publishes beside it. One row per platform, in the
+          # order the download table lists them, so the table does not depend on
+          # the order `find` walks the artifacts in — and a gate that skipped a
+          # desktop installer fails here rather than archiving three packages.
+          mkdir -p upload
+          : > packages.tsv
+          while IFS='|' read -r suffix os pattern; do
+            f=$(find artifacts -type f -name "$pattern" -print -quit)
+            if [ -z "$f" ]; then
+              echo "::error::no artifact matches ${pattern}"
+              exit 1
+            fi
+            if [ "$suffix" = "mac-arm64.dmg" ] && [ "$OBS_MACOS_UNSIGNED" = "true" ]; then
+              # An unsigned DMG ships under a name that says so, exactly as it
+              # does on GitCode.
+              suffix=mac-arm64-unsigned.dmg
+              os="macOS (arm64, unsigned)"
+            fi
+            asset="ScienceDiscovery-${OBS_LABEL}-${suffix}"
+            cp "$f" "upload/$asset"
+            ( cd upload && sha256sum -- "$asset" > "$asset.sha256" )
+            printf '%s\t%s\n' "$asset" "$os" >> packages.tsv
+          done <<'PLATFORMS'
+          mac-arm64.dmg|macOS (arm64)|ScienceDiscovery-*-mac-arm64.dmg
+          win-x64-setup.exe|Windows (x64)|ScienceDiscovery-*-win-x64-setup.exe
+          linux-x86_64|Linux (x86_64)|ScienceDiscovery-*-linux-x86_64
+          linux-aarch64|Linux (aarch64)|ScienceDiscovery-*-linux-aarch64
+          PLATFORMS
+          ls -lh upload
+
+          prefix="${OBS_KIND}/${OBS_LABEL}"
+          if [ -n "${OBS_PUBLIC_BASE_URL:-}" ]; then
+            base="${OBS_PUBLIC_BASE_URL%/}"
+          elif [[ "$OBS_BUCKET" == *.* ]]; then
+            # A dot in the bucket name does not match the endpoint's wildcard
+            # certificate, so such a bucket is addressed by path.
+            base="https://${OBS_ENDPOINT}/${OBS_BUCKET}"
+          else
+            base="https://${OBS_BUCKET}.${OBS_ENDPOINT}"
+          fi
+          jq -R -s --arg base "$base" --arg prefix "$prefix" \
+            'split("\n") | map(select(length > 0) | split("\t")) |
+             map({name: .[0], os: .[1], url: ($base + "/" + $prefix + "/" + .[0])})' \
+            packages.tsv > packages.json
+          jq -r '.[] | "\(.name)  \(.url)"' packages.json
+          {
+            echo "OBS_PREFIX=${prefix}"
+            echo "OBS_BASE=${base}"
+          } >> "$GITHUB_ENV"
+
+      - name: Install obsutil
+        env:
+          # obsutil is published only under a moving `current` path, so the
+          # tarball is pinned by checksum: a new release fails this step with a
+          # message naming the pin to update, and nothing is uploaded.
+          OBSUTIL_URL: https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current/obsutil_linux_amd64.tar.gz
+          OBSUTIL_SHA256: 1f9111dde3fd9e894978b3281159d385f13bfd24beaad34a9bfb959f10013905
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/obsutil.tar.gz" "$OBSUTIL_URL"
+          if ! echo "${OBSUTIL_SHA256}  ${RUNNER_TEMP}/obsutil.tar.gz" | sha256sum --check -; then
+            echo "::error::obsutil does not match the pinned checksum; update OBSUTIL_SHA256 in publish-obs.yml"
+            exit 1
+          fi
+          tar -xzf "$RUNNER_TEMP/obsutil.tar.gz" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP"/obsutil_linux_amd64_*/obsutil "$RUNNER_TEMP/obsutil"
+          "$RUNNER_TEMP/obsutil" version
+
+      # One obsutil per file, in parallel, each verifying length and MD5 against
+      # what OBS stored. The key and the secret reach obsutil as arguments on a
+      # single-tenant runner and are never printed. Every object gets a public-
+      # read ACL: a public bucket would grant it anyway, and a private one would
+      # otherwise leave the download links the notes carry at 403.
+      - name: Upload to OBS
+        run: |
+          set -euo pipefail
+          config="$RUNNER_TEMP/obsutil-config"
+          ( umask 077 && : > "$config" )
+          "$RUNNER_TEMP/obsutil" config -i="$OBS_ACCESS_KEY_ID" -k="$OBS_SECRET_ACCESS_KEY" -e="$OBS_ENDPOINT" -config="$config"
+          trap 'rm -f "$config"' EXIT
+
+          pids=(); names=()
+          for file in upload/*; do
+            name=$(basename "$file")
+            "$RUNNER_TEMP/obsutil" cp "$file" "obs://${OBS_BUCKET}/${OBS_PREFIX}/${name}" \
+              -f -acl=public-read -vmd5 -vlength -p=8 -config="$config" > "obsutil-${name}.log" 2>&1 &
+            pids+=("$!"); names+=("$name")
+          done
+
+          failed=0
+          for index in "${!pids[@]}"; do
+            if wait "${pids[$index]}"; then
+              echo "uploaded ${names[$index]}"
+            else
+              failed=1
+              echo "::error::OBS upload failed for ${names[$index]}"
+              cat "obsutil-${names[$index]}.log"
+            fi
+          done
+          [ "$failed" -eq 0 ]
+
+      # An upload that succeeded is not yet a download: the link is only worth
+      # writing into a note once an anonymous reader gets the bytes.
+      - name: Verify the public download links
+        run: |
+          set -euo pipefail
+          for file in upload/*; do
+            name=$(basename "$file")
+            expected=$(stat -c%s "$file")
+            headers=$(curl -sS -I --max-time 120 --retry 3 --retry-delay 5 "${OBS_BASE}/${OBS_PREFIX}/${name}" || true)
+            status=$(printf '%s\n' "$headers" | awk 'NR == 1 { print $2 }')
+            length=$(printf '%s\n' "$headers" | awk 'tolower($1) == "content-length:" { gsub("\r", "", $2); print $2 }' | tail -n 1)
+            if [ "$status" != "200" ] || [ "$length" != "$expected" ]; then
+              echo "::error::${OBS_BASE}/${OBS_PREFIX}/${name} answered HTTP ${status:-none} with ${length:-no} bytes, expected 200 and ${expected}"
+              exit 1
+            fi
+            echo "readable ${OBS_BASE}/${OBS_PREFIX}/${name} (${length} bytes)"
+          done
+
+      - name: Point the Daily Builds table at OBS
+        if: ${{ inputs.kind == 'daily' }}
+        run: |
+          set -euo pipefail
+          : > daily-report.txt
+          if [ -n "$GC_REPO" ]; then
+            if [ -z "${GITCODE_TOKEN:-}" ]; then
+              echo "::error::GITCODE_TOKEN is not configured for this repository"
+              exit 1
+            fi
+            api="https://api.gitcode.com/api/v5/repos/${GC_REPO}"
+            auth=(-H "Authorization: Bearer ${GITCODE_TOKEN}")
+            code=$(curl -sS "${auth[@]}" "$api/releases/${GC_TAG}" -o release.json -w '%{http_code}' || true)
+            if [ "$code" != "200" ]; then
+              echo "::error::the ${GC_TAG} release on ${GC_REPO} could not be read (HTTP ${code:-none})"
+              exit 1
+            fi
+            # The note is replaced, not appended to, so a response that carries
+            # no body must stop the job rather than empty the table.
+            if ! jq -e 'has("body") and (.body | type == "string")' release.json >/dev/null; then
+              echo "::error::the ${GC_TAG} release on ${GC_REPO} carries no body; refusing to replace its note"
+              exit 1
+            fi
+            jq -r '.body // ""' release.json > body-gitcode.md
+            node .ci/obs-release-note.mjs daily --body body-gitcode.md --packages packages.json \
+              --base-url "${OBS_BASE}/daily" --output body-gitcode.out.md | tee -a daily-report.txt
+            jq -n --arg t "$GC_TAG" --arg n "$(jq -r '.name // "Daily Builds"' release.json)" \
+              --rawfile b body-gitcode.out.md '{tag_name: $t, name: $n, body: $b}' > patch.json
+            code=$(curl -sS "${auth[@]}" -X PATCH "$api/releases/${GC_TAG}" \
+              -H 'Content-Type: application/json' --data-binary @patch.json -o patch-out.json -w '%{http_code}' || true)
+            case "$code" in
+              2??) echo "GitCode ${GC_REPO}@${GC_TAG} now points at OBS" ;;
+              *) echo "::error::could not update the ${GC_TAG} release on ${GC_REPO} (HTTP ${code:-none})"; cat patch-out.json; exit 1 ;;
+            esac
+          fi
+          if [ -n "$GH_TAG" ]; then
+            # The GitHub copy of the body has no writer of its own. When the
+            # release is not there the note is left alone: a missing release is
+            # not this job's to create.
+            if gh release view "$GH_TAG" --json body --jq .body > body-github.md 2>/dev/null; then
+              node .ci/obs-release-note.mjs daily --body body-github.md --packages packages.json \
+                --base-url "${OBS_BASE}/daily" --output body-github.out.md | tee -a daily-report.txt
+              gh release edit "$GH_TAG" --notes-file body-github.out.md
+              echo "GitHub ${GH_REPO}@${GH_TAG} now points at OBS"
+            else
+              echo "::warning::GitHub release ${GH_TAG} does not exist; its note was left untouched"
+            fi
+          fi
+
+      - name: Add the download table to the release note
+        if: ${{ inputs.kind == 'release' }}
+        run: |
+          set -euo pipefail
+          : > release-report.txt
+          if [ -n "$GH_TAG" ]; then
+            # A Release dispatch runs on a branch, so the release is found by its
+            # version, with or without the `v` the tags this project uses carry. A
+            # version whose tag was not pushed yet has no note there to edit.
+            tag="$GH_TAG"
+            found=false
+            if gh release view "$tag" --json body --jq .body > body-github.md 2>/dev/null; then
+              found=true
+            else
+              prefixed="v${GH_TAG#v}"
+              if [ "$prefixed" != "$tag" ] && gh release view "$prefixed" --json body --jq .body > body-github.md 2>/dev/null; then
+                tag="$prefixed"
+                found=true
+              fi
+            fi
+            if [ "$found" = true ]; then
+              node .ci/obs-release-note.mjs release --body body-github.md --packages packages.json \
+                --output body-github.out.md | tee -a release-report.txt
+              gh release edit "$tag" --notes-file body-github.out.md
+              echo "GitHub ${GH_REPO}@${tag} now lists the OBS downloads"
+            else
+              echo "::warning::GitHub has no release named ${GH_TAG} or v${GH_TAG#v}; nothing was updated there"
+            fi
+          fi
+          if [ -n "$GC_REPO" ]; then
+            if [ -z "${GITCODE_TOKEN:-}" ]; then
+              echo "::error::GITCODE_TOKEN is not configured for this repository"
+              exit 1
+            fi
+            api="https://api.gitcode.com/api/v5/repos/${GC_REPO}"
+            auth=(-H "Authorization: Bearer ${GITCODE_TOKEN}")
+            # The GitCode tag is the bare version; a release somebody tagged
+            # with a leading `v` is updated where it is, not duplicated.
+            tag="$GC_TAG"
+            code=$(curl -sS "${auth[@]}" "$api/releases/${tag}" -o release.json -w '%{http_code}' || true)
+            if [ "$code" = "404" ]; then
+              prefixed="v${GC_TAG}"
+              code=$(curl -sS "${auth[@]}" "$api/releases/${prefixed}" -o release.json -w '%{http_code}' || true)
+              if [ "$code" = "200" ]; then tag="$prefixed"; fi
+            fi
+            if [ "$code" = "200" ]; then
+              if ! jq -e 'has("body") and (.body | type == "string")' release.json >/dev/null; then
+                echo "::error::the ${tag} release on ${GC_REPO} carries no body; refusing to replace its note"
+                exit 1
+              fi
+              jq -r '.body // ""' release.json > body-gitcode.md
+              name=$(jq -r '.name // empty' release.json)
+              [ -n "$name" ] || name="v${OBS_LABEL} Release Note"
+            else
+              printf '# v%s Release Note\n\nBuilt by %s run %s from %s.\n' \
+                "$OBS_LABEL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA" > body-gitcode.md
+              name="v${OBS_LABEL} Release Note"
+            fi
+            node .ci/obs-release-note.mjs release --body body-gitcode.md --packages packages.json \
+              --output body-gitcode.out.md | tee -a release-report.txt
+            if [ "$code" = "200" ]; then
+              jq -n --arg t "$tag" --arg n "$name" --rawfile b body-gitcode.out.md \
+                '{tag_name: $t, name: $n, body: $b}' > patch.json
+              code=$(curl -sS "${auth[@]}" -X PATCH "$api/releases/${tag}" \
+                -H 'Content-Type: application/json' --data-binary @patch.json -o patch-out.json -w '%{http_code}' || true)
+              case "$code" in
+                2??) echo "GitCode ${GC_REPO}@${tag} now lists the OBS downloads" ;;
+                *) echo "::error::could not update the ${tag} release on ${GC_REPO} (HTTP ${code:-none})"; cat patch-out.json; exit 1 ;;
+              esac
+            else
+              jq -n --arg t "$tag" --arg n "$name" --rawfile b body-gitcode.out.md --arg c main \
+                '{tag_name: $t, name: $n, body: $b, target_commitish: $c}' > payload.json
+              created=$(curl -sS "${auth[@]}" -X POST "$api/releases" \
+                -H 'Content-Type: application/json' --data-binary @payload.json -o create.json -w '%{http_code}' || true)
+              code=$(curl -sS "${auth[@]}" "$api/releases/${tag}" -o /dev/null -w '%{http_code}' || true)
+              if [ "$code" != "200" ]; then
+                echo "::error::the ${tag} release does not exist on ${GC_REPO} and could not be created (HTTP ${created:-none})"
+                cat create.json 2>/dev/null || true
+                exit 1
+              fi
+              echo "GitCode ${GC_REPO}@${tag} was created with the OBS downloads"
+            fi
+          fi
+
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo "### OBS ${OBS_KIND} ${OBS_LABEL}"
+            echo
+            if [ -f packages.json ]; then
+              jq -r '.[] | "- `\(.name)`: \(.url)"' packages.json
+            else
+              echo "The upload set was never assembled; see the failed step above."
+            fi
+            for report in daily-report.txt release-report.txt; do
+              if [ -s "$report" ]; then
+                echo
+                echo '```'
+                cat "$report"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

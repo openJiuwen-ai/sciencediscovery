@@ -30,6 +30,9 @@
 # dispatch which succeeds before 16:00 UTC the night's build in the guard's
 # eyes, so it is the one that has to set both switches when the night needs a
 # signed, mirrored build.
+#
+# A night that mirrors also archives its four packages to Huawei Cloud OBS and
+# points the daily download table there, in the `publish-obs` job below.
 
 name: Nightly
 
@@ -232,12 +235,46 @@ jobs:
       # under the name a signed Package build of the same date occupies.
       macos-dmg-unsigned: ${{ needs.stamp.outputs.sign_macos != 'true' }}
 
+  # Every night that mirrors to GitCode also archives to Huawei Cloud OBS and
+  # then points the daily table at OBS: every row whose package is readable
+  # there is repointed, the four rows of this build are added where a copy of
+  # the body does not carry them yet, and a date that is not in OBS keeps the
+  # link it had. It runs after the GitCode upload on purpose — that job is what
+  # writes the night's rows, and OBS only changes where they download from.
+  publish-obs:
+    name: Upload packages to OBS
+    needs: [guard, stamp, gate, st-external, publish-gitcode]
+    if: ${{ needs.stamp.outputs.publish == 'true' && needs.guard.outputs.run == 'true' && needs.gate.result == 'success' && needs.st-external.result == 'success' && needs.publish-gitcode.result == 'success' }}
+    uses: ./.github/workflows/publish-obs.yml
+    permissions:
+      # Editing the body of the `daily` release on GitHub.
+      contents: write
+    secrets:
+      # Only what this job writes with: the OBS credentials, and the token that
+      # edits the daily release on GitCode. The model and signing credentials
+      # the gate inherits have no business in a publishing job.
+      OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_ID }}
+      OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+      GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+    with:
+      kind: daily
+      # The stamp's own date, so a long upload lands on the night it built
+      # rather than the day it finished.
+      build-label: ${{ needs.stamp.outputs.date }}
+      gitcode-repo: openJiuwen/sciencediscovery
+      gitcode-tag: daily
+      github-tag: daily
+      # A nightly's Linux binary carries the nightly version while the desktop
+      # installers carry the product version; the date is the shipping label.
+      require-unified-version: false
+      macos-dmg-unsigned: ${{ needs.stamp.outputs.sign_macos != 'true' }}
+
   # The nightly build is only useful if a failure is visible without opening
   # it, and a scheduled run has no pull request to turn red. This states the
   # outcome of every gate job in the run summary.
   report:
     name: Report the outcome
-    needs: [guard, stamp, gate, st-external, publish-gitcode]
+    needs: [guard, stamp, gate, st-external, publish-gitcode, publish-obs]
     if: always() && needs.guard.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -253,6 +290,7 @@ jobs:
           RESULT: ${{ needs.gate.result }}
           EXTERNAL_ST_RESULT: ${{ needs.st-external.result }}
           GITCODE_RESULT: ${{ needs.publish-gitcode.result }}
+          OBS_RESULT: ${{ needs.publish-obs.result }}
           VERSION: ${{ needs.stamp.outputs.version }}
           MAC_SIGNED: ${{ needs.stamp.outputs.sign_macos == 'true' && 'signed and notarized' || 'unsigned only' }}
           MAC_SUFFIX: ${{ needs.stamp.outputs.sign_macos == 'true' && '' || '-unsigned' }}
@@ -263,6 +301,7 @@ jobs:
             echo "Gate: **${RESULT}** for \`${GITHUB_SHA}\`"
             echo "Linux external ST: **${EXTERNAL_ST_RESULT}**"
             echo "GitCode daily upload: **${GITCODE_RESULT}**"
+            echo "OBS upload: **${OBS_RESULT}**"
             echo
             echo "Binaries are attached to this run as \`binary-release-x86_64\`"
             echo "and \`binary-release-aarch64\`. The macOS DMG is in \`package-macos-arm64-${GITHUB_SHA}\`."
