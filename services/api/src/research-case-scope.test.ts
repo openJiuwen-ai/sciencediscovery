@@ -96,7 +96,7 @@ test("a case is found by caseId in its own scope and by nothing in a narrower on
   }
 });
 
-test("a snapshot is readable but refuses to save, and a copy may save into its own scope only", async () => {
+test("a snapshot scope is read-only, shares nothing with the source, and a copy records into its own", async () => {
   const context = await fixture();
   try {
     const { store, cas, project } = context;
@@ -122,20 +122,24 @@ test("a snapshot is readable but refuses to save, and a copy may save into its o
     // an import operation that is not the one being restored is still read-only.
     const local = await publish(context, copy.id, "value\n3");
     await inOperation(context, copy.id, "restore-1", "research_copy");
+    const copyScope = researchScopeId(store, copy.id);
+    assert.equal(copyScope, "snapshot:restore-1");
     const savedCopy = await saveResearchCase(store, cas, copy.id, caseInput(local.versionId));
 
     // The copy resolves that case to its own version, never the source's.
     const copied = await recallCases(store, cas, copy.id, { query: "清洗" });
     assert.equal(copied.hits[0]!.evidence[0]!.versionId, local.versionId);
     assert.equal(copied.hits[0]!.evidence[0]!.sha256, evidence.sha256);
-    assert.equal(caseIdentity(savedCopy), caseIdentity(saved));
+    assert.equal(copied.hits[0]!.caseId, savedCopy.version.content.hash);
+    // Provenance names where the observation was made, so the two records differ.
+    assert.notEqual(savedCopy.version.content.hash, saved.version.content.hash);
   } finally {
     context.store.close();
     await rm(context.root, { recursive: true, force: true });
   }
 });
 
-test("two copies of one import keep one caseId and never read each other's local versions", async () => {
+test("two copies of one import keep separate identities and never read each other's local versions", async () => {
   const context = await fixture();
   try {
     const { store, cas, project } = context;
@@ -143,7 +147,7 @@ test("two copies of one import keep one caseId and never read each other's local
     const original = await publish(context, source.id, "value\n4");
     const saved = await saveResearchCase(store, cas, source.id, caseInput(original.versionId));
 
-    const copies: Array<{ sessionId: string; versionId: string }> = [];
+    const copies: Array<{ sessionId: string; versionId: string; sha256: string }> = [];
     for (const name of ["copy-a", "copy-b"]) {
       const session = await store.createSession(project.id, name, {}, {}, { allowUnconfiguredModel: true });
       // The import remaps identities, so each copy holds the same bytes under a
@@ -151,9 +155,10 @@ test("two copies of one import keep one caseId and never read each other's local
       const local = await publish(context, session.id, "value\n4");
       assert.notEqual(local.versionId, original.versionId);
       await inOperation(context, session.id, `restore-${name}`, "research_copy");
-      copies.push({ sessionId: session.id, versionId: local.versionId });
+      copies.push({ sessionId: session.id, versionId: local.versionId, sha256: local.version.content.hash });
     }
-    const [a, b] = copies as [{ sessionId: string; versionId: string }, { sessionId: string; versionId: string }];
+    type Copy = { sessionId: string; versionId: string; sha256: string };
+    const [a, b] = copies as [Copy, Copy];
     assert.notEqual(researchScopeId(store, a.sessionId), researchScopeId(store, b.sessionId));
 
     // Each copy records the same case from its own local version. The case name
@@ -161,14 +166,17 @@ test("two copies of one import keep one caseId and never read each other's local
     // evidence it owns.
     const savedA = await saveResearchCase(store, cas, a.sessionId, caseInput(a.versionId));
     const savedB = await saveResearchCase(store, cas, b.sessionId, caseInput(b.versionId));
-    assert.equal(savedA.version.content.hash, savedB.version.content.hash);
+    // Same Session name, same bytes, two different records: the citing Session is
+    // part of the record, so the identities must not collapse into one.
+    assert.notEqual(savedA.version.content.hash, savedB.version.content.hash);
 
-    // ... and each resolves the evidence to the version it owns.
+    // ... and each resolves the evidence to the version it owns, not the source's
+    // original version and not the other copy's.
     for (const copy of copies) {
       const result = await recallCases(store, cas, copy.sessionId, { query: "清洗" });
       assert.equal(result.total, 1);
-      assert.equal(result.hits[0]!.caseId, savedA.version.content.hash);
       assert.equal(result.hits[0]!.evidence[0]!.versionId, copy.versionId);
+      assert.equal(result.hits[0]!.evidence[0]!.sha256, copy.sha256);
     }
 
     // Deleting a copy's evidence makes that copy's hit unavailable, not the other's.

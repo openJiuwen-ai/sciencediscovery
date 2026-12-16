@@ -759,9 +759,8 @@ test("invalid workspace destinations are rejected before a target session is cha
 // A case keeps the record it was saved with through export and import, so its
 // version names change while its caseId — the identity of that record — does
 // not. Assert identity, then provenance, then the locally resolved evidence.
-function caseIdentity(saved: { evidence: Array<{ version: number; sha256: string; versionId: string }> }) {
-  const evidence = saved.evidence.map(({ versionId: _versionId, ...rest }) => rest);
-  return JSON.stringify(evidence);
+function caseIdentity(saved: { evidence: Array<{ version: number; sha256: string }> }) {
+  return JSON.stringify(saved.evidence.map(({ version, sha256 }) => ({ version, sha256 })));
 }
 
 test("research cases retain pinned evidence across package import, restart and writable continuation", async (context) => {
