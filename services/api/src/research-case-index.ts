@@ -399,13 +399,25 @@ export class CaseIndexService {
     try {
       const status = await this.backend.scopeStatus(scopeId);
       const waiting = status.entries.filter((entry) => entry.state === "pending" || entry.state === "failed");
+      let failures = 0;
       for (const entry of waiting) {
-        await this.backend.mark(scopeId, entry.caseId, "building");
-        await this.backend.mark(scopeId, entry.caseId, "ready");
+        try {
+          await this.backend.mark(scopeId, entry.caseId, "building");
+          await this.backend.mark(scopeId, entry.caseId, "ready");
+        } catch (error) {
+          // The entry keeps its place in the queue with the reason attached, so
+          // the status surface can explain it and a retry can try again. Other
+          // entries in the scope are unaffected.
+          failures++;
+          const message = error instanceof Error ? error.message : String(error);
+          await this.backend.mark(scopeId, entry.caseId, "failed", message).catch(() => undefined);
+          this.#degrade(error);
+        }
       }
-      this.#unavailable = undefined;
+      // A clean pass is evidence the backend answers again.
+      if (!failures) this.#unavailable = undefined;
     } catch (error) {
-      // Leave whatever entries were not reached as they are; they stay retryable.
+      // The scope itself could not be read; leave everything as it is.
       this.#degrade(error);
     } finally {
       this.#building.delete(scopeId);
@@ -432,11 +444,12 @@ export class CaseIndexService {
   async retry(scopeId: string): Promise<CaseIndexRetryResult> {
     const empty: CaseIndexRetryResult = { scopeId, attempted: 0, ready: 0, failed: 0 };
     if (!this.enabled) return { ...empty, unavailable: this.unavailable };
+    await this.#build(scopeId);
     try {
-      await this.#build(scopeId);
       const status = await this.backend.scopeStatus(scopeId);
       const attempted = status.counts.pending + status.counts.building + status.counts.failed;
-      return { scopeId, attempted, ready: status.counts.ready, failed: status.counts.failed };
+      return { scopeId, attempted, ready: status.counts.ready, failed: status.counts.failed,
+        ...(this.#unavailable ? { unavailable: this.#unavailable } : {}) };
     } catch (error) {
       this.#degrade(error);
       return { ...empty, unavailable: this.#unavailable };
