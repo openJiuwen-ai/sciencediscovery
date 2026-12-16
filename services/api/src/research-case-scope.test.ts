@@ -212,11 +212,15 @@ test("two copies of one import keep separate identities and never read each othe
     assert.notEqual(a.caseId, b.caseId);
 
     // Re-submitting the same observation inside a copy is a new publication, not a
-    // retry: the record the copy carries names the source environment, so it is a
-    // different artifact name and the case name is already taken here.
-    await assert.rejects(saveResearchCase(store, cas, b.sessionId, caseInput(b.versionId)), /already in use/);
-    // The copy still serves exactly the record its restore wrote.
-    assert.equal((await recallCases(store, cas, b.sessionId, { query: "清洗" })).total, 1);
+    // retry: the record is rewritten with the copy as its source, so it hashes to
+    // a different caseId and does not overwrite the record the restore carried.
+    const resubmitted = await saveResearchCase(store, cas, b.sessionId, caseInput(b.versionId));
+    assert.notEqual(resubmitted.version.content.hash, b.caseId);
+    // The copy now serves both, and neither is the other's record.
+    const resubmittedHits = await recallCases(store, cas, b.sessionId, { query: "清洗" });
+    assert.deepEqual(resubmittedHits.hits.map((hit) => hit.caseId).sort(),
+      [b.caseId, resubmitted.version.content.hash].sort());
+    assert.equal((await recallCases(store, cas, a.sessionId, { query: "清洗" })).total, 1);
 
     // A new observation is recorded in the copy that made it only.
     const changed = await publish(context, b.sessionId, "value\n6");
@@ -312,10 +316,15 @@ test("an imported and a copied case keep one caseId while re-submitting is a sep
     assert.equal(copiedHit.evidence[0]!.sha256, evidence.sha256);
     assert.equal(evidenceSignature(importedHit.evidence), evidenceSignature(copiedHit.evidence));
 
-    // Re-submitting in the copy collides with the record the restore already
-    // published; it does not silently become a second identity.
-    await assert.rejects(saveResearchCase(store, cas, copy.id, caseInput(copied.versionId)), /already in use/);
-    assert.equal((await recallCases(store, cas, copy.id, { query: "" })).total, 1);
+    // Re-submitting in the copy is a new publication with the copy as its source,
+    // so it gets a different caseId and sits beside the record the restore carried.
+    const resubmitted = await saveResearchCase(store, cas, copy.id, caseInput(copied.versionId));
+    assert.notEqual(resubmitted.version.content.hash, copied.caseId);
+    assert.equal((await recallCases(store, cas, copy.id, { query: "" })).total, 2);
+    // Both cite the same bytes, which is all the evidence digest is asked to say.
+    const both = await recallCases(store, cas, copy.id, { query: "" });
+    assert.equal(new Set(both.hits.map((hit) => hit.evidenceSignature)).size, 1);
+    assert.equal(both.hits[0]!.evidenceSignature, evidenceSignature(both.hits[1]!.evidence));
 
     // The source keeps its own record and its own evidence.
     const sourceHit = (await recallCases(store, cas, source.id, { query: "清洗" })).hits[0]!;
