@@ -147,7 +147,8 @@ test("a snapshot scope is read-only, shares nothing with the source, and a copy 
     const copied = await recallCases(store, cas, copy.id, { query: "清洗" });
     assert.equal(copied.total, 1);
     assert.equal(copied.hits[0]!.evidence[0]!.versionId, local.versionId);
-    assert.equal(copied.hits[0]!.evidence[0]!.sha256, evidence.version.content.hash);
+    assert.equal(copied.hits[0]!.evidence[0]!.sha256, (await store.getArtifactVersion(source.id, evidence.versionId))!.content.hash);
+    assert.equal(copied.hits[0]!.evidence[0]!.version, 1);
     // Provenance records where the observation was made, so a copy of a case made
     // in another Session is its own record.
     assert.notEqual(savedCopy.version.content.hash, saved.version.content.hash);
@@ -199,6 +200,7 @@ test("two copies of one import keep separate identities and never read each othe
     for (const copy of copies) {
       const result = await recallCases(store, cas, copy.sessionId, { query: "清洗 2" });
       assert.equal(result.total, 1);
+      assert.equal(result.hits[0]!.caseId, copy.sessionId === b.sessionId ? savedChanged.version.content.hash : savedA.version.content.hash);
       assert.equal(result.hits[0]!.evidence[0]!.versionId, copy.sessionId === b.sessionId ? changed.versionId : copy.versionId);
       assert.equal(result.hits[0]!.evidence[0]!.version, 1);
     }
