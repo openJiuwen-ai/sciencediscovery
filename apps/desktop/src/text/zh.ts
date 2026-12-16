@@ -72,10 +72,10 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     const runner = runnerId ? `（Runner ${runnerId}）` : "";
     switch (operation) {
       case "create": return `创建命名 ${language ?? ""} 环境 ${name ?? environmentId ?? ""}${runner}`;
-      case "delete": return `删除命名环境 ${environmentId ?? ""}${runner}`;
-      case "install": return `在命名环境 ${environmentId ?? ""} 中安装 ${manager ?? ""} 软件包${runner}`;
+      case "delete": return `删除命名环境 ${name ?? environmentId ?? ""}${runner}`;
+      case "install": return `在命名环境 ${name ?? environmentId ?? ""} 中安装 ${manager ?? ""} 软件包${runner}`;
       case "setup": return `在所选 Runner 上初始化科研环境${runner}`;
-      case "uninstall": return `从命名环境 ${environmentId ?? ""} 中卸载软件包${runner}`;
+      case "uninstall": return `从命名环境 ${name ?? environmentId ?? ""} 中卸载软件包${runner}`;
     }
   },
   "workspace-sync": ({ direction, paths, runnerId }) =>

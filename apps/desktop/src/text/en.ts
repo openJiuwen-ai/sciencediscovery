@@ -72,10 +72,10 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     const runner = runnerId ? ` on Runner ${runnerId}` : "";
     switch (operation) {
       case "create": return `Create named ${language ?? ""} environment ${name ?? environmentId ?? ""}${runner}`;
-      case "delete": return `Delete named environment ${environmentId ?? ""}${runner}`;
-      case "install": return `Install ${manager ?? ""} packages in named environment ${environmentId ?? ""}${runner}`;
+      case "delete": return `Delete named environment ${name ?? environmentId ?? ""}${runner}`;
+      case "install": return `Install ${manager ?? ""} packages in named environment ${name ?? environmentId ?? ""}${runner}`;
       case "setup": return `Set up scientific environments on the selected Runner${runner}`;
-      case "uninstall": return `Uninstall packages from named environment ${environmentId ?? ""}${runner}`;
+      case "uninstall": return `Uninstall packages from named environment ${name ?? environmentId ?? ""}${runner}`;
     }
   },
   "workspace-sync": ({ direction, paths, runnerId }) => `${direction} Runner ${runnerId}: ${paths.join(", ")}`,
