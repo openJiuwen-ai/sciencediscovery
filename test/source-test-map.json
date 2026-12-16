@@ -6710,6 +6710,30 @@
           "complexity": "C3"
         }
       ]
+    },
+    {
+      "source": "apps/desktop/src/app/tool-card-state.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/tool-card-handoff.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/ToolCardState.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/tool-card-handoff.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
     }
   ]
 }
