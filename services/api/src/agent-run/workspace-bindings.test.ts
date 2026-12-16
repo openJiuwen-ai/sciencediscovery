@@ -849,7 +849,22 @@ test("main and child scientific environment operations use the selected Runner a
     revokeOnApproval = false;
     allowed = true;
   }
-  assert.equal(calls.length, 22);
+  const counts = calls.reduce<Record<string, number>>((total, call) => {
+    total[call.method] = (total[call.method] ?? 0) + 1;
+    return total;
+  }, {});
+  assert.deepEqual(counts, {
+    // Two Sessions; each reads the catalog from list() and once per
+    // install/uninstall/delete before approval. The revoked delete still
+    // records that pre-approval read, then throws before deleteEnvironment.
+    createEnvironment: 2,
+    deleteEnvironment: 2,
+    getEnvironmentSetup: 2,
+    installEnvironment: 2,
+    listEnvironments: 10,
+    setupScientificEnvironments: 2,
+    uninstallEnvironment: 2,
+  });
 });
 
 test("a local Runner revoked during approval does not mutate the environment", async () => {
