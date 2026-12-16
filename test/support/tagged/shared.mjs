@@ -39,7 +39,7 @@ import { isProviderFaultOnlyWorkerFailure } from './provider-fault.mjs';
 import { retryableCaseFailures, retryProblem, shouldRetryFailedCases } from './retry.mjs';
 import { batchLaunchConfig, batchLaunchEnvironment, isolatedRetryConfig, runIsolatedRetry } from './retry-runner.mjs';
 import { checks } from './checks.mjs';
-import { planGroups, schedule, utWorkers, SWARM, SWARM_TAG } from './scheduler.mjs';
+import { planGroups, schedule, utWorkers, stWorkers, SWARM, SWARM_TAG } from './scheduler.mjs';
 import { startSwarm, withoutSwarm } from './swarm.mjs';
 import { availableParallelism, totalmem } from 'node:os';
 
@@ -312,7 +312,7 @@ export async function main(args=process.argv.slice(2)) {
   // asked: a query for `--category e2e` needs Chromium and not the Python
   // virtualenvs, exactly as `--slice e2e` does.
   const light=slice==='l1'||profileName==='l1';
-  const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):1;
+  const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):slice==='st'?stWorkers(process.env.CI_ST_WORKERS):1;
   const categories=query.category??(light?['ut']:slice==='shared'?['ut','st','e2e']:[slice === 'e2e-real' ? 'e2e' : slice]);
   const needUT=!light&&categories.includes('ut'), needPW=categories.includes('e2e');
   // Playwright's default transform cache is per OS user. Independent shards
@@ -390,9 +390,12 @@ export async function main(args=process.argv.slice(2)) {
   // `os` and `arch` name the execution target rather than filter the tags: the
   // plan expands a multi-platform test into one instance per target, and the
   // selector is then evaluated on that concrete instance.
+  targetArch ??= process.env.CI_TARGET_ARCH;
   const targets=dimensions.length
     ?(requestedOs??[profile.targets[0].os]).flatMap(os=>(requestedArch??[profile.targets[0].arch]).map(arch=>({os,arch})))
-    :profile.targets.map(t=>targetArch?{...t,arch:targetArch}:t);
+    :targetArch ? profile.targets.filter(t => t.arch === targetArch).map(t => ({ ...t }))
+      : [profile.targets[0]];
+  if (!targets.length) throw new Error(`Profile ${profileName} has no ${targetArch} target`);
   let plan=createPlan(catalog,{revision,selector:selector||'',targets,execution,...(dimensions.length?{}:{profile:profileName})});
   // Hyperbot supports research/literature fixtures via E2E_TASK_DELEGATION and
   // the offline literature API entrypoint. Keep dropping swarm-task identities
@@ -491,22 +494,54 @@ export async function main(args=process.argv.slice(2)) {
     // beside the other groups rather than ahead of them: only a declaring
     // group waits for it. Every other group runs without its variables.
     const declaring=groups.filter(group=>group.resource===SWARM);
-    const swarmLog=join(outputDir,'swarm.log');
-    const swarm=declaring.length?startSwarm({root,env,log:swarmLog}):null;
-    const swarmTiming=swarm&&{tests:declaring.reduce((n,group)=>n+group.entries.length,0),groups:declaring.length,readyMs:null,exitCode:null};
-    if(swarm){
+    // One instance per concurrent worker, and never more than the declaring
+    // work can hold: an instance nobody takes still costs a process tree. An
+    // instance has one tool server, so it serves one adapter and the adapter
+    // one test at a time — which is why concurrency needs several instances
+    // rather than several adapters on one. Each owns its registry, workspace,
+    // adapter and port, so no two of them can become the same instance. Only
+    // the ST slice starts more than one; UT's pool keeps the single instance
+    // its own contract and evidence name, and the other slices run one worker.
+    // Each instance's registry, workspace and adapter venv live under the
+    // layer's runtime root (the run-layer owns deleting it), not directly under
+    // CI_RUNTIME_DIR, which would leave several hundred MB per job behind.
+    const swarmRuntimeRoot=process.env.SCIENCE_AGENT_DATA_DIR?.trim()||process.env.CI_RUNTIME_DIR||join(outputDir,'runtime');
+    const swarmState=resolve(root,swarmRuntimeRoot,'swarm');
+    const instanceCount=declaring.length?(slice==='st'?Math.min(workers,declaring.length):1):0;
+    const instances=Array.from({length:instanceCount},(_,slot)=>({
+      instance:`sd-st-${slot+1}`,log:join(outputDir,`swarm-${slot+1}.log`),readyMs:null,exitCode:null,
+    }));
+    const swarms=instances.map((record,slot)=>{
+      const stateDir=join(swarmState,record.instance);
       const requested=Date.now();
-      swarm.ready.then(()=>{swarmTiming.readyMs=Date.now()-requested;},()=>{});
-      console.log(`JiuwenSwarm: ${swarmTiming.tests} test(s) declare ${SWARM_TAG}; starting one instance for them (log: ${swarmLog})`);
+      const swarm=startSwarm({root,log:record.log,env:{
+        ...env,
+        JIUWENSWARM_INSTANCE:record.instance,
+        // The state directory the wrapper builds its adapter environment, log
+        // and registry under; the registry is also the SDK's own HOME, so two
+        // instances sharing one would be one instance with two names.
+        CI_RUNTIME_DIR:stateDir,JIUWENSWARM_HOME:join(stateDir,'home'),
+        // One pinned installation and one host: the wrappers take turns
+        // provisioning and starting, so each instance binds its own
+        // auto-allocated ports before the next one looks for its.
+        CI_SWARM_START_LOCK:join(swarmState,'.jiuwenswarm-start.lock'),
+      }});
+      swarm.ready.then(()=>{record.readyMs=Date.now()-requested;},()=>{});
+      return swarm;
+    });
+    const swarmTiming=instanceCount?{tests:declaring.reduce((n,group)=>n+group.entries.length,0),groups:declaring.length,instances}:null;
+    if(instanceCount){
+      console.log(`JiuwenSwarm: ${swarmTiming.tests} test(s) declare ${SWARM_TAG}; starting ${instanceCount} instance(s) for them (logs: ${instances.map(record=>record.log).join(', ')})`);
     }
     const isolated=withoutSwarm(env);
-    const tasks=groups.map((group,index)=>({resource:group.resource,run:async()=>{
+    const tasks=groups.map((group,index)=>({resource:group.resource,run:async slot=>{
       const {entries,source}=group;
       const project=group.runner==='python'?source.split('/')[1]:null;
       const parts=source.split('/');const cwd=['packages','services','apps'].includes(parts[0])?join(root,...parts.slice(0,2)):root;
-      const label=group.resource===SWARM?`${source} [${SWARM_TAG}]`:source;
+      const held=group.resource===SWARM?instances[slot].instance:null;
+      const label=held?`${source} [${SWARM_TAG} ${held}]`:source;
       const directory=join(outputDir,`group-${index+1}`);
-      const instance=group.resource===SWARM?await Promise.race([swarm.ready,aborted]):{};
+      const instance=held?await Promise.race([swarms[slot].ready,aborted]):{};
       const startedAt=new Date();
       console.log(`Run ${index+1}/${groups.length}: ${label} (${entries.length})`);
       if(coverage&&!project)owed.node++;
@@ -518,15 +553,15 @@ export async function main(args=process.argv.slice(2)) {
           nodeImports:['tsx'],env:recording?recording.env(base):base,timeoutMs:600_000,signal:controller.signal});
       } finally {
         const durationMs=Date.now()-startedAt.getTime();
-        timings.push({group:label,index:index+1,runner:group.runner,resource:group.resource,startedAt,durationMs});
+        timings.push({group:label,index:index+1,runner:group.runner,resource:group.resource,...(held?{instance:held}:{}),startedAt,durationMs});
         console.log(`Done ${index+1}/${groups.length}: ${label} (${durationMs}ms)`);
       }
     }}));
     let completed;
-    try {completed=await schedule(tasks,{workers,signal:controller.signal,onChange:active=>{peakWorkers=Math.max(peakWorkers,active);}});}
+    try {completed=await schedule(tasks,{workers,signal:controller.signal,onChange:active=>{peakWorkers=Math.max(peakWorkers,active);},pools:instanceCount?{[SWARM]:instanceCount}:{},deferResources:slice==='st'&&instanceCount>1});}
     finally {
       process.removeListener('SIGINT',abort);process.removeListener('SIGTERM',abort);
-      if(swarm)swarmTiming.exitCode=await swarm.stop();
+      await Promise.all(swarms.map(async(swarm,slot)=>{instances[slot].exitCode=await swarm.stop();}));
     }
     json(join(outputDir,'timing.json'),{workers,peakWorkers,availableCpus:availableParallelism(),hostMemoryBytes:totalmem(),swarm:swarmTiming,groups:timings.sort((a,b)=>a.index-b.index)});
     for(const item of completed){

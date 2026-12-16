@@ -18,12 +18,12 @@
  * CostSideEffects: Uses test-owned loopback services, app state and temporary files.
  */
 
-import type { Page } from "@playwright/test";
+import type { APIResponse, Page } from "@playwright/test";
 import { test, expect, type Product } from "./system-fixture.js";
 import { searchButton } from "./search-locator.js";
 
 const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux",
-  "@arch:amd64", "@model:mock", "@mocked"];
+  "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const searchPath = (url: URL) => url.pathname === "/api/search";
 const searchTerm = (url: string) => new URL(url).searchParams.get("q");
 
@@ -170,21 +170,59 @@ test.describe("Desktop search across a live Control API", { tag: tags }, () => {
   });
 
   test("changing a search query resets keyboard selection before the next deliberate navigation", async ({ page, product, workspace }) => {
-    await session(product, workspace.id, "Absorption worksheet");
-    await session(product, workspace.id, "Release worksheet");
-    const pane = await open(page);
-    await pane.input.fill("absorption");
-    await expect(pane.labels).toHaveText(["Absorption worksheet"]);
-    await pane.input.press("ArrowDown");
-    await expect(pane.dialog.locator(".search-hit.is-active")).toContainText("Absorption worksheet");
-    await pane.input.fill("release");
-    await expect(pane.labels).toHaveText(["Release worksheet"]);
-    await expect(pane.dialog.locator(".search-hit.is-active")).toHaveCount(0);
-    await pane.input.press("Enter");
-    await expect(pane.dialog).toBeVisible();
-    await pane.input.press("ArrowDown");
-    await pane.input.press("Enter");
-    await expect(page.locator(".side-row.is-active .side-session-name")).toHaveText("Release worksheet");
+    // Freeze a genuine initial listing before either searchable Session exists.
+    // This must not depend on whether boot happens to list after the API writes.
+    const listing = (url: URL) => url.pathname === `/api/projects/${workspace.id}/sessions`;
+    const reached = latch(), resume = latch();
+    let held = false;
+    let snapshot: APIResponse;
+    await page.route(listing, async route => {
+      if (!held) {
+        held = true;
+        snapshot = await route.fetch();
+        reached.release();
+      } else {
+        await reached.promise;
+      }
+      await resume.promise;
+      await route.fulfill({ response: snapshot });
+    });
+    let target: string;
+    try {
+      await page.reload();
+      await reached.promise;
+      await session(product, workspace.id, "Absorption worksheet");
+      target = await session(product, workspace.id, "Release worksheet");
+      const oldListing = page.waitForResponse(response => listing(new URL(response.url())) && response.ok());
+      resume.release();
+      await (await oldListing).finished();
+      await expect(page.locator(".side-session-name").filter({ hasText: "Release worksheet" })).toHaveCount(0);
+      const pane = await open(page);
+      await pane.input.fill("absorption");
+      await expect(pane.labels).toHaveText(["Absorption worksheet"]);
+      await pane.input.press("ArrowDown");
+      await expect(pane.dialog.locator(".search-hit.is-active")).toContainText("Absorption worksheet");
+      await pane.input.fill("release");
+      await expect(pane.labels).toHaveText(["Release worksheet"]);
+      await expect(pane.dialog.locator(".search-hit.is-active")).toHaveCount(0);
+      await pane.input.press("Enter");
+      await expect(pane.dialog).toBeVisible();
+      await pane.input.press("ArrowDown");
+      await expect(pane.dialog.locator(".search-hit.is-active")).toContainText("Release worksheet");
+      const opened = page.waitForResponse(response =>
+        new URL(response.url()).pathname === `/api/sessions/${target}`
+        && response.request().method() === "GET" && response.ok());
+      // Stop replaying the genuine stale listing before navigation. The product
+      // must initiate a new server read to reconcile this newly discovered hit.
+      await page.unroute(listing);
+      await pane.input.press("Enter");
+      expect(await (await opened).json()).toMatchObject({ id: target, title: "Release worksheet", messages: [] });
+      await expect(pane.dialog).toHaveCount(0);
+      await expect(page.locator(".side-row.is-active .side-session-name")).toHaveText("Release worksheet");
+    } finally {
+      resume.release();
+      await page.unroute(listing);
+    }
   });
 
   test("a transcript-only match shows its excerpt and opens the session containing the original message", async ({ page, product, workspace }) => {

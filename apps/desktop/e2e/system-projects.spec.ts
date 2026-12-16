@@ -16,7 +16,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test.describe("Round2 Desktop actual project creation", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop actual project creation", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-104 duplicate names fail locally, concurrent conflicts preserve context and a corrected project adopts its real first session", { annotation: { type: "case", description: "R2-APPC-104" } }, async ({ product, page, workspace }) => {
     const existing = (await product.api("/api/projects")).find((project: any) => project.id === workspace.id);
     const startLabel = await page.locator(".composer-strip-project").innerText();

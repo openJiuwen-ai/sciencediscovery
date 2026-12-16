@@ -12,7 +12,7 @@ import { Miniflare, Response as RuntimeResponse, type Request as RuntimeRequest 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { repositoryPath } from "../../../test/helpers/repository.js";
 
-const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "os:windows", "arch:amd64", "model:mock"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "os:windows", "arch:amd64", "arch:arm64", "model:mock"] });
 const pause = (milliseconds: number) => new Promise(done => setTimeout(done, milliseconds));
 async function until(accepts: () => boolean, message: string) {
   const deadline = Date.now() + 15_000;
@@ -39,7 +39,16 @@ test("R2-PKG-003 independent real Workers share durable duplicate and quota rese
     if (request.method === "POST" && request.url?.endsWith("/issues")) {
       issues++; await release.waiting;
       if (issueStatus === 201) createdIssues++;
-      if (dropIssueResponse) { response.destroy(); return; }
+      if (dropIssueResponse) {
+        // A dropped upstream response represents an ambiguous delivery. Close
+        // only this request's socket and tell the client not to reuse it; the
+        // test then exercises the same unknown-outcome state without leaking
+        // a half-closed keep-alive connection into later runtime reloads.
+        response.writeHead(201, { connection: "close" });
+        response.flushHeaders();
+        response.destroy();
+        return;
+      }
       response.writeHead(issueStatus);
       response.end(JSON.stringify({ number: issues, html_url: `https://owned.invalid/issues/${issues}` })); return;
     }
@@ -212,6 +221,7 @@ test("R2-PKG-003 independent real Workers share durable duplicate and quota rese
   const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
   await start("cutover", "1", { FEEDBACK_LEGACY_DRAINED_BEFORE: tomorrow });
   assert.equal((await send("public-a", submission("No new writes while the legacy writer has not drained"))).status, 503);
+  assert.equal(observed.length, beforeControls, "cutover rejects the write before reaching the upstream service");
   await runtime!.dispose(); await start("missing-binding", "1", {}, false);
   assert.equal((await send("public-a", submission("A missing coordinator never enables uncoordinated GitHub delivery"))).status, 503);
   await runtime!.dispose(); await start("legacy-quota", "1");

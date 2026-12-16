@@ -38,7 +38,7 @@ async function experimentPdf(): Promise<Buffer> {
   return stdout;
 }
 
-test.describe("Workspace paper intake", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock"] }, () => {
+test.describe("Workspace paper intake", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock"] }, () => {
   test.use({ locale: "en-US" });
   /**
    * E2E-META

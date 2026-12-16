@@ -374,7 +374,10 @@ test('ARM64 metrics keep their actual architecture and reject a mismatched host'
 });
 
 test('default release stays AMD64 and explicit ARM64 selects exactly 45 active Biomni cases', () => {
-  assert.deepEqual(profiles.release.targets, [{ os: 'linux', arch: 'amd64' }]);
+  // Both architectures are declared; a run without `--target-arch` plans the
+  // first one, so the default release plan stays AMD64.
+  assert.deepEqual(profiles.release.targets[0], { os: 'linux', arch: 'amd64' });
+  assert.ok(profiles.release.targets.some(target => target.arch === 'arm64'));
   const portable = catalog.map(e => ({ ...e, tags: [...e.tags, 'arch:arm64'] }));
   const arm = createPlan(portable, { revision: 'candidate', profile: 'release',
     selector: profiles.release.selector, targets: [{ os: 'linux', arch: 'arm64' }],
@@ -481,7 +484,7 @@ test('CI_REAL_CASE_FILTER selects named research cases such as DRB-59', t => {
   ].map(([source, title], index) => ({
     id: `playwright:${source}::${title}`,
     source, sourceHash: String(index).repeat(64).slice(0, 64), runner: 'playwright',
-    tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', 'tier:l4'],
+    tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', source === 'test/science-research-team-real.spec.ts' ? 'tier:l5' : 'tier:l4'],
   }));
   const mixedPlan = createPlan([...catalog, ...extraCases], { revision: 'candidate', profile: 'l5', selector: profiles.l5.selector,
     targets: [{ os: 'linux', arch: 'amd64' }], execution: { backend: 'hyperbot', model: 'generator', judge: 'judge' } });

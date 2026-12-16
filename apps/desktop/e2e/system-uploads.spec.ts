@@ -17,7 +17,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test.describe("Round2 Desktop actual multipart upload races", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop actual multipart upload races", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APP-024 delayed successful and failed uploads from A cannot change B attachment cards or file listing", { annotation: { type: "case", description: "R2-APP-024" } }, async ({ product, page, workspace }) => {
     await page.setViewportSize({ width: 1920, height: 1100 });
     await product.api(`/api/sessions/${workspace.sessionId}`, { title: "Upload source A" }, "PATCH");

@@ -40,7 +40,7 @@ The reviewer must not rewrite the report. Explicitly name evidence_brief.md in t
 
 /**
  * E2E-META
- * Purpose: TC-E2E-01 validates built-in research-team reuse with a managed extension, custom Specialist and HTTP MCP signoff.
+ * Purpose: Release-only (L5), excluded from nightly/daily (L4). TC-E2E-01 validates built-in research-team reuse with a managed extension, custom Specialist and HTTP MCP signoff.
  * Steps:
  *   1. Register a local HTTP MCP checker, a custom reviewer and a managed team extension; select the extension in a Session.
  *   2. Run the BRCA1 knowledge/data task using real LLMs and delegated subagents, recording children and immutable artifacts.
@@ -56,7 +56,7 @@ The reviewer must not rewrite the report. Explicitly name evidence_brief.md in t
  * JudgeCredentials: TEAM_JUDGE_BASE_URL, TEAM_JUDGE_API_KEY, TEAM_JUDGE_MODEL (OPENAI_BASE_URL/API_KEY and RACE_MODEL fallbacks).
  * CostSideEffects: Billable LLM calls; isolated temporary project, model, Specialist, skill and MCP server; private traces retained.
  */
-test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["@real","@category:e2e","@os:linux","@arch:amd64","@arch:arm64","@model:real", "@tier:l4","@sandbox:bubblewrap","@judge:llm"] , annotation: { type: "capability", description: "task-delegation" } }, async ({ page, journey }, info) => {
+test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["@real","@category:e2e","@os:linux","@arch:amd64","@arch:arm64","@model:real", "@tier:l5","@sandbox:bubblewrap","@judge:llm"] , annotation: { type: "capability", description: "task-delegation" } }, async ({ page, journey }, info) => {
   const budget = positiveNumber("E2E_TEAM_RUN_TIMEOUT_MS", 5_400_000);
   const judgeBudget = positiveNumber("E2E_TEAM_EVAL_TIMEOUT_MS", 900_000);
   test.setTimeout(budget + judgeBudget + 240_000);

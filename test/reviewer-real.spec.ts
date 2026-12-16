@@ -133,7 +133,7 @@ const DEEP_PROMPT = [
  *   Reviewer switch is restored in finally.
  */
 test("a real run completes while its automatic Quick review lands afterwards", {
-  tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@model:real", "@tier:l3", "@sandbox:bubblewrap"],
+  tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:real", "@tier:l3", "@sandbox:bubblewrap"],
 }, async ({ journey, page }, info) => {
   test.setTimeout(900_000);
   journey.scenario({
@@ -256,7 +256,7 @@ test("a real run completes while its automatic Quick review lands afterwards", {
  *   in finally, and possible paper-source traffic.
  */
 test("a real Deep review reaches a terminal state with non-blank source verification", {
-  tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
+  tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
 }, async ({ journey, page }, info) => {
   test.setTimeout(1_500_000);
   journey.scenario({

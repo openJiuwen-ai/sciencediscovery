@@ -25,7 +25,7 @@
 import { test, expect } from "./system-fixture.js";
 import { searchButton } from "./search-locator.js";
 
-test.describe("Round2 issue-window guards", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 issue-window guards", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   // #1791 "Search dialog arrow-key selection has no ARIA semantics, so a screen
   // reader cannot follow the highlight".
   //

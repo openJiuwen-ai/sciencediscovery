@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTest } from '../test/support/tagged/compat.mjs';
 
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const nightly = readFileSync(new URL('../.github/workflows/nightly.yml', import.meta.url), 'utf8');
 
 /** The text of one job in a workflow, by job id. */

@@ -34,7 +34,7 @@ for (const decision of ["Deny", "Allow once"] as const) {
  * Credentials: E2E_API_TOKEN for the isolated stack only.
  * CostSideEffects: Temporary local project/model removed in finally; no paid calls.
  */
-  test(`researcher can ${decision.toLowerCase()} sandbox hosts in the conversation`, { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock"] }, async ({ page, journey }) => {
+  test(`researcher can ${decision.toLowerCase()} sandbox hosts in the conversation`, { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock"] }, async ({ page, journey }) => {
     test.setTimeout(120_000);
     await page.addInitScript(() => localStorage.setItem("sciencediscovery-locale", "en-US"));
     const stub = await scriptedModel([

@@ -243,7 +243,7 @@ export const testCases = [
     command: ["node", "test/support/tagged/shared.mjs", "run", "--profile", "pr", "--slice", "e2e", "--web-ui-st"],
     resultPath: "e2e-web-ui-st",
     tags: [
-      "arch:amd64", "container:conditional", "layer:e2e", "llm:stub", "network:local", "npu:none", "sandbox:bubblewrap",
+      "arch:amd64", "arch:arm64", "container:conditional", "layer:e2e", "llm:stub", "network:local", "npu:none", "sandbox:bubblewrap",
     ],
   },
   {

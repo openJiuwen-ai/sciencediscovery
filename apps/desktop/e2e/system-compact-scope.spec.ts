@@ -16,7 +16,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test("R2-PKG-004 compact scalar preview cannot resurrect an archived or departed owner's card and restoration queries the current revision", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-PKG-004" } }, async ({ page, product, workspace }) => {
+test("R2-PKG-004 compact scalar preview cannot resurrect an archived or departed owner's card and restoration queries the current revision", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-PKG-004" } }, async ({ page, product, workspace }) => {
   const model = await product.api("/api/models", { name: "Owned declared thinking model", model: "owned-thinking", apiVariant: "deepseek", baseUrl: product.model.baseUrl, apiToken: "owned-fixture-key",
     facts: { thinkingSupported: true, thinkingEfforts: ["low", "medium", "high"] }, thinkingMode: "enabled", thinkingEffort: "high" });
   await product.api(`/api/sessions/${workspace.sessionId}`, { title: "Compact owner A", modelId: model.id }, "PATCH");

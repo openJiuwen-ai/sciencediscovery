@@ -17,7 +17,7 @@
 
 import { randomUUID } from "node:crypto";
 import { test, expect } from "./system-fixture.js";
-const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 test.use({ productEnvironment: {
   SCIENCE_AGENT_EXECUTOR: "jiuwenswarm",
   SCIENCE_AGENT_ADAPTER_URL: "http://127.0.0.1:1",

@@ -17,7 +17,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test.describe("Round2 Desktop real archived sessions", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop real archived sessions", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-067 partial archive reads retain healthy projects and a scope change ignores a late prior read", { annotation: { type: "case", description: "R2-APPC-067" } }, async ({ product, page, workspace, openSettings }) => {
     const second = await product.api("/api/projects", { name: "Archive second project" });
     const inbox = await product.api("/api/inbox", {}, "POST");

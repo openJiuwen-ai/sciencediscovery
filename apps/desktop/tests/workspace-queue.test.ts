@@ -23,6 +23,7 @@ import { act, create } from "./support/dom-renderer.js";
 import type { ApiClient } from "../src/api/client.js";
 import { TEXT } from "../src/text.js";
 import { useWorkspace } from "../src/app/use-workspace.js";
+import { catalogSession, workspaceCatalog } from "./support/workspace-catalog.js";
 
 // The app's toasts arm a `window.setTimeout`, and `act` needs telling that it
 // is what flushes effects here: neither exists in this process, which is a
@@ -92,7 +93,7 @@ function runWire(
 
 function detail(messages: ReadonlyArray<{ content: string; role: string }>, id = "s") {
   return {
-    id,
+    ...catalogSession(id),
     messages: messages.map((message, index) => ({
       ...message,
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -126,6 +127,7 @@ function queuedRun(id: string, prompt: string, queueOrder: number) {
  * so the case drives the actions directly.
  */
 function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { recordQueued: (run: { id: string; status: string }) => void }, index: number) => Response> } = {}) {
+  const catalog = workspaceCatalog(["s"]);
   const streams = options.streams ?? [];
   const seen: string[] = [];
   /** The body of every message wire opened, in order: what the client actually
@@ -143,6 +145,8 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
     token: "",
     request: (path: string, init?: { method?: string; body?: string }) => {
       seen.push(`${init?.method ?? "GET"} ${path}`);
+      const listing = catalog.reply(path, init?.method);
+      if (listing !== undefined) return Promise.resolve(listing);
       if (path.endsWith("/workspace/upload?conflict=rename") && init?.method === "POST") {
         return Promise.resolve({
           errors: [],
@@ -152,7 +156,11 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
       if (path.endsWith("/runs") && (init?.method ?? "GET") === "GET") {
         return Promise.resolve([...runs]);
       }
-      if (/^\/api\/sessions\/[^/]+$/.test(path)) return Promise.resolve(detail([]));
+      if (/^\/api\/sessions\/[^/]+$/.test(path)) {
+        const id = path.split("/").at(-1)!;
+        catalog.remember(id);
+        return Promise.resolve(detail([], id));
+      }
       if (path.endsWith("/cancel") && init?.method === "POST") {
         // The cancel answer says the run left the queue as asked.
         const run = runs.find((entry) => path.includes(`/runs/${(entry as { id: string }).id}/`));
@@ -215,9 +223,13 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
  *  list, because the queue is per-Session and the hand-off must not leak one
  *  Session's runs into the other's panel. */
 function twoSessionBackend(options: { runsBySession?: Record<string, unknown[]>; streams?: Array<(server: { recordQueued: (run: { id: string; status: string }) => void }, index: number) => Response> } = {}) {
+  const catalog = workspaceCatalog(["s", "other"]);
   const streams = options.streams ?? [];
   const seen: string[] = [];
+  const streamPaths: string[] = [];
   let streamCount = 0;
+  let foregroundCount = 0;
+  let pauseListing: (() => Promise<unknown>) | undefined;
   const runsBySession: Record<string, unknown[]> = { ...(options.runsBySession ?? {}) };
   const runsFor = (path: string) => {
     const match = path.match(/^\/api\/sessions\/([^/]+)\/runs$/);
@@ -227,25 +239,54 @@ function twoSessionBackend(options: { runsBySession?: Record<string, unknown[]>;
     token: "",
     request: (path: string, init?: { method?: string }) => {
       seen.push(`${init?.method ?? "GET"} ${path}`);
+      if (path === "/api/projects" && pauseListing !== undefined) {
+        const paused = pauseListing;
+        return paused();
+      }
+      const listing = catalog.reply(path, init?.method);
+      if (listing !== undefined) return Promise.resolve(listing);
       const listed = (init?.method ?? "GET") === "GET" ? runsFor(path) : undefined;
       if (listed !== undefined) return Promise.resolve([...listed]);
       if (/^\/api\/sessions\/[^/]+$/.test(path)) {
         const id = path.split("/").at(-1)!;
+        catalog.remember(id);
         return Promise.resolve(detail([], id));
       }
       return Promise.reject(new Error(`unexpected ${path}`));
     },
-    fetchStream: () => {
-      const respond = streams[streamCount] ?? (() => new Response(""));
+    fetchStream: (path: string) => {
+      streamPaths.push(path);
       streamCount += 1;
-      return Promise.resolve(respond({ recordQueued: () => {} }, streamCount - 1));
+      // Background indicators use an independent status-only subscription.
+      // They must not consume a foreground scenario's scripted wire.
+      if (path.includes("statusOnly=1")) return Promise.resolve(liveSse([]).response);
+      const index = foregroundCount++;
+      const respond = streams[index] ?? (() => new Response(""));
+      return Promise.resolve(respond({ recordQueued: () => {} }, index));
     },
   };
   return {
     client: client as unknown as ApiClient,
     seen,
+    streamPaths,
+    pauseNextSharedRefresh() {
+      let arrived = false;
+      let release!: () => void;
+      const waiting = new Promise<void>((resolve) => { release = resolve; });
+      pauseListing = () => {
+        arrived = true;
+        return waiting.then(() => catalog.reply("/api/projects"));
+      };
+      return {
+        get arrived() { return arrived; },
+        release() { pauseListing = undefined; release(); },
+      };
+    },
     setSessionRuns(session: string, next: unknown[]) {
       runsBySession[session] = next;
+    },
+    setSessionActiveRun(session: string, run: { id: string; status: "queued" | "running" | "blocked" } | undefined) {
+      catalog.setActiveRun(session, run);
     },
     get streamCount() {
       return streamCount;
@@ -358,6 +399,11 @@ function mount(client: ApiClient) {
         await tick();
         if (wait) await opened;
       });
+      const deadline = Date.now() + 5_000;
+      while (!this.workspace.state.sessionsByProject.p?.some(session => session.id === "s")) {
+        if (Date.now() > deadline) assert.fail("opening the Session did not finish the sidebar refresh");
+        await act(async () => { await tick(); });
+      }
       return () => mounted.unmount();
     },
   };
@@ -733,14 +779,6 @@ test("a settle from a view the user left does not follow into the returned one",
       queueSubmitWire((opened) => {
         queueWire = opened.wire;
       }),
-      // The follow the settle of the *left* view would open — this case must
-      // never consume it: nothing follows, the stream count stays at 2.
-      () => liveSse([{ run: queuedRun("next", "second", 2), type: "run.queued" }]).response,
-      // While the other Session is open, the sidebar follows s's own active run
-      // in the background (the row must keep its indicator). Keep that watch
-      // open: an ended-without-terminal wire now reconciles (and would add a
-      // wire of its own), which is not what this case is arranging.
-      () => liveSse([]).response,
       // The re-open's own follow of the taken slot: it is the view's own
       // wire, and the case ends the run down it like the server would.
       runWire((wire) => { reopenWire = wire; }, "next", "second", 2),
@@ -748,54 +786,70 @@ test("a settle from a view the user left does not follow into the returned one",
   });
   const harness = mount(backend.client);
   const close = await harness.open();
+  let paused: ReturnType<typeof backend.pauseNextSharedRefresh> | undefined;
+  try {
 
-  // The live turn and a message queued behind it.
-  await sendAndSettle(harness.workspace.actions, "first");
-  await sendAndSettle(harness.workspace.actions, "second");
-  assert.equal(harness.workspace.state.queuedRuns.length, 1, "the queued run is in the queue");
+    // The live turn and a message queued behind it.
+    await sendAndSettle(harness.workspace.actions, "first");
+    await sendAndSettle(harness.workspace.actions, "second");
+    assert.equal(harness.workspace.state.queuedRuns.length, 1, "the queued run is in the queue");
 
-  // The turn ends, and the user leaves for another Session before the settle
-  // reaches its hand-off: the wire's end released the settle, whose shared
-  // refreshes are still in flight when the view moves.
-  backend.setSessionRuns("s", [{ ...(queuedRun("next", "second", 2) as object), status: "running" }]);
-  await act(async () => {
-    endWire(liveWire, "live", "first", 1);
-    await tick();
-  });
-  await openOther(harness.workspace.actions);
-  // ...and comes back to the same Session before the settle lands its follow.
-  // The re-open's own follow of the taken slot is *not* awaited here: it ends
-  // when the case ends its wire below, and waiting for it would put the case
-  // after the very turn it is arranging the timing of.
-  backend.setSessionRuns("s", [{ ...(queuedRun("next", "second", 2) as object), status: "running" }]);
-  await act(async () => {
-    void harness.workspace.actions.openSession("s");
-    await tick();
-  });
-  await act(async () => {
-    liveWire?.close();
-    for (let round = 0; round < 10; round += 1) await tick();
-  });
+    // The turn ends, and the user leaves for another Session before the settle
+    // reaches its hand-off: the wire's end released the settle, whose shared
+    // refreshes are still in flight when the view moves.
+    backend.setSessionRuns("s", [{ ...(queuedRun("next", "second", 2) as object), status: "running" }]);
+    backend.setSessionActiveRun("s", { id: "next", status: "running" });
+    paused = backend.pauseNextSharedRefresh();
+    await act(async () => {
+      endWire(liveWire, "live", "first", 1);
+      await tick();
+    });
+    for (let round = 0; round < 20 && !paused.arrived; round += 1) {
+      await act(async () => { await tick(); });
+    }
+    assert.ok(paused.arrived, "the old settle reached its shared refresh barrier");
+    await openOther(harness.workspace.actions);
+    assert.equal(backend.streamPaths.filter((path) =>
+      path.includes("/api/sessions/s/runs/next/events?") && !path.includes("statusOnly=1")).length, 0,
+      "the paused settle has not followed the queued run");
+    // ...and comes back to the same Session before the settle lands its follow.
+    // The re-open's own follow of the taken slot is *not* awaited here: it ends
+    // when the case ends its wire below, and waiting for it would put the case
+    // after the very turn it is arranging the timing of.
+    backend.setSessionRuns("s", [{ ...(queuedRun("next", "second", 2) as object), status: "running" }]);
+    backend.setSessionActiveRun("s", { id: "next", status: "running" });
+    await act(async () => {
+      void harness.workspace.actions.openSession("s");
+      await tick();
+    });
+    const wiresBeforeRelease = backend.streamCount;
+    await act(async () => {
+      paused!.release();
+      for (let round = 0; round < 10; round += 1) await tick();
+    });
 
-  // The stale settle did not follow: the hand-off was gated on the view it
-  // started in, which the leave-and-return retired. The re-open's own follow
-  // took the slot instead — the fifth wire, after the background watch the
-  // sidebar opened while the other Session was on screen — and no sixth from
-  // the stale settle behind it. The case ends the re-open's wire the way the
-  // server would, so nothing is left pending behind it.
-  assert.equal(backend.streamCount, 5, "only the re-open's own follow and the background watch opened wires");
-  assert.equal(harness.workspace.state.run.runId, "next", "the re-opened view follows the taken run");
-  backend.setSessionRuns("s", []);
-  // The shared ender, because the re-open's wire and the queued submit's end
-  // the same way the server ends any run.
-  endWire(reopenWire, "next", "second", 2);
-  endWire(queueWire, "next", "second", 2);
-  closeWires();
-  await act(async () => {
-    for (let round = 0; round < 10; round += 1) await tick();
-  });
-  assert.equal(backend.streamCount, 5, "the settled re-open opened no further wire");
-  close();
+    // Releasing the old view's refresh must not add a foreground follow.
+    assert.equal(backend.streamCount, wiresBeforeRelease, "the old settle added no wire after returning");
+    assert.equal(backend.streamPaths.filter((path) =>
+      path.includes("/api/sessions/s/runs/next/events?") && !path.includes("statusOnly=1")).length, 1,
+      "only the re-opened view followed the queued run");
+    assert.equal(harness.workspace.state.run.runId, "next", "the re-opened view follows the taken run");
+    backend.setSessionRuns("s", []);
+    backend.setSessionActiveRun("s", undefined);
+    // The shared ender, because the re-open's wire and the queued submit's end
+    // the same way the server ends any run.
+    endWire(reopenWire, "next", "second", 2);
+    endWire(queueWire, "next", "second", 2);
+    closeWires();
+    await act(async () => {
+      for (let round = 0; round < 10; round += 1) await tick();
+    });
+    assert.equal(backend.streamCount, wiresBeforeRelease, "the settled re-open opened no further wire");
+  } finally {
+    paused?.release();
+    // Unmount first so closing mock streams cannot start new follows.
+    await act(async () => { close(); closeWires(); await tick(); });
+  }
 });
 
 test("an execution frame on the queued submit's wire is never rendered", async () => {

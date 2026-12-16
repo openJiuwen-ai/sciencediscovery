@@ -18,7 +18,7 @@ import { test } from "./helpers/e2e.ts";
 import { installStubModels, SLOW_LAST_CONTENT_STEP, SLOW_MODEL_ID, SLOW_MODEL_NAME, type StubModels } from "./support/stub-models.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("issue-44-background-timeline.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("issue-44-background-timeline.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
 
 // Follow-up to the Session Stop / per-Session run isolation change: a run that
 // keeps streaming while the user works in another Session must still show its

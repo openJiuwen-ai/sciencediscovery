@@ -33,7 +33,7 @@ async function select(dialog: ReturnType<Page["getByRole"]>, name: string) {
   return dialog.getByRole("textbox", { name: "Content", exact: true });
 }
 
-test.describe("Round2 Desktop actual skill files and revisions", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop actual skill files and revisions", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-061 skill document links open only existing package resources and reuse their actual lazy-read cache", { annotation: { type: "case", description: "R2-APPC-061" } }, async ({ product, page, openSettings }) => {
     const skill = await product.api("/api/skills", { name: `round2-links-${randomUUID().slice(0, 8)}`, description: "Owned relative links", instructions: "Read [Reference](references/a.md), [Missing](references/missing.md), and [Outside](../../outside.md).", resources: [{ path: "references/a.md", content: "# Owned reference\n\n[Back](../SKILL.md)" }] });
     const reads: string[] = []; page.on("request", request => { if (request.method() === "GET" && request.url().includes(`/api/skills/${skill.id}/resources/`)) reads.push(request.url()); });

@@ -79,7 +79,7 @@ for (const locale of ["zh-CN", "en"] as const) {
      * CostSideEffects: Journey-owned model, Project and Sessions removed in finally; no external requests or cost.
      */
     test(`Run failure ${locale} ${classified ? "classified" : "unclassified"} guidance and recovery`, {
-      tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:none"],
+      tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:none"],
     }, async ({ page, context, journey }) => {
       test.setTimeout(90_000);
       const zh = locale === "zh-CN";

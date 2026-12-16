@@ -24,7 +24,7 @@ import { runTestCleanup } from "./helpers/test-failure.ts";
  * CostSideEffects: no paid calls; temporary model, Project and Session removed in finally.
  */
 test("Python cache changes commit once and preserve the report", {
-  tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"],
+  tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"],
 }, async ({ journey, page }, info) => {
   test.setTimeout(240_000);
   const command = (source: string, report: string) =>

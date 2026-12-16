@@ -22,7 +22,7 @@ import type { Locator, Page } from "@playwright/test";
 import type { Session, SessionRun } from "@sciencediscovery/schema";
 import { test, expect, type Product } from "./system-fixture.js";
 
-const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const title = "Owned keyboard input session";
 
 async function composer(product: Product, page: Page, sessionId: string) {

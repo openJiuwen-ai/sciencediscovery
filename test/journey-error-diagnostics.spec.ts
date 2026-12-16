@@ -18,7 +18,7 @@ import { BROWSER_TOKEN_STORAGE_KEY } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, type JourneyFixture } from "./helpers/journeys.ts";
 
 // No models, tools or third-party services are contacted by this error-reporting journey.
-test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
   for (const locale of ["en", "zh-CN"] as const) {
     const zh = locale === "zh-CN";
     test.describe(locale, () => {

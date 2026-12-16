@@ -97,6 +97,9 @@ try {
   await mkdir(configuredRuntimeRoot, { recursive: true });
   runtimeRoot = await mkdtemp(join(configuredRuntimeRoot, `${layer}-`));
   await stat(join(repositoryRoot, "package.json"));
+  // CI provides the selected native architecture. Policy planning remains fixed;
+  // the target merely materializes the same case set for this one runner.
+  process.env.CI_TARGET_ARCH ??= process.arch === "arm64" ? "arm64" : "amd64";
   // A step's exit code is the whole verdict: the workload it runs asserts its
   // own result, so the layer cannot turn a CPU or misconfigured MindSpore run
   // green by reading a JSON line out of stdout.

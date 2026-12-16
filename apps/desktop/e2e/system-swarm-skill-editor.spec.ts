@@ -28,7 +28,7 @@ const test = base.extend({
   productEnvironment: [async ({}, use) => { await use({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }); }, { scope: "worker" }],
 });
 test.beforeAll(verifySwarmRuntime);
-const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const resource = "references/calibration.md";
 const original = "The original calibration coefficient was 0.427.";
 const originalInstruction = "Read the recorded calibration before interpreting the result.";

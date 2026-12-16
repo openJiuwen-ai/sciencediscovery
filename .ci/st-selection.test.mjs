@@ -12,7 +12,7 @@ import { filterStIds, selectDesktopSt, selectMainSt } from './st-selection.mjs';
 import { buildDependencyGraph } from './dependency-graph.mjs';
 import { gate, route } from './tier-policy.mjs';
 
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const entry = (source, id = source, runner = 'node', tags = []) => ({ source, id, key: id, runner, tags });
 const smoke = entry('test/api/agent_loop_smoke.ts');
 const command = entry('test/support/tagged/checks.mjs', 'guard', 'command');

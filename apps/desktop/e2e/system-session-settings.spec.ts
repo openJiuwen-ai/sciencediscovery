@@ -17,7 +17,7 @@
 import { requireValue } from "../../../test/helpers/st-assertions.js";
 import { test, expect } from "./system-fixture.js";
 
-test.describe("Round2 session preferences through actual API persistence", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 session preferences through actual API persistence", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APP-032 late approval, expert and reviewer writes stay with A while B retains its own displayed and stored preferences", { annotation: { type: "case", description: "R2-APP-032" } }, async ({ page, product, workspace }) => {
     const expertA = await product.api("/api/specialists", { name: "Owned expert A", description: "A specialist", instructions: "Stay in owned A" });
     const expertB = await product.api("/api/specialists", { name: "Owned expert B", description: "B specialist", instructions: "Stay in owned B" });

@@ -39,7 +39,7 @@ for (const locale of ["zh-CN", "en"] as const) {
    * Credentials: synthetic loopback-only credential.
    * CostSideEffects: journey-owned provider/model records and local requests, no charges.
    */
-  test(`(${locale}) Explicit compatibility consent preserves a manually chosen protocol`, { tag: ["@mocked", "@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:none"] }, async ({ page, journey }) => {
+  test(`(${locale}) Explicit compatibility consent preserves a manually chosen protocol`, { tag: ["@mocked", "@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:none"] }, async ({ page, journey }) => {
     journey.scenario({ goal: "Check model protocol capabilities with explicit cost consent", preconditions: ["Isolated API/Web and a synthetic loopback-only provider; no paid credentials"] });
     await page.addInitScript(value => window.localStorage.setItem("science-agent-locale", value), locale);
     const fixture = await protocolProvider("all", { usage: "missing" });

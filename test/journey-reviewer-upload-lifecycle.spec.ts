@@ -9,7 +9,7 @@ import { cleanupJourney, createProjectAndSession, openProjectSession, scriptedMo
 const REPORT = "# Synthetic report fixture\n\nThis deterministic copy exercises artifact and review lifecycle only. It makes no scientific claims.\n";
 const SKIP_REASON = "Automatic review was skipped because Reviewer Specialist is off in System configuration → Specialists. No review result was produced.";
 
-test.describe("Jiuwen reviewer feedback attribution", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:none"] }, () => {
+test.describe("Jiuwen reviewer feedback attribution", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:none"] }, () => {
   /**
    * E2E-META
    * Purpose: Separate normal MAIN feedback consumption from a skipped automatic audit using actual Jiuwen and persisted review records.

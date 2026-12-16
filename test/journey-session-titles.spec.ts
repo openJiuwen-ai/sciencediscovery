@@ -5,7 +5,7 @@ import { test } from "./helpers/e2e.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, openProjectSession, scriptedModel, sendUserMessage, waitForRunTerminal, type JourneyFixture } from "./helpers/journeys.ts";
 
-test.describe("journey-session-titles.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("journey-session-titles.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
   /**
    * E2E-META
    * Purpose: Keep unnamed Session ordinals Project-wide and ordered by recent activity across active and archived views.
@@ -158,7 +158,7 @@ test.describe("journey-session-titles.spec", { tag: ["@isolation:session", "@cat
  * Credentials: E2E_API_TOKEN for the isolated stack only.
  * CostSideEffects: Temporary model, project and session are removed; no paid calls.
  */
-test("session titles follow topics and respect manual edits", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap", "@mocked"] }, async ({ page, journey }) => {
+test("session titles follow topics and respect manual edits", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap", "@mocked"] }, async ({ page, journey }) => {
   test.setTimeout(180_000);
   await page.addInitScript(() => localStorage.setItem("sciencediscovery-locale", "en-US"));
   const firstQuestion = "Help analyze Iris data.";

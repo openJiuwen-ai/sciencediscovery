@@ -21,7 +21,7 @@
 import { randomUUID } from "node:crypto";
 import { test, expect, type Product } from "./system-fixture.js";
 
-const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const now = new Date("2026-07-15T10:30:00Z");
 const today = "2026-07-15T10:15:00Z";
 const yesterday = "2026-07-14T18:45:00Z";

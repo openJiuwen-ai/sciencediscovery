@@ -17,7 +17,7 @@
 import { test, expect } from "./system-fixture.js";
 import { searchButton } from "./search-locator.js";
 
-test("R2-APPC-072 a real cross-session artifact search opens the matching bytes after outputs arrive and cancels the pending open after selecting C", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APPC-072" } }, async ({ page, product, workspace }) => {
+test("R2-APPC-072 a real cross-session artifact search opens the matching bytes after outputs arrive and cancels the pending open after selecting C", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APPC-072" } }, async ({ page, product, workspace }) => {
   await product.api(`/api/sessions/${workspace.sessionId}`, { title: "Search source A" }, "PATCH");
   const second = await product.api(`/api/projects/${workspace.id}/sessions`, { title: "Artifact search destination B" });
   const third = await product.api(`/api/projects/${workspace.id}/sessions`, { title: "Artifact search cancellation C" });

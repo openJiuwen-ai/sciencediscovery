@@ -16,7 +16,7 @@ import { expect } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
 import { cleanupJourney, type JourneyFixture } from "./helpers/journeys.ts";
 
-test.describe("project creation dialog", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("project creation dialog", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
   test.use({ locale: "en-US" });
 
   /**

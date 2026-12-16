@@ -59,7 +59,7 @@ async function expectNumbered(modal: Locator, language: string, lines?: number) 
   }
 }
 
-test.describe("Read artifact and workspace source", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("Read artifact and workspace source", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
   test.use({ locale: "en-US" });
   /**
    * E2E-META

@@ -17,7 +17,7 @@ import { expect } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("timeouts-runtime-status-user.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@status:reviewed", "@sandbox:bubblewrap"] }, () => {
+test.describe("timeouts-runtime-status-user.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@status:reviewed", "@sandbox:bubblewrap"] }, () => {
 
 const SCREENSHOTS = "screenshots";
 

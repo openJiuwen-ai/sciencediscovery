@@ -24,7 +24,7 @@ import type { SessionUsageSummary } from "@sciencediscovery/schema";
 import { test, expect, type Product } from "./system-fixture.js";
 
 const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux",
-  "@arch:amd64", "@model:mock", "@mocked"];
+  "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const panel = (page: Page) => page.getByRole("dialog", { name: "Usage this turn", exact: true });
 const buttons = (page: Page) => page.locator(".message.assistant").filter({ hasNotText: "Owned existing conversation history." }).getByRole("button", { name: "Usage this turn", exact: true });
 const now = "2026-07-15T10:15:00.000Z";

@@ -6,7 +6,7 @@ const { test } = createTest(import.meta.url, {
   // The shared runner starts the pinned JiuwenSwarm instance and hands this
   // worker SCIENCE_AGENT_EXECUTOR/SCIENCE_AGENT_ADAPTER_URL for its lifetime.
   // It is not skipped on Linux: the swarm lane owns it.
-  tags: ["category:st", "os:linux", "arch:amd64", "model:mock", "swarm:required"],
+  tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required"],
 });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";

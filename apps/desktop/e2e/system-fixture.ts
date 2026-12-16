@@ -179,7 +179,7 @@ export const test = base.extend<{ workspace: { id: string; sessionId: string }; 
       await rm(directory, { recursive: true, force: true });
     }
   }, { scope: "worker", timeout: 360_000 }],
-  workspace: async ({ product, page }, use) => {
+  workspace: async ({ product, page }, use, testInfo) => {
     const created = await product.api("/api/projects", { name: `Round2 ${randomUUID()}` });
     const id = created.project?.id ?? created.id, sessionId = created.firstSession.id;
     // This fixture represents an existing conversation. A renamed but empty
@@ -194,7 +194,42 @@ export const test = base.extend<{ workspace: { id: string; sessionId: string }; 
     await page.addInitScript(({ token }) => { localStorage.setItem("sciencediscovery-token", token); localStorage.setItem("sciencediscovery-desktop:guide", "1"); localStorage.setItem("sciencediscovery-desktop:locale", "en"); }, { token: product.token });
     await page.goto(product.desktop); await expect(page.locator(".app-shell")).toBeVisible();
     await use({ id, sessionId });
-    if ((await product.api("/api/projects")).some((entry: any) => entry.id === id)) await product.api(`/api/projects/${id}`, { confirmationId: id }, "DELETE");
+    const failed = testInfo.status !== testInfo.expectedStatus;
+    const attach = (name: string, value: unknown) => testInfo.attach(name, {
+      body: JSON.stringify(value, null, 2), contentType: "application/json",
+    });
+    try {
+      if (!(await product.api("/api/projects")).some((entry: any) => entry.id === id)) return;
+      const projectPath = `/api/projects/${id}`;
+      if (failed) {
+        product.protocol.release();
+        const sessions: Array<{ id: string }> = await product.api(`${projectPath}/sessions?state=all`);
+        type Run = { id: string; status: string };
+        const active = (run: Run) => ["queued", "running", "blocked"].includes(run.status);
+        for (const session of sessions) {
+          const path = `/api/sessions/${session.id}/runs`;
+          const read = (): Promise<Run[]> => product.api(path);
+          const runs = await read();
+          const stages = await Promise.all(runs.map(async ({ id, status }) => {
+            const events: Array<{ event: { type: string } }> = await product.api(`${path}/${id}/events?after=0`).catch(() => []);
+            return { id, status, lastEventTypes: events.slice(-12).map(record => record.event.type) };
+          }));
+          await attach(`run-stages-${session.id}`, stages);
+          // Cancel queued turns first so cancelling the current turn cannot
+          // hand off the slot to a turn the teardown is about to cancel.
+          for (const run of [...runs].reverse().filter(active)) {
+            await product.api(`${path}/${run.id}/cancel`, {}, "POST");
+          }
+          await expect.poll(async () => (await read()).filter(active).map(run => run.id),
+            { message: "all owned runs stop before project cleanup" }).toEqual([]);
+        }
+      }
+      await product.api(projectPath, { confirmationId: id }, "DELETE");
+    } catch (error) {
+      if (!failed) throw error;
+      // Preserve the test's original failure and retain cleanup diagnostics.
+      await attach("workspace-cleanup-error", String(error));
+    }
   },
   openSettings: async ({ page, workspace }, use) => {
     await use(async group => {

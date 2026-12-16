@@ -17,7 +17,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test.describe("Round2 Desktop real model catalog", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop real model catalog", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-032 failed model rename preserves the draft and retry refreshes the composer label", { annotation: { type: "case", description: "R2-APPC-032" } }, async ({ product, page, openSettings }) => {
     // A server restart migrates existing standalone models to provider-backed
     // profiles. This case owns a freshly created standalone profile.

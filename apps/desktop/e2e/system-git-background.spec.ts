@@ -18,7 +18,7 @@
 import { test, expect } from "./skill-adapter.fixture.js";
 import type { Locator, Page } from "@playwright/test";
 
-const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const storage = "sciencediscovery.desktop.gitSkillImportJob";
 async function inspect(page: Page, settings: Locator, url: string, names: string[]) {
   await settings.getByRole("button", { name: "Add skill", exact: true }).click(); await page.getByRole("menuitem", { name: "Import from GitHub", exact: true }).click();

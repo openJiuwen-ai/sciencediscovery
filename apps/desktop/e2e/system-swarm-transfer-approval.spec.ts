@@ -27,7 +27,7 @@ import { expect, test, type Product } from "./system-fixture.js";
 test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" } });
 test.beforeAll(verifySwarmRuntime);
 
-const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const card = (page: Page) => page.locator(".permission-card");
 
 async function setup(page: Page, product: Product, session: string, title: string) {

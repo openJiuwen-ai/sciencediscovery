@@ -27,7 +27,7 @@ import {
 } from "./helpers/journeys.ts";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("journey-artifact-viewer-large-screen.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("journey-artifact-viewer-large-screen.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
 
 const PROSE = "Growth was measured every thirty minutes across all eight carbon sources, and the lag phase shortened as the inoculum density increased, "
   + "which is consistent with quorum-dependent activation of the uptake operon rather than with a simple dilution effect. "

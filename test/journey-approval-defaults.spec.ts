@@ -22,7 +22,7 @@ import { apiBaseUrl, authorizationHeader } from './e2e-auth.js';
  * Credentials: E2E_API_TOKEN for isolated local API.
  * CostSideEffects: No paid calls; journey Projects deleted and global settings restored in finally.
  */
-test('approval defaults are explicit and affect only new sessions', { tag: ['@mocked', '@isolation:global', '@category:e2e', '@os:linux', '@arch:amd64', '@model:mock', '@sandbox:bubblewrap'] }, async ({page, journey}) => {
+test('approval defaults are explicit and affect only new sessions', { tag: ['@mocked', '@isolation:global', '@category:e2e', '@os:linux', '@arch:amd64', '@arch:arm64', '@model:mock', '@sandbox:bubblewrap'] }, async ({page, journey}) => {
   test.setTimeout(120_000);
   await page.addInitScript(() => localStorage.setItem('sciencediscovery-locale', 'en'));
   journey.scenario({goal:'Set defaults for new sessions while retaining control over existing sessions.', preconditions:['Isolated API/Web with no models or Runs required']});

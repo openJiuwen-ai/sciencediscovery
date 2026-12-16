@@ -22,7 +22,7 @@ import { test, expect } from "./system-fixture.js";
 
 test.use({ productEnvironment: { SCIENCE_AGENT_JIUWENSWARM_TOOLS: "jiuwenswarm" } });
 
-test("R2-APP-023 matching permission cards lock as a group and the real decision JSON settles both before delayed SSE", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APP-023" } }, async ({ product, page, workspace }) => {
+test("R2-APP-023 matching permission cards lock as a group and the real decision JSON settles both before delayed SSE", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APP-023" } }, async ({ product, page, workspace }) => {
   // Public web reads are Auto-approved. Owned third-party MCP tools retain
   // the consent boundary this scenario needs, without public network traffic.
   const executed: string[] = [];
@@ -93,9 +93,11 @@ test("R2-APP-023 matching permission cards lock as a group and the real decision
   try {
     await page.reload(); await page.locator(".side-session").filter({ hasText: "Owned grouped permissions" }).click();
     await page.locator(".composer textarea").fill("Exercise the three owned permission prompts"); await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(async () => {
+      const requests = await product.api(`/api/permission-requests?sessionId=${workspace.sessionId}`);
+      return requests.filter((row: any) => row.state === "pending" && /__grouped_probe(?:_[a-f0-9]+)?$/.test(row.resource)).length;
+    }, { message: "the API records both pending grouped permissions" }).toBe(2);
     const cards = page.locator(".permission-card"); await expect(cards).toHaveCount(3);
-    const requests = await product.api(`/api/permission-requests?sessionId=${workspace.sessionId}`);
-    expect(requests.filter((row: any) => row.state === "pending" && /__grouped_probe(?:_[a-f0-9]+)?$/.test(row.resource))).toHaveLength(2);
     const first = cards.filter({ hasText: "Owned grouped probe A" }), sibling = cards.filter({ hasText: "Owned grouped probe B" }), different = cards.filter({ hasText: "Owned independent probe C" });
     holdEvents = true;
     await first.getByRole("button", { name: "Allow this kind", exact: true }).click(); await expect.poll(() => decisionHeld).toBe(true);

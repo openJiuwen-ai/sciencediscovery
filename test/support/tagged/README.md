@@ -63,7 +63,7 @@ pytest phases cannot be collapsed into an apparently clean pass.
 | `judge` | `none`, `llm` | `none` | Whether the test uses an LLM assertion. |
 | `status` | `reviewed`, `external`, `quarantined`, `unreviewed` | `reviewed` | Only `reviewed` is in the shared PR suite. `external` needs a live third-party service, `quarantined` is a reviewed case temporarily excluded from scheduled gates while a failure is investigated, and `unreviewed` is not yet fit to run. |
 | `sandbox` | `none`, `bubblewrap`, `seatbelt` | `none` | The execution sandbox the test itself drives. A plan holding `sandbox:bubblewrap` fails preflight on a host where `bwrap` cannot start. |
-| `swarm` | `none`, `required` | `none` | Whether a Node or Python test needs a real JiuwenSwarm instance behind the adapter, declared on the test that starts a gateway turn. The shared runner starts one instance for the plan's `swarm:required` tests and runs them on it one at a time; no other test gets its variables. A browser journey or command check cannot declare it. |
+| `swarm` | `none`, `required` | `none` | Whether a Node or Python test needs a real JiuwenSwarm instance behind the adapter, declared on the test that starts a gateway turn. The shared runner starts an instance for the plan's `swarm:required` tests and runs them on it one at a time — one instance per concurrent worker in the `st` slice, a single one elsewhere; no other test gets its variables. A browser journey or command check cannot declare it. |
 
 **A group with a default is declared only where a test deviates from it.** A
 declaration therefore names `category`, `os`, `arch`, and then whatever is
@@ -217,12 +217,13 @@ why each of the rest is outside it.
 Policies are cumulative rows in [profiles.mjs](profiles.mjs). `l1` through `l5`
 contain each preceding tier and may add new cases. The aliases `pr`, `merge`, `daily`
 and `release` mean L2, L3, L4 and L5. `pnpm test:policy` prints the exact rules.
+The tagged CLI freezes a profile for the host architecture by default;
+`--profile <name> --target-arch amd64|arm64` selects a different plan target.
 The default `pr` plan is credential-free. L3 adds nine real API cases: seven
-basic journeys and two Runner-recovery journeys. L4 adds twelve nightly cases,
-including Biomni DA-13-3 and DA-14-1, for 21 real cases in total.
-L5 currently selects the same cases and evaluation modes as L4, retaining its
-separate extension row for future release-only coverage. Both record existing
-AI scores without a historical baseline gate. Existing
+basic journeys and two Runner-recovery journeys. L4 adds eleven nightly cases,
+including Biomni DA-13-3 and DA-14-1, for 20 real cases in total.
+L5 also selects TC-E2E-01 and 45 active BiomniBench-DA cases, for 66 real cases.
+Both record existing AI scores without a historical baseline gate. Existing
 quarantined cases remain discoverable but outside automatic profiles.
 
 `l1`, `ut`, `st`, `e2e` and `e2e-real` partition the selected profile. L1 command

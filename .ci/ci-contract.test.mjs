@@ -546,11 +546,15 @@ test("real E2E uploads only staged scores and keeps complete evidence separately
   assert.ok(checked > 0, "no real E2E uploads checked");
 });
 
-test("no workflow gives UT a worker count of its own", async () => {
-  // The scheduler's one default is the GitHub runner's; a local `pnpm ci:ut` uses it too.
+test("workflows preserve UT defaults and explicitly budget hosted versus self-hosted ST", async () => {
+  // UT keeps its fixed default; ST uses a smaller explicit hosted budget.
   const directory = join(defaultRepositoryRoot, ".github", "workflows");
   for (const name of await readdir(directory)) {
-    assert.doesNotMatch(await readFile(join(directory, name), "utf8"), /CI_UT_WORKERS/, name);
+    const workflow = await readFile(join(directory, name), "utf8");
+    assert.doesNotMatch(workflow, /CI_UT_WORKERS/, name);
+    if (name === "ci.yml") {
+      assert.ok(workflow.includes("CI_ST_WORKERS: ${{ needs.policy.outputs.self_hosted == 'true' && '6' || '2' }}"));
+    } else assert.doesNotMatch(workflow, /CI_ST_WORKERS/, name);
   }
 });
 

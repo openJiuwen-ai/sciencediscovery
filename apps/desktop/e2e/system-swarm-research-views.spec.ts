@@ -32,7 +32,7 @@ import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test as base, type Product } from "./system-fixture.js";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
-const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked", "@swarm:required"];
+const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@swarm:required"];
 const general = "scientific-hypothesis-general/v1";
 const water = "water-treatment-materials/v1";
 const hypothesis = "Repeated reference readings reduce measurement drift.";

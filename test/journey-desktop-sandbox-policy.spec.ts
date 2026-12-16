@@ -7,7 +7,7 @@ import { test } from "./helpers/e2e.ts";
 import { api, openDesktopSession, seedDesktopOrigin, startDesktopEntry, stopDesktopEntry } from "./helpers/desktop-evolve.ts";
 import { cleanupJourney, createProjectAndSession, scriptedModel } from "./helpers/journeys.ts";
 
-test.describe("Desktop sandbox policy editor", { tag: ["@isolation:global", "@fixture:standard", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@status:reviewed"] }, () => {
+test.describe("Desktop sandbox policy editor", { tag: ["@isolation:global", "@fixture:standard", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@status:reviewed"] }, () => {
   let entry: ChildProcess | undefined;
   test.beforeAll(async () => { entry = await startDesktopEntry(); });
   test.afterAll(async () => { await stopDesktopEntry(entry); });

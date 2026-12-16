@@ -20,7 +20,7 @@
 import { test, expect } from "./system-fixture.js";
 
 test("a refused allowlist entry preserves the Desktop draft until a corrected entry is committed", {
-  tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"],
+  tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64","@arch:arm64", "@model:mock", "@mocked"],
 }, async ({ page, product, openSettings }) => {
   const settingsPath = "/api/sandbox-network-settings";
   const baseline = await product.api(settingsPath, { mode: "none", allowedDomains: [] }, "PUT");

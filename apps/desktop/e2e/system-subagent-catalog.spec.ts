@@ -104,7 +104,7 @@ async function startChild(product: Product, page: Page, workspace: { id: string;
   return { source, other, otherId: otherSession.id as string, description, child: child!, read, releaseCommand, settle };
 }
 
-test.describe("Round2 Desktop actual background task record transport", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"] }, () => {
+test.describe("Round2 Desktop actual background task record transport", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   nativeVisibilityTest("R2-APPC-095 real child catalog becomes stale on wire failures, pauses while hidden and refreshes without overlap or cross-session writes", { annotation: [{ type: "case", description: "R2-APPC-095" }, { type: "boundary_fixture", description: "Actual Native child/API/Runner; raw headed Chromium on isolated Xvfb/openbox, public CDP noDefaults attachment and native minimize/restore. Browser visibility sensor and production five-second timer unchanged. Local model protocol; only transparent catalog abort/delay." }] }, async ({ product, page, workspace }) => {
     const f = await startChild(product, page, workspace, "catalog");
     const endpoint = `**/api/sessions/${workspace.sessionId}/subagents/${f.child.id}`;

@@ -26,7 +26,7 @@ import { expect, test, type Product } from "./system-fixture.js";
 test.use({ productEnvironment: { ROUND2_REAL_RUNNER: "1", SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" } });
 test.beforeAll(verifySwarmRuntime);
 
-const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const panel = (page: Page) => page.locator(".panel-body.is-tool .tool-detail");
 const body = (block: Locator) => block.locator(".tool-io-code-text");
 const section = (container: Locator, label: string) => container.locator(".tool-io-block").filter({
@@ -226,19 +226,43 @@ test("Desktop clears an open Swarm tool result on session change and resolves th
   const id = workspace.sessionId;
   const title = "Original calibration task";
   const sibling = "Independent calibration task";
-  await product.api(`/api/projects/${workspace.id}/sessions`, { title: sibling }, "POST");
+  const siblingSession = await product.api(`/api/projects/${workspace.id}/sessions`, { title: sibling }, "POST");
+  expect(siblingSession.id).toBeTruthy();
   await prepare(page, product, id, title);
   const path = "original-owner.txt";
   const text = "This observation belongs to the original calibration task.";
   await upload(page, product, id, path, text);
-  await send(page, product, id, "Read the original task's calibration result.", "read_file", { path });
+  const { run, trace } = await send(page, product, id, "Read the original task's calibration result.", "read_file", { path });
+  expect(trace.outputStream).toBeTruthy();
   await section(await openCard(page, "completed"), "Output").getByRole("button").click();
   await expect(body(panel(page))).toHaveText(text);
-  await select(page, sibling);
+  // An empty Session intentionally renders Landing, without SessionBar. Verify
+  // the real detail response and selected sidebar row instead of requiring a
+  // transcript header that this Session must not have.
+  const detailResponse = (sessionId: string) => page.waitForResponse(response =>
+    new URL(response.url()).pathname === `/api/sessions/${sessionId}`
+    && response.request().method() === "GET" && response.ok());
+  const siblingDetail = detailResponse(siblingSession.id);
+  await page.locator(".side-session-name").filter({ hasText: sibling }).click();
+  expect(await (await siblingDetail).json()).toMatchObject({ id: siblingSession.id, title: sibling, messages: [] });
+  await expect(page.locator(".side-row.is-active .side-session-name")).toHaveText(sibling);
+  await expect(page.locator(".task-head-title")).toHaveCount(0);
+  await expect(page.getByPlaceholder("What can I help you with…", { exact: true })).toBeVisible();
   await expect(panel(page)).toHaveCount(0);
   await expect(page.locator(".tool-card")).toHaveCount(0);
+  await expect(page.getByText(text, { exact: true })).toHaveCount(0);
+  const originalDetail = detailResponse(id);
+  const endpoint = outputEndpoint(id, run.id, trace.outputStream!);
+  // Register before returning: the card may fetch its output as it mounts.
+  const reread = page.waitForResponse(response => endpoint(new URL(response.url()))
+    && response.request().method() === "GET" && response.ok());
   await select(page, title);
+  expect(await (await originalDetail).json()).toMatchObject({ id, title });
+  await expect(page.locator(".side-row.is-active .side-session-name")).toHaveText(title);
   await expect(panel(page)).toHaveCount(0);
   await section(await openCard(page, "completed"), "Output").getByRole("button").click();
+  const records = await (await reread).json() as SessionRunEvent[];
+  const chunks = records.flatMap(row => row.event.type === "tool.output" && !row.event.progress ? [row.event.chunk] : []);
+  expect(chunks.join("").trimEnd()).toBe(text);
   await expect(body(panel(page))).toHaveText(text);
 });

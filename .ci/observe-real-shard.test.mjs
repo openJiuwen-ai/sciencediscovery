@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTest } from '../test/support/tagged/compat.mjs';
 
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = join(repository, '.ci/observe-real-shard.sh');
 const observedCommand = 'bash .ci/observe-real-shard.sh -- pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"';
@@ -22,6 +22,9 @@ function host(t, journal = 'readable') {
   mkdirSync(join(repository, '.tmp'), { recursive: true });
   const root = mkdtempSync(join(repository, '.tmp', 'observe-real-shard-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bashEnv = join(root, 'bash-env');
+  // Prove the observer subprocess does not inherit a runner's shell hook.
+  writeFileSync(bashEnv, "trap 'exit 99' EXIT\n");
   const bin = join(root, 'bin');
   mkdirSync(bin);
   const files = { MESSAGES: join(root, 'journal'), FOLLOW_PIDS: join(root, 'follow-pids'), LOGGER_CALLS: join(root, 'logger-calls') };
@@ -54,12 +57,18 @@ function host(t, journal = 'readable') {
     ]);
   return {
     ...files,
-    env: { ...process.env, ...files, PATH: `${bin}:${process.env.PATH ?? ''}`, CI_HOST_SAMPLE_SECONDS: '1', CI_REAL_SHARD: 'research-3' },
+    env: { ...process.env, ...files, BASH_ENV: bashEnv, PATH: `${bin}:${process.env.PATH ?? ''}`, CI_HOST_SAMPLE_SECONDS: '1', CI_REAL_SHARD: 'research-3' },
   };
 }
 
-const observe = (env, ...command) =>
-  spawnSync('bash', [script, '--', ...command], { cwd: repository, env, encoding: 'utf8', timeout: 60_000 });
+const observe = (env, ...command) => {
+  // Non-interactive Bash reads BASH_ENV before executing the script. Runner
+  // hosts may set it for their own jobs; a test subprocess must not inherit
+  // shell startup code (which can install traps or alter execution).
+  const isolated = { ...env };
+  delete isolated.BASH_ENV;
+  return spawnSync('bash', [script, '--', ...command], { cwd: repository, env: isolated, encoding: 'utf8', timeout: 60_000 });
+};
 
 // A process that has exited but not been reaped still answers `kill 0`.
 const running = pid => {

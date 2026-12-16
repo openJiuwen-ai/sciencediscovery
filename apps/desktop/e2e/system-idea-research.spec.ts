@@ -17,7 +17,7 @@
 
 import { test, expect } from "./owned-research.fixture.js";
 
-const options = (id: string, boundary: string) => ({ tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: id }, { type: "boundary_fixture", description: boundary }] });
+const options = (id: string, boundary: string) => ({ tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: id }, { type: "boundary_fixture", description: boundary }] });
 const boundary = "Owned durable downstream research protocol; real Desktop/API controls, list/get, credential lifecycle and SSE forwarding. No scientific inference result is claimed.";
 
 test("R2-APPC-101 research controls preserve refusals through failed readback and update their Session after panel closure", options("R2-APPC-101", boundary), async ({ page, product, workspace, researchService }) => {

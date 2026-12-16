@@ -37,7 +37,7 @@ import {
  * CostSideEffects: Temporary local Project/model removed in finally; no paid calls.
  */
 test("a researcher sees Auto approve read-only work and ask for writes", {
-  tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"],
+  tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"],
 }, async ({ page, journey }) => {
   await page.addInitScript(() => localStorage.setItem("sciencediscovery-locale", "en-US"));
   const stub = await scriptedModel([

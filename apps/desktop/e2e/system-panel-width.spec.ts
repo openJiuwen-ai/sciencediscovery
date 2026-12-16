@@ -21,7 +21,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, test, type Product } from "./system-fixture.js";
 
-const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"];
+const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const widthKey = "sciencediscovery-desktop:panel-width";
 const sessionTitle = "Owned panel sizing session";
 

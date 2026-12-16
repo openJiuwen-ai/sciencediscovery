@@ -28,7 +28,7 @@ async function toolbarActionAppearance(tabs: Locator, action: Locator) {
   });
 }
 
-test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fixture:standard", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@status:reviewed"] }, () => {
+test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fixture:standard", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@status:reviewed"] }, () => {
   let entry: ChildProcess | undefined;
   test.beforeAll(async () => { entry = await startDesktopEntry(); });
   test.afterAll(async () => { await stopDesktopEntry(entry); });

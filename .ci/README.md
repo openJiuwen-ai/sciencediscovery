@@ -35,8 +35,8 @@ No workflow maintains its own list of case titles.
 | L1 | PR opened, synchronized or reopened (including drafts), or marked ready for review | Architecture, docs, test catalog and E2E metadata checks; no service or browser startup | Required before L2; 10 minutes |
 | L2 (`pr`) | Non-draft PR opened, synchronized, reopened or marked ready for review, after L1; default manual dispatch | L1 + reviewed hermetic UT/ST + Linux binary and Docker distribution gates; selected mocked browser checks run based on the diff, with no external model credentials | Required before enqueue; UT 60, ST 90 minutes |
 | L3 (`merge`) | Maintainer reviews the current head and selects **Merge when ready**; `merge_group: checks_requested` | L1/UT/ST rerun on the group SHA + mocked E2E + nine short real API journeys (including Runner wait/finish decisions); Linux binary, Windows desktop and Docker jobs are skipped | Required before automatic merge. ST 90 minutes, mock E2E 90 minutes, basic worker 60 minutes including setup, target 10–15 minutes of test time |
-| L4 (`daily`) | Nightly workflow at 00:00 UTC+8, or explicit dispatch | L3 + Linux binary, Windows desktop installer and Docker distribution gates + twelve nightly cases: DRB-58/59/62/64/75, research team, PUCT compression, J5 statistics, two provenance/card journeys, Biomni DA-13-3/DA-14-1 | Daily failure signal; each research worker 300 minutes including setup |
-| L5 (`release`) | Version release tag push or explicit dispatch | Current L4 set + 45 active BiomniBench-DA tasks with score, tool rounds, RSS, time and token metrics; five retired cases are excluded; the result is an unapproved baseline candidate | Blocks creating the draft Release and its assets, not the already-created tag; a person publishes the draft from the Releases page; Biomni workers 360 minutes, other research workers 300 minutes |
+| L4 (`daily`) | Nightly workflow at 00:00 UTC+8, or explicit dispatch | L3 + Linux binary, Windows desktop installer and Docker distribution gates + eleven nightly cases: DRB-58/59/62/64/75, PUCT compression, J5 statistics, two provenance/card journeys, Biomni DA-13-3/DA-14-1 | Daily failure signal; each research worker 300 minutes including setup |
+| L5 (`release`) | Version release tag push or explicit dispatch | Current L4 set + TC-E2E-01 (research team) + 45 active BiomniBench-DA tasks with score, tool rounds, RSS, time and token metrics; five retired cases are excluded; the result is an unapproved baseline candidate | Blocks creating the draft Release and its assets, not the already-created tag; a person publishes the draft from the Releases page; Biomni workers 360 minutes, other research workers 300 minutes |
 
 `l1` through `l5` are also explicit local profile names. `pr`, `merge`, `daily`
 and `release` alias L2, L3, L4 and L5. The release policy now includes paid
@@ -151,28 +151,56 @@ Each Node file is a process of its own, with serial tests inside it, and each
 Python project is one pytest process. These groups start independently and
 share the pool. A test that needs a real JiuwenSwarm declares
 `swarm:required` on itself; its directory or file is never a declaration. The
-runner then starts one instance and one adapter through
+runner then starts the instance and its adapter through
 `scripts/with-jiuwenswarm.sh`, beside the other groups rather than ahead of
-them, and only a run whose plan holds such a test starts it. A file's declaring
-tests get a process of their own that holds the instance's lock, so they run
-one at a time across all files, while the same file's other tests run in the
-pool without it. Only declaring processes receive `SCIENCE_AGENT_EXECUTOR`,
-`SCIENCE_AGENT_ADAPTER_URL` and the instance's endpoints; every other worker
-has them removed, even if the calling shell exported them, so a test that
-boots `createApiServer` without declaring stays on the built-in loop. Every
-group has its own product-data directory and reports. Dependency preparation,
-collection, command checks and coverage aggregation remain outside the pool.
-Other slices retain serial execution.
+them, and only a run whose plan holds such a test starts it. A file's
+declaring tests get a process of their own that holds one slot of the
+JiuwenSwarm lane, so they run one at a time per instance, while the same file's
+other tests run in the pool without it. Only declaring processes receive
+`SCIENCE_AGENT_EXECUTOR`, `SCIENCE_AGENT_ADAPTER_URL` and the endpoints of the
+instance they hold; every other worker has them removed, even if the calling
+shell exported them, so a test that boots `createApiServer` without declaring
+stays on the built-in loop. Every group has its own product-data directory and
+reports. Dependency preparation, collection, command checks and coverage
+aggregation remain outside the pool. The `st` slice runs a pool of its own
+(below); the other slices retain serial execution.
 
 The frozen plan and exact result/coverage checks are unchanged. A failed
 group does not discard remaining groups; cancellation stops queued groups and
 terminates running worker process groups. `ut/tagged/timing.json` records the
 worker limit, peak active groups, CPU/memory information, each group's
-duration, and how many tests declared JiuwenSwarm and how long it took to be
-ready; the instance's startup log is `ut/tagged/swarm.log`. If it cannot start,
-the declaring tests fail with `SWARM_UNAVAILABLE` and the rest still run.
-Worker logs and timing records stay in their original group folders.
+duration, and how many tests declared JiuwenSwarm and how long the instance
+took to be ready; the instance's startup log is `ut/tagged/swarm-1.log`. If it
+cannot start, the declaring tests fail with `SWARM_UNAVAILABLE` and the rest
+still run. Worker logs and timing records stay in their original group folders.
 The recorded host memory is capacity, not measured peak usage.
+
+### Parallel ST processes, one JiuwenSwarm instance each
+
+`pnpm ci:st` runs the same kind of pool: `ST_WORKERS` in
+`test/support/tagged/scheduler.mjs` is one fixed default for both x86 and
+arm64, with `CI_ST_WORKERS` able to narrow it (`1` for serial diagnosis) but
+not to exceed it. CI explicitly uses six ST workers in self-hosted pools and
+two on GitHub-hosted runners, including nightly/daily and release. Both use
+isolated JiuwenSwarm instances; this does not create additional Actions jobs.
+
+An instance has one tool server, so it serves one adapter and the adapter one
+test at a time: concurrency comes from several instances, never from several
+adapters on one. The runner starts one instance per concurrent worker — and
+never more than the plan's declaring groups can hold — each with its own
+`JIUWENSWARM_INSTANCE`, state directory, registry (`JIUWENSWARM_HOME`), adapter
+and adapter port, and a declaring group takes whichever instance is free. The
+wrappers share one pinned installation and one host, so
+`scripts/with-jiuwenswarm.sh` serializes their provisioning and start-up on
+`CI_SWARM_START_LOCK`. Each Adapter also owns its loopback socket from
+allocation through shutdown, so parallel starts cannot reuse its port. The instances' registries, workspaces and
+adapter environments live under the layer's runtime root, which the layer
+deletes when it finishes. Groups that need no instance start straight away, so
+instance start-up overlaps them rather than idling every worker. An instance
+that cannot start fails the groups that hold it with `SWARM_UNAVAILABLE` and
+the rest still run.
+`st/tagged/timing.json` records every instance's readiness and exit code, and
+each instance's start-up log is `st/tagged/swarm-<n>.log`.
 
 ### Parallel mocked browser workers
 
@@ -426,7 +454,14 @@ An optional repository variable `CI_SELF_HOSTED_MERGE_QUEUE` (default unset /
 off) routes only `merge_group` runs of `UT`, `ST`, all five L2 mocked E2E
 shards (`standard-config`, `standard-journeys`, `research`, `governed`,
 `literature`) and `Desktop UI-ST and mocked E2E` to self-hosted Docker runners
-labelled `[self-hosted, Linux, X64, sciencediscovery]`. When enabled, those
+labelled `[self-hosted, Linux, X64, sciencediscovery]` or
+`[self-hosted, Linux, ARM64, sciencediscovery-light]`. The `policy` job samples
+the pool without an architecture label, and its `runner.arch` pins every
+execution job to the matching architecture, so one run never mixes the two. The
+heavy `[self-hosted, Linux, X64, sciencediscovery]` pool retains the x86
+UT/ST and mocked E2E workloads. ARM64 execution uses `sciencediscovery-light`;
+policy and control jobs use the light pool on both architectures. Credentialed
+L3 workers remain controlled by `CI_SELF_HOSTED_REAL_E2E`. When enabled, those
 jobs skip cross-region GitHub Actions caches and rely on the container's local
 `/ci-cache` volume (pnpm store, uv cache, pre-warmed Chromium, the verified
 CPython archive for ST in `/ci-cache/binary-cache`, and
@@ -456,18 +491,33 @@ changing `CI_SELF_HOSTED_MERGE_QUEUE` returns newly created merge-queue runs to
 GitHub's behavior is documented in
 [Managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
 
-#### Dedicated light runner slots for merge-queue control jobs
+#### Light runner slots for merge-queue jobs
+
+`Desktop System Chromium ST (main)` runs four file-sharded Playwright processes
+inside one self-hosted runner job (`CI_DESKTOP_SYSTEM_CONCURRENCY=4`). GitHub-hosted runners use one lane. Each process retains
+one worker and owns its Swarm instance, adapter port, runtime HOME, product
+services and evidence directory. Build self-hosted Desktop runners from the
+toolchain image with `bwrap`, `xvfb-run`, `xauth` and `openbox` installed.
+Swarm provisioning/startup takes a shared lock;
+the tests then run concurrently. `git` and `skills` retain one process each.
+The main job reconciles all four shard plans against the complete plan and fails
+on missing/duplicate identities, missing results or any lane failure. Evidence
+is stored under `desktop-runs/round2-system/lane-1` through `lane-4`, alongside
+the combined plan and report. Runtime environments are removed after cleanup.
 
 When the repository variable `CI_SELF_HOSTED_MERGE_QUEUE` is set to `'true'`
-(default unset / off), the seven lightweight credential-free control, planning,
-accounting, and gate jobs (`policy`, `l1`, `e2e-plan`, `coverage`, and
-`merge-gate` in `ci.yml`, plus `real-plan` and `real-report` in `real-e2e.yml`)
-route `merge_group` runs to dedicated self-hosted light runner slots labelled
-`[self-hosted, Linux, X64, sciencediscovery-light]`. Keeping these slots
-separate from heavier test runners prevents short decision and gate jobs from
-waiting behind hosted runner capacity or long-running test shards.
-`pull_request` (including forks), `workflow_dispatch`, `schedule`, `push`, and
-all credentialed or heavy test/build jobs never match `sciencediscovery-light`.
+(default unset / off), the `merge_group` runs of `policy`, `l1`, `e2e-plan`,
+`coverage` and `merge-gate` in `ci.yml`, `real-plan` and `real-report` in
+`real-e2e.yml` route to self-hosted slots labelled `sciencediscovery-light`.
+The test jobs `UT`, `ST`, the five L2 mocked E2E shards and
+`Desktop UI-ST and mocked E2E` retain `sciencediscovery` for X64 and use
+`sciencediscovery-light` for ARM64. `policy` itself samples `[self-hosted, Linux,
+sciencediscovery-light]` without an architecture label; every other job pins
+the architecture that `policy` sampled, and passes it to the plan as
+`--target-arch`, so the same case set runs on `X64` or `ARM64` rather than once
+per architecture. `pull_request` (including forks), `workflow_dispatch`,
+`schedule`, `push`, all credentialed jobs and the distribution builds never
+match `sciencediscovery-light`.
 
 Because `policy` is a prerequisite of every other job in `ci.yml` and both the
 light pool (`sciencediscovery-light`) and heavy merge-queue pool share the same
@@ -489,8 +539,11 @@ runners **before** setting `CI_SELF_HOSTED_MERGE_QUEUE=true`:
    register at least two containers (for example with a `4 GiB` memory limit
    each and separate persistent runner state directories) using
    `--labels sciencediscovery-light`. Confirm the runners appear as **Idle**
-   with labels `self-hosted, Linux, X64, sciencediscovery-light` (kept disjoint
-   from any heavy `sciencediscovery` runner labels).
+   with labels `self-hosted, Linux, X64, sciencediscovery-light` or
+   `self-hosted, Linux, ARM64, sciencediscovery-light` (kept disjoint from any
+   heavy `sciencediscovery` runner labels). ARM64 slots also carry `UT`,
+   `ST` and the mocked E2E shards, so size those for test load. X64 execution
+   retains the existing heavy `sciencediscovery` pool.
 3. **Warm `/ci-cache` before enabling**: When routed to a light slot, `l1`,
    `e2e-plan`, and `real-plan` disable the remote `actions/setup-node` `pnpm`
    cache to avoid cross-region cache transfers and reuse `/ci-cache` directly.
@@ -516,9 +569,13 @@ affected `merge_group` runs (or re-enqueue any PR ejected by the merge queue).
 Because GitHub Actions blanks out `vars.*` on `pull_request` events from fork
 repositories, trusted pull requests route directly in `tier-policy.mjs` without
 a repository variable, targeting the dedicated PR pool labelled
-`[self-hosted, Linux, X64, sciencediscovery-pr]`. The `policy` job, which
-stays GitHub-hosted for every pull request, decides from the event
-(`pullRequestTrust` in `tier-policy.mjs`). A pull request is trusted only when
+`[self-hosted, Linux, X64, sciencediscovery-pr]` or
+`[self-hosted, Linux, ARM64, sciencediscovery-pr]`. The `policy` job decides
+from the event (`pullRequestTrust` in `tier-policy.mjs`): a trusted pull
+request samples `[self-hosted, Linux, sciencediscovery-pr]` without an
+architecture label and pins every execution job to the architecture it sampled,
+while every other pull request keeps `policy` and all other jobs on
+GitHub-hosted runners. A pull request is trusted only when
 all three hold:
 
 1. its author's `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`;
@@ -540,7 +597,8 @@ a workflow that edits `.github/workflows/ci.yml` or `.ci/tier-policy.mjs`.
 
 For a trusted pull request, `l1`, `e2e-plan`, `coverage`, `merge-gate`, `UT`,
 `ST`, `Desktop UI-ST and mocked E2E` and the selected mocked E2E shards use
-`[self-hosted, Linux, X64, sciencediscovery-pr]`, with the same local-cache
+`[self-hosted, Linux, X64, sciencediscovery-pr]` or
+`[self-hosted, Linux, ARM64, sciencediscovery-pr]`, with the same local-cache
 and no-sudo adaptations as the merge-queue pool. Distribution jobs (`Binary
 release` for `x86_64` and `aarch64`, `Docker image`, and outside the PR profile
 the Windows and macOS installers) always stay on GitHub-hosted runners.
@@ -549,6 +607,8 @@ Deployment rules for `sciencediscovery-pr`:
 
 - Register PR runners with `--labels sciencediscovery-pr` only (never
   `sciencediscovery` or `sciencediscovery-light`).
+- Keep at least one PR runner online before opening a trusted pull request: its
+  `policy` job waits for the pool and has no GitHub-hosted fallback.
 - Mount a dedicated `/ci-cache-pr` host directory into `/ci-cache` and dedicated
   `/runner-state` directories (`docker-runner-pr`) so PR runs never share
   persistent cache or runner state with the merge-queue pools.
@@ -560,10 +620,11 @@ Deployment rules for `sciencediscovery-pr`:
 ### Isolated JiuwenSwarm state
 
 Every test entry sets `JIUWENSWARM_HOME` under its own `CI_RUNTIME_DIR`:
-browser E2E uses `<fixture-runtime>/jiuwenswarm`, UT's wrapper uses
-`<runtime>/with-jiuwenswarm/home`, and the SDK contract uses
-`<runtime>/swarm-contract`. Set an explicit `JIUWENSWARM_HOME` to choose another
-test-owned root. Relative values resolve against the repository root.
+browser E2E uses `<fixture-runtime>/jiuwenswarm`, the shared runner's wrapper
+uses `<runtime>/swarm/<instance>/home` — one per instance it starts — and the
+SDK contract uses `<runtime>/swarm-contract`. Set an explicit
+`JIUWENSWARM_HOME` to choose another test-owned root. Relative values resolve
+against the repository root.
 
 That root contains `.jiuwenswarm/instances.yaml`,
 `.jiuwenswarm-instances/<instance>/` (config, skills, sessions and process
@@ -1061,7 +1122,9 @@ the stack comes up, so nothing needs to be running beforehand; cache
 every run. UT's tests that declare `swarm:required` run their agent turns on
 JiuwenSwarm too: the shared runner starts one instance and one adapter through
 `scripts/with-jiuwenswarm.sh` and gives it to them one at a time (see
-[Parallel UT processes inside one job](#parallel-ut-processes-inside-one-job)).
+[Parallel UT processes inside one job](#parallel-ut-processes-inside-one-job)),
+while the ST slice starts one instance per concurrent worker (see
+[Parallel ST processes, one JiuwenSwarm instance each](#parallel-st-processes-one-jiuwenswarm-instance-each)).
 
 ## The sandbox capability
 

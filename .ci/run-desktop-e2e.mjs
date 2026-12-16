@@ -6,6 +6,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { desktopReportTests, summarizePlaywrightReport } from "./desktop-result.mjs";
 import { startSwarm, verifySwarmRuntime } from "../test/support/tagged/swarm.mjs";
+import { runDesktopSystemLanes } from "./desktop-system-lanes.mjs";
 
 const [mode] = process.argv.slice(2);
 const startedAt = new Date().toISOString();
@@ -53,11 +54,11 @@ async function run() {
   const config = resolve(mode.startsWith("round2-")
     ? `apps/desktop/e2e/${mode.slice("round2-".length)}.config.ts`
     : `apps/desktop/e2e${mode === "real" ? "-real" : ""}/playwright.config.ts`);
-  const args = [cli, "test", "--config", config, "--output", resolve(resultDir, "test-results")];
+  const args = [cli, "test", "--config", config];
   if (mode === "ui-st") args.push("--grep", "@ui-st");
   let swarm;
   let executionEnv = process.env;
-  const playwright = (output, extra = []) => spawnSync(process.execPath, [...args, ...extra], {
+  const playwright = (output, extra = []) => spawnSync(process.execPath, [...args, "--output", resolve(resultDir, "test-results"), ...extra], {
     stdio: "inherit",
     env: { ...executionEnv, CI: "1", CI_RESULT_FILE: output, ROUND2_EVIDENCE_DIR: process.env.ROUND2_EVIDENCE_DIR || resultDir, PLAYWRIGHT_GREP: "" },
   });
@@ -81,6 +82,14 @@ async function run() {
       const collected = new Set(plan.suites.map(suite => suite.file?.replaceAll("\\", "/").split("/").at(-1)));
       const missing = specs.filter(file => !collected.has(file.split("/").at(-1)));
       if (missing.length) throw new Error(`Desktop selected specs were not collected: ${missing.join(", ")}`);
+    }
+    if (mode === "round2-system" && process.env.CI_DESKTOP_SYSTEM_SLICE === "main") {
+      const count = Number(process.env.CI_DESKTOP_SYSTEM_CONCURRENCY || '1');
+      if (![1, 4].includes(count)) throw new Error('Desktop System concurrency must be 1 or 4');
+      if (count === 4) {
+        const summary = await runDesktopSystemLanes({ args, plan, resultDir, count });
+        return finish(summary, summary.exitCode);
+      }
     }
     if (mode.startsWith("round2-")) {
       try {

@@ -13,9 +13,9 @@ import { route, gate } from './tier-policy.mjs';
 import { reconcile } from './real-report.mjs';
 import { recordRequest, recordUsage, realApiProxy } from '../test/helpers/real-api-proxy.mjs';
 import { createServer } from 'node:http';
-const { test }=createTest(import.meta.url,{tags:['category:ut','os:linux','arch:amd64']});
+const { test }=createTest(import.meta.url,{tags:['category:ut','os:linux','arch:amd64', 'arch:arm64']});
 const target={os:'linux',arch:'amd64'};
-const descriptor=(id,tier,extra=[])=>({id,source:'test/basic.spec.ts',sourceHash:'a'.repeat(64),runner:'playwright',tags:['category:e2e','os:linux','arch:amd64','model:real',`tier:${tier}`,...extra]});
+const descriptor=(id,tier,extra=[])=>({id,source:'test/basic.spec.ts',sourceHash:'a'.repeat(64),runner:'playwright',tags:['category:e2e','os:linux','arch:amd64', 'arch:arm64','model:real',`tier:${tier}`,...extra]});
 const plan=(backend='jiuwenswarm')=>createPlan([descriptor('short','l3'),descriptor('judge','l4',['judge:llm']),descriptor('release','l5')],
   {revision:'candidate',profile:'release',selector:profiles.release.selector,targets:[target],execution:{backend,model:'generator',judge:'judge'}});
 const passed=e=>({key:e.key,outcome:'PASS',actualTarget:e.target,actualBackend:e.backend});

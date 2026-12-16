@@ -27,7 +27,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 
 const { after, test } = createTest(import.meta.url, {
-  tags: ["category:st", "os:linux", "arch:amd64", "model:mock"],
+  tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 import assert from "node:assert/strict";
