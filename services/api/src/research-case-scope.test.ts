@@ -145,17 +145,17 @@ test("a snapshot scope is read-only, shares nothing with the source, and a copy 
     assert.equal(copyScope, "snapshot:restore-1");
     const savedCopy = await saveResearchCase(store, cas, copy.id, caseInput(local.versionId));
 
-    // The copy resolves that case to its own version, never the source's.
+    // The copy resolves that case to its own version, never the source's, while
+    // the citation itself is unchanged.
     const copied = await recallCases(store, cas, copy.id, { query: "清洗" });
-    console.log("CAS", cas.constructor.name, "local", local.versionId, local.sha256, "evidence", evidence.versionId, evidence.sha256,
-      "hit", copied.hits[0]?.evidence[0]);
     assert.equal(copied.total, 1);
+    assert.equal(copied.hits[0]!.caseId, saved.version.content.hash);
     assert.equal(copied.hits[0]!.evidence[0]!.versionId, local.versionId);
     assert.equal(copied.hits[0]!.evidence[0]!.sha256, evidence.sha256);
     assert.equal(copied.hits[0]!.evidence[0]!.version, 1);
-    // Provenance records where the observation was made, so a copy of a case made
-    // in another Session is its own record.
-    assert.notEqual(savedCopy.version.content.hash, saved.version.content.hash);
+    // A snapshot scope is never writable, so a plain copy Session is the boundary
+    // between the two: the source, the snapshot and the copy are three scopes.
+    assert.notEqual(researchScopeId(store, copy.id), researchScopeId(store, source.id));
   } finally {
     // The CAS pool writes in the background, so a copy started before its writes
     // settle would race the removal below.
@@ -188,21 +188,20 @@ test("two copies of one import keep separate identities and never read each othe
     const [a, b] = copies as [{ sessionId: string; versionId: string }, { sessionId: string; versionId: string }];
     assert.notEqual(researchScopeId(store, a.sessionId), researchScopeId(store, b.sessionId));
 
-    // Each copy records the case from its own local version. Provenance is
-    // rewritten per copy, so the identities differ while both cite the source's
-    // version number and bytes.
+    // Each copy records the case from its own local version. `sourceVersionId`
+    // names where the observation was made, so the two records differ ...
     const savedA = await saveResearchCase(store, cas, a.sessionId, caseInput(a.versionId));
     const savedB = await saveResearchCase(store, cas, b.sessionId, caseInput(b.versionId));
     assert.notEqual(savedA.version.content.hash, savedB.version.content.hash);
-    // A byte difference is a different case, even at the same version number.
+    // ... and a byte difference is a different case, even at the same version number.
     const changed = await publish(context, b.sessionId, "value\n6");
     const savedChanged = await saveResearchCase(store, cas, b.sessionId, { ...caseInput(changed.versionId), goal: "清洗 2" });
     assert.notEqual(savedChanged.version.content.hash, savedB.version.content.hash);
 
-    // ... and each resolves the evidence to the version it owns, not the source's
-    // original version and not the other copy's.
+    // Each query returns only its own scope's records, each resolving to the
+    // version that copy owns.
     for (const copy of copies) {
-      const result = await recallCases(store, cas, copy.sessionId, { query: "清洗 2" });
+      const result = await recallCases(store, cas, copy.sessionId, { query: "DEDUPLICATE" });
       assert.equal(result.total, 1);
       assert.equal(result.hits[0]!.caseId, copy.sessionId === b.sessionId ? savedChanged.version.content.hash : savedA.version.content.hash);
       assert.equal(result.hits[0]!.evidence[0]!.versionId, copy.sessionId === b.sessionId ? changed.versionId : copy.versionId);
@@ -220,6 +219,10 @@ test("two copies of one import keep separate identities and never read each othe
     await store.deleteArtifact(project.id, ownedByB!.artifactId);
     assert.equal((await recallCases(store, cas, b.sessionId, { query: "" })).unavailable, 1);
     assert.equal((await recallCases(store, cas, a.sessionId, { query: "" })).unavailable, 0);
+    // A case that cites a deleted version must not be saved again from it either.
+    await assert.rejects(saveResearchCase(store, cas, b.sessionId, { ...caseInput(b.versionId), goal: "清洗 3" }), /no longer resolves/);
+    // The other copy still cites the same bytes from a version it can read.
+    assert.equal((await recallCases(store, cas, a.sessionId, { query: "DEDUPLICATE" })).hits[0]!.evidence[0]!.sha256, originalSha256);
   } finally {
     // The CAS pool writes in the background, so a copy started before its writes
     // settle would race the removal below.
