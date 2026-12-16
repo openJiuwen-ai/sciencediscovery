@@ -664,11 +664,13 @@ test("an incomplete Hyperbot connection opens its own settings pane", async ({ p
     await expect(settings).not.toContainText("not mocked");
     await expect(settings.getByText("未配置", { exact: true })).toBeVisible();
     await expect(settings.getByRole("button", { name: "保存", exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(settings).toHaveCount(0);
+    // Leave the dialog open: the step's frame is the evidence that the control
+    // landed on this pane.
   });
 
   await journey.step("英文界面重放同一失败", "切换界面语言并重新打开会话后，同一历史失败卡片用英文说明原因，入口仍然可点。", async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".config-panel")).toHaveCount(0);
     await page.evaluate(() => localStorage.setItem("sciencediscovery-desktop:locale", "en"));
     await openSession();
     await expect(cards).toHaveCount(1);
