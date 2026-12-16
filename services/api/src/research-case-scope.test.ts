@@ -399,8 +399,6 @@ test("saving a case indexes it, and a broken index still lets the save through",
     const tools = researchCaseTools(store, cas, source.id, "run-1", () => {}, index);
     const save = tools.find((tool) => tool.name === "save_research_case")!;
     const result = await save.execute("save-1", caseInput(evidence.versionId));
-    console.log("DBG index enabled", index.enabled, "unavailable", index.unavailable,
-      "states", await index.backend.states(scopeId));
     const caseId = (result.details as { caseId: string }).caseId;
     assert.equal(await new FileCaseIndex(context.root).state(scopeId, caseId), "ready");
 
@@ -416,9 +414,11 @@ test("saving a case indexes it, and a broken index still lets the save through",
     const savedWhileBroken = await brokenTools.find((tool) => tool.name === "save_research_case")!
       .execute("save-2", { ...caseInput(second.versionId), goal: "另一条观察" });
     assert.ok((savedWhileBroken.details as { caseId: string }).caseId);
-    // It is saved and findable by keyword, which is the whole contract.
-    assert.equal((await recallCases(store, cas, source.id, { query: "另一条观察" }, broken)).total, 1);
+    // The failed write is recorded as a degradation, so the status surface can
+    // report it rather than the save having silently done nothing.
     assert.equal(broken.unavailable, "disk full");
+    // The case is still saved and findable by keyword, which is the whole contract.
+    assert.equal((await recallCases(store, cas, source.id, { query: "另一条观察" }, broken)).total, 1);
   } finally {
     await settle(context);
     context.store.close();
