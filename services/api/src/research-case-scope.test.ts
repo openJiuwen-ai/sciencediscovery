@@ -128,8 +128,9 @@ test("a snapshot scope is read-only, shares nothing with the source, and a copy 
 
     // The copy resolves that case to its own version, never the source's.
     const copied = await recallCases(store, cas, copy.id, { query: "清洗" });
+    assert.equal(copied.total, 1);
     assert.equal(copied.hits[0]!.evidence[0]!.versionId, local.versionId);
-    assert.equal(copied.hits[0]!.evidence[0]!.sha256, evidence.sha256);
+    assert.equal(copied.hits[0]!.evidence[0]!.sha256, evidence.version.content.hash);
     assert.equal(copied.hits[0]!.caseId, savedCopy.version.content.hash);
     // Provenance names where the observation was made, so the two records differ.
     assert.notEqual(savedCopy.version.content.hash, saved.version.content.hash);
@@ -169,16 +170,16 @@ test("two copies of one import keep separate identities and never read each othe
     const savedB = await saveResearchCase(store, cas, b.sessionId, caseInput(b.versionId));
     assert.equal(savedA.version.content.hash, savedB.version.content.hash);
     // A byte difference is a different case, even at the same version number.
-    const changed = await publish(context, a.sessionId, "value\n5");
-    const savedChanged = await saveResearchCase(store, cas, a.sessionId, { ...caseInput(changed.versionId), goal: "清洗 2" });
-    assert.notEqual(savedChanged.version.content.hash, savedA.version.content.hash);
+    const changed = await publish(context, b.sessionId, "value\n6");
+    const savedChanged = await saveResearchCase(store, cas, b.sessionId, { ...caseInput(changed.versionId), goal: "清洗 2" });
+    assert.notEqual(savedChanged.version.content.hash, savedB.version.content.hash);
 
     // ... and each resolves the evidence to the version it owns, not the source's
     // original version and not the other copy's.
     for (const copy of copies) {
       const result = await recallCases(store, cas, copy.sessionId, { query: "清洗 2" });
       assert.equal(result.total, 1);
-      assert.equal(result.hits[0]!.evidence[0]!.versionId, copy.sessionId === a.sessionId ? changed.versionId : copy.versionId);
+      assert.equal(result.hits[0]!.evidence[0]!.versionId, copy.sessionId === b.sessionId ? changed.versionId : copy.versionId);
       assert.equal(result.hits[0]!.evidence[0]!.version, 1);
     }
     for (const copy of copies) {
