@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createTest } from "../../test/support/tagged/compat.mjs";
 import { managedSkillSource } from "../hyperbot/managed-skills.mjs";
 import { skillSwitchSource } from "../hyperbot/skill-switch-state.mjs";
+import { planNativeSkill } from "../hyperbot/stage-native-skills.mjs";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 
@@ -149,6 +150,70 @@ test("a capable Hyperbot server validates documents up to 32 KiB without splitti
   assert.match(folded.file.href, /\/managed\/folded\/1\/SKILL\.md$/);
   const foldedGuide = await readFile(fileURLToPath(folded.file), "utf8");
   assert.match(foldedGuide, /^---\nname: folded\ndescription: Folded description\n---\n/);
+});
+
+test("managed frontmatter parsing matches the catalog's YAML parser", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-managed-yaml-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const managedRoot = join(root, "skills");
+  const cacheDir = join(root, "cache");
+  await mkdir(cacheDir, { recursive: true });
+  const readLimits = { documentBytes: 32_768, resourceBytes: 16_384 };
+  const source = managedSkillSource({ grants, cacheDir, managedSkillsRoot: managedRoot, readLimits });
+
+  // Valid YAML key forms the old hand parser rejected: whitespace before the
+  // colon and quoted top-level keys.
+  await writePackage(managedRoot, "key-spaces", 1,
+    "---\nname: key-spaces\ndescription : Spaced description\n---\n\nBody.\n");
+  await writePackage(managedRoot, "quoted-key", 1,
+    "---\n\"name\": quoted-key\n\"description\": \"Quoted description\"\n---\n\nBody.\n");
+  // Multi-line quoted and escaped descriptions resolve the way the catalog
+  // parses them, including when the split path regenerates the header.
+  const body = `\n${"x".repeat(33_000)}\n`;
+  await writePackage(managedRoot, "multiline-quoted", 1,
+    `---\nname: multiline-quoted\ndescription: "Caf\\xE9\n  au lait"\n---${body}`);
+  await writePackage(managedRoot, "escaped", 1,
+    `---\nname: escaped\ndescription: "escaped \\"quote\\" and \\u4e2d"\n---${body}`);
+  // Split packages get a generated header. String descriptions that YAML
+  // would read as booleans/null/numbers must stay quoted strings.
+  for (const value of ["true", "null", "123"]) {
+    await writePackage(managedRoot, `oversized-${value}`, 1,
+      `---\nname: oversized-${value}\ndescription: "${value}"\n---${body}`);
+  }
+  await writeCatalog(managedRoot, {
+    escaped: { currentRevision: 1 },
+    "key-spaces": { currentRevision: 1 },
+    "multiline-quoted": { currentRevision: 1 },
+    "oversized-123": { currentRevision: 1 },
+    "oversized-null": { currentRevision: 1 },
+    "oversized-true": { currentRevision: 1 },
+    "quoted-key": { currentRevision: 1 },
+  });
+
+  const documents = source({});
+  assert.deepEqual(documents.map(({ name }) => name).sort(), [
+    "escaped",
+    "key-spaces",
+    "multiline-quoted",
+    "oversized-123",
+    "oversized-null",
+    "oversized-true",
+    "quoted-key",
+  ]);
+  for (const value of ["true", "null", "123"]) {
+    const name = `oversized-${value}`;
+    const guide = await readFile(fileURLToPath(documents.find(({ name: staged }) => staged === name).file), "utf8");
+    assert.match(guide, new RegExp(`^---\\nname: ${name}\\ndescription: "${value}"\\n---\\n`));
+    // The generated header itself must satisfy Hyperbot's catalog rules.
+    const staged = planNativeSkill(name, new Map([["SKILL.md", Buffer.from(guide)]]), readLimits);
+    assert.equal(staged.split, false);
+  }
+  const multilineGuide = await readFile(
+    fileURLToPath(documents.find(({ name }) => name === "multiline-quoted").file), "utf8");
+  assert.match(multilineGuide, /^---\nname: multiline-quoted\ndescription: "Café au lait"\n---\n/);
+  const escapedGuide = await readFile(
+    fileURLToPath(documents.find(({ name }) => name === "escaped").file), "utf8");
+  assert.match(escapedGuide, /^---\nname: escaped\ndescription: "escaped \\"quote\\" and 中"\n---\n/);
 });
 
 test("recreating a deleted package at the same revision is picked up on the next lookup", async (t) => {

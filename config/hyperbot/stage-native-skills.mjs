@@ -4,17 +4,22 @@
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  MAX_NATIVE_DOCUMENT_BYTES,
+  SKILL_FRONTMATTER_MAX_BYTES,
+  SKILL_FRONTMATTER_PATTERN,
+  generatedSkillHeader,
+  normalizeSkillField,
+  parseSkillFrontmatterFields,
+} from "./skill-frontmatter.mjs";
 
 /** Soft advisory only: upstream #95 lazy skill discovery has no hard preload cap. */
 export const NATIVE_SKILL_LIMIT = 256;
 /** Main SKILL.md body budget used by @hyperbot/skills. */
 export const NATIVE_SKILL_MAX_BYTES = 7168;
-/** Metadata read window of the oldest supported Hyperbot catalog. */
-const NATIVE_SKILL_FRONTMATTER_MAX_BYTES = 2048;
 /** Per-resource budget used by @hyperbot/skills. */
 export const NATIVE_SKILL_RESOURCE_MAX_BYTES = 4096;
 export const NATIVE_SKILL_RESOURCE_LIMIT = 12;
-const MAX_NATIVE_DOCUMENT_BYTES = 32_768;
 const MAX_NATIVE_RESOURCE_BYTES = 16_384;
 const MAX_NATIVE_BUNDLE_BYTES = 65_536;
 
@@ -46,187 +51,28 @@ export const NATIVE_SKILL_OMIT = Object.freeze([]);
 
 const validName = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
-const frontmatterPattern = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
-
-function foldPlainLines(lines) {
-  let result = "";
-  let blanks = 0;
-  for (const line of lines) {
-    if (line === "") {
-      blanks += 1;
-      continue;
-    }
-    if (result !== "") result += blanks ? "\n".repeat(blanks) : " ";
-    result += line;
-    blanks = 0;
-  }
-  return result;
-}
-
-function stripInlineComment(value) {
-  let quote = null;
-  for (let index = 0; index < value.length; index += 1) {
-    const char = value[index];
-    if (quote) {
-      if (char === quote) {
-        if (quote === "'" && value[index + 1] === "'") {
-          index += 1;
-        } else if (!(quote === '"' && value[index - 1] === "\\")) {
-          quote = null;
-        }
-      }
-      continue;
-    }
-    if (char === "'" || char === '"') {
-      quote = char;
-      continue;
-    }
-    if (char === "#" && (index === 0 || /\s/.test(value[index - 1]))) return value.slice(0, index).trimEnd();
-  }
-  return value.trimEnd();
-}
-
-function blockScalar(style, chomp, indicator, blockLines) {
-  let content = blockLines;
-  if (indicator > 0) {
-    content = content.map((line) => line.trim() === "" ? "" : line.slice(Math.min(indicator, line.length - line.trimStart().length)));
-  } else {
-    const first = content.find((line) => line.trim() !== "");
-    if (!first) return "";
-    const indent = first.length - first.trimStart().length;
-    content = content.map((line) => line.trim() === "" ? "" : line.slice(Math.min(indent, line.length - line.trimStart().length)));
-  }
-  let trailing = 0;
-  while (content.length > 0 && content[content.length - 1] === "") {
-    content.pop();
-    trailing += 1;
-  }
-  let text;
-  if (style === "|") {
-    text = content.join("\n");
-  } else {
-    text = "";
-    let previous = null;
-    for (const line of content) {
-      if (line === "") {
-        text += "\n";
-        previous = { blank: true, moreIndented: false };
-        continue;
-      }
-      const moreIndented = /^[ \t]/.test(line);
-      if (previous && !previous.blank) text += moreIndented || previous.moreIndented ? "\n" : " ";
-      text += line;
-      previous = { blank: false, moreIndented };
-    }
-  }
-  if (chomp === "-") return text;
-  if (chomp === "+") return content.length === 0 ? "\n".repeat(trailing) : `${text}\n${"\n".repeat(trailing)}`;
-  return content.length === 0 ? "" : `${text}\n`;
-}
-
-function scalarValue(rest, blockLines) {
-  const inline = stripInlineComment(rest);
-  if (inline.startsWith('"') && inline.endsWith('"') && inline.length >= 2) {
-    try {
-      return JSON.parse(inline);
-    } catch {
-      return inline.slice(1, -1);
-    }
-  }
-  if (inline.startsWith("'") && inline.endsWith("'") && inline.length >= 2) {
-    return inline.slice(1, -1).replace(/''/g, "'");
-  }
-  if (inline === "") {
-    const lines = blockLines.map((line) => line.trim() === "" ? "" : line.trim());
-    const first = lines.find((line) => line !== "");
-    if (!first) return "";
-    // A nested mapping is not a scalar value; leave the field empty.
-    if (/^[^:\n]+:(?:[ \t]|$)/.test(first)) return "";
-    return foldPlainLines(lines);
-  }
-  const block = /^([|>])(?:([+-])(\d?)|(\d?)([+-]?))?(?:[ \t]+#.*)?$/.exec(inline);
-  if (block) {
-    const chomp = block[2] ?? block[5] ?? "";
-    const indicator = Number(block[3] ?? block[4] ?? 0) || 0;
-    return blockScalar(block[1], chomp, indicator, blockLines);
-  }
-  const lines = [inline];
-  for (const line of blockLines) {
-    if (line.trim() === "") lines.push("");
-    else if (/^[^:\n]+:(?:[ \t]|$)/.test(line.trim())) break;
-    else lines.push(stripInlineComment(line.trim()));
-  }
-  return foldPlainLines(lines);
-}
-
-/** Parse top-level frontmatter scalars with the subset of YAML the catalog
- *  accepts: plain, quoted and block scalars (`|`, `>`, with chomping and
- *  indentation indicators) as well as indented plain values. */
-function parseFrontmatterFields(header) {
-  const lines = header.split(/\r?\n/);
-  const fields = {};
-  let index = 0;
-  while (index < lines.length) {
-    const match = /^([A-Za-z0-9_-]+):(?:[ \t]*(.*))?$/.exec(lines[index]);
-    if (!match) {
-      index += 1;
-      continue;
-    }
-    const key = match[1];
-    if (key !== "name" && key !== "description") {
-      index += 1;
-      continue;
-    }
-    const blockLines = [];
-    let next = index + 1;
-    while (next < lines.length) {
-      const line = lines[next];
-      if (line.trim() !== "" && !/^[ \t]/.test(line)) break;
-      blockLines.push(line);
-      next += 1;
-    }
-    fields[key] = scalarValue(match[2] ?? "", blockLines);
-    index = next;
-  }
-  return fields;
-}
-
-function normalizeField(value) {
-  return typeof value === "string" ? value.replace(/\s+/gu, " ").trim() : "";
-}
-
-/** Keep a generated description a single valid YAML scalar even when the
- *  original came from a block scalar or quoted string. Mirrored by the API
- *  listing so both validate the same generated header. */
-function yamlScalar(value) {
-  return /^[A-Za-z0-9][A-Za-z0-9 .,;!?()'"\/_-]*$/u.test(value) ? value : JSON.stringify(value);
-}
-
-function generatedSkillHeader(name, description) {
-  return `---\nname: ${name}\ndescription: ${yamlScalar(description)}\n---\n`;
-}
 
 function parseFrontmatter(text) {
-  const match = frontmatterPattern.exec(text);
+  const match = SKILL_FRONTMATTER_PATTERN.exec(text);
   if (!match) return { body: text, name: "", description: "" };
-  const fields = parseFrontmatterFields(match[1]);
+  const fields = parseSkillFrontmatterFields(match[1]);
   return {
     body: text.slice(match[0].length),
-    name: normalizeField(fields.name),
-    description: normalizeField(fields.description),
+    name: normalizeSkillField(fields.name),
+    description: normalizeSkillField(fields.description),
   };
 }
 
 function validateNativeFrontmatter(name, text) {
-  const match = frontmatterPattern.exec(text);
+  const match = SKILL_FRONTMATTER_PATTERN.exec(text);
   if (!match) throw new Error(`${name}/SKILL.md: missing complete YAML frontmatter`);
   const bytes = Buffer.byteLength(match[0], "utf8");
-  if (bytes > NATIVE_SKILL_FRONTMATTER_MAX_BYTES) {
-    throw new Error(`${name}/SKILL.md: frontmatter is ${bytes} bytes, over Hyperbot's ${NATIVE_SKILL_FRONTMATTER_MAX_BYTES}-byte catalog limit`);
+  if (bytes > SKILL_FRONTMATTER_MAX_BYTES) {
+    throw new Error(`${name}/SKILL.md: frontmatter is ${bytes} bytes, over Hyperbot's ${SKILL_FRONTMATTER_MAX_BYTES}-byte catalog limit`);
   }
-  const fields = parseFrontmatterFields(match[1]);
-  const headerName = normalizeField(fields.name);
-  const headerDescription = normalizeField(fields.description);
+  const fields = parseSkillFrontmatterFields(match[1]);
+  const headerName = normalizeSkillField(fields.name);
+  const headerDescription = normalizeSkillField(fields.description);
   // The same header contract the API listing applies, so the settings page
   // and Hyperbot agree on which packages exist. The split path generates a
   // fresh header from the name and description fallback and is checked there.
