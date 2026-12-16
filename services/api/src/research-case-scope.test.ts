@@ -47,12 +47,11 @@ async function fixture() {
 
 /** Publish one readable version; the caller decides which Session owns it. */
 let published = 0;
-async function publish(context: Fixture, sessionId: string, content: string): Promise<ScientificArtifact & { versionId: string }> {
-  const version = await context.store.createArtifactVersion({
+function publish(context: Fixture, sessionId: string, content: string): Promise<ScientificArtifact & { versionId: string }> {
+  return context.store.createArtifactVersion({
     sessionId, kind: "dataset", mediaType: "text/csv", logicalName: `samples-${published++}.csv`,
-    content: await context.cas.put(content),
-  });
-  return { ...version.artifact, versionId: version.version.id };
+    content: context.cas.put(content),
+  }).then((version) => ({ ...version.artifact, versionId: version.version.id }));
 }
 
 /** Mark a Session as belonging to one restore operation, as an import or a copy does. */
@@ -119,7 +118,10 @@ test("a snapshot scope is read-only, shares nothing with the source, and a copy 
     // that environment (`restore-1` below), so the two keep separate scopes ...
     const importedHits = await recallCases(store, cas, snapshot.id, { query: "" });
     assert.equal(importedHits.total, 0);
-    console.log("DEBUG snapshot", importedHits, researchScopeId(store, snapshot.id));
+    assert.equal(importedHits.unavailable, 0);
+    // The imported case is unreachable here for a scope reason, not because its
+    // bytes are missing: the snapshot resolves its own evidence fine.
+    assert.ok(await store.getArtifactVersion(snapshot.id, imported.versionId));
     assert.equal(researchScopeId(store, snapshot.id), "snapshot:import-1");
     // ... and the snapshot cannot append to either.
     await assert.rejects(saveResearchCase(store, cas, snapshot.id, caseInput(imported.versionId), "t2"));
