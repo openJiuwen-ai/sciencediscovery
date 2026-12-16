@@ -275,13 +275,17 @@ export async function indexResearchCase(store: SessionStore, index: CaseIndexSer
 async function indexResearchCaseForVersion(store: SessionStore, cas: CasStore, index: CaseIndexService | undefined,
   sessionId: string, saved: Publication): Promise<void> {
   if (!index?.enabled) return;
+  let card;
   try {
-    const card = await readCase(store, cas, sessionId, saved.version);
-    if (!card) return;
-    await indexResearchCase(store, index, sessionId, card);
+    card = await readCase(store, cas, sessionId, saved.version);
   } catch {
-    // Nothing about a derived entry may surface as a save failure.
+    // A record that cannot be read back cannot be described to the index. The
+    // case is still saved and still found by keyword; only this entry is missing.
+    return;
   }
+  // A backend failure is recorded by the service rather than swallowed here, so
+  // the degradation is visible on the status surface instead of disappearing.
+  if (card) await indexResearchCase(store, index, sessionId, card);
 }
 
 export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId: string, runId: string,
