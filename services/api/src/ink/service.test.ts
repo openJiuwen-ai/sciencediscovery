@@ -23,7 +23,7 @@ import type { InkStroke, ModelProfile } from "@sciencediscovery/schema";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { RunTokenRegistry } from "../evolution/llm-proxy.js";
 import { resolveMcpPython } from "../mcp/node-client.js";
-import { InkService, runWorker, type WorkerRunner } from "./service.js";
+import { InkService, runWorker, workerSpawnOptions, type WorkerRunner } from "./service.js";
 
 const { after, test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -205,6 +205,13 @@ test("one reading at a time per conversation", async () => {
   release();
   const reading = await first;
   assert.deepEqual([reading.ok, reading.why], [false, "Nothing legible."]);
+});
+
+test("the worker is spawned without a console window of its own", () => {
+  const signal = new AbortController().signal;
+  assert.deepEqual(workerSpawnOptions({ env: { A: "1" }, signal, timeoutMs: 5 }), {
+    env: { A: "1" }, signal, stdio: ["pipe", "pipe", "pipe"], timeout: 5, windowsHide: true,
+  });
 });
 
 test("the real worker module runs over stdin and stdout with a stand-in library", async (context) => {
