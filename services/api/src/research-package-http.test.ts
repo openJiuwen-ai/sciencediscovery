@@ -1431,7 +1431,8 @@ test("a case keeps its conclusion, its citations and its index across export, im
   const scopeEcho = await (await request(`${cases(session)}/index`)).json() as
     { scopeId: string; counts: Record<string, number>; entries: Array<{ caseId: string; state: string; error?: string }> };
   const recalled = await (await request(`${cases(session)}?query=清洗`)).json() as
-    { hits: Array<{ caseId: string; indexed?: boolean }>; total: number; degraded?: string };
+    { hits: Array<{ caseId: string; indexed?: boolean; evidence: Array<{ versionId: string; sha256: string }> }>;
+      total: number; degraded?: string };
   assert.equal(recalled.total, 1, `scope=${scopeEcho.scopeId} counts=${JSON.stringify(scopeEcho.counts)}`
     + ` entries=${JSON.stringify(scopeEcho.entries)} hit=${JSON.stringify(recalled.hits)} degraded=${recalled.degraded}`);
   assert.equal(recalled.hits[0]!.caseId, saved.caseId);
