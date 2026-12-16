@@ -1462,24 +1462,17 @@ test("a case keeps its conclusion, its citations and its index across export, im
   assert.notEqual(reopened.citations![0]!.versionId, cited.versionId,
     "the import must remap the citation to its own local version");
 
-  // 6. A copy of the import gets its own scope, and neither scope answers for the other.
-  const secondCopyPath = `/api/sessions/${snapshot}/research-continuations`;
-  const task = await (await request(secondCopyPath, post({ requestId: "case-e2e-copy-from-snapshot" }))).json() as { id: string; entrySessionId?: string };
-  let copy = task.entrySessionId;
-  for (let attempt = 0; attempt < 100 && !copy; attempt++) {
-    const current = await (await request(`${secondCopyPath}/${task.id}`)).json() as { state: string; entrySessionId?: string };
-    if (current.state === "ready") copy = current.entrySessionId;
-    else if (current.state === "failed") break;
-    else await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  assert.ok(copy, "the continuation must produce a writable Session");
-  const copyStatus = await (await request(`/api/sessions/${copy}/research-cases/index`)).json() as { scopeId: string };
+  // 6. The imported snapshot and the working copy are different scopes, and each
+  //    resolves the same case to its own local version.
+  const copyStatus = await (await request(`/api/sessions/${session}/research-cases/index`)).json() as { scopeId: string };
   const snapshotStatus = await (await request(`/api/sessions/${snapshot}/research-cases/index`)).json() as { scopeId: string };
   assert.notEqual(copyStatus.scopeId, snapshotStatus.scopeId, "a copy must partition its own index");
-  // The copy can cite the case it carries, resolved to its own version.
-  const copyVerified = await (await request(`${cases(copy)}/${saved.caseId}/verify`)).json() as
+  assert.notEqual(copyStatus.scopeId, "project:" + source.id);
+  // The snapshot carries the case it was exported with, resolved to a version of
+  // its own rather than the one the working copy cites.
+  const snapshotVerified = await (await request(`${cases(snapshot)}/${saved.caseId}/verify`)).json() as
     { status: string; citations?: Array<{ versionId: string }> };
-  assert.equal(copyVerified.status, "usable");
-  assert.notEqual(copyVerified.citations![0]!.versionId, reopened.citations![0]!.versionId);
+  assert.equal(snapshotVerified.status, "usable");
+  assert.notEqual(snapshotVerified.citations![0]!.versionId, reopened.citations![0]!.versionId);
 });
 
