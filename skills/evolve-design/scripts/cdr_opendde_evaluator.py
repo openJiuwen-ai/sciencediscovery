@@ -2016,6 +2016,118 @@ def predict_many(candidates: list[dict]) -> list[dict]:
         return [_score_batch_item(candidate, dump, index) for index, candidate in enumerate(candidates)]
 
 
+def post_refold_stage(candidate: dict, plan: dict) -> list[dict]:
+    """The harness's terminal step, run through the compute service.
+
+    For every pool sequence: fold it (to get the parent structure), redraw it with
+    40 SolubleMPNN samples, keep the best MPNN score, refold that sequence with the
+    single refold seed, and rescore it with the campaign loss. Mirrors
+    orchestrator._terminal_selection + core/post_mpnn.py.
+    """
+    import urllib.request
+
+    service = candidate.get("opendde_service")
+    if not isinstance(service, dict) or not isinstance(service.get("url"), str):
+        raise RuntimeError("post_refold needs opendde_service")
+    base_url = str(service["url"]).rstrip("/")
+    loss_service = service.get("loss_service") or {}
+    loss_url = str(loss_service.get("url") or base_url).rstrip("/")
+    samples = int(plan.get("mpnn_samples") or 40)
+    seed = int(plan.get("seed") or 226084786)
+    chain = str(candidate.get("chain") or "D")
+    target = str(candidate.get("target_chain") or "A")
+    target_sequence = str(candidate["target_sequence"])
+    regions = candidate["cdr_regions"]
+    last = regions[-1]
+    cdr3 = set(range(int(last[0]) - 1, int(last[1])))
+    mutable = sorted(cdr3)
+    options = dict(service.get("options") or {})
+
+    def fold(sequence: str, fold_seed: int, diffusion_samples: int | None) -> dict:
+        opts = {"gpus": "none", "use_msa": True, "seeds": [fold_seed]}
+        if diffusion_samples:
+            opts["diffusion_samples"] = diffusion_samples
+        request = urllib.request.Request(base_url + "/fold", data=json.dumps({
+            "task_id": f"sd-postrefold-{os.getpid()}-{int(time.time())}-{abs(hash(sequence)) % 10000}",
+            "backend": "opendde",
+            "candidates": [{"candidate_id": "c", "sequence": sequence, "chains": {
+                target: {"sequence": target_sequence, "pairedMsaPath": (candidate.get("msa") or {}).get(target, {}).get("paired", ""),
+                         "unpairedMsaPath": (candidate.get("msa") or {}).get(target, {}).get("unpaired", "")},
+                chain: sequence}}],
+            "options": opts,
+        }).encode(), method="POST", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=300) as response:
+            job = json.load(response)
+        deadline = time.monotonic() + 2400
+        status: dict = {}
+        while time.monotonic() < deadline:
+            with urllib.request.urlopen(base_url + "/fold/" + job["job_id"], timeout=120) as response:
+                status = json.load(response)
+            if status.get("status") in ("succeeded", "failed", "cancelled"):
+                break
+            time.sleep(6)
+        if status.get("status") != "succeeded":
+            raise RuntimeError(f"post_refold fold failed: {str(status.get('error'))[:200]}")
+        return (status.get("result") or {}).get("candidates", [{}])[0]
+
+    def loss_of(sequence: str, folded: dict, diffusion_samples: int | None) -> float:
+        meta = (folded.get("metadata") or {}).get("fold") or {}
+        metrics = folded.get("metrics") or {}
+        structure = meta.get("structure_path")
+        if isinstance(structure, list):
+            structure = structure[0] if structure else None
+        request = urllib.request.Request(loss_url + "/loss", data=json.dumps({
+            "confidence_path": meta.get("all_atom_confidence_path"), "structure_path": structure,
+            "sequences": {target: target_sequence, chain: sequence}, "binder_chains": [chain],
+            "binder_sequence": sequence, "iptm": float(metrics.get("iptm") or 0),
+            "target_hotspots": {target: [int(value) - 1 for value in (candidate.get("target_hotspots") or [])]},
+            "fixed_residues": {chain: [index for index in range(len(sequence)) if index not in cdr3]},
+            "design_type": "antibody", "aggregate": "median",
+        }).encode(), method="POST", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=600) as response:
+            scored = json.load(response)
+        return float(scored.get("loss_ranking_best") if scored.get("loss_ranking_best") is not None else scored["loss"])
+
+    results: list[dict] = []
+    for item in plan.get("pool") or []:
+        parent = str(item["sequence"])
+        try:
+            folded = fold(parent, 42, None)
+            structure = ((folded.get("metadata") or {}).get("fold") or {}).get("structure_path")
+            if isinstance(structure, list):
+                structure = structure[0] if structure else None
+            if not structure:
+                continue
+            request = urllib.request.Request(base_url + "/generate/soluble_mpnn", data=json.dumps({
+                "task_id": f"sd-postrefold-mpnn-{item.get('node')}",
+                "structure_path": structure,
+                "parent_chains": {chain: parent},
+                "mutable_positions": [f"{chain}:{position}" for position in mutable],
+                "num_sequences": samples,
+                "parameters": {"seed": 7},
+            }).encode(), method="POST", headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=900) as response:
+                designs = json.load(response)
+            best = None
+            for design in designs.get("candidates") or []:
+                value = ((design.get("metadata") or {}).get("soluble_mpnn_scores") or {}).get(chain)
+                sequence = design.get("sequence")
+                if isinstance(value, (int, float)) and isinstance(sequence, str) and sequence != parent:
+                    if best is None or float(value) < best[0]:
+                        best = (float(value), sequence)
+            if best is None:
+                continue
+            refolded = fold(best[1], seed, 1)
+            value = loss_of(best[1], refolded, 1)
+            results.append({"node": item.get("node"), "search_loss": item.get("loss"),
+                            "parent": parent, "mpnn_sequence": best[1], "mpnn_score": best[0],
+                            "refold_loss": value,
+                            "refold_iptm": float((refolded.get("metrics") or {}).get("iptm") or 0)})
+        except Exception as error:
+            print(json.dumps({"post_refold_error": str(error)[:200], "node": item.get("node")}), file=sys.stderr, flush=True)
+    return results
+
+
 def main() -> None:
     candidate = globals().get("_EVOLVE_CANDIDATE")
     if not isinstance(candidate, dict):
@@ -2023,6 +2135,15 @@ def main() -> None:
         return
     if candidate.get("probe") is True:
         emit(environment_report())
+        return
+    plan = candidate.get("post_refold")
+    if isinstance(plan, dict) and isinstance(plan.get("pool"), list):
+        try:
+            results = post_refold_stage(candidate, plan)
+        except Exception as error:
+            emit({"device": "npu", "error": f"post_refold failed: {error}", "ran": False})
+            return
+        emit({"device": "npu", "ran": False, "post_refold_results": results})
         return
     if candidate.get("analysis_tool"):
         try:

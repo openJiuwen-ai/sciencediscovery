@@ -265,6 +265,46 @@ class CdrEngine:
                 current = None if best is None else _score_of(population, best)
                 if value is not None and (current is None or value >= current):
                     best = node
+        post = config.get("post_refold") or {}
+        if post.get("enabled") and status == "succeeded" and history:
+            # The harness's terminal selection: gate-passed pool -> 40-sample
+            # SolubleMPNN -> one refold seed -> rank by the refolded loss. Run
+            # here so one call completes the whole campaign, not search + a
+            # separate post-processing script.
+            passed = [item for item in history
+                      if item.get("objective") is not None and not item.get("gate")]
+            passed.sort(key=lambda item: item["objective"])
+            pool = passed[: post["pool_size"]]
+            if pool:
+                emit(events.log("info",
+                    f"post-refold: {len(pool)} of {len(passed)} gate-passed candidates, "
+                    f"{post['mpnn_samples']} MPNN samples each, refold seed {post['seed']}"))
+                # One evaluation job has a per-job wall clock, so the pool is
+                # processed in chunks the way a long fold batch is.
+                results = []
+                chunk = 8
+                for start in range(0, len(pool), chunk):
+                    if should_stop():
+                        break
+                    part = pool[start:start + chunk]
+                    plan = _payload(config, config["sequence"], [])
+                    plan["post_refold"] = {
+                        "pool": [{"node": item["node"], "sequence": item["sequence"], "loss": item["objective"]}
+                                 for item in part],
+                        "mpnn_samples": post["mpnn_samples"], "seed": post["seed"], "top_k": post["top_k"],
+                    }
+                    try:
+                        reading = measure(plan)
+                        results.extend(reading.get("post_refold_results") or [])
+                    except Exception as error:
+                        emit(events.log("warn", f"post-refold chunk failed: {error}"))
+                    emit(events.log("info", f"post-refold: {len(results)}/{len(pool)} candidates rescored"))
+                if results:
+                    winner = min(results, key=lambda row: row["refold_loss"])
+                    best = winner.get("node", best)
+                    emit(events.log("info",
+                        f"post-refold: {len(results)} candidates rescored; best node {winner.get('node')} "
+                        f"loss {round(winner['refold_loss'], 4)} (search loss {winner.get('search_loss')})"))
         emit(events.search_finished(
             status, best, produced,
             stop_reason=reason, expansions_planned=spec.expansions,
@@ -859,6 +899,21 @@ def _config(baseline: str) -> dict[str, Any]:
     # Fill the expansion budget even when cycles under-deliver: a refused
     # proposal costs no fold, but the run was asked for N candidates and a
     # campaign comparison needs the same N on both sides.
+    post = parsed.get("post_refold")
+    if post is not None:
+        if not isinstance(post, dict):
+            raise _Refusal("post_refold must be an object")
+        enabled = bool(post.get("enabled"))
+        config["post_refold"] = {
+            "enabled": enabled,
+            "top_k": int(_number(post, "top_k", 50, 1, 1000, integer=True)),
+            # Refold only the top_k candidates unless the task asks for more:
+            # post-refold is a final selection step, not a second pass over the
+            # whole population.
+            "pool_size": int(_number(post, "pool_size", int(post.get("top_k") or 50), 1, 10000, integer=True)),
+            "mpnn_samples": int(_number(post, "mpnn_samples", 40, 1, 500, integer=True)),
+            "seed": int(_number(post, "seed", 226084786, 0, 2**31 - 1, integer=True)),
+        }
     fill = parsed.get("fill_expansions", False)
     if not isinstance(fill, bool):
         raise _Refusal("fill_expansions must be boolean")
