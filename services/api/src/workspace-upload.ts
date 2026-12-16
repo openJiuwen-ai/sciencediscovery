@@ -29,6 +29,14 @@ export const DEFAULT_WORKSPACE_UPLOAD_MAX_REQUEST_BYTES = 10_737_418_240;
 /** Align with runner default workspace quota: 10 GiB. 0 = unlimited. */
 export const DEFAULT_WORKSPACE_MAX_BYTES = 10_737_418_240;
 
+/**
+ * The code a part-header ceiling refusal carries. The ceiling is a bound this
+ * server once accepted bodies past, so a caller crossing it is client input:
+ * the route answers 400 by this code rather than by the refusal's wording,
+ * the way `INVALID_UPLOAD_PATH` keeps a refused name at 400.
+ */
+export const WORKSPACE_UPLOAD_HEADERS_MALFORMED_CODE = "WORKSPACE_UPLOAD_HEADERS_MALFORMED";
+
 export interface WorkspaceUploadLimits {
   maxFileBytes: number;
   maxRequestBytes: number;
@@ -288,7 +296,9 @@ class MultipartUploadReader {
         const found = this.headerEnd.split(rest);
         this.headers = Buffer.concat([this.headers, found.before]);
         if (this.headers.length > MAX_PART_HEADER_BYTES) {
-          throw new Error("Workspace upload multipart headers are malformed");
+          throw Object.assign(new Error("Workspace upload multipart headers are malformed"), {
+            code: WORKSPACE_UPLOAD_HEADERS_MALFORMED_CODE,
+          });
         }
         if (!found.match) return;
         rest = found.rest;

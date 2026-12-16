@@ -304,6 +304,7 @@ import {
   parseConflictPolicy,
   readMultipartUploads,
   uploadWorkspaceParts,
+  WORKSPACE_UPLOAD_HEADERS_MALFORMED_CODE,
 } from "../workspace-upload.js";
 import { sandboxNetworkRevision } from "../store/sandbox-network.js";
 import {
@@ -6111,6 +6112,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // this code, so the status follows the code rather than the prose of a
       // message a later edit could reword.
       else if (code === "INVALID_UPLOAD_PATH") sendError(response, 400, message);
+      // A part whose header block passes the reader's ceiling is refused by a
+      // bound this server once accepted bodies past, so the caller crossing it
+      // is client input: 400 with the refusal's own wording, matched by the
+      // code so a wording edit cannot turn it back into a server fault.
+      else if (code === WORKSPACE_UPLOAD_HEADERS_MALFORMED_CODE) sendError(response, 400, message);
       else if (/^(Project|Session|Proxy server|Provider|Model) not found(?:: .+)?$/.test(message)) sendError(response, 404, message);
       else if (/^(Execution|Transfer|Timer|Subagent) not found: .+$/.test(message)) sendError(response, 404, message);
       else if (message === "Session is archived and read-only") sendError(response, 409, message);
