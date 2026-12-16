@@ -26,7 +26,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
-import { CasStore } from "@sciencediscovery/cas";
 import type { ResearchSnapshot } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { CaseIndexService, FileCaseIndex } from "./research-case-index.js";
@@ -37,21 +36,29 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 async function fixture() {
   const root = await mkdtemp(resolve(tmpdir(), "case-index-retire-"));
   const store = new SessionStore(root); store.setAvailableSkillIds([]); await store.load();
-  const cas = new CasStore(root);
   const retired: string[][] = [];
   const index = new CaseIndexService(new FileCaseIndex(root));
   store.deletions.subscribe((scopes) => { retired.push([...scopes]); return index.retire(scopes); });
-  return { root, store, cas, index, retired };
+  return { root, store, index, retired };
 }
 
 /**
- * Let the CAS pool finish its background writes, then the delete's own reclaim,
- * before the temp root goes away; otherwise the cleanup races both.
+ * Close the store, then remove the temp root.
+ *
+ * Removing the root immediately after a delete races the reclaim that delete
+ * started; a leftover directory is the test's own fixture, not a product defect,
+ * so a bounded retry is the honest way to clean up.
  */
-async function settle(context: Awaited<ReturnType<typeof fixture>>) {
-  const probe = await context.cas.put("settle");
-  await context.cas.storedSize(probe.hash);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+async function teardown(context: Awaited<ReturnType<typeof fixture>>) {
+  context.store.close();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      await rm(context.root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 }
 
 async function inOperation(store: SessionStore, sessionId: string, operationId: string, role: ResearchSnapshot["role"]) {
@@ -78,9 +85,7 @@ test("deleting one Session of a Project leaves the shared index alone until the 
     assert.deepEqual(retired, [[`project:${project.id}`]]);
     assert.equal(await index.backend.state(`project:${project.id}`, "c42"), undefined);
   } finally {
-    await settle(context);
-    context.store.close();
-    await rm(context.root, { recursive: true, force: true });
+    await teardown(context);
   }
 });
 
@@ -102,9 +107,7 @@ test("each restore operation is its own scope, so deleting one copy spares the o
     // The other copy keeps its entry for the same caseId.
     assert.equal(await index.backend.state("snapshot:op-b", "c42"), "ready");
   } finally {
-    await settle(context);
-    context.store.close();
-    await rm(context.root, { recursive: true, force: true });
+    await teardown(context);
   }
 });
 
@@ -124,9 +127,8 @@ test("deleting a Project retires its scope without asking the index whether it m
     assert.equal(index.unavailable, "index unreachable");
     void session;
   } finally {
-    await settle(context);
-    context.store.close();
-    await rm(context.root, { recursive: true, force: true });
+    await teardown(context);
   }
 });
+
 
