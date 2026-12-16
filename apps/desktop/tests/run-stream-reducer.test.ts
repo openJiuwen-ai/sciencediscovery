@@ -413,6 +413,38 @@ test("truncated history and unknown events are counted, not swallowed", () => {
   ]);
   assert.equal(state.droppedEvents, 6);
   assert.equal(state.unknownEvents, 1);
+  assert.deepEqual(state.unknownEventKinds, [
+    { count: 1, type: "something.this.build.has.never.seen" },
+  ]);
+});
+
+test("unknown events are grouped by type in first-seen order with their positions", () => {
+  let state = emptyRunStream();
+  state = reduceRunStream(state, { type: "future.one" } as RunStreamEvent, 3);
+  state = reduceRunStream(state, { type: "future.two" } as RunStreamEvent, 5);
+  state = reduceRunStream(state, { type: "future.one" } as RunStreamEvent, 9);
+  assert.equal(state.unknownEvents, 3);
+  assert.deepEqual(state.unknownEventKinds, [
+    { count: 2, firstSequence: 3, lastSequence: 9, type: "future.one" },
+    { count: 1, firstSequence: 5, lastSequence: 5, type: "future.two" },
+  ]);
+});
+
+test("the unknown-event summary stays bounded and normalizes malformed type names", () => {
+  let state = emptyRunStream();
+  state = reduceRunStream(state, { type: "   " } as unknown as RunStreamEvent, 1);
+  state = reduceRunStream(state, { type: "x".repeat(200) } as unknown as RunStreamEvent, 2);
+  for (let index = 0; index < 40; index += 1) {
+    state = reduceRunStream(state, { type: `future.${index}` } as RunStreamEvent, index + 3);
+  }
+  assert.equal(state.unknownEvents, 42);
+  assert.equal(state.unknownEventKinds.length, 32);
+  assert.equal(state.unknownEventKinds[0]!.type, "");
+  assert.equal(state.unknownEventKinds[1]!.type.length, 80);
+  // Repeated types still update their existing row once the cap is reached.
+  state = reduceRunStream(state, { type: "future.0" } as RunStreamEvent, 99);
+  assert.equal(state.unknownEvents, 43);
+  assert.equal(state.unknownEventKinds.find((kind) => kind.type === "future.0")?.count, 2);
 });
 
 test("a deferred event type does not count as unknown", () => {
@@ -424,6 +456,7 @@ test("a deferred event type does not count as unknown", () => {
     { type: "session.updated" } as RunStreamEvent,
   ]);
   assert.equal(state.unknownEvents, 0);
+  assert.deepEqual(state.unknownEventKinds, []);
 });
 
 test("a disclosed deferred tool schema is understood, not an unknown event", () => {
@@ -444,6 +477,7 @@ test("a disclosed deferred tool schema is understood, not an unknown event", () 
     7,
   );
   assert.equal(state.unknownEvents, 0);
+  assert.deepEqual(state.unknownEventKinds, []);
   assert.equal(state.lastSequence, 7, "the reconnect cursor still moves past it");
 });
 

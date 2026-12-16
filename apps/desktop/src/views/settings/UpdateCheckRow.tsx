@@ -153,7 +153,7 @@ function describeFailure(reason: CheckFailureReason, t: UpdateText): string {
   }
 }
 
-export function UpdateCheckRow({ version }: { version: string }) {
+export function UpdateCheckRow({ autoCheck, onAutoCheck, version }: { autoCheck?: boolean; onAutoCheck?: () => void; version: string }) {
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   // Read the bridge synchronously, not in an effect: whether the shell can
   // answer is a fact about this document, and deciding it after the first
@@ -223,6 +223,15 @@ export function UpdateCheckRow({ version }: { version: string }) {
       timers.current.push(setTimeout(() => setStatus({ kind: "idle" }), RESULT_LIFETIME_MS));
     }
   }, [clearTimers]);
+
+  useEffect(() => {
+    // The unknown-event card's "Check for updates" opens this page with a
+    // one-shot request; the row reports it consumed before checking, so a
+    // remount of this pane cannot silently fire the check again.
+    if (!autoCheck) return;
+    onAutoCheck?.();
+    if (available) void check();
+  }, [available, autoCheck, check, onAutoCheck]);
 
   const text = TEXT.settings.about.update;
   // The version is printed right after the label, with a leading "v" the way

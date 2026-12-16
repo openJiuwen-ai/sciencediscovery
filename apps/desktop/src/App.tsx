@@ -167,6 +167,8 @@ export function App({ initialToken }: Props) {
    *  replaced by the sign-in page while the ticket is being exchanged. */
   const [accountOpen, setAccountOpen] = useState(() => returnToAccount.current);
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("general");
+  /** Set once when the unknown-event card asks About to run its update check. */
+  const [aboutUpdateCheckPending, setAboutUpdateCheckPending] = useState(false);
   // 恢复 an archived Session is one request; the flag is what keeps a second
   // press off it while that request is out (#1686).
   const [restoringArchived, setRestoringArchived] = useState(false);
@@ -1608,6 +1610,11 @@ export function App({ initialToken }: Props) {
     setSettingsOpen(true);
   };
 
+  const openAboutUpdateCheck = () => {
+    setAboutUpdateCheckPending(true);
+    openSettings("about");
+  };
+
   const closeSettings = () => {
     setSettingsOpen(false);
     // 导入 or a card's 编辑 happens on this surface, so closing it after 技能 is
@@ -2218,6 +2225,7 @@ export function App({ initialToken }: Props) {
                   ending's badge for a frame. */}
               <CheckpointRefusedProvider value={state.running ? undefined : autoContinue.refusedStep}>
                 <Conversation
+                  onAboutUpdateCheck={openAboutUpdateCheck}
                   onOpenConfigurationSettings={openSettings}
                   client={client}
                   detail={state.detail}
@@ -2403,6 +2411,8 @@ export function App({ initialToken }: Props) {
 
       {settingsOpen ? (
         <SystemSettingsDialog
+          aboutAutoCheck={aboutUpdateCheckPending}
+          onAboutAutoCheck={() => setAboutUpdateCheckPending(false)}
           onTrySpecialist={trySpecialist}
           actions={actions}
           client={client}

@@ -30,6 +30,7 @@ import { SystemSettingsDialog } from "../src/views/SystemSettingsDialog.js";
 import { subscribeFeedbackOpen, type FeedbackSeed } from "../src/feedback/open.js";
 import { OfflineScreen } from "../src/views/OfflineScreen.js";
 import { AboutSettings, AboutSettingsView } from "../src/views/settings/AboutSettings.js";
+import { UpdateCheckRow } from "../src/views/settings/UpdateCheckRow.js";
 import { StubClient } from "./api-stub.js";
 import { act, create } from "./support/dom-renderer.js";
 
@@ -378,5 +379,34 @@ test("the offline screen's feedback diagnostic carries appVersion and the short 
     assert.ok(!diagnostics.includes("0.0.0"), "the diagnostic fell back to the desktop bundle's version");
   } finally {
     unsubscribe();
+  }
+});
+
+test("an About update request starts the check once and is not repeated on remount", async () => {
+  let checks = 0;
+  (globalThis as { window?: unknown }).window = {
+    sdShell: {
+      update: {
+        checkNow: async () => { checks += 1; return { kind: "up-to-date", current: "0.4.0" }; },
+        checkResult: async () => ({ kind: "up-to-date", current: "0.4.0" }),
+      },
+    },
+  };
+  function Harness({ show }: { show: boolean }) {
+    const [pending, setPending] = React.useState(true);
+    return show
+      ? <UpdateCheckRow autoCheck={pending} onAutoCheck={() => setPending(false)} version="0.4.0" />
+      : null;
+  }
+  const renderer = await act(async () => create(<Harness show />));
+  try {
+    await flush();
+    assert.equal(checks, 1);
+    await act(async () => { renderer.update(<Harness show={false} />); });
+    await act(async () => { renderer.update(<Harness show />); });
+    await flush();
+    assert.equal(checks, 1, "returning to About must not rerun the one-shot check");
+  } finally {
+    await act(async () => { renderer.unmount(); });
   }
 });
