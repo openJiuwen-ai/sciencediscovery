@@ -217,11 +217,12 @@ test("two copies of one import keep separate identities and never read each othe
     assert.equal((await recallCases(store, cas, b.sessionId, { query: "清洗差异" })).hits[0]!.caseId, savedChanged.version.content.hash);
     assert.equal((await recallCases(store, cas, a.sessionId, { query: "清洗差异" })).total, 0);
 
-    // Deleting a copy's evidence makes the cases citing it unavailable there, and
-    // leaves the other copy's records readable.
+    // Deleting a copy's evidence makes the case citing it unavailable there —
+    // exactly once, though the copy holds two other records citing the version
+    // that still resolves — and leaves the other copy's records readable.
     const ownedByB = await store.getArtifactVersion(b.sessionId, b.versionId);
     await store.deleteArtifact(project.id, ownedByB!.artifactId);
-    assert.equal((await recallCases(store, cas, b.sessionId, { query: "" })).unavailable, 2);
+    assert.equal((await recallCases(store, cas, b.sessionId, { query: "" })).unavailable, 1);
     assert.equal((await recallCases(store, cas, a.sessionId, { query: "" })).unavailable, 0);
     // A case that cites a deleted version must not be saved again from it either.
     await assert.rejects(saveResearchCase(store, cas, b.sessionId, { ...caseInput(b.versionId), goal: "清洗 3" }), /no longer resolves/);
