@@ -221,6 +221,14 @@ async function prepareRuntime(stage, python, distribution) {
   // Leave room for __pycache__ paths under the Windows installer root.
   const packages = join(worker, windows ? "lib" : "site-packages");
   run("uv", ["pip", "install", "--python", python, "--target", packages, "-r", join(worker, "requirements.txt")]);
+  // The upstream requirements pin openjiuwen, whose model clients speak through
+  // httpx. httpx only grows SOCKS support when `socksio` is installed beside it,
+  // and upstream's pin does not ask for the `httpx[socks]` extra — so a reader
+  // who reaches the model through a SOCKS proxy gets an ImportError from inside
+  // the first request instead of an answer. Installing it here rather than
+  // patching the upstream requirements keeps the checkout pristine: the file is
+  // copied from the pinned revision above and is not ours to edit.
+  run("uv", ["pip", "install", "--python", python, "--target", packages, "socksio==1.0.0"]);
   await removeWorkerTestFiles(packages);
   // The headless launcher imports Python modules directly. Console wrappers
   // would retain the build interpreter's absolute path in their shebang.

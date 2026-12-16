@@ -281,7 +281,7 @@ import {
   isIdeaTreeExecutorSkill,
 } from "@sciencediscovery/idea-tree";
 
-import { SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
+import { isDeliveredRun, SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
 import { ExternalWorkspaceError } from "../store/external-workspace.js";
 import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
@@ -1186,7 +1186,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     },
   }, {
     isMainAgentBusy: async (sessionId) => (await store.listSessionRuns(sessionId))
-      .some((run) => run.status === "queued" || run.status === "running"),
+      .some((run) => (run.status === "queued" || run.status === "running") && !isDeliveredRun(run)),
   });
   provenanceRecorder.setArtifactRegisteredHandler(async ({ mediaType, sessionId, version }) => {
     await reviewerAuditCoordinator.enqueueArtifactVersion({
@@ -5203,6 +5203,30 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 202, {
           message: await steerSessionRun(store, sessionRunSteerMatch[1]!, sessionRunSteerMatch[2]!, body.message),
         });
+        return;
+      }
+
+      // The queue row's ↑ key and the waiting line's 撤回 key, on one path.
+      //
+      // POST asks for the message to enter the conversation at the running
+      // answer's next turn boundary. Nothing is aborted and nothing is
+      // reordered: the run keeps its status and its queueOrder until it is
+      // actually handed over, so a withdrawal is just the DELETE below and the
+      // row is exactly where it was. Both answer with the run as it now
+      // stands, which is what the press needs to know — `status` still
+      // `queued` means the message is waiting, anything else means it went in.
+      const sessionRunDeliverMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/deliver$/);
+      if (sessionRunDeliverMatch && (request.method === "POST" || request.method === "DELETE")) {
+        const sessionId = decodePathParam(sessionRunDeliverMatch[1]!, "sessionId");
+        const runId = decodePathParam(sessionRunDeliverMatch[2]!, "runId");
+        store.assertSessionWritable(sessionId);
+        sendJson(
+          response,
+          200,
+          request.method === "POST"
+            ? await store.requestSessionRunDelivery(sessionId, runId)
+            : await store.withdrawSessionRunDelivery(sessionId, runId),
+        );
         return;
       }
 

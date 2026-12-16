@@ -19,7 +19,7 @@ import { MAX_SCAN_ARTIFACTS, scanArtifacts, type ArtifactScanCandidate } from ".
 import type { ArtifactTextReader } from "../search/artifact-text.js";
 import { artifactSearchability } from "../search/searchability.js";
 import { snippetFor } from "../search/snippet.js";
-import { SessionStore } from "../store.js";
+import { INTERRUPTED_DRAFT_NOTE, SessionStore } from "../store.js";
 
 const MAX_SEARCH_RESULTS = 250;
 /** A name hit reads no body, but saying *why* its body was not searched costs
@@ -360,12 +360,18 @@ export async function resolveComposerReferences(
     values.findIndex((candidate) => candidate.kind === reference.kind && candidate.id === reference.id) === index);
 }
 
-export function messagePromptContent(message: Pick<ChatMessage, "annotations" | "content" | "references" | "runtimeNotice">): string {
+export function messagePromptContent(
+  message: Pick<ChatMessage, "annotations" | "content" | "interrupted" | "references" | "runtimeNotice">,
+): string {
   // Runtime records are stored beside the message body, never inside it. The
   // model input is the only place they are re-attached.
-  const body = message.runtimeNotice
+  const withNotice = message.runtimeNotice
     ? [message.content, message.runtimeNotice.prompt].filter((part) => part.trim()).join("\n\n")
     : message.content;
+  // The same rule for a stopped answer: its draft text is stored alone so the
+  // transcript draws exactly what the reader saw, and the sentence that tells
+  // the model this paragraph is a draft rather than a conclusion is added here.
+  const body = message.interrupted ? [INTERRUPTED_DRAFT_NOTE, "", withNotice].join("\n") : withNotice;
   if (!message.references?.length && !message.annotations?.length) return body;
   const lines = (message.references ?? []).map((reference) => {
     if (reference.kind === "workspace_file") {

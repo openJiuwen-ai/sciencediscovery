@@ -31,7 +31,7 @@ import { cancelRun, readWorkspaceFile, type DocumentBytes } from "../api/session
 import { ApiRequestError } from "../api/client.js";
 
 import { evolveCommandDisplayText } from "../evolve/command.js";
-import type { PendingMessage } from "../app/use-workspace.js";
+import type { PendingDelivery, PendingMessage } from "../app/use-workspace.js";
 import type { ToolDetail } from "../app/tool-io.js";
 import type { ApiClient } from "../api/client.js";
 import type {
@@ -45,6 +45,7 @@ import type {
   RuntimeNotice,
   SessionArtifactOutput,
   SessionDetail,
+  SessionRun,
   WorkspaceFile,
 } from "../api/types.js";
 import type { RunStreamState } from "../run-stream/model.js";
@@ -54,7 +55,7 @@ import { TEXT } from "../text.js";
 import { coalesceTimeoutNotices, type RunFailureSettings } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
 import { retryAnchorContent } from "./retry-prompt.js";
-import { AnswerBlock, AssistantAvatar, AssistantTurns } from "./AssistantTurn.js";
+import { AnswerBlock, AssistantAvatar, AssistantTurns, StopDivider } from "./AssistantTurn.js";
 import { CopyButton } from "./CopyButton.js";
 import { UploadCards } from "./UploadCards.js";
 import { useTurnUsage } from "../app/use-turn-usage.js";
@@ -122,6 +123,14 @@ interface Props {
    *  upload are drawn above the question they were sent with. */
   workspaceFiles: readonly WorkspaceFile[];
   pending?: PendingMessage;
+  /** The rows pressed ↑ whose message has not reached the model yet. A list:
+   *  several presses can wait on the same answer. Distinct from `pending`,
+   *  which is the one ordinary send — see `PendingDelivery`. */
+  pendingDeliveries?: readonly PendingDelivery[];
+  /** Every run of this session, as the server lists them. The transcript needs
+   *  the records to place a sentence a running answer took in: `placeDeliveries`
+   *  reads which answer owns it, which stored order cannot say. */
+  runs?: readonly SessionRun[];
   /** Every review of this session's report-shaped versions. The card at a
    *  checkpoint reads its own share of this list by `toolCallId`. */
   reviews?: readonly ArtifactReviewRun[];
@@ -149,6 +158,7 @@ interface Props {
 
 const NO_OUTPUTS: readonly SessionArtifactOutput[] = [];
 const NO_EXECUTIONS: readonly ExecutionRun[] = [];
+const NO_RUNS: readonly SessionRun[] = [];
 
 const EMPTY_CONFIGURATION: ReturnType<typeof useConfigurationRequests> = {
   requests: [], legacyRequests: [], loading: false, error: false,
@@ -300,33 +310,43 @@ function MessageRow({
   if (message.kind && message.kind !== "message") return <NoticeRow message={message} onOpenSettings={onOpenSettings} />;
   if (message.role === "user") return <UserRow content={message.content} files={uploads} workspaceMedia={workspaceMedia} />;
   return (
-    <div className="message assistant">
-      {/* The handoff puts the mark and the name on their own line, with the
-          answer starting below them at the column's left edge. Keeping the
-          header out of the body is what lets the two line up: content that
-          started after the avatar would be indented by a column the answer
-          text has no reason to lose. */}
-      <div className="assistant-head">
-        <AssistantAvatar />
-        <div className="role">
-          <span>{TEXT.appName}</span>
+    <>
+      <div className="message assistant">
+        {/* The handoff puts the mark and the name on their own line, with the
+            answer starting below them at the column's left edge. Keeping the
+            header out of the body is what lets the two line up: content that
+            started after the avatar would be indented by a column the answer
+            text has no reason to lose. */}
+        <div className="assistant-head">
+          <AssistantAvatar />
+          <div className="role">
+            <span>{TEXT.appName}</span>
+          </div>
+        </div>
+        <div className="body">
+          {/* The same element a replayed run renders its answer with, so a stored
+              answer and a reconstructed one cannot drift apart. */}
+          <AnswerBlock
+            actions
+            answered={answered}
+            content={message.content}
+            usage={usage}
+            onBranch={onBranch}
+            onReferenceClick={onReferenceClick}
+            references={message.references}
+            workspaceMedia={workspaceMedia}
+          />
         </div>
       </div>
-      <div className="body">
-        {/* The same element a replayed run renders its answer with, so a stored
-            answer and a reconstructed one cannot drift apart. */}
-        <AnswerBlock
-          actions
-          answered={answered}
-          content={message.content}
-          usage={usage}
-          onBranch={onBranch}
-          onReferenceClick={onReferenceClick}
-          references={message.references}
-          workspaceMedia={workspaceMedia}
-        />
-      </div>
-    </div>
+      {/* A run the reader stopped after the model had already written part of
+          its answer leaves that text in the transcript (the server saves it
+          before the run settles). Without a mark the next run's answer reads as
+          a continuation of a sentence the model never finished — the same
+          hairline a live stop draws says where the text ends. No retry button:
+          a stored message has no run to re-send, and the composer is one
+          keypress away. */}
+      {message.interrupted === true ? <StopDivider word={TEXT.conversation.interrupted} /> : null}
+    </>
   );
 }
 
@@ -375,20 +395,150 @@ interface PlacedMessage {
  * between two of the reader's own: checkpoints are held back to the boundary
  * before the next question, keep their own order, and a checkpoint that
  * precedes the first question stays at the head of the transcript.
+ *
+ * It reads placed entries rather than raw messages so it can run after
+ * `placeDeliveries` has already moved a delivered sentence to its answer: the
+ * boundary it holds a card to is then the real end of the turn, not the
+ * mid-turn position the sentence was stored at.
+ *
+ * A sentence `placeDeliveries` moved is not a boundary, though it is a user
+ * message and looks like one: it was read by the turn above it, so it sits
+ * inside that turn rather than starting a new one. Holding a card to it would
+ * draw the verdict above the sentence the verdict's own turn read.
  */
-function placeCheckpoints(messages: readonly ChatMessage[]): PlacedMessage[] {
+function placeCheckpoints(entries: readonly PlacedMessage[], moved: ReadonlySet<number>): PlacedMessage[] {
   const placed: PlacedMessage[] = [];
   const held: PlacedMessage[] = [];
-  for (const [index, message] of messages.entries()) {
-    if (message.role === "user" && held.length > 0) {
+  for (const entry of entries) {
+    if (entry.message.role === "user" && held.length > 0 && !moved.has(entry.index)) {
       placed.push(...held);
       held.length = 0;
     }
-    if (message.kind === "reviewer_checkpoint") held.push({ index, message });
-    else placed.push({ index, message });
+    if (entry.message.kind === "reviewer_checkpoint") held.push(entry);
+    else placed.push(entry);
   }
   placed.push(...held);
   return placed;
+}
+
+/** The order a transcript is drawn in, and the sentences that have to wait for
+ *  the turn still streaming. */
+interface DeliveryPlacement {
+  /** Drawn after the live turn: their answer is being written right now and has
+   *  no row to sit under yet. Each names the delivered run it stands for, which
+   *  is what lets a pressed row's own bubble take over while it is still on
+   *  screen. */
+  deferred: Array<{ entry: PlacedMessage; runId: string }>;
+  /** Storage positions of the sentences drawn under the answer that read them.
+   *  They are user messages that are not turn boundaries, which is what
+   *  `placeCheckpoints` needs to know. */
+  moved: ReadonlySet<number>;
+  placed: PlacedMessage[];
+}
+
+/**
+ * Put each message a running answer took in at its turn boundary after the
+ * answer that read it.
+ *
+ * The server writes such a message at the boundary, because the model has to
+ * see it in the history it is reading — while the answer it belongs to is only
+ * written when the run ends. Stored order therefore draws the sentence above
+ * the answer that answers it, as though it were the question that started the
+ * turn. That is the order a transcript read cold falls back to, and it is not
+ * the one the reader saw: the pressed row's own bubble was drawn at the foot of
+ * the conversation, under the answer. The two disagree the moment that bubble
+ * is gone, and it only ever lived in memory — leaving the Session is enough.
+ *
+ * The run records say which answer owns the sentence: the delivered run's
+ * `consumedByRunId` names the run that read it, and that run's
+ * `assistantMessageId` names the answer it wrote. So the sentence is drawn
+ * after that answer, in the order the server wrote the sentences — several
+ * presses may wait on one answer and each keeps its place.
+ *
+ * While the consuming run is the turn still streaming, its answer does not
+ * exist yet and the sentence is held back to the foot instead: the place its
+ * own bubble stood, so the hand-over stays invisible for as long as the answer
+ * takes. A run that ended without writing anything has no answer to carry the
+ * sentence either, and there the stored position stands — it is at least below
+ * the question that started the turn.
+ *
+ * Anything the records cannot account for stays where it was stored: an old
+ * conversation, a run whose record is not in this listing, an answer that is
+ * not in the transcript, a sentence that already sits below the answer that
+ * read it, and a sentence that is the consuming run's own start.
+ */
+function placeDeliveries(
+  messages: readonly ChatMessage[],
+  runs: readonly SessionRun[],
+  liveRunId: string | undefined,
+): DeliveryPlacement {
+  const placed: PlacedMessage[] = messages.map((message, index) => ({ index, message }));
+  const byId = new Map(runs.map((run) => [run.id, run]));
+  /** The delivered run each sentence stands for, among the ones a running
+   *  answer consumed. A run with no `userMessageId` has no message to move, and
+   *  one nobody consumed was answered by starting it — the ordinary send. */
+  const consumedBy = new Map<string, SessionRun>();
+  for (const run of runs) {
+    if (run.consumedByRunId === undefined || run.userMessageId === undefined) continue;
+    if (!consumedBy.has(run.userMessageId)) consumedBy.set(run.userMessageId, run);
+  }
+  if (consumedBy.size === 0) return { deferred: [], moved: new Set(), placed };
+
+  /** The sentences to draw after each answer, in the order they were written.
+   *  Keyed by the answer's position rather than its id: an id is not unique
+   *  across a fork, and two answers sharing one would put the second
+   *  sentence's followers under the first answer. */
+  const after = new Map<number, PlacedMessage[]>();
+  const deferred: Array<{ entry: PlacedMessage; runId: string }> = [];
+  /** Storage positions this function moved. A position rather than a message
+   *  id because it is what `answeredAfter` is keyed by, and an id is not
+   *  guaranteed to be unique across a fork. */
+  const held = new Set<number>();
+  for (const [position, entry] of placed.entries()) {
+    if (entry.message.role !== "user") continue;
+    const delivered = consumedBy.get(entry.message.id);
+    if (delivered === undefined) continue;
+    const consumer = byId.get(delivered.consumedByRunId!);
+    // A record that is not in this listing cannot say where its sentence goes,
+    // and a sentence that is the consuming run's own start is already in the
+    // right place: it is the question that run answers.
+    if (consumer === undefined || consumer.userMessageId === entry.message.id) continue;
+    if (consumer.assistantMessageId === undefined) {
+      if (consumer.id === liveRunId) {
+        held.add(entry.index);
+        deferred.push({ entry, runId: delivered.id });
+      }
+      continue;
+    }
+    const anchor = placed.findIndex((candidate) => candidate.message.id === consumer.assistantMessageId);
+    // An answer that is not in the transcript has nowhere to carry the
+    // sentence, and one that already sits above it means the stored order is
+    // right — neither is a case for moving anything. The last test is what
+    // makes the walk below lossless: an anchor is an answer, so it is never one
+    // of the sentences held here, and the walk reaches every bucket.
+    if (anchor === -1 || anchor <= position || placed[anchor]!.message.role !== "assistant") continue;
+    held.add(entry.index);
+    const bucket = after.get(anchor);
+    if (bucket === undefined) after.set(anchor, [entry]);
+    else bucket.push(entry);
+  }
+  if (held.size === 0) return { deferred, moved: new Set(), placed };
+
+  const ordered: PlacedMessage[] = [];
+  /** Emitted once by storage position rather than by the id it was found
+   *  under: a sentence drawn twice is as wrong as one dropped. */
+  const emitted = new Set<number>();
+  const emit = (entry: PlacedMessage) => {
+    if (emitted.has(entry.index)) return;
+    emitted.add(entry.index);
+    ordered.push(entry);
+  };
+  for (const [position, entry] of placed.entries()) {
+    if (held.has(entry.index)) continue;
+    emit(entry);
+    for (const follower of after.get(position) ?? []) emit(follower);
+  }
+  return { deferred, moved: held, placed: ordered };
 }
 
 /** Where each Session's transcript was left: the offset the reader put it at
@@ -461,6 +611,8 @@ export function Conversation({
   onOpenWorkspaceFile,
   onOpenWorkspaceFileDiff,
   pending,
+  pendingDeliveries = [],
+  runs = NO_RUNS,
   reviews = [],
   reviewerActive,
   onReview,
@@ -600,9 +752,6 @@ export function Conversation({
     const origin = anchored === undefined ? undefined : originByRunId.get(runId);
     return () => onRetryMessage(content, origin);
   };
-  /** The transcript in the order it is drawn: checkpoints at their turn's end,
-   *  the persisted order otherwise. */
-  const placed = useMemo(() => placeCheckpoints(messages), [messages]);
   const visibleRun = failures.run;
   /** A chip opens the card for this session; the transcript is the session's
    *  own, so the id is not a per-row value. Stable so the memoised turns under
@@ -764,6 +913,31 @@ export function Conversation({
    *  to that unfinished turn and waits for its answer; without a start time the
    *  card is drawn as stored rather than guessed at. */
   const liveSince = liveRun ? visibleRun.startedAt : undefined;
+  /** The transcript in the order it is drawn. A sentence a running answer took
+   *  in at its turn boundary is stored above the answer that read it — the
+   *  server has to write it there, because the model reads it as history — so
+   *  `placeDeliveries` puts it back under that answer, which is where the
+   *  pressed row's own bubble stood. Checkpoints then land at the end of the
+   *  turn as drawn, not as stored. */
+  const delivery = useMemo(
+    () => placeDeliveries(messages, runs, liveRun ? visibleRun.runId : undefined),
+    [messages, runs, liveRun, visibleRun.runId],
+  );
+  const placed = useMemo(() => placeCheckpoints(delivery.placed, delivery.moved), [delivery]);
+  /** The sentences the server has written for a turn still streaming, drawn
+   *  under that turn — where the pressed row's own bubble stood, so the
+   *  hand-over stays invisible for as long as the answer takes.
+   *
+   *  A bubble still on screen for one of these would print the same sentence
+   *  twice, so the bubble keeps the row until it goes: `releaseDeliveredBubbles`
+   *  drops it the moment the message reaches the transcript. */
+  const deferred = useMemo(() => {
+    if (delivery.deferred.length === 0) return [];
+    const stillEchoed = new Set(pendingDeliveries.map((entry) => entry.runId));
+    return delivery.deferred
+      .filter(({ runId }) => !stillEchoed.has(runId))
+      .map(({ entry }) => entry);
+  }, [delivery, pendingDeliveries]);
 
   // A switch replaces the transcript under this same <Conversation>, and a
   // mount is the same question: the record outlives the instance, so coming
@@ -975,10 +1149,14 @@ export function Conversation({
             sessionId={detail?.id}
           />
         ))}
-        {/* The press's own echo, drawn the way the server will store it. A turn
-            the client sent on its own is not the reader's bubble even for the
-            length of the turn, so the pending echo carries its kind. */}
-        {pending ? (pending.kind !== undefined && pending.kind !== "message"
+        {/* An ordinary send is the question the answer below is replying to:
+            it stays where it was typed, above the answer. Only a message
+            pressed ↑ moves down — see the row after the answer.
+
+            Drawn the way the server will store it: a turn the client sent on
+            its own is not the reader's bubble even for the length of the turn,
+            so the pending echo carries its kind. */}
+        {pending !== undefined ? (pending.kind !== undefined && pending.kind !== "message"
           ? <NoticeRow message={{ content: pending.content, kind: pending.kind }} onOpenSettings={onOpenConfigurationSettings} />
           : <UserRow content={pending.content} files={uploads.trailing} workspaceMedia={workspaceMedia} />) : null}
         {/* A queued turn begins before its question is a message: the hand-off
@@ -991,9 +1169,6 @@ export function Conversation({
             dropped rather than doubled, and a run whose message was already
             written never draws one at all. */}
         {liveRun && leadingQuestion !== undefined ? <UserRow content={leadingQuestion} /> : null}
-        {/* No persisted answer to stand in for yet — the run is still going,
-            or the session was created by sending into it. A replayed run is
-            never here: it is in `replays`, anchored to its own answer. */}
         {liveRun ? (
           <AssistantTurns
             usage={usageFor(visibleRun.runId)}
@@ -1019,6 +1194,39 @@ export function Conversation({
             sessionId={detail?.id}
           />
         ) : null}
+        {/* The sentences the turn above took in at its last boundary. Their
+            answer is the run still streaming, which has no row to sit under
+            yet, so they are drawn here — the foot of what is on screen, where
+            the pressed row's own bubble stood. A bubble still on screen for one
+            of them keeps the row: this list skips it rather than print the
+            same sentence twice. */}
+        {deferred.map(({ message }) => (
+          <UserRow
+            content={message.content}
+            files={uploads.byMessage.get(message.id)}
+            key={message.id}
+            workspaceMedia={workspaceMedia}
+          />
+        ))}
+        {/* The rows pressed ↑ while an answer is streaming, drawn after that
+            answer. Each is waiting for that answer's next turn boundary, so
+            they belong at the foot of what is on screen: above the answer they
+            would read as the question it is replying to, and the reader would
+            see their sentence jump down the moment it is taken in. Below it,
+            the hand-off is invisible. An ordinary send never reaches these
+            rows: it is drawn above the answer, as the question it is.
+            Every pressed row keeps its own bubble, in the order the presses
+            were made: pressing a second row does not cancel the first, and both
+            wait on the same answer. A bubble is a plain user row — it leaves
+            when the server's own row reaches the transcript, so there is
+            nothing under it to say it is only standing in. */}
+        {pendingDeliveries.map((entry) => (
+          <UserRow
+            content={entry.content}
+            files={uploads.trailing}
+            key={entry.runId}
+          />
+        ))}
         {presentation.visibleRequests.map(renderConfiguration)}
         {legacyPresentation.visibleRequests.map(renderLegacyConfiguration)}
         {configuration.loading && !configuration.requests.length && !configuration.legacyRequests.length ? <div className="status-strip">{TEXT.boot.checking}</div> : null}

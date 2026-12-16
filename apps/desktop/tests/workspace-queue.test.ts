@@ -159,6 +159,17 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
         runs = runs.filter((entry) => (entry as { id: string }).id !== (run as { id: string } | undefined)?.id);
         return Promise.resolve({ ...(run as object), status: "cancelled" });
       }
+      if (path.endsWith("/deliver") && (init?.method === "POST" || init?.method === "DELETE")) {
+        // The press ↑ marks the run (POST) and the withdraw clears the mark
+        // (DELETE). The run stays in the queue either way: delivery changes
+        // when it is read, never whether it is there.
+        const run = runs.find((entry) => path.includes(`/runs/${(entry as { id: string }).id}/deliver`)) as
+          { id: string; [key: string]: unknown } | undefined;
+        if (!run) return Promise.reject(new Error(`deliver for an unknown run: ${path}`));
+        if (init.method === "POST") run.sendNowRequestedAt = "2026-01-01T00:00:00.000Z";
+        else delete run.sendNowRequestedAt;
+        return Promise.resolve({ ...run, status: "queued" });
+      }
       if (path.endsWith("/queue-order") && init?.method === "PUT") {
         // The reorder answer rewrites the queue the way the server does: the
         // named runs come back in the order they were named, renumbered.
@@ -1029,5 +1040,411 @@ test("the pencil seeds the composer only on the cancel's own answer (F22)", asyn
   });
   assert.equal(answer, "completed", "the action returned the server's answer");
 
+  close();
+});
+
+test("pressing ↑ on a queued row does not delete the question already being answered", async () => {
+  // The case the press is made in: one message is in flight (its answer is
+  // streaming) and a queued row is pressed ↑. Both messages are waiting to
+  // exist — the first has no persisted row yet, the second has no message at
+  // all — so both need an echo on screen.
+  //
+  // One slot for the two of them meant the press overwrote the first message's
+  // echo. With nothing persisted to fall back on and the leading-question row
+  // suppressed by the press's own echo, the first message left the transcript
+  // entirely: the model went on answering a question the reader could no
+  // longer see.
+  const backend = queueBackend({
+    runs: [queuedRun("q1", "the queued one", 1)],
+    streams: [
+      () => liveSse([{ run: queuedRun("live", "AM-I-STILL-HERE", 1), type: "run.queued" }]).response,
+      (server) => {
+        server.recordQueued({ id: "q1", status: "queued" });
+        return sse([{ run: queuedRun("q1", "the queued one", 2), type: "run.queued" }]);
+      },
+    ],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  // The ordinary send, still streaming.
+  void harness.workspace.actions.send("AM-I-STILL-HERE");
+  await act(async () => {
+    await tick();
+  });
+  assert.equal(harness.workspace.state.pendingMessage?.content, "AM-I-STILL-HERE", "the send's own question is on screen");
+  assert.deepEqual(harness.workspace.state.pendingDeliveries, [], "and nothing has been pressed yet");
+
+  // The press, made while that answer is still streaming.
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+
+  assert.equal(
+    harness.workspace.state.pendingMessage?.content,
+    "AM-I-STILL-HERE",
+    "the question being answered is still on screen — the press added a row, it did not replace one",
+  );
+  assert.deepEqual(
+    harness.workspace.state.pendingDeliveries.map((entry) => entry.content),
+    ["the queued one"],
+    "and the press has a row of its own",
+  );
+  assert.equal(harness.workspace.state.pendingDeliveries[0]?.runId, "q1", "naming the run it waits on");
+  closeWires();
+  close();
+});
+
+test("two pressed rows each keep their own waiting bubble", async () => {
+  // The same collapse, one press further along: pressing a second row used to
+  // clear the first row's bubble while leaving that row out of the card — a
+  // message in neither place, waiting on nothing the reader could see.
+  const backend = queueBackend({
+    runs: [queuedRun("q1", "first press", 1), queuedRun("q2", "second press", 2)],
+    streams: [() => liveSse([{ run: queuedRun("live", "answering", 1), type: "run.queued" }]).response],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  void harness.workspace.actions.send("answering");
+  await act(async () => {
+    await tick();
+  });
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+    await harness.workspace.actions.sendQueuedRunNow("q2");
+  });
+
+  assert.deepEqual(
+    harness.workspace.state.pendingDeliveries.map((entry) => entry.content),
+    ["first press", "second press"],
+    "both presses are waiting on screen, in the order they were made",
+  );
+  assert.deepEqual(
+    harness.workspace.state.pendingDeliveries.map((entry) => entry.runId),
+    ["q1", "q2"],
+    "and each names the run it waits on",
+  );
+  assert.equal(harness.workspace.state.pendingMessage?.content, "answering", "the send above them is untouched too");
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "neither row is left in the card either");
+  closeWires();
+  close();
+});
+
+test("sendQueuedRunNow draws the bubble and empties the row in the same frame", async () => {
+  // One press must read as one move: the message leaves the queue and appears
+  // in the conversation. A frame where it is in neither place looks like the
+  // press was ignored; a frame where it is in both looks like it was sent
+  // twice. Both writes therefore happen before the request goes out.
+  const queued = queuedRun("q1", "send this one now", 1);
+  const backend = queueBackend({ runs: [queued] });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  assert.equal(harness.workspace.state.queuedRuns.length, 1, "the row is waiting");
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+
+  assert.deepEqual(
+    harness.workspace.state.pendingDeliveries,
+    [{ content: "send this one now", runId: "q1" }],
+    "the bubble stands for the message, and nothing under it says it is only waiting",
+  );
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "and the row is gone from the queue");
+  assert.ok(backend.seen.some((entry) => entry === "POST /api/sessions/s/runs/q1/deliver"), "the press went out");
+  close();
+});
+
+test("a delivery the server already acted on hands the message over without a bubble", async () => {
+  // Anything but `queued` means the scheduler picked the run up: the message is
+  // in the conversation for real, drawn by the run's own stream, so the bubble
+  // that stood in for it goes rather than lingering beside it as a duplicate.
+  const queued = queuedRun("q1", "already moving", 1);
+  const backend = queueBackend({ runs: [queued] });
+  steerRequest(backend, (path) => path.endsWith("/runs/q1/deliver")
+    ? Promise.resolve({ ...(queued as object), status: "running" })
+    : undefined);
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+
+  assert.deepEqual(harness.workspace.state.pendingDeliveries, [], "the run's own stream now draws the message");
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "and the row does not come back");
+  close();
+});
+
+test("a refused delivery takes the bubble back and restores the row", async () => {
+  // The optimistic writes are a promise; a refusal means the promise was not
+  // kept. The row returns where the queue says it is — not where the client
+  // guessed — so the panel matches the server after a press that never landed.
+  const queued = queuedRun("q1", "never left", 1);
+  const backend = queueBackend({ runs: [queued] });
+  steerRequest(backend, (path) => path.endsWith("/runs/q1/deliver")
+    ? Promise.reject(new Error("RUN_NOT_QUEUED"))
+    : undefined);
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+    await tick();
+  });
+
+  assert.deepEqual(harness.workspace.state.pendingDeliveries, [], "the bubble is withdrawn");
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1"], "and the row is back");
+  close();
+});
+
+test("a second press of the same row does nothing while the first is waiting", async () => {
+  // The row leaves the queue on the first press, so a second press has no row to
+  // act on. This is the guard that keeps a double click from writing the same
+  // delivery twice, or from drawing the message twice.
+  const queued = queuedRun("q1", "only once", 1);
+  const backend = queueBackend({ runs: [queued] });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+
+  const presses = backend.seen.filter((entry) => entry === "POST /api/sessions/s/runs/q1/deliver");
+  assert.equal(presses.length, 1, "one press, one write");
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "the row is gone once");
+  close();
+});
+
+test("a delivered message does not come back into the queue either", async () => {
+  // The other half of the same read. Once the running answer takes the message
+  // in, the server clears `sendNowRequestedAt` and names the message it wrote
+  // (`userMessageId`) — but it leaves `status: "queued"` alone, because the run
+  // has not started yet. So the run is delivered AND `status === "queued"` AND
+  // unmarked, which is exactly the shape of a run nobody has pressed.
+  //
+  // A filter that asks only about the mark therefore put the row back under the
+  // bubble the moment the delivery landed: the reader presses ↑, the message
+  // goes in, and the row they just cleared reappears under it. `userMessageId`
+  // is the difference — a run that has already written its message is no longer
+  // waiting for a slot.
+  const delivered = {
+    ...(queuedRun("q1", "already in", 1) as object),
+    sendNowRequestedAt: undefined,
+    userMessageId: "message-1",
+  };
+  const backend = queueBackend({ runs: [delivered] });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "a delivered run is not a queued row");
+  // The re-read is the path a real press takes: the delivery frame lands, the
+  // card is rebuilt, and the row must stay out.
+  await act(async () => {
+    await harness.workspace.actions.reorderQueue([]);
+  });
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "and still not after the list is re-read");
+  close();
+});
+
+test("a waiting message does not come back into the queue when the list is re-read", async () => {
+  // The delivered-but-not-yet-taken run keeps `status: "queued"` server-side;
+  // only the request mark says it has asked to go in. A list read that asks
+  // about the status alone therefore put the row back under the bubble that
+  // stands for it — one message, drawn twice. The card draws what has not asked
+  // to be sent, so the re-read must leave the waiting run out.
+  //
+  // The re-read is reached through a refused reorder: the PUT rejects and the
+  // handler snaps the card back to the server's own list, which is the one read
+  // in this file that passes every run through the filter.
+  const backend = queueBackend({ runs: [queuedRun("q1", "pressed and waiting", 1), queuedRun("q2", "still behind", 2)] });
+  steerRequest(backend, (path) =>
+    path.endsWith("/queue-order") ? Promise.reject(new Error("Order list must name every queued run")) : undefined);
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1", "q2"], "both rows open in the card");
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q2"], "the pressed row leaves the card");
+  assert.equal(harness.workspace.state.pendingDeliveries[0]?.runId, "q1", "and its bubble stands in the conversation");
+
+  await act(async () => {
+    await harness.workspace.actions.reorderQueue(["q2"]);
+  });
+  assert.ok(backend.seen.some((entry) => entry === "GET /api/sessions/s/runs"), "the refusal re-read the queue");
+
+  assert.deepEqual(
+    harness.workspace.state.queuedRuns.map((run) => run.id),
+    ["q2"],
+    "the waiting run is still out of the card after the re-read",
+  );
+  assert.equal(harness.workspace.state.pendingDeliveries[0]?.runId, "q1", "while its bubble keeps waiting");
+  close();
+});
+
+test("a press bubble leaves the moment the server's own row reaches the transcript", async () => {
+  // The bubble is a stand-in, not a second copy: the sentence it draws is the
+  // one the server writes as a message of its own. Once that row is in the
+  // transcript the two would sit on screen together — the same words twice —
+  // so the settle that lands the transcript has to retire the bubble in the
+  // same frame. Retiring it earlier would take the sentence off screen while
+  // the server was still writing it.
+  /** The live run's wire, so the case can end the turn itself. */
+  let liveWire: { push: (lateEvent: unknown) => void; close: () => void } | undefined;
+  const backend = queueBackend({
+    runs: [queuedRun("q1", "hand this over", 1)],
+    streams: [() => { const opened = liveSse([{ run: queuedRun("live", "answering", 1), type: "run.queued" }]); liveWire = opened.wire; return opened.response; }],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open({ wait: false });
+  await sendAndSettle(harness.workspace.actions, "answering");
+  assert.equal(harness.workspace.state.running, true, "the answer is streaming");
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+  assert.deepEqual(
+    harness.workspace.state.pendingDeliveries.map((entry) => entry.runId),
+    ["q1"],
+    "the press drew its bubble while the server had written nothing yet",
+  );
+
+  // Before the server has named the message: the bubble is the only place the
+  // sentence is drawn, so it must stay — even though the run already carries a
+  // `userMessageId`, if the transcript does not hold that message yet.
+  const named = { ...(queuedRun("q1", "hand this over", 1) as object), sendNowRequestedAt: undefined, userMessageId: "m0" };
+  backend.runs = [named];
+  await act(async () => {
+    for (let round = 0; round < 10; round += 1) await tick();
+  });
+  assert.deepEqual(
+    harness.workspace.state.pendingDeliveries.map((entry) => entry.runId),
+    ["q1"],
+    "a run that names a message this transcript does not hold keeps its bubble",
+  );
+
+  // The answer ends and the settle lands a transcript that holds the message
+  // the run named. The bubble and the row are the same sentence: the bubble
+  // goes in the frame the row arrives.
+  steerRequest(backend, (path) => (/^\/api\/sessions\/[^/]+$/.test(path)
+    ? Promise.resolve(detail([{ content: "hand this over", role: "user" }]))
+    : undefined));
+  await act(async () => {
+    endWire(liveWire, "live", "answering", 1);
+    for (let round = 0; round < 10; round += 1) await tick();
+  });
+  assert.deepEqual(
+    harness.workspace.state.pendingDeliveries,
+    [],
+    "the server's own row replaced the bubble",
+  );
+  assert.equal(
+    harness.workspace.state.detail?.messages.some((message) => message.content === "hand this over"),
+    true,
+    "and the sentence is in the transcript exactly once, as a real message",
+  );
+  closeWires();
+  await act(async () => {
+    await tick();
+  });
+  close();
+});
+
+// ── a Session reopened with no press bubble in memory ──────────────────────
+//
+// The pressed row's bubble is the only thing that says a delivered sentence
+// belongs under the answer that read it, and it lives in memory alone: leaving
+// the Session clears it. These cases are that jump — the view is left and
+// reopened, so nothing but the run listing can say where the sentence goes.
+
+test("reopening a Session keeps the run records the transcript places a sentence with", async () => {
+  // The listing `openSession` already reads is what carries `consumedByRunId`,
+  // and dropping it is what leaves a reopened transcript with no way to place
+  // the sentence. A Session opened cold must come back with those records.
+  const backend = twoSessionBackend({
+    runsBySession: {
+      s: [
+        { ...(queuedRun("live", "answering", 1) as object), assistantMessageId: "m2", userMessageId: "m0" },
+        { ...(queuedRun("q1", "hand this over", 2) as object), consumedByRunId: "live", status: "cancelled", userMessageId: "m1" },
+      ],
+    },
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  assert.deepEqual(
+    harness.workspace.state.runRecords.map((run) => run.id),
+    ["live", "q1"],
+    "the opened Session carries its whole run listing, consumed runs included",
+  );
+  close();
+});
+
+test("leaving a Session takes the run records with it", async () => {
+  // The listing is per-session state: left behind, it would place the next
+  // Session's sentences against answers it never held.
+  const backend = twoSessionBackend({
+    runsBySession: {
+      s: [{ ...(queuedRun("live", "answering", 1) as object), assistantMessageId: "m2", userMessageId: "m0" }],
+      other: [{ ...(queuedRun("theirs", "their question", 1) as object), assistantMessageId: "m9", userMessageId: "m8" }],
+    },
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  assert.equal(harness.workspace.state.runRecords.length, 1, "the opened Session has its own listing");
+
+  await act(async () => {
+    await harness.workspace.actions.openSession("other");
+    await tick();
+  });
+  assert.deepEqual(
+    harness.workspace.state.runRecords.map((run) => run.id),
+    ["theirs"],
+    "and the next Session's listing replaced it rather than adding to it",
+  );
+  close();
+});
+
+test("the settle that ends a turn refreshes the records that place its sentence", async () => {
+  // The other production path into the listing: a turn ends and its settle
+  // re-reads everything. The records it lands are what the transcript joins to
+  // the messages it lands in the same frame — a listing from another read
+  // would place a sentence against an answer that is not on screen.
+  let liveWire: { push: (lateEvent: unknown) => void; close: () => void } | undefined;
+  const backend = queueBackend({
+    runs: [{ ...(queuedRun("live", "answering", 1) as object), status: "running", userMessageId: "m0" }],
+    streams: [() => { const opened = liveSse([{ run: queuedRun("live", "answering", 1), type: "run.queued" }]); liveWire = opened.wire; return opened.response; }],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open({ wait: false });
+  await sendAndSettle(harness.workspace.actions, "answering");
+  assert.equal(harness.workspace.state.running, true, "the answer is streaming");
+
+  // The turn took a sentence in at its boundary: the server now records which
+  // answer consumed it, and the settle that ends the turn re-reads that.
+  backend.runs = [
+    { ...(queuedRun("live", "answering", 1) as object), assistantMessageId: "m2", status: "completed", userMessageId: "m0" },
+    { ...(queuedRun("q1", "hand this over", 2) as object), consumedByRunId: "live", status: "cancelled", userMessageId: "m1" },
+  ];
+  await act(async () => {
+    endWire(liveWire, "live", "answering", 1);
+    for (let round = 0; round < 10; round += 1) await tick();
+  });
+
+  const consumed = harness.workspace.state.runRecords.find((run) => run.id === "q1");
+  assert.equal(consumed?.consumedByRunId, "live",
+    "the settle landed the record that says which answer read the sentence");
+  assert.equal(consumed?.userMessageId, "m1", "and which message that sentence is");
+
+  closeWires();
+  await act(async () => {
+    await tick();
+  });
   close();
 });

@@ -273,6 +273,16 @@ export interface ChatMessage {
   content: string;
   createdAt: string;
   id: string;
+  /** The answer was cut short by the reader pressing Stop, and what reached the
+   *  transcript is the part that had been written.
+   *
+   *  It is a state, not a category, which is why it is a field beside `kind`
+   *  rather than another `kind`: the message is still an ordinary assistant
+   *  message, it simply did not get to finish. The model reads it as history —
+   *  that is the whole point, so the next turn continues from where this one
+   *  stopped instead of starting over — and the transcript marks it so a reader
+   *  can tell a finished answer from a stopped one. */
+  interrupted?: boolean;
   /** `auto_continue_notice` is a turn the client sent to carry an unattended
    *  evolve design forward. It holds the instruction the model reads, but it is
    *  not something a person typed, so the transcript draws it as a client
@@ -609,6 +619,28 @@ export interface SessionRun {
   clientOrigin?: ClientTurnOrigin;
   annotationIds: string[];
   assistantMessageId?: string;
+  /** The run whose turn boundary read this run's message, once one has.
+   *
+   *  A delivered run is still `queued` — that is how the scheduler finds the run
+   *  it is meant to execute when nothing else answered the message. But a message
+   *  the running answer took in at its next turn boundary is already being
+   *  answered by that run, so starting this one would hand the model the same
+   *  sentence a second time and produce a second answer to it. This names the
+   *  run that owns the answer, so the scheduler leaves this run alone.
+   *
+   *  Written when the boundary pulls the message, not when the message is
+   *  written: a message that is written but never pulled still has to be
+   *  answered, and the scheduler is what does that. */
+  consumedByRunId?: string;
+  /** The id the message this press becomes will be written under.
+   *
+   *  Decided when the press is claimed, in the same mutation that spends the
+   *  request, so the two writes that follow — writing the row, then naming it —
+   *  can be done in either order and survive a failure between them. A message
+   *  already written under this id is this run's question whatever became of the
+   *  naming write, so the next reader finds it instead of appending a second
+   *  copy. Absent until a press is claimed. */
+  deliveryMessageId?: string;
   createdAt: string;
   error?: string;
   finishedAt?: string;
@@ -625,6 +657,19 @@ export interface SessionRun {
   /** Version-pinned skill libraries declared as prompt sources for this run. */
   skillLibraryRefs?: PromptSkillLibraryRef[];
   startedAt?: string;
+  /** Set when the reader pressed ↑ on this queued run: the message is meant to
+   *  enter the conversation at the running answer's next turn boundary rather
+   *  than wait for the head of the queue.
+   *
+   *  It is a request, not a status: the run stays `queued` until it is actually
+   *  handed over, so withdrawing is only clearing this field and the run is
+   *  exactly where it was — `queueOrder` is never touched by either move. The
+   *  timestamp is what tells an in-flight hand-off apart from a request that
+   *  arrived after the delivery already happened.
+   *
+   *  Persisted rather than kept in memory so a restart between the press and
+   *  the boundary does not silently drop the request. */
+  sendNowRequestedAt?: string;
   status: SessionRunStatus;
   userMessageId?: string;
   webForceRefresh?: boolean;

@@ -628,7 +628,6 @@ export const EN: Text = {
   },
 
   composer: {
-    placeholder: "What can I help you with? Type “/” to reference a skill or instruction",
     /** After a design command is seeded the composer is no longer waiting for
      *  any request: the only useful next line is the goal itself. */
     evolvePlaceholder: "Describe what you want to optimize and how it should be scored",
@@ -649,10 +648,6 @@ export const EN: Text = {
     sendNoModel: "Choose a model before sending",
     sendBusy: "Sending, one moment",
     stop: "Stop",
-    /** The send key while a run is active: the message joins the queue behind
-     *  it instead of waiting for the turn to end. The stop button stays beside
-     *  it, so cancelling and queueing are both one click. */
-    queue: "Add to queue",
     /** The ✕ on the design command token; the dialog only suggested it. */
     clearCommand: "Remove command",
     modelSelect: "Choose a model",
@@ -1016,6 +1011,9 @@ export const EN: Text = {
     queuedReorderHint: "Drag to reorder",
     /** The pencil key: bring the queued prompt back to the composer. */
     queuedEdit: "Back to the composer",
+    /** The upward-arrow key: put this queued prompt into the conversation
+     *  now. The system picks the moment; the reader never has to judge it. */
+    queuedSendNow: "Send now",
     queuedCancel: "Remove from queue",
     /** The queued run left the queue before it started. */
     queuedCancelToastCancelled: "Removed from the queue.",

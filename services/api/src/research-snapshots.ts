@@ -38,7 +38,7 @@ type WorkspaceListing = Awaited<ReturnType<typeof listWorkspaceFiles>>;
 function isExecutionLedgerPath(path: string): boolean {
   return /[\\/]execution-runs[\\/][^\\/]+\.json$/u.test(path);
 }
-import { SessionStoreHttpError, artifactNameKey } from "./store.js";
+import { SessionStoreHttpError, artifactNameKey, isDeliveredRun } from "./store.js";
 import { apiLog } from "./logging.js";
 import type { createPlatformServices } from "./bootstrap/platform.js";
 import { createContinuationOperations } from "./research-continuations.js";
@@ -1364,7 +1364,8 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         exportProfile: input.exportProfile, omissions: [...(input.omissions ?? [])],
       };
   }, async (_projectId, sessionId) => !(await store.listSessionRuns(sessionId))
-    .some((run) => run.status === "queued" || run.status === "running" || run.status === "blocked"));
+    .some((run) => (run.status === "queued" || run.status === "running" || run.status === "blocked")
+      && !isDeliveredRun(run)));
   const previewResearchPackage = (projectId: string, sessionId: string | undefined, level: "necessary" | "complete", selectedFiles?: Set<string>, includeFullTrajectory = true, includeFullMemoryGraph = true) =>
     exportPreviews.get({ projectId, sessionId, level, selectedFiles, includeFullTrajectory, includeFullMemoryGraph });
   const packageExports = new ResearchPackageExports(resolve(store.dataDir, "research-package-exports"), previewRevision, async (options: ResearchPackageExportOptions, destination) => {

@@ -266,3 +266,69 @@ test("the pencil and the bin reach their handlers (F20)", () => {
   assert.deepEqual(cancels, ["q1"], "the bin key reached its handler (F20)");
   act(() => { renderer?.unmount(); });
 });
+
+test("the send-now key sits before the pencil and reads as the same row of keys", () => {
+  let renderer: ReturnType<typeof create> | undefined;
+  act(() => {
+    renderer = create(React.createElement(QueueCard, {
+      queuedRuns: [rows[0]!],
+      onCancel: () => {},
+      onEdit: () => {},
+      onSendNow: () => {},
+    }));
+  });
+  assert.ok(renderer);
+  const root = renderer.root;
+
+  // The order is the reader's own reading order: send now, then edit, then
+  // remove. It is the reason the key was added at all — pressing the leftmost
+  // key of a row is what "do this one first" looks like.
+  const keys = root.findAllByProps({ className: "queued-run-actions" })[0];
+  assert.ok(keys);
+  const labels = keys.children
+    .filter((child): child is ReactTestInstance => typeof child !== "string")
+    .map((child) => child.props["aria-label"] as string);
+  assert.deepEqual(labels, ["立即发送", "取回输入框修改", "移出队列"]);
+  act(() => { renderer?.unmount(); });
+});
+
+test("the send-now key reaches its handler", () => {
+  const sent: string[] = [];
+  let renderer: ReturnType<typeof create> | undefined;
+  act(() => {
+    renderer = create(React.createElement(QueueCard, {
+      queuedRuns: rows,
+      onSendNow: (runId) => sent.push(runId),
+    }));
+  });
+  assert.ok(renderer);
+  const root = renderer.root;
+
+  const keys = root.findAllByProps({ "aria-label": "立即发送" });
+  assert.equal(keys.length, rows.length, "a send-now key per row");
+  assert.ok(keys[1]);
+  act(() => { keys[1].props.onClick(); });
+  assert.deepEqual(sent, ["q2"], "the send-now key reached its handler with its own row's id");
+  act(() => { renderer?.unmount(); });
+});
+
+test("without the send-now handler the row keeps its two keys", () => {
+  let renderer: ReturnType<typeof create> | undefined;
+  act(() => {
+    renderer = create(React.createElement(QueueCard, {
+      queuedRuns: [rows[0]!],
+      onCancel: () => {},
+      onEdit: () => {},
+    }));
+  });
+  assert.ok(renderer);
+  const root = renderer.root;
+
+  // A read-only session passes no send-now handler. The key is absent rather
+  // than drawn dead: a key that is there but never fires is worse than one the
+  // reader never sees.
+  assert.equal(root.findAllByProps({ "aria-label": "立即发送" }).length, 0, "no send-now key without a handler");
+  assert.equal(root.findAllByProps({ "aria-label": "取回输入框修改" }).length, 1);
+  assert.equal(root.findAllByProps({ "aria-label": "移出队列" }).length, 1);
+  act(() => { renderer?.unmount(); });
+});

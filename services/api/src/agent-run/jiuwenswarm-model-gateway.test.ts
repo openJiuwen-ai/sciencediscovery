@@ -2023,3 +2023,115 @@ test("a steer follows the tool results of every task request and never reaches c
     controller.abort();
   }
 });
+
+test("a pressed message reaches the model at the next turn boundary and stays in front of it on every later turn", async () => {
+  // This gateway is the JiuwenSwarm backend's turn boundary: Swarm's request
+  // arrives here before the model sees it, which is the only moment this
+  // backend can put a message in. Swarm keeps its own history and never saw
+  // the sentence, so the gateway has to offer it again on each later turn —
+  // once is not enough, or the model answers it and then forgets it said so.
+  const { calls, streamer } = fakeStreamer(answer());
+  const controller = new AbortController();
+  const pressed = [{ role: "user", content: "Use the second dataset instead." }];
+  let pulls = 0;
+  const g = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, {
+    progress() {},
+    pendingUserMessages: () => { pulls += 1; return pulls === 1 ? pressed : []; },
+  });
+  try {
+    const first = await post(g, { messages: [{ role: "user", content: "Analyse the first dataset." }] });
+    assert.equal(first.status, 200);
+    // Swarm appends what the model answered and asks again, as a run with a
+    // tool call does.
+    const second = await post(g, { messages: [
+      { role: "user", content: "Analyse the first dataset." },
+      { role: "assistant", content: "hello" },
+      { role: "user", content: "continue" },
+    ] });
+    assert.equal(second.status, 200);
+
+    const textOfTurn = (index: number) => (calls[index]!.history as Array<{ content?: unknown; role?: string }>)
+      .map((message) => `${message.role}:${String(message.content ?? "")}`);
+    assert.deepEqual(textOfTurn(0), [
+      "user:Analyse the first dataset.",
+      "user:Use the second dataset instead.",
+    ], "the pressed sentence joins the turn that is about to be answered");
+    // It stays where it arrived: after what the reader asked, before what the
+    // model answered. Moved to the end it would read as a second request.
+    assert.deepEqual(textOfTurn(1), [
+      "user:Analyse the first dataset.",
+      "user:Use the second dataset instead.",
+      "assistant:hello",
+      "user:continue",
+    ], "a later turn still sees it, in the place it was typed");
+    assert.equal(pulls, 2, "every task turn asks the boundary");
+  } finally { await g.close(); }
+});
+
+test("two presses at one boundary reach the model in the order they were made", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const controller = new AbortController();
+  const g = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, {
+    progress() {},
+    pendingUserMessages: () => [
+      { role: "user", content: "First press." },
+      { role: "user", content: "Second press." },
+    ],
+  });
+  try {
+    assert.equal((await post(g, { messages: [{ role: "user", content: "Go." }] })).status, 200);
+    assert.deepEqual(
+      (calls[0]!.history as Array<{ content?: unknown; role?: string }>).map((message) => String(message.content ?? "")),
+      ["Go.", "First press.", "Second press."],
+    );
+  } finally { await g.close(); }
+});
+
+test("a housekeeping call and a history compaction do not take the pressed message", async () => {
+  // Both read the conversation to do something other than answer it: a title
+  // for it, or a summary of it. A reader's sentence in there would be titled
+  // and summarised as though it had been part of the record.
+  const { calls, streamer } = fakeStreamer(answer());
+  const controller = new AbortController();
+  let pulls = 0;
+  const g = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, {
+    progress() {},
+    pendingUserMessages: () => { pulls += 1; return [{ role: "user", content: "Pressed." }]; },
+  });
+  try {
+    const title = await fetch(`${g.url}/chat/completions`, { method: "POST", headers: {
+      authorization: `Bearer ${g.token}`, "content-type": "application/json",
+      "x-sciencediscovery-model-purpose": "housekeeping",
+    }, body: JSON.stringify({ messages: [{ role: "user", content: "Name this conversation." }] }) });
+    assert.equal(title.status, 200);
+    const compaction = await post(g, { messages: [{ role: "user", content:
+      "## NON-NEGOTIABLE OUTPUT RULES\nDo NOT call any tools.\nYou are an Execution State Compression Assistant.\n<coverage_check>\n<state_snapshot>" }],
+      tools: [{ type: "function", function: { name: "task" } }] });
+    assert.equal(compaction.status, 200);
+    assert.equal(pulls, 0, "an auxiliary call is not a turn boundary");
+    for (const call of calls) {
+      assert.equal((call.history as Array<{ content?: unknown }>).some((message) => message.content === "Pressed."), false,
+        "the pressed sentence must not reach an auxiliary call");
+    }
+  } finally { await g.close(); }
+});
+
+test("a gateway with no pressed messages sends exactly what Swarm sent", async () => {
+  // The common case, and the one every existing caller is in: nothing was
+  // pressed, so nothing may change — not the order, not the length, not a
+  // single message.
+  const { calls, streamer } = fakeStreamer(answer());
+  const controller = new AbortController();
+  const g = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, {
+    progress() {},
+    pendingUserMessages: () => [],
+  });
+  try {
+    const sent = [{ role: "user", content: "one" }, { role: "assistant", content: "two" }, { role: "user", content: "three" }];
+    assert.equal((await post(g, { messages: sent })).status, 200);
+    assert.deepEqual(
+      (calls[0]!.history as Array<{ content?: unknown; role?: string }>).map((message) => `${message.role}:${String(message.content ?? "")}`),
+      ["user:one", "assistant:two", "user:three"],
+    );
+  } finally { await g.close(); }
+});

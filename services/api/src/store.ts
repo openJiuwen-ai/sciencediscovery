@@ -320,6 +320,21 @@ const NEWLINE_BYTE = 0x0a;
  *  hung quit. */
 const WRITE_DRAIN_TIMEOUT_MS = 10_000;
 
+/** Said in front of an answer the reader stopped mid-sentence, in the history
+ *  the model reads.
+ *
+ *  Without it the model treats a half-written paragraph as a finished one and
+ *  keeps building on whatever it had guessed at that point. With it, the draft
+ *  is still usable — the model can literally continue the sentence — but the
+ *  guesses in it are marked as guesses.
+ *
+ *  It is deliberately not part of the stored message: the transcript draws
+ *  `ChatMessage.content` verbatim, and the reader would see (and copy, and
+ *  export) an English sentence about the model in front of the answer they
+ *  stopped — including in a Chinese UI. The note is added where the model input
+ *  is assembled instead, so it reaches the model and only the model. */
+export const INTERRUPTED_DRAFT_NOTE = "The user stopped this answer partway through. Below is the part that had been written, kept so you can continue from where it stopped. Treat anything in it as unverified: it was not checked before the answer was cut off.";
+
 const SESSION_DATA_CATEGORIES = [
   "messages",
   "execution records",
@@ -723,6 +738,86 @@ export function artifactNameKey(name: string): string {
   return name.normalize("NFC").toLowerCase().toUpperCase().normalize("NFC");
 }
 
+/**
+ * Whether a run's message has already been handed to the running answer.
+ *
+ * A run the reader pressed ↑ on has three distinct shapes while its status
+ * still reads `queued`, because the press never moved it and the delivery
+ * only writes its message:
+ *
+ * - waiting for a slot: unmarked and no message written yet;
+ * - pressed, not yet handed over: carrying `sendNowRequestedAt`;
+ * - handed over: carrying `userMessageId` — the running answer wrote its
+ *   message, and this run has not started. Its work as a queue row is over;
+ *   what is left is the scheduler answering the sentence once, which it does
+ *   by reading that same status.
+ *
+ * The first two are queue rows and the third is not, so "is this session
+ * busy", "may this be deleted", "is there anything left to reorder" all have
+ * to ask this rather than read the status. The scheduler is the deliberate
+ * exception: it takes every `queued` run, including a delivered one, because
+ * that is what answers a message handed over after the answer it was pressed
+ * on had already finished.
+ *
+ * `status === "queued"` is part of the answer because `userMessageId` is not
+ * the delivery's own mark: every ordinary run is given one when it starts, to
+ * name the question it is answering. Read on its own, that field would call
+ * every running and blocked run delivered, and the callers that ask this in
+ * order to refuse a workspace change, an export or a reviewer audit while work
+ * is in flight would let all three through. A run that has started is not a
+ * queue row in any of its three shapes — it is work in flight.
+ */
+export function isDeliveredRun(run: SessionRun): boolean {
+  return run.status === "queued" && run.userMessageId !== undefined;
+}
+
+/**
+ * Whether a run is still a row in the queue, waiting for its turn.
+ *
+ * `status === "queued"` alone answers a different question — see
+ * `isDeliveredRun` for the three shapes a queued run can have. This is the
+ * one the queue card draws from.
+ */
+export function isAwaitingQueueSlot(run: SessionRun): boolean {
+  return run.status === "queued" && run.sendNowRequestedAt === undefined && run.userMessageId === undefined;
+}
+
+/**
+ * Whether a run whose message was handed over has already had it read.
+ *
+ * A delivered run stays `queued` so the scheduler can answer a message that
+ * nothing else took — a hand-off that arrived after the answer it was pressed
+ * on had already finished, or one this backend's boundary never reached. Once a
+ * running answer's turn boundary has pulled the message, that run owns the
+ * answer to it, and starting this one would ask the model the same sentence
+ * again. This is what the scheduler reads to leave such a run alone.
+ *
+ * It is deliberately not a status: the run never began, so there is no
+ * execution for `completed` or `interrupted` to describe. What ending it does
+ * is close the wire its own queued submit holds open, which is closed on a
+ * terminal event — a run that merely stopped being scheduled would leave that
+ * connection open for as long as the process lives, and every reader that asks
+ * "is this Session still busy" would answer yes for ever. So
+ * `markSessionRunConsumed` moves it to `cancelled` with a `finishedAt`, and
+ * this predicate is what the scheduler reads rather than the status.
+ */
+export function isConsumedRun(run: SessionRun): boolean {
+  return run.consumedByRunId !== undefined;
+}
+
+/**
+ * Whether the scheduler still has a run of this session to execute.
+ *
+ * `status === "queued"` alone also names a delivered run whose message a
+ * running answer has already read; starting that one would answer its sentence
+ * a second time. Everything else the scheduler takes — an untouched queue row,
+ * a pressed row whose boundary never came, a delivered row nothing read — is
+ * still work it owns.
+ */
+export function isSchedulableRun(run: SessionRun): boolean {
+  return run.status === "queued" && !isConsumedRun(run);
+}
+
 export class SessionStore {
   private readonly researchRestoration = new AsyncLocalStorage<string>();
   /** Every unfinished run per Session, maintained as runs are written. The
@@ -787,6 +882,31 @@ export class SessionStore {
     return withWorkspaceMutation(new VersionStore(this.dataDir), root, operation, { kind }, signal);
   }
   private readonly arrayMutationQueues = new Map<string, Promise<void>>();
+  /** Messages a withdrawal took back, by session and message id.
+   *
+   *  The boundary's pull is synchronous and drains a list the collector has
+   *  already written, so it cannot re-read the run to ask whether the reader
+   *  took the press back in the meantime. This set is what it reads instead,
+   *  and what the collector's own writes re-check: a withdrawal records the id
+   *  in the same mutation that clears the press, and from then on that message
+   *  is not written, not named, and not handed to a boundary.
+   *
+   *  Keyed by the message the press would become rather than by the run, so a
+   *  fresh press on the same row gets a new id and is deliverable while a
+   *  collector still mid-write for the withdrawn one is refused.
+   *
+   *  Never pruned, deliberately: a stale write can land after any prune point,
+   *  and refusing it is worth two short strings per withdrawn press — a
+   *  withdrawal is a deliberate human action, not a loop. */
+  private readonly withdrawnDeliveredMessages = new Set<string>();
+  /** Messages a boundary has already handed to the model.
+   *
+   *  Recorded synchronously by the pull, because the store write that ends the
+   *  run it belongs to is asynchronous: a withdrawal landing between the two
+   *  would otherwise take back a sentence the model has already read. Checking
+   *  and recording in one synchronous call is what makes the boundary the exact
+   *  point after which a press can no longer be withdrawn. */
+  private readonly handedOverDeliveredMessages = new Set<string>();
   private readonly streamAppendQueues = new Map<string, Promise<void>>();
   private readonly streamTailSequences = new Map<string, number>();
   private readonly subagentMutationQueues = new Map<string, Promise<void>>();
@@ -5245,7 +5365,8 @@ export class SessionStore {
     if (!project) throw new Error("Project not found");
     for (const session of this.listSessions(projectId, "all")) {
       const active = (await this.listSessionRuns(session.id))
-        .some((run) => run.status === "queued" || run.status === "running" || run.status === "blocked");
+        .some((run) => (run.status === "queued" || run.status === "running" || run.status === "blocked")
+          && !isDeliveredRun(run));
       if (active) {
         throw new SessionStoreHttpError(
           `Project ${project.name} is running. Wait for its runs to finish or stop them before choosing another folder.`,
@@ -8431,16 +8552,19 @@ export class SessionStore {
   }
 
   /** Rewrite the queue order of the still-queued runs from the caller's list.
-   *  Only `queued` runs may be reordered — a run the scheduler already took
-   *  (running/blocked/terminal) keeps its place in history — and the whole
-   *  read-modify-write sits inside the same barrier that assigns queueOrder on
-   *  insert, so a concurrent enqueue cannot interleave and lose either write.
-   *  The caller passes the complete ordering of queued runs; ids not in the
-   *  list and foreign ids are refused rather than guessed at. */
+   *  Only runs still waiting for a slot may be reordered — a run the scheduler
+   *  already took (running/blocked/terminal) keeps its place in history, and so
+   *  does one whose message has already been handed over: the card does not
+   *  draw it, so a list that had to name it would be a refusal the reader could
+   *  do nothing about. The whole read-modify-write sits inside the same barrier
+   *  that assigns queueOrder on insert, so a concurrent enqueue cannot
+   *  interleave and lose either write. The caller passes the complete ordering
+   *  of the waiting runs; ids not in the list and foreign ids are refused
+   *  rather than guessed at. */
   async reorderSessionRunQueue(sessionId: string, orderedRunIds: string[]): Promise<SessionRun[]> {
     if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
     return await this.mutateArray<SessionRun, SessionRun[]>(this.sessionRunsPath(sessionId), (runs) => {
-      const queued = runs.filter((run) => run.status === "queued");
+      const queued = runs.filter(isAwaitingQueueSlot);
       const ordered = new Set(orderedRunIds);
       if (queued.length !== orderedRunIds.length || queued.some((run) => !ordered.has(run.id))) {
         // The refusal the queue card's drag expects: the list raced the
@@ -8466,6 +8590,280 @@ export class SessionStore {
       }
       return structuredClone(queued.toSorted((left, right) => left.queueOrder - right.queueOrder));
     });
+  }
+
+  /** The queue row's ↑ key. Marks a still-queued run as wanted now.
+   *
+   *  Nothing about the run's place changes: `status` stays `queued` and
+   *  `queueOrder` is untouched, because the message has not entered the
+   *  conversation yet — it is only asking to. The running answer reads this at
+   *  its next turn boundary and hands the message over there.
+   *
+   *  Refused for a run the scheduler already took, and for one that is not in
+   *  the queue at all: a press that arrives after delivery has nothing left to
+   *  bring forward. */
+  async requestSessionRunDelivery(sessionId: string, runId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      if (run.status !== "queued") {
+        // Not a conflict the reader can act on by retrying: the message either
+        // already went in or the turn is already running, and either way the
+        // press has been answered. The route turns this into the run as it is.
+        return structuredClone(run);
+      }
+      run.sendNowRequestedAt ??= new Date().toISOString();
+      return structuredClone(run);
+    });
+  }
+
+  /** The waiting line's 撤回 key. Clears the request and leaves the run where
+   *  it was, which is exactly where it stayed all along — the delivery is what
+   *  moves a message, and it never happened.
+   *
+   *  A press is answerable right up to the boundary that would read it, so this
+   *  takes the press back in every shape it can be in when it is still
+   *  `queued`: merely marked, already claimed by a collector whose write has
+   *  not landed, and already written into the transcript but not yet read. The
+   *  collector polls every 250 ms and writes long before the next boundary, so
+   *  refusing the last two would leave a reader who withdrew a sentence
+   *  watching it get answered anyway — and the answer would claim the press was
+   *  unchanged.
+   *
+   *  A written message is therefore removed again, and its id recorded as
+   *  withdrawn: a collector mid-write for that id, or a boundary about to pull
+   *  it, both check that record and leave the sentence alone. The row goes back
+   *  to exactly what it was — `queued`, its own `queueOrder`, nothing written —
+   *  and can be pressed again, which decides a new message id.
+   *
+   *  Refused once the message has been handed over: a run a boundary read is no
+   *  longer `queued`, and there is nothing to take back. */
+  async withdrawSessionRunDelivery(sessionId: string, runId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    const withdrawn = await this.mutateArray<SessionRun, { messageId?: string; run: SessionRun } | undefined>(
+      this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      // A boundary already read this message: the sentence is being answered
+      // and the run has ended. Nothing to take back.
+      if (run.status !== "queued" || run.consumedByRunId !== undefined) return undefined;
+      // Never asked and nothing written: nothing to take back either.
+      if (run.sendNowRequestedAt === undefined && run.deliveryMessageId === undefined
+        && run.userMessageId === undefined) return undefined;
+      const messageId = run.userMessageId ?? run.deliveryMessageId;
+      // A boundary has already handed this message to the model, and the write
+      // that ends the run is still in flight: the sentence is being answered.
+      if (messageId !== undefined && this.handedOverDeliveredMessages.has(`${sessionId}\n${messageId}`)) {
+        return undefined;
+      }
+      delete run.sendNowRequestedAt;
+      delete run.deliveryMessageId;
+      delete run.userMessageId;
+      // Recorded inside this mutation, not after it. The boundary's pull is
+      // synchronous, so it either ran before this point — and the check above
+      // refuses — or runs after it, and finds the id here. A record written
+      // after the mutation returned would leave a window in which the pull
+      // hands the model a sentence the reader has already taken back.
+      if (messageId !== undefined) this.withdrawnDeliveredMessages.add(`${sessionId}\n${messageId}`);
+      return { messageId, run: structuredClone(run) };
+    });
+    if (!withdrawn) return structuredClone((await this.getSessionRun(sessionId, runId))!);
+    if (withdrawn.messageId !== undefined) await this.removeDeliveredMessage(sessionId, withdrawn.messageId);
+    return withdrawn.run;
+  }
+
+  /** Whether a withdrawal took this message back, so nothing may write, name or
+   *  hand it over. Read synchronously by the boundary's pull, which cannot
+   *  wait for a store read. */
+  isDeliveredMessageWithdrawn(sessionId: string, messageId: string): boolean {
+    return this.withdrawnDeliveredMessages.has(`${sessionId}\n${messageId}`);
+  }
+
+  /** Decide, in one synchronous step, whether a boundary may hand this message
+   *  to the model — and record that it did.
+   *
+   *  The boundary is the point after which a press can no longer be withdrawn,
+   *  and it has to be decided here rather than read back from a later store
+   *  write: the pull is synchronous, the write that ends the run is not, and a
+   *  withdrawal landing between the two would otherwise take back a sentence
+   *  the model had already read. A message already handed over is refused
+   *  rather than handed over twice, which also makes a boundary that pulls the
+   *  same delivery twice a no-op instead of a second copy.
+   *
+   *  Returns `false` when the message is withdrawn or was already handed over. */
+  takeDeliveredMessageForBoundary(sessionId: string, messageId: string): boolean {
+    const key = `${sessionId}\n${messageId}`;
+    if (this.withdrawnDeliveredMessages.has(key)) return false;
+    if (this.handedOverDeliveredMessages.has(key)) return false;
+    this.handedOverDeliveredMessages.add(key);
+    return true;
+  }
+
+  /** Take a message a withdrawal took back out of the transcript. */
+  private async removeDeliveredMessage(sessionId: string, messageId: string): Promise<void> {
+    await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), (messages) => {
+      const index = messages.findIndex((message) => message.id === messageId);
+      if (index >= 0) messages.splice(index, 1);
+    });
+  }
+
+  /** Every still-queued run of this session that asked to go in now, oldest
+   *  request first. The runtime hands these over at its next turn boundary, in
+   *  the order they were pressed — a single boundary with two waiting messages
+   *  must keep the order the reader pressed them in.
+   *
+   *  A claimed press whose message was never named is listed too. The claim
+   *  spends the request, so without this the row would never be looked at again
+   *  and the reader's sentence would be lost to a failure between the claim and
+   *  the write. Its id is already decided, so picking it up again writes the
+   *  message under that id rather than appending a second copy. */
+  async listSessionRunsAwaitingDelivery(sessionId: string): Promise<SessionRun[]> {
+    const runs = await this.listSessionRuns(sessionId);
+    return runs
+      .filter((run) => run.status === "queued" && run.userMessageId === undefined
+        && (run.sendNowRequestedAt !== undefined || run.deliveryMessageId !== undefined))
+      .toSorted((left, right) => (left.sendNowRequestedAt ?? "").localeCompare(right.sendNowRequestedAt ?? ""));
+  }
+
+  /** Claim one press for delivery, so a second collector cannot write the same
+   *  sentence a second time.
+   *
+   *  Writing the message and naming it on the run are two store writes, and a
+   *  crash or a failure between them used to leave the press marked and the
+   *  message unnamed — which the next poll reads as a press still waiting, and
+   *  answers by appending a second copy of the same prompt. Claiming first
+   *  closes that: the mark is spent inside the same mutation that checks it,
+   *  so whoever claims the press is the only caller that will write its message.
+   *
+   *  The message's id is decided here too, and written onto the run in this same
+   *  mutation. That is what makes the two writes safe to do in either order, and
+   *  what makes a crash between them recoverable: a message written under this
+   *  id is already this run's question whatever became of the second write, so
+   *  the next reader finds it instead of writing it again. `userMessageId` is
+   *  deliberately left unset — it means "the message is named", and the caller
+   *  says that only once the row is in the transcript.
+   *
+   *  The check and the spend are one mutation on purpose. A `DELETE .../deliver`
+   *  that lands while a message write is in flight has already cleared the mark,
+   *  so this returns `undefined` and the withdrawn press is not delivered; a run
+   *  the scheduler has already started is not `queued` any more and is left
+   *  alone rather than having its `userMessageId` overwritten.
+   *
+   *  Returns `undefined` when the press is gone or the run is no longer a queue
+   *  row; the caller writes no message in that case. */
+  async claimSessionRunDelivery(sessionId: string, runId: string): Promise<SessionRun | undefined> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      // Already delivered: a retry after a successful write, or a second
+      // collector reading the same listing. Nothing left to claim.
+      if (run.userMessageId !== undefined) return undefined;
+      // Withdrawn, or started by the scheduler: this press is no longer ours.
+      if (run.status !== "queued") return undefined;
+      // Already claimed by a collector whose write failed. The press is spent
+      // but the sentence is not delivered, so this is a retry rather than a new
+      // claim — it reuses the id already decided and goes on to write.
+      if (run.deliveryMessageId !== undefined) {
+        // A withdrawal took that press back between the claim and this retry:
+        // the id it decided is withdrawn, so writing it would deliver a
+        // sentence the reader took back.
+        if (this.isDeliveredMessageWithdrawn(sessionId, run.deliveryMessageId)) return undefined;
+        return structuredClone(run);
+      }
+      if (run.sendNowRequestedAt === undefined) return undefined;
+      delete run.sendNowRequestedAt;
+      // Kept across retries: a second claim of the same press is refused by the
+      // conditions above, and a collector that finds a claimed run with no
+      // message yet reuses this id rather than deciding a new one.
+      run.deliveryMessageId ??= randomUUID();
+      return structuredClone(run);
+    });
+  }
+
+  /** Take a delivered run out of the queue: the message it was waiting to
+   *  become already exists (`userMessageId`), so the row's job is done.
+   *
+   *  `queueOrder` is left exactly as it was — the remaining rows keep their
+   *  values, so nothing about the queue's order shifts under the reader. The
+   *  status is left alone too, and it has to be: the run has not started yet,
+   *  so `queued` is still the truth, and the scheduler finds the run it is
+   *  meant to execute by exactly that status. What says the message is no
+   *  longer waiting is `userMessageId`, not a status change — the card draws
+   *  what is waiting, which is neither marked nor written.
+   *
+   *  Naming a message on a run that already has one changes nothing: a second
+   *  write of the same delivery must not be able to move the name.
+   *
+   *  This method spends the press itself rather than leaving that to whoever
+   *  called it, and it does so on the already-named path too.
+   *  `sendNowRequestedAt` is half of the waiting list's condition, so a run that
+   *  is named but still marked would be listed as waiting for ever — nothing
+   *  could clear it, since the claim that would have cleared it refuses a run
+   *  that is already named. Any caller that names a message without going
+   *  through `claimSessionRunDelivery` therefore still leaves the row out of
+   *  the scan. */
+  async markSessionRunDelivered(sessionId: string, runId: string, userMessageId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      // A withdrawal landed between the write and this naming: the row is back
+      // to waiting with nothing written, and naming a message on it would hand
+      // the reader a sentence they took back. Checked before anything is spent,
+      // because the mark this would clear may belong to a *fresh* press the
+      // reader made after withdrawing — a stale naming must not be able to
+      // consume a press it never claimed.
+      if (this.isDeliveredMessageWithdrawn(sessionId, userMessageId)) return structuredClone(run);
+      // Spent either way: the message exists, so the press has nothing left to
+      // ask for and the row must not come back in the next scan.
+      delete run.sendNowRequestedAt;
+      if (run.userMessageId !== undefined) return structuredClone(run);
+      run.userMessageId = userMessageId;
+      return structuredClone(run);
+    });
+  }
+
+  /** End a run whose message a running answer read at its turn boundary.
+   *
+   *  Called from the pull itself, so the record exists by the time that answer
+   *  can finish — the scheduler only looks for its next run after the current
+   *  one has ended, and a mark written later could let it start a run that was
+   *  already answered. Naming the consuming run rather than a bare flag is what
+   *  makes the record readable: it says which answer owns the sentence.
+   *
+   *  The status moves to a terminal one, and that is the point rather than a
+   *  side effect. A run whose sentence is already being answered has nothing
+   *  left to do, and `queued` is a claim that something still does: the SSE a
+   *  queued submit holds open is closed on a terminal event and would never
+   *  close, and everything that asks "is this Session still busy" by reading
+   *  the status — notification delivery, branching, the runtime panel, the
+   *  queue card — would answer yes forever. `cancelled` is the honest terminal
+   *  status: this run never began (`startedAt` stays empty), so there is no
+   *  execution for `completed` or `interrupted` to describe.
+   *
+   *  Writing it twice is a no-op, so a boundary that pulls the same delivery
+   *  twice cannot turn into a refusal. */
+  async markSessionRunConsumed(sessionId: string, runId: string, consumedByRunId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    const consumed = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      if (run.consumedByRunId !== undefined) return structuredClone(run);
+      run.consumedByRunId = consumedByRunId;
+      if (!["cancelled", "completed", "failed", "interrupted"].includes(run.status)) {
+        run.status = "cancelled";
+        run.finishedAt = new Date().toISOString();
+      }
+      return structuredClone(run);
+    });
+    // This writes the run array directly, so it has to feed the index itself:
+    // ending the run is a live status change the sidebar's Session indicator
+    // reads, and a terminal run left in the index shows a busy Session that is
+    // not busy.
+    this.indexActiveRun(sessionId, consumed);
+    return consumed;
   }
 
   async updateSessionRun(
@@ -9194,6 +9592,61 @@ export class SessionStore {
     );
   }
 
+  /** Record the part of an answer that had been written when the reader pressed
+   *  Stop.
+   *
+   *  The text was already on screen (the event stream carries every delta), but
+   *  it was never in `messages` — so the reader could see it and the model could
+   *  not, and the next turn answered as if the stopped one had never happened.
+   *  This writes it into the history the model actually reads, marked
+   *  `interrupted` so the transcript still shows it as unfinished.
+   *
+   *  `content` is the answer text alone. The note that tells the model this
+   *  paragraph is a draft rather than a conclusion is not part of it: the
+   *  transcript draws this field verbatim, so a note stored here would be read,
+   *  copied and exported as though the model had written it. It is added where
+   *  the model input is assembled (`messagePromptContent`), which is the only
+   *  place that needs it.
+   *
+   *  Empty text writes nothing: a run stopped before it produced any answer has
+   *  no draft to keep, and an empty message would only be a row the transcript
+   *  has to explain. */
+  async appendInterruptedDraft(
+    sessionId: string,
+    content: string,
+    model?: Pick<ModelProfile, "id" | "name">,
+    modelContext?: ChatMessage["modelContext"],
+  ): Promise<ChatMessage | undefined> {
+    if (!content.trim()) return undefined;
+    const message = await this.appendMessage(
+      sessionId,
+      "assistant",
+      content,
+      model,
+      undefined,
+      undefined,
+      "message",
+      modelContext,
+    );
+    return await this.updateMessageFlag(sessionId, message.id, { interrupted: true });
+  }
+
+  /** Set or clear one boolean marker on an already-stored message. Kept
+   *  separate from `appendMessage`, whose parameter list is already long enough
+   *  that another positional flag would be unreadable at the call site. */
+  private async updateMessageFlag(
+    sessionId: string,
+    messageId: string,
+    flag: Pick<ChatMessage, "interrupted">,
+  ): Promise<ChatMessage> {
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), (messages) => {
+      const message = messages.find((entry) => entry.id === messageId);
+      if (!message) throw new SessionStoreHttpError("Message not found", 404);
+      Object.assign(message, structuredClone(flag));
+      return structuredClone(message);
+    });
+  }
+
   async appendMessage(
     sessionId: string,
     role: ChatMessage["role"],
@@ -9238,6 +9691,70 @@ export class SessionStore {
     session.updatedAt = message.createdAt;
     await this.saveCatalog();
     return message;
+  }
+
+  /** Append the message a claimed press becomes, under the id the claim decided.
+   *
+   *  Idempotent by id: a retry after a partial failure finds the row already
+   *  there and returns it rather than writing the same sentence a second time.
+   *  This is what makes the collector safe to retry — the claim spent the
+   *  request, so nothing else will deliver this press, and without this a
+   *  failure between the claim and the write would drop the reader's sentence
+   *  for good.
+   *
+   *  Returns `undefined` when a withdrawal took this id back: nothing is
+   *  written, and the caller is told there is no message. */
+  async appendDeliveredMessage(
+    sessionId: string,
+    messageId: string,
+    content: string,
+    references?: ComposerReference[],
+  ): Promise<ChatMessage | undefined> {
+    const session = this.assertSessionWritable(sessionId);
+    // A withdrawal took this press back after the claim decided this id: the
+    // collector is mid-write for a sentence the reader no longer wants, so
+    // nothing is written and the caller is told there is no message.
+    if (this.isDeliveredMessageWithdrawn(sessionId, messageId)) return undefined;
+    const message: ChatMessage = {
+      content,
+      createdAt: new Date().toISOString(),
+      id: messageId,
+      kind: "message",
+      ...(references?.length ? { references: structuredClone(references) } : {}),
+      role: "user",
+    };
+    const written = await this.mutateArray<ChatMessage, { appended: boolean; message: ChatMessage } | undefined>(
+      this.messagesPath(sessionId),
+      (messages) => {
+        // The withdrawal is re-checked here, inside the array write, rather
+        // than only at the top. A withdrawal that lands while this write is in
+        // flight records the id in its own mutation and then looks for the row
+        // to remove it; when that removal runs first it finds nothing, and
+        // without this check the row would be pushed afterwards — leaving a
+        // sentence the reader took back in the transcript for the next run to
+        // answer. The array write is the only place that decides what the
+        // transcript ends up holding, so it is the only place worth checking.
+        if (this.isDeliveredMessageWithdrawn(sessionId, messageId)) return undefined;
+        // Idempotent by id: two collectors can reach this point with the same
+        // id, and the array write is the only place that decides which of them
+        // appends.
+        const existing = messages.find((entry) => entry.id === messageId);
+        if (existing) return { appended: false, message: structuredClone(existing) };
+        messages.push(message);
+        return { appended: true, message: structuredClone(message) };
+      },
+    );
+    // Withdrawn: nothing was written, and the caller is told there is no message.
+    if (written === undefined) return undefined;
+    // A retry that found the row already there has nothing new to record, so
+    // the catalog is left as the write that created it left it.
+    if (!written.appended) return written.message;
+    if (content.trim() !== "" && session.title === UNTITLED_SESSION_TITLE) {
+      session.title = createLocalSessionTitle(content, session.createdAt);
+    }
+    session.updatedAt = message.createdAt;
+    await this.saveCatalog();
+    return written.message;
   }
 
   async appendReviewerCheckpointMessage(

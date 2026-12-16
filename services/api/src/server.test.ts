@@ -2174,9 +2174,9 @@ async function startSubagentModel(
 }
 
 async function startTextModel(context: TestContext, delayed = false, fixture?: {
-  observeMessages?: (messages: Array<{ content?: string | Array<{ text?: string }>; role?: string }>) => void;
+  observeMessages?: (messages: Array<{ content?: unknown; role?: string }>) => void;
   responseText: string;
-  requests: Array<{ authorization?: string; model?: string }>;
+  requests: Array<{ authorization?: string; messages?: Array<{ content?: unknown; role?: string }>; model?: string }>;
 }): Promise<{
   baseUrl: string;
   requested: Promise<void>;
@@ -2190,9 +2190,15 @@ async function startTextModel(context: TestContext, delayed = false, fixture?: {
     const body: Buffer[] = [];
     for await (const chunk of request) body.push(Buffer.from(chunk));
     if (fixture) {
-      const { messages, model } = JSON.parse(Buffer.concat(body).toString("utf8"));
-      fixture.requests.push({ authorization: request.headers.authorization, model });
-      fixture.observeMessages?.(messages ?? []);
+      const parsed = JSON.parse(Buffer.concat(body).toString("utf8")) as {
+        messages?: Array<{ content?: unknown; role?: string }>; model?: string;
+      };
+      // The messages are kept, not just counted: what the model is handed in one
+      // request is the only place a sentence can arrive twice, and the transcript
+      // says nothing about it — a duplicate write and a duplicate read leave the
+      // same one row behind.
+      fixture.requests.push({ authorization: request.headers.authorization, messages: parsed.messages, model: parsed.model });
+      fixture.observeMessages?.(parsed.messages ?? []);
     }
     signalRequested();
     await gate;
@@ -2223,6 +2229,88 @@ async function startTextModel(context: TestContext, delayed = false, fixture?: {
     baseUrl: `http://127.0.0.1:${(modelServer.address() as AddressInfo).port}/v1`,
     requested,
     release,
+  };
+}
+
+/**
+ * A model that makes one tool call and then answers, holding its first request
+ * open until the test releases it.
+ *
+ * Two requests are what makes a turn boundary exist: the loop pulls a pressed
+ * message between the tool result and the second request, so this is the shape
+ * that can show a delivery reaching the model in the middle of an answer.
+ * `list_files` is the call because it reads the workspace and asks for nothing
+ * — no Runner, no permission, no network — leaving the boundary as the only
+ * thing the case turns on. The first request is held so the press can be made
+ * while the answer above it is demonstrably still going.
+ */
+async function startToolThenAnswerModel(context: TestContext): Promise<{
+  baseUrl: string;
+  requested: Promise<void>;
+  release: () => void;
+  requests: Array<Array<{ content?: unknown; role?: string }>>;
+}> {
+  const requests: Array<Array<{ content?: unknown; role?: string }>> = [];
+  let signalRequested: () => void = () => undefined;
+  const requested = new Promise<void>((resolveRequested) => { signalRequested = resolveRequested; });
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolveGate) => { release = resolveGate; });
+  const modelServer = createHttpServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      messages?: Array<{ content?: unknown; role?: string }>;
+    };
+    const messages = body.messages ?? [];
+    // Kept whole, not counted: what the model is handed in one request is the
+    // only place a sentence can arrive twice, and the transcript says nothing
+    // about it — a duplicate write and a duplicate read leave the same row.
+    requests.push(messages);
+    const toolResultCount = messages.filter((message) => message.role === "tool").length;
+    if (toolResultCount === 0) {
+      signalRequested();
+      await gate;
+    }
+    const completionId = `chatcmpl-pressed-boundary-${toolResultCount}`;
+    const delta = toolResultCount === 0
+      ? {
+          role: "assistant",
+          tool_calls: [{
+            function: { arguments: "{}", name: "list_files" },
+            id: "call-list-files",
+            index: 0,
+            type: "function",
+          }],
+        }
+      : { content: "Listed the workspace and answered both questions.", role: "assistant" };
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(`data: ${JSON.stringify({
+      choices: [{ delta, finish_reason: null, index: 0 }],
+      created: 1,
+      id: completionId,
+      model: "pressed-boundary-model",
+      object: "chat.completion.chunk",
+    })}\n\n`);
+    response.write(`data: ${JSON.stringify({
+      choices: [{ delta: {}, finish_reason: toolResultCount === 0 ? "tool_calls" : "stop", index: 0 }],
+      created: 1,
+      id: completionId,
+      model: "pressed-boundary-model",
+      object: "chat.completion.chunk",
+    })}\n\n`);
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise<void>((resolveListen) => modelServer.listen(0, "127.0.0.1", resolveListen));
+  context.after(() => new Promise<void>((resolveClose) => {
+    release();
+    modelServer.close(() => resolveClose());
+    modelServer.closeAllConnections();
+  }));
+  return {
+    baseUrl: `http://127.0.0.1:${(modelServer.address() as AddressInfo).port}/v1`,
+    requested,
+    release,
+    requests,
   };
 }
 
@@ -4212,6 +4300,482 @@ test("running sessions accept queued runs and start them after the active run co
     .body.messages.find((message) => message.content === "Queue the second response.");
   assert.ok(queuedMessage !== undefined, "the queued turn's question persisted");
   assert.equal(namedFrame?.run?.userMessageId, queuedMessage.id, "the frame names the persisted question");
+});
+
+test("a pressed queued run whose answer has no tool call ends where it was read, and writes its question once", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-message-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  // The first answer is held at the model boundary, which is the state the
+  // press exists for: a queued row the reader wants handed over while the
+  // answer above it is still going.
+  const requests: Array<{ authorization?: string; messages?: Array<{ content?: unknown; role?: string }>; model?: string }> = [];
+  const modelServer = await startTextModel(context, true, { responseText: "Held answer", requests });
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin, { baseUrl: modelServer.baseUrl });
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Pressed project" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Pressed session" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const json = { ...authorization, "content-type": "application/json" };
+
+  const running = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({ content: "Hold the first answer." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(running.response.status, 201);
+  await waitForRunStatus(origin, session.body.id, running.body.id, "running");
+
+  const pressed = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({ content: "Deliver this one now." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(pressed.body.status, "queued");
+  const delivery = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs/${pressed.body.id}/deliver`, {
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(delivery.response.status, 200);
+  assert.ok(delivery.body.sendNowRequestedAt, "the press is recorded on the run");
+
+  // The running answer's collector writes the message and names it, and the
+  // status stays `queued` — the run has not started, and that status is how the
+  // scheduler finds the run it is meant to execute. The press mark is spent.
+  const delivered = await waitUntil(
+    () => jsonRequest<SessionRun[]>(`${origin}/api/sessions/${session.body.id}/runs`, { headers: authorization }),
+    ({ body }) => body.find((run) => run.id === pressed.body.id)?.userMessageId !== undefined,
+    { description: "the pressed run's message to be written and named", describe: ({ body }) => JSON.stringify(body) },
+  );
+  const handedOver = delivered.body.find((run) => run.id === pressed.body.id)!;
+  assert.equal(handedOver.status, "queued", "written is not started: the scheduler still owns the run");
+  assert.equal(handedOver.sendNowRequestedAt, undefined, "the press is spent once the message exists");
+
+  modelServer.release();
+  await waitForRunStatus(origin, session.body.id, running.body.id, "completed");
+  // The answer had no tool call, so its only boundary was turn 0 — which had
+  // already gone out when the press was made. The message the collector wrote
+  // therefore reached the model through that one request rather than through a
+  // second turn, and the run that carried it is over: it never began, so the
+  // scheduler has nothing to start and must not answer the sentence again.
+  const settled = (await jsonRequest<SessionRun[]>(`${origin}/api/sessions/${session.body.id}/runs`, { headers: authorization }))
+    .body.find((run) => run.id === pressed.body.id)!;
+  assert.equal(settled.status, "cancelled", "a run whose sentence was read has nothing left to do");
+  assert.equal(settled.consumedByRunId, running.body.id, "the record names the answer that read it");
+  assert.equal(settled.startedAt, undefined, "it never began");
+
+  // The message the collector wrote IS this run's question, and it is the only
+  // copy: a second write would put the same sentence in the transcript twice
+  // and hand the model its prompt again.
+  const detail = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${session.body.id}`, { headers: authorization });
+  const asked = detail.body.messages.filter((message) => message.role === "user" && message.content === "Deliver this one now.");
+  assert.equal(asked.length, 1, "one press, one question in the transcript");
+  assert.equal(asked[0]?.id, handedOver.userMessageId, "the one question is the message the delivery named");
+
+  // The transcript above is not the whole of it: the question was written
+  // before this run ended, so it is in the history the answer reads as well as
+  // being its own prompt. Left there twice, the model is handed the same
+  // sentence twice in one request and answers it as though it were asked twice.
+  assert.equal(requests.length, 1, "one answer, and no second run to answer the sentence again");
+  const handedToModel = requests.map((request) =>
+    (request.messages ?? []).filter((message) => message.role === "user" && message.content === "Deliver this one now.").length);
+  assert.deepEqual(handedToModel, [1], "the pressed question reaches the model once, in the answer that read it");
+});
+
+test("a pressed run is answered by the turn that read it, ends there, and closes its own wire", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-boundary-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  // The case needs a boundary inside the answer, which a one-request answer
+  // does not have: the first turn is held, the press is made while it is held,
+  // and the tool call that follows it is what opens the second turn.
+  const modelServer = await startToolThenAnswerModel(context);
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin, { baseUrl: modelServer.baseUrl });
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Pressed boundary project" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Pressed boundary session" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const json = { ...authorization, "content-type": "application/json" };
+
+  const running = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({ content: "Hold the first answer." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(running.response.status, 201);
+  await waitForRunStatus(origin, session.body.id, running.body.id, "running");
+  // The first request is open and unanswered: the answer above the press is
+  // demonstrably still going when the press is made.
+  await modelServer.requested;
+
+  // The queue branch sends through `/messages`, whose response is the wire the
+  // server holds open until the run reaches a terminal state. Not awaited: a
+  // run that never reaches one would leave this request open for as long as
+  // the process lives, which is the failure this case exists to catch.
+  const pressedWire = await fetch(`${origin}/api/sessions/${session.body.id}/messages`, {
+    body: JSON.stringify({ content: "Deliver this one now." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(pressedWire.status, 200);
+  assert.ok(pressedWire.body, "the queued submit streams");
+  const pressedStream = pressedWire.text();
+
+  const queued = await waitUntil(
+    () => jsonRequest<SessionRun[]>(`${origin}/api/sessions/${session.body.id}/runs`, { headers: authorization }),
+    ({ body }) => body.some((run) => run.prompt === "Deliver this one now."),
+    { description: "the pressed run to be queued", describe: ({ body }) => JSON.stringify(body) },
+  );
+  const pressed = queued.body.find((run) => run.prompt === "Deliver this one now.")!;
+  assert.equal(pressed.status, "queued");
+
+  const delivery = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs/${pressed.id}/deliver`, {
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(delivery.response.status, 200);
+  assert.ok(delivery.body.sendNowRequestedAt, "the press is recorded on the run");
+
+  // The running answer's collector writes the message before the boundary
+  // arrives; that write is what the boundary then hands over.
+  await waitUntil(
+    () => jsonRequest<SessionRun[]>(`${origin}/api/sessions/${session.body.id}/runs`, { headers: authorization }),
+    ({ body }) => body.find((run) => run.id === pressed.id)?.userMessageId !== undefined,
+    { description: "the pressed run's message to be written and named", describe: ({ body }) => JSON.stringify(body) },
+  );
+
+  modelServer.release();
+  await waitForRunStatus(origin, session.body.id, running.body.id, "completed");
+
+  // The wire the queued submit holds open ends on the pressed run's terminal
+  // frame. Reading it under a deadline names the failure instead of hanging.
+  const ended = await Promise.race([
+    pressedStream.then((text) => ({ text, ended: true })),
+    delay(30_000).then(() => ({ text: "", ended: false })),
+  ]);
+  assert.ok(ended.ended, "the queued submit's wire closed on the pressed run's terminal frame");
+  const wireEvents = parseSseEvents(ended.text);
+  assert.ok(
+    wireEvents.some((event) => event.type === "run.status" && event.status === "cancelled"),
+    `the wire carries the terminal frame — ${sseDiagnostics(wireEvents)}`,
+  );
+  assert.ok(
+    !wireEvents.some((event) => event.type === "run.started"),
+    `the pressed run never started — ${sseDiagnostics(wireEvents)}`,
+  );
+
+  // The run ends where its sentence was read: it never began, so there is no
+  // execution for the scheduler to leave alone and nothing for it to start.
+  const settled = (await jsonRequest<SessionRun[]>(`${origin}/api/sessions/${session.body.id}/runs`, { headers: authorization }))
+    .body.find((run) => run.id === pressed.id)!;
+  assert.equal(settled.status, "cancelled", "a run whose sentence was read has nothing left to do");
+  assert.equal(settled.consumedByRunId, running.body.id, "the record names the answer that read it");
+  assert.equal(settled.startedAt, undefined, "it never began");
+  assert.ok(settled.finishedAt, "and it is over");
+  assert.ok(settled.userMessageId, "its question is the message the delivery named");
+
+  // What the model was handed, which the transcript cannot show: the sentence
+  // arrives once, in the request made after the boundary, behind the tool
+  // result the first turn produced.
+  assert.equal(modelServer.requests.length, 2, "one request per turn, and no second run");
+  const handed = modelServer.requests.map((messages) =>
+    messages.filter((message) => message.role === "user" && message.content === "Deliver this one now.").length);
+  assert.deepEqual(handed, [0, 1], "the pressed question reaches the model once, in the turn that read it");
+  const second = modelServer.requests[1]!;
+  const toolAt = second.findIndex((message) => message.role === "tool");
+  const pressedAt = second.findIndex((message) => message.role === "user" && message.content === "Deliver this one now.");
+  assert.ok(toolAt >= 0 && pressedAt > toolAt, "it joins the conversation behind the tool result, not before it");
+
+  const detail = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${session.body.id}`, { headers: authorization });
+  const asked = detail.body.messages.filter((message) => message.role === "user" && message.content === "Deliver this one now.");
+  assert.equal(asked.length, 1, "one press, one question in the transcript");
+  assert.equal(asked[0]?.id, settled.userMessageId, "the one question is the message the delivery named");
+
+  // The next turn is where a duplicate would show: the sentence is a row of the
+  // transcript, and the answer that read it carries a `modelContext` that also
+  // held it. Replaying both would hand the model one instruction twice.
+  const followUp = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({ content: "And now the next question." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(followUp.response.status, 201);
+  await waitForRunStatus(origin, session.body.id, followUp.body.id, "completed");
+  const third = modelServer.requests.at(-1)!;
+  assert.equal(
+    third.filter((message) => message.role === "user" && message.content === "Deliver this one now.").length,
+    1,
+    "the delivered sentence reaches the next turn's model exactly once",
+  );
+  // Once is not enough: the sentence also has to sit where the conversation
+  // really had it. Its stored row was written the moment it was handed over,
+  // which is above the answer that read it — replaying the row would tell this
+  // turn the sentence came before the tool result, when the model in fact read
+  // it behind that result. Only the context carries the true position.
+  const thirdToolAt = third.findIndex((message) => message.role === "tool");
+  const thirdPressedAt = third.findIndex((message) => message.role === "user" && message.content === "Deliver this one now.");
+  assert.ok(thirdToolAt >= 0, "the tool result the first answer produced is replayed");
+  assert.ok(
+    thirdPressedAt > thirdToolAt,
+    `the delivered sentence follows that tool result on the next turn too — tool at ${thirdToolAt}, sentence at ${thirdPressedAt}`,
+  );
+});
+
+test("a pressed run that carries a composer reference reaches the turn that reads it with that reference, once", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-reference-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  // A queued message can carry what the reader attached in the composer. The
+  // stored row is projected with those references, so the turn that reads the
+  // message has to be handed the same projection: the bare prompt would leave
+  // the running answer without the context the reader pointed it at, and would
+  // make the stored row read as a sentence no context holds — replaying it in
+  // front of the tool work on the next turn.
+  const modelServer = await startToolThenAnswerModel(context);
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin, { baseUrl: modelServer.baseUrl });
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Pressed reference project" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Pressed reference session" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const cited = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Cited session" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const json = { ...authorization, "content-type": "application/json" };
+
+  const running = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({ content: "Hold the first answer." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(running.response.status, 201);
+  await waitForRunStatus(origin, session.body.id, running.body.id, "running");
+  await modelServer.requested;
+
+  const pressed = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({
+      content: "Deliver this one now.",
+      references: [{ id: cited.body.id, kind: "session", label: "Cited session" }],
+    }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(pressed.body.status, "queued");
+  const delivery = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs/${pressed.body.id}/deliver`, {
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(delivery.response.status, 200);
+
+  await waitUntil(
+    () => jsonRequest<SessionRun[]>(`${origin}/api/sessions/${session.body.id}/runs`, { headers: authorization }),
+    ({ body }) => body.find((run) => run.id === pressed.body.id)?.userMessageId !== undefined,
+    { description: "the pressed run's message to be written and named", describe: ({ body }) => JSON.stringify(body) },
+  );
+
+  modelServer.release();
+  await waitForRunStatus(origin, session.body.id, running.body.id, "completed");
+
+  // The turn that read the message was told what the reader attached.
+  assert.equal(modelServer.requests.length, 2, "one request per turn, and no second run");
+  const reading = modelServer.requests[1]!;
+  const readSentence = reading.filter((message) => message.role === "user"
+    && typeof message.content === "string" && message.content.includes("Deliver this one now."));
+  assert.equal(readSentence.length, 1, "the turn that read it carries the sentence once");
+  assert.match(
+    String(readSentence[0]!.content),
+    /Structured context references:/,
+    "and it carries the reference the reader attached, not the bare prompt",
+  );
+  assert.match(String(readSentence[0]!.content), /Cited session/, "the reference names what was attached");
+
+  // The next turn is where a duplicate would show: the sentence is a row of
+  // the transcript, and the answer that read it carries a `modelContext` that
+  // also held it. Replaying both would hand the model one instruction twice.
+  const followUp = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({ content: "And now the next question." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(followUp.response.status, 201);
+  await waitForRunStatus(origin, session.body.id, followUp.body.id, "completed");
+  const third = modelServer.requests.at(-1)!;
+  assert.equal(
+    third.filter((message) => message.role === "user"
+      && typeof message.content === "string" && message.content.includes("Deliver this one now.")).length,
+    1,
+    "the delivered sentence reaches the next turn's model exactly once",
+  );
+  const thirdToolAt = third.findIndex((message) => message.role === "tool");
+  const thirdPressedAt = third.findIndex((message) => message.role === "user"
+    && typeof message.content === "string" && message.content.includes("Deliver this one now."));
+  assert.ok(thirdToolAt >= 0, "the tool result the first answer produced is replayed");
+  assert.ok(
+    thirdPressedAt > thirdToolAt,
+    `and the sentence still follows it — tool at ${thirdToolAt}, sentence at ${thirdPressedAt}`,
+  );
+});
+
+test("a press made while JiuwenSwarm's own sub-agents share the gateway stays queued and writes no message", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-swarm-subagents-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  // The backend is the one that decides. Swarm's own sub-agents make their
+  // model calls through the same gateway as the answer the reader is watching,
+  // so this run withholds the queue's pull and will never read a pressed
+  // sentence. A collector that wrote one anyway — on the strength of "this
+  // backend can carry the pull" rather than of what this run actually wired —
+  // would leave the reader's question in the transcript with nothing to answer
+  // it, and the scheduler would not start a run it believes was answered.
+  const adapterRuns: Array<{ nativeTools?: string[]; prompt?: string }> = [];
+  let signalRunRequested: () => void = () => undefined;
+  const runRequested = new Promise<void>((resolveRequested) => { signalRunRequested = resolveRequested; });
+  let releaseRun: () => void = () => undefined;
+  const gate = new Promise<void>((resolveGate) => { releaseRun = resolveGate; });
+  const adapter = createHttpServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    if (request.url === "/agent/skills") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(request.method === "GET" ? { skills: [] } : { skills: {} }));
+      return;
+    }
+    if (request.url !== "/agent/runs") {
+      response.writeHead(404, { "content-type": "application/json" });
+      response.end("{}");
+      return;
+    }
+    adapterRuns.push(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { nativeTools?: string[]; prompt?: string });
+    // Held open, so the answer above the press is demonstrably still going
+    // when the press is made — the state the press exists for.
+    signalRunRequested();
+    await gate;
+    response.writeHead(200, { "content-type": "application/x-ndjson" });
+    response.end(`${JSON.stringify({ done: { finalText: "Swarm answered." } })}\n`);
+  });
+  await new Promise<void>((done) => adapter.listen(0, "127.0.0.1", done));
+  const previous = {
+    adapter: process.env.SCIENCE_AGENT_ADAPTER_URL,
+    executor: process.env.SCIENCE_AGENT_EXECUTOR,
+    subagents: process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS,
+  };
+  process.env.SCIENCE_AGENT_EXECUTOR = "jiuwenswarm";
+  process.env.SCIENCE_AGENT_ADAPTER_URL = `http://127.0.0.1:${(adapter.address() as AddressInfo).port}`;
+  process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS = "jiuwenswarm";
+  context.after(() => {
+    if (previous.executor === undefined) delete process.env.SCIENCE_AGENT_EXECUTOR;
+    else process.env.SCIENCE_AGENT_EXECUTOR = previous.executor;
+    if (previous.adapter === undefined) delete process.env.SCIENCE_AGENT_ADAPTER_URL;
+    else process.env.SCIENCE_AGENT_ADAPTER_URL = previous.adapter;
+    if (previous.subagents === undefined) delete process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS;
+    else process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS = previous.subagents;
+  });
+  context.after(() => new Promise<void>((done) => {
+    releaseRun();
+    adapter.close(() => done());
+    adapter.closeAllConnections();
+  }));
+  context.after(() => removeTestRoot(tempRoot));
+
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin);
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Swarm subagent press project" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Swarm subagent press session" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const json = { ...authorization, "content-type": "application/json" };
+
+  const running = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({ content: "Hold the first answer." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(running.response.status, 201);
+  await waitForRunStatus(origin, session.body.id, running.body.id, "running");
+  // The adapter has the run: the agent has already made its wiring decision,
+  // so what it answers from here on is this run's own, not a default.
+  await runRequested;
+  assert.ok(
+    adapterRuns[0]?.nativeTools?.includes("subagent_spawn"),
+    `this run really is in Swarm's own sub-agent mode — nativeTools ${JSON.stringify(adapterRuns[0]?.nativeTools)}`,
+  );
+
+  const pressed = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({ content: "Deliver this one now." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(pressed.body.status, "queued");
+  const delivery = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs/${pressed.body.id}/deliver`, {
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(delivery.response.status, 200);
+  assert.ok(delivery.body.sendNowRequestedAt, "the press is recorded on the run");
+
+  // Long enough for the collector's own poll to come round several times: the
+  // failure this case guards against is a collector that writes on the
+  // strength of the executor's coarse gate instead of asking the agent.
+  await delay(1_500);
+  const whileRunning = (await jsonRequest<SessionRun[]>(`${origin}/api/sessions/${session.body.id}/runs`, { headers: authorization }))
+    .body.find((run) => run.id === pressed.body.id)!;
+  assert.equal(whileRunning.status, "queued", "the press waits in the queue for a run that can read it");
+  assert.ok(whileRunning.sendNowRequestedAt, "and it keeps its press: nothing has taken it up");
+  assert.equal(whileRunning.userMessageId, undefined, "no message was written for a loop that will never read it");
+  assert.equal(whileRunning.deliveryMessageId, undefined, "and the press was not even claimed");
+  const beforeDetail = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${session.body.id}`, { headers: authorization });
+  assert.equal(
+    beforeDetail.body.messages.filter((message) => message.content === "Deliver this one now.").length,
+    0,
+    "the transcript holds no copy of a sentence no answer read",
+  );
+
+  releaseRun();
+  await waitForRunStatus(origin, session.body.id, running.body.id, "completed");
+
+  // Not lost, only deferred: with the answer above it over, the scheduler
+  // starts the pressed run as a run of its own, which writes its own question.
+  const settled = await waitUntil(
+    () => jsonRequest<SessionRun[]>(`${origin}/api/sessions/${session.body.id}/runs`, { headers: authorization }),
+    ({ body }) => body.find((run) => run.id === pressed.body.id)?.status === "completed",
+    { description: "the pressed run to be answered as its own run", describe: ({ body }) => JSON.stringify(body) },
+  );
+  const answered = settled.body.find((run) => run.id === pressed.body.id)!;
+  assert.ok(answered.userMessageId, "its own run wrote and named its question");
+  assert.equal(answered.consumedByRunId, undefined, "no running answer claimed it");
+  const afterDetail = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${session.body.id}`, { headers: authorization });
+  assert.equal(
+    afterDetail.body.messages.filter((message) => message.role === "user" && message.content === "Deliver this one now.").length,
+    1,
+    "one press, one sentence — written by the run that answered it, not by a collector",
+  );
 });
 
 test("completed runs persist the assistant message identity used by hydrated timeline deduplication", { tags: ["swarm:required"] }, async (context) => {
@@ -9930,7 +10494,7 @@ test("same-named uploads remain physically isolated and append one Project artif
   const { origin } = await startTestApi(context, tempRoot);
   const headers = { ...authorization, "content-type": "application/json" };
   const createLane = async (lane: "a" | "b") => {
-    const requests: Array<{ authorization?: string; model?: string }> = [];
+    const requests: Array<{ authorization?: string; messages?: Array<{ content?: unknown; role?: string }>; model?: string }> = [];
     const responseText = `Model response owned by session ${lane}`;
     const provider = await startTextModel(context, false, { responseText, requests });
     const apiToken = `fixture-model-token-${lane}`;

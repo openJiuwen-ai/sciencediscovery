@@ -2208,7 +2208,7 @@ button.upload-card:focus-visible {
 }
 
 .composer textarea::placeholder {
-  color: #a6a6a6;
+  color: #bfbfbf;
 }
 
 .composer textarea:focus-visible {
@@ -2346,15 +2346,15 @@ button.upload-card:focus-visible {
   background: transparent;
 }
 
-/* The same blue as the welcome page's button: sending is the same act in both
-   places, so it should not change colour when the session stops being empty.
-   The disabled disc is a filled grey rather than a faded one — composer.css
-   already fades the whole button, and fading a pale fill leaves nothing to
-   see. */
+/* The design's blue, kept the same on the welcome page's button and in a
+   session: sending is the same act in both places, so it should not change
+   colour when the session stops being empty. The disabled disc is a filled
+   grey rather than a faded one — composer.css already fades the whole button,
+   and fading a pale fill leaves nothing to see. */
 .send-button-icon {
   flex: 0 0 32px;
   border: 0;
-  background: #1476ff;
+  background: #3979f9;
   color: #fff;
 }
 
@@ -2366,7 +2366,7 @@ button.upload-card:focus-visible {
 }
 
 .send-button-icon:hover:not(:disabled) {
-  background: #0f63d8;
+  background: #2c66dd;
 }
 
 .send-stop-icon {
@@ -2380,48 +2380,28 @@ button.upload-card:focus-visible {
   background: transparent;
 }
 
-/* The send key while a run is going: the act is queueing, so the key says so
-   in words — and the disc must widen to fit them. The icon rules above pin
-   the key to a 32 px square; the queue state relaxes that into a pill so the
-   label ("Add to queue" / 加入队列) stays inside the key instead of drawing
-   over the Stop button beside it. */
-.send-button-icon.is-queue {
-  flex: 0 1 auto;
-  width: auto;
-  min-width: 32px;
-  padding: 0 12px;
-  border-radius: 999px;
-}
+/* ── the queue's seat (the design's shape) ───────────────────────────────── */
 
-.send-queue-label {
-  display: inline-block;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-/* ── the queue's seat (W3, the WorkBuddy shape) ──────────────────────────── */
-
-/* While anything is queued, the composer moves inside one soft gray card that
-   also lists the queued rows above the input — the reader's presses of the
-   queue key and the turns waiting on them share a frame, always in reach under
-   the live turn's answer. The gray is furniture: quieter than any card, with
-   enough room around the composer to read as the composer's own margin. */
-.queue-card-frame {
+/* The queue card and the composer are two boxes, not one. The card is white,
+   23px narrower than the input on each side, and drawn with square bottom
+   corners: the composer's top edge sits over the card's bottom border and its
+   corners, so the stack reads as one column whose seam is hidden under the
+   input. The wrapper is layout-transparent — it owns the page margins so the
+   children's own do not double up. */
+.queue-seat {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 10px auto 24px;
   width: 816px;
   max-width: calc(100% - 48px);
-  margin: 10px auto 24px;
-  padding: 14px 14px 12px;
-  border-radius: 20px;
-  background: var(--surface-quiet);
 }
 
 /* The empty seat (F15): the wrapper element is the same node whether the
    queue has rows or not, so the composer is never remounted mid-sentence.
-   Bare, the seat is layout-transparent — it owns the page margins so the
-   composer's own do not double up, and the composer keeps the 816px box it
-   always had. */
+   With nothing queued the card stays away and the composer is exactly the box
+   it always was. */
 .composer-seat {
   flex: 0 0 auto;
   margin: 10px auto 19px;
@@ -2438,40 +2418,48 @@ button.upload-card:focus-visible {
 
 .composer-seat .composer-input { min-height: 72px; }
 
-/* The composer seated in the card keeps its own box — the white input the
-   reference nests in the gray — but fills the card's content width, and the
-   halo that lifted it off the page would read as a second edge inside the
-   gray, so the card is the margin now. */
-.queue-card-frame .composer {
-  width: auto;
+/* Under the card the composer keeps the 816px box and the halo it always had,
+   and loses only its top margin: the card's bottom edge is where the input
+   starts, overlapped rather than gapped. */
+.queue-seat .composer {
+  width: 100%;
   max-width: none;
-  margin: 8px 0 0;
-  box-shadow: none;
+  margin: -1px 0 0;
 }
 
 /* One row per queued press: the grip, the sentence as it was sent (wrapping,
    not clipped — the row is the only place the full text lives), and the row's
    own keys on the right. */
 .queue-card {
+  width: 770px;
+  max-width: 100%;
   margin: 0;
-  padding: 0;
+  padding: 0 17px;
+  border: 1px solid #f3f3f3;
+  border-radius: 20px 20px 0 0;
+  background: #fdfcfc;
 }
 
 .queue-card ul {
   display: grid;
-  gap: 4px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+/* The rows are the design's 56px tall with a hairline between them. The rule
+   is inset from the card's sides by the card's own padding, so it spans the
+   content column rather than running edge to edge under the border. */
 .queue-card li {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  min-height: 40px;
-  padding: 8px 10px;
-  border-radius: var(--radius-m);
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 17px 6px;
+}
+
+.queue-card li + li {
+  border-top: 1px solid #f0f0f0;
 }
 
 /* The row being dragged steps back a shade so the live-reordering list reads
@@ -2490,19 +2478,19 @@ button.upload-card:focus-visible {
    their text column aligned. */
 .queued-run-grip {
   flex: none;
+  position: relative;
   display: grid;
   place-items: center;
-  width: 18px;
+  width: 6px;
   height: 22px;
-  margin-top: 2px;
   padding: 0;
   border: 0;
   background: none;
   cursor: grab;
-  /* The token's own ink (5.1:1 on the quiet seat, over the 3:1 non-text
-     floor the bare #9aa0a9 missed) — and the only place the color lives:
-     the glyph takes currentColor, so the CSS and the SVG cannot drift. */
-  color: var(--text-hint);
+  /* The design draws the handle in the same ink as the row's sentence, so the
+     grip reads as part of the row rather than as a separate control. The
+     glyph takes currentColor, so the CSS and the SVG cannot drift apart. */
+  color: var(--text);
 }
 
 .queued-run-grip:active {
@@ -2514,43 +2502,113 @@ button.upload-card:focus-visible {
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 22px;
   word-break: break-word;
 }
 
-/* The pencil and the bin, the reference's own keys: 26px apart, a faint wash
-   on hover, the icon gray the reference draws them in. The bin is not the
-   destructive red the transcript's delete keys wear — leaving the queue
-   before the turn starts is an ordinary edit, not a loss. */
+/* The three keys on a queued row — send now, the pencil, the bin — drawn in
+   the sentence's own ink at the design's ~13px, on a 24px seat with a faint
+   wash on hover. The send-now key is deliberately not styled apart from the
+   other two: it is always available, and a colour or weight that varied with
+   whether a turn boundary exists would ask the reader to judge the system's
+   internal state before pressing. The bin is not the destructive red the
+   transcript's delete keys wear — leaving the queue before the turn starts is
+   an ordinary edit, not a loss. */
 .queued-run-actions {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding-top: 1px;
+  /* 8px, not 6px: the design's keys sit 32px apart centre to centre, which
+     leaves 20px of clear card between two 12.5px glyphs. */
+  gap: 8px;
 }
 
 .queued-run-actions button {
   display: grid;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   place-items: center;
   border: 0;
-  border-radius: 6px;
+  border-radius: 3px;
   background: transparent;
-  color: #878c95;
+  color: var(--text);
   cursor: pointer;
 }
 
 .queued-run-actions button:hover {
-  background: rgba(25, 25, 25, 0.05);
-  color: var(--text-secondary);
+  background: #f0f0f0;
 }
 
 .queued-run-actions button:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
+}
+
+/* The hint bubble above a key. Drawn by CSS from the key's own `data-tip`, so
+   it appears at once in the design's place — centred over the key with its
+   point touching the key's top edge — instead of the system's delayed yellow
+   tooltip in whatever spot the OS picks. The bubble is `pointer-events: none`:
+   it explains the key, it never becomes a second target between the pointer
+   and the key it names. */
+.queued-run-grip[data-tip],
+.queued-run-actions button[data-tip] {
+  position: relative;
+}
+
+.queued-run-grip[data-tip]::after,
+.queued-run-actions button[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-bottom: 6.5px;
+  padding: 15px 16.5px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 2px 12px rgba(25, 25, 25, 0.1);
+  color: #191919;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 12px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+
+/* The bubble's point: a 12×6.5 triangle whose tip lands exactly on the key's
+   top edge, the way the design draws it — no gap between hint and key. It is
+   painted above the bubble (`z-index`, since both pseudo-elements are
+   positioned siblings and `::after` would otherwise win): the design draws the
+   point in pure white *over* the bubble's shadow, so without this the shadow
+   greys the point out and reads as a gap under it. The point carries a soft
+   shadow of its own (a border triangle has no box-shadow to cast, so
+   `drop-shadow` draws it) — white on a near-white card would otherwise vanish,
+   and the design shows the point as a visible notch between hint and key. */
+.queued-run-grip[data-tip]::before,
+.queued-run-actions button[data-tip]::before {
+  content: "";
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  z-index: 1;
+  margin: 0 0 0 -6px;
+  border: 6px solid transparent;
+  border-top: 6.5px solid #fff;
+  border-bottom: 0;
+  filter: drop-shadow(0 2px 3px rgba(25, 25, 25, 0.1));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+
+.queued-run-grip[data-tip]:hover::after,
+.queued-run-grip[data-tip]:hover::before,
+.queued-run-actions button[data-tip]:hover::after,
+.queued-run-actions button[data-tip]:hover::before {
+  opacity: 1;
 }
 
 .composer-file-input {

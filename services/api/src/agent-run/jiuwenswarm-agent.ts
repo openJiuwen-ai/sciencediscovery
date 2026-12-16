@@ -356,6 +356,9 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   private lastProgressSource = "setup";
   /** Waits begun before the deadlines exist (an approval asked while the run is set up). */
   private pendingWaits = 0;
+  /** Whether this run's gateway was actually given the queue's pull. Set where
+   *  the wiring decision is made, and read back by `deliversPendingUserMessages`. */
+  private pendingUserMessagesWired = false;
 
   constructor(private readonly config: JiuwenSwarmAgentConfig, private readonly options: NativeAgentOptions) {}
 
@@ -378,6 +381,33 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       released = true;
       this.pendingWaits = Math.max(0, this.pendingWaits - 1);
     };
+  }
+
+  /** No transcript to hand back: this backend runs the whole task inside an
+   *  external Swarm process, so the messages a turn built exist only over there
+   *  and never reach this one. An empty answer is the truth — the alternative,
+   *  inventing a history from the event stream, would put fabricated tool
+   *  results in front of the next turn. A stopped answer therefore keeps its
+   *  written text but not the tools it ran, which is what this backend can
+   *  honestly offer. */
+  partialHistory(): [] {
+    return [];
+  }
+
+  /** Whether this run will actually pull pressed messages at a turn boundary.
+   *
+   *  The gateway wires the pull only when Swarm's own sub-agents are off: with
+   *  them on, those children make their model calls through this same gateway,
+   *  and a sentence the reader pressed ↑ on would land in a child's request
+   *  instead of the answer they were watching. The condition is built from this
+   *  run's own configuration inside `execute`, so it is recorded there and read
+   *  back here rather than re-derived by the caller from the executor's name.
+   *
+   *  Before `execute` has decided, the answer is `false`: nothing has been wired
+   *  yet, and a caller that wrote a message on the strength of a plan would put
+   *  it in a transcript no loop reads. */
+  deliversPendingUserMessages(): boolean {
+    return this.pendingUserMessagesWired;
   }
 
   async prompt(text: string): Promise<void> {
@@ -429,6 +459,19 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     sdPerfApi("agent-build", "enter", 0);
     let agentBuildClosed = false;
     try {
+    // `this.options.pendingUserMessages` is consumed by the model gateway
+    // (below), which is this backend's turn boundary. The native loop owns its
+    // own boundaries and pulls the same channel in between two turns; this
+    // backend hands the whole run to JiuwenSwarm's loop, but every task model
+    // call that loop makes arrives at the gateway first, so "between two
+    // turns" is observable here after all — it is the moment a request has been
+    // sent and not yet answered.
+    //
+    // It is not wired when Swarm's own sub-agents run: they share this gateway,
+    // and a sentence the reader pressed ↑ on belongs to the conversation the
+    // run is having, not to a child that never saw it. Without the channel the
+    // messages stay in the queue with their press still recorded, and the next
+    // run of this session takes them in at its first boundary.
     const durable = new DurableContextStore({
       history: this.options.gatewayHistory,
       ...(this.options.runContract ? { runContract: this.options.runContract } : {}),
@@ -509,6 +552,11 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const jiuwenSwarmSubagents = allJiuwenSwarmTools && this.options.unsandboxedExecution !== true
       && (this.config.subagents ?? "task") === "jiuwenswarm" && tools.has("task");
     if (jiuwenSwarmSubagents) tools.delete("task");
+    // Recorded where the decision is made, so the caller reads what this run
+    // actually wired rather than re-deriving it from the executor's name. A
+    // press collected on the strength of a guess would be written into a
+    // transcript no loop reads.
+    this.pendingUserMessagesWired = this.options.pendingUserMessages !== undefined && !jiuwenSwarmSubagents;
     await this.installSkills(tools, allJiuwenSwarmTools);
     this.loadSkill = (id) => {
       registry.promoteTools(["read_skill", ...(id === "skill-creator" ? ["create_skill"] : [])]);
@@ -579,6 +627,26 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
           id: message.id, content: message.content,
         })),
         onSteerApplied: ids => this.options.steer?.applied(ids),
+        // The queue's turn boundary on this backend. Withheld for the same
+        // reason as the recovery boundary below: Swarm's own sub-agents make
+        // their model calls through this same gateway, and a sentence the
+        // reader pressed ↑ on would land in a child's request.
+        //
+        // Recorded in this run's transcript at the same moment the gateway
+        // injects it into the request. The gateway's own copy only ever reaches
+        // the model; this one is what `finalMessages` carries, and therefore
+        // what the next run's `modelContext` reads. A run that never recorded
+        // it leaves the tool work without the sentence that followed it, so the
+        // next turn is told the sentence came before the tools it followed.
+        ...(this.options.pendingUserMessages && !jiuwenSwarmSubagents
+          ? {
+            pendingUserMessages: () => {
+              const arriving = this.options.pendingUserMessages!() as unknown as Array<Record<string, unknown>>;
+              for (const message of arriving) transcript.userMessage(message);
+              return arriving;
+            },
+          }
+          : {}),
         // Holding a rejected request for the client's renewed token is a wait
         // outside the run, so a nearly spent turn budget cannot end it.
         beginExternalWait: () => this.beginExternalWait(),
@@ -1247,6 +1315,24 @@ class Transcript {
   toolResult(id: string, name: string, content: string): void {
     this.flush();
     this.messages.push({ role: "tool", tool_call_id: id, name, content });
+  }
+
+  /** A sentence the reader pressed ↑ on, taken in at a turn boundary.
+   *
+   *  The gateway injects it into the request it is about to send, which is what
+   *  reaches the model. Recording it here as well is what makes the next run
+   *  read the conversation in the order it actually happened: the pulled
+   *  sentence belongs behind the tool results that preceded the boundary, and
+   *  `finalMessages` is the only record of this run that says so. Without it
+   *  the run's `modelContext` holds the tool work alone, the separately stored
+   *  row is replayed in front of it, and the next turn is told the sentence
+   *  came before the tools it actually followed.
+   *
+   *  Flushed first, so it lands behind the assistant turn and tool results the
+   *  boundary sits after rather than inside an open tool-call batch. */
+  userMessage(message: Record<string, unknown>): void {
+    this.flush();
+    this.messages.push({ ...message, role: "user" });
   }
 
   private flush(): void {

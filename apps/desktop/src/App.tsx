@@ -2352,6 +2352,8 @@ export function App({ initialToken }: Props) {
                   outputs={state.outputs}
                   executionRuns={state.executionRuns}
                   pending={state.pendingMessage}
+                  pendingDeliveries={state.pendingDeliveries}
+                  runs={state.runRecords}
                   reviews={state.reviews}
                   reviewerActive={reviewerActive}
                   onReview={() => void actions.reviewCheckpoint()}
@@ -2362,22 +2364,22 @@ export function App({ initialToken }: Props) {
               </CheckpointRefusedProvider>
               {archivedBanner}
           {isEvidenceSessionReadOnly(state.detail) ? null : (
-            /* The WorkBuddy seat (W3, F15): while anything is queued, the
-                composer moves inside one soft gray card that also lists the
-                queued rows above the input — the reader's press of the queue
-                key and the turns waiting for it share one frame, always in
-                reach. With nothing queued the card stays away and the composer
-                is exactly the box it always was. The wrapper is one element
-                either way (only its class and the card toggle), so the
-                composer beneath is never remounted and the draft it holds,
-                the caret and the palette survive the queue emptying or
-                filling mid-sentence. */
-            <div className={state.queuedRuns.length > 0 ? "queue-card-frame" : "composer-seat"}>
+            /* The design's seat (F15): the queue card and the composer are two
+                boxes stacked in one column — the card lists the queued rows
+                above, and the input's top edge sits over the card's bottom
+                border so the two read as one stack. With nothing queued the
+                card stays away and the composer is exactly the box it always
+                was. The wrapper is one element either way (only its class and
+                the card toggle), so the composer beneath is never remounted
+                and the draft it holds, the caret and the palette survive the
+                queue emptying or filling mid-sentence. */
+            <div className={state.queuedRuns.length > 0 ? "queue-seat" : "composer-seat"}>
               {state.queuedRuns.length > 0 ? (
                 <QueueCard
                   onCancel={sessionReadOnly(state.detail) === undefined ? actions.cancelQueuedRun : undefined}
                   onEdit={sessionReadOnly(state.detail) === undefined ? editQueuedRun : undefined}
                   onReorder={sessionReadOnly(state.detail) === undefined ? actions.reorderQueue : undefined}
+                  onSendNow={sessionReadOnly(state.detail) === undefined ? actions.sendQueuedRunNow : undefined}
                   queuedRuns={state.queuedRuns}
                 />
               ) : null}
