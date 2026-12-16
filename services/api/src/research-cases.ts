@@ -98,7 +98,13 @@ export async function saveResearchCase(store: SessionStore, cas: CasStore, sessi
     // part of the case that survives a move between scopes.
     sources.push({ sourceVersionId: id, version: evidence.version, sha256: evidence.sha256 });
   }
-  const record = { format: RESEARCH_CASE_FORMAT, sourceSessionId: sessionId, goal, action, outcome, conditions, limitations, sources };
+  const record = {
+    format: RESEARCH_CASE_FORMAT,
+    // Provenance only. A restored copy keeps this id as the record of where the
+    // observation was made, and reads it from the record it carries.
+    sourceSessionId: sessionId,
+    goal, action, outcome, conditions, limitations, sources,
+  };
   const content = await cas.put(JSON.stringify(record, null, 2));
   const logicalName = "research-cases/" + content.hash + ".json";
   // A retry names the same immutable publication, including its original evidence identities.
