@@ -71,7 +71,11 @@ function session(id: string, messages: ChatMessage[] = []): SessionDetail {
   return { id, messages } as never;
 }
 
-function toolRun(runId: string, status: "running" | "completed"): RunStreamState {
+function toolRun(
+  runId: string,
+  status: "running" | "completed",
+  options: { omitOutputStream?: boolean } = {},
+): RunStreamState {
   return {
     ...emptyRunStream(),
     modelName: "m",
@@ -86,15 +90,20 @@ function toolRun(runId: string, status: "running" | "completed"): RunStreamState
       tools: [{
         after: 0,
         id: TOOL,
-        trace: { id: TOOL, name: "run_shell", outputStream: STREAM, status },
+        trace: {
+          id: TOOL,
+          name: "run_shell",
+          ...(options.omitOutputStream === true ? {} : { outputStream: STREAM }),
+          status,
+        },
       }],
       turn: 1,
     }],
   };
 }
 
-function replayState(runId: string): RunStreamState {
-  const state = toolRun(runId, "completed");
+function replayState(runId: string, options: { omitOutputStream?: boolean } = {}): RunStreamState {
+  const state = toolRun(runId, "completed", options);
   return {
     ...state,
     turns: [{
@@ -361,6 +370,62 @@ test("a failed final read stays remembered across the handoff and card toggles",
     assert.equal(toolCard(renderer).props.open, true);
     assert.equal(reads, 2);
     assert.ok(markup(renderer).includes(TEXT.conversation.resultUnavailable));
+  } finally {
+    await act(async () => { renderer?.unmount(); });
+  }
+});
+
+test("a completed trace without outputStream keeps the open card and cached partial output across the handoff", async () => {
+  const api = mockApi();
+  let renderer!: ReactTestRenderer;
+  try {
+    await act(async () => {
+      renderer = create(element(api.client, session(SESSION), toolRun(RUN, "running")));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      openCard(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.equal(toolCard(renderer).props.open, true);
+    assert.equal(api.reads.length, 1);
+    assert.match(markup(renderer), /owned-partial-output/);
+
+    // The completed trace omits outputStream (empty final output / progress-only
+    // tool). Its stable identity must not change, so the open card and its
+    // cached partial read remain visible.
+    await act(async () => {
+      renderer.update(element(
+        api.client,
+        session(SESSION, [message("question-1", "user", "Run the command")]),
+        toolRun(RUN, "completed", { omitOutputStream: true }),
+      ));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.equal(toolCard(renderer).props.open, true, "completion without outputStream must not collapse the card");
+    assert.equal(api.reads.length, 1, "no stream remains to read after outputStream is omitted");
+    assert.match(markup(renderer), /owned-partial-output/);
+    assert.ok(String(toolCard(renderer).props.className).includes("is-completed"));
+
+    const settled = replayState(RUN, { omitOutputStream: true });
+    await act(async () => {
+      renderer.update(element(
+        api.client,
+        session(SESSION, [
+          message("question-1", "user", "Run the command"),
+          message("answer-1", "assistant", "Owned final answer."),
+        ]),
+        emptyRunStream(),
+        [{ messageId: "answer-1", runId: RUN, state: settled, userMessageId: "question-1" }],
+      ));
+      await Promise.resolve();
+    });
+    assert.equal(toolCard(renderer).props.open, true, "the replay card must restore the open state");
+    assert.equal(api.reads.length, 1);
+    assert.match(markup(renderer), /owned-partial-output/);
+    assert.ok(String(toolCard(renderer).props.className).includes("is-completed"));
   } finally {
     await act(async () => { renderer?.unmount(); });
   }

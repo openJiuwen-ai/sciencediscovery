@@ -19,7 +19,9 @@
  * so the live card and its replay are different React instances. Keeping the
  * card's expanded state and lazy output read here lets the replay restore them
  * instead of starting collapsed. The cache belongs to one Session and is keyed
- * by run/tool/stream as well, so a different Session or tool never inherits it.
+ * by run and tool call as well, so a different Session or tool never inherits
+ * it. The output stream is deliberately not part of the key: a running trace
+ * carries one, but the completed trace omits it when the final output is empty.
  */
 export interface ToolCardState {
   /** The last output read for this card, if any. */
@@ -38,16 +40,16 @@ const EMPTY_STATE: ToolCardState = {
   unreadable: false,
 };
 
-/** Scope a card to its Session, run, tool call and substream. Absent without a
- *  Session and run: such a card has nowhere to lazily read from anyway. */
+/** Scope a card to its stable Session, run and tool-call identity. Absent
+ *  without a Session and run: such a card has nowhere to lazily read from
+ *  anyway. `outputStream` is a read destination, not part of this key. */
 export function toolCardStateKey(
   sessionId: string | undefined,
   runId: string | undefined,
   toolId: string,
-  streamId: string | undefined,
 ): string | undefined {
   if (sessionId === undefined || runId === undefined) return undefined;
-  return [sessionId, runId, toolId, streamId ?? ""].join("\u0000");
+  return [sessionId, runId, toolId].join("\u0000");
 }
 
 interface CardEntry {

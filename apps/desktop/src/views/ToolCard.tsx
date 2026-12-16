@@ -94,7 +94,7 @@ export function ToolCard({
   const streamId = trace.outputStream;
   const scopedKey = sharedStore === undefined
     ? undefined
-    : toolCardStateKey(sessionId, runId, trace.id, streamId);
+    : toolCardStateKey(sessionId, runId, trace.id);
   const store = scopedKey === undefined ? fallbackStore.current : sharedStore!;
   const stateKey = scopedKey ?? "local";
   const state = useSyncExternalStore(
