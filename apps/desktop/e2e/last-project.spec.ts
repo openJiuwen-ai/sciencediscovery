@@ -39,7 +39,15 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 
-import { DEFAULT_PROJECT, INBOX_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
+import {
+  DEFAULT_PROJECT,
+  INBOX_PROJECT,
+  TOKEN,
+  TOKEN_STORAGE_KEY,
+  installMockApi,
+  makeSession,
+  makeSessionWithTranscript,
+} from "./fixtures.js";
 
 const NO_PROJECT = "不在任何项目中";
 const CHOOSE_PROJECT = "选择项目";
@@ -73,7 +81,9 @@ test("a Project picked on the welcome page is still in effect after a reload", a
 test("新建会话 keeps the Project of the Session that was open", async ({ page }) => {
   const mock = await installMockApi(page, {
     projects: [DEFAULT_PROJECT],
-    sessions: [makeSession()],
+    // The task header belongs to a Session with a transcript; an empty one is
+    // the welcome page and draws no header (#2217).
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
