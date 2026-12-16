@@ -1401,7 +1401,7 @@ test("a case keeps its conclusion, its citations and its index across export, im
   // An import is a read-only snapshot, so the work happens in a writable copy —
   // which is also the order a researcher follows.
   const copyPath = `/api/sessions/${sourceSession}/research-continuations`;
-  const copied = await (await request(copyPath, post({ requestId: "copy-main" }))).json() as { id: string; entrySessionId?: string };
+  const copied = await (await request(copyPath, post({ requestId: "case-e2e-writable-copy" }))).json() as { id: string; entrySessionId?: string };
   let session = copied.entrySessionId;
   for (let attempt = 0; attempt < 200 && !session; attempt++) {
     const current = await (await request(`${copyPath}/${copied.id}`)).json() as { state: string; entrySessionId?: string };
@@ -1464,7 +1464,7 @@ test("a case keeps its conclusion, its citations and its index across export, im
 
   // 6. A copy of the import gets its own scope, and neither scope answers for the other.
   const secondCopyPath = `/api/sessions/${snapshot}/research-continuations`;
-  const task = await (await request(secondCopyPath, post({ requestId: "copy-e2e" }))).json() as { id: string; entrySessionId?: string };
+  const task = await (await request(secondCopyPath, post({ requestId: "case-e2e-copy-from-snapshot" }))).json() as { id: string; entrySessionId?: string };
   let copy = task.entrySessionId;
   for (let attempt = 0; attempt < 100 && !copy; attempt++) {
     const current = await (await request(`${secondCopyPath}/${task.id}`)).json() as { state: string; entrySessionId?: string };
