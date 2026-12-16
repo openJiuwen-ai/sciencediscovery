@@ -593,6 +593,12 @@ test("an incomplete Hyperbot connection opens its own settings pane", async ({ p
   await page.route(`**/api/sessions/${session.id}/idea-tree/graph*`, route => route.fulfill({
     body: JSON.stringify({ graph: null, hasIdeaTreeRun: false, treeIds: [] }), contentType: "application/json", status: 200,
   }));
+  // The pane must be the real pane, not the mock's "not mocked" error: an
+  // incomplete connection is exactly the state this failure class describes.
+  await page.route("**/api/hyperbot/connection", route => route.fulfill({
+    body: JSON.stringify({ enabled: true, configured: false, missing: ["url", "token"], source: null, hasToken: false, hasGatewayToken: false }),
+    contentType: "application/json", status: 200,
+  }));
   // The build runs on Hyperbot and its connection is incomplete, so the run
   // fails before any model call. The stable code is what names the pane.
   await page.route(`**/api/sessions/${session.id}/messages`, async route => {
@@ -653,6 +659,11 @@ test("an incomplete Hyperbot connection opens its own settings pane", async ({ p
     await expect(settings).toBeVisible();
     await expect(settings.locator("#settings-nav-option-hyperbot")).toHaveAttribute("aria-current", "page");
     await expect(settings.locator(".settings-detail-header h3")).toHaveText("Hyperbot 连接");
+    // The pane itself reads its connection state; the nav entry alone is not
+    // enough to say the control landed on a usable page.
+    await expect(settings).not.toContainText("not mocked");
+    await expect(settings.getByText("未配置", { exact: true })).toBeVisible();
+    await expect(settings.getByRole("button", { name: "保存", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(settings).toHaveCount(0);
   });
@@ -672,5 +683,8 @@ test("an incomplete Hyperbot connection opens its own settings pane", async ({ p
     await expect(settings).toBeVisible();
     await expect(settings.locator("#settings-nav-option-hyperbot")).toHaveAttribute("aria-current", "page");
     await expect(settings.locator(".settings-detail-header h3")).toHaveText("Hyperbot connection");
+    await expect(settings).not.toContainText("not mocked");
+    await expect(settings.getByText("Not configured", { exact: true })).toBeVisible();
+    await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeVisible();
   });
 });
