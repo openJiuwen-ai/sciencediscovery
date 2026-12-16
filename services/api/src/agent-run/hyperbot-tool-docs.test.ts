@@ -47,12 +47,14 @@ const creatorSkill: NonNullable<NativeAgentOptions["skills"]>[number] = {
   hash: "c".repeat(64), resources: [], readResource: refuse,
 };
 
-/** Every gate the workspace tools and runtime plugins read, so one registry holds the whole product catalog. */
-function fullOptions(workspaceRoot: string): NativeAgentOptions {
+/** Every gate the workspace tools and runtime plugins read, so one registry holds the whole product catalog.
+ *  `web` off mirrors a Session whose connector list omits Web access. */
+function fullOptions(workspaceRoot: string, web = true): NativeAgentOptions {
   return {
     config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: workspaceRoot },
-    enabledConnectorIds: ["web"], sessionId: "tool-docs", workspaceRoot,
-    executePython: unused, executeShell: unused, webFetch: unused, webSearch: unused, readArtifact: unused,
+    sessionId: "tool-docs", workspaceRoot,
+    ...(web ? { enabledConnectorIds: ["web" as const], webFetch: unused, webSearch: unused } : { enabledConnectorIds: [] }),
+    executePython: unused, executeShell: unused, readArtifact: unused,
     getFileProvenance: unused, listArtifacts: unused, declareArtifact: unused, materializeArtifact: unused,
     workspaceTransfers: { workspaces: () => [], start: unused, list: () => [], get: refuse, cancel: unused },
     remoteRunners: [{ runnerId: "remote", hostAlias: "host", list: unused, sync: unused }],
@@ -115,32 +117,52 @@ const OWNERSHIP_ROWS = {
     catalog: "主机目录去掉或改名的产品工具" },
 } as const;
 
-test("Hyperbot ownership docs list exactly the product tools the host catalog drops or renames", async context => {
+/** The product web tools each Bot grant leaves in the host catalog. */
+const GRANT_MATRIX = [
+  { grants: [], web: ["web_fetch", "web_search"] },
+  { grants: ["web_search"], web: ["web_fetch"] },
+  { grants: ["fetch_webpage"], web: ["web_search"] },
+  { grants: ["web_search", "fetch_webpage"], web: [] },
+] as const;
+const productWebTools = (names: readonly string[]) => names.filter(name => name === "web_search" || name === "web_fetch").sort();
+
+test("Hyperbot ownership docs match the product tools each Bot grant submits", async context => {
   const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-ownership-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const options = fullOptions(root);
   const signal = new AbortController().signal;
   const native = await nativeNames(options, signal);
-  const withReader = await hostCatalog(options, signal, ["web_search", "fetch_webpage"]);
-  const withoutReader = await hostCatalog(options, signal, []);
-  const submitted = new Set([...withReader.names, ...withoutReader.names]);
   const product = new Set(native.catalog);
-  const dropped = native.catalog.filter(name => !submitted.has(name));
-  const conditional = withoutReader.names.filter(name => !withReader.names.includes(name));
-  const renamed = [...submitted].filter(name => !product.has(name));
-  assert.ok(native.visible.includes("tool_search") && !submitted.has("tool_search"), "SD's tool_search stays out of the host catalog");
-  const expected = [...dropped, ...conditional, ...renamed, "tool_search"].sort();
-  // The fixture has to exercise every difference, or the doc comparison below would be vacuous.
-  assert.deepEqual(expected, ["read_artifact", "read_project_artifact", "read_skill", "read_skill_resource", "tool_search", "web_fetch", "web_search"]);
-
-  for (const catalog of [withReader, withoutReader]) {
+  const catalogs: Awaited<ReturnType<typeof hostCatalog>>[] = [];
+  for (const { grants, web } of GRANT_MATRIX) {
+    const catalog = await hostCatalog(options, signal, grants);
+    catalogs.push(catalog);
+    // Each native grant replaces exactly its product counterpart; the rest stay.
+    assert.deepEqual(productWebTools(catalog.names), [...web], `grants [${grants.join(", ")}]`);
     assert.ok(catalog.names.includes("update_plan"));
     assert.ok(catalog.names.includes("task"));
     assert.match(catalog.prompt, /Use the platform task tool to delegate/);
     assert.match(catalog.prompt, /Hyperbot's tool_search/);
+    if (grants.length === 2) {
+      assert.match(catalog.prompt, /Use Hyperbot's web_search/);
+      assert.match(catalog.prompt, /Use fetch_webpage for public page text/);
+    }
   }
-  assert.match(withReader.prompt, /Use Hyperbot's web_search/);
-  assert.match(withReader.prompt, /Use fetch_webpage for public page text/);
+  // Product web tools need session Web access: no Bot grant brings them back.
+  for (const grants of [[], ["web_search", "fetch_webpage"]]) {
+    assert.deepEqual(productWebTools((await hostCatalog(fullOptions(root, false), signal, grants)).names), [],
+      "no product web tool without session Web access");
+  }
+  const submitted = new Set(catalogs.flatMap(catalog => catalog.names));
+  const dropped = native.catalog.filter(name => !submitted.has(name));
+  const conditional = native.catalog.filter(name => submitted.has(name) && !catalogs.every(catalog => catalog.names.includes(name)));
+  const renamed = [...submitted].filter(name => !product.has(name));
+  assert.ok(native.visible.includes("tool_search") && !submitted.has("tool_search"), "SD's tool_search stays out of the host catalog");
+  // One class at a time, so a tool that moves between classes fails here instead of hiding in a union.
+  assert.deepEqual(dropped.sort(), ["read_artifact", "read_skill", "read_skill_resource"]);
+  assert.deepEqual(conditional.sort(), ["web_fetch", "web_search"]);
+  assert.deepEqual(renamed, ["read_project_artifact"]);
+  const documented = [...dropped, ...conditional, ...renamed, "tool_search"].sort();
 
   for (const language of ["en", "zh"] as const) {
     const source = await readFile(new URL(`../../../../docs/${language}/reference/agent-backends.md`, import.meta.url), "utf8");
@@ -152,7 +174,7 @@ test("Hyperbot ownership docs list exactly the product tools the host catalog dr
     assert.ok(delegation.includes("task"), `${language}: delegation row keeps the product task tool`);
     assert.deepEqual(delegation.filter(name => name !== "task" && product.has(name)), [], `${language}: delegation row claims no other product tool`);
     assert.deepEqual(rows.get(labels.visibility), ["tool_search"], `${language}: visibility row`);
-    assert.deepEqual([...(rows.get(labels.catalog) ?? [])].sort(), expected, `${language}: host catalog row`);
+    assert.deepEqual([...(rows.get(labels.catalog) ?? [])].sort(), documented, `${language}: host catalog row`);
   }
 });
 
