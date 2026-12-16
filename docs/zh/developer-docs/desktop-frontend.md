@@ -35,6 +35,7 @@
 | `src/app/tool-io.ts` | 把工具的入参与结果拆成可展示的分节：每个值一节，按值的形状而不是它被起的名字来分；纯函数 |
 | `src/app/turn-files.ts` | 一次已结束的 run 写入、又没有登记为产物的文件：从执行记录里读出，并按 run 分组；纯函数 |
 | `src/views/FileDiffView.tsx` | 一次 run 对一个工作区文件做了什么：按行对照的前后内容；从本轮文件列表点击进入右侧面板 |
+| `src/app/chat-timing.ts` | 一次对话回合的前端计时，从按下发送到回答上屏；默认关闭，开启后每个阶段写一行控制台记录；纯函数，不依赖 React |
 | `src/run-stream/` | `model.ts`（状态形状、文本合并）、`reducer.ts`（事件折叠）、`permission.ts`（哪些请求还没答复、一条授权会覆盖哪些请求）与 `replay.ts`（用事件重建一次已结束的 run，以及它在 transcript 里的落点） |
 | `src/views/` | 一个界面一个文件：`Sidebar`、`SessionBar`、`Conversation`、`AssistantTurn`、`Composer`、`WorkspacePanel`、`StructureViewer`、`SettingsDialog`、`SetupWizard`、`ModelForm`，以及若干对话框 |
 | `src/views/settings/` | 设置弹窗的五个页面，一页一文件，另有 `rows.tsx` 提供共用的行、开关与加载态，`RemoteHosts.tsx` 提供机器列表与项目可用机器名单，`RunnerResources.tsx` 提供资源、NPU、`ssh_config` 与私钥浏览面板 |
@@ -227,6 +228,35 @@ pnpm --filter @sciencediscovery/desktop exec vite preview   # 构建产物跑在
 产物弹窗的阅读模式有一条独立的浏览器旅程（`artifact-reader.spec.ts`）：Ctrl/Cmd+Shift+F 进入和退出面板与弹窗的全屏、字号在重载后仍然生效、弹窗里一次 Esc 只退一层、表格全屏占满高度且不提供字号；字号与行高的换算、快捷键的识别和输入框内的让位另有单元测试。
 
 `pnpm build` 会为结构浏览器单独产出一个约 3.2 MB 的 chunk（gzip 后约 880 kB），主包约 500 kB；只有真正打开结构文件时才会下载前者，所以构建输出里的这个大 chunk 不是启动成本。
+
+### 对话回合的前端计时
+
+`src/app/chat-timing.ts` 是服务端 `chat.timing` 探针（`SCIENCE_AGENT_TRACE_CHAT_TIMING=1`）在前端的另一半。服务端的探针从消息请求进入服务开始，到 `run.completed` 结束，因此看不到读者在两头实际等了多久：请求发出之前的新建 Session，以及回答到达之后的上屏与重新读取。
+
+它默认关闭，关闭时发送路径不多做任何事。在开发者工具的控制台执行下面一行并刷新页面即可开启；删除这个键或把它改成 `"0"` 即关闭。
+
+```js
+localStorage.setItem("sciencediscovery-desktop:chat-timing", "1")
+```
+
+开启后每发送一条消息，控制台为每个阶段写一行 `[chat.timing] {...}`，并在性能时间线上留一个 `chat-timing <阶段>` 标记，DevTools 的 Performance 录制里可以看到它与主线程工作的相对位置。字段与服务端的同名同义：`ms` 是距本回合上一行的时间，`sincePressMs` 是距按下发送的时间，所以逐行的 `ms` 相加就是整个回合。`at` 是墙钟毫秒数，用来把这一行对到服务端自己的日志上。`runId` 要到 `run.queued` 才知道，此前的记录靠 `seq`（页面加载以来的第几次发送）归组。只记录阶段名、时长和 id，不记录消息内容。
+
+| 阶段 | 何时 |
+|---|---|
+| `send` | 进入工作区的发送流程，与按下发送在同一个任务里 |
+| `session` | Session 就绪。没有打开的会话时，这里包含新建 Session 的那一次请求 |
+| `request`、`response` | `POST /messages` 发出，以及它的响应头到达 |
+| `first_event` | 流上的第一帧到达 |
+| `run.queued`、`run.started`、`run.completed` | 与同名事件一起到达；服务端日志里对应的结束阶段叫 `completed` |
+| `first_thinking`、`first_text` | 第一段思考、第一段正文到达 |
+| `first_text_paint`、`completed_paint` | 承载上述正文的那次提交之后的下一帧，也就是它第一次上屏的时刻 |
+| `reply_end` | 一段模型回答的最后一片正文到达，与 `assistant.response.settled` 同时。被工具调用打断的回合有多段回答，每段各记一条，最后一条就是完整回复到达的时刻，早于 `run.completed` |
+| `stream_end` | 服务端关闭了响应 |
+| `settled` | 回合结束后重新读取会话、运行列表和面板完成 |
+
+所以「完整回复到达」的时刻取该回合最后一条 `reply_end`，正文在其后的一帧内上屏；`run.completed` 及其后的阶段发生在回复已经完整之后。
+
+流异常结束时记为 `failed`，随后照常重新读取并记到 `settled`；离开会话而中止的流记为 `aborted`，此后不再有记录。窗口隐藏时浏览器不绘制，两个 `*_paint` 阶段要等窗口重新可见才会出现。
 
 ## 7. 对话配置卡片
 
