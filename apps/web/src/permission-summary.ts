@@ -114,17 +114,17 @@ function renderers(zh: boolean): PermissionDescriptionRenderers {
           ? `创建命名 ${language ?? ""} 环境 ${name ?? environmentId ?? ""}${runner}`
           : `Create named ${language ?? ""} environment ${name ?? environmentId ?? ""}${runner}`;
         case "delete": return zh
-          ? `删除命名环境 ${environmentId ?? ""}${runner}`
-          : `Delete named environment ${environmentId ?? ""}${runner}`;
+          ? `删除命名环境 ${name ?? environmentId ?? ""}${runner}`
+          : `Delete named environment ${name ?? environmentId ?? ""}${runner}`;
         case "install": return zh
-          ? `在命名环境 ${environmentId ?? ""} 中安装 ${manager ?? ""} 软件包${runner}`
-          : `Install ${manager ?? ""} packages in named environment ${environmentId ?? ""}${runner}`;
+          ? `在命名环境 ${name ?? environmentId ?? ""} 中安装 ${manager ?? ""} 软件包${runner}`
+          : `Install ${manager ?? ""} packages in named environment ${name ?? environmentId ?? ""}${runner}`;
         case "setup": return zh
           ? `在所选 Runner 上初始化科研环境${runner}`
           : `Set up scientific environments on the selected Runner${runner}`;
         case "uninstall": return zh
-          ? `从命名环境 ${environmentId ?? ""} 中卸载软件包${runner}`
-          : `Uninstall packages from named environment ${environmentId ?? ""}${runner}`;
+          ? `从命名环境 ${name ?? environmentId ?? ""} 中卸载软件包${runner}`
+          : `Uninstall packages from named environment ${name ?? environmentId ?? ""}${runner}`;
       }
     },
     "workspace-sync": ({ direction, paths, runnerId }) => zh
