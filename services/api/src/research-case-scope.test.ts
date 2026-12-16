@@ -399,6 +399,8 @@ test("saving a case indexes it, and a broken index still lets the save through",
     const tools = researchCaseTools(store, cas, source.id, "run-1", () => {}, index);
     const save = tools.find((tool) => tool.name === "save_research_case")!;
     const result = await save.execute("save-1", caseInput(evidence.versionId));
+    console.log("DBG index enabled", index.enabled, "unavailable", index.unavailable,
+      "states", await index.backend.states(scopeId));
     const caseId = (result.details as { caseId: string }).caseId;
     assert.equal(await new FileCaseIndex(context.root).state(scopeId, caseId), "ready");
 
