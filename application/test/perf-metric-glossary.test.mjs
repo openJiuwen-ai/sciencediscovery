@@ -317,7 +317,7 @@ test("every rendered card carries its derivation line, in all three card shapes"
       for (const [name, body] of Object.entries(shape.files())) writeFileSync(join(dir, name), body);
       const res = spawnSync(process.execPath, [join(here, "scripts", "perf-report-html.mjs"), dir], { encoding: "utf8" });
       assert.equal(res.status, 0, `${shape.name}: stderr: ${res.stderr}`);
-      const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+      const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
       const lines = [...html.matchAll(/<p class="derive">([^<]*)<\/p>/g)].map((m) => m[1]);
       assert.equal(lines.length, shape.expectLines,
         `${shape.name}: one derivation line per card — a branch that dropped it shows up here`);

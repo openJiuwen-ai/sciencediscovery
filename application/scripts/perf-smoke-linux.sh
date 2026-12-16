@@ -200,6 +200,27 @@ TOKEN_FILE="$DATA_DIR/secrets/auth-token"
 TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE")"
 [ -n "$TOKEN" ] || { step "auth token is empty"; exit 7; }
 
+# [SD-PERF] G9: which backend the binary runs. The authorized /health detail
+# reports agentExecutor (api http/index.ts: `agentExecutor`), the same
+# backend the desktop packages stamp as agentBackend in version.json; the
+# api gate writes it into perf-5-first-chat-linux.json so the report names it
+# even when no size doc sits beside the artifact. Best-effort: empty when
+# /health does not answer the detail, never a guess.
+AGENT_BACKEND="$(curl -sS --max-time 5 "$API_ORIGIN/health" -H "Authorization: Bearer $TOKEN" 2>/dev/null \
+  | python3 -c 'import json,sys
+try:
+    v = json.load(sys.stdin).get("agentExecutor", "")
+    print(v.strip().lower() if isinstance(v, str) and v.strip() else "")
+except Exception:
+    print("")' 2>/dev/null || true)"
+if [ -n "$AGENT_BACKEND" ]; then
+  step "backend: $AGENT_BACKEND (from /health agentExecutor)"
+else
+  step "backend: not reported by /health (agentBackend stays unrecorded)"
+fi
+BACKEND_ARGS=()
+[ -n "$AGENT_BACKEND" ] && BACKEND_ARGS=(--agent-backend "$AGENT_BACKEND")
+
 # The mock model: port 0 lets the kernel assign AND bind atomically, and the
 # mock prints the port it actually bound. A bind→close→listen probe would
 # leave a TOCTOU window where another process takes the port and the
@@ -404,7 +425,7 @@ step "judging $API_LOG (model log: ${SERVE_LOG}; gate args: ${GATE_ARGS[*]:-none
 # all the work. Same shape as perf-smoke-mac.sh.
 set +e
 SD_PERF_MACHINE="$MACHINE" node "$SCRIPT_DIR/perf-api-gate.mjs" "$API_LOG" \
-  ${MODEL_LOG_ARGS[@]+"${MODEL_LOG_ARGS[@]}"} ${GATE_ARGS[@]+"${GATE_ARGS[@]}"}
+  ${MODEL_LOG_ARGS[@]+"${MODEL_LOG_ARGS[@]}"} ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} ${GATE_ARGS[@]+"${GATE_ARGS[@]}"}
 GATE_RC=$?
 set -e
 step "gate exit $GATE_RC"

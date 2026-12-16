@@ -31,7 +31,7 @@ import { trackHyperbotRun } from "./hyperbot-run-recovery.js";
 import { prepareHyperbotTools } from "./hyperbot-tools.js";
 import { waitForRecording } from "./recording-wait.js";
 import { RunDeadlines } from "./run-deadlines.js";
-import { sdPerfApi } from "./sd-perf.js";
+import { sdPerfApi, sdPerfApiMark } from "./sd-perf.js";
 import { UsageReporter } from "./usage-reporter.js";
 
 type JsonObject = Record<string, unknown>;
@@ -528,6 +528,10 @@ class HyperbotAgent implements NativeAgentHandle {
     // no dangling enter survives as a judged hang.
     const sdPerfBuildStarted = Date.now();
     sdPerfApi("agent-build", "enter", 0);
+    // [SD-PERF] Hyperbot 路由模式：fixed 不走 SD 网关，模型段（model-dispatch /
+    // first-byte / recording-done）不会出现；发一条 mark 让判定层把这些段标
+    // skipped 而不是 hang（D1 G4）。gateway 模式不发。
+    if (this.config.mode === "fixed") sdPerfApiMark("hyperbot-fixed-route", 0);
     let agentBuildClosed = false;
     const closeAgentBuild = (): void => {
       if (agentBuildClosed) return;
@@ -795,8 +799,21 @@ class HyperbotAgent implements NativeAgentHandle {
       releaseOwnership = await trackHyperbotRun(this.options.config.dataDir, this.config, externalId);
       this.submitted = { externalId };
       onBuildDone?.();
-      const submitted = await this.retryIdempotent(signal, async () =>
-        decodeExecution(await this.client.submitHostExecution(submission), externalId));
+      // [SD-PERF] 提交 host execution 的往返：agent-build 关闭后 → 提交返回。
+      // 与 agent-build 不重叠，落在 idle:build->first-byte 这段匿名 gap 里（G3）。
+      const sdPerfSubmitStarted = Date.now();
+      sdPerfApi("hyperbot-submit", "enter", 0);
+      let submitted: ReturnType<typeof decodeExecution>;
+      try {
+        submitted = await this.retryIdempotent(signal, async () =>
+          decodeExecution(await this.client.submitHostExecution(submission), externalId));
+      } finally {
+        sdPerfApi("hyperbot-submit", "done", Date.now() - sdPerfSubmitStarted);
+      }
+      // [SD-PERF] 提交返回到首个模型请求到达网关之间（gateway 模式才有模型段；
+      // fixed 模式由 hyperbot-fixed-route 豁免）。这一段在解析器里定义成
+      // hyperbot-submit-done → model-dispatch-enter 的 pair，不另打 enter。
+      // 提交 done 已在前一行 finally 中写出。
       this.submitted.attempt = submitted.attempt;
       if (submitted.attempt !== 0) throw new Error("Hyperbot execution was replaced by a newer attempt");
       signal.throwIfAborted();

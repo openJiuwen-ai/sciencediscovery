@@ -822,7 +822,7 @@ test("--no-html writes no file, not even a snapshot", (t) => {
     "--no-html must leave the history chain untouched");
 });
 
-test("the default output is real_report.html, the automation's is perf_report.html", (t) => {
+test("the default output is real_report.html, the automation's is win安装包性能报告.html", (t) => {
   const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
   t.after(() => rmSync(hist, { recursive: true, force: true }));
   const f = fixture({ api: chatLog(), shell: launchLog() });
@@ -2391,10 +2391,14 @@ test("⑤ reads the run that answered, not the first enqueue in the file", (t) =
   const m = realMetrics(data, []);
   assert.equal(typeof m["first-chat"].v, "number",
     "a log containing a good first chat must never report ⑤ as missing");
-  assert.equal(m["first-chat"].v, picked.durations["first-chat-app"],
-    "the metric-level ⑤ is that run's app time (window − model segment)");
-  assert.equal(m["first-chat"].v, picked.durations["first-chat-e2e"] - 1000,
-    "5 首对话 = 整窗 − 窗口内模型段");
+  // [SD-PERF-⑤] Q1 (2026-12-16): the metric-level ⑤ is the WHOLE WINDOW
+  // (first-chat-e2e); the model-removed app time rides alongside as appMs.
+  assert.equal(m["first-chat"].v, picked.durations["first-chat-e2e"],
+    "the metric-level ⑤ is that run's whole window (first-chat-e2e)");
+  assert.equal(m["first-chat"].v, picked.durations["first-chat-app"] + 1000,
+    "5 首对话 = 整窗 = 应用自身耗时 + 窗口内模型段");
+  assert.equal(m["first-chat"].appMs, picked.durations["first-chat-app"],
+    "the model-removed small metric is carried alongside as appMs");
   assert.notEqual(m["first-chat"].verdict, "missing");
 });
 
@@ -3017,3 +3021,45 @@ test("SD-PERF-② F6: the trend does not plot two install spans as one line", (t
   assert.doesNotMatch(onInit.trend, /<title>自动化 · [^<]*57\.0s<\/title>/, "not the wizard tick");
 });
 
+
+// [SD-PERF] G10 (2026-12-16): the embedded Hyperbot runtime is reported as an
+// observation row (measured MB, no line yet) — never a green 通过, never a red
+// hang, and never counted into failures.
+test("G10: an observed hyperbot piece carries 观测中 and is not a failure", () => {
+  const data = { install: { dmgSizeBytes: 554 * 1024 ** 2, piecesMB: { backend: 948, hyperbot: 402.1 } } };
+  const automation = [{ size: { rows: [
+    { component: "installer", budget: 830, baselineMB: 554, regressionMB: 776, hangMB: 830, verdict: "ok" },
+    { component: "backend", budget: 1430, verdict: "ok" },
+  ] } }];
+  const rows = sizeRows(data, automation);
+  const hb = rows.find((r) => r.component === "hyperbot");
+  assert.ok(hb, "the hyperbot row appears when the manifest carries it");
+  assert.equal(hb.verdict, "observed");
+  assert.equal(hb.value, 402.1);
+  assert.equal(hb.budget, null);
+  assert.match(hb.note, /阶段 1 观测/);
+  assert.match(hb.note, /已含在 backend 内/);
+  assert.equal(sizeFailureCount(data, automation), 0, "an observation row never counts into failures");
+  assert.equal(worstOf(rows), "ok", "and it does not paint ① worse than a passing installer");
+
+  // Rendered: the row must say 观测中 rather than 通过/超时/未判定.
+  const html = renderHtml({
+    generatedAt: "2026-12-11T00:00:00.000Z",
+    budgetName: "real",
+    toleranceRatio: 1.4,
+    sources: {
+      api: { file: "api.log", size: 1, name: "api.log", otherCandidates: [] },
+      shell: { file: "shell.log", size: 1, name: "shell.log", otherCandidates: [] },
+    },
+    install: {
+      appPath: "x", appExists: true, version: "0.4.3", bundleCreatedAt: null, bundleSizeBytes: null,
+      dmgPath: "x.dmg", dmgSizeBytes: 554 * 1024 ** 2, dataDirCreatedAt: null, dataDir: null, gapMs: null,
+      piecesMB: { backend: 948, hyperbot: 402.1 }, piecesSource: "resources/version.json",
+      installerName: "安装包", installDurationMs: null, installDurationSource: null,
+      installDurationReason: null, installDurationSpan: null,
+    },
+    launches: [], reloadTails: [], chats: [], metrics: {},
+  }, { historyRoot: mkdtempSync(join(tmpdir(), "sd-real-hist-")) });
+  assert.match(html, /观测中/, "the rendered row carries the 观测中 label");
+  assert.match(html, /hyperbot/, "and the component name");
+});

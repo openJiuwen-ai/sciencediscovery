@@ -10,7 +10,8 @@
 //   ③④ used to be a SUM of overlapping components (agent-ready runs
 //      module-load -> AGENT-READY and therefore CONTAINS shell-boot), which
 //      made the card's big number several times the launch a user waits. They
-//      are now the SINGLE span the owner hand-times — ③ wizard-ui-ready,
+//      are now the SINGLE span the owner hand-times — ③ wizard-ui-ready
+//      (B 口径 2026-12-16: startupFlow-enter → UI-PAINTED screen=setup),
 //      ④ ui-ready — and the components below are a breakdown, never a sum.
 //   ⑤ is a SINGLE window row and must never be summed, because its segments
 //      nest: agent-build wraps skills-list/skills-import, and first-byte
@@ -78,8 +79,8 @@ export const METRIC_GLOSSARY = [
     id: "session-first",
     title: "③ 首次初始化",
     aggregation: "single",
-    means: "装完之后第一次打开应用，用户等了多久——从点「下一步」到「自定义模型配置」页面出现。",
-    how: "取单值：wizard-ui-ready 那一行（点「下一步」→ 自定义模型配置页出图），和人工掐秒表量的是同一段。",
+    means: "装完之后第一次打开应用，用户等了多久——从「正在准备工作环境」加载页出现，到「选择一个模型提供方」配置页出现。",
+    how: "取单值：wizard-ui-ready 那一行（startupFlow-enter → UI-PAINTED screen=setup，即「正在准备工作环境」→「选择一个模型提供方」），和人工掐秒表量的是同一段（B 口径 2026-12-16 确认）。",
     trap: "绝不能把下面各组件相加：agent-ready 从 module-load 量到 AGENT-READY，本身就包住了 shell-boot 和 ui-ready，相加会把同一次启动算好几遍——相加的结果不是墙上时钟，也不是用户等了多久。下面只列「起点、终点都落在这段窗口内」的组件，窗口外（起点在窗口前或终点在窗口后）的已忽略。这一项只看无用户数据冷启动——CI 机器都是新的。",
   },
   {
@@ -94,18 +95,18 @@ export const METRIC_GLOSSARY = [
     id: "first-chat",
     title: "⑤ 首对话",
     aggregation: "single",
-    means: "装完之后发出的第一条对话里，软件自己花了多久——从接口受理到这一轮跑完，扣掉等模型的那一段。",
-    how: "取单值：first-chat-app 那一行 = 整个窗口（first-chat-e2e）减去落在窗口内的模型段。报告上标注「已去除模型」。",
-    trap: "这一项已经扣掉模型耗时，不能和「从点发送到出答案」的整段人工计时直接比——整段里含模型的往返时间。扣掉之后数字才稳定：同机九次实测，含模型的整窗波动 40.6%，扣掉后冷数据目录 13.4%、热数据目录 5.3%。另外绝不能把下面各段相加：各段是嵌套的——agent-build 里面包着 skills-list 和 skills-import，first-byte 里面含 model-dispatch——相加会把同一个窗口算两遍，所以大数字只取那一行，各段只是拆开看哪一段慢。",
+    means: "装完之后发出的第一条对话里，从发送到回复结束用户一共等了多久——整窗，含等待模型往返的那一段。",
+    how: "取单值：first-chat-e2e 那一行 = 整窗（run-enqueue-enter → first-chat-run-end-mark，含模型往返）。去模型后的 first-chat-app 另列小指标（已去除模型），两者分列不混用（Q1 2026-12-16 确认）。",
+    trap: "大数字是整窗，含模型往返时间，所以能和「从点发送到出答案」的整段人工计时直接比；去模型的 first-chat-app 是小指标，不能和整段人工计时直接比——扣掉模型后数字更稳定：同机九次实测，含模型的整窗波动 40.6%，扣掉后冷数据目录 13.4%、热数据目录 5.3%。另外绝不能把下面各段相加：各段是嵌套的——agent-build 里面包着 skills-list 和 skills-import，first-byte 里面含 model-dispatch——相加会把同一个窗口算两遍，所以大数字只取那一行，各段只是拆开看哪一段慢。",
     // [SD-PERF-⑤b] ⑤b is a SUB-metric of ⑤ (same smoke, same session, the
     // 2nd answered message onward), not a seventh metric: the glossary keeps
     // six entries, and the sub-metric hangs here so the two cannot drift apart
-    // on what "软件自身耗时" means.
+    // on what the big number means.
     subMetrics: [
       {
         id: "later-chat",
         title: "⑤b 后续对话",
-        how: "取单值：later-chat-app 那一行 = 后续对话（同一会话第 2 条起）的整个窗口（later-chat-e2e）减去落在窗口内的模型段。报告上标注「已去除模型」；发了多条时取软件自身耗时最大的一条。",
+        how: "取单值：later-chat-e2e 那一行 = 后续对话（同一会话第 2 条起）的整窗（run-enqueue-enter → first-chat-run-end-mark，含模型往返；多条取最差）。去模型的 later-chat-app 另列小指标（已去除模型），分列不混用（Q2 2026-12-16 确认）。",
       },
     ],
   },

@@ -407,6 +407,10 @@ export function readSessionsView(dir) {
       mode: pick("mode") ?? null,
       toleranceRatio: pick("toleranceRatio") ?? null,
       budgetSource: pick("budgetSource") ?? null,
+      // [SD-PERF] G9: the api gate stamps agentBackend (read from /health's
+      // agentExecutor on Linux); the renderer reads it as a backend source
+      // when neither the size doc nor the smoke hand-off carries one.
+      agentBackend: pick("agentBackend") ?? null,
       sessions,
       exitCode: pick("exitCode") ?? null,
     },

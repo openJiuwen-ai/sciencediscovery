@@ -44,7 +44,7 @@
 //   GAP (an exemption is not a measurement — it must not read as a dip
 //   to zero).
 //
-// OUTPUT: <dir>/perf_report.html (plus --out <path> override). Self-contained:
+// OUTPUT: <dir>/win安装包性能报告.html (plus --out <path> override). Self-contained:
 // inline CSS only, no network, no JS dependencies. The verdict color
 // semantics are fixed project-wide:
 //   ok          green    #22c55e
@@ -74,6 +74,10 @@ import {
 // single window row, never a sum of its nested segments — a renderer that
 // restates that in its own words is how the two drift apart.
 import { glossaryHtml, cardDerivationHtml } from "./lib/perf-metric-glossary.mjs";
+// [SD-PERF] G7: the "起止打点" column is generated from the SAME pair table the
+// gates judge against, so a report row can never name an event pair the parser
+// does not actually pair. Derived / non-pair rows carry overrides below.
+import { pairEventsOf } from "./lib/parse-perf-timeline.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -210,6 +214,10 @@ const VERDICT_COLOR = {
   misordered: "#ef4444",
   blocked: "#f59e0b",
   skipped: "#64748b",
+  // [SD-PERF] G10 观测 — a measured value with no line yet (phase 1). Same
+  // grey/blue family as not-judged, a different WORD: nothing is missing, the
+  // budget simply has not been set.
+  observed: "#0ea5e9",
   "not-judged": "#94a3b8",
   // [SD-PERF-⑤b] 不适用 — the sub-metric had nothing to answer (one message
   // sent). Same grey family as skipped (nothing was measured), a different
@@ -241,6 +249,7 @@ const VERDICT_LABEL = {
   misordered: "口径错误",
   blocked: "被上游阻塞",
   skipped: "跳过（合理）",
+  observed: "观测中",
   "not-judged": "未判定",
   notApplicable: "不适用",
 };
@@ -287,7 +296,7 @@ const LATER_CHAT = ["later-chat-e2e", "later-chat-app"];
 // Mirrors LAUNCH_SPAN_COMPONENT in real-install-report.mjs — the two reports
 // must plot the same quantity or their ③ curves stop sharing an axis.
 //
-// ③ = wizard-ui-ready  点「下一步」→ 自定义模型配置页（无用户数据冷启动）
+// ③ = wizard-ui-ready  「正在准备工作环境」→「选择一个模型提供方」（无用户数据冷启动，B 口径 2026-12-16）
 // ④ = ui-ready         「正在准备工作环境」→ 对话界面（热启动）
 //
 // These replace the SUM of that launch's components, which was never a span:
@@ -324,7 +333,7 @@ const COMPONENT_GLOSS = {
   // The no-user-data twin of ui-ready (SD-PERF-③). A reader who has both rows
   // side by side needs to see that they are not two measurements of one thing:
   // different origin, different screen, different launch.
-  "wizard-ui-ready": "★ 用户感知：点「下一步」→ 自定义模型配置页出图（无用户数据冷启动）",
+  "wizard-ui-ready": "★ 用户感知：「正在准备工作环境」→「选择一个模型提供方」出图（无用户数据冷启动）",
   "shell-ui": "界面自己的渲染耗时：loadUi-loadURL → 界面出图",
   "warmup-done": "AGENT-READY → 预热发起首个对话",
   "run-enqueue": "API 接受提问 → 入队完成",
@@ -335,15 +344,27 @@ const COMPONENT_GLOSS = {
   "model-dispatch": "模型网关发出请求 → 首个阶段完成（嵌套在 first-byte 内）",
   "first-byte": "首个回答字节进入 → 该段完成（内含 model-dispatch）",
   "recording-done": "录制收尾（嵌套在首字节之后的 tail 内）",
-  "first-chat-e2e": "★ 整窗：run-enqueue-enter → run 终态标记 的墙钟跨度（非各段相加；含模型往返时间）",
-  "first-chat-app": "★ 大指标：整窗减去落在窗内的模型段 —— 软件自己花了多久（已去除模型）",
+  // [SD-PERF-⑤] Q1 (2026-12-16): the BIG number is the whole window
+  // (first-chat-e2e, run-enqueue-enter → first-chat-run-end-mark) — the user's
+  // own timing definition. first-chat-app is the model-removed small metric
+  // listed separately, never mixed with the big number.
+  "first-chat-e2e": "★ 大指标（整窗）：run-enqueue-enter → run 终态标记 的墙钟跨度（含模型往返；非各段相加）",
+  "first-chat-app": "小指标（已去除模型）：整窗减去落在窗内的模型段 —— 软件自己花了多久",
   // ⑤b (SD-PERF-⑤b). The LATER chats of one launch: the 2nd message onward on
   // the same session, after the first chat has finished. A reader with ⑤ and ⑤b
   // side by side must not read them as one thing measured twice — the first chat
   // pays the one-off costs (skills import, cold caches), a later chat does not.
   // A session with no second message reports both rows "not applicable".
-  "later-chat-e2e": "★ 整窗：后续对话（同一会话第 2 条起）run-enqueue-enter → run 终态标记 的墙钟跨度（含模型往返时间；多条取最差）",
-  "later-chat-app": "★ 大指标：后续对话整窗减去落在窗内的模型段 —— 软件自己花了多久（已去除模型；多条取最差）",
+  // [SD-PERF-⑤b] Q2 (2026-12-16): same rule as ⑤ — the BIG number is the whole
+  // window (later-chat-e2e); later-chat-app (model removed) is a small metric.
+  "later-chat-e2e": "★ 大指标（整窗）：后续对话（同一会话第 2 条起）run-enqueue-enter → run 终态标记 的墙钟跨度（含模型往返；多条取最差）",
+  "later-chat-app": "小指标（已去除模型）：后续对话整窗减去落在窗内的模型段 —— 软件自己花了多久（多条取最差）",
+  // [SD-PERF] G1/G3 hyperbot rows. They only exist on a packaged Hyperbot
+  // launch (a session with no hyperbot-* runtime evidence emits none of them),
+  // so a reader sees them appear/disappear by backend, not by failure.
+  "hyperbot-ready": "内嵌 Hyperbot 运行时从启动到就绪（仅 Hyperbot 包；启动 160s 超时之上判 hang）",
+  "hyperbot-submit": "提交 host execution 的往返：agent-build 结束 → 提交返回（仅 Hyperbot 包）",
+  "hyperbot-dispatch": "提交返回到首个模型请求到达网关：hyperbot-submit-done → model-dispatch-enter（仅 Hyperbot 包；fixed 路由豁免）",
   // The three gates below are SHARED: perf-size-gate.mjs weighs mac/win
   // installers and this PR's Linux binary with the same renderer, and the
   // install/residue gates differ per platform in what they actually sweep.
@@ -362,9 +383,12 @@ const COMPONENT_GLOSS = {
   "envs-template": "环境模板体积（MB）",
   "python": "Python 运行时体积（MB）",
   "micromamba": "micromamba 体积（MB）",
+  // [SD-PERF] G10: embedded Hyperbot runtime, a subset of `backend` recorded
+  // separately for observation only (no line yet).
+  "hyperbot": "内嵌 Hyperbot 运行时体积（MB；已含在 backend 内，单列是为了按名字看见它的增长；阶段 1 仅观测）",
   "install-extract": "用户显式解包（`extract --to`）的墙钟耗时",
   "install-dit": "macOS 用 `ditto` 拷入应用的墙钟耗时",
-  "install-nsis": "Windows 静默安装（安装器 /S + 停表）的墙钟耗时——默认后端（hyperbot）包走这条；与向导计时不是同一个量，趋势不混画",
+  "install-nsis": "Windows 静默安装（安装器 /S + 停表）的墙钟耗时——显式 opt-in（-Silent 或 SD_INSTALL_MODE=silent）才走这条；与向导计时不是同一个量，趋势不混画",
   "install-wizard": "Windows 驱动安装向导装一遍，读安装器自己掐的那一段（点「下一步」→ 完成页出现）",
   "processes": "残留进程数（卸载后仍指向安装位置或数据目录的进程）",
   "ports": "监听端口占用（仍由本应用进程持有的监听套接字数）",
@@ -402,21 +426,90 @@ const FIRST_CHAT_NESTED_GLOSS = {
   "recording-done": "已含在 tail 内，不参与求和",
 };
 
+// [SD-PERF] G7: the Hyperbot-only guard rows added by this plan (G1/G3/G10).
+// They exist only on a packaged Hyperbot launch; the report marks them with a
+// purple dot + 新增 so a reader can tell which lines the plan introduced from
+// the long-standing ones.
+const HYPERBOT_NEW_COMPONENTS = new Set(["hyperbot", "hyperbot-ready", "hyperbot-submit", "hyperbot-dispatch"]);
+function newTagOf(component) {
+  return HYPERBOT_NEW_COMPONENTS.has(component)
+    ? `<span class="newdot" aria-hidden="true"></span><span class="new-tag">新增</span> `
+    : "";
+}
+
+// [SD-PERF] G7: the 「起止打点」 column (真实事件口径 `xxx -> xxx`) and the
+// 「备注（计算方式）」 column (how the number is derived). The event pair comes
+// from the pair table via pairEventsOf() so the report can never name a pair
+// the parser does not judge; derived / non-pair rows carry explicit overrides
+// below. Values are plain strings (escaped at render), never HTML.
+const ROW_SPAN_OVERRIDES = {
+  // size: no time span, a byte read — say exactly that rather than a fake arrow.
+  "installer": "statSync(installer).size → MB（非时间量，无打点）",
+  "backend": "version.json piecesMB.backend → MB（非时间量）",
+  "envs-template": "version.json piecesMB[\"envs-template\"] → MB（非时间量）",
+  "python": "version.json piecesMB.python → MB（非时间量）",
+  "micromamba": "version.json piecesMB.micromamba → MB（非时间量）",
+  "hyperbot": "version.json piecesMB.hyperbot → MB（非时间量）",
+  // install: the span each platform's installer actually timed.
+  "install-nsis": "Start-Process setup.exe /S → 进程退出（脚本停表，无日志打点）",
+  "install-wizard": "目录页点「下一步」(sd-install-wizard-tick) → 完成页出现 (SdFinishPageShown)",
+  "install-dit": "ditto 开始 → ditto 退出（脚本墙钟，无日志打点）",
+  "install-extract": "extract-enter → extract-done（脚本墙钟，无日志打点）",
+  "install-dit-unknown": "ditto 开始 → ditto 退出（脚本墙钟，无日志打点）",
+  // uninstall: three scans, no duration — verdict only.
+  "processes": "卸载完成后扫描进程表（非时间量，取判定）",
+  "ports": "卸载完成后扫描监听端口（非时间量，取判定）",
+  "data-footprint": "卸载完成后扫描残留条目（非时间量，取判定）",
+  // ⑤b derived rows: the later chat's own window.
+  "first-chat-app": "run-enqueue-enter → first-chat-run-end-mark（整窗）− [model-sse-summary] 模型段",
+  "later-chat-e2e": "第 2 条消息 run-enqueue-enter → first-chat-run-end-mark",
+  "later-chat-app": "第 2 条消息 run-enqueue-enter → first-chat-run-end-mark（整窗）− [model-sse-summary] 模型段",
+};
+const ROW_HOW_OVERRIDES = {
+  "installer": "大指标 = setup.exe 文件字节直接读取，不是小指标相加；小指标是 version.json 体积分项（压缩后 vs 解压后口径不同），用于定位体积来源。",
+  "backend": "分项直接读 version.json piecesMB，不相加。",
+  "envs-template": "分项直接读 version.json piecesMB，不相加。",
+  "python": "分项直接读 version.json piecesMB，不相加。",
+  "micromamba": "分项直接读 version.json piecesMB，不相加。",
+  "hyperbot": "Hyperbot 内嵌 runtime 分项（已含在 backend 内），直接读；阶段 1 仅观测，阶段 2 定线后纳入回归判定。",
+  "install-nsis": "大指标 = NSIS /S 静默安装进程墙钟（脚本停表），不是小指标相加；仅在显式 -Silent / SD_INSTALL_MODE=silent 时走这条（Q3 起所有包默认走向导计时）。",
+  "install-wizard": "向导分支：读安装器自己掐的「目录页下一步 → 完成页」两跳（installer.nsh SdFinishPageShown 写 wizard duration）。",
+  "install-dit": "macOS：ditto 把 .app 拷入临时目标目录的墙钟。",
+  "install-extract": "Linux：`extract --to` 解包临时目录的墙钟。",
+  "processes": "独立判定：卸载后仍指向安装位置或数据目录的进程数，命中即 hang（非数值相加）。",
+  "ports": "独立判定：卸载后仍由本应用进程持有的监听套接字数，命中即 hang。",
+  "data-footprint": "独立判定：安装位置或数据目录剩余条目数，非空即 hang。",
+  "first-chat-e2e": "大指标 = 首对话整窗（run-enqueue-enter → first-chat-run-end-mark 的墙钟跨度），不是各段直接相加；嵌套项不参与求和（分区对账见下方表格）。",
+  "first-chat-app": "软件自身耗时 = 整窗 first-chat-e2e − 落在窗内的模型段（[model-sse-summary]）的差值。",
+  "later-chat-e2e": "整窗 = 第 2 条消息 run-enqueue-enter → first-chat-run-end-mark 的墙钟跨度（含模型往返；多条取最差）。",
+  "later-chat-app": "软件自身耗时 = 整窗 later-chat-e2e − 模型段（[model-sse-summary]）的差值（多条取最差）。",
+};
+function rowSpanHow(r) {
+  const comp = r.component;
+  const span = ROW_SPAN_OVERRIDES[comp] ?? (COMPONENT_GLOSS[comp] ? pairEventsOf(comp) : "—");
+  // The "how" column combines the hand-written derivation (when there is one)
+  // with the row's own gate note (when the gate wrote one) — the note is the
+  // gate's fact, the override is the renderer's explanation; both are shown.
+  const how = [ROW_HOW_OVERRIDES[comp], r.note || r.missing || (r.blockedBy ? `blocked by ${r.blockedBy}` : "")].filter(Boolean).join(" · ");
+  return { span, how: how || "—" };
+}
+
 function rowHtml(r, unit = "ms") {
   const val = unit === "MB" ? fmtMB(r.durationMs) : fmtMs(r.durationMs);
-  const note = r.note || r.missing || (r.blockedBy ? `blocked by ${r.blockedBy}` : "");
   // The gloss travels with the row. A reader looking at "agent-build 2.6s"
   // should not have to scroll to a separate table to learn what it brackets,
   // and a collapsed card at the bottom of the page is not a place anyone
   // looks while reading a number. The component name's own markup is left
   // exactly as it was — existing row-shape assertions match `<td>name</td>`.
   const gloss = COMPONENT_GLOSS[r.component];
+  const { span, how } = rowSpanHow(r);
   return `<tr>
-  <td>${esc(r.component)}${gloss ? `<div class="row-gloss">${esc(gloss)}</div>` : ""}</td>
+  <td>${newTagOf(r.component)}${esc(r.component)}${gloss ? `<div class="row-gloss">${esc(gloss)}</div>` : ""}</td>
   <td>${val}</td>
   <td>${esc(r.budget ?? "—")}</td>
   <td>${verdictBadge(r.verdict)}</td>
-  <td class="note">${esc(note)}</td>
+  <td class="span-cell"><code>${esc(span)}</code></td>
+  <td class="note">${esc(how)}</td>
 </tr>`;
 }
 
@@ -435,7 +528,7 @@ const STAMP_DIR_RE = /^\d{8}-\d{6}$/;
 // the worse one; skipped/not-judged are exemptions, never measurements.
 // misordered ties with hang: the gate exits 1 on both, so a trend point must
 // not rank one above the other.
-const TREND_SEVERITY = { hang: 5, misordered: 5, regression: 4, blocked: 3, ok: 2, "not-judged": 1, skipped: 0 };
+const TREND_SEVERITY = { hang: 5, misordered: 5, regression: 4, blocked: 3, ok: 2, observed: 1, "not-judged": 1, skipped: 0 };
 
 function gateRowsFromDir(dir) {
   // one run dir -> { rows, machine } (rows: the flat gate rows of any
@@ -930,6 +1023,11 @@ function worstRowVerdict(rows) {
   if (has("regression")) return "regression";
   if (has("not-judged") || has("blocked")) return "not-judged";
   if (has("skipped")) return "skipped";
+  // [SD-PERF] G10: an observation row (measured, no line yet) must not make
+  // the card read green on its own, but it also must not be laundered into
+  // 未判定 — a card with a real ok row plus an observation row keeps its ok.
+  if (has("ok")) return "ok";
+  if (has("observed")) return "observed";
   return "ok";
 }
 
@@ -958,9 +1056,9 @@ function docWithRows(doc, id, title, unit, makeHint, metricId = null) {
 docWithRows(sizeDoc, "size", "① 安装包大小", "MB", () => `installer ${sizeDoc.installer?.mb ?? "—"}MB · platform ${sizeDoc.platform ?? "—"}`, "1-installer-size");
 // ②'s automation line is not the same shape on both platforms, and the hint
 // must not claim it is: macOS times a `ditto` copy into a temp dir, Windows
-// either drives the install wizard and reads the installer's own two page
-// ticks (the jiuwenswarm pack) or runs the installer /S under a stopwatch (the
-// default hyperbot pack — upstream's own measurement, not a retired one).
+// drives the install wizard and reads the installer's own two page ticks for
+// EVERY package (Q3: hyperbot and jiuwenswarm alike); upstream's /S
+// stopwatch is kept as an explicit opt-in (install-nsis).
 // `span` names the quantity that was read and `component` the branch that
 // ran; a pre-stamp row carries only the component. An unrecognised component
 // falls back to a neutral label rather than naming a tool that did not run.
@@ -1155,7 +1253,7 @@ let laterRows = [];
   // exemption rides in the note.
   // misordered ties with hang for the same reason as TREND_SEVERITY: the gate
   // exits 1 on both, so a merge must never rank one above the other.
-  const VERDICT_SEVERITY = { hang: 5, misordered: 5, regression: 4, blocked: 3, ok: 2, "not-judged": 1, skipped: 0 };
+  const VERDICT_SEVERITY = { hang: 5, misordered: 5, regression: 4, blocked: 3, ok: 2, observed: 1, "not-judged": 1, skipped: 0 };
   // merge by component: keep ONE row per component, preferring the worse
   // verdict; a tie prefers the first session (⑤'s own definition); the
   // other round's verdict is appended to the note so it is never lost.
@@ -1237,8 +1335,8 @@ let laterRows = [];
       id: "first-chat", title: "⑤ 首对话", unit: "ms",
       rows: apiRows, judged: true,
       hint: acct
-        ? `${provenance}软件自身 ${fmtMs(acct.appMs)}（已去除模型）= 整窗 ${fmtMs(acct.windowMs)} − 模型段 ${fmtMs(acct.modelMs)}（${acct.modelCalls} 次调用）· 整窗 = 各部分之和 ${fmtMs(acct.sumMs)}（余量 ${acct.residualMs}ms，0 即对得上）· 8 段互相嵌套，不可相加 · 两轮判定按组件合并（差者胜出，另轮判定注于备注）`
-        : "api 域 10 组件（run-enqueue → first-chat-app）· 大数字取 first-chat-app（已去除模型）· 8 段互相嵌套，不可相加 · 两轮判定按组件合并（差者胜出，另轮判定注于备注）",
+        ? `${provenance}大数字（整窗） ${fmtMs(acct.windowMs)} = run-enqueue-enter → first-chat-run-end-mark · 小指标 软件自身 ${fmtMs(acct.appMs)}（已去除模型）= 整窗 ${fmtMs(acct.windowMs)} − 模型段 ${fmtMs(acct.modelMs)}（${acct.modelCalls} 次调用）· 整窗 = 各部分之和 ${fmtMs(acct.sumMs)}（余量 ${acct.residualMs}ms，0 即对得上）· 8 段互相嵌套，不可相加 · 两轮判定按组件合并（差者胜出，另轮判定注于备注）`
+        : "api 域 10 组件（run-enqueue → first-chat-app）· 大数字取 first-chat-e2e（整窗）· first-chat-app 另列小指标（已去除模型）· 8 段互相嵌套，不可相加 · 两轮判定按组件合并（差者胜出，另轮判定注于备注）",
       ...(acct ? { accounting: acct } : {}),
     });
   } else if (apiRows.length > 0) {
@@ -1264,11 +1362,12 @@ let laterRows = [];
 // 9-10ms warm), and the owner asked to see that difference as its own number
 // rather than infer it from ⑤.
 //
-// The big number is later-chat-app (the software's own time, model removed),
-// labelled with WHICH model — mock or real — for the same reason ⑤ is. When
-// several later chats were sent, the parser files the WORST one and lists
-// every window on the row (`chats`); the card shows that list so a reader can
-// see the spread, not just the worst.
+// [SD-PERF-⑤b] Q2 (2026-12-16): the big number is the WHOLE WINDOW
+// (later-chat-e2e) — same rule as ⑤ — described with the worst chat's window.
+// later-chat-app (model removed) is a small metric listed separately. When
+// several later chats were sent, the parser files the WORST one (largest app
+// time) and lists every window on the row (`chats`); the card shows that list
+// so a reader can see the spread, not just the worst.
 //
 // Not applicable (one message sent, or SD_SMOKE_NO_LATER_CHAT=1) is rendered
 // as NOT JUDGED with the reason verbatim — never green, never a zero.
@@ -1288,11 +1387,12 @@ let laterRows = [];
       : modelNames.map((n) => (/mock/i.test(n) ? `${n}（打桩 mock，非真实模型）` : `${n}（真实模型）`)).join("、");
     const chats = Array.isArray(laterApp?.chats) ? laterApp.chats : [];
     const spread = chats.length > 1
-      ? ` · 共 ${chats.length} 条后续对话，取软件自身耗时最大的一条（${chats.map((c) => (c.appMs === null ? "未量到" : fmtMs(c.appMs))).join(" / ")}）`
+      ? ` · 共 ${chats.length} 条后续对话，取软件自身耗时最大的一条（各条整窗：${chats.map((c) => (typeof c.windowMs === "number" ? fmtMs(c.windowMs) : "未量到")).join(" / ")}）`
       : "";
-    const hint = laterApp && typeof laterApp.durationMs === "number"
-      ? `后续对话（同一会话第 2 条起）· 模型 ${whichModel} · 软件自身 ${fmtMs(laterApp.durationMs)}（已去除模型）= 整窗 ${fmtMs(laterApp.windowMs ?? laterE2e?.durationMs)} − 模型段 ${fmtMs(laterApp.modelMs)}（${laterApp.modelCalls ?? 0} 次调用）${spread}`
-      : "后续对话（同一会话第 2 条起）· 两行：整窗 later-chat-e2e / 软件自身 later-chat-app（已去除模型）";
+    const e2eWin = laterE2e?.durationMs ?? laterApp?.windowMs;
+    const hint = laterE2e && typeof laterE2e.durationMs === "number"
+      ? `后续对话（同一会话第 2 条起）· 模型 ${whichModel} · 大数字（整窗） ${fmtMs(e2eWin)} = run-enqueue-enter → first-chat-run-end-mark · 小指标 软件自身 ${fmtMs(laterApp?.durationMs)}（已去除模型）= 整窗 ${fmtMs(laterApp?.windowMs ?? e2eWin)} − 模型段 ${fmtMs(laterApp?.modelMs)}（${laterApp?.modelCalls ?? 0} 次调用）${spread}`
+      : "后续对话（同一会话第 2 条起）· 两行：大数字 整窗 later-chat-e2e / 小指标 软件自身 later-chat-app（已去除模型）";
     groups.push({ id: "later-chat", title: "⑤b 后续对话", unit: "ms", rows: laterRows, judged: true, hint });
   } else if (laterNotApplicable) {
     groups.push({
@@ -1328,6 +1428,45 @@ const cards = groups.map((g) => ({
 // --- HTML build --------------------------------------------------------------------
 const generatedAt = new Date().toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
 const machine = sizeDoc?.machine || installDoc?.machine || sessionsDoc?.machine || uninstallDoc?.machine || "unknown";
+
+// [SD-PERF] G7: which backend this run measured, and which Hyperbot fixture
+// answered it. Both are facts the report must state so a reader can tell a
+// Hyperbot run from a JiuwenSwarm run, and a bundled-runtime measurement from
+// one backed by the mock stub (the two answer with different model latency and
+// must not be read as the same number).
+//
+// Sources, most authoritative first:
+//   - agentBackend: size doc (perf-1 carries manifest.agentBackend), then the
+//     smoke's scan-targets hand-off (perf-smoke-win/linux/mac writes it), then
+//     the api gate's perf-5 doc (Linux /health agentExecutor, G9);
+//   - inference when none is present: any hyperbot-* row ⇒ hyperbot, any
+//     jiuwenswarm-only row (jw-ready / skills-list) ⇒ jiuwenswarm, else null.
+// fixture: the smoke's hand-off value (bundled-runtime / stub / external /
+// none); absent for a dir produced without a smoke hand-off.
+const backendInfo = (() => {
+  const raw = sizeDoc?.agentBackend ?? smokePaths?.agentBackend ?? sessionsDoc?.agentBackend ?? null;
+  let backend = typeof raw === "string" && raw.trim() ? raw.trim().toLowerCase() : null;
+  if (!backend) {
+    const comps = cards.flatMap((g) => g.rows ?? []).map((r) => r.component);
+    if (comps.some((c) => typeof c === "string" && c.startsWith("hyperbot"))) backend = "hyperbot";
+    else if (comps.some((c) => c === "jw-ready" || c === "skills-list" || c === "skills-import")) backend = "jiuwenswarm";
+  }
+  const fxRaw = smokePaths?.fixture;
+  const fixture = typeof fxRaw === "string" && fxRaw.trim() ? fxRaw.trim() : null;
+  return { backend, fixture };
+})();
+// A reader-facing label; null renders as 未知 so a legacy artifact is never
+// silently stamped with a backend it did not record.
+const backendLabel = backendInfo.backend ?? "未知";
+const backendSource = sizeDoc?.agentBackend ? "version.json agentBackend"
+  : smokePaths?.agentBackend ? "smoke 交接"
+    : sessionsDoc?.agentBackend ? "api gate（/health）"
+      : backendInfo.backend ? "按组件行推断" : "未记录";
+const backendBadgeHtml = () =>
+  `<span class="be-tag" title="本次测量的后端（${esc(backendSource)}）">后端 <b>${esc(backendLabel)}</b>${backendInfo.fixture ? ` · fixture <b>${esc(backendInfo.fixture)}</b>` : ""}</span>`;
+// Per-card compact badge (the card header sits next to a verdict badge; the
+// fixture detail stays in the page header / overall bar, not repeated 6 times).
+const cardBackendTag = `<span class="be-tag">后端 ${esc(backendLabel)}</span>`;
 
 // F19: the headline derives from the SIX GROUPS, not just the counters — a
 // run that measured everything and found nothing says 全部通过; anything
@@ -1439,18 +1578,20 @@ function accountingHtml(acct, apiRows) {
   // whole-window number, and the two differ by more than 2x on the same machine.
   const splitHtml = acct.modelMs === null || acct.modelMs === undefined
     ? `<p class="acct-warn">本次<b>没有</b>落在窗口内的 <code>[model-sse-summary]</code> 记录，
-  ⑤ 的「软件自身耗时」<b>无法拆分</b>（门禁按 <code>no-model-record</code> 判失败，不会给出一个没量过的数）。</p>`
+  ⑤ 的「软件自身耗时」小指标<b>无法拆分</b>（门禁按 <code>no-model-record</code> 判失败，不会给出一个没量过的数）；大数字仍是整窗。</p>`
     : `<p class="acct-lead"><b>这次量的是</b>：${esc(whichChat)} · 模型 <b>${esc(whichModel)}</p>
-  <p class="acct-lead"><b>⑤ 大指标（已去除模型）</b>：整窗 <b>${fmtMs(acct.windowMs)}</b>
+  <p class="acct-lead"><b>⑤ 大指标（整窗，含模型往返）</b>：<b>${fmtMs(acct.windowMs)}</b>
+  （<code>run-enqueue-enter</code> → <code>first-chat-run-end-mark</code>）。</p>
+  <p class="acct-lead"><b>小指标（另列，不混用）软件自身耗时（已去除模型）</b>：整窗 <b>${fmtMs(acct.windowMs)}</b>
   减去落在窗内的模型段 <b>${fmtMs(acct.modelMs)}</b>（${acct.modelCalls} 次调用）
   = 软件自身 <b>${fmtMs(acct.appMs)}</b>。</p>
   <p class="acct-lead">模型段按 <code>requestId</code> 去重、裁到窗口内、按区间<b>并集</b>合并，
-  所以重试和重叠的请求不会被重复扣。整窗 <code>first-chat-e2e</code> 仍列在下方各行里，含模型往返时间。</p>
+  所以重试和重叠的请求不会被重复扣。整窗 <code>first-chat-e2e</code> 就是大数字本身，含模型往返时间。</p>
   <p class="acct-warn">冷热数据目录不是同一段耗时：冷目录（第 1 次）要首次装载技能（本机实测 2351~4960ms），
   热目录（后续）装载幂等（9~10ms）。所以同一台机器、同一个问题，首对话和后续对话的软件自身耗时可以差 4 倍——
   <b>不能拿首对话的数和后续对话的数直接比</b>。</p>`;
   return `<div class="acct">
-  <h4>大指标 <code>first-chat-app</code> 是怎么来的（已去除模型）</h4>
+  <h4>大指标 <code>first-chat-e2e</code>（整窗）与小指标 <code>first-chat-app</code>（已去除模型）是怎么来的</h4>
   ${splitHtml}
   <h4>整窗 <code>first-chat-e2e</code> 是怎么来的</h4>
   <p class="acct-lead">它<b>不是</b>下面各行相加，而是<b>一个墙钟跨度</b>：从 <code>run-enqueue-enter</code>（API 接受提问）
@@ -1514,7 +1655,7 @@ function cardSection(c) {
   // so its derivation line follows the span the row actually carries.
   const derivationSpan = c.id === "install" ? installDoc?.rows?.[0]?.span : undefined;
   const derive = cardDerivationHtml(esc, c.id, derivationSpan);
-  const tableHead = `<thead><tr><th>组件</th><th>测量值</th><th>预算</th><th>判定</th><th>备注</th></tr></thead>`;
+  const tableHead = `<thead><tr><th>组件</th><th>测量值</th><th>预算</th><th>判定</th><th>起止打点</th><th>备注（计算方式）</th></tr></thead>`;
   // [SD-PERF-③④] The launch cards lead with the ONE span the owner times and
   // fold the components under it.
   //
@@ -1532,7 +1673,7 @@ function cardSection(c) {
   if (c.id.startsWith("session-")) {
     if (c.rows.length === 0) {
       return `<section class="card">
-  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.judged ? c.worst : "not-judged")}</header>
+  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.judged ? c.worst : "not-judged")}${cardBackendTag}</header>
   ${derive}
   <p class="hint">${esc(c.reason || c.hint || "未运行")}</p>
 </section>`;
@@ -1555,7 +1696,7 @@ function cardSection(c) {
       ? `<p class="hint">${esc(c.otherNote)}</p>`
       : "";
     return `<section class="card">
-  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}</header>
+  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}${cardBackendTag}</header>
   ${derive}
   ${headline}
   ${otherRoundLine}
@@ -1570,7 +1711,7 @@ function cardSection(c) {
   }
   if (!c.judged && c.rows.length === 0) {
     return `<section class="card">
-  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.notApplicable ? "notApplicable" : "not-judged")}</header>
+  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.notApplicable ? "notApplicable" : "not-judged")}${cardBackendTag}</header>
   ${derive}
   <p class="hint">${esc(c.reason || "未运行")}</p>
 </section>`;
@@ -1582,7 +1723,7 @@ function cardSection(c) {
     // instead: its rows are skipped too, but the word must say why.
     const rowsHtml = c.rows.map((r) => rowHtml(r, c.unit)).join("");
     return `<section class="card">
-  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.notApplicable ? "notApplicable" : worstRowVerdict(c.rows))}</header>
+  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.notApplicable ? "notApplicable" : worstRowVerdict(c.rows))}${cardBackendTag}</header>
   ${derive}
   <p class="hint">${esc(c.reason || "未运行")}</p>
   <table>
@@ -1592,17 +1733,17 @@ function cardSection(c) {
 </section>`;
   }
   if (c.id === "first-chat" && c.judged && c.accounting && c.accounting.complete) {
-    // [SD-PERF-⑤] The model kind leads the card, next to the big number.
-    //
-    // The owner read "first-chat-app 11.8s / first-chat-e2e 11.8s" and asked
-    // why removing the model changed nothing — the run used the smoke's mock
-    // (12ms round trip), and the only sentence saying so sat in a hint BELOW
-    // the table. 「需要写清楚是真实模型还是 mock，不然谁知道」: a ⑤ number
-    // cannot be compared to a hand timing without knowing which model answered,
-    // so the kind is stated where the number is, in the same span-headline
-    // shape the launch cards use for their hand-timed span.
+    // [SD-PERF-⑤] Q1 (2026-12-16): the big number is the WHOLE WINDOW
+    // (first-chat-e2e, run-enqueue-enter → first-chat-run-end-mark), the
+    // owner's own timing definition. first-chat-app (window − model segment)
+    // is a small metric listed beside it, labelled 已去除模型; the two are
+    // never mixed. The model kind still leads the card (the owner's rule
+    // 「需要写清楚是真实模型还是 mock，不然谁知道」), because a window timing
+    // without knowing which model answered cannot be compared to a hand timing.
     const a = c.accounting;
+    const e2eRow = c.rows.find((r) => r.component === "first-chat-e2e");
     const appRow = c.rows.find((r) => r.component === "first-chat-app");
+    const bigVal = typeof e2eRow?.durationMs === "number" ? e2eRow.durationMs : a.windowMs;
     const names = a.modelNames ?? [];
     const isMock = names.length > 0 && names.every((n) => /mock/i.test(n));
     const whichModel = names.length === 0
@@ -1613,17 +1754,18 @@ function cardSection(c) {
       : isMock
         ? `<span class="model-kind kind-mock">mock 模型（打桩）</span>`
         : `<span class="model-kind kind-real">真实模型</span>`;
-    const headline = typeof appRow?.durationMs === "number"
+    const headline = typeof bigVal === "number"
       ? `<div class="span-headline">
-  <span class="span-label">软件自身耗时</span>
-  <span class="span-value">${fmtMs(appRow.durationMs)}</span>
+  <span class="span-label">首对话整窗（含模型往返）</span>
+  <span class="span-value">${fmtMs(bigVal)}</span>
   ${kindTag}
-  <span class="span-what">${esc(whichModel)} · 整窗 ${fmtMs(a.windowMs)} − 模型段 ${fmtMs(a.modelMs)}（${a.modelCalls} 次调用）= ${fmtMs(a.appMs)}${isMock ? " —— mock 几乎不花时间，所以软件自身耗时与整窗接近；这个数不能和真实模型的手测整段直接比" : ""}</span>
-</div>`
+  <span class="span-what">${esc(whichModel)} · 整窗 = run-enqueue-enter → first-chat-run-end-mark${isMock ? " —— mock 几乎不花时间，所以整窗与软件自身耗时接近；这个数不能和真实模型的手测整段直接比" : ""}</span>
+</div>
+  <p class="hint">小指标（另列，不混用）：<b>软件自身耗时</b> ${fmtMs(a.appMs)}（已去除模型）= 整窗 ${fmtMs(a.windowMs)} − 模型段 ${fmtMs(a.modelMs)}（${a.modelCalls} 次调用）</p>`
       : "";
     const rowsHtml = c.rows.map((r) => rowHtml(r, c.unit)).join("");
     return `<section class="card">
-  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}</header>
+  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}${cardBackendTag}</header>
   ${derive}
   ${headline}
   <p class="hint">${esc(c.hint || "")}</p>
@@ -1640,6 +1782,11 @@ function cardSection(c) {
     // with the split spelled out beside it. Several later chats → the list of
     // every window's app time, so the worst one the gate filed is seen next
     // to the spread it came from.
+    // [SD-PERF-⑤b] Q2 (2026-12-16): same rule as ⑤ — the big number is the
+    // WHOLE WINDOW of the worst later chat (later-chat-e2e, run-enqueue-enter
+    // → first-chat-run-end-mark), wearing the model-kind tag; later-chat-app
+    // (model removed) is a small metric listed beneath it, never mixed in.
+    const e2eRow = c.rows.find((r) => r.component === "later-chat-e2e");
     const appRow = c.rows.find((r) => r.component === "later-chat-app");
     const names = appRow?.modelNames ?? [];
     const isMock = names.length > 0 && names.every((n) => /mock/i.test(n));
@@ -1653,19 +1800,21 @@ function cardSection(c) {
         : `<span class="model-kind kind-real">真实模型</span>`;
     const chats = Array.isArray(appRow?.chats) ? appRow.chats : [];
     const spread = chats.length > 1
-      ? ` · 共 ${chats.length} 条后续对话，取软件自身耗时最大的一条（${chats.map((x) => (x.appMs === null ? "未量到" : fmtMs(x.appMs))).join(" / ")}）`
+      ? ` · 共 ${chats.length} 条后续对话，取软件自身耗时最大的一条（各条整窗：${chats.map((x) => (typeof x.windowMs === "number" ? fmtMs(x.windowMs) : "未量到")).join(" / ")}）`
       : "";
-    const headline = typeof appRow?.durationMs === "number"
+    const bigVal = typeof e2eRow?.durationMs === "number" ? e2eRow.durationMs : appRow?.windowMs;
+    const headline = typeof bigVal === "number"
       ? `<div class="span-headline">
-  <span class="span-label">软件自身耗时（后续对话）</span>
-  <span class="span-value">${fmtMs(appRow.durationMs)}</span>
+  <span class="span-label">后续对话整窗（含模型往返）</span>
+  <span class="span-value">${fmtMs(bigVal)}</span>
   ${kindTag}
-  <span class="span-what">${esc(whichModel)} · 整窗 ${fmtMs(appRow.windowMs ?? c.rows.find((r) => r.component === "later-chat-e2e")?.durationMs)} − 模型段 ${fmtMs(appRow.modelMs)}（${appRow.modelCalls ?? 0} 次调用）= ${fmtMs(appRow.durationMs)}${isMock ? " —— mock 几乎不花时间，所以软件自身耗时与整窗接近；这个数不能和真实模型的手测整段直接比" : ""}${esc(spread)}</span>
-</div>`
+  <span class="span-what">${esc(whichModel)} · 整窗 = run-enqueue-enter → first-chat-run-end-mark${isMock ? " —— mock 几乎不花时间，所以整窗与软件自身耗时接近；这个数不能和真实模型的手测整段直接比" : ""}${esc(spread)}</span>
+</div>
+  <p class="hint">小指标（另列，不混用）：<b>软件自身耗时（后续对话）</b> ${fmtMs(appRow?.durationMs)}（已去除模型）= 整窗 ${fmtMs(appRow?.windowMs ?? bigVal)} − 模型段 ${fmtMs(appRow?.modelMs)}（${appRow?.modelCalls ?? 0} 次调用）</p>`
       : "";
     const rowsHtml = c.rows.map((r) => rowHtml(r, c.unit)).join("");
     return `<section class="card">
-  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}</header>
+  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}${cardBackendTag}</header>
   ${derive}
   ${headline || `<p class="hint">${esc(c.hint || "")}</p>`}
   <table>
@@ -1676,7 +1825,7 @@ function cardSection(c) {
   }
   const rowsHtml = c.rows.map((r) => rowHtml(r, c.unit)).join("");
   return `<section class="card">
-  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}</header>
+  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}${cardBackendTag}</header>
   ${derive}
   <p class="hint">${esc(c.hint || "")}</p>
   <table>
@@ -1805,7 +1954,7 @@ function trendSectionHtml() {
               : "skipped（无对话豁免 · 未发送对话，此段未计时）")
             : (r.note || "未测量");
           body.push(`<tr class="trend-row skipped-row">
-  <td>${esc(r.component)}</td>
+  <td>${newTagOf(r.component)}${esc(r.component)}</td>
   <td><span class="skip-note">${esc(skippedNote)}</span></td>
   <td class="num">—</td>
   <td class="num">—</td>
@@ -1882,7 +2031,7 @@ function trendSectionHtml() {
       // (single-row ① ② cards) must not carry a data-t, or the report ships a
       // hover cursor and an expander that opens nothing.
       body.push(`<tr class="trend-row"${big ? ` data-t="${seq}-${ri}"` : ""}>
-  <td>${esc(r.component)}${measuredModelCall}</td>
+  <td>${newTagOf(r.component)}${esc(r.component)}${measuredModelCall}</td>
   <td>${svg || "—"}${big ? `<button type="button" class="chev row-chev" aria-expanded="false" aria-controls="d-${seq}-${ri}" aria-label="展开 ${esc(r.component)} 曲线">▸</button>` : ""}</td>
   <td class="num">${esc(val)}</td>
   <td class="num">${delta || "—"}</td>
@@ -1966,7 +2115,7 @@ function trendSectionHtml() {
           // as the number. (Wording is not quoted here: the drift test greps
           // this file for it.)
           //
-          // ③ = wizard-ui-ready  点「下一步」→ 自定义模型配置页（无用户数据冷启动）
+          // ③ = wizard-ui-ready  「正在准备工作环境」→「选择一个模型提供方」（无用户数据冷启动，B 口径 2026-12-16）
           // ④ = ui-ready         「正在准备工作环境」→ 对话界面（热启动）
           //
           // These are the owner's own two definitions, verbatim. Nothing else
@@ -1983,49 +2132,33 @@ function trendSectionHtml() {
       if (c.id === "first-chat") {
         return historyRuns.map((run) => {
           const apiRows = run.rows.filter((x) => CHAT_ONLY_COMPONENTS.includes(x.component));
-          // The metric-level series for ⑤ is the APP'S OWN TIME
-          // (first-chat-app), never a sum of the components and no longer the
-          // whole window. Summing was wrong twice over: the eight segments are
-          // nested (agent-build wraps the skills segments, first-byte contains
-          // model-dispatch) so it double-counted, and adding first-chat-e2e to
-          // that pile would count the whole window on top of its own parts.
-          // The window itself is dominated by the MODEL's round trip — across
-          // nine real windows on one machine its coefficient of variation was
-          // 40.6%, and removing the model segment brought it to 13.4% (cold) /
-          // 5.3% (warm) — so the series a reader watches must be the app's.
-          // first-chat-e2e stays in the rows below as the breakdown's outer
-          // frame, and the label says 已去除模型.
-          const appRow = mergeApiRow(apiRows.filter((x) => x.component === "first-chat-app"));
-          if (appRow && typeof appRow.durationMs === "number") {
-            return { component: "软件自身", durationMs: appRow.durationMs, budget: appRow.budget, verdict: appRow.verdict };
+          // [SD-PERF-⑤] Q1 (2026-12-16): the metric-level series for ⑤ is the
+          // WHOLE WINDOW (first-chat-e2e, run-enqueue-enter →
+          // first-chat-run-end-mark) — the user's own timing definition. Never
+          // a sum of the segments: they nest (agent-build wraps the skills
+          // segments, first-byte contains model-dispatch), so adding them
+          // double-counts the very window being plotted. first-chat-app (the
+          // model-removed small metric) stays in the rows below, listed apart;
+          // this curve never falls back to it — a run that did not measure the
+          // window is a gap, never a different quantity on this axis.
+          const e2eRow = mergeApiRow(apiRows.filter((x) => x.component === "first-chat-e2e"));
+          if (e2eRow && typeof e2eRow.durationMs === "number") {
+            return { component: "首对话整窗", durationMs: e2eRow.durationMs, budget: e2eRow.budget, verdict: e2eRow.verdict };
           }
-          // No app time measured (a run whose chat never terminated, a window
-          // with no model record so the split could not be made, or an older
-          // sessions.json with no first-chat-app row): emit NOTHING for this
-          // run rather than falling back to the window.
-          //
-          // This used to fall back to the longest single segment and still
-          // report it as `端到端`, on the theory that the caller would label it
-          // as a lower bound. No caller did: the card kept saying 端到端窗口实测
-          // while the point was one segment, so a 3.0s first-byte sat on a
-          // 12.0s window axis presented as one quantity — the same "two
-          // different things on one axis" error this PR fixes for ③. Falling
-          // back to first-chat-e2e here would be the same error in the other
-          // direction: a window that includes the model's time drawn on an
-          // axis labelled 已去除模型.
           return null;
         });
       }
       if (c.id === "later-chat") {
-        // [SD-PERF-⑤b] ⑤b's metric-level series is the app's own time of the
-        // LATER chat (later-chat-app), same rule as ⑤: never a sum, never the
-        // window. A run that sent no 2nd message carries skipped rows → no
-        // point (a gap), never a zero.
+        // [SD-PERF-⑤b] Q2 (2026-12-16): ⑤b's metric-level series is the WHOLE
+        // WINDOW of the worst later chat (later-chat-e2e), same rule as ⑤:
+        // never a sum, never the model-removed app row. A run that sent no
+        // 2nd message carries skipped rows → no point (a gap), never a zero.
         return historyRuns.map((run) => {
           const apiRows = run.rows.filter((x) => LATER_CHAT.includes(x.component));
-          const appRow = mergeApiRow(apiRows.filter((x) => x.component === "later-chat-app"));
-          if (appRow && typeof appRow.durationMs === "number") {
-            return { component: "软件自身", durationMs: appRow.durationMs, budget: appRow.budget, verdict: appRow.verdict, modelNames: appRow.modelNames };
+          const e2eRow = mergeApiRow(apiRows.filter((x) => x.component === "later-chat-e2e"));
+          if (e2eRow && typeof e2eRow.durationMs === "number") {
+            const appRow = apiRows.find((x) => x.component === "later-chat-app");
+            return { component: "后续对话整窗", durationMs: e2eRow.durationMs, budget: e2eRow.budget, verdict: e2eRow.verdict, modelNames: appRow?.modelNames };
           }
           return null;
         });
@@ -2062,14 +2195,14 @@ function trendSectionHtml() {
         const metricLabel = c.id === "size"
           ? "installer（包总大小）"
           : c.id === "install" ? `${c.rows[0]?.component ?? "install"}（总时长）`
-            : isWindow ? `软件自身耗时（已去除模型${chatModelKind}）`
-              : isLater ? `软件自身耗时（后续对话 · 已去除模型${chatModelKind}）`
-                : c.id === "session-first" ? "用户感知耗时（点「下一步」→ 自定义模型配置页）"
+            : isWindow ? `首对话整窗（含模型往返${chatModelKind}）`
+              : isLater ? `后续对话整窗（含模型往返${chatModelKind}）`
+                : c.id === "session-first" ? "用户感知耗时（「正在准备工作环境」→「选择一个模型提供方」）"
                   : "用户感知耗时（「正在准备工作环境」→ 对话界面）";
         const semHint = isWindow
-          ? "点 = 软件自身耗时实测（整窗 − 模型段，已去除模型；非各段求和——八段互相嵌套，不可相加）· 点色 = 该轮最差判定 · 虚线 = 窗口预算"
+          ? "点 = 首对话整窗实测（run-enqueue-enter → first-chat-run-end-mark，含模型往返；非各段求和——八段互相嵌套，不可相加）· 点色 = 该轮最差判定 · 虚线 = 窗口预算 · 去模型的 first-chat-app 另列小指标"
           : isLater
-            ? "点 = 后续对话的软件自身耗时实测（整窗 − 模型段，已去除模型；同一会话第 2 条起）· 点色 = 该轮最差判定 · 多条后续对话取最差"
+            ? "点 = 后续对话整窗实测（run-enqueue-enter → first-chat-run-end-mark，含模型往返；同一会话第 2 条起）· 点色 = 该轮最差判定 · 多条后续对话取最差 · 去模型的 later-chat-app 另列小指标"
             : isLaunch
               ? "点 = 人工掐秒表量的那一段（单行实测，非各组件求和——组件互相重叠，相加会重复计算）· 点色 = 该行判定 · 虚线 = 该行预算 · 窗口内组件折叠在下方"
               : "点 = 主组件行 · 点色 = 当次判定 · 虚线 = 预算 · 组件明细折叠在下方";
@@ -2105,7 +2238,7 @@ function trendSectionHtml() {
   </details>`
       : "";
     parts.push(`<details class="card trend" open>
-  <summary><span class="title">${esc(c.title)} · ${headerLabel}</span>${verdictBadge(c.worst)}<span class="chev" aria-hidden="true">▾</span></summary>
+  <summary><span class="title">${esc(c.title)} · ${headerLabel}</span>${verdictBadge(c.worst)}${cardBackendTag}<span class="chev" aria-hidden="true">▾</span></summary>
   ${chatExemptHtml}
   ${passFailHtml}
   ${metricCurveHtml}
@@ -2137,7 +2270,7 @@ const ciOverview = `
     <thead><tr><th>指标</th><th>门禁</th><th>数据源</th><th>hang 线（绝对）</th><th>regression 线（基线×1.4）</th></tr></thead>
     <tbody>
       <tr><td>① 安装包大小</td><td>perf-1-installer-size.mjs</td><td>DMG stat + version.json piecesMB</td><td>830MB（installer）</td><td>776MB</td></tr>
-      <tr><td>② 安装时长</td><td>perf-2-install-duration-mac.sh / -win.ps1</td><td>ditto 计时 / NSIS /S 计时</td><td>180s</td><td>60.2s</td></tr>
+      <tr><td>② 安装时长</td><td>perf-2-install-duration-mac.sh / -win.ps1</td><td>ditto 计时 / 向导计时（默认）</td><td>180s</td><td>60.2s</td></tr>
       <tr><td>③ 首次初始化</td><td>perf-gate.mjs（smoke round 0 向导轮）</td><td>shell.log 时间线（窗口内 5 个组件 + 大数字行 wizard-ui-ready）</td><td>per-component（见明细）</td><td>per-component</td></tr>
       <tr><td>④ 热启动</td><td>perf-gate.mjs（smoke 末轮 warm 会话）</td><td>同一日志的 warm 会话（窗口内 5 个组件 + 大数字行 ui-ready）</td><td>per-component</td><td>per-component</td></tr>
       <tr><td>⑤ 首对话</td><td>perf-gate.mjs（api 域 10 项）</td><td>api.log [api] sd-perf 打点</td><td>per-component</td><td>per-component</td></tr>
@@ -2175,6 +2308,19 @@ const html = `<!DOCTYPE html>
   .overall .dot { width: 12px; height: 12px; border-radius: 50%; background: ${overallColor}; }
   .overall .label { font-weight: 600; color: ${overallColor}; }
   .overall .meta { margin-left: auto; color: #64748b; font-size: 13px; }
+  /* [SD-PERF] G7 backend badge: the header pill says which backend this run
+     measured; the .be-tag is its smaller per-card copy. Purple = "new in this
+     plan" (Hyperbot-only rows), the same hue as the row dot .newdot. */
+  .be-badge { display: inline-block; vertical-align: 3px; margin-left: 8px; padding: 1px 9px;
+              border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap;
+              color: #5b21b6; background: #f5f3ff; border: 1px solid #c4b5fd; }
+  .be-tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px;
+            font-weight: 500; white-space: nowrap; color: #5b21b6; background: #f5f3ff;
+            border: 1px solid #ddd6fe; }
+  .be-tag b { font-weight: 600; }
+  .newdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+            background: #7c3aed; margin-right: 4px; vertical-align: 1px; }
+  .new-tag { color: #7c3aed; font-size: 11px; font-weight: 600; margin-right: 3px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 16px; }
   @media (max-width: 1000px) { .grid { grid-template-columns: 1fr; } }
   .card {
@@ -2361,28 +2507,39 @@ const html = `<!DOCTYPE html>
   .pf-list .tick-lbl { color: #64748b; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
   .pf-list .pf { font-weight: 600; }
   .section-title { font-size: 15px; font-weight: 600; margin: 28px 0 10px; color: #0f172a; }
+  /* [SD-PERF] G7: two-block structure — the numbered title carries the owner's
+     wording, the kicker keeps the long-standing section names as anchors. */
+  .section-sub { font-weight: 400; font-size: 11.5px; color: #64748b; }
+  .section-kicker { font-size: 12px; color: #64748b; margin: -4px 0 10px; }
+  /* [SD-PERF] G7: the 起止打点 cell — real event names in monospace; wraps
+     rather than forcing the table wider than the card. */
+  td.span-cell { font-size: 12px; color: #334155; word-break: break-word; }
+  td.span-cell code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
   .smoke-info { font-size: 12px; color: #64748b; margin: 8px 0 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
   footer { margin-top: 28px; color: #94a3b8; font-size: 11px; text-align: center; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>ScienceDiscovery 桌面端性能六指标报告</h1>
-  <p class="sub">机器 ${esc(machine)} · 生成于 ${esc(generatedAt)} · 报告目录 ${esc(jsonDir)}</p>
+  <h1>ScienceDiscovery 桌面端性能六指标报告 <span class="be-badge">后端 ${esc(backendLabel)}${backendInfo.fixture ? ` · fixture ${esc(backendInfo.fixture)}` : ""}</span></h1>
+  <p class="sub">机器 ${esc(machine)} · 生成于 ${esc(generatedAt)} · 报告目录 ${esc(jsonDir)}${backendInfo.backend ? ` · 后端 ${esc(backendLabel)}（${esc(backendSource)}）` : ""}${backendInfo.fixture ? ` · fixture ${esc(backendInfo.fixture)}` : ""}</p>
 
   <div class="overall">
     <span class="dot"></span>
     <span class="label">${esc(overallLabel)}</span>
+    <span class="be-tag" title="本次测量的后端（${esc(backendSource)}）">后端 <b>${esc(backendLabel)}</b>${backendInfo.fixture ? ` · fixture <b>${esc(backendInfo.fixture)}</b>` : ""}</span>
     <span class="meta">${esc(overallMeta)}</span>
   </div>
 ${firstChatModelNote ? `  <p class="model-note">⑤ 首对话本次使用 <b>${esc(firstChatModelNote)}</b></p>` : ""}
 
   ${glossaryHtml(esc)}
 
-  <div class="section-title">历史趋势曲线</div>
+  <div class="section-title">一、大指标曲线图 <span class="section-sub">（点击卡片展开 / 收起该指标下的小指标曲线）</span></div>
+  <div class="section-kicker">大指标曲线 · 历史趋势曲线（每个数据点 = 一次 run；虚线 = 预算 / 基线）</div>
   ${trendSectionHtml()}
 
-  <div class="section-title">六指标卡片</div>
+  <div class="section-title">二、当前测试表格 <span class="section-sub">（先大指标，再小指标；大指标行在前，小指标缩进跟随；“起止打点”为真实日志事件口径，“备注”说明怎么算出来）</span></div>
+  <div class="section-kicker">当前测试 · 六指标卡片</div>
   <div class="grid">
 ${cardsHtml}
   </div>
@@ -2442,7 +2599,7 @@ ${ciOverview}
 `;
 
 // --- write ---------------------------------------------------------------------------
-outPath = outPath || join(jsonDir, "perf_report.html");
+outPath = outPath || join(jsonDir, "win安装包性能报告.html");
 try {
   writeFileSync(outPath, html);
 } catch (e) {

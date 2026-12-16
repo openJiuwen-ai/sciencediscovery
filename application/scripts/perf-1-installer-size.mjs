@@ -6,8 +6,10 @@
 //         stat the file
 //   S1.2-S1.5  the payload composition from version.json (written by
 //         assemble-backend.mjs: piecesMB.backend / envs-template / python /
-//         micromamba) — the pieces the installer carries, so a component
-//         that balloons shows up by NAME
+//         micromamba, plus hyperbot — the embedded runtime, a subset of
+//         backend recorded for observation only until phase 2 sets its line)
+//         — the pieces the installer carries, so a component that balloons
+//         shows up by NAME
 //
 // The two-layer verdict shape mirrors perf-verdict.mjs (L-C3):
 //   hang       over the absolute hang line — hard fail. Installer size is
@@ -73,6 +75,11 @@ const SIZE_BUDGETS = {
       "envs-template": { hangMB: 530, baselineMB: 350 },
       python:     { hangMB: 95,  baselineMB: 62 },
       micromamba: { hangMB: 22,  baselineMB: 14 },
+      // [SD-PERF] G10: the embedded Hyperbot runtime (a subset of `backend`).
+      // Phase 1 records it for observation only — no baseline/hang line until
+      // a real package measures it (phase 2). observeOnly keeps it out of
+      // payloadJudged and out of the exit code.
+      hyperbot:   { observeOnly: true },
     },
   },
   win32: {
@@ -83,6 +90,7 @@ const SIZE_BUDGETS = {
       "envs-template": { hangMB: 530, baselineMB: 350 },
       python:     { hangMB: 95,  baselineMB: 62 },
       micromamba: { hangMB: 22,  baselineMB: 14 },
+      hyperbot:   { observeOnly: true },
     },
   },
 };
@@ -154,6 +162,21 @@ const rows = [];
 const missingComponents = [];
 
 function judgeSize(component, measuredMB, budgetLine) {
+  // [SD-PERF] G10: phase-1 observation row. It has no baseline/hang line yet
+  // (the first real Hyperbot package has not been measured), so there is
+  // nothing to compare against — the row carries the measured MB and a word
+  // that says so instead of pretending to be ok. It never enters the exit
+  // code and never counts as a missing component.
+  if (budgetLine.observeOnly) {
+    return {
+      component,
+      durationMs: measuredMB,
+      verdict: "observed",
+      budget: null,
+      sessionKind: "size",
+      note: "阶段 1 观测：尚无基线/超标线，待真机 Hyperbot 包实测后定线（阶段 2）",
+    };
+  }
   // Both lines travel on EVERY row, whatever the verdict.
   //
   // `budget` alone was ambiguous: it held the hang line on an ok/hang row and
@@ -189,6 +212,10 @@ rows.push(judgeSize("installer", installerMB, table.components.installer));
 if (pieces) {
   for (const [name, budgetLine] of Object.entries(table.components)) {
     if (name === "installer") continue;
+    // [SD-PERF] G10: a piece the manifest does not carry at all (the embedded
+    // runtime on a JiuwenSwarm build) is simply absent — an observation row
+    // with no number would be noise, not a gap in the payload.
+    if (budgetLine.observeOnly && (pieces[name] === undefined || pieces[name] === null)) continue;
     rows.push(judgeSize(name, pieces[name] ?? null, budgetLine));
   }
 }
@@ -197,6 +224,7 @@ const summary = {
   hang: rows.filter((r) => r.verdict === "hang").length,
   regression: rows.filter((r) => r.verdict === "regression").length,
   ok: rows.filter((r) => r.verdict === "ok").length,
+  observed: rows.filter((r) => r.verdict === "observed").length,
   "not-judged": missingComponents.length,
 };
 // F1: the gate is green only when the payload composition (the S1.2-S1.5
@@ -210,12 +238,23 @@ const code = summary.hang > 0 ? 1 : !payloadJudged ? 3 : 0;
 // --- report --------------------------------------------------------------------
 // The D3 JSON document is built once; --json prints it, SD_PERF_JSON_DIR
 // files it (both are optional and independent).
+// [SD-PERF] G7: the backend the package was assembled with. assemble-backend
+// writes it into version.json (`agentBackend: "hyperbot" | "jiuwenswarm"`,
+// assemble-backend.mjs:86/2062); the report keys its backend badge off this
+// field, so the doc must carry it. Falls back to the build-time env var for a
+// manifest that predates the field, and stays null when neither says (an empty
+// or blank value is \"not recorded\", never a backend called \"\").
+const agentBackendRaw = manifest.agentBackend ?? process.env.SD_PACKAGE_BACKEND;
+const agentBackend = typeof agentBackendRaw === "string" && agentBackendRaw.trim()
+  ? agentBackendRaw.trim().toLowerCase()
+  : null;
 const doc = {
   machine: process.env.SD_PERF_MACHINE || "unknown",
   generatedAt: new Date().toISOString(),
   kind: "size",
   installer: { path: installerPath, mb: installerMB },
   platform,
+  agentBackend,
   rows,
   summary,
   exitCode: code,
@@ -227,6 +266,10 @@ if (jsonOut) {
   console.log(`  installer: ${installerMB} MB`);
   for (const r of rows) {
     const mb = r.durationMs === null ? "missing" : `${r.durationMs}MB`;
+    if (r.verdict === "observed") {
+      console.log(`  OBS ${r.component.padEnd(16)} ${String(mb).padStart(10)}  (${r.note})`);
+      continue;
+    }
     const line = `      ${r.component.padEnd(16)} ${String(mb).padStart(10)}  (budget ${r.budget}MB)`;
     if (r.verdict === "ok") console.log(line);
     else if (r.verdict === "regression") console.log(`  REG ${line}`);

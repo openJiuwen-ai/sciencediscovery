@@ -24,7 +24,7 @@
 // (F16). SD_INSTALL_DIR_RESIDUE is the env-var hand-off for that reason.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -240,4 +240,68 @@ test("ci.yml: D7 sweeps the smoke's throwaway paths as well as the install dir",
   // A smoke that died before its hand-off must degrade, not skip the check.
   assert.match(d7, /reduced coverage/, "the no-hand-off case must say so out loud");
   assert.match(d7, /nothing to sweep/, "and having neither source must skip cleanly");
+});
+
+
+// --- [SD-PERF] G8: the uninstall sweep explicitly covers the embedded
+// Hyperbot runtime (headless node, Python Worker, smoke stub) and their
+// listeners. Static pins over the .ps1 (it is Windows-only) + the behaviour
+// case below runs the real script on Windows with a live headless-shaped
+// process and proves the hit. The shapes are ANCHORED on the swept refs so a
+// real installation on a dev box is never mistaken for residue (F22), and the
+// smoke-only stub (sd-mock-hyperbot.mjs) is the one reference-free shape:
+// its command line carries no swept path at all.
+test("win uninstall checker G8: Hyperbot headless/Worker shapes are anchored on the swept refs", () => {
+  // 1. the shape matcher exists and is used by the S6.1 process sweep
+  assert.match(ps1, /function Test-HyperbotResidue\(\[string\]\$Text, \[string\[\]\]\$Refs\)/,
+    "G8: the explicit Hyperbot shape matcher must exist");
+  assert.match(ps1, /\$byShape = Test-HyperbotResidue \$proc\.CommandLine \$sweepRefs/,
+    "G8: the S6.1 sweep must call the matcher with the swept refs");
+  // 2. anchored, never a global name match (a real install would false-positive)
+  assert.match(ps1, /\$Text\.IndexOf\(\$ref, \[System\.StringComparison\]::OrdinalIgnoreCase\) -lt 0\) \{ continue \}/,
+    "G8: the anchored shapes require the swept ref (case-insensitive) in the command line");
+  // 3. the three anchored runtime shapes + the smoke stub
+  assert.match(ps1, /hyperbot\[\\\\\/\]bin\[\\\\\/\]node\(\\\.exe\)\?/,
+    "G8: backend\\hyperbot\\bin\\node(.exe) must be matched");
+  assert.match(ps1, /hyperbot\[\\\\\/\]server\[\\\\\/\]dist\[\\\\\/\]headless\\\.js/,
+    "G8: hyperbot\\server\\dist\\headless.js must be matched");
+  assert.match(ps1, /hyperbot\[\\\\\/\]worker\[\\\\\/\]worker\\\.py/,
+    "G8: hyperbot\\worker\\worker.py must be matched");
+  assert.match(ps1, /sd-mock-hyperbot\\\.mjs/,
+    "G8: the smoke-only stub is matched reference-free (its argv names no swept path)");
+  // 4. the Worker is also caught by parentage (a stdio-fed Worker has no path)
+  assert.match(ps1, /\$childOf\[/,
+    "G8: a descendant of a Hyperbot hit is residue by parentage");
+  // 5. the hit joins the same $procHits set, so S6.2 covers its listeners
+  assert.match(ps1, /if \(\$byShape\) \{ \$hyperbotPids\[\[string\]\$proc\.ProcessId\] = \$true \}/,
+    "G8: Hyperbot hits must be tagged as such");
+  assert.match(ps1, /listeners owned by install-dir or Hyperbot processes/,
+    "G8: the S6.2 port sweep must name the Hyperbot owners it covers");
+});
+
+
+// --- [SD-PERF] G8 behaviour: a live Hyperbot stub process (the smoke's
+// sd-mock-hyperbot.mjs) is caught even though its command line names no
+// swept path at all - the old sweep was blind to it.
+test("win uninstall checker G8 behaviour: a live Hyperbot stub is residue by shape", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("perf-6-uninstall-residue-win.ps1 is Windows-only (Get-CimInstance/netstat/%APPDATA%); this case runs in the Windows packaging job");
+    return;
+  }
+  const exe = findPowerShell();
+  assert.ok(exe, "Windows without powershell/pwsh cannot exercise the checker");
+  const stub = join(here, "scripts", "sd-mock-hyperbot.mjs");
+  const empty = mkdtempSync(join(tmpdir(), "sd-g8-empty-"));
+  const child = spawn(process.execPath, [stub, "0"], { stdio: "ignore", windowsHide: true });
+  try {
+    const { status, out } = runChecker(exe, empty);
+    assert.equal(status, 1, `a live Hyperbot stub must fail D7:\n${out}`);
+    assert.equal(verdictOf(out, "processes"), "hang", `processes must read hang:\n${out}`);
+    assert.match(out, /\(hyperbot runtime\)/, "the residue line must name the Hyperbot runtime class");
+    assert.equal(verdictOf(out, "ports"), "hang", `the stub's listener is swept via the same pid set:\n${out}`);
+    assert.equal(verdictOf(out, "data-footprint"), "ok", `the empty dir is still clean:\n${out}`);
+  } finally {
+    try { child.kill(); } catch { }
+    try { rmSync(empty, { recursive: true, force: true }); } catch { }
+  }
 });

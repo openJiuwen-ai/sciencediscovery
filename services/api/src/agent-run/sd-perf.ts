@@ -36,6 +36,8 @@ export type SdPerfApiSegment =
   | "agent-build"
   | "skills-list"
   | "skills-import"
+  | "hyperbot-submit"
+  | "hyperbot-dispatch"
   | "model-dispatch"
   | "first-byte"
   | "recording-done";
@@ -55,7 +57,7 @@ export function sdPerfApi(segment: SdPerfApiSegment, phase: "enter" | "done", el
  * would invent a segment with no boundary of its own, so the marker names
  * only the closing instant and the parser pairs it with that start.
  */
-export type SdPerfApiMarker = "first-chat-run-end" | "jw-skipped";
+export type SdPerfApiMarker = "first-chat-run-end" | "jw-skipped" | "hyperbot-fixed-route";
 
 /** Records one instant for the timeline to pair against another event.
  *

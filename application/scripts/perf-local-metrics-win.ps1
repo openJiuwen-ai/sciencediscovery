@@ -25,7 +25,9 @@
 # perf-3-cold-start-win.json / perf-4-warm-start-win.json /
 # perf-5-first-chat-win.json / perf-6-uninstall-residue-win.json /
 # perf-6-residue-scan-targets-win.json), every gate's captured log (*.log),
-# and perf_report.html.
+# and the HTML report (perf-report-html.mjs writes the Chinese-named
+# win-install-package report; see $ReportFileName below - kept as code points
+# because ps1-static-guard forbids non-ASCII source in PS 5.1 scripts).
 #
 # A gate FAILING does not abort the chain (each step's rc is recorded and
 # the rest still run). The script's own exit code is the WORST gate code
@@ -75,6 +77,13 @@ $ReleaseDir = Join-Path $AppRoot "release"
 # sessions found" - a usage error about a healthy build). -Encoding
 # utf8NoBOM is PS 7+ only, so UTF8Encoding($false) is the portability floor.
 $script:utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+# [SD-PERF] G7: the HTML report's default output name, "<win><install><pkg>
+# <perf><report>.html" (win-install-package perf report). Spelled as code
+# points, NOT a literal: ps1-static-guard rejects any non-ASCII char in a
+# .ps1 (PS 5.1 reads BOM-less sources as ANSI and mangles them). The renderer
+# (perf-report-html.mjs) owns the name; this only prints it in the final step.
+$script:ReportFileName = (-join ([char[]]@(0x77,0x69,0x6E,0x5B89,0x88C5,0x5305,0x6027,0x80FD,0x62A5,0x544A,0x2E,0x68,0x74,0x6D,0x6C)))
 
 # --- installer discovery ---------------------------------------------------------
 if (-not $Installer) {
@@ -306,5 +315,5 @@ Step "5/5 HTML report"
 $rc = Tee-Run (Join-Path $out "report-build.log") { node (Join-Path $ScriptDir "perf-report-html.mjs") $out }
 Note-Rc "report" $rc
 
-Step "done - report: $(Join-Path $out 'perf_report.html') (worst gate code: $script:worst)"
+Step "done - report: $(Join-Path $out $script:ReportFileName) (worst gate code: $script:worst)"
 exit $script:worst

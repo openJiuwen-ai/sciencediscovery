@@ -320,9 +320,9 @@ function netOfWizardDwell(pair, fromEvent, toEvent, durationMs, window) {
 //
 // The owner's instruction (2026-12-15): 「冷启动，热启动都知道打点位置了，就把
 // 打点之间的小指标取出来，其他外面的指标忽略」. The window is the launch
-// itself:
+// itself (2026-12-16 确认 B 口径：③ 起点 = startupFlow-enter):
 //
-//   ③ 冷启动（无用户数据）  wizard-next-click → UI-PAINTED(screen=setup)
+//   ③ 冷启动（无用户数据）  startupFlow-enter → UI-PAINTED(screen=setup)
 //   ④ 热启动                startupFlow-enter → UI-PAINTED(screen=ready)
 //
 // Only components whose start AND end both lie inside that window are
@@ -332,11 +332,12 @@ function netOfWizardDwell(pair, fromEvent, toEvent, durationMs, window) {
 // reader asking "what took the 18.3s" must not be handed rows that are not
 // inside those 18.3s.
 //
-// Resolution reuses the same pair table as the window row itself: the wizard
-// window is wizard-ui-ready's pair when the launch clicked 「下一步」, otherwise
-// ui-ready's pair. A session that never painted has no window at all — the
-// filter then falls back to reporting every row so a missing UI-PAINTED is
-// still visible as a hang rather than silently emptying the card.
+// Resolution reuses the same pair table as the window row itself: the window
+// is the pair matching the screen this launch painted — setup → ③
+// (wizard-ui-ready), ready → ④ (ui-ready). A session that never painted has
+// no window at all — the filter then falls back to reporting every row so a
+// missing UI-PAINTED is still visible as a hang rather than silently emptying
+// the card.
 function resolvePairIdx(session, pair) {
   const from = (pair.fromFallback
     && session.some((e) => e.domain === pair.fromFallback[0] && e.event === pair.fromFallback[1]))
@@ -352,8 +353,11 @@ function resolvePairIdx(session, pair) {
 function launchWindowOf(session) {
   const wizardPair = PAIRS.find((p) => p.component === "wizard-ui-ready");
   const uiPair = PAIRS.find((p) => p.component === "ui-ready");
-  const hasWizardClick = session.some((e) => e.domain === "shell" && e.event === "wizard-next-click");
-  const primary = hasWizardClick ? wizardPair : uiPair;
+  // ③/④ 同起点 startupFlow-enter，窗口靠终点画的屏区分：画 setup → ③，
+  // 画 ready → ④。先看本次启动实际画了哪个屏（无 screen 标签的老日志按
+  // ready 走，与 ui-ready 的无标签兼容一致）。
+  const painted = session.find((e) => e.domain === "shell" && e.event === "UI-PAINTED");
+  const primary = painted?.screen === "setup" ? wizardPair : uiPair;
   const idx = resolvePairIdx(session, primary) ?? resolvePairIdx(session, uiPair);
   if (!idx) return null;
   return {
@@ -390,6 +394,32 @@ export function componentDurations(session) {
     ? session.slice(0, firstChat.endIdx >= 0 ? firstChat.endIdx + 1 : session.length)
     : session;
   for (const pair of PAIRS) {
+    // [SD-PERF] G1/G3 Hyperbot-only rows describe the EMBEDDED Hyperbot
+    // runtime (stack readiness, submit round trip, dispatch). Emit them only
+    // when the session's own lines prove Hyperbot actually ran:
+    //   - hyperbot-ready is a STACK pair: the stack emits hyperbot-start /
+    //     hyperbot-ready when it starts the bundled runtime, and
+    //     hyperbot-skipped when it does not (external URL / JiuwenSwarm /
+    //     source mode). The skipped marker keeps the row (componentSkipped
+    //     turns it into skipped) so an external-runtime launch never reads
+    //     as a hang; no stack stamp at all means "not a Hyperbot launch" and
+    //     the row does not exist.
+    //   - hyperbot-submit / hyperbot-dispatch are API pairs: they exist only
+    //     when the api side wrote a hyperbot stamp (submit enter/done or the
+    //     fixed-route mark), or when the bundled runtime started (stack
+    //     hyperbot-start). A JiuwenSwarm / source-mode / old log has neither
+    //     and emits no row (same shape as a Linux api-only judgement emitting
+    //     no shell rows).
+    if (pair.hyperbotOnly) {
+      const stackHas = (ev) => session.some((e) => e.domain === "stack" && e.event === ev);
+      const apiHas = (ev) => session.some((e) => e.domain === "api" && e.event === ev);
+      const emit = pair.component === "hyperbot-ready"
+        ? (stackHas("hyperbot-start") || stackHas("hyperbot-ready") || stackHas("hyperbot-skipped"))
+        : (stackHas("hyperbot-start") || stackHas("hyperbot-ready")
+          || apiHas("hyperbot-submit-enter") || apiHas("hyperbot-submit-done")
+          || apiHas("hyperbot-fixed-route-mark"));
+      if (!emit) continue;
+    }
     // Only launch-domain pairs belong to the launch window: api-domain rows
     // are the first-chat measurement, a different window entirely, so the
     // launch window never classifies them.
@@ -876,16 +906,21 @@ function missing(pair, end, from = pair.from, session = null) {
       durationMs: null,
       notApplicable: true,
       missing: opened
-        ? `${from[1]} (${from[0]}) not in log, but wizard-mode-enter is — the wizard opened and no click was recorded: either the user never pressed 「下一步」, or this build predates the ${from[1]} stamp. The row cannot be measured from this log.`
+        ? `${from[1]} (${from[0]}) not in log, but wizard-mode-enter is — the wizard opened and startup never began: this build predates the ${from[1]} stamp (or the launch is parked on the wizard page). The row cannot be measured from this log.`
         : `${from[1]} (${from[0]}) not in log — this launch did not go through the first-run wizard, so the row does not apply`,
     };
   }
+  // [SD-PERF] G1/G3 hyperbotOnly pairs reach this function only on sessions
+  // that carry Hyperbot runtime evidence (componentDurations skips the others),
+  // so the generic "event not in log" below is the honest statement: the
+  // runtime ran and the event never arrived — a hang.
   return {
     component: pair.component,
     durationMs: null,
     missing: `${end} event ${ev[1]} (${ev[0]}) not in log`,
   };
 }
+
 
 // Same domain -> offset difference (domain-local, exact). Cross domain ->
 // wall-clock difference (both lines carry or inherit ISO timestamps).
@@ -976,7 +1011,20 @@ const PAIRS = [
   // hang. That distinction is load-bearing: the smoke's round 1 seeds
   // wizard-state.json with step=done precisely to SKIP the wizard, so without
   // the flag every existing CI run would red on a row that never applied.
-  { component: "wizard-ui-ready", from: ["shell", "wizard-next-click"], to: ["shell", "UI-PAINTED"], toScreen: "setup", wizardOnly: true },
+  // [SD-PERF-③ · 用户口径 B 2026-12-16]
+  // ③ 无用户数据冷启动：「正在准备工作环境」加载页出现 → 「选择一个模型提供方」
+  // 配置页画出 = startupFlow-enter → UI-PAINTED(screen=setup)。
+  // 起点不用 wizard-next-click：main.ts 的 startupFlow() 开头先
+  // `startupFlowEnteredAt ??= Date.now(); SD_PERF("startupFlow-enter")` 紧接
+  // `void showLoading()`，与加载页出现同步；而 wizard-next-click 打在 confirm
+  // handler 顶部，后面还有目录探测/创建才轮到 startupFlow，按用户口径属于
+  // 启动耗时的起点应为加载页。与 ④ ui-ready 同起点，靠 toScreen 区分
+  // setup / ready（两种启动分属两行，各不混报）。
+  // 不再需要 wizardOnly：startupFlow-enter 每次启动都有；有数据启动画的是
+  // ready 屏，由 toScreen 逻辑给出 notApplicable（画错屏），不是 hang。
+  // 保留 wizardOnly=false? 先保留 true 行为：缺 startupFlow-enter 的老日志/夹具
+  // 不能变成 hang；实际启动 startupFlow-enter 一定存在。
+  { component: "wizard-ui-ready", from: ["shell", "startupFlow-enter"], to: ["shell", "UI-PAINTED"], toScreen: "setup", wizardOnly: true },
   // shell-ui is the interface's OWN render cost: loadUi-loadURL -> UI-PAINTED.
   // Both are SD_PERF lines sharing sdPerfT0, so the subtraction is exact (the
   // legacy `loadUi` line is Date.now()-appStartAt — a different origin, and
@@ -1024,6 +1072,18 @@ const PAIRS = [
   // the window — the accounting below names the gaps instead, and this row
   // is the total every gap reconciles against.
   { component: "first-chat-e2e", from: ["api", "run-enqueue-enter"], to: ["api", "first-chat-run-end-mark"] },
+  // [SD-PERF] G1 Hyperbot 内嵌 runtime 就绪段（D1 §4）：stack 已有打点
+  // start-stack.mjs:837/850，此前未进 PAIRS / 预算。hang 线取 160s(win)/100s
+  // 之外（代码超时 win150/其他90，留余量）。只在打包 Hyperbot 会话出现；
+  // JiuwenSwarm 会话没有 hyperbot-* 事件 → 由 hyperbot-skipped 豁免。
+  { component: "hyperbot-ready", from: ["stack", "hyperbot-start"], to: ["stack", "hyperbot-ready"], hyperbotOnly: true },
+  // [SD-PERF] G3 提交 host execution 往返（agent-build 关闭 → 提交返回）。
+  // 此前落在 idle:build->first-byte 匿名 gap 里，慢在哪无可归因。
+  { component: "hyperbot-submit", from: ["api", "hyperbot-submit-enter"], to: ["api", "hyperbot-submit-done"], hyperbotOnly: true },
+  // [SD-PERF] G3 提交返回到首个模型请求到达网关（含事件流连接 / Worker 启动）。
+  // 终点复用网关已有 model-dispatch-enter；fixed 路由不出该段 → 由
+  // hyperbot-fixed-route mark 豁免（G4）。
+  { component: "hyperbot-dispatch", from: ["api", "hyperbot-submit-done"], to: ["api", "model-dispatch-enter"], hyperbotOnly: true },
 ];
 
 /**

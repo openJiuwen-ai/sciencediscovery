@@ -2059,6 +2059,15 @@ const pieces = {};
 for (const name of ["backend", "envs-template", "python", "micromamba"]) {
   pieces[name] = Math.round((await dirSizeMb(join(out, name))) * 10) / 10;
 }
+// [SD-PERF] G10: the embedded Hyperbot runtime (backend/hyperbot) is ALREADY
+// inside the `backend` piece, so it is recorded as its own breakdown entry
+// (like backend is inside the installer) purely so a ballooning runtime shows
+// up by name. It is deliberately NOT added to payloadTotal below — summing
+// both would count the same bytes twice. Only the Hyperbot pack has this
+// directory; a JiuwenSwarm build omits the key rather than writing 0.
+if (includeHyperbot) {
+  pieces.hyperbot = Math.round((await dirSizeMb(join(backendOut, "hyperbot"))) * 10) / 10;
+}
 const mmBuf = readFileSync(join(out, "micromamba", dialect.micromambaName));
 const manifest = {
   repoCommit,
@@ -2089,6 +2098,8 @@ await writeFile(join(out, "version.json"), `${JSON.stringify(manifest, null, 2)}
 
 await rm(deployDir, { recursive: true, force: true });
 say("removed deploy temp dir");
-const payloadTotal = Math.round(Object.values(pieces).reduce((a, b) => a + b, 0) * 10) / 10;
+const payloadTotal = Math.round(
+  Object.entries(pieces).filter(([name]) => name !== "hyperbot").reduce((a, [, v]) => a + v, 0) * 10,
+) / 10;
 say(`done — payload pieces (MB): ${JSON.stringify(pieces)}`);
 say(`payload total: ${payloadTotal} MB — installer size follows after electron-builder`);

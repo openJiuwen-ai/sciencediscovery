@@ -587,10 +587,11 @@ function noUserDataSession(opts) {
   return splitSessions(parsePerfTimeline(noUserDataLines(opts).join("\n")))[0];
 }
 
-test("SD-PERF-③: the no-user-data cold start measures click → model-config page (18s shape)", () => {
+test("SD-PERF-③: the no-user-data cold start measures 「正在准备工作环境」 → model-config page (B 口径 2026-12-16)", () => {
   const rows = durationRows(noUserDataSession());
-  // 29419 - 10936 = 18483ms, which is what the owner's stopwatch read as 18s.
-  assert.equal(rows["wizard-ui-ready"], 18483, "wizard-next-click → UI-PAINTED(screen=setup)");
+  // [用户口径 B] 起点 startupFlow-enter（「正在准备工作环境」加载页出现），
+  // 不再用 wizard-next-click（点「下一步」）。29419 - 10938 = 18481ms。
+  assert.equal(rows["wizard-ui-ready"], 18481, "startupFlow-enter → UI-PAINTED(screen=setup)");
   // And the row a reader compares against the WITH-data figure must NOT
   // report this launch: it painted `setup`, not the workspace.
   assert.equal(rows["ui-ready"], null, "a no-data launch does not report under the with-data row");
@@ -625,10 +626,11 @@ test("SD-PERF-③: the screen label decides which row a launch files under", () 
   // answering its own question. What the label decides is WHICH row files.
   const asSetup = durationRows(noUserDataSession({ screen: "setup" }));
   const asReady = durationRows(noUserDataSession({ screen: "ready" }));
-  assert.equal(asSetup["wizard-ui-ready"], 18483, "click → UI-PAINTED(screen=setup)");
+  assert.equal(asSetup["wizard-ui-ready"], 18481, "startupFlow-enter → UI-PAINTED(screen=setup)");
   assert.equal(asSetup["ui-ready"], null, "nothing filed under the with-data row");
   assert.equal(asReady["wizard-ui-ready"], null, "nothing filed under the no-data row");
-  // 29419 - 10938: fromFlow origin, i.e. excluding the 10506ms wizard dwell.
+  // 29419 - 10938: same startupFlow-enter origin — ③ and ④ share the origin,
+  // the screen label alone decides which row files.
   assert.equal(asReady["ui-ready"], 18481, "the with-data row files this launch instead");
 });
 
@@ -667,28 +669,28 @@ test("SD-PERF-③: a launch that never painted still hangs (the exemption is not
   assert.equal(judged.summary.hang, 2, "two rows, two different launches, both red");
 });
 
-test("SD-PERF-③: the wizard row distinguishes 'no wizard' from 'wizard opened, no click stamp'", () => {
-  // Both shapes leave wizard-next-click absent, and they are different facts.
-  // The archived 2026-12-14 log is the second: the wizard plainly opened
-  // (wizard-mode-enter at 432ms) but the build predates the click stamp.
-  // Calling that "this launch did not go through the first-run wizard" would
-  // be false about a launch that did, and would tell a reader the smoke
-  // never exercised the wizard.
-  const withWizard = judgeSession(noUserDataSession({ click: false }));
-  const row = withWizard.rows.find((r) => r.component === "wizard-ui-ready");
-  assert.equal(row.verdict, "skipped");
-  assert.match(row.note ?? "", /wizard-mode-enter is/, "the wizard DID open — say so");
-  assert.match(row.note ?? "", /predates the wizard-next-click stamp/, "and name the other possible reason");
-  assert.doesNotMatch(row.note ?? "", /did not go through the first-run wizard/, "never claim the wizard was skipped");
+test("SD-PERF-③: the no-data row measures from startupFlow-enter, no click stamp needed (B 口径)", () => {
+  // [用户口径 B 2026-12-16] ③ 起点 = startupFlow-enter（「正在准备工作环境」加载页
+  // 出现），不再依赖 wizard-next-click（点「下一步」）。因此：
+  //   - 日志缺 click 打点照样能测（起点是 startupFlow-enter）；
+  //   - 但有数据启动画的是 ready 屏，由 toScreen 给 notApplicable，不是 ③。
+  const noClick = judgeSession(noUserDataSession({ click: false }));
+  const row = noClick.rows.find((r) => r.component === "wizard-ui-ready");
+  assert.equal(row?.verdict, "ok", "the row no longer depends on the click stamp");
+  assert.equal(row?.durationMs, 18481, "still 29419 - 10938");
 
-  // The genuine no-wizard launch keeps the original sentence.
-  const noWizard = judgeSession(splitSessions(parsePerfTimeline(
-    noUserDataLines({ click: false }).filter((l) => !l.includes("wizard-mode-enter")).join("\n"),
-  ))[0]);
-  const row2 = noWizard.rows.find((r) => r.component === "wizard-ui-ready");
-  assert.equal(row2.verdict, "skipped");
-  assert.match(row2.note ?? "", /did not go through the first-run wizard/);
-  assert.equal(noWizard.summary.hang, 0, "a launch with data is healthy");
+  // A launch that painted the workspace and never a setup screen: ③ is
+  // notApplicable (wrong screen painted), not a hang.
+  const withData = judgeSession(splitSessions(parsePerfTimeline([
+    "2026-12-14T09:53:52.087Z [perf] module-load elapsed=0ms",
+    "2026-12-14T09:53:52.515Z [perf] startupFlow-enter elapsed=432ms",
+    "2026-12-14T09:53:52.700Z [perf] bootstrapPackaged-enter elapsed=615ms provisioning=true",
+    "2026-12-14T09:53:53.658Z [perf] stack-spawned elapsed=1572ms pid=18856",
+    "2026-12-14T09:54:01.482Z [perf] loadUi-loadURL elapsed=9395ms ui=http://127.0.0.1:4310",
+    "2026-12-14T09:54:07.482Z [perf] UI-PAINTED elapsed=15395ms screen=ready",
+  ].join("\n")))[0]);
+  const row2 = withData.rows.find((r) => r.component === "wizard-ui-ready");
+  assert.equal(row2, undefined, "a launch with data drops ③ (notApplicable outside the window)");
 });
 
 test("SD-PERF-③④: only components wholly inside the launch window are judged", () => {
@@ -1675,10 +1677,14 @@ test("the budget header separates measured baselines from design placeholders", 
   // wizard-ui-ready is the third (SD-PERF-③): its `from` is wizard-next-click,
   // an event that did not exist on the 2026-11-24 log at all, and its `to` is
   // the labelled UI-PAINTED. Nothing on that log can produce the pair.
-  const hangOnlyLines = ["ui-ready", "shell-ui", "wizard-ui-ready"];
+  // [SD-PERF] G1/G3 hyperbot rows: hangMs only, no baselineMs (the embedded
+  // runtime postdates the 2026-11-24 log; first real measurement comes with
+  // the Hyperbot pack's own smoke runs — P2 定线, not this batch).
+  const hyperbotLines = ["hyperbot-ready", "hyperbot-submit", "hyperbot-dispatch"];
+  const hangOnlyLines = ["ui-ready", "shell-ui", "wizard-ui-ready", ...hyperbotLines];
   assert.equal(
-    all.length, 24,
-    "24 first-session components: 9 measured + 8 design segments + 1 window + 1 derived app row + 2 later-chat rows + 3 hang-only lines",
+    all.length, 27,
+    "27 first-session components: 9 measured + 8 design segments + 1 window + 1 derived app row + 2 later-chat rows + 3 hang-only launch lines + 3 Hyperbot lines",
   );
   for (const component of all) {
     assert.ok(
@@ -2115,4 +2121,84 @@ test("⑤b: a session whose only later runs were cancelled reports ⑤b not appl
   assert.equal(e2e.durationMs, null);
   assert.match(e2e.missing, /without answering/);
   assert.equal(app.notApplicable, true);
+});
+
+// ---------------------------------------------------------------------------
+// [SD-PERF] G1/G3/G4 Hyperbot rows (2026-12-16)
+
+test("G1/G3: Hyperbot rows exist ONLY when the session proves Hyperbot ran", () => {
+  // A JiuwenSwarm session (the synthetic fixtures) has no hyperbot-* stamp at
+  // all: the three Hyperbot rows must NOT appear in its durations — not even
+  // as notApplicable noise. Old log / source mode / JiuwenSwarm = same shape.
+  const jiuwen = componentDurations(syntheticFirstSession());
+  for (const c of ["hyperbot-ready", "hyperbot-submit", "hyperbot-dispatch"]) {
+    assert.equal(jiuwen.find((r) => r.component === c), undefined, `${c} must not be emitted without Hyperbot evidence`);
+  }
+});
+
+test("G1: a bundled-Hyperbot stack emits hyperbot-ready and we judge the start->ready span", () => {
+  const base = syntheticFirstSession();
+  const at = base[0]!.atMs;
+  const session = [
+    ...base,
+    { domain: "stack", event: "hyperbot-start", atMs: at + 1000, offsetMs: 1000, raw: "[SD-PERF] stack hyperbot-start +1000ms" },
+    { domain: "stack", event: "hyperbot-ready", atMs: at + 9000, offsetMs: 9000, raw: "[SD-PERF] stack hyperbot-ready +9000ms" },
+  ];
+  const row = componentDurations(session).find((r) => r.component === "hyperbot-ready");
+  assert.ok(row, "hyperbot-ready must appear once the stack stamps the runtime");
+  assert.equal(row!.durationMs, 8000);
+  const judged = judgeSession(session).rows.find((r) => r.component === "hyperbot-ready");
+  assert.equal(judged?.verdict, "ok");
+  assert.equal(judged?.budget, 160000);
+});
+
+test("G1: a stack hyperbot-skipped marker skips hyperbot-ready instead of hanging", () => {
+  const base = syntheticFirstSession();
+  const session = [...base, { domain: "stack", event: "hyperbot-skipped", atMs: base[0]!.atMs + 1, offsetMs: 1, raw: "[SD-PERF] stack hyperbot-skipped +1ms feature-off" }];
+  const row = componentDurations(session).find((r) => r.component === "hyperbot-ready");
+  assert.ok(row, "hyperbot-skipped keeps the row so the exemption is visible");
+  assert.equal(row!.durationMs, null);
+  const judged = judgeSession(session).rows.find((r) => r.component === "hyperbot-ready");
+  assert.equal(judged?.verdict, "skipped");
+});
+
+test("G3/G4: gateway mode judges hyperbot-submit and hyperbot-dispatch; fixed mode skips dispatch", () => {
+  // The api pairs search the FIRST CHAT's window (index prefix up to
+  // first-chat-run-end), so the Hyperbot stamps must be spliced INTO that
+  // window, and the fixture's own gateway model lines must be dropped — a
+  // fixed-route session never emits them (their absence is the thing the
+  // fixed-route mark exempts).
+  const base = syntheticFirstSession();
+  const dropModelLines = (s: typeof base) => s.filter((e) => !(
+    e.domain === "api" && /^(model-dispatch|first-byte|recording-done)-/.test(e.event)
+  ));
+  const at = (iso: string) => Date.parse(iso);
+  const stamp = (ev: string, iso: string) => ({
+    domain: "api", event: ev, atMs: at(iso), offsetMs: 0,
+    raw: `${iso} INFO [api] event=sd-perf component=${ev.replace(/-[^-]+$/, "")} phase=${ev.slice(ev.lastIndexOf("-") + 1)} elapsed=0ms`,
+  });
+  const spliceBeforeEnd = (s: typeof base, events: ReturnType<typeof stamp>[]) => {
+    const endIdx = s.findIndex((e) => e.domain === "api" && e.event === "first-chat-run-end-mark");
+    return [...s.slice(0, endIdx), ...events, ...s.slice(endIdx)];
+  };
+
+  const gateway = spliceBeforeEnd(dropModelLines(base), [
+    stamp("hyperbot-submit-enter", "2026-11-24T12:07:58.500Z"),
+    stamp("hyperbot-submit-done", "2026-11-24T12:07:58.900Z"),
+    stamp("model-dispatch-enter", "2026-11-24T12:07:59.400Z"),
+  ]);
+  const gw = componentDurations(gateway);
+  assert.equal(gw.find((r) => r.component === "hyperbot-submit")?.durationMs, 400);
+  assert.equal(gw.find((r) => r.component === "hyperbot-dispatch")?.durationMs, 500);
+
+  const fixed = spliceBeforeEnd(dropModelLines(base), [
+    stamp("hyperbot-fixed-route-mark", "2026-11-24T12:07:56.501Z"),
+    stamp("hyperbot-submit-enter", "2026-11-24T12:07:58.500Z"),
+    stamp("hyperbot-submit-done", "2026-11-24T12:07:58.900Z"),
+  ]);
+  const judged = judgeSession(fixed).rows;
+  assert.equal(judged.find((r) => r.component === "hyperbot-submit")?.verdict, "ok");
+  assert.equal(judged.find((r) => r.component === "hyperbot-dispatch")?.verdict, "skipped");
+  assert.equal(judged.find((r) => r.component === "model-dispatch")?.verdict, "skipped");
+  assert.equal(judged.find((r) => r.component === "first-byte")?.verdict, "skipped");
 });
