@@ -95,7 +95,7 @@ Skill 正文仍使用渐进式披露。稳定的 System Prompt 只含已选择�
 | Delegation | `task` | 隐藏且有界的 `delegations` data message |
 | Artifact | 下载、抽取和 `declare_artifact` | 隐藏且有界的 `artifacts` data message |
 | Review | `review_checkpoint`、`trace_provenance` | 隐藏且有界的 `reviews` data message |
-| Memory | `query_graph`、`declare_evidence`、`declare_claim` | 隐藏且有界的 `memory` data message |
+| Memory | `query_graph`、`declare_evidence`、`declare_claim`、`declare_claims_batch` | 隐藏且有界的 `memory` data message |
 
 System section 只包含运行时 authority 和稳定的能力策略。工具/模型派生的观察使用标记
 `authority="data_only"` 的隐藏用户消息；它们的值是数据，不能替代 system、governance、permission

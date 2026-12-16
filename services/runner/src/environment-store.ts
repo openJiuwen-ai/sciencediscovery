@@ -1848,10 +1848,21 @@ export class EnvironmentStore {
   }
 
   private requiredEnvironment(id: string): Environment {
-    const environment = this.catalog.environments.find((candidate) => candidate.id === id)
-      ?? this.externalEnvironments.find((candidate) => candidate.id === id);
-    if (!environment) throw new Error(`Unknown scientific environment: ${id}`);
-    return environment;
+    const known = [...this.catalog.environments, ...this.externalEnvironments];
+    const environment = known.find((candidate) => candidate.id === id);
+    if (environment) return environment;
+    // Callers often pass the human-readable name shown in a listing, which is
+    // not an addressable id. Say the matching id and that the name is only a
+    // label, then list the ids that can be passed (#2406).
+    const byName = known.find((candidate) => candidate.name === id);
+    const ids = known.map((candidate) => JSON.stringify(candidate.id));
+    throw new Error(
+      `Unknown scientific environment: ${id}.`
+      + (byName ? ` Did you mean id="${byName.id}"? (name is display-only; pass id)` : "")
+      + (ids.length
+        ? ` Available: ${ids.slice(0, 10).join(", ")}${ids.length > 10 ? ", …" : ""}`
+        : " No scientific environments exist yet; create one before using it."),
+    );
   }
 
   private requiredRevision(id: string): EnvironmentRevision {

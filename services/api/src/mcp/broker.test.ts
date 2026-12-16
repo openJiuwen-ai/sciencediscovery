@@ -768,3 +768,94 @@ test("governance broker bounds admission, maps queue guards, and feeds 429s back
   assert.equal(invocation?.error?.code, "RATE_LIMIT_QUEUE_TIMEOUT");
   assert.equal(invocation?.queueWaitMs, 20_000);
 });
+
+test("arxiv get_paper mirrors a paper product so declare_evidence can cite it", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `mcp-graph-getpaper-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const model = await store.createModel({
+    apiToken: "token", baseUrl: "https://models.test/v1", model: "model", name: "Model", vision: false,
+  });
+  const project = await store.createProject("Graph get_paper");
+  const session = await store.createSession(project.id, "arxiv", model.id);
+  await store.updateSession(session.id, { enabledConnectorIds: ["arxiv"] });
+  const { sink, emissions } = recordingSink();
+  const citation = {
+    identifier: "2511.16108v1",
+    identifierType: "arxiv identifier",
+    label: "Arxiv 2511.16108v1: A citable preprint",
+    markdown: "[Arxiv:2511.16108v1](https://arxiv.org/abs/2511.16108v1)",
+    role: "preprint",
+    source: "arxiv",
+    url: "https://arxiv.org/abs/2511.16108v1",
+  };
+  const broker = await brokerWithGateway({
+    dataDir, store, sink,
+    serverId: "biomed", sourceId: "arxiv", toolId: "get_paper",
+    result: {
+      records: [{
+        abstract: "An abstract.",
+        authors: ["A. Author"],
+        citations: [citation],
+        contentScope: "abstract",
+        crossReferences: [],
+        fullTextRetrieved: false,
+        identifier: "2511.16108v1",
+        identifierType: "arxiv identifier",
+        peerReviewStatus: "preprint",
+        primaryCitation: citation,
+        source: "arxiv",
+        structuredData: { published: "2025-11-20T00:00:00Z", updated: "2025-11-21T00:00:00Z" },
+        title: "A citable preprint",
+        url: citation.url,
+        warnings: [],
+        year: "2025",
+      }],
+      retrievedAt: new Date().toISOString(),
+      sourceId: "arxiv",
+      toolId: "get_paper",
+      untrusted: true,
+      warnings: [],
+    } as unknown as McpToolResult,
+  });
+  const request = (toolCallId: string) => ({
+    input: { identifier: "2511.16108" },
+    projectId: project.id,
+    sessionId: session.id,
+    sourceId: "arxiv",
+    toolCallId,
+    toolId: "get_paper",
+    turnId: "turn-get-paper",
+  });
+
+  // Live path: get_paper is in the registry → a Paper product is mirrored (the
+  // pre-#2406 registry had no row, so declare_evidence found no Paper node).
+  const live = await broker.invoke(request("call-getpaper-live"));
+  assert.equal(live.result.records.length, 1);
+  assert.equal(emissions.length, 1, "live path must emit exactly one observeToolCall");
+  const liveEmission = emissions[0]!;
+  assert.equal(liveEmission.toolName, "mcp__arxiv__get_paper");
+  assert.equal(liveEmission.toolType, "search");
+  assert.equal(liveEmission.source, "arxiv");
+  assert.equal(liveEmission.resultCount, 1);
+  assert.equal(liveEmission.products.length, 1);
+  assert.deepEqual(liveEmission.products[0], {
+    productType: "paper",
+    link: "https://arxiv.org/abs/2511.16108v1",
+    title: "A citable preprint",
+    identifier: "2511.16108v1",
+    identifierType: "arxiv identifier",
+    year: "2025",
+    authors: ["A. Author"],
+    abstract: "An abstract.",
+    source: "arxiv",
+  });
+
+  // Cache path: a repeated get_paper still lands the Paper node.
+  const cached = await broker.invoke(request("call-getpaper-cache"));
+  assert.equal(cached.invocation.cache.hit, true);
+  assert.equal(emissions.length, 2, "cache-hit path must emit as well");
+  assert.deepEqual(emissions[1]!.products, liveEmission.products);
+});

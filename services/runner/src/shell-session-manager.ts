@@ -528,6 +528,7 @@ export class ShellSessionManager {
       sandbox: executorSandboxKind(this.config),
       startedAt,
       stderr: response.stderr,
+      ...(shellSession.launch.writableRoots ? { writableRoots: shellSession.launch.writableRoots } : {}),
       stdout: response.stdout,
       workingDirectory: response.cwd,
     };
@@ -596,6 +597,7 @@ export class ShellSessionManager {
       readOnlyWorkspaceRoot,
       skillRoots,
       workspaceBindArgs: workspaceBinds.args,
+      workspaceMount: workspaceBinds.chdir,
       workspaceRoot,
     });
     const commandArguments = [

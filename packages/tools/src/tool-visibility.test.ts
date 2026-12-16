@@ -13,6 +13,7 @@ test("the shared policy defers everyday-on-demand capabilities", () => {
     "request_sandbox_network", "request_direct_execution", "run_direct_shell",
     "check_runner", "wait_for_runner", "materialize_artifact", "artifact_download",
     "workspace_transfer", "subagent_files", "get_file_provenance", "query_graph", "declare_claim",
+    "declare_claims_batch",
     "declare_evidence", "review_checkpoint", "trace_provenance",
     "sync_remote_workspace", "run_npu_job", "mcp_readiness", "mcp_recovered_call",
   ]) {

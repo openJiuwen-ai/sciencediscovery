@@ -591,6 +591,7 @@ export class KernelManager {
       readOnlyWorkspaceRoot,
       skillRoots,
       workspaceBindArgs: workspaceBinds.args,
+      workspaceMount: workspaceBinds.chdir,
       workspaceRoot,
     });
     const commandArguments = [

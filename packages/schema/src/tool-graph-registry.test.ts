@@ -38,6 +38,9 @@ const PAPER_TOOLS = [
   "mcp__europe-pmc__search",
   "mcp__biorxiv__search_preprints",
   "mcp__medrxiv__search_preprints",
+  "mcp__arxiv__get_paper",
+  "mcp__biorxiv__lookup_doi",
+  "mcp__medrxiv__lookup_doi",
 ];
 const WEB_PAGE_TOOLS = [
   "web_search",
@@ -106,7 +109,7 @@ test("unregistered tools return undefined", () => {
 });
 
 test("registry size matches expectation", () => {
-  assert.equal(Object.keys(TOOL_GRAPH_REGISTRY).length, 21);
+  assert.equal(Object.keys(TOOL_GRAPH_REGISTRY).length, 24);
 });
 
 test("every registry key is a string", () => {

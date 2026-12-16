@@ -50,6 +50,7 @@ import type {
   CreateEnvironmentRequest,
   CreateNpuJobRequest,
   DeclareClaimInput,
+  DeclareClaimOk,
   DeclareClaimResult,
   DeclareEvidenceInput,
   DeclareResult,
@@ -125,6 +126,7 @@ export function filterTools<T extends { name: string }>(tools: readonly T[], pol
 }
 
 const MAX_DECLARE_ARTIFACT_PATHS = 50;
+const MAX_DECLARE_CLAIMS_BATCH = 50;
 const SUBAGENT_RESULT_TEXT_LIMIT = 20_000;
 
 const SANDBOX_NETWORK_PURPOSE_ERROR = /network purpose must be 1[–-]100 characters/i;
@@ -184,6 +186,7 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
       } } : {}),
       ...(result.createdFiles !== undefined ? { createdFiles: result.createdFiles } : {}),
       ...(result.modifiedFiles !== undefined ? { modifiedFiles: result.modifiedFiles } : {}),
+      ...(result.writableRoots?.length ? { writable_roots: result.writableRoots } : {}),
       ...(result.networkDeniedHosts?.length ? { networkDeniedHosts: result.networkDeniedHosts } : {}),
       ...(networkPermission ? { networkPermission: {
         state: networkPermission.state,
@@ -258,11 +261,23 @@ function shellExecutionAuditView(execution: AgentShellExecution, modelView: Reco
 }
 
 /** Status and cancellation responses point callers at execution_logs instead
- * of repeatedly copying retained stdout/stderr and the complete Runner record. */
+ * of repeatedly copying retained stdout/stderr and the complete Runner record.
+ * Timing is carried alongside the state so callers can tell how long a finished
+ * command took without re-running it (#2406). */
 function shellExecutionStatusView(execution: AgentShellExecution): Record<string, unknown> {
   const view = shellExecutionModelView(execution);
   const { stdout: _stdout, stderr: _stderr, ...status } = view;
-  return status;
+  const startedAt = execution.startedAt ?? execution.result?.startedAt;
+  const finishedAt = execution.finishedAt ?? execution.result?.finishedAt;
+  const started = startedAt ? Date.parse(startedAt) : Number.NaN;
+  const finished = finishedAt ? Date.parse(finishedAt) : Number.NaN;
+  const durationMs = Number.isFinite(started) && Number.isFinite(finished) ? Math.max(0, finished - started) : undefined;
+  return {
+    ...status,
+    ...(startedAt ? { startedAt } : {}),
+    ...(finishedAt ? { finishedAt } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  };
 }
 
 function workspaceTransferView(transfer: WorkspaceTransfer): Record<string, unknown> {
@@ -1365,7 +1380,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       })),
     });
     const declareArtifact: AgentTool<typeof parameters> = {
-      description: "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' input artifacts. For edits use artifact_id + base_version_id + path; stale bases return ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session name collision returns ARTIFACT_SESSION_CONFLICT: deliberately continue using the returned IDs or set new_artifact=true. ARTIFACT_NAME_COLLISION rejects names differing only by letter case or Unicode spelling, including with new_artifact=true; use the returned existing spelling or continue with artifact_id + base_version_id. Report continuedFrom provenance. Unchanged bytes reuse the latest version unless force_new_version=true for an intentional annotation-only republish. path publishes one file; paths publishes 1-50 and takes priority. Default names preserve workspace-relative directories; batch items ignore top-level name/description. Batch errors are per item; successful declarations persist. Publish every useful output. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST so aliases attach to that version. When platform citations are enabled, missing or unresolved aliases return ARTIFACT_CITATION_REQUIRED or ARTIFACT_CITATION_UNRESOLVED before publication; fix the citation chain and retry. A failed publication preserves the file and pending references. Publication still succeeds, but report references that match neither a successfully read source nor registered evidence are returned as unverified_citations; fix them in a revision or state explicitly that they were not read.",
+      description: "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' input artifacts. For edits use artifact_id + base_version_id + path; stale bases return ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session name collision returns ARTIFACT_SESSION_CONFLICT because the two documents come from different Sessions and may not be the same work or share the same sources: publish a separate Artifact with new_artifact=true first; continue the other Session's chain with artifact_id + base_version_id only when you are deliberately revising that Artifact. ARTIFACT_NAME_COLLISION rejects names differing only by letter case or Unicode spelling, including with new_artifact=true; use the returned existing spelling (or rename the file) first, and continue with artifact_id + base_version_id only when deliberately revising that Artifact. Report continuedFrom provenance. Unchanged bytes reuse the latest version unless force_new_version=true for an intentional annotation-only republish. path publishes one file; paths publishes 1-50 and takes priority. Default names preserve workspace-relative directories; batch items ignore top-level name/description. Batch errors are per item; successful declarations persist. Publish every useful output. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST so aliases attach to that version. When platform citations are enabled, missing or unresolved aliases return ARTIFACT_CITATION_REQUIRED or ARTIFACT_CITATION_UNRESOLVED before publication; fix the citation chain and retry. A failed publication preserves the file and pending references. Publication still succeeds, but report references that match neither a successfully read source nor registered evidence are returned as unverified_citations; fix them in a revision or state explicitly that they were not read.",
       execute: async (_toolCallId, params) => {
         const pathGuidance = 'Use path for one file, paths for an array of file paths, or artifacts: [{path: "relative/file"}] with a nonempty artifacts[].path.';
         let paths = params.paths;
@@ -1911,6 +1926,79 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       parameters: declareClaimParameters,
     };
     tools.push(declareClaim);
+
+    // Same-source numbers: 30 numeric claims from one source cost 30
+    // declare_claim calls. The batch declares 1-50 claims in one call, reusing
+    // the exact same declareClaim callback (so alias bookkeeping, chip_map and
+    // provenance behave identically), returns one entry per claim and keeps
+    // going when a single claim fails (#2406).
+    const claimAliasFormatReminder = `Aliases must be evidence+number for evidence (e.g. [evidence1]) or artifact+number for artifacts (e.g. [artifact1]) or sourcefile+number for uploaded data files (e.g. [sourcefile1]) or dbrecord+number for database records (e.g. [dbrecord1]) — no other format. For database records, the value must be "<source>:<identifier>" (e.g. "uniprot:P38398").`;
+    const declareClaimsBatchParameters = Type.Object({
+      claims: Type.Array(declareClaimParameters, { minItems: 1, maxItems: MAX_DECLARE_CLAIMS_BATCH }),
+    });
+    const declareClaimsBatch: AgentTool<typeof declareClaimsBatchParameters> = {
+      description: `Record 1-50 cited assertions in one call; use this instead of calling declare_claim separately for many numbers that share the same evidence. Each claim entry has the same fields and semantics as declare_claim (content, claim_type, confidence, locator, cites_*_aliases, artifact_id); alias tokens are still evidence+number / artifact+number / sourcefile+number / dbrecord+number. Returns {results, succeeded, failed} with one entry per input claim (index order preserved): a failed claim carries its own code/message/instruction and does not stop the remaining claims, and the top-level instruction lists the alias tokens to write inline for every claim that succeeded.`,
+      execute: async (_toolCallId, params) => {
+        const claims = Array.isArray(params.claims) ? params.claims : [];
+        if (claims.length === 0 || claims.length > MAX_DECLARE_CLAIMS_BATCH) {
+          const details = {
+            status: "error" as const,
+            code: "invalid_tool_arguments",
+            message: `declare_claims_batch requires an array of 1 to ${MAX_DECLARE_CLAIMS_BATCH} claims; received ${claims.length}.`,
+            instruction: `Pass claims as an array of 1 to ${MAX_DECLARE_CLAIMS_BATCH} entries in one call. For more than ${MAX_DECLARE_CLAIMS_BATCH} assertions, split them into another declare_claims_batch call; for a single assertion use declare_claim. Keep the failed input and fix only the invalid call rather than resubmitting it unchanged.`,
+          };
+          return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details, isError: true };
+        }
+        type BatchClaimResult =
+          | { index: number; status: "ok"; claimId: string; chipMap: DeclareClaimOk["chipMap"] }
+          | { index: number; status: "error"; code: string; message: string; instruction?: string };
+        const results: BatchClaimResult[] = [];
+        for (const [index, claim] of claims.entries()) {
+          try {
+            const result = await options.declareClaim!({
+              content: claim.content,
+              claimType: claim.claim_type,
+              confidence: claim.confidence,
+              locator: claim.locator,
+              citesEvidenceAliases: claim.cites_evidence_aliases,
+              citesArtifactAliases: claim.cites_artifact_aliases,
+              ...(claim.cites_source_file_aliases ? { citesSourceFileAliases: claim.cites_source_file_aliases } : {}),
+              ...(claim.cites_dbrecord_aliases ? { citesDbrecordAliases: claim.cites_dbrecord_aliases } : {}),
+              ...(claim.artifact_id ? { artifactId: claim.artifact_id } : {}),
+            });
+            if (result.status === "ok") {
+              results.push({ index, status: "ok", claimId: result.claimId, chipMap: result.chipMap });
+            } else {
+              results.push({
+                index, status: "error", code: result.code, message: result.message,
+                ...(result.instruction ? { instruction: result.instruction } : {}),
+              });
+            }
+          } catch (error) {
+            results.push({
+              index, status: "error", code: "internal_error",
+              message: error instanceof Error && error.message ? error.message : "Claim declaration failed",
+            });
+          }
+        }
+        const succeeded = results.filter((entry) => entry.status === "ok").length;
+        const failed = results.length - succeeded;
+        const tokenLines = results
+          .filter((entry): entry is Extract<BatchClaimResult, { status: "ok" }> => entry.status === "ok")
+          .filter((entry) => Object.keys(entry.chipMap).length > 0)
+          .map((entry) => `claim ${entry.index}: ${Object.keys(entry.chipMap).map((alias) => `[${alias}]`).join(", ")}`);
+        const instruction = tokenLines.length
+          ? `Write these alias tokens inline in the output body now, where each claim is asserted — ${tokenLines.join("; ")}. ${claimAliasFormatReminder}`
+          : undefined;
+        const details = { results, succeeded, failed };
+        const text = JSON.stringify(instruction ? { ...details, instruction } : details);
+        return { content: [{ type: "text", text }], details, ...(succeeded === 0 ? { isError: true } : {}) };
+      },
+      label: "Declare claims batch",
+      name: "declare_claims_batch",
+      parameters: declareClaimsBatchParameters,
+    };
+    tools.push(declareClaimsBatch);
   }
   tools.push(...createSubagentTools(options));
   if (options.reviewCheckpoint) {

@@ -312,6 +312,9 @@ test("memory graph prompt lays out the citation-chain flow in order", () => {
   assert.match(prompt, /artifact\+number for artifacts \(e\.g\. \[artifact1\]\)/i);
   assert.match(prompt, /sourcefile\+number for uploaded data files \(e\.g\. \[sourcefile1\]\)/i);
   assert.match(prompt, /no other formats/i);
+  // Same-source numbers: one declare_claims_batch call declares up to 50 claims.
+  assert.match(prompt, /declare_claims_batch/i);
+  assert.match(prompt, /1-50 claims/i);
   // Provenance chips remain distinct from standard scholarly citations.
   assert.match(prompt, /Academic citations are separate from provenance chips/i);
   assert.match(prompt, /standard marker such as \[1\]/i);

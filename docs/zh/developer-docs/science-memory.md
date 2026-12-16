@@ -241,9 +241,10 @@ reviewer 据返回的 `broken` 派生 `decision`：`broken:false` → `ACCEPT_AN
 | `query_graph` | `{query}` | 本会话图节点子串搜索；最多调一次，仅最终报告前解析要 cite 的节点 id |
 | `declare_evidence` | `{content, source_paper_link, locator, evidence_type, confidence, strength}` | 建 Evidence + `extracts`（Paper→Evidence），返回 `evidence_id` |
 | `declare_claim` | `{content, claim_type, confidence, locator, cites_node_ids[], cites_evidence_aliases{}, cites_artifact_aliases{}, cites_artifact_versions{}, artifact_id?, artifact_version?, task_id?}` | 建 Claim + `supports`（Evidence/Artifact→Claim）+ 可选 produces/stated_in，返回 `chip_map`（alias→{kind,id,label}） |
+| `declare_claims_batch` | `{claims: [declare_claim 输入项，1-50 条]}` | 一次调用记录 1-50 条 claim，逐条返回结果并聚合一条 alias 提示；单条失败不中断其余条目 |
 | `trace_provenance` | `{node_id, target_label?, max_hops?}` | 溯源产物真实性：返回有序上游链 + `broken`/`truncated`/`reason`。reviewer specialist 据此派生 `decision`，无需自己拼链 |
 
-这些工具在 `RunTimeline` 里以 `GRAPH_TOOL_NAMES = {query_graph, declare_evidence, declare_claim}` 归类展示。系统提示同时约束：declare/query 步骤**静默**，绝不向用户叙述。
+这些工具在 `RunTimeline` 里以 `GRAPH_TOOL_NAMES = {query_graph, declare_evidence, declare_claim, declare_claims_batch}` 归类展示。系统提示同时约束：declare/query 步骤**静默**，绝不向用户叙述。
 
 > **`trace_provenance` 的可见性不同于其它三个**：`query_graph`/`declare_*` 在科学记忆功能开启时对所有 workspace 注册；`trace_provenance` 仅在 **reviewer specialist 激活时**（`reviewerSpecialistAvailable(enabled, message)` gating，用户消息含 "reviewer specialist" + 开关开）才注册，主 agent 平时看不到。且其 description 含 RESTRICTED USE 强约束（仅真实性审查时调、禁探索），双重保险防误用——因为 reviewer specialist 当前是"主 agent + gated 工具"模式（非独立 subagent），激活后主 agent 仍可见该工具。
 

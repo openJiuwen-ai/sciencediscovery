@@ -241,9 +241,10 @@ Browser is read-only, all reverse-proxied to the sidecar; feature off (client=nu
 | `query_graph` | `{query}` | Substring search on this Session's graph nodes; called at most once, only before the final report to resolve node ids to cite |
 | `declare_evidence` | `{content, source_paper_link, locator, evidence_type, confidence, strength}` | Creates Evidence + `extracts` (Paper→Evidence), returns `evidence_id` |
 | `declare_claim` | `{content, claim_type, confidence, locator, cites_node_ids[], cites_evidence_aliases{}, cites_artifact_aliases{}, cites_artifact_versions{}, artifact_id?, artifact_version?, task_id?}` | Creates Claim + `supports` (Evidence/Artifact→Claim) + optional produces/stated_in, returns `chip_map` (alias→{kind,id,label}) |
+| `declare_claims_batch` | `{claims: [declare_claim input, 1-50 items]}` | Records 1-50 claims in one call with per-claim results and one aggregated alias reminder; a failed claim does not stop the rest |
 | `trace_provenance` | `{node_id, target_label?, max_hops?}` | Traces artifact provenance: returns an ordered upstream chain + `broken`/`truncated`/`reason`. The reviewer specialist derives `decision` from it, no need to assemble the chain itself |
 
-These tools are grouped in `RunTimeline` under `GRAPH_TOOL_NAMES = {query_graph, declare_evidence, declare_claim}`. The system prompt also constrains: declare/query steps are **silent**, never narrated to the user.
+These tools are grouped in `RunTimeline` under `GRAPH_TOOL_NAMES = {query_graph, declare_evidence, declare_claim, declare_claims_batch}`. The system prompt also constrains: declare/query steps are **silent**, never narrated to the user.
 
 > **`trace_provenance` is visible differently from the other three**: `query_graph`/`declare_*` are registered for all workspaces when ScienceMemory is enabled; `trace_provenance` is registered only when the **reviewer specialist is active** (`reviewerSpecialistAvailable(enabled, message)` gating: the user message contains "reviewer specialist" + the toggle is on), invisible to the main agent otherwise. Its description also carries a RESTRICTED USE constraint (only for provenance review, no exploration) — double insurance against misuse, because the reviewer specialist is currently a "main agent + gated tool" model (not a separate subagent), so after activation the main agent can still see the tool.
 

@@ -41,6 +41,7 @@ export const DEFERRED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "query_graph",
   "declare_evidence",
   "declare_claim",
+  "declare_claims_batch",
   "review_checkpoint",
   "trace_provenance",
   // Remote workspace sync, NPU jobs and MCP recovery helpers

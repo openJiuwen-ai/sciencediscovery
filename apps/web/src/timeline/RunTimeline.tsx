@@ -50,7 +50,7 @@ import type { ApiClient } from "../api.js";
 // graph and record claims/evidence while composing the report, but they are
 // not work the user asked to see. Hide their tool cards so the timeline shows
 // the report-writing work, not the graph plumbing behind it.
-const GRAPH_TOOL_NAMES = new Set(["query_graph", "declare_evidence", "declare_claim"]);
+const GRAPH_TOOL_NAMES = new Set(["query_graph", "declare_evidence", "declare_claim", "declare_claims_batch"]);
 
 function isGraphToolTrace(trace: ToolTrace): boolean {
   return GRAPH_TOOL_NAMES.has(trace.name);

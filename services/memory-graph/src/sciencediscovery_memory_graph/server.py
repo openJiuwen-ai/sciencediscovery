@@ -65,6 +65,7 @@ from .backend import handle
 from .persistence import (
     DELETABLE_NODE_TYPE_KEYS,
     _normalize_link,
+    arxiv_page_id,
     declare_claim,
     declare_evidence,
     delete_node_graph,
@@ -848,18 +849,61 @@ def trace_provenance(req: TraceProvenanceRequest) -> dict[str, Any]:
 # HTTPException with the {code, message} envelope; the Node client's
 # postJsonWithBody parses it.
 
-def _node_exists(label: str, id_field: str, value: str) -> bool:
-    """Cheap existence probe before a declare Cypher runs."""
+def _node_exists(label: str, id_field: str, value: str, session_id: str | None = None) -> bool:
+    """Cheap existence probe before a declare Cypher runs.
+
+    When ``session_id`` is given the probe is scoped to that Session as well,
+    so it asks the same question as the write that follows: declare_evidence
+    matches ``(p:Paper {session_id, link})`` and a Paper mirrored in another
+    Session must not let the probe pass while the write matches no row (which
+    returned a phantom evidence_id without an Evidence node — review F2).
+    """
     driver = handle()
     if not driver.is_reachable():
         return False
     with driver.session() as session:
-        result = session.run(
-            f"MATCH (n:{label} {{{id_field}: $value}}) RETURN count(n) AS c",
-            value=value,
-        )
+        if session_id is None:
+            result = session.run(
+                f"MATCH (n:{label} {{{id_field}: $value}}) RETURN count(n) AS c",
+                value=value,
+            )
+        else:
+            result = session.run(
+                f"MATCH (n:{label} {{{id_field}: $value, session_id: $sid}}) RETURN count(n) AS c",
+                value=value, sid=session_id,
+            )
         rec = result.single()
         return bool(rec and rec["c"])
+
+
+def _find_webpage_for_paper(session_id: str, paper_link: str) -> str | None:
+    """Return a WebPage of this session that is a page of the same arXiv paper.
+
+    A literature lookup mirrors a Paper node, while fetching the paper's
+    landing/html/pdf URL only lands a WebPage. When declare_evidence cannot
+    find the Paper, a WebPage for the same paper explains the confusion (#2406).
+    Only arxiv.org pages are matched (``arxiv_page_id``), so unrelated pages
+    that merely live under the same host are not reported.
+    """
+    paper_id = arxiv_page_id(paper_link)
+    if not paper_id:
+        return None
+    driver = handle()
+    if not driver.is_reachable():
+        return None
+    with driver.session() as session:
+        result = session.run(
+            "MATCH (w:WebPage {session_id: $sid}) "
+            "WHERE toLower(coalesce(w.url, '')) CONTAINS $pid "
+            "OR toLower(coalesce(w.identifier, '')) CONTAINS $pid "
+            "RETURN w.url AS url, w.identifier AS identifier",
+            sid=session_id, pid=paper_id,
+        )
+        for rec in result:
+            for value in (rec["url"], rec["identifier"]):
+                if value and arxiv_page_id(str(value)) == paper_id:
+                    return str(rec["url"] or rec["identifier"])
+    return None
 
 
 def _artifact_version_exists(artifact_id: str, version: int) -> bool:
@@ -1126,10 +1170,39 @@ def persist_evidence(req: DeclareEvidenceRequest) -> dict[str, Any]:
             )
     else:
         # Paper branch: validate the Paper exists before creating an orphan
-        # Evidence (legacy behavior, unchanged).
+        # Evidence (legacy behavior, unchanged), but say why a missing Paper
+        # may still look present in the graph (#2406): a fetched arxiv html/pdf
+        # page is a WebPage node, which cannot be an Evidence source. Point at
+        # the literature tool that lands the Paper node instead of leaving the
+        # caller with a bare "no Paper with that link".
         link = _normalize_link(req.source_paper_link or "")
-        if not link or not _node_exists("Paper", "link", link):
-            _error("source_paper_not_found", 422, "no Paper with that link")
+        if not link or not _node_exists("Paper", "link", link, session_id=req.session_id):
+            webpage = _find_webpage_for_paper(req.session_id, link) if link else None
+            if webpage is not None:
+                _error(
+                    "source_paper_not_found", 422,
+                    f"no Paper with that link in this session — found WebPage "
+                    f"{webpage} for the same paper. A WebPage cannot be an "
+                    "Evidence source: reading a page does not create the Paper "
+                    "node that declare_evidence(source_paper_link=...) matches.",
+                    "WebPage nodes cannot be Evidence sources. The paper is in "
+                    "the graph only as a fetched page; fetch its literature "
+                    "record first with mcp__arxiv__get_paper (or the matching "
+                    "source's lookup_doi/search), then call declare_evidence "
+                    "with source_paper_link set to the paper's abs URL. If you "
+                    "mean the fetched page's own text, pass source_webpage_link "
+                    "instead.",
+                )
+            _error(
+                "source_paper_not_found", 422,
+                f"no Paper with that link in this session: {link or 'empty link'}",
+                "Paper nodes come from literature tools: retrieve the paper "
+                "with mcp__arxiv__get_paper (or the matching source's "
+                "lookup_doi/search) and pass the link its record carries; use "
+                "query_graph to find the Paper node's link in this session, or "
+                "declare Evidence from a PDF (source_file_id) or a fetched "
+                "WebPage (source_webpage_link) instead.",
+            )
     evidence_id = str(uuid4())
     try:
         declare_evidence(

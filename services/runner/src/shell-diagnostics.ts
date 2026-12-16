@@ -2,6 +2,20 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 import type { SandboxKind, ShellExecutionDiagnostic } from "@sciencediscovery/schema";
+import { isAbsolute, resolve } from "node:path";
+
+/**
+ * What the diagnostic knows about the command that failed. Optional so callers
+ * without the command line (older executions, unit tests) still get the
+ * command-not-found and Operation-not-permitted conclusions; the curl write
+ * diagnosis needs it to see whether a file target was actually outside the
+ * writable roots (review F3).
+ */
+export interface ShellFailureContext {
+  command?: string;
+  cwd?: string;
+  writableRoots?: string[];
+}
 
 /**
  * The Xcode command line tool shims (`/usr/bin/python3`, `git`, `make`,
@@ -175,10 +189,253 @@ function sandboxWriteDenied(
   // cannot write its own output file has a script problem, not a sandbox one.
   // A successful command that logged a denial is likewise not explained by it.
   if (!path || exitCode === 0 || (sandbox !== "seatbelt" && sandbox !== "bubblewrap")) return undefined;
+  const example = `./${path.split("/").pop() || "output"}`;
   return {
     code: "SANDBOX_WRITE_DENIED",
     path,
-    instruction: `The sandbox allows writes only inside the workspace and its private temp directory, and "${path}" is outside both. Write the result under the workspace (${sandbox === "seatbelt" ? "the directory the shell already starts in" : "the agent sees it as /workspace"}) instead of a system location, and do not retry the same command unchanged.`,
+    instruction: `The sandbox allows writes only inside the workspace and its private temp directory, and "${path}" is outside both. Write the result under the workspace (${sandbox === "seatbelt" ? "the directory the shell already starts in" : "the agent sees it as /workspace"}) instead of a system location, for example ${example} (a relative path resolves inside the workspace), and do not retry the same command unchanged.`,
+  };
+}
+
+/**
+ * Split a command line into simple shell words, honouring single and double
+ * quotes and stopping a curl invocation at a pipeline or command separator.
+ * This is only used to find curl's output option, so it does not need to be a
+ * full shell parser; an unparseable piece simply stays in the word.
+ */
+function shellWords(command: string): string[] {
+  const words: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | undefined;
+  const push = (): void => {
+    if (current.length > 0) {
+      words.push(current);
+      current = "";
+    }
+  };
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index]!;
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined;
+      else if (char === "\\" && quote === '"' && index + 1 < command.length) current += command[++index];
+      else current += char;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    if (char === "\\" && index + 1 < command.length) {
+      current += command[++index];
+      continue;
+    }
+    if (char === "\n") {
+      push();
+      words.push("\n");
+      continue;
+    }
+    if (/[\s;|&]/u.test(char)) {
+      push();
+      if (char === ";" || char === "|" || char === "&") words.push(char);
+      continue;
+    }
+    current += char;
+  }
+  push();
+  return words;
+}
+
+interface CurlOutput {
+  /** The destination as written (absolute, relative or unresolved). */
+  target?: string;
+  /** True when the target mentions a shell expansion we cannot resolve here. */
+  unresolved: boolean;
+  /** True when curl wrote to stdout / a pipe rather than a file. */
+  stdout: boolean;
+  /** True when the command contains more than one curl invocation. */
+  multipleCurls: boolean;
+}
+
+/**
+ * Split a word list into simple command segments. `shellWords` emits the
+ * separators `;`, `|`, `&` and `\n` as their own words; `&&` and `||` appear as
+ * two adjacent separators, and the empty segment between them is dropped.
+ */
+function commandSegments(words: string[]): string[][] {
+  const segments: string[][] = [];
+  let segment: string[] = [];
+  for (const word of words) {
+    if (word === ";" || word === "|" || word === "&" || word === "\n") {
+      if (segment.length > 0) segments.push(segment);
+      segment = [];
+      continue;
+    }
+    segment.push(word);
+  }
+  if (segment.length > 0) segments.push(segment);
+  return segments;
+}
+
+function isCurlInvocation(segment: string[]): boolean {
+  const first = segment[0];
+  if (first === undefined) return false;
+  return (first.split("/").pop() ?? first) === "curl";
+}
+
+/**
+ * Find where the curl invocation in a command writes its body:
+ * `-o`/`--output`, `-O` with `--output-dir`, or stdout when neither is present
+ * (a pipe such as `curl ... | head`).
+ *
+ * Only the failing curl's own segment can tell us the destination, so the
+ * command is split into segments first and more than one curl invocation is
+ * reported as unknown rather than pinned to the first one (review F6). All
+ * arguments of that segment are scanned before the destination is resolved, so
+ * `-O --output-dir` works in any option order, including after the URL.
+ */
+function curlOutput(command: string, cwd: string | undefined): CurlOutput | undefined {
+  const invocations = commandSegments(shellWords(command)).filter(isCurlInvocation);
+  const invocation = invocations[0];
+  if (invocation === undefined) return undefined;
+  if (invocations.length > 1) return { unresolved: true, stdout: false, multipleCurls: true };
+  // The first word is curl itself.
+  let output: string | undefined;
+  let remoteName = false;
+  let outputDir: string | undefined;
+  let stdout = true;
+  const urls: string[] = [];
+  const urlPattern = /^(?:https?|ftp|file):\/\//iu;
+  for (let index = 1; index < invocation.length; index += 1) {
+    const word = invocation[index]!;
+    if (word === "-o" || word === "--output") {
+      output = invocation[index + 1];
+      stdout = false;
+      index += 1;
+      continue;
+    }
+    if (word.startsWith("--output=")) {
+      output = word.slice("--output=".length);
+      stdout = false;
+      continue;
+    }
+    if (word === "-O" || word === "--remote-name") {
+      remoteName = true;
+      stdout = false;
+      continue;
+    }
+    if (word === "--output-dir") {
+      outputDir = invocation[index + 1];
+      index += 1;
+      continue;
+    }
+    if (word.startsWith("--output-dir=")) {
+      outputDir = word.slice("--output-dir=".length);
+      continue;
+    }
+    if (word.startsWith("-") && !word.startsWith("--") && word.length > 1) {
+      // Combined short flags such as `-sSo file`: the option letter that takes
+      // an argument may be last (next word) or followed by the value in-word.
+      for (let letterIndex = 1; letterIndex < word.length; letterIndex += 1) {
+        const letter = word[letterIndex];
+        if (letter === "o") {
+          stdout = false;
+          const rest = word.slice(letterIndex + 1);
+          if (rest.length > 0) output = rest;
+          else {
+            output = invocation[index + 1];
+            index += 1;
+          }
+          break;
+        }
+        if (letter === "O") {
+          remoteName = true;
+          stdout = false;
+        }
+      }
+      continue;
+    }
+    if (urlPattern.test(word)) urls.push(word);
+  }
+  if (stdout) return { unresolved: false, stdout: true, multipleCurls: false };
+  if (output === undefined) {
+    if (!remoteName) return { unresolved: true, stdout: false, multipleCurls: false };
+    // `-O` without --output-dir writes the URL's basename into cwd.
+    if (outputDir === undefined) return { target: cwd, unresolved: false, stdout: false, multipleCurls: false };
+    // With several URLs the failing download's file name is unknown.
+    if (urls.length !== 1) return { unresolved: true, stdout: false, multipleCurls: false };
+    const base = urls[0]!.split("/").filter(Boolean).pop() ?? "";
+    output = base.length > 0 ? `${outputDir.replace(/\/+$/u, "")}/${base}` : outputDir;
+  } else if (outputDir !== undefined && outputDir.length > 0 && !isAbsolute(output) && !/[$`~]/u.test(output)) {
+    // `--output-dir` also applies to a relative `-o` file name.
+    output = `${outputDir.replace(/\/+$/u, "")}/${output}`;
+  }
+  return { target: output, unresolved: /[$`~]/u.test(output), stdout: false, multipleCurls: false };
+}
+
+function isInsideWritableRoot(target: string, cwd: string | undefined, roots: string[]): boolean | undefined {
+  if (cwd === undefined) return undefined;
+  const absolute = isAbsolute(target) ? resolve(target) : resolve(cwd, target);
+  let known = false;
+  for (const root of roots) {
+    const normalizedRoot = resolve(root);
+    known = true;
+    if (absolute === normalizedRoot || absolute.startsWith(`${normalizedRoot}/`) || absolute.startsWith(`${normalizedRoot}\\`)) {
+      return true;
+    }
+  }
+  return known ? false : undefined;
+}
+
+/**
+ * curl reports a refused output write as transfer/exit code 56 (or 23, its
+ * write-error code) with the same wording as a network failure. Inside a
+ * sandbox that refused the destination path, say which failure it was and
+ * point the output at the workspace (#2406).
+ *
+ * Only a file destination outside the sandbox's writable roots is a sandbox
+ * denial. A pipe reader closing early (`curl ... | head`), a target inside the
+ * workspace, a directory in the way or a full disk produce the same curl
+ * wording, so those get the general local-write diagnosis instead (review F3).
+ */
+function sandboxCurlWriteDenied(
+  exitCode: number,
+  stderr: string,
+  sandbox: SandboxKind | undefined,
+  context?: ShellFailureContext,
+): ShellExecutionDiagnostic | undefined {
+  if (exitCode !== 56 && exitCode !== 23) return undefined;
+  if (!/curl: \((?:23|56)\) (?:Failure writing output to destination|Failed writing body|client returned ERROR on write)/u.test(stderr)) return undefined;
+  const location = sandbox === "seatbelt"
+    ? "the directory the shell already starts in"
+    : "the agent sees it as /workspace";
+  const localWrite = (detail: string): ShellExecutionDiagnostic => ({
+    code: "CURL_WRITE_FAILED",
+    instruction: `curl could not write its output (${detail}). This is a local write failure in the command, not a sandbox path denial: the download itself may have succeeded, and the cause is usually a closed pipe or a destination that is a directory, read-only or full. Write the output to a file under the workspace (${location}), for example curl -o ./download.out <url>, and check the destination before retrying.`,
+  });
+  if (sandbox !== "seatbelt" && sandbox !== "bubblewrap") return undefined;
+  const output = context?.command === undefined ? undefined : curlOutput(context.command, context.cwd);
+  if (output === undefined || output.stdout) {
+    return localWrite("standard output had no file target, for example a pipe reader closed early");
+  }
+  if (output.multipleCurls) {
+    return localWrite("the command contains more than one curl invocation, so the failing download's destination is not confirmed as a sandbox path denial");
+  }
+  if (output.unresolved || output.target === undefined) {
+    return localWrite("the destination uses a shell expansion whose path could not be checked, so it is not confirmed as a sandbox path denial");
+  }
+  const inside = context?.writableRoots === undefined || context?.cwd === undefined
+    ? undefined
+    : isInsideWritableRoot(output.target, context.cwd, context.writableRoots);
+  if (inside === undefined) {
+    return localWrite("the destination could not be resolved against the sandbox's writable roots, so it is not confirmed as a sandbox path denial");
+  }
+  if (inside) {
+    return localWrite(`"${output.target}" is inside the sandbox's writable roots`);
+  }
+  return {
+    code: "SANDBOX_WRITE_DENIED",
+    path: output.target,
+    instruction: `curl could not write its output because the sandbox refused the destination path. This is a sandbox write denial, not a network failure: the download itself may have succeeded. Write the output under the workspace (${location}), for example curl -o ./download.out <url>, instead of a system location such as /tmp, and do not retry the same command unchanged.`,
   };
 }
 
@@ -190,6 +447,9 @@ export function shellFailureDiagnostic(
   exitCode: number,
   stderr: string,
   sandbox?: SandboxKind,
+  context?: ShellFailureContext,
 ): ShellExecutionDiagnostic | undefined {
-  return commandNotFound(exitCode, stderr, sandbox) ?? sandboxWriteDenied(exitCode, stderr, sandbox);
+  return commandNotFound(exitCode, stderr, sandbox)
+    ?? sandboxWriteDenied(exitCode, stderr, sandbox)
+    ?? sandboxCurlWriteDenied(exitCode, stderr, sandbox, context);
 }

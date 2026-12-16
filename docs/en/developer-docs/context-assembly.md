@@ -108,7 +108,7 @@ tool calls and their matching tool results before compaction.
 | Delegation | `task` | hidden bounded `delegations` data message |
 | Artifact | download, extraction, and `declare_artifact` | hidden bounded `artifacts` data message |
 | Review | `review_checkpoint`, `trace_provenance` | hidden bounded `reviews` data message |
-| Memory | `query_graph`, `declare_evidence`, `declare_claim` | hidden bounded `memory` data message |
+| Memory | `query_graph`, `declare_evidence`, `declare_claim`, `declare_claims_batch` | hidden bounded `memory` data message |
 
 System sections contain only runtime authority and stable capability policy.
 Tool/model-derived observations use hidden user messages marked

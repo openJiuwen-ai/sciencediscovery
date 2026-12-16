@@ -3970,6 +3970,15 @@ test("a new Session cannot silently continue another Session's Artifact chain by
       assert.match(error.message, /base_version_id/);
       assert.doesNotMatch(error.message, /base_version_id=""/, "an empty base cannot satisfy the tool schema");
       assert.match(error.message, /new_artifact=true/);
+      // #2406 D5: the two documents come from different Sessions and are not
+      // necessarily the same source, so publishing a new Artifact comes FIRST
+      // and continuing the other Session's chain is only the deliberate
+      // revision answer.
+      assert.match(error.message, /different Sessions?/i, "names the Session boundary");
+      assert.match(error.message, /(?:not necessarily|may not be) the same (?:source|work)|different source/i, "says the documents may come from different sources");
+      const newArtifactIndex = error.message.indexOf("new_artifact=true");
+      const baseIndex = error.message.indexOf("base_version_id=");
+      assert.ok(newArtifactIndex > -1 && baseIndex > newArtifactIndex, "new_artifact=true is recommended before base_version_id");
       return true;
     },
   );
@@ -4069,6 +4078,13 @@ test("a case-only Artifact name is refused instead of aliasing one workspace pat
       assert.match(error.message, new RegExp(existing.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
       assert.match(error.message, /artifact_id/);
       assert.match(error.message, /base_version_id/);
+      // #2406 D5: the usable spelling (or a rename) is the primary answer;
+      // continuing the existing Artifact is only the deliberate revision path.
+      const spellingIndex = error.message.indexOf(`Use the existing spelling ${JSON.stringify(existing.name)}`);
+      const continueIndex = error.message.indexOf("artifact_id");
+      assert.ok(spellingIndex > -1, "names the existing spelling to use");
+      assert.ok(continueIndex > spellingIndex, "continue advice follows the existing-spelling advice");
+      assert.match(error.message, /only (?:when|for|if)[^.]*revis/i, "continue is framed as the deliberate revision choice");
       return true;
     });
   };
