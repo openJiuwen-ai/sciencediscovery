@@ -493,6 +493,41 @@ test("a partial import that also left a package switched off still offers the en
   } finally { dismissGitSkillImportJob(); }
 });
 
+test("a Hyperbot import whose package stays unsupported is explained without a retry", async () => {
+  stored.set(GIT_SKILL_IMPORT_JOB_KEY, "job-unsupported");
+  const finished: GitSkillImportJob = {
+    done: 1,
+    failures: [],
+    id: "job-unsupported",
+    imported: [{ created: true, id: "bad-header" }],
+    startedAt: "2026-11-20T00:00:00.000Z",
+    status: "done",
+    total: 1,
+  };
+  const stub = new StubClient()
+    .reply(finished)
+    .reply({ backend: "hyperbot", skills: [] })
+    .fail(new ApiRequestError("Skill not found: bad-header", 404))
+    .reply([skill])
+    .reply({ backend: "hyperbot", skills: [] });
+  try {
+    await resumeGitSkillImport(stub.asClient());
+    const view = await mount(stub.asClient());
+    const markup = text(view);
+    assert.ok(markup.includes(TEXT.settings.skills.hyperbotUnsupported),
+      "the unsupported package is not explained");
+    assert.ok(markup.includes(TEXT.settings.skills.backgroundImportEnableFailed(1, 1)),
+      "the enable failure notice is missing");
+    assert.equal(
+      view.root.findAllByType("button")
+        .some((node) => node.children.includes(TEXT.settings.skills.toastRetry)),
+      false,
+      "an unsupported package must not offer a retry that cannot succeed",
+    );
+    await act(async () => { view.unmount(); });
+  } finally { dismissGitSkillImportJob(); }
+});
+
 test("Hyperbot lists its staged skills with working switches and marks unlisted packages", async () => {
   const staged = {
     ...skill, id: "evolve-design", name: "evolve-design", description: "Evolve a design.", source: "built-in" as const,

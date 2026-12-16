@@ -634,9 +634,13 @@ export function SkillsSettings({ client, onConfirm }: Props) {
         message: TEXT.settings.skills.backgroundImportEnableFailed(target.imported.length, problem.count),
         detail: problem.message,
         onClose: () => dismissGitSkillImportJob(),
-        onRetry: () => {
-          void retryEnableCreatedSkills(client, target).then(() => loaded.reload());
-        },
+        ...(problem.retryable
+          ? {
+            onRetry: () => {
+              void retryEnableCreatedSkills(client, target).then(() => loaded.reload());
+            },
+          }
+          : {}),
       });
     };
     if (job.status === "queued" || job.status === "running") {
