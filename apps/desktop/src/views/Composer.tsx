@@ -38,7 +38,7 @@ import {
   type LocalContextEntry,
 } from "../app/local-context.js";
 import type { ComposerDraft } from "../app/draft-store.js";
-import { appendToDraft } from "../app/ink-strokes.js";
+import { appendToDraft, dropWhenAttached } from "../app/ink-strokes.js";
 import { commitsOnEnter } from "../app/ime-enter.js";
 import type { LandingCategory, LandingSeed } from "../app/landing.js";
 import { skillChoices, skillDraft, skillMark, slashQuery } from "../app/slash.js";
@@ -228,7 +228,8 @@ interface Props {
    *  restore only the ones that are its to restore (F41). */
   onSeedRefused?: (seed: { command?: string; origin?: "queue-recall"; text: string }) => void;
   onStop: () => void;
-  onUpload: (files: File[]) => void;
+  /** May answer whether the files landed; the sketchpad's drawing is kept until its image has. */
+  onUpload: (files: File[]) => void | Promise<boolean | void>;
   /** Shown in the landing strip, beside the folder. Absent when the next
    *  conversation goes into no Project: the strip then shows the picker's
    *  invitation in place of a name. */
@@ -1965,7 +1966,7 @@ export function Composer({
             // the sentence must land at the caret. Only an image alone (no
             // plain text) loses its default, which would insert nothing.
             if ((event.clipboardData?.getData("text/plain") ?? "") === "") event.preventDefault();
-            onUpload(files);
+            void onUpload(files);
           }}
           onScroll={(event) => {
             // The token is out of flow, so it does not scroll with the text on
@@ -2135,7 +2136,7 @@ export function Composer({
             // fires a change event: the input's value would otherwise be
             // unchanged and the browser would swallow the second selection.
             event.target.value = "";
-            if (chosen.length > 0) onUpload(chosen);
+            if (chosen.length > 0) void onUpload(chosen);
           }}
           ref={picker}
           type="file"
@@ -2231,10 +2232,15 @@ export function Composer({
         onClose={() => setSketch(undefined)}
         onInsert={(inserted, drawing) => {
           setText((draft) => appendToDraft(draft, inserted));
-          if (drawing) onUpload([drawing]);
-          if (!sketch.image) setSketchStrokes([]);
           setSketch(undefined);
           area.current?.focus();
+          if (sketch.image) return;
+          // The drawing is dropped once its image is attached. An upload that is
+          // refused or fails leaves it on the pad, to be inserted again.
+          const drawn = sketchStrokes;
+          const drop = () => setSketchStrokes((current) => (current === drawn ? [] : current));
+          if (drawing) dropWhenAttached(onUpload([drawing]), drop);
+          else drop();
         }}
         onStrokes={setSketchStrokes}
         {...(selectedModelId ? { selectedModelId } : {})}
