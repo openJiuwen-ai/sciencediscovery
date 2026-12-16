@@ -402,8 +402,12 @@ chmod 0755 "$output/provisioner/micromamba"
 
 # -a keeps the executable bits and the pnpm store symlinks intact.
 cp -a "$shared_dir/app" "$output/app"
+# The API statically imports the shared frontmatter helper; every backend
+# payload needs it even when Hyperbot itself is not packaged.
+mkdir -p "$output/app/config/hyperbot"
+cp -a config/hyperbot/skill-frontmatter.mjs "$output/app/config/hyperbot/"
 if [[ "$backend" == hyperbot ]]; then
-  cp -a config/hyperbot "$output/app/config/"
+  cp -a config/hyperbot/. "$output/app/config/hyperbot/"
   # Hyperbot headless must be built on the target architecture: the bundler
   # runs the target Node to install and deploy the server workspace.
   host_machine="$(uname -m)"
@@ -429,6 +433,11 @@ fi
 prune_escaping_symlinks "$output/app"
 prune_pnpm_build_metadata "$output/app"
 link_duplicate_runner_binaries "$output/app"
+# The API loads its module graph before listening; fail the build when a
+# static relative import points at a file this payload did not stage.
+node "$repository_root/scripts/lib/payload-relative-imports.mjs" \
+  "$output/app/services/api/dist" "$output/app"
+echo "API dist relative imports resolve inside the payload" >&2
 
 # The gateway's dependency tree is not embedded. The payload instead carries
 # the inputs the first-launch bootstrap needs: the hash-locked requirements

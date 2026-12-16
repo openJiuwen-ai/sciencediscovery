@@ -44,6 +44,7 @@ async function stage(t: TestContext) {
     copyFile(repositoryPath("application/scripts/assemble-backend.mjs"), script),
     cp(repositoryPath("application/scripts/lib"), join(scripts, "lib"), { recursive: true }),
     copyFile(repositoryPath("scripts/lib/stack-platform.mjs"), join(root, "scripts", "lib", "stack-platform.mjs")),
+    copyFile(repositoryPath("scripts/lib/payload-relative-imports.mjs"), join(root, "scripts", "lib", "payload-relative-imports.mjs")),
   ]);
   const data = join(root, "staged data");
   const out = join(root, "payload");
