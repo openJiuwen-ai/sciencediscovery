@@ -156,6 +156,25 @@ test("assemble, spec and PYZ probe consume the shared list, not a second hardcod
     "the spec must not sweep a hardcoded package tuple");
 });
 
+// The handwriting reader's worker loads its library by name at run time, so
+// PyInstaller's analysis never sees it: only an explicit collection carries it
+// into the frozen runtime, and without one a packaged build reports reading as
+// not installed.
+test("sd-services.spec collects the handwriting reader's library and what it imports", () => {
+  const spec = readFileSync(join(FREEZE_DIR, "sd-services.spec"), "utf8");
+  const sweep = /for pkg in \(([^)]*)\):\s*\n\s*d, b, h = collect_all\(pkg\)/g;
+  const collected = [...spec.matchAll(sweep)].flatMap((match) => [...match[1]!.matchAll(/"([^"]+)"/g)].map((name) => name[1]));
+  for (const name of ["stevin_ink", "aiohttp", "PIL"]) {
+    assert.ok(collected.includes(name), `${name} must be collected with collect_all`);
+  }
+  assert.match(spec, /copy_metadata\("stevin-ink", recursive=True\)/);
+  const worker = readFileSync(join(REPO, "services", "gateway", "src", "sciencediscovery_gateway", "ink_read.py"), "utf8");
+  assert.match(worker, /importlib\.import_module\("stevin_ink"\)/,
+    "the worker still loads the library by name; if it imports it statically, this collection can go");
+  const plan = readFileSync(join(HERE, "..", "scripts", "verify", "run_verify.py"), "utf8");
+  assert.match(plan, /"verify_gateway_ink_reader": "services"/, "the probe that imports the library runs with the services tree");
+});
+
 // The spec's selection guard is pure Python (stdlib only), so exercise it with
 // the interpreter available here; no PyInstaller or Windows build is involved.
 const PYTHON = ["python3", "python"].find((candidate) => {

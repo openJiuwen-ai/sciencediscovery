@@ -10,7 +10,9 @@ pattern instead:
     the tree hook written below, same as the jw spec's)
   - entries (the REAL spawn contract, from start-stack.mjs / config.ts):
       evolve     -m sciencediscovery_evolve.server   (uvicorn FastAPI sidecar)
-      gateway    stdio MCP trio (uniprot/public_biomed/llm_wiki)
+      gateway    stdio MCP trio (uniprot/public_biomed/llm_wiki), and
+                 -m sciencediscovery_gateway.ink_read (the handwriting
+                 reader's worker, with stevin_ink collected below)
       paper      paper_worker.py as a LOOSE FILE (runpy; -I contract needs
                  a real path -- same rule as the vendored puct runner,
                  probe A3)
@@ -176,6 +178,17 @@ for pkg in ("pdfplumber", "pdfminer"):
     binaries += b
     hiddenimports += h
 hiddenimports += collect_submodules("pdfminer")
+
+# --- handwriting reader: the gateway's ink_read worker loads stevin_ink by
+#     name at run time (importlib.import_module), which the analysis cannot
+#     follow, so the library is collected here; aiohttp with its compiled
+#     dependencies and Pillow are what it imports ---
+for pkg in ("stevin_ink", "aiohttp", "multidict", "yarl", "frozenlist", "propcache", "PIL"):
+    d, b, h = collect_all(pkg)
+    datas += d
+    binaries += b
+    hiddenimports += h
+datas += copy_metadata("stevin-ink", recursive=True)
 
 # --- FastAPI/uvicorn sidecar surface ---
 hiddenimports += collect_submodules("uvicorn")
