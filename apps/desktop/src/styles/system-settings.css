@@ -341,8 +341,10 @@
   white-space: nowrap;
 }
 /* Both labels sit in one grid cell, so the button is as wide as the longer one and
-   保存 → 保存中… cannot move its left edge either. */
-.settings-group-detail .settings-actions.is-end > button { grid-column: 2; display: inline-grid; }
+   保存 → 保存中… cannot move its left edge either. Centering the grid items keeps
+   each label's text box in the middle of the button instead of the top of a
+   stretched span. */
+.settings-group-detail .settings-actions.is-end > button { grid-column: 2; display: inline-grid; place-items: center; }
 .settings-group-detail .settings-actions.is-end > button > .settings-action-label { grid-area: 1 / 1; }
 .settings-group-detail .settings-actions.is-end > button > .settings-action-label[data-visible="false"] { visibility: hidden; }
 
