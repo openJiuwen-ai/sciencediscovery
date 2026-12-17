@@ -171,11 +171,19 @@ test("the upload names the version, never a date", () => {
   assert.match(release, /"ScienceDiscovery-\$\{VERSION\}-hyperbot-linux-"\*/);
 });
 
-test("the GitHub draft stays a tag-push affordance", () => {
-  // Publishing a draft from a manual validation run would put a version on the
-  // releases page that no tag names. Keep that decision where it was.
+test("the GitHub draft stays tag-anchored, and only a signed dispatch at the tag adds the update feed", () => {
+  // Publishing is anchored on a version tag: either the tag push itself, or a
+  // Release dispatch AT that tag that ticked sign-macos (the signed build that
+  // may serve as the macOS update feed). A dispatch on a branch never
+  // publishes a draft: no tag names the version it would create. A tag push
+  // cannot tick sign-macos, so it publishes only the `-unsigned.dmg` and the
+  // uninstaller — never an ad-hoc latest-mac.yml Squirrel.Mac cannot install.
   const job = jobBlock(release, "publish");
-  assert.match(job, /^    if: \$\{\{ github\.event_name == 'push' && github\.ref_type == 'tag' \}\}$/m);
+  assert.match(
+    job,
+    /^    if: \$\{\{ \(github\.event_name == 'push' && github\.ref_type == 'tag'\) \|\| \(github\.event_name == 'workflow_dispatch' && github\.ref_type == 'tag' && needs\.version\.outputs\.sign_macos == 'true'\) \}\}$/m,
+  );
+  assert.match(job, /^      SIGN_MACOS: \$\{\{ needs\.version\.outputs\.sign_macos \}\}$/m);
 });
 
 test("the shared uploader keeps the daily table and a versioned release apart", () => {
@@ -299,4 +307,324 @@ test("a version the artifacts disagree with is refused before anything is rename
   });
   assert.notEqual(mixed.status, 0);
   assert.match(mixed.output, /the packaged artefacts disagree on the version/);
+});
+
+// --- the macOS release assets in the GitHub release --------------------------
+//
+// A tag push carries no inputs, so its gate builds macOS ad-hoc. Squirrel.Mac
+// only installs an update signed like the running app, so an ad-hoc
+// latest-mac.yml would offer every installed mac client an upgrade it cannot
+// install. What a tag push publishes is therefore the first-install DMG under
+// its honest `-unsigned` name plus the supported uninstaller; the update feed
+// (zip, zip.blockmap, latest-mac.yml) is staged only when a Release dispatch
+// at the tag ticked sign-macos. Either way the publish fails closed: a
+// missing or mismatched macOS artifact fails the whole publish, so Linux and
+// macOS publish succeed or fail together. These tests run the publish job's
+// own verify and publish scripts against the artifact shape the release gate
+// uploads, so the rules are exercised rather than grepped.
+
+function publishStep(name) {
+  const job = jobBlock(release, "publish");
+  const marker = `\n      - name: ${name}`;
+  const at = job.indexOf(marker);
+  assert.notEqual(at, -1, `the publish job must keep its "${name}" step`);
+  const rest = job.slice(at + marker.length);
+  const next = rest.search(/\n      - name: /);
+  return next === -1 ? rest : rest.slice(0, next);
+}
+
+function macVerifyScript() {
+  return blockScalar(publishStep("Verify the macOS release assets"), "run");
+}
+
+function writeMacArtifacts(root, {
+  version = "0.4.3",
+  group = "package-macos-arm64-abc1234",
+  omit = [],
+  omitUninstaller = false,
+  extraUninstallerGroup = null,
+  ymlVersion,
+  ymlZip,
+  legacyBlockmap = false,
+  extraGroup = null,
+} = {}) {
+  const dir = join(root, "mac-artifacts", group);
+  mkdirSync(dir, { recursive: true });
+  const dmg = `ScienceDiscovery-${version}-mac-arm64.dmg`;
+  const zip = `ScienceDiscovery-${version}-mac-arm64.zip`;
+  const files = {
+    [dmg]: "dmg bytes\n",
+    [zip]: "zip bytes\n",
+    [`${zip}.blockmap`]: "blockmap bytes\n",
+    "latest-mac.yml": [
+      `version: ${ymlVersion ?? version}`,
+      "files:",
+      `  - url: ${ymlZip ?? zip}`,
+      "    sha512: AAAA",
+      "    size: 10",
+      `path: ${zip}`,
+      "sha512: AAAA",
+      "releaseDate: 2026-12-16T00:00:00.000Z",
+      "",
+    ].join("\n"),
+  };
+  if (legacyBlockmap) files[zip.replace(/\.zip$/, "") + ".blockmap"] = "legacy\n";
+  for (const [name, body] of Object.entries(files)) {
+    if (omit.includes(name)) continue;
+    writeFileSync(join(dir, name), body, "utf8");
+  }
+  if (extraGroup) mkdirSync(join(root, "mac-artifacts", extraGroup), { recursive: true });
+  if (!omitUninstaller) {
+    const uninstaller = join(root, "mac-uninstaller", "package-macos-uninstaller-abc1234");
+    mkdirSync(uninstaller, { recursive: true });
+    if (!omit.includes("uninstall-mac.command")) {
+      writeFileSync(join(uninstaller, "uninstall-mac.command"), "#!/bin/bash\n", "utf8");
+    }
+  }
+  if (extraUninstallerGroup) {
+    mkdirSync(join(root, "mac-uninstaller", extraUninstallerGroup), { recursive: true });
+  }
+}
+
+function runMacVerify({ version = "0.4.3", artifactVersion, signed = false, ...opts } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "sd-release-mac-"));
+  try {
+    writeMacArtifacts(dir, { version: artifactVersion ?? version, ...opts });
+    const run = spawnSync("bash", ["-c", macVerifyScript()], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, VERSION: version, SIGN_MACOS: signed ? "true" : "false" },
+    });
+    const names = existsSync(join(dir, "release")) ? readdirSync(join(dir, "release")).sort() : [];
+    const sumsFile = join(dir, "release", "SHA256SUMS");
+    const sums = existsSync(sumsFile) ? readFileSync(sumsFile, "utf8") : "";
+    return { status: run.status, output: `${run.stdout}${run.stderr}`, names, sums };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Run the Publish step against a staged release/ directory, with a `gh`
+ *  stub that records the arguments it was called with. */
+function runPublish({ signed = false, version = "0.4.3" } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "sd-release-publish-"));
+  try {
+    const releaseDir = join(dir, "release");
+    const bin = join(dir, "bin");
+    mkdirSync(releaseDir, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    const staged = [
+      `ScienceDiscovery-${version}-hyperbot-linux-x86_64`,
+      `ScienceDiscovery-${version}-hyperbot-linux-aarch64`,
+      "SHA256SUMS",
+      "uninstall-mac.command",
+    ];
+    if (signed) {
+      staged.push(
+        `ScienceDiscovery-${version}-mac-arm64.dmg`,
+        `ScienceDiscovery-${version}-mac-arm64.zip`,
+        `ScienceDiscovery-${version}-mac-arm64.zip.blockmap`,
+        "latest-mac.yml",
+      );
+    } else {
+      staged.push(`ScienceDiscovery-${version}-mac-arm64-unsigned.dmg`);
+    }
+    for (const name of staged) writeFileSync(join(releaseDir, name), `${name}\n`, "utf8");
+    writeFileSync(join(dir, "release-notes.md"), "notes\n", "utf8");
+    const log = join(dir, "gh.log");
+    writeFileSync(log, "", "utf8");
+    writeFileSync(join(bin, "gh"), [
+      "#!/bin/sh",
+      `printf '%s\\n' "$*" >> '${log}'`,
+      // No release exists yet for this tag: the create path is taken.
+      "if [ \"$1 $2\" = \"release view\" ]; then exit 1; fi",
+      "exit 0",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const summary = join(dir, "summary.md");
+    writeFileSync(summary, "", "utf8");
+    const run = spawnSync("bash", ["-c", blockScalar(publishStep("Publish"), "run")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        TAG: `v${version}`,
+        VERSION: version,
+        PRERELEASE: "false",
+        SIGN_MACOS: signed ? "true" : "false",
+        GITHUB_STEP_SUMMARY: summary,
+      },
+    });
+    const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
+    const verb = calls.find((line) => /^release (create|upload)/.test(line)) ?? "";
+    const tokens = verb.split(/\s+/);
+    return { status: run.status, output: `${run.stdout}${run.stderr}`, verb, tokens };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the publish job downloads the macOS installer and the uninstaller, and publishes the right set per mode", () => {
+  const job = jobBlock(release, "publish");
+  assert.match(job, /pattern: package-macos-arm64-\*/,
+    "the macOS installer artifact is package-macos-arm64-<sha> (ci.yml Upload the macOS installer)");
+  assert.match(job, /pattern: package-macos-uninstaller-\*/,
+    "the uninstaller rides in package-macos-uninstaller-<sha> (ci.yml Upload the macOS uninstaller)");
+
+  const unsigned = runPublish();
+  assert.equal(unsigned.status, 0, unsigned.output);
+  assert.match(unsigned.verb, /^release create v0\.4\.3 --draft /);
+  for (const wanted of [
+    "release/ScienceDiscovery-0.4.3-hyperbot-linux-x86_64",
+    "release/SHA256SUMS",
+    "release/ScienceDiscovery-0.4.3-mac-arm64-unsigned.dmg",
+    "release/uninstall-mac.command",
+  ]) {
+    assert.ok(unsigned.tokens.includes(wanted), `an unsigned release publishes ${wanted}:\n${unsigned.verb}`);
+  }
+  for (const unwanted of [
+    "release/ScienceDiscovery-0.4.3-mac-arm64.dmg",
+    "release/ScienceDiscovery-0.4.3-mac-arm64.zip",
+    "release/ScienceDiscovery-0.4.3-mac-arm64.zip.blockmap",
+    "release/latest-mac.yml",
+  ]) {
+    assert.ok(!unsigned.tokens.includes(unwanted),
+      `a tag-push release must not publish ${unwanted} — Squirrel.Mac cannot install an ad-hoc update:\n${unsigned.verb}`);
+  }
+
+  const signed = runPublish({ signed: true });
+  assert.equal(signed.status, 0, signed.output);
+  for (const wanted of [
+    "release/ScienceDiscovery-0.4.3-mac-arm64.dmg",
+    "release/ScienceDiscovery-0.4.3-mac-arm64.zip",
+    "release/ScienceDiscovery-0.4.3-mac-arm64.zip.blockmap",
+    "release/latest-mac.yml",
+    "release/uninstall-mac.command",
+    "release/SHA256SUMS",
+  ]) {
+    assert.ok(signed.tokens.includes(wanted), `a signed release publishes ${wanted}:\n${signed.verb}`);
+  }
+  assert.ok(!signed.tokens.includes("release/ScienceDiscovery-0.4.3-mac-arm64-unsigned.dmg"),
+    `a signed release does not also publish the unsigned DMG:\n${signed.verb}`);
+  assert.ok(job.includes("sha256sum --check SHA256SUMS"),
+    "the Linux assembly and checksum proof stays in the same job");
+});
+
+test("an unsigned release stages the -unsigned DMG and the uninstaller, never the update feed", () => {
+  const run = runMacVerify();
+  assert.equal(run.status, 0, run.output);
+  assert.deepEqual(run.names, [
+    "SHA256SUMS",
+    "ScienceDiscovery-0.4.3-mac-arm64-unsigned.dmg",
+    "uninstall-mac.command",
+  ]);
+  const sums = run.sums.trim().split("\n");
+  assert.equal(sums.length, 2, sums.join("\n"));
+  assert.ok(sums.every((line) => /^[0-9a-f]{64}  (ScienceDiscovery-|uninstall-mac\.command)/.test(line)), sums.join("\n"));
+  assert.match(run.output, /macOS release assets: ScienceDiscovery-0\.4\.3-mac-arm64-unsigned\.dmg/);
+});
+
+test("a signed release stages the DMG, the update feed and the uninstaller", () => {
+  const run = runMacVerify({ signed: true });
+  assert.equal(run.status, 0, run.output);
+  assert.deepEqual(run.names, [
+    "SHA256SUMS",
+    "ScienceDiscovery-0.4.3-mac-arm64.dmg",
+    "ScienceDiscovery-0.4.3-mac-arm64.zip",
+    "ScienceDiscovery-0.4.3-mac-arm64.zip.blockmap",
+    "latest-mac.yml",
+    "uninstall-mac.command",
+  ]);
+  const sums = run.sums.trim().split("\n");
+  assert.equal(sums.length, 5, sums.join("\n"));
+  assert.ok(sums.every((line) => /^[0-9a-f]{64}  (ScienceDiscovery-|latest-mac\.yml|uninstall-mac\.command)/.test(line)), sums.join("\n"));
+  assert.match(run.output, /macOS update feed: ScienceDiscovery-0\.4\.3-mac-arm64\.dmg, .*uninstall-mac\.command/);
+});
+
+test("an unsigned release ignores the artifact's feed files", () => {
+  // The ad-hoc build still writes zip/latest-mac.yml/blockmap next to the
+  // DMG (its own 5f gate checks them), but none of it is published — so a
+  // stale name or version there cannot block or leak into a tag-push release.
+  const run = runMacVerify({ ymlVersion: "0.4.2", legacyBlockmap: true });
+  assert.equal(run.status, 0, run.output);
+  assert.deepEqual(run.names, [
+    "SHA256SUMS",
+    "ScienceDiscovery-0.4.3-mac-arm64-unsigned.dmg",
+    "uninstall-mac.command",
+  ]);
+});
+
+test("a signed release missing any macOS update asset fails the publish", () => {
+  for (const missing of [
+    "ScienceDiscovery-0.4.3-mac-arm64.dmg",
+    "ScienceDiscovery-0.4.3-mac-arm64.zip",
+    "ScienceDiscovery-0.4.3-mac-arm64.zip.blockmap",
+    "latest-mac.yml",
+    "uninstall-mac.command",
+  ]) {
+    const run = runMacVerify({ signed: true, omit: [missing] });
+    assert.notEqual(run.status, 0, `${missing} must fail the verify step:\n${run.output}`);
+    assert.match(run.output, new RegExp(`missing macOS release asset:.*${missing.replace(/\./g, "\\.")}`));
+    assert.deepEqual(run.names, [], `${missing}: nothing is staged before the set is complete`);
+  }
+});
+
+test("an unsigned release missing the DMG or the uninstaller fails the publish", () => {
+  for (const missing of ["ScienceDiscovery-0.4.3-mac-arm64.dmg", "uninstall-mac.command"]) {
+    const run = runMacVerify({ omit: [missing] });
+    assert.notEqual(run.status, 0, `${missing} must fail the verify step:\n${run.output}`);
+    assert.match(run.output, new RegExp(`missing macOS release asset:.*${missing.replace(/\./g, "\\.")}`));
+    assert.deepEqual(run.names, [], `${missing}: nothing is staged before the set is complete`);
+  }
+});
+
+test("missing or duplicated macOS artifacts fail instead of guessing", () => {
+  const none = runMacVerify({ group: "not-macos", omit: [] });
+  assert.notEqual(none.status, 0);
+  assert.match(none.output, /expected one macOS installer artifact/);
+
+  const two = runMacVerify({ extraGroup: "package-macos-arm64-def5678" });
+  assert.notEqual(two.status, 0);
+  assert.match(two.output, /expected one macOS installer artifact/);
+
+  const noUninstaller = runMacVerify({ omitUninstaller: true });
+  assert.notEqual(noUninstaller.status, 0);
+  assert.match(noUninstaller.output, /expected one macOS uninstaller artifact/);
+  assert.deepEqual(noUninstaller.names, []);
+
+  const twoUninstallers = runMacVerify({ extraUninstallerGroup: "package-macos-uninstaller-def5678" });
+  assert.notEqual(twoUninstallers.status, 0);
+  assert.match(twoUninstallers.output, /expected one macOS uninstaller artifact/);
+  assert.deepEqual(twoUninstallers.names, []);
+});
+
+test("a latest-mac.yml from another version is refused", () => {
+  const run = runMacVerify({ signed: true, ymlVersion: "0.4.2" });
+  assert.notEqual(run.status, 0);
+  assert.match(run.output, /latest-mac\.yml version '0\.4\.2' != this release's 0\.4\.3/);
+  assert.deepEqual(run.names, []);
+});
+
+test("a latest-mac.yml that does not list this release's zip is refused", () => {
+  const run = runMacVerify({ signed: true, ymlZip: "ScienceDiscovery-0.4.3-mac-arm64-old.zip" });
+  assert.notEqual(run.status, 0);
+  assert.match(run.output, /latest-mac\.yml does not list this release's zip/);
+  assert.deepEqual(run.names, []);
+});
+
+test("a legacy 25.x blockmap beside the 26.x one is refused in a signed release", () => {
+  // electron-updater requests `${zipUrl.pathname}.blockmap`; the 25.x name
+  // (`…-mac-arm64.blockmap`) can never be fetched, and its presence means a
+  // stale file from an older build sits beside this release's zip.
+  const run = runMacVerify({ signed: true, legacyBlockmap: true });
+  assert.notEqual(run.status, 0);
+  assert.match(run.output, /legacy-named blockmap/);
+  assert.deepEqual(run.names, []);
+});
+
+test("a macOS asset set stamped with another version is refused by the file names", () => {
+  const run = runMacVerify({ version: "0.4.4", artifactVersion: "0.4.3" });
+  assert.notEqual(run.status, 0, "the version this tag claims is 0.4.4, the artifact says 0.4.3");
+  assert.match(run.output, /missing macOS release asset: ScienceDiscovery-0\.4\.4-mac-arm64\.dmg/);
+  assert.deepEqual(run.names, []);
 });

@@ -39,10 +39,24 @@
 # A run with push-to-gitcode on is then archived to Huawei Cloud OBS by
 # `publish-obs`, behind the same switch: the four packages the gate built go to
 # release/<version>/, and the release notes get a download table that points
-# there. A version tag push creates the GitHub draft Release and its note first,
-# then updates it. A dispatch never creates or edits the GitHub Release Note; it
-# only updates the GitCode note. A dispatch that did not tick push-to-gitcode
-# uploads nothing and touches no note.
+# there. A version tag push creates the GitHub draft Release and its note, and a
+# signed version-tag dispatch (see above) publishes that GitHub release and its
+# note too; `publish-obs` waits for `publish` whenever it ran, and adds its
+# table to that GitHub note on both paths. A dispatch whose `publish` was skipped
+# never creates or edits the GitHub Release Note: it passes an empty github-tag
+# and only updates the GitCode note. A dispatch that did not tick
+# push-to-gitcode uploads nothing and touches no note.
+#
+# What a tag push's draft Release carries for macOS is the first-install DMG
+# under its honest `-mac-arm64-unsigned.dmg` name and the supported uninstaller
+# (`uninstall-mac.command`). It never carries `latest-mac.yml`/the zip/the
+# blockmap: that ad-hoc build is not a feed Squirrel.Mac can install, so
+# advertising it would offer every installed mac client an update that fails
+# verification. The update feed is published only by a Release dispatch AT the
+# version tag with `sign-macos` ticked — the gate then builds signed and the
+# same publish job stages the DMG, zip, blockmap, latest-mac.yml and uninstaller.
+# Publishing stays fail-closed in both modes: a missing or mismatched macOS
+# artifact fails the whole publish (Linux and macOS ship together or not at all).
 #
 # The binaries are not rebuilt for publication. They are the artifacts the
 # gate already smoke-tested, downloaded and checked against the SHA256SUMS the
@@ -90,9 +104,13 @@ on:
         default: false
       # The signed chain needs the repo's Developer ID and notary secrets and
       # adds ~35-45 min of codesign, notarization wait and stapling to the macOS
-      # job, which is why it only runs when asked.
+      # job, which is why it only runs when asked. On a dispatch AT a version
+      # tag it also unlocks the publish job's signed mode: the draft Release
+      # then carries the signed DMG plus the macOS update feed (zip, blockmap,
+      # latest-mac.yml) installed clients can actually upgrade to. A tag push
+      # carries no inputs, so it never signs and never publishes a feed.
       sign-macos:
-        description: "Sign, notarize and staple the macOS DMG (needs SD_MAC_* secrets, ~35-45 min longer; off by default)"
+        description: "Sign, notarize and staple the macOS DMG (needs SD_MAC_* secrets, ~35-45 min longer; off by default; on a version tag it also publishes the signed macOS update feed)"
         type: boolean
         default: false
 
@@ -129,7 +147,7 @@ jobs:
         # as prereleases is what keeps them off "Latest" for everyone who lands
         # on the releases page.
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "${GITHUB_REF_TYPE:-}" != "tag" ]]; then
             version="$(node --input-type=module <<'NODE'
           import { readFileSync } from 'node:fs';
           import { SEMVER, VERSION_FILE, versionOf } from './.ci/release-version.mjs';
@@ -264,7 +282,11 @@ jobs:
   publish:
     name: Publish the release
     needs: [version, gate, st-external]
-    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    # A tag push publishes its draft. A Release dispatch publishes at its tag
+    # only when it ticked sign-macos — the signed macOS build is the only one
+    # whose update feed Squirrel.Mac can install. A dispatch on a branch never
+    # publishes: no tag names the version it would create.
+    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && needs.version.outputs.sign_macos == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -282,6 +304,11 @@ jobs:
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.version.outputs.version }}
       PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      # "true" only when the release gate built the signed macOS chain (a
+      # Release dispatch at the tag with sign-macos ticked); a tag push is
+      # always "false". Decides between staging the update feed and staging
+      # only the `-unsigned.dmg` + uninstaller.
+      SIGN_MACOS: ${{ needs.version.outputs.sign_macos }}
     steps:
       # Shallow on purpose: only scripts/release-notes.mjs is needed, and it
       # reads the release's history from the API rather than from this
@@ -296,6 +323,23 @@ jobs:
         with:
           pattern: binary-release-*
           path: artifacts
+
+      # The macOS installer artifact is package-macos-arm64-<sha> (ci.yml,
+      # "Upload the macOS installer"): DMG, zip, latest-mac.yml, zip.blockmap.
+      # The uninstaller rides in its own package-macos-uninstaller-<sha>
+      # artifact (ci.yml, "Upload the macOS uninstaller"), uploaded in every
+      # mode — it is a release asset, not signed-mode evidence.
+      - name: Download the macOS installer
+        uses: actions/download-artifact@v4
+        with:
+          pattern: package-macos-arm64-*
+          path: mac-artifacts
+
+      - name: Download the macOS uninstaller
+        uses: actions/download-artifact@v4
+        with:
+          pattern: package-macos-uninstaller-*
+          path: mac-uninstaller
 
       - name: Verify and assemble the release files
         run: |
@@ -334,6 +378,100 @@ jobs:
           ( cd release && sha256sum --check SHA256SUMS )
           ls -lh release
 
+      - name: Verify the macOS release assets
+        # Two modes, decided by SIGN_MACOS (the gate's signing mode):
+        #
+        #   signed (true) — a Release dispatch at the tag with sign-macos
+        #     ticked. macOS auto-upgrade reads latest-mac.yml from this release
+        #     and fetches the zip it names (plus `${zip}.blockmap` for a
+        #     differential download). All four update assets must be present,
+        #     stamped with the tag's version, the manifest must list the zip,
+        #     and a 25.x-named blockmap beside the 26.x one is refused. The
+        #     DMG rides along for first installs.
+        #
+        #   unsigned (false) — a tag push. The gate built ad-hoc, which
+        #     Squirrel.Mac cannot install as an update, so the feed is NOT
+        #     published. Only the first-install DMG (staged under its honest
+        #     `-mac-arm64-unsigned.dmg` name) and the uninstaller are staged.
+        #
+        # The uninstaller (`uninstall-mac.command`, build-mac.sh 5f F4) ships
+        # WITH every release in both modes. Fail-closed: any missing or
+        # mismatched macOS artifact fails the publish before anything is staged.
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          directories=(mac-artifacts/package-macos-arm64-*)
+          if [[ "${#directories[@]}" -ne 1 || ! -d "${directories[0]}" ]]; then
+            echo "::error::expected one macOS installer artifact (package-macos-arm64-<sha>), found ${#directories[@]}"
+            exit 1
+          fi
+          mac_dir="${directories[0]}"
+          uninstallers=(mac-uninstaller/package-macos-uninstaller-*)
+          if [[ "${#uninstallers[@]}" -ne 1 || ! -d "${uninstallers[0]}" ]]; then
+            echo "::error::expected one macOS uninstaller artifact (package-macos-uninstaller-<sha>), found ${#uninstallers[@]}"
+            exit 1
+          fi
+          uninstaller_dir="${uninstallers[0]}"
+          uninstaller="uninstall-mac.command"
+          if [[ ! -s "${uninstaller_dir}/${uninstaller}" ]]; then
+            echo "::error::missing macOS release asset: ${uninstaller} (in ${uninstaller_dir})"
+            exit 1
+          fi
+          if [[ "${SIGN_MACOS:-false}" == "true" ]]; then
+            dmg="ScienceDiscovery-${VERSION}-mac-arm64.dmg"
+            zip="ScienceDiscovery-${VERSION}-mac-arm64.zip"
+            blockmap="${zip}.blockmap"
+            latest="latest-mac.yml"
+            for asset in "$dmg" "$zip" "$blockmap" "$latest"; do
+              if [[ ! -s "${mac_dir}/${asset}" ]]; then
+                echo "::error::missing macOS release asset: ${asset} (in ${mac_dir})"
+                exit 1
+              fi
+            done
+            # electron-builder 26.x appends .blockmap to the FULL zip name; a
+            # 25.x-named file (…-mac-arm64.blockmap) is unreachable by the
+            # updater (it fetches ${zipUrl.pathname}.blockmap) and means a stale
+            # same-version file from an older build sits beside this release.
+            if [[ -e "${mac_dir}/${zip%.zip}.blockmap" ]]; then
+              echo "::error::found a legacy-named blockmap (${zip%.zip}.blockmap) beside ${blockmap}; the updater fetches the 26.x name, so a 25.x file is stale and must not ship"
+              exit 1
+            fi
+            yml_version="$(sed -n 's/^version: *//p' "${mac_dir}/${latest}" | head -1)"
+            if [[ "$yml_version" != "$VERSION" ]]; then
+              echo "::error::latest-mac.yml version '${yml_version}' != this release's ${VERSION}"
+              exit 1
+            fi
+            if ! grep -q "url: ${zip}" "${mac_dir}/${latest}"; then
+              echo "::error::latest-mac.yml does not list this release's zip '${zip}'"
+              exit 1
+            fi
+            mkdir -p release
+            cp "${mac_dir}/${dmg}" "${mac_dir}/${zip}" "${mac_dir}/${blockmap}" "${mac_dir}/${latest}" \
+              "${uninstaller_dir}/${uninstaller}" release/
+            ( cd release && sha256sum "$dmg" "$zip" "$blockmap" "$latest" "$uninstaller" >> SHA256SUMS
+              sort -k2 -o SHA256SUMS SHA256SUMS
+              sha256sum --check SHA256SUMS )
+            echo "macOS update feed: ${dmg}, ${zip}, ${blockmap}, ${latest}, ${uninstaller} (version ${VERSION})"
+          else
+            dmg="ScienceDiscovery-${VERSION}-mac-arm64.dmg"
+            unsigned_dmg="ScienceDiscovery-${VERSION}-mac-arm64-unsigned.dmg"
+            if [[ ! -s "${mac_dir}/${dmg}" ]]; then
+              echo "::error::missing macOS release asset: ${dmg} (in ${mac_dir})"
+              exit 1
+            fi
+            mkdir -p release
+            # An ad-hoc build publishes under a name that says so; it never
+            # takes the signed-looking name a notarized Package build owns.
+            cp "${mac_dir}/${dmg}" "release/${unsigned_dmg}"
+            cp "${uninstaller_dir}/${uninstaller}" release/
+            ( cd release && sha256sum "$unsigned_dmg" "$uninstaller" >> SHA256SUMS
+              sort -k2 -o SHA256SUMS SHA256SUMS
+              sha256sum --check SHA256SUMS )
+            echo "macOS release assets: ${unsigned_dmg}, ${uninstaller} (ad-hoc build, version ${VERSION})"
+            echo "macOS update feed not published: this build is ad-hoc; Squirrel.Mac only installs updates signed like the running app"
+          fi
+          ls -lh release
+
       # What's Changed, New Contributors and the compare link, with the counts
       # this release is worth measuring by on top. Written to a file so the
       # publishing step below stays about publishing.
@@ -346,7 +484,21 @@ jobs:
         # blocked by the release the first attempt already created.
         run: |
           set -euo pipefail
-          files=(release/ScienceDiscovery-*-linux-* release/SHA256SUMS)
+          files=(
+            release/ScienceDiscovery-*-linux-*
+            release/SHA256SUMS
+            release/uninstall-mac.command
+          )
+          if [[ "${SIGN_MACOS:-false}" == "true" ]]; then
+            files+=(
+              release/ScienceDiscovery-*-mac-arm64.dmg
+              release/ScienceDiscovery-*-mac-arm64.zip
+              release/ScienceDiscovery-*-mac-arm64.zip.blockmap
+              release/latest-mac.yml
+            )
+          else
+            files+=(release/ScienceDiscovery-*-mac-arm64-unsigned.dmg)
+          fi
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             echo "Release ${TAG} exists; replacing its assets."
@@ -377,14 +529,15 @@ jobs:
   # GitHub and GitCode get a download table that points there. It follows the
   # same switch as the GitCode mirror and runs after it: a release that mirrors
   # is a release that archives, and the GitCode release has to exist before its
-  # note can carry the table. On a version tag push it also waits for `publish`,
-  # which creates the GitHub draft Release and its note, and then adds the OBS
-  # table to that note. A dispatch never creates or edits the GitHub note: it
+  # note can carry the table. Whenever `publish` ran — a version tag push, or a
+  # signed version-tag dispatch — it waits for `publish`, which created or
+  # replaced the GitHub Release and its note, and then also adds the OBS table
+  # to that GitHub note. A dispatch that did not run `publish` (it was skipped)
   # passes an empty github-tag, so only the GitCode note is updated.
   publish-obs:
     name: Archive the release to OBS
     needs: [version, gate, st-external, publish-gitcode, publish]
-    if: ${{ always() && needs.version.outputs.publish == 'true' && needs.gate.result == 'success' && needs.st-external.result == 'success' && needs.publish-gitcode.result == 'success' && (github.event_name != 'push' || needs.publish.result == 'success') }}
+    if: ${{ always() && needs.version.outputs.publish == 'true' && needs.gate.result == 'success' && needs.st-external.result == 'success' && needs.publish-gitcode.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
     uses: ./.github/workflows/publish-obs.yml
     permissions:
       # Editing the body of the draft Release.
@@ -400,9 +553,10 @@ jobs:
       build-label: ${{ needs.version.outputs.version }}
       gitcode-repo: openJiuwen/sciencediscovery
       gitcode-tag: ${{ needs.version.outputs.version }}
-      # Only a tag push has a GitHub Release Note to edit. A dispatch passes an
-      # empty tag, so publish-obs leaves the GitHub side alone and updates only
-      # the GitCode note.
-      github-tag: ${{ github.event_name == 'push' && github.ref_type == 'tag' && needs.version.outputs.version || '' }}
+      # `publish` ran whenever there is a GitHub Release Note to edit: a version
+      # tag push, or a signed version-tag dispatch. Only a successful `publish`
+      # has one (a skipped `publish` never touched GitHub), so it is the job's
+      # own result that decides whether publish-obs edits the GitHub side.
+      github-tag: ${{ needs.publish.result == 'success' && needs.version.outputs.version || '' }}
       # The name follows the run's signing decision, exactly as it does on GitCode.
       macos-dmg-unsigned: ${{ needs.version.outputs.sign_macos != 'true' }}

@@ -612,6 +612,12 @@ export function setupAutoUpdate(opts: SetupOptions): void {
    *  carries a note saying the install did not happen. Cleared on the next
    *  click, on dismiss, and when a new offer replaces the current one. */
   let installStopFailed = false;
+  /** F4: true only once `autoUpdater.quitAndInstall` has actually been called
+   *  (set on the line before it, cleared when the install fails or the stop
+   *  aborts). While the backend stop is still running the app is not installing
+   *  yet — an `error` in that window belongs to an older check or the feed, and
+   *  must not drop the card back to ready and re-open the F12 double-install. */
+  let installDispatched = false;
 
   // [W41] Card state. `phase` is the single source the renderer paints;
   // `offeredVersion` survives a dismiss so the next check can re-offer
@@ -651,6 +657,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     if (installing) return;
     installing = true;
     installStopFailed = false;
+    installDispatched = false;
     // The card must say so the moment the stop starts, not when the app
     // quits: stopping the backend takes seconds, and a button that still
     // looks idle through them is what invites the second click.
@@ -661,6 +668,9 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       // stopStack resolves only after the child tree is confirmed gone,
       // so the swap cannot race a live python worker.
       pendingInstall = false;
+      // F4: from here on an `error` is the install's own failure (Squirrel.Mac
+      // reports a failed staging / verification only that way).
+      installDispatched = true;
       autoUpdater.quitAndInstall(false, true);
     }).catch((err: unknown) => {
       // The stop failed, so nothing installs. Put the card back the way it
@@ -669,6 +679,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       // guard above. The backend is still up, so the gate is consulted
       // again on the next click.
       installing = false;
+      installDispatched = false;
       // The pending flag goes with it. It was set when the gate blocked the
       // card, and it means "an install is waiting for the backend to stop".
       // Nothing is waiting now that the stop failed, so leaving it set
@@ -824,7 +835,9 @@ export function setupAutoUpdate(opts: SetupOptions): void {
 
   const runCheck = (): void => {
     hasCheckedAlready = true;
-    if (downloadInFlight || pendingInstall) { scheduleNext(); return; }
+    // F4: an install in flight (stop running / quitAndInstall dispatched) is
+    // busy too — a check started then can only race the install it overlaps.
+    if (downloadInFlight || pendingInstall || installing) { scheduleNext(); return; }
     // Wrapped for the same reason as the manual check below: a
     // checkForUpdates() that throws before returning a promise must still
     // count as a failed check, not as an exception out of a timer callback.
@@ -852,8 +865,8 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   // It still refuses to start a SECOND transfer or to drop a pending
   // install: those are real states, not scheduling opinions.
   opts.registerCheckNow?.(() => {
-    if (downloadInFlight || pendingInstall) {
-      log("update: manual check ignored — a transfer or a pending install is in flight");
+    if (downloadInFlight || pendingInstall || installing) {
+      log("update: manual check ignored — a transfer, a pending install or an install is in flight");
       opts.onCheckResult?.({ kind: "busy" });
       return;
     }
@@ -950,6 +963,26 @@ export function setupAutoUpdate(opts: SetupOptions): void {
 
   autoUpdater.on("error", (err: unknown) => {
     log(`updater error: ${String(err)}`);
+    // macOS: electron-updater's MacUpdater hands the staged zip to Squirrel,
+    // which reports a staging / verification failure only through this
+    // `error` event — quitAndInstall() returns normally. Without resetting
+    // `installing` here the card stays on "Installing…" forever and every
+    // later click returns at the guard in stopStackThenInstall. The app has
+    // not quit, the backend is still up, so the downloaded update is still on
+    // disk: offer 「重启并安装」 again.
+    //
+    // F4: only once quitAndInstall has actually been dispatched. Before that
+    // the card is still waiting for the backend stop, and an error arriving in
+    // that window (an older check failing offline, a feed hiccup) is not an
+    // install failure — resetting there would let a second click start a
+    // second stop/install while the first stop is still running.
+    if (installing && installDispatched) {
+      installing = false;
+      installDispatched = false;
+      pendingInstall = false;
+      log(`update install failed: ${String(err)}`);
+      setPhase("ready");
+    }
   });
 
   app.on("will-quit", () => {

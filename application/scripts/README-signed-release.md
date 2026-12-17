@@ -87,6 +87,59 @@ profile，所以 fork PR 传这个输入也拿不到签名链路。
 定时 Nightly 既然默认签名，那六个 `SD_MAC_*` secret 就是它的硬依赖：缺一个，
 macOS job 会失败，这一晚的 Nightly 就是红的。
 
+## GitHub Release 上的 mac 资产与自动发布
+
+打了版本 tag（`v0.4.3` 或 `0.4.3`）后，`release.yml` 的 `publish` job 会把
+gate 产出的 macOS 安装包收进 draft Release。发布什么取决于这次 gate 的
+mac 构建是不是签名的（`sign_macos`）：
+
+- **tag push（ad-hoc 构建）**：发布首次安装用的 DMG，文件名带上诚实的
+  `-unsigned` 后缀——`ScienceDiscovery-<version>-mac-arm64-unsigned.dmg`
+  （与 GitCode 侧 `macos-dmg-unsigned` 的命名一致），外加卸载脚本
+  `uninstall-mac.command`。**不发布** `latest-mac.yml`、zip 与
+  `zip.blockmap`：ad-hoc 包不是 Squirrel.Mac 能安装的升级目标，自动发布
+  这份更新源只会让已安装的客户端下载到一个必然验证失败的更新。
+- **在版本 tag 上 dispatch 并勾选 `sign-macos`**：gate 走 Developer ID
+  签名 + 公证链，`publish` job 发布签名 DMG、zip、`zip.blockmap`、
+  `latest-mac.yml` 与 `uninstall-mac.command`——这是**唯一会发布更新源**
+  的路径，也是已安装 mac 客户端能自动升级的版本。
+
+操作方式：Actions → **Release** → Run workflow → “Use workflow from” 选
+**版本 tag**（不是分支）→ 勾 `sign-macos`。分支上的 dispatch 只做门禁
+验证，不会创建 draft；tag 上的 dispatch 不勾 `sign-macos` 也不会发布。
+
+两种模式下 `publish` 都是 fail-closed 的：
+
+- mac 安装包产物 `package-macos-arm64-<sha>` 必须恰好一份；卸载脚本产物
+  `package-macos-uninstaller-<sha>` 必须恰好一份（`ci.yml` 的
+  `Upload the macOS uninstaller` 两种模式都上传）；
+- 文件名必须带本次 tag 的版本号；
+- 签名模式下还要求四件套（DMG、zip、`zip.blockmap`、`latest-mac.yml`）
+  齐全、`latest-mac.yml` 的 `version:` 等于 tag 版本、`url:` 列着这份
+  zip、blockmap 为 26.x 的 `…-mac-arm64.zip.blockmap` 名（旧名的
+  blockmap 直接拒绝）；
+- 校验通过的资产复制进 `release/`、写入 `SHA256SUMS` 并自检，
+  `SHA256SUMS` 与卸载脚本在两种模式下都随 Release 上传。
+
+缺任何一件、版本不符或出现旧名 blockmap 都会让 `publish` 失败——Linux 与
+macOS 资产同进同退，不会悄悄发一个缺件的 Release。
+
+客户端升级读的就是 Release 里的 `latest-mac.yml` 与它指向的 zip/blockmap
+（`updater.ts` 走 `MacUpdater`，通道文件名固定 `latest-mac.yml`）；只发 DMG
+时升级检查会以 `ERR_UPDATER_CHANNEL_FILE_NOT_FOUND` 失败。下载页的 DMG 仍
+保留，首次安装用它，升级走 zip。
+
+**签名一致性**：Squirrel.Mac 只安装与当前运行 app 签名一致（同一 Developer ID
+/ designated requirement）的更新。tag push 不带 dispatch 输入，`sign-macos`
+默认 `false`，此时 gate 产出的 mac 包是 ad-hoc 签名——这样的包能发布、能
+安装，但不能作为已安装客户端的升级目标，所以 tag push 不发更新源。要发
+可自动升级的版本，在版本 tag 上 dispatch Release 并勾 `sign-macos`（或走
+**Package → `macos-signed`** 产出签名包，但 GitHub Release 的更新源只由上
+述 Release dispatch 发布）；同一版本的签名发布与早先 tag push 的
+`-unsigned.dmg` 文件名不同，会并存于同一 Release，不会互相覆盖（与 GitCode
+下载表把两种情况各占一行的做法一致）。`SHA256SUMS` 由最近一次 `publish`
+写出，记录该次发布的资产集合。
+
 ## 路径 B：本机出包
 
 一台 arm64 Mac（登录 keychain 里有签名身份）+ 一条命令：

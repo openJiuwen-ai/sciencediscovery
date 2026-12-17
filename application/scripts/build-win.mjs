@@ -24,31 +24,10 @@
  *
  * The natural shape — `electron-builder.selfhosted.yml` with
  * `extends: electron-builder.yml` and a different `publish` — DOES NOT WORK,
- * and it fails silently. Measured against app-builder-lib@26.15.3:
- *
- *   1. Configs merge with builder-util's `deepAssign`, whose array semantics
- *      are CONCAT, not replace:
- *        deepAssign({publish:[A]}, {publish:[B]})  →  [A, B]
- *      So the inherited GitHub entry survives and lands FIRST.
- *
- *   2. `PublishManager.getAppUpdatePublishConfiguration` uses
- *      `publishConfigs[0]` when writing the packaged app-update.yml. First
- *      entry wins. The artifact would still dial GitHub while the build log
- *      says "generic".
- *
- *   3. `--config.publish.url=...` on the command line does not help either:
- *      `mergePublish` applies the CLI object onto `publish[0]` rather than
- *      replacing the array, so the result is `provider: github` WITH a
- *      useless `url` key. Adding `--config.publish.provider=generic` does
- *      flip the provider but leaves `owner`/`repo`/`releaseType` behind, and
- *      the schema validator REJECTS that mixture ("configuration.publish.0
- *      should be one of these").
- *
- * So the only reliable place to swap the feed is a config where the `publish`
- * array is replaced wholesale, not merged. This script writes exactly that:
- * it reads electron-builder.yml, substitutes the publish block, and hands the
- * result to electron-builder as a temporary config. The main config stays the
- * single source of truth for everything else.
+ * and it fails silently. Measured against app-builder-lib@26.15.3: see the
+ * header of scripts/lib/update-feed.mjs for the measured merge /
+ * `publishConfigs[0]` / CLI-override behaviour. The publish array has to be
+ * replaced wholesale in a patched copy of electron-builder.yml.
  *
  * ============================================================================
  * WHAT THE USER ASKS FOR vs WHAT IS POSSIBLE
@@ -96,146 +75,25 @@
  * host you control, and sign the builds.
  */
 
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  electronBuilderCommand,
+  genericPublishBlock,
+  parseArgs,
+  replacePublishBlock,
+  runWithFeed,
+} from "./lib/update-feed.mjs";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const configPath = join(root, "electron-builder.yml");
+const SCRIPT = "scripts/build-win.mjs";
 
-/**
- * The command line that runs electron-builder: this Node, its cli.js, the
- * arguments. No `npx`, and no shell.
- *
- * `npx` arrives as `npx.cmd` on Windows, and Node refuses to spawn a `.cmd`
- * file without a shell (measured: `spawnSync npx.cmd EINVAL`), so the script
- * died before electron-builder ever started. Opening a shell would fix that
- * but would also hand every passthrough argument to cmd.exe to reinterpret.
- * Resolving the CLI's own entry file avoids both: one executable, one
- * argument vector, nothing in between. Resolved from this package so it is
- * the electron-builder the lockfile pinned, not whatever is on PATH.
- */
-function electronBuilderCommand(passthrough) {
-  const electronBuilderRequire = createRequire(join(root, "package.json"));
-  const manifestDir = dirname(electronBuilderRequire.resolve("electron-builder/package.json"));
-  // The entry file is read from the package's own `bin` map rather than
-  // guessed, so a renamed cli.js in a future version fails loudly here
-  // instead of at the spawn.
-  const pkg = electronBuilderRequire("electron-builder/package.json");
-  const entry = pkg && typeof pkg.bin === "object" && pkg.bin !== null && typeof pkg.bin["electron-builder"] === "string"
-    ? pkg.bin["electron-builder"]
-    : null;
-  if (!entry) throw new Error("electron-builder's package.json declares no electron-builder bin");
-  return { file: process.execPath, args: [join(manifestDir, entry), ...passthrough] };
-}
-
-/** Parse `--feed <url>` / `--feed=<url>`; everything else is passed through. */
-function parseArgs(argv) {
-  let feed = null;
-  const passthrough = [];
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--feed") {
-      feed = argv[++i] ?? null;
-      if (feed === null) throw new Error("--feed needs a URL");
-      continue;
-    }
-    if (arg.startsWith("--feed=")) {
-      feed = arg.slice("--feed=".length);
-      continue;
-    }
-    passthrough.push(arg);
-  }
-  return { feed, passthrough };
-}
-
-/**
- * Remove the top-level `publish:` block and put `replacement` in its place.
- *
- * Text surgery rather than YAML round-tripping: js-yaml would reflow the
- * entire file (comments gone, quoting changed), and this file is heavily
- * commented on purpose — those comments are the record of why the feed is
- * frozen. The block starts at a column-0 `publish:` and ends at the next
- * column-0 non-blank, non-comment line.
- */
-function replacePublishBlock(yamlText, replacement) {
-  const lines = yamlText.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^publish:\s*$/.test(line));
-  if (start === -1) throw new Error("electron-builder.yml has no top-level publish: block to replace");
-  let end = lines.length;
-  for (let i = start + 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
-    if (!/^\s/.test(line)) { end = i; break; }
-  }
-  return [...lines.slice(0, start), ...replacement, ...lines.slice(end)].join("\n");
-}
-
-/** The generic publish block, as YAML, indented to sit under `publish:`. */
-function genericPublishBlock(feed) {
-  // Trailing slash matters. electron-updater resolves `latest.yml` against
-  // this URL with newUrlFromBase(), which replaces the last path segment when
-  // the slash is missing — `https://host/sd` would be read as a FILE named
-  // `sd`, and the channel request would land on `https://host/latest.yml`.
-  const url = feed.endsWith("/") ? feed : `${feed}/`;
-  return [
-    "publish:",
-    "  - provider: generic",
-    `    url: ${JSON.stringify(url)}`,
-    "    channel: latest",
-  ];
-}
-
-function main() {
-  const { feed, passthrough } = parseArgs(process.argv.slice(2));
-  if (feed === null) {
-    console.error("usage: node scripts/build-win.mjs --feed <https://host/path/> [electron-builder args…]");
-    console.error("       (omit --feed to build against the GitHub feed in electron-builder.yml)");
-    process.exit(2);
-  }
-
-  let feedUrl;
-  try {
-    feedUrl = new URL(feed).toString();
-  } catch {
-    console.error(`--feed is not a URL: ${feed}`);
-    process.exit(2);
-  }
-  if (!/^https?:$/.test(new URL(feedUrl).protocol)) {
-    // electron-updater would try anyway and fail at runtime, in the installed
-    // app, where nobody can see the reason. Refuse at build time instead.
-    console.error(`--feed must be http(s): ${feed}`);
-    process.exit(2);
-  }
-
-  const yamlText = readFileSync(configPath, "utf8");
-  const patched = replacePublishBlock(yamlText, genericPublishBlock(feedUrl));
-  const dir = mkdtempSync(join(tmpdir(), "sd-selfhosted-"));
-  let status;
-  try {
-    const out = join(dir, "electron-builder.yml");
-    writeFileSync(out, patched, "utf8");
-
-    console.log(`self-hosted update feed: ${feedUrl}`);
-    console.log(`  config: ${out} (publish block replaced; everything else from electron-builder.yml)`);
-    console.log("  publish these three from release/ together: latest.yml, the .exe, the .exe.blockmap");
-
-    // No process.exit() here: it does not run `finally`, so the temp dir
-    // below would be left in %TEMP% on every build. The code is recorded and
-    // applied after the cleanup.
-    const command = electronBuilderCommand(["--config", out, ...passthrough]);
-    const result = spawnSync(command.file, command.args, { cwd: root, stdio: "inherit" });
-    if (result.error !== undefined) throw result.error;
-    status = result.status ?? 1;
-  } finally {
-    // The temp dir holds nothing worth keeping once the child has exited, and
-    // a leaked one per build is noise in %TEMP%.
-    rmSync(dir, { force: true, recursive: true });
-  }
-  process.exitCode = status;
+function main(argv = process.argv.slice(2), deps = {}) {
+  return runWithFeed({
+    scriptName: SCRIPT,
+    argv,
+    uploadHint: "latest.yml, the .exe, the .exe.blockmap",
+    ...deps,
+  });
 }
 
 // Run only when invoked directly. The test suite imports this module to pin
@@ -245,6 +103,6 @@ const invokedDirectly =
   process.argv[1] !== undefined &&
   resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
-if (invokedDirectly) main();
+if (invokedDirectly) process.exitCode = main();
 
 export { electronBuilderCommand, genericPublishBlock, main, parseArgs, replacePublishBlock };
