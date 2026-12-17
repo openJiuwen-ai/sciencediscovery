@@ -39,6 +39,14 @@ export const J5_RUN_TIMEOUT_MS = 540_000;
 /** J5's Playwright timeout covers readiness, the run wait and setup/artifact overhead. */
 export const J5_TEST_TIMEOUT_MS = J5_ENVIRONMENT_SETUP_TIMEOUT_MS + J5_RUN_TIMEOUT_MS + 60_000;
 
+const ENVIRONMENT_SETUP_DIAGNOSTIC_LIMIT = 500;
+
+function boundedDiagnostic(value: string): string {
+  return value.length <= ENVIRONMENT_SETUP_DIAGNOSTIC_LIMIT
+    ? value
+    : `${value.slice(0, ENVIRONMENT_SETUP_DIAGNOSTIC_LIMIT - 1)}…`;
+}
+
 /** BLOCKED reason for a journey skip; keeps retry progress visible even when the message omits it. */
 export function environmentSetupBlockedReason(setup: EnvironmentSetup): string {
   const retry = setup.components?.conda?.retry ?? setup.components?.micromamba?.retry;
@@ -46,10 +54,12 @@ export function environmentSetupBlockedReason(setup: EnvironmentSetup): string {
   if (retry && !setup.message.includes(`attempt ${retry.attempt}/${retry.maxAttempts}`)) {
     details.push(
       `attempt ${retry.attempt}/${retry.maxAttempts} failed`
-      + (retry.lastError ? `: ${retry.lastError}` : ""),
+      + (retry.lastError ? `: ${boundedDiagnostic(retry.lastError)}` : ""),
     );
   }
-  if (setup.error && !setup.message.includes(setup.error)) details.push(`error: ${setup.error}`);
+  if (setup.error && !setup.message.includes(setup.error)) {
+    details.push(`error: ${boundedDiagnostic(setup.error)}`);
+  }
   const suffix = details.length ? `; ${details.join("; ")}` : "";
   return `BLOCKED: managed Python base is not ready (${setup.state}: ${setup.message}${suffix})`;
 }
