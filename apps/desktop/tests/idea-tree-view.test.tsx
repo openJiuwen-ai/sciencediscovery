@@ -12,6 +12,8 @@ import {
   IDEA_TREE_ZOOM_MIN,
   IdeaNodeDetail,
   IdeaTreeView,
+  drawerHeadingText,
+  formatStructuredProse,
   ideaDisplayScore,
   ideaNodeStages,
   ideaScoreText,
@@ -426,4 +428,101 @@ test("a stage section opens when an update first gives it content, but not after
   });
   assert.equal(aggregateHead().props["aria-expanded"], false, "a hand-collapsed section stays collapsed");
   view.unmount();
+});
+
+test("formatStructuredProse splits dense structured clauses and separates bracketed section headers", () => {
+  assert.equal(formatStructuredProse("   \r\n  "), "", "blank input normalizes to empty string");
+
+  const dense = "【核心假设】亲水接枝可抑制膜污染；推断机理：界面水化层降低蛋白吸附；（1）通量保持率提升；（2）清洗周期延长；Gate 0：先验证截留率不降。";
+  const singleParagraphs = formatStructuredProse(dense).split("\n\n");
+  assert.deepEqual(singleParagraphs, [
+    "【核心假设】",
+    "亲水接枝可抑制膜污染；",
+    "推断机理：界面水化层降低蛋白吸附；",
+    "（1）通量保持率提升；",
+    "（2）清洗周期延长；",
+    "Gate 0：先验证截留率不降。",
+  ], "dense single-line clauses split into readable paragraphs");
+
+  const multiline = "### 综述\r\n【第一阶段】构建亲水表层\r\n【第二阶段】开展长周期通量测试";
+  const formattedMulti = formatStructuredProse(multiline);
+  assert.match(formattedMulti, /^### 综述\n\n【第一阶段】\n\n构建亲水表层\n\n【第二阶段】\n\n开展长周期通量测试$/u,
+    "existing Markdown stays intact while inline 【section】 markers break cleanly onto their own paragraphs");
+});
+
+test("drawerHeadingText shortens long hypotheses while IdeaNodeDetail keeps the full text in title", async () => {
+  assert.equal(
+    drawerHeadingText("【方向一】采用两性离子刷修饰聚醚砜膜表面以降低蛋白吸附。后续将评估高盐条件下的长期稳定性。"),
+    "采用两性离子刷修饰聚醚砜膜表面以降低蛋白吸附",
+    "leading bracket tag is stripped and the first sentence is extracted",
+  );
+  const longHypothesis = "【候选A】通过在聚醚砜超滤膜表面引入高密度两性离子聚合物刷并协同调控孔径分布以在复杂高蛋白水体中实现持续高通量与低不可逆污染";
+  const heading = drawerHeadingText(longHypothesis);
+  assert.equal(heading.length, 48, "overlong heading is capped at 48 characters");
+  assert.ok(heading.endsWith("…"), "truncated heading ends with an ellipsis");
+  assert.equal(heading.startsWith("【"), false, "leading bracket prefix is stripped before truncation");
+
+  let view!: ReturnType<typeof create>;
+  await act(async () => {
+    view = create(React.createElement(IdeaNodeDetail, {
+      node: node({ id: "long-1", kind: "candidate", status: "done", hypothesis: longHypothesis }),
+    }));
+  });
+  try {
+    const h3 = view.root.findAll((item) => item.type === "h3"
+      && String(item.props.className ?? "").includes("idea-node-hypothesis"))[0]!;
+    assert.equal(h3.props.children, heading, "drawer header displays the concise heading");
+    assert.equal(h3.props.title, longHypothesis, "hover title preserves the full original hypothesis");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("DrawerProse renders Markdown formatting in IdeaNodeDetail and leaves short prose unfolded", () => {
+  const html = renderToStaticMarkup(React.createElement(IdeaNodeDetail, {
+    node: node({
+      id: "md-1",
+      kind: "candidate",
+      status: "done",
+      hypothesis: "短假设：提升亲水性",
+      stages: {
+        design: { text: "### 实验要点\n\n- **核心策略**：接枝两性离子\n- 降低蛋白吸附" },
+      },
+    }),
+  }));
+  assert.match(html, /<h3>实验要点<\/h3>/u, "Markdown heading is rendered");
+  assert.match(html, /<ul>[\s\S]*<li><strong>核心策略<\/strong>：接枝两性离子<\/li>/u, "Markdown list and bold text are rendered");
+  assert.equal(html.includes("idea-drawer-fold-toggle"), false, "short prose does not render a fold toggle");
+  assert.equal(html.includes("is-clamped"), false, "short prose is not clamped");
+});
+
+test("DrawerProse folds long prose by default and toggles aria-expanded and clamped state on click", async () => {
+  const longHypothesis = "通过界面聚合与表面接枝两性离子聚合物刷协同改性超滤膜，在维持高截留率的同时显著抑制蛋白质与天然有机物的不可逆吸附。".repeat(6);
+  let view!: ReturnType<typeof create>;
+  await act(async () => {
+    view = create(React.createElement(IdeaNodeDetail, {
+      node: node({ id: "fold-1", kind: "candidate", status: "done", hypothesis: longHypothesis }),
+    }));
+  });
+  try {
+    const markdownBox = () => view.root.findAll((item) =>
+      item.type === "div" && String(item.props.className ?? "").includes("idea-drawer-description"))[0]!;
+    const toggle = () => view.root.findAll((item) =>
+      item.type === "button" && String(item.props.className ?? "").includes("idea-drawer-fold-toggle"))[0]!;
+
+    assert.match(String(markdownBox().props.className), /is-clamped/u, "long prose starts folded");
+    assert.equal(toggle().props["aria-expanded"], false, "toggle starts collapsed");
+    assert.equal(toggle().props.children, TEXT.ideaTree.objectiveExpand, "collapsed toggle offers expand");
+
+    await act(async () => { toggle().props.onClick(); });
+    assert.doesNotMatch(String(markdownBox().props.className), /is-clamped/u, "clicking expands the prose");
+    assert.equal(toggle().props["aria-expanded"], true, "aria-expanded becomes true");
+    assert.equal(toggle().props.children, TEXT.ideaTree.objectiveCollapse, "expanded toggle offers collapse");
+
+    await act(async () => { toggle().props.onClick(); });
+    assert.match(String(markdownBox().props.className), /is-clamped/u, "clicking again folds the prose back");
+    assert.equal(toggle().props["aria-expanded"], false, "aria-expanded returns to false");
+  } finally {
+    view.unmount();
+  }
 });

@@ -849,7 +849,7 @@ function DrawerStageSection({
 /** Break dense single-line Chinese/English structured blocks (such as
  *  `……；推断机理：……；（1）……；（2）……；Gate 0……`) into clean paragraphs and
  *  preserve Markdown formatting so long hypotheses and summaries read cleanly. */
-function formatStructuredProse(raw: string): string {
+export function formatStructuredProse(raw: string): string {
   const normalized = raw.replace(/\r\n/g, "\n").trim();
   if (!normalized) return "";
   // Already multi-paragraph Markdown: normalize inline 【section】 headers onto
@@ -904,7 +904,7 @@ function DrawerProse({
 
 /** Short single-line drawer header title derived from the node's hypothesis
  *  when the full hypothesis is a multi-hundred-character paragraph. */
-function drawerHeadingText(hypothesis: string): string {
+export function drawerHeadingText(hypothesis: string): string {
   const firstLine = hypothesis.replace(/\r\n/g, "\n").split("\n").find((line) => line.trim())?.trim() ?? hypothesis.trim();
   const stripped = firstLine.replace(/^【[^】]*】\s*/u, "").trim() || firstLine;
   const sentenceEnd = stripped.search(/[。！？；\n]/u);
