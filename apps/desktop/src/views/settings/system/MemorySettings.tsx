@@ -64,7 +64,7 @@ export function MemorySettings({ client }: Props) {
       {(settings) => {
         const text = TEXT.settings.system.memory;
         return (
-          <Group>
+          <Group className="is-row-panel">
             <p className="settings-note">{text.help}</p>
 
             <Row hint={text.enabledHint} title={text.enabled}>

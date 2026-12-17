@@ -27,6 +27,7 @@ import { EnvironmentSources, RunnerEnvironmentPane } from "../src/views/settings
 import { RuntimeSettings } from "../src/views/settings/RuntimeSettings.js";
 import { ListSelect } from "../src/views/settings/ListSelect.js";
 import { ProxySettings } from "../src/views/settings/ProxySettings.js";
+import { MemorySettings } from "../src/views/settings/system/MemorySettings.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -309,6 +310,35 @@ test("the native matrix renders every configurable Web field", async () => {
     assert.ok(markup(view).includes(text.proxyMoved));
     assert.ok(markup(view).includes(text.nativeActivation));
     assert.ok(!markup(view).includes(text.unsupported), "the native matrix is supported");
+  } finally { await close(view); }
+});
+
+test("#2401 every web-search mode keeps its row groups in the shared panel", async () => {
+  const cases: Array<[string, WebSettingsDetails, number]> = [
+    ["hyperbot", { ...web(), backend: "hyperbot", webBackend: "hyperbot", hyperbotSearchGateway: true, providers: [] }, 2],
+    ["swarm", web(), 3],
+    ["native", nativeWeb(), 4],
+  ];
+  for (const [label, settings, panels] of cases) {
+    const view = await mount(<WebSearchSettings client={nativeClient(settings)} onConfirm={noConfirm} />);
+    try {
+      assert.equal((markup(view).match(/settings-section is-row-panel/gu) ?? []).length, panels,
+        `${label} web search groups no longer all opt into the shared row panel`);
+    } finally { await close(view); }
+  }
+});
+
+test("#2401 科学记忆 keeps its switch row in the shared panel", async () => {
+  const client = new Client(call => {
+    if (call.path === "/api/memory/settings") return {
+      enabled: false, backend: "local", neo4jHttp: "", neo4jUser: "", hasNeo4jPassword: false, memoryGraphStatus: "",
+    };
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<MemorySettings client={client} />);
+  try {
+    assert.equal((markup(view).match(/settings-section is-row-panel/gu) ?? []).length, 1,
+      "科学记忆 stopped opting into the shared row panel");
   } finally { await close(view); }
 });
 
@@ -989,6 +1019,33 @@ test("a Runner that enforces read-only shows neither the note nor the unenforced
   try {
     assert.ok(!markup(view).includes(text.externalUnenforcedNote));
     assert.equal(cardLabel(view, "venv"), `PYTHON · ${text.externalReadOnly}`);
+  } finally { await close(view); }
+});
+
+test("#2401 the package-source rows share one panel", async () => {
+  const client = new Client(() => ({ condaSource: "upstream", pipSource: "upstream" }));
+  const view = await mount(<EnvironmentSources client={client} />);
+  try {
+    assert.equal((markup(view).match(/settings-section is-row-panel/gu) ?? []).length, 1,
+      "运行环境的包源组 stopped opting into the shared row panel");
+  } finally { await close(view); }
+});
+
+test("#2401 the environment catalog renders as one light panel", async () => {
+  const client = new Client(call => {
+    if (call.path === "/api/environment-source-settings") return { condaSource: "upstream", pipSource: "upstream" };
+    if (call.path.endsWith("environment-setup")) return setup;
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [environment("alpha"), environment("beta")];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  try {
+    const lists = view.root.findAll(node => node.props?.className === "settings-list environment-list");
+    assert.equal(lists.length, 1, "the environment catalog left its shared list panel");
+    const cards = lists[0]!.findAll(node =>
+      typeof node.props?.className === "string" && node.props.className.split(" ").includes("environment-card"));
+    assert.equal(cards.length, 2, "an environment card left the panel");
   } finally { await close(view); }
 });
 

@@ -169,7 +169,7 @@ export function WebSearchSettings({ client, onConfirm }: {
       </form>
     </SettingsModal> : null;
 
-    const freeSearchGroup = (engines: readonly FreeSearchEngine[], hint: string) => <Group heading={text.free}>
+    const freeSearchGroup = (engines: readonly FreeSearchEngine[], hint: string) => <Group className="is-row-panel" heading={text.free}>
       <p className="settings-note">{hint}</p>
       {engines.map(engine => <Row key={engine} title={ENGINE_LABELS[engine]}>
         <Switch label={ENGINE_LABELS[engine]} disabled={disabled} value={settings.freeSearchEngines[engine]}
@@ -178,7 +178,7 @@ export function WebSearchSettings({ client, onConfirm }: {
     </Group>;
 
     if (hyperbot) return <>
-      <Group heading={text.hyperbotHeading}>
+      <Group className="is-row-panel" heading={text.hyperbotHeading}>
         <p className="settings-note">{settings.hyperbotSearchGateway ? text.hyperbotHelp : text.hyperbotGatewayRequired}</p>
         <Row title={KEY_LABELS.deepseek}><div className="row-inline-control">{credentialButton("deepseek")}</div></Row>
         <Row title={KEY_LABELS.jina}><div className="row-inline-control">{credentialButton("jina")}</div></Row>
@@ -194,8 +194,8 @@ export function WebSearchSettings({ client, onConfirm }: {
       const fetchProvider = settings.deepseekEnabled && settings.fetchProvider === "deepseek" ? "deepseek" : "jina";
       return <>
         {freeSearchGroup(["duckduckgo", "bing"], text.freeHint)}
-        <Group heading={text.paid}><p className="settings-note">{text.paidHint}</p>{SWARM_PROVIDERS.map(provider => swarmProviderRow(provider))}</Group>
-        <Group heading={text.fetchHeading}>
+        <Group className="is-row-panel" heading={text.paid}><p className="settings-note">{text.paidHint}</p>{SWARM_PROVIDERS.map(provider => swarmProviderRow(provider))}</Group>
+        <Group className="is-row-panel" heading={text.fetchHeading}>
           <Row hintVisible={!hasDeepseekKey} title={text.fetchProvider} hint={!hasDeepseekKey ? text.keyRequired : undefined}>
             <select className="field-select scale-select" aria-label={text.fetchProvider} value={fetchProvider} disabled={disabled}
               onChange={event => {
@@ -224,7 +224,7 @@ export function WebSearchSettings({ client, onConfirm }: {
     const storedFetchAvailable = fetchAvailable(settings.fetchProvider);
     return <>
       {freeSearchGroup(FREE_SEARCH_ORDER, text.freeHint)}
-      <Group heading={text.paid}>
+      <Group className="is-row-panel" heading={text.paid}>
         <p className="settings-note">{text.paidNativeHint}</p>
         {PAID_SEARCH_ORDER.map(provider => nativePaidRow(provider))}
         <Row title={text.deepseekEnable} hint={text.deepseekEnableHint}>
@@ -236,7 +236,7 @@ export function WebSearchSettings({ client, onConfirm }: {
             })} />
         </Row>
       </Group>
-      <Group heading={text.fetchHeading}>
+      <Group className="is-row-panel" heading={text.fetchHeading}>
         <Row hintVisible={!storedFetchAvailable} title={text.fetchProvider}
           hint={storedFetchAvailable
             ? settings.fetchProvider === "deepseek" ? text.fetchCost : undefined
@@ -250,7 +250,7 @@ export function WebSearchSettings({ client, onConfirm }: {
         <Row title={KEY_LABELS.jina}><div className="row-inline-control">{credentialButton("jina")}</div></Row>
         <p className="settings-note">{text.fetchNativeHint}</p>
       </Group>
-      <Group heading={text.cacheHeading}>
+      <Group className="is-row-panel" heading={text.cacheHeading}>
         <p className="settings-note">{text.cacheHint}</p>
         <Row title={text.searchCache}><SettingsNumber label={text.searchCache} value={settings.searchCacheTtlSeconds}
           min={0} max={2_592_000} disabled={disabled} onCommit={value => void save({ searchCacheTtlSeconds: value })} /></Row>
