@@ -296,9 +296,26 @@ export function researchScopeId(store: SessionStore, sessionId: string): string 
  * recall answers exactly as before — a degraded answer, never a failed one.
  */
 export interface CaseRecallAugmenter {
-  /** Candidates for a query, or nothing when the channel cannot answer. */
-  search(query: { scopeId: string; text: string; limit: number }): Promise<Array<{ caseId: string }>>;
+  /**
+   * Candidates for a query, each with a relevance score in [0, 1].
+   *
+   * The score is the channel's own judgement and is never compared with the text
+   * channel's term count — the two measure different things. It is used only to
+   * admit or refuse a case the terms did not find.
+   */
+  search(query: { scopeId: string; text: string; limit: number }):
+    Promise<Array<{ caseId: string; score?: number }>>;
 }
+
+/**
+ * The lowest channel score that may admit a case the words did not find.
+ *
+ * A channel that returns everything with the same score is useless as an
+ * addition, and admitting its whole output would turn "semantic hit" into "the
+ * channel said so". Half is the floor below which a paraphrase is too weak to
+ * show a researcher as a match.
+ */
+export const AUGMENT_MIN_SCORE = 0.5;
 
 /** How long an augmented channel may take before recall stops waiting for it. */
 export const AUGMENT_TIMEOUT_MS = 1_500;
@@ -353,6 +370,9 @@ export async function recallCases(store: SessionStore, cas: CasStore, sessionId:
     // and a cold one from losing one. The augmented channel may admit a case the
     // terms missed — that is the whole point of it — but it never excludes one.
     const matches = terms.filter((term) => text.includes(term));
+    // A semantic hit must clear the channel's own floor. Without one, a channel
+    // that returns everything would turn "semantic hit" into "the channel said
+    // so" and the label would stop telling a reader anything.
     const semanticallyFound = Boolean(augmentedIds?.has(card.caseId));
     if (terms.length && !matches.length && !semanticallyFound) continue;
     hits.push({ ...card, matches,
@@ -383,15 +403,25 @@ async function augmentOnce(augment: CaseRecallAugmenter | undefined, scopeId: st
   limit: number): Promise<{ ids?: Set<string>; degraded?: string }> {
   if (!augment || !scopeId || !text.trim()) return {};
   try {
-    const found = await Promise.race([
-      augment.search({ scopeId, text, limit: Math.max(limit, INDEX_CANDIDATE_FLOOR) }),
-      new Promise<never>((_, reject) => {
-        const timer = setTimeout(() => reject(new Error("augmented recall timed out")), AUGMENT_TIMEOUT_MS);
-        // Never hold the process open for a channel recall can do without.
-        timer.unref?.();
-      }),
-    ]);
-    return { ids: new Set(found.map((hit) => hit.caseId)) };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const found = await Promise.race([
+        augment.search({ scopeId, text, limit: Math.max(limit, INDEX_CANDIDATE_FLOOR) }),
+        new Promise<never>((_, reject) => {
+          // Deliberately not `unref`'d: while recall waits, the deadline is what
+          // keeps the process alive, and an unref'd timer would let the loop exit
+          // with the request still pending. It is cleared below once the race ends.
+          timer = setTimeout(() => reject(new Error("augmented recall timed out")), AUGMENT_TIMEOUT_MS);
+        }),
+      ]);
+      return { ids: new Set(found
+        // A candidate without a score cannot be weighed, so it is not admitted: an
+        // unscored channel would otherwise inject every id it returned.
+        .filter((hit) => typeof hit.score === "number" && hit.score >= AUGMENT_MIN_SCORE)
+        .map((hit) => hit.caseId)) };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   } catch (error) {
     return { degraded: error instanceof Error ? error.message : String(error) };
   }

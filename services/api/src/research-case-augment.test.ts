@@ -74,10 +74,11 @@ test("a semantic hit is added, labelled, and ranked below a literal one", async 
     const paraphrase = await saveResearchCase(store, cas, session.id, caseInput(evidence.versionId, "样本量下降"));
     const unrelated = await saveResearchCase(store, cas, session.id, caseInput(evidence.versionId, "完全无关的主题"));
 
-    // The channel claims the paraphrase and the unrelated case are relevant; only
-    // the paraphrase should come back, because recall still checks the record.
+    // The channel claims the paraphrase strongly and the unrelated case weakly;
+    // only the paraphrase clears the floor and comes back.
     const augment: CaseRecallAugmenter = {
-      search: async () => [{ caseId: paraphrase.version.content.hash }, { caseId: unrelated.version.content.hash }],
+      search: async () => [{ caseId: paraphrase.version.content.hash, score: 0.82 },
+        { caseId: unrelated.version.content.hash, score: 0.1 }],
     };
     const result = await recallCases(store, cas, session.id, { query: "清洗" }, undefined, augment);
     const hits = result.hits as Hit[];
@@ -105,7 +106,7 @@ test("a case found by both channels says so", async () => {
     const session = await store.createSession(project.id, "s", {}, {}, { allowUnconfiguredModel: true });
     const evidence = await publish(context, session.id, "value\n2");
     const saved = await saveResearchCase(store, cas, session.id, caseInput(evidence.versionId, "清洗 去重"));
-    const augment: CaseRecallAugmenter = { search: async () => [{ caseId: saved.version.content.hash }] };
+    const augment: CaseRecallAugmenter = { search: async () => [{ caseId: saved.version.content.hash, score: 0.9 }] };
     const hits = (await recallCases(store, cas, session.id, { query: "清洗" }, undefined, augment)).hits as Hit[];
     assert.equal(hits[0]!.matchType, "text+semantic");
   } finally {
@@ -159,8 +160,30 @@ test("a channel that never answers is given up on, not waited for", async () => 
   }
 });
 
-test("no channel at all leaves recall exactly as it was", async () => {
+test("a channel that scores nothing above the floor cannot add anything", async () => {
   const context = await fixture();
+  try {
+    const { store, cas, project } = context;
+    const session = await store.createSession(project.id, "s", {}, {}, { allowUnconfiguredModel: true });
+    const evidence = await publish(context, session.id, "value\n6");
+    const paraphrase = await saveResearchCase(store, cas, session.id, caseInput(evidence.versionId, "样本量下降"));
+
+    // Weak, unscored and missing scores are all refused: a candidate recall cannot
+    // weigh is one it must not present as a match.
+    for (const found of [[{ caseId: paraphrase.version.content.hash, score: 0.2 }],
+      [{ caseId: paraphrase.version.content.hash }]]) {
+      const augment: CaseRecallAugmenter = { search: async () => found };
+      const result = await recallCases(store, cas, session.id, { query: "清洗" }, undefined, augment);
+      assert.equal(result.total, 0, `admitted ${JSON.stringify(found)}`);
+    }
+  } finally {
+    await settle(context);
+    context.store.close();
+    await rm(context.root, { recursive: true, force: true });
+  }
+});
+
+test("no channel at all leaves recall exactly as it was", async () => {  const context = await fixture();
   try {
     const { store, cas, project } = context;
     const session = await store.createSession(project.id, "s", {}, {}, { allowUnconfiguredModel: true });
