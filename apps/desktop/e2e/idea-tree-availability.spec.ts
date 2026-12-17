@@ -34,17 +34,17 @@ const COPY = {
     settings: "会话设置",
     ideaTree: "研究思路树",
     title: "研究思路树参数",
-    unavailable: "研究思路树服务尚未就绪：请先启动 Evolve 服务，再回来查看。",
-    hintStart: "确认后把这套参数用于当前会话",
+    unavailable: "研究思路树服务尚未就绪，请稍候片刻再试。",
+    hintStart: "本次修改仅对后续发起的研究生效",
     noSession: "打开一个会话后，才能只给本次会话改参数。",
     globalDepth: "全局：5",
   },
   en: {
     settings: "Session settings",
-    ideaTree: "idea-tree",
+    ideaTree: "Idea Tree",
     title: "Idea Tree parameters",
-    unavailable: "The Idea Tree service is not ready: start the Evolve service and come back.",
-    hintStart: "Confirming applies these values to this conversation",
+    unavailable: "The Idea Tree service is not ready yet. Please wait a moment and try again.",
+    hintStart: "These changes apply only to future researches in this conversation",
     noSession: "Open a conversation to change the settings for it alone.",
     globalDepth: "Global: 5",
   },
@@ -102,7 +102,7 @@ for (const locale of ["zh", "en"] as const) {
     // The global write is disabled for as long as the card stays unavailable.
     // A cancel-class button had no disabled rule, so it kept the enabled
     // border, text and pointer and read as a pressable no-op.
-    const globalSave = card.getByRole("button", { name: en ? "Overwrite the global settings" : "覆盖全局设置" });
+    const globalSave = card.getByRole("button", { name: en ? "Overwrite global settings" : "覆盖全局设置" });
     await expect(globalSave).toBeDisabled();
     await expect(globalSave).toHaveCSS("cursor", "not-allowed");
     await expect(globalSave).toHaveCSS("color", "rgb(194, 194, 194)");
@@ -124,7 +124,7 @@ for (const locale of ["zh", "en"] as const) {
       const card = await openParametersCard(page, text);
       await screenshot(page, testInfo, `open-session-loading-${locale}.png`);
       await expect(card.getByText(text.noSession)).toHaveCount(0);
-      await expect(card.getByRole("button", { name: en ? "Confirm" : "确认" })).toBeEnabled();
+      await expect(card.getByRole("button", { name: en ? "Confirm" : "确定" })).toBeEnabled();
     } finally {
       mock.release();
     }

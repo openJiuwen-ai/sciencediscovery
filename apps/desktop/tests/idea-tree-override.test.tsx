@@ -146,7 +146,7 @@ function assertServiceNotReady(markup: string, calls: { method: string }[]) {
   assert.doesNotMatch(markup, /"value":5/, "the stored default is not shown as a live value");
   // Nothing writes while the service is down, so the "confirming applies these
   // values" sentence would be false and must not be shown beside the alert.
-  assert.doesNotMatch(markup, /确认后把这套参数用于当前会话/, "the apply-parameters hint is hidden");
+  assert.doesNotMatch(markup, /本次修改仅对后续发起的研究生效/, "the apply-parameters hint is hidden");
   assert.equal(calls.filter((call) => call.method !== "GET").length, 0, "nothing was written");
 }
 
@@ -171,7 +171,7 @@ test("a later ready probe clears the unavailable alert and shows the fields agai
     assert.doesNotMatch(markup, /"role":"alert"/, "no stale alert remains");
     assert.match(markup, /研究模板/, "the five fields are drawn again");
     assert.match(markup, /全局：5/, "the deployment value is readable again");
-    assert.match(markup, /确认后把这套参数用于当前会话/, "the apply-parameters hint is back");
+    assert.match(markup, /本次修改仅对后续发起的研究生效/, "the apply-parameters hint is back");
   } finally {
     await act(async () => { view?.unmount(); });
   }
@@ -209,13 +209,13 @@ test("a card that turns unavailable after a ready read drops its stale form and 
       assert.doesNotMatch(markup, new RegExp(label), `${label} is not offered after the stale read`);
     }
     assert.doesNotMatch(markup, /全局：/, "no stale global value is drawn");
-    assert.doesNotMatch(markup, /确认后把这套参数用于当前会话/, "the apply hint is hidden again");
+    assert.doesNotMatch(markup, /本次修改仅对后续发起的研究生效/, "the apply hint is hidden again");
 
     const buttons = view!.root.findAllByType("button");
     const saveGlobal = buttons.find((node) => String(node.props.children) === "覆盖全局设置");
     assert.ok(saveGlobal, "the global write is drawn");
     assert.equal(saveGlobal!.props.disabled, true, "the stale form cannot be written globally");
-    const confirm = buttons.find((node) => String(node.props.children) === "确认");
+    const confirm = buttons.find((node) => String(node.props.children) === "确定");
     assert.ok(confirm, "the confirm action is drawn");
     assert.equal(Boolean(confirm!.props.disabled), false, "a waiting command may still leave");
     await act(async () => { confirm!.props.onClick?.(); });
@@ -256,7 +256,7 @@ test("a previous read failure is cleared by an unavailable read and by the next 
     assert.doesNotMatch(loaded, /settings unavailable/, "a ready read drops the old failure too");
     assert.doesNotMatch(loaded, /"role":"alert"/, "no failure alert remains");
     assert.match(loaded, /研究模板/, "the fields are restored");
-    assert.match(loaded, /确认后把这套参数用于当前会话/, "the apply hint is restored");
+    assert.match(loaded, /本次修改仅对后续发起的研究生效/, "the apply hint is restored");
   } finally {
     await act(async () => { view?.unmount(); });
   }
@@ -637,7 +637,7 @@ test("an unavailable sidecar still lets a waiting command out, without a write",
   const { markup, view } = await mountTo(client, "s1", () => { confirmed.push(1); }, false);
   try {
     assert.match(markup(), /研究思路树服务尚未就绪/);
-    const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确认");
+    const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确定");
     assert.ok(confirm, "the confirm action is drawn");
     assert.equal(confirm.props.disabled, false, "the command is the reader's and has to leave");
     await act(async () => { confirm.props.onClick?.(); });
@@ -658,7 +658,7 @@ test("an unavailable sidecar keeps the settings row's seed refused", async () =>
   const { markup, view } = await mountTo(client, "s1", () => { confirmed.push(1); }, true);
   try {
     assert.match(markup(), /研究思路树服务尚未就绪/);
-    const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确认");
+    const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确定");
     assert.ok(confirm, "the confirm action is drawn");
     assert.equal(confirm.props.disabled, true, "a seed cannot be placed without a read");
     await act(async () => { confirm.props.onClick?.(); });
