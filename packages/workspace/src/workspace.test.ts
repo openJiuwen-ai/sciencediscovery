@@ -452,6 +452,22 @@ test("run_shell's schema still names the bound the execute path enforces (#2468 
   assert.match(wait.description ?? "", /numeric string/u, "and that a numeric string is accepted is stated");
 });
 
+test("run_shell's environment_id says when to omit it and where a valid id comes from", () => {
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("legacy tool must not run"); },
+    executeShell: async () => { throw new Error("not used"); },
+  });
+  const tool = tools.find((candidate) => candidate.name === "run_shell");
+  assert.ok(tool);
+  const environment = (tool.parameters as { properties: { environment_id: { description?: string } } }).properties.environment_id;
+  // Told to pass an id but shown no list, a model invents one ("default") and
+  // the Runner fails the whole call as an unknown environment.
+  assert.match(environment.description ?? "", /[Oo]mit/u, "the model learns that the system Shell needs no id");
+  assert.match(environment.description ?? "", /environment_list/u, "and which tool reports real ids");
+  assert.match(environment.description ?? "", /never guess/u, "and that an invented id is not an option");
+});
+
 for (const selection of [
   { name: "legacy local default", localRunnerAllowed: undefined, ids: [] },
   { name: "local and remote", localRunnerAllowed: true, ids: ["runner-1"] },

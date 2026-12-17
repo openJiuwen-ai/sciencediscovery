@@ -2150,7 +2150,10 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       })),
       arguments: Type.Optional(Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32, description: "Arguments passed to command or scriptPath, each quoted as one word." })),
       command: Type.Optional(Type.String({ maxLength: 20_000, minLength: 1 })),
-      environment_id: Type.Optional(Type.String({ minLength: 1 })),
+      environment_id: Type.Optional(Type.String({
+        description: "Optional. Omit to use the system Shell sandbox, or the Session-selected environment when the Session has one. To use a managed environment, copy an exact id from environment_list; never guess an id.",
+        minLength: 1,
+      })),
       cwd: Type.Optional(Type.String({ maxLength: 1_000 })),
       scriptPath: Type.Optional(Type.String({ maxLength: 1_000, minLength: 1 })),
       ...machineParameter,
