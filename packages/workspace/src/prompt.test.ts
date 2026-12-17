@@ -97,8 +97,8 @@ test("managed environment prompt directs mutations through governed tools", () =
   // precedence over an explicit environment_id.
   assert.match(prompt, /Omit environment_id unless a command needs a specific environment from environment_list/u);
   assert.match(prompt, /To run in a specific managed or external environment, pass run_shell an environment ID copied from environment_list/u);
-  assert.match(prompt, /run_shell without environment_id uses the Session-selected or global-default environment when active on the local Runner, otherwise the system Shell sandbox/u);
-  assert.match(prompt, /an active local Session selection or global default overrides an explicit environment_id/u);
+  assert.match(prompt, /run_shell without environment_id uses an active external Session selection or global-default external environment on the local Runner, and otherwise uses the system Shell sandbox \(a Managed Session selection on the local Runner resolves to no environment id, i\.e\., the system Shell sandbox\)/u);
+  assert.match(prompt, /on the local Runner, an active external Session selection, global-default external environment, or Managed Session selection suppresses an explicit environment_id/u);
   assert.doesNotMatch(prompt, /Select an [Ee]nvironment ID/u);
 });
 

@@ -2151,7 +2151,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       arguments: Type.Optional(Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32, description: "Arguments passed to command or scriptPath, each quoted as one word." })),
       command: Type.Optional(Type.String({ maxLength: 20_000, minLength: 1 })),
       environment_id: Type.Optional(Type.String({
-        description: "Optional. Omit to use the Session-selected or global-default environment when active on the local Runner, otherwise the system Shell sandbox. To use a specific managed or external environment, copy an exact id from environment_list; never guess an id. On the local Runner, an active Session selection or global default takes precedence over an explicit environment_id.",
+        description: "Optional. Omit to use an active external Session selection or global-default external environment on the local Runner, or otherwise the system Shell sandbox (a Managed Session selection on the local Runner resolves to no environment id, i.e., the system Shell sandbox). To use a specific managed or external environment, copy an exact id from environment_list; never guess an id. On the local Runner, an active external Session selection, global-default external environment, or Managed Session selection suppresses an explicit environment_id.",
         minLength: 1,
       })),
       cwd: Type.Optional(Type.String({ maxLength: 1_000 })),

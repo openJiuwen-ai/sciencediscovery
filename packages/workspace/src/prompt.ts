@@ -45,8 +45,8 @@ export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.9.10";
  *  with its own output, so the description matters there too. */
 export const ARTIFACT_DESCRIPTION_GUIDANCE = "When you declare one file with path, fill description with one sentence telling the reader what the file holds; a paths/artifacts batch ignores a top-level description, so declare files one at a time when the description matters.";
 
-const RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE = "run_shell without environment_id uses the Session-selected or global-default environment when active on the local Runner, otherwise the system Shell sandbox.";
-const LOCAL_ENVIRONMENT_PRECEDENCE_GUIDANCE = "an active local Session selection or global default overrides an explicit environment_id";
+const RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE = "run_shell without environment_id uses an active external Session selection or global-default external environment on the local Runner, and otherwise uses the system Shell sandbox (a Managed Session selection on the local Runner resolves to no environment id, i.e., the system Shell sandbox).";
+const LOCAL_ENVIRONMENT_PRECEDENCE_GUIDANCE = "on the local Runner, an active external Session selection, global-default external environment, or Managed Session selection suppresses an explicit environment_id";
 
 /** Platform rules shared by the default agent and selected Specialists. */
 const WORKSPACE_RULES = [
