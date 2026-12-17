@@ -191,7 +191,63 @@ POST      /api/skill-library-proposals/publish
 
 精确 request/response 类型以 schema 和 route handler 为准。
 
-## 10. 修改这块代码时
+## 10. 预置数学 Skill 与 Stevin 版本钉
+
+五个 Skill —— `derivation-planning`、`adversarial-review`、`verbatim-citation`、`claim-testing`、
+`stevin-mathematics` —— 复述 [Stevin](https://github.com/ThinkFlowLab/stevin) 工作区（Apache-2.0）
+各 agent 的方法。它们就是普通的预置 Skill：注册在 `BUNDLED_SKILL_IDS` 与 `BUILT_IN_VERSIONS` 中，
+像其余 Skill 一样只读 seed，并默认启用（不在 `DEFAULT_DISABLED_BUNDLED_SKILL_IDS` 中）。
+
+版本钉由三处共同承担，变更时需同步修改：
+
+- 每个 `skills/<id>/SKILL.md` 的 frontmatter 记录 `license: Apache-2.0` 与
+  `metadata: {source, commit}`，即写作时读取到的那一个 Stevin commit，以及写作依据：
+  `source-prompts`（`agents/prompts.py` 中的提示词），`stevin-mathematics` 另有 `source-files` 与
+  `source-tools`（它提到的 MCP 工具）；
+- `packages/specialist/src/bundled-skills.ts` 中的 `STEVIN_MATHEMATICS_SKILLS` 保存同一来源与 commit；
+- `scripts/check-builtin-skills.ts`（`pnpm skills:check`，包含在 `pnpm docs:check` 中）与
+  `packages/specialist/src/mathematics-skills.test.ts` 逐个包与之比对。
+
+正文本身是交付物，两处检查都不读它；它们校验读者能核对的部分：frontmatter，以及 SKILL.md 链接的
+每个 `references/` 文件都存在且非空。
+
+### Stevin 提示词变更时如何更新数学 Skill
+
+1. 先不借助模型找出变化。在 Stevin 的代码目录中，对每个 Skill 列出其 `source-prompts`；
+   `--tool` 每次只接受一个工具，因此对 `source-tools` 中的每个名称各写一次：
+
+   ```bash
+   uv run python scripts/prompt-drift.py --since <commit> --until <new> <source-prompts…> \
+     --tool <tool₁> --tool <tool₂> …
+   ```
+
+   只有 `stevin-mathematics` 记录了 `source-tools` 与 `source-files`；其余四个 Skill 的命令不带
+   `--tool`，也不需要 `git diff`。对 `stevin-mathematics` 还需执行：
+
+   ```bash
+   git diff <commit> <new> -- agents/workspace.md
+   ```
+
+   该脚本按 Stevin 的 agent 实际收到的形式比较每个提示词，按 `tools/list` 列出的形式比较每个工具；
+   所列内容都未变化时退出码为 0。退出码为 0 且 diff（如有）为空时，Skill 正文不变，只改其 `commit`（第 3 步）。
+   否则阅读这些 diff，必要时在该真实 commit 上阅读新提示词。记下实际读取到的 commit sha，不要猜。
+2. 修改受影响的 `SKILL.md` 正文及其 `references/` 文件，并保留评审可核验的结构：四种推导标签、
+   枚举的攻击顺序、引用与定位与复述与二次阅读，以及机器可读的裁定。
+3. 把五个 SKILL.md 的 `metadata.commit` 与 `STEVIN_MATHEMATICS_SKILLS.commit` 一并改为新 sha；
+   正文变化时同步提升 `metadata.version` 与 `BUILT_IN_VERSIONS`。
+4. 执行 `pnpm skills:check`、`pnpm docs:check`、`pnpm --filter @sciencediscovery/specialist test`
+   与 `pnpm ci:ut`。
+5. 在 pull request 中写明本次读取的 Stevin commit 以及上游改了什么。
+
+### 挂载多个 Skill 的预置 Specialist
+
+`validateBuiltinSpecialistSkills` 仍保持“一角色一 Skill”的规则：预置 Specialist 挂载与它同名的 Skill，
+或 `BUILTIN_SPECIALIST_SKILL_ALIASES` 中为它指定的那一个。方法是一组 Skill 的角色必须登记在
+`BUILTIN_SPECIALIST_SKILL_SETS`；`builtin-mathematician` 是唯一条目，挂载 `derivation-planning` 与
+`stevin-mathematics` 以及 `stevin` 连接器。未登记却挂载两个 Skill 的角色无法通过校验，
+`packages/specialist/src/builtins.test.ts` 同时覆盖正例与反例。
+
+## 11. 修改这块代码时
 
 至少检查：
 
@@ -201,6 +257,8 @@ POST      /api/skill-library-proposals/publish
 - built-in library 是否保持只读 proposal 规则；
 - runtime 是否固定具体 version/content hash；
 - Skill plugin 的 context/tool 行为是否和 library selection 一致；
+- 预置数学 Skill 是否保留钉住的 Stevin commit，方法是多个 Skill 的预置 Specialist 是否在
+  `BUILTIN_SPECIALIST_SKILL_SETS` 中有条目；
 - API/UI 变更是否补测试。
 
 ## 相关文档

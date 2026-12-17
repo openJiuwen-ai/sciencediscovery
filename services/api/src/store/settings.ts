@@ -62,6 +62,7 @@ export function knownConnectorIdSet(): ReadonlySet<string> {
     "chembl",
     "geo",
     "llm-wiki",
+    "stevin",
     "web",
   ]);
 }

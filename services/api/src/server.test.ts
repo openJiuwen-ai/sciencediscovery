@@ -4836,12 +4836,15 @@ test("skill lifecycle APIs author, import, edit, select, audit impact, and delet
   const initial = await jsonRequest<SkillDescriptor[]>(`${origin}/api/skills`, { headers: authorization });
   assert.equal(initial.response.status, 200);
   assert.deepEqual(initial.body.map((item) => item.id), [
+    "adversarial-review",
     "antibody-design",
     "assessment-screening",
     "citation-reviewer",
+    "claim-testing",
     "code-engineer",
     "computation-reviewer",
     "creative-material-design",
+    "derivation-planning",
     "evidence-extractor",
     "evolve-design",
     "idea-tree-team",
@@ -4852,7 +4855,9 @@ test("skill lifecycle APIs author, import, edit, select, audit impact, and delet
     "result-evaluator",
     "science-research-team",
     "skill-creator",
+    "stevin-mathematics",
     "structure-pocket-inspection",
+    "verbatim-citation",
   ]);
   assert.equal(initial.body[0]?.readOnly, true);
   assert.equal("instructions" in (initial.body[0] ?? {}), false);

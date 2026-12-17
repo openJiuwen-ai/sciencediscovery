@@ -16,6 +16,7 @@ import { createMcpSourceRegistry, type McpSourceRegistry } from "./registry.js";
 import { uniprotMcpSource } from "./uniprot.js";
 import { createPublicBiomedSources } from "./public-biomed.js";
 import { createLlmWikiSource } from "./llm-wiki.js";
+import { createStevinSource } from "./stevin.js";
 
 export function createBuiltinMcpSourceRegistry(options: { exclude?: readonly string[] } = {}): McpSourceRegistry {
   const registry = createMcpSourceRegistry();
@@ -24,6 +25,11 @@ export function createBuiltinMcpSourceRegistry(options: { exclude?: readonly str
     registry.register(createLlmWikiSource());
   } catch {
     // An optional connector must not become a registry single point of failure.
+  }
+  try {
+    registry.register(createStevinSource());
+  } catch {
+    // As above: an invalid Stevin address leaves only Stevin out.
   }
   for (const source of createPublicBiomedSources()) registry.register(source);
   return registry;

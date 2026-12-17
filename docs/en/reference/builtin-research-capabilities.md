@@ -14,6 +14,8 @@ This page records the scientific connectors, Skills, and Specialists bundled wit
 
 When configured and available, the LLM Wiki connector can also search and read knowledge pages.
 
+When a [Stevin](https://github.com/ThinkFlowLab/stevin) workspace runs on the same machine and is configured, the Stevin connector lets the Agent write mathematical claims on a Stevin page, ask for their Lean statements and proofs, search Mathlib, compile Lean, and cite a row that Stevin's Lean kernel marked `proved`. A person signs each statement on Stevin's own page, and the work is paid for by the Stevin installation's own model key and daily limit.
+
 Bundled integration does not guarantee service availability, unrestricted downloads, or full-text access. Actual tools and connection state depend on the current Session.
 
 ## Built-in Skills
@@ -28,6 +30,7 @@ Bundled integration does not guarantee service availability, unrestricted downlo
 | Autonomous research and artifact improvement | `idea-tree-team`, `evolve-design` | Prepare Idea Tree inputs and design/launch artifact evolution |
 | Structures and antibody workflows | `structure-pocket-inspection`, `antibody-design` | Inspect structures and organize antibody-design workflows |
 | Reusable methods | `skill-creator` | Draft reviewable Skill packages |
+| Mathematical reasoning | `derivation-planning`, `adversarial-review`, `verbatim-citation`, `claim-testing`, `stevin-mathematics` | Answer as labelled steps, try to break an answer, cite a passage word for word, test a claim by program, and conduct a page of a Stevin workspace when that source is mounted |
 
 A Skill being installed or available does not mean the model used it in a particular run. Inspect execution records and outputs.
 
@@ -43,8 +46,13 @@ A Skill being installed or available does not mean the model used it in a partic
 | `creative-material-design` | Propose material candidates | Candidate material designs |
 | `assessment-screener` | Assess material candidates from specified perspectives | Dimension-level evaluation and verification notes |
 | `insight-aggregator` | Compare assessment results | Agreements, disagreements, and improvement insights |
+| `mathematician` | Derive an answer in labelled steps, and conduct a page of the person's Stevin workspace when the `stevin` source is mounted | A labelled derivation marked checked or unchecked, and the record a Stevin page gives |
 
 Preset role names do not imply professional qualifications or independent scientific validation.
+
+The `stevin` source is off by default; without it the Mathematician
+delivers the labelled derivation and says it is unchecked. The five mathematics Skills work
+without it, and a Skill stays mounted when the connector it can use is off.
 
 ## The four review outcomes
 

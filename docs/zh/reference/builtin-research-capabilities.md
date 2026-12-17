@@ -14,6 +14,8 @@
 
 在配置可用时，LLM Wiki 连接器还可以提供知识页面检索与读取。
 
+当同一台机器上运行着 [Stevin](https://github.com/ThinkFlowLab/stevin) 工作区并完成配置时，Stevin 连接器可以让 Agent 在 Stevin 页面上写入数学命题、请求其 Lean 陈述与证明、检索 Mathlib、编译 Lean，并引用被 Stevin 的 Lean 内核标记为 `proved` 的行。每条陈述由人在 Stevin 自己的页面上签署，相关工作由 Stevin 安装自身的模型密钥和每日限额支付。
+
 预置接入不代表外部服务始终在线、所有内容都可免费下载，或返回记录等于已阅读全文。实际工具范围与连接状态以当前 Session 为准。
 
 ## 预置 Skill
@@ -28,6 +30,7 @@
 | 自主研究与产物改进 | `idea-tree-team`、`evolve-design` | 准备 Idea Tree 输入、设计和发起产物演进 |
 | 结构与抗体工作流 | `structure-pocket-inspection`、`antibody-design` | 检查结构并组织抗体设计流程 |
 | 方法沉淀 | `skill-creator` | 起草可审核的 Skill 包 |
+| 数学推理 | `derivation-planning`、`adversarial-review`、`verbatim-citation`、`claim-testing`、`stevin-mathematics` | 以带标签的步骤作答、尝试击破答案、逐字引用并核对、用程序检验主张，并在挂载该来源时主持 Stevin 工作区页面 |
 
 Skill 是否安装或可用，不等于模型本次一定读取或执行。应以执行记录和最终产物为准。
 
@@ -43,8 +46,11 @@ Skill 是否安装或可用，不等于模型本次一定读取或执行。应�
 | `creative-material-design` | 提出材料候选方案 | 候选材料设计 |
 | `assessment-screener` | 按指定视角评价材料候选 | 分维度评价和验证建议 |
 | `insight-aggregator` | 比较多个评估结果 | 共识、分歧与改进洞察 |
+| `mathematician` | 以带标签的步骤推导答案，并在挂载 `stevin` 来源时主持用户的 Stevin 工作区页面 | 标明已核查或未核查的带标签推导，以及 Stevin 页面记录给出的结论 |
 
 预置角色名称不代表专业资格，也不意味着多个角色提供独立科学验证。
+
+`stevin` 来源默认关闭；没有它时 Mathematician 仍交付带标签的推导，并说明它未经核查。五个数学 Skill 不依赖该来源；来源关闭时 Skill 仍然保留。
 
 ## 审查结论的四种状态
 
