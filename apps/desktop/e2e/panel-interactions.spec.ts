@@ -50,6 +50,7 @@ import {
   type Mock,
   type MockOptions,
 } from "./fixtures.js";
+import { sessionSettingsDetails } from "./session-settings-fixture.js";
 
 const SESSION = "session-1";
 const OTHER_SESSION = "session-2";
@@ -968,7 +969,7 @@ test("研究思路树 seeds nothing and writes nothing when its settings cannot 
     if (route.request().method() !== "GET") return route.fallback();
     return route.fulfill({ json: { error: "settings unavailable" }, status: 503 });
   });
-  await page.route("**/api/sessions/*/settings", route => route.fulfill({ json: { settings: {} } }));
+  await page.route("**/api/sessions/*/settings", route => route.fulfill({ json: sessionSettingsDetails() }));
 
   await page.goto("/");
   const sessionsBefore = mock.state.sessions.length;
@@ -993,4 +994,28 @@ test("研究思路树 seeds nothing and writes nothing when its settings cannot 
   const relevant = writes.filter((call) => /\/messages$|\/api\/sessions$|settings\/idea-tree|idea-tree\/research$/.test(call.path));
   expect(relevant.map((call) => `${call.method} ${call.path}`)).toEqual([]);
   expect(mock.state.sessions.length).toBe(sessionsBefore);
+});
+
+// The background settings refresh reads `effective.modelId`. The previous
+// `{ settings: {} }` stub omitted `effective` and blanked the app when that
+// refresh landed; trigger the same refresh deterministically on focus.
+test("the session settings refresh keeps the app mounted with the complete fixture", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
+  let settingsReads = 0;
+  await page.route("**/api/sessions/*/settings", route => {
+    settingsReads += 1;
+    return route.fulfill({ json: sessionSettingsDetails() });
+  });
+
+  await page.goto("/");
+  await page.locator(".side-session-name", { hasText: SESSION_TITLE }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => settingsReads).toBeGreaterThanOrEqual(1);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => settingsReads).toBeGreaterThanOrEqual(2);
+  await expect(page.locator(".app-shell")).toBeVisible();
+  await expect(page.locator("#composer-textarea")).toBeVisible();
+  expect(pageErrors).toEqual([]);
 });

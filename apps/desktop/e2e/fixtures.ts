@@ -27,6 +27,8 @@
  */
 import type { Locator, Page, Route } from "@playwright/test";
 
+import { sessionSettingsDetails } from "./session-settings-fixture.js";
+
 export const TOKEN = "e2e-token";
 export const TOKEN_STORAGE_KEY = "sciencediscovery-token";
 /** `GUIDE_STORAGE_KEY` in `src/state/storage.ts`. Spelled out rather than
@@ -1746,11 +1748,10 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       }
       const sessionSettings = /^\/api\/sessions\/([^/]+)\/settings$/.exec(path);
       if (sessionSettings && method === "GET") {
-        return json(route, 200, {
+        return json(route, 200, sessionSettingsDetails({
           effective: { externalEnvironmentId: state.sessionEnvironment },
           overrides: state.sessionEnvironment === undefined ? {} : { externalEnvironmentId: state.sessionEnvironment },
-          sources: {},
-        });
+        }));
       }
       const sessionEnvironment = /^\/api\/sessions\/([^/]+)\/environment$/.exec(path);
       if (sessionEnvironment && method === "PUT") {
