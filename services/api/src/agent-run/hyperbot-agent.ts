@@ -634,11 +634,13 @@ class HyperbotAgent implements NativeAgentHandle {
     // Keep protectedInstructions free of the per-turn run contract so the system/tools
     // prefix stays cacheable across user messages (same idea as JiuwenSwarm systemPromptTail).
     const protectedInstructions = tools?.systemPrompt ?? (this.options.workflowInstructions ?? "");
-    const systemPromptTail = tools?.systemPromptTail
-      ?? (this.options.runContract ? formatRunContract(this.options.runContract) : undefined);
+    const contractTail = this.options.runContract ? formatRunContract(this.options.runContract) : undefined;
+    const systemPromptTail = tools?.systemPromptTail ?? contractTail;
     // Hyperbot carries both in the same user message. A fresh child receives
     // its brief as the run contract; a continuation also needs its new input.
-    const duplicatesContract = this.options.contextScope === "subagent" && text === this.options.runContract;
+    // The lead's first turn is the user's request as both its text and the run contract.
+    const duplicatesContract = text === this.options.runContract
+      && (this.options.contextScope === "subagent" || systemPromptTail === contractTail);
     const submittedInput = systemPromptTail
       ? (duplicatesContract ? systemPromptTail : `${text}\n\n${systemPromptTail}`)
       : text;
