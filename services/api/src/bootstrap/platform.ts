@@ -51,6 +51,7 @@ import { EvolveAvailability } from "../evolution/availability.js";
 import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-case-index.js";
 import { TurnObservations } from "../turn-observations.js";
 import type { CaseRecallAugmenter } from "../research-cases.js";
+import { HttpEmbeddingBackend, SemanticCaseIndex, SemanticRecall } from "../research-case-semantic.js";
 import { EvolveSidecarClient } from "../evolution/sidecar.js";
 import { EvolutionStore } from "../evolution/store.js";
 import { probeEvolveSandbox } from "../evolution/sandbox.js";
@@ -185,9 +186,22 @@ export function createPlatformServices(
   // the only record of what a turn saw before any case was saved from it.
   const turnObservations = dependencies.turnObservations ?? new TurnObservations(config.dataDir);
   store.deletions.subscribe((scopes) => Promise.all(scopes.map((scope) => turnObservations.retire(scope))).then(() => undefined));
+  // Semantic recall is opt-in: with no embedding service configured this is
+  // undefined, and recall answers from keywords exactly as before. A test may also
+  // inject a plain augmenter, which has no vectors to write — hence two names.
+  const semanticRecall: SemanticRecall | undefined = dependencies.caseRecallAugmenter
+    ? undefined
+    : config.caseSemantic
+      ? new SemanticRecall(new HttpEmbeddingBackend(config.caseSemantic),
+        new SemanticCaseIndex(config.dataDir, config.caseSemantic.model))
+      : undefined;
+  const caseRecallAugmenter: CaseRecallAugmenter | undefined = dependencies.caseRecallAugmenter ?? semanticRecall;
+  if (semanticRecall) {
+    store.deletions.subscribe((scopes) => Promise.all(scopes.map((scope) => semanticRecall.forget(scope))).then(() => undefined));
+  }
   // The run path reads both from a process-wide registry rather than through
   // eleven positional arguments; this is the single place that fills it.
-  registerCaseIndex(caseIndex, turnObservations, dependencies.caseRecallAugmenter);
+  registerCaseIndex(caseIndex, turnObservations, caseRecallAugmenter, semanticRecall);
   const skillCatalog = new SkillCatalog(config.dataDir, repositoryRoot);
   const runnerClient = new RunnerClient(config.runnerUrl, config.runnerToken, () => store.resolveProxy());
   // Execution router: registry + capability probing (reuses the runner's
@@ -666,6 +680,8 @@ export function createPlatformServices(
     connectorPlugins,
     artifactManager,
     caseIndex,
+    semanticRecall,
+    caseRecallAugmenter,
     customMcpServers,
     evolutionStore,
     evolveAvailability,

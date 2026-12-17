@@ -115,6 +115,16 @@ export interface ServerConfig {
   caseIndex?: {
     enabled: boolean;
   };
+  /** Semantic recall backend (T11): a text-embedding service over loopback.
+   *  Absent leaves recall on keywords alone, which is the supported default. */
+  caseSemantic?: {
+    url: string;
+    internalToken?: string;
+    /** The embedding model's own name, recorded so a stored vector is never
+     *  compared with a vector from a different model. */
+    model: string;
+    timeoutMs: number;
+  };
   /** Evolve search sidecar (services/evolve, Python FastAPI, loopback). It
    *  holds no business state and never receives a model key, so there is
    *  nothing here but where to reach it and the shared loopback token. */
@@ -285,6 +295,17 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     caseIndex: {
       enabled: env.SCIENCE_AGENT_CASE_INDEX_ENABLED?.trim() === "1",
     },
+    // Absent unless a URL is configured: semantic recall is opt-in, and a
+    // deployment with no embedding service keeps answering from keywords.
+    ...(env.SCIENCE_AGENT_CASE_SEMANTIC_URL?.trim()
+      ? { caseSemantic: {
+        url: env.SCIENCE_AGENT_CASE_SEMANTIC_URL.trim().replace(/\/$/, ""),
+        ...(env.SCIENCE_AGENT_CASE_SEMANTIC_TOKEN?.trim()
+          ? { internalToken: env.SCIENCE_AGENT_CASE_SEMANTIC_TOKEN.trim() } : {}),
+        model: env.SCIENCE_AGENT_CASE_SEMANTIC_MODEL?.trim() || "bge-small-en-v1.5",
+        timeoutMs: Number(env.SCIENCE_AGENT_CASE_SEMANTIC_TIMEOUT_MS?.trim() || 1_500),
+      } }
+      : {}),
     evolve: {
       controlUrl: env.SCIENCE_AGENT_EVOLVE_CONTROL_URL?.trim(),
       controlToken: env.SCIENCE_AGENT_EVOLVE_CONTROL_TOKEN?.trim(),

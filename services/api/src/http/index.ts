@@ -684,6 +684,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     mcpGateway,
     mcpRegistry,
     caseIndex,
+    semanticRecall,
+    caseRecallAugmenter,
     memoryGraphClient,
     memoryGraphEnabled,
     memoryGraphSink,
@@ -4538,7 +4540,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           // tool performs, so both routes leave a scope the status surface agrees
           // with. The body is the tool's shape, not the raw publication: a caller
           // needs the case identity, not the catalog rows behind it.
-          await indexResearchCaseForVersion(store, provenanceRecorder.cas, caseIndex, sessionId, saved);
+          await indexResearchCaseForVersion(store, provenanceRecorder.cas, caseIndex, sessionId, saved,
+            semanticRecall);
           sendJson(response, 201, { caseId: saved.version.content.hash, artifactId: saved.artifact.id,
             versionId: saved.version.id });
         } else {
@@ -4547,7 +4550,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             query: params.get("query") ?? "",
             ...(params.has("conditions") ? { conditions: params.get("conditions") } : {}),
             ...(params.has("limit") ? { limit: Number(params.get("limit")) } : {}),
-          }, caseIndex, dependencies.caseRecallAugmenter));
+          }, caseIndex, caseRecallAugmenter));
         }
         return;
       }

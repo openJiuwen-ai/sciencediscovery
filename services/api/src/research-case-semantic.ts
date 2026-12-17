@@ -1,0 +1,252 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+
+/**
+ * Semantic recall over a text-embedding service (T11–T13).
+ *
+ * Three pieces, deliberately separable:
+ *
+ * 1. `EmbeddingClient` — the only thing that talks to the model. It owns the
+ *    deadline and returns nothing on failure, because every caller has a
+ *    keyword path behind it.
+ * 2. `SemanticCaseIndex` — vectors per scope, on disk, keyed the same way the
+ *    term index is. A vector is only comparable with one from the same model, so
+ *    the model name is stored beside it and a mismatch invalidates the file
+ *    rather than mixing incomparable numbers.
+ * 3. `SemanticRecall` — the `CaseRecallAugmenter` that ties them together and
+ *    answers with scores, which is what recall uses to decide whether a
+ *    semantic-only candidate is strong enough to show.
+ *
+ * None of this decides what a case is. Identity, scope and evidence stay with
+ * the case records; this layer only answers "which cases look similar".
+ */
+
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+
+import { apiLog } from "./logging.js";
+import type { CaseRecallAugmenter } from "./research-cases.js";
+
+/** What the embedding service must answer. Kept minimal so any BGE server fits. */
+export interface EmbeddingBackend {
+  /** The model these vectors belong to; a stored vector from another is unusable. */
+  readonly model: string;
+  embed(texts: readonly string[]): Promise<number[][]>;
+}
+
+/**
+ * An HTTP embedding backend, shaped after the common `/embed` contract.
+ *
+ * The request and response are deliberately plain — `{"texts": [...]}` in,
+ * `{"embeddings": [[...]]}` out — so the sidecar can be any small server around
+ * a BGE model. Anything more elaborate would tie recall to one implementation.
+ */
+export class HttpEmbeddingBackend implements EmbeddingBackend {
+  readonly model: string;
+  readonly #url: string;
+  readonly #token?: string;
+  readonly #timeoutMs: number;
+
+  constructor(options: { url: string; model: string; timeoutMs: number; internalToken?: string }) {
+    this.#url = options.url.replace(/\/$/, "");
+    this.model = options.model;
+    this.#timeoutMs = options.timeoutMs;
+    this.#token = options.internalToken;
+  }
+
+  async embed(texts: readonly string[]): Promise<number[][]> {
+    if (!texts.length) return [];
+    const response = await fetch(`${this.#url}/embed`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(this.#token ? { "x-internal-token": this.#token } : {}) },
+      body: JSON.stringify({ texts, model: this.model }),
+      signal: AbortSignal.timeout(this.#timeoutMs),
+    });
+    if (!response.ok) throw new Error(`embedding service answered ${response.status}`);
+    const body: unknown = await response.json();
+    const embeddings = (body as { embeddings?: unknown })?.embeddings;
+    if (!Array.isArray(embeddings) || embeddings.length !== texts.length) {
+      throw new Error("embedding service returned the wrong number of vectors");
+    }
+    for (const vector of embeddings) {
+      if (!Array.isArray(vector) || !vector.length || vector.some((value) => typeof value !== "number" || !Number.isFinite(value))) {
+        throw new Error("embedding service returned a malformed vector");
+      }
+    }
+    return embeddings as number[][];
+  }
+}
+
+/** One stored vector. The text is kept so a rebuild never needs the model again. */
+type StoredVector = { caseId: string; text: string; vector: number[]; updatedAt: string };
+
+type ScopeFile = { model: string; vectors: StoredVector[] };
+
+function scopeFileName(scopeId: string): string {
+  return createHash("sha256").update(scopeId).digest("hex").slice(0, 32);
+}
+
+/** Cosine similarity, which is what BGE vectors are trained to be compared with. */
+export function cosineSimilarity(left: readonly number[], right: readonly number[]): number {
+  if (left.length !== right.length || !left.length) return 0;
+  let dot = 0;
+  let leftNorm = 0;
+  let rightNorm = 0;
+  for (let index = 0; index < left.length; index++) {
+    const a = left[index]!;
+    const b = right[index]!;
+    dot += a * b;
+    leftNorm += a * a;
+    rightNorm += b * b;
+  }
+  if (!leftNorm || !rightNorm) return 0;
+  return dot / (Math.sqrt(leftNorm) * Math.sqrt(rightNorm));
+}
+
+/**
+ * Vectors for one scope's cases, persisted beside the term index.
+ *
+ * Kept separate from the term index because the two fail differently: a term
+ * index is cheap to rebuild from text already on disk, while a vector index needs
+ * the model — so the text is stored with each vector and a rebuild can be done
+ * when the service is back, without touching the cases.
+ */
+export class SemanticCaseIndex {
+  readonly #root: string;
+  readonly #scopes = new Map<string, Map<string, StoredVector>>();
+  readonly #model: string;
+  #loadChain: Promise<void> = Promise.resolve();
+  #writeChain: Promise<void> = Promise.resolve();
+
+  constructor(dataDir: string, model: string) {
+    this.#root = resolve(dataDir, "case-vectors");
+    this.#model = model;
+  }
+
+  /** Store vectors for cases, replacing any previous vector for the same case. */
+  async put(scopeId: string, entries: readonly { caseId: string; text: string; vector: number[] }[]): Promise<void> {
+    const scope = await this.#ready(scopeId);
+    const now = new Date().toISOString();
+    for (const entry of entries) {
+      scope.set(entry.caseId, { caseId: entry.caseId, text: entry.text, vector: entry.vector, updatedAt: now });
+    }
+    await this.#flush([scopeId]);
+  }
+
+  async remove(scopeId: string, caseIds?: readonly string[]): Promise<void> {
+    if (!caseIds) {
+      this.#scopes.delete(scopeId);
+      await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
+      return;
+    }
+    const scope = await this.#ready(scopeId);
+    for (const caseId of caseIds) scope.delete(caseId);
+    await this.#flush([scopeId]);
+  }
+
+  /** Cases still stored for a scope, so a caller can re-embed what is missing. */
+  async known(scopeId: string): Promise<Array<{ caseId: string; text: string }>> {
+    return [...(await this.#ready(scopeId)).values()].map(({ caseId, text }) => ({ caseId, text }));
+  }
+
+  /** Rank a query vector against a scope's stored vectors. */
+  async search(scopeId: string, vector: readonly number[], limit: number): Promise<Array<{ caseId: string; score: number }>> {
+    const scope = await this.#ready(scopeId);
+    return [...scope.values()]
+      .map((entry) => ({ caseId: entry.caseId, score: cosineSimilarity(vector, entry.vector) }))
+      .sort((left, right) => right.score - left.score || left.caseId.localeCompare(right.caseId))
+      .slice(0, limit);
+  }
+
+  async #ready(scopeId: string): Promise<Map<string, StoredVector>> {
+    const existing = this.#scopes.get(scopeId);
+    if (existing) return existing;
+    const loaded = new Map<string, StoredVector>();
+    this.#scopes.set(scopeId, loaded);
+    this.#loadChain = this.#loadChain.then(() => this.#load(scopeId, loaded));
+    await this.#loadChain;
+    return loaded;
+  }
+
+  async #load(scopeId: string, into: Map<string, StoredVector>): Promise<void> {
+    try {
+      const raw = await readFile(resolve(this.#root, `${scopeFileName(scopeId)}.json`), "utf8");
+      const parsed = JSON.parse(raw) as ScopeFile;
+      // A file from another model holds numbers that are not comparable with this
+      // one's. Treating it as empty is the only safe reading; a rebuild refills it.
+      if (parsed?.model !== this.#model || !Array.isArray(parsed.vectors)) {
+        if (parsed?.model && parsed.model !== this.#model) {
+          apiLog.warn("case_vectors_model_mismatch", { scopeId, stored: parsed.model, configured: this.#model });
+        }
+        return;
+      }
+      for (const entry of parsed.vectors) {
+        if (typeof entry?.caseId === "string" && Array.isArray(entry.vector) && !into.has(entry.caseId)) {
+          into.set(entry.caseId, entry);
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        apiLog.warn("case_vectors_load_failed", { scopeId, error: (error as Error).message });
+      }
+    }
+  }
+
+  #flush(scopeIds: readonly string[]): Promise<void> {
+    const next = this.#writeChain.then(async () => {
+      await mkdir(this.#root, { recursive: true });
+      for (const scopeId of scopeIds) {
+        const scope = this.#scopes.get(scopeId);
+        if (!scope) continue;
+        const payload: ScopeFile = { model: this.#model, vectors: [...scope.values()] };
+        const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
+        const temporary = `${target}.${process.pid}.tmp`;
+        await writeFile(temporary, JSON.stringify(payload));
+        await rename(temporary, target);
+      }
+    });
+    this.#writeChain = next.catch((error: unknown) => {
+      apiLog.warn("case_vectors_write_failed", { error: (error as Error).message });
+    });
+    return this.#writeChain;
+  }
+}
+
+/**
+ * The semantic channel recall consults, or nothing when it cannot answer.
+ *
+ * Every method swallows its failure: recall treats "no candidates" and "channel
+ * down" the same way, and the difference is reported by the deadline in
+ * `recallCases`, not by an exception here.
+ */
+export class SemanticRecall implements CaseRecallAugmenter {
+  readonly #backend: EmbeddingBackend;
+  readonly #index: SemanticCaseIndex;
+
+  constructor(backend: EmbeddingBackend, index: SemanticCaseIndex) {
+    this.#backend = backend;
+    this.#index = index;
+  }
+
+  get model(): string {
+    return this.#backend.model;
+  }
+
+  /** Embed and store a case's searchable text. */
+  async remember(scopeId: string, entries: readonly { caseId: string; text: string }[]): Promise<void> {
+    if (!entries.length) return;
+    const vectors = await this.#backend.embed(entries.map((entry) => entry.text));
+    await this.#index.put(scopeId, entries.map((entry, index) => ({ ...entry, vector: vectors[index]! })));
+  }
+
+  async forget(scopeId: string, caseIds?: readonly string[]): Promise<void> {
+    await this.#index.remove(scopeId, caseIds);
+  }
+
+  async search(query: { scopeId: string; text: string; limit: number }): Promise<Array<{ caseId: string; score: number }>> {
+    const [vector] = await this.#backend.embed([query.text]);
+    if (!vector) return [];
+    return await this.#index.search(query.scopeId, vector, query.limit);
+  }
+}

@@ -10,7 +10,9 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { SessionStore, SessionStoreHttpError } from "./store.js";
 import type { CaseIndexService } from "./research-case-index.js";
+import type { SemanticRecall } from "./research-case-semantic.js";
 import type { TurnObservations } from "./turn-observations.js";
+import { apiLog } from "./logging.js";
 
 export const RESEARCH_CASE_FORMAT = "sd-research-case-v1";
 const field = Type.String({ minLength: 1, maxLength: 500, pattern: "\\S" });
@@ -470,8 +472,8 @@ export async function indexResearchCase(store: SessionStore, index: CaseIndexSer
  * while the status surface reports an empty scope.
  */
 export async function indexResearchCaseForVersion(store: SessionStore, cas: CasStore,
-  index: CaseIndexService | undefined, sessionId: string, saved: Publication): Promise<void> {
-  if (!index?.enabled) return;
+  index: CaseIndexService | undefined, sessionId: string, saved: Publication,
+  semantic?: SemanticRecall): Promise<void> {
   let card;
   try {
     card = await readCase(store, cas, sessionId, saved.version);
@@ -480,14 +482,27 @@ export async function indexResearchCaseForVersion(store: SessionStore, cas: CasS
     // case is still saved and still found by keyword; only this entry is missing.
     return;
   }
+  if (!card) return;
   // A backend failure is recorded by the service rather than swallowed here, so
   // the degradation is visible on the status surface instead of disappearing.
-  if (card) await indexResearchCase(store, index, sessionId, card);
+  if (index?.enabled) await indexResearchCase(store, index, sessionId, card);
+  // The vector is a second, optional representation of the same text. Embedding
+  // is allowed to fail — recall then has the term index and the keywords — so its
+  // failure must not reach the save either.
+  if (semantic) {
+    const scopeId = researchScopeId(store, sessionId);
+    if (scopeId) {
+      await semantic.remember(scopeId, [{ caseId: card.caseId, text: caseIndexText(card) }]).catch((error: unknown) => {
+        apiLog.warn("case_embedding_failed", { caseId: card.caseId, error: (error as Error).message });
+      });
+    }
+  }
 }
 
 export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId: string, runId: string,
   emit: (event: Publication & { type: "artifact.upserted" }) => void | Promise<void>,
-  index?: CaseIndexService, observations?: TurnObservations, augment?: CaseRecallAugmenter): AgentTool[] {
+  index?: CaseIndexService, observations?: TurnObservations, augment?: CaseRecallAugmenter,
+  semantic?: SemanticRecall): AgentTool[] {
   const save: AgentTool<typeof saveParams> = {
     name: "save_research_case", label: "Save research case", parameters: saveParams,
     description: "When asked to retain an evaluation, save the observations, conditions and limitations as a portable case. Cite exact existing artifact version IDs. Keep hypotheses separate from observed outcomes.",
@@ -497,7 +512,7 @@ export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId:
       // The case is durable before this runs, and the index is derived data, so a
       // slow or failing index must never delay or fail the save the model just
       // made. A missed entry is restored by the next rebuild.
-      await indexResearchCaseForVersion(store, cas, index, sessionId, result);
+      await indexResearchCaseForVersion(store, cas, index, sessionId, result, semantic);
       // Observations this turn recorded become citable only now, by inheriting the
       // case's evidence. Before this point they had nothing a reader could check.
       const scopeId = researchScopeId(store, sessionId);
