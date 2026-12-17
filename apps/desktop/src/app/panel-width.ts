@@ -38,13 +38,11 @@ export const PANEL_MAX_WIDTH = 1400;
  * The panel's width when it holds only the list — no document is open in the
  * group on screen.
  *
- * It is the list's own default width plus the list's 16px horizontal padding
- * on each side, so the rows keep the width they have beside a document. This is
- * a rendering width only: `PANEL_WIDTH_STORAGE_KEY` keeps the reading width,
- * and the panel returns to it with the first document. It is deliberately below
- * `PANEL_MIN_WIDTH`; the reading floor is about a page, not a list.
+ * The list-only default is 1.5 times its former 272px width. Its resize
+ * preference is separate from the reading width restored when a document opens.
  */
-export const PANEL_COMPACT_WIDTH = LIST_DEFAULT_WIDTH + 32;
+export const PANEL_COMPACT_WIDTH = Math.round((LIST_DEFAULT_WIDTH + 32) * 1.5);
+export const PANEL_COMPACT_MIN_WIDTH = 360;
 
 /**
  * What the panel costs the window besides its own width.
