@@ -4,6 +4,7 @@
  * Steps:
  *   1. Open the Desktop browser entry and drive the user-facing interaction.
  *   2. Assert the resulting UI state and fixture-side request or persistence effect.
+ *   3. Collapse the settings directory and verify the expand toggle keeps the expanded toggle's vertical alignment and never overlaps the settings heading or subtitle across narrow and wide viewports.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -197,4 +198,58 @@ test("the interface language is applied at once and remembered on this device", 
 
   await expect(page.getByText("Research sessions", { exact: true })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
+});
+
+test("collapsing the settings sidebar keeps the toggle height aligned and clear of the heading", async ({ page }) => {
+  await installMockApi(page, { models: MODELS, sessions: [] });
+
+  for (const viewport of [
+    { width: 780, height: 640 },
+    { width: 900, height: 640 },
+    { width: 1280, height: 800 },
+    { width: 1920, height: 1080 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "设置" });
+    await expect(dialog).toBeVisible();
+
+    const expandedToggle = dialog.locator(".settings-nav-head .side-toggle");
+    await expect(expandedToggle).toBeVisible();
+    const beforeBox = await expandedToggle.boundingBox();
+    expect(beforeBox, `expanded toggle box at ${viewport.width}x${viewport.height}`).not.toBeNull();
+
+    await expandedToggle.click();
+
+    const collapsedToggle = dialog.locator(".settings-main-fold .side-toggle");
+    await expect(collapsedToggle).toBeVisible();
+    const afterBox = await collapsedToggle.boundingBox();
+    const headingBox = await dialog.locator(".settings-detail-header h3").boundingBox();
+    const subtitleBox = await dialog.locator(".settings-detail-header p").boundingBox();
+    expect(afterBox, `collapsed toggle box at ${viewport.width}x${viewport.height}`).not.toBeNull();
+    expect(headingBox, `heading box at ${viewport.width}x${viewport.height}`).not.toBeNull();
+    expect(subtitleBox, `subtitle box at ${viewport.width}x${viewport.height}`).not.toBeNull();
+
+    // Vertical alignment matches the expanded toggle within 1px.
+    expect(
+      Math.abs(afterBox!.y - beforeBox!.y),
+      `toggle vertical drift at ${viewport.width}x${viewport.height}`,
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(afterBox!.height - beforeBox!.height),
+      `toggle height drift at ${viewport.width}x${viewport.height}`,
+    ).toBeLessThanOrEqual(1);
+
+    // No overlap with the page heading or subtitle, with clear horizontal separation.
+    expect(
+      headingBox!.x,
+      `heading left must stay clear of collapsed toggle right at ${viewport.width}x${viewport.height}`,
+    ).toBeGreaterThanOrEqual(afterBox!.x + afterBox!.width + 8);
+    expect(
+      subtitleBox!.x,
+      `subtitle left must stay clear of collapsed toggle right at ${viewport.width}x${viewport.height}`,
+    ).toBeGreaterThanOrEqual(afterBox!.x + afterBox!.width + 8);
+  }
 });
