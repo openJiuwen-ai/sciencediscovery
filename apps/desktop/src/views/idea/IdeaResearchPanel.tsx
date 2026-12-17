@@ -386,8 +386,20 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       ?? research.status);
   const timestamp = formatTimestamp(research.createdAt ?? view.graph.updatedAt);
 
+  const hasFooterActions = research.status === "running"
+    || canResume
+    || LIVE.includes(research.status)
+    || resumable;
+
   return (
-    <section className={fullscreen ? "idea-panel is-fullscreen" : "idea-panel"} aria-label={t.heading}>
+    <section
+      className={[
+        "idea-panel",
+        fullscreen ? "is-fullscreen" : "",
+        hasFooterActions ? "has-footer-actions" : "",
+      ].filter(Boolean).join(" ")}
+      aria-label={t.heading}
+    >
       <header className="idea-panel-header">
         <div className="idea-panel-title-bar">
           <span className="idea-panel-title" title={research.objective}>{ideaCardTitle(research.objective)}</span>
@@ -566,6 +578,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
               fitMode={fullscreen ? "contain" : "width"}
               graph={view.graph}
               onSelect={(node) => setSelectedId((current) => (current === node.id ? undefined : node.id))}
+              research={research}
               scoreDirection={scoreDirection}
               selectedId={selectedId}
             />
@@ -609,19 +622,21 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
             </div>
           </div>
         )}
-        {activeTab === "tree" && selectedNode ? (
-          <div className="idea-drawer-overlay">
-            <IdeaNodeDetail
-              busy={busy}
-              key={selectedNode.id}
-              node={selectedNode}
-              onClose={() => setSelectedId(undefined)}
-              onRetry={canResume ? () => void control("continue") : undefined}
-              recommended={recommended.has(selectedNode.id)}
-            />
-          </div>
-        ) : null}
       </div>
+
+      {activeTab === "tree" && selectedNode ? (
+        <div className="idea-drawer-overlay">
+          <IdeaNodeDetail
+            busy={busy}
+            key={selectedNode.id}
+            node={selectedNode}
+            onClose={() => setSelectedId(undefined)}
+            onRetry={canResume ? () => void control("continue") : undefined}
+            recommended={recommended.has(selectedNode.id)}
+            research={research}
+          />
+        </div>
+      ) : null}
 
       <footer className="idea-panel-actions">
         {research.status === "running" ? <button className="secondary-button" disabled={busy} onClick={() => void control("pause")} type="button">{t.pause}</button> : null}

@@ -39,7 +39,7 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from "react";
 
-import type { IdeaTreeNode, IdeaTreeGraph } from "@sciencediscovery/schema";
+import type { IdeaResearchState, IdeaTreeNode, IdeaTreeGraph } from "@sciencediscovery/schema";
 import { MarkdownProse } from "../../MarkdownProse.js";
 import { TEXT } from "../../text.js";
 import { CrownGlyph, TrophyGlyph } from "../evolve/glyphs.js";
@@ -94,12 +94,59 @@ export function ideaDisplayScore(score: number | null | undefined): string {
 }
 
 /** Display priority inside the drawer metric tile. */
-function ideaDisplayPriority(node: IdeaTreeNode): string {
+function ideaDisplayPriority(node: IdeaTreeNode, failed = false): string {
   if (node.status === "pending" && node.priority === 0) return "--";
   if (node.status === "running" && node.priority === 0) return "--";
-  if ((node.status === "failed" || node.status === "needs_retry") && node.priority === 0) return "--";
+  if ((failed || node.status === "failed" || node.status === "needs_retry") && node.priority === 0) return "--";
   if (!Number.isFinite(node.priority)) return "--";
   return String(node.priority);
+}
+
+export interface IdeaNodeFailureInfo {
+  failed: boolean;
+  reason?: string;
+}
+
+/**
+ * Derive each candidate node's effective failure state and localized reason from
+ * both node fields and live autonomous-research state.
+ *
+ * The Python autonomous research engine records candidate execution failures on
+ * `research.activities` (`status: "failed"`, `error: ...`) and top-level
+ * `research.reason` while the interrupted candidate node can still carry
+ * `status: "running"` (only legacy trees mutate `node.status` to `"failed"`).
+ * `node.pruneReason` is populated on pruning and also serves as fallback.
+ */
+export function resolveIdeaNodeFailure(
+  node: IdeaTreeNode,
+  research?: Pick<IdeaResearchState, "activities" | "currentNodeId" | "reason" | "status">,
+): IdeaNodeFailureInfo {
+  if (node.kind === "direction") return { failed: false };
+  const explicitFailed = node.status === "failed" || node.status === "needs_retry";
+  const activities = research?.activities ?? [];
+  let latestFailedActivity: { error: string | null } | undefined;
+  let latestNodeStatus: string | undefined;
+  for (const activity of activities) {
+    if (activity.nodeId !== node.id) continue;
+    latestNodeStatus = activity.status;
+    if (activity.status === "failed") latestFailedActivity = activity;
+  }
+  const interruptedHere = research?.status === "interrupted"
+    && (node.status === "running" || research.currentNodeId === node.id);
+  const failedFromActivity = node.status !== "done"
+    && latestNodeStatus === "failed"
+    && (research?.status === "interrupted" || research?.status === "paused" || research?.status === "ended");
+  const failed = explicitFailed || interruptedHere || failedFromActivity;
+  if (!failed) return { failed: false };
+
+  const rawReason = latestFailedActivity?.error?.trim()
+    || node.pruneReason?.trim()
+    || (interruptedHere ? research?.reason?.trim() : undefined)
+    || undefined;
+  return {
+    failed: true,
+    ...(rawReason ? { reason: TEXT.ideaTree.reason(rawReason) } : {}),
+  };
 }
 
 /** Which candidate nodes are marked "推荐" (Recommended): the top-scoring
@@ -359,12 +406,14 @@ function activeLineage(graph: IdeaTreeGraph, selectedId: string | undefined): Se
 
 export function IdeaTreeView({
   graph,
+  research,
   selectedId,
   onSelect,
   fitMode = "width",
   scoreDirection = "maximize",
 }: {
   graph: IdeaTreeGraph;
+  research?: Pick<IdeaResearchState, "activities" | "currentNodeId" | "reason" | "status">;
   selectedId?: string;
   onSelect?: (node: IdeaTreeNode) => void;
   fitMode?: "width" | "contain";
@@ -602,10 +651,12 @@ export function IdeaTreeView({
             {layout.nodes.map((placed) => {
               const current = placed.node;
               const isDirection = current.kind === "direction";
-              const isRecommended = !isDirection && recommended.has(current.id);
-              const isFailed = !isDirection && (current.status === "failed" || current.status === "needs_retry");
-              const isPending = !isDirection && current.status === "pending";
-              const isRunning = !isDirection && current.status === "running";
+              const failure = resolveIdeaNodeFailure(current, research);
+              const isFailed = failure.failed;
+              const isRecommended = !isDirection && !isFailed && recommended.has(current.id);
+              const isPending = !isDirection && !isFailed && current.status === "pending";
+              const isRunning = !isDirection && !isFailed && current.status === "running";
+              const effectiveStatus = isFailed ? "failed" : current.status;
               const isSelected = selectedId === current.id;
               const onPath = hasSelection && lineage.has(current.id);
               const dimmed = hasSelection && !onPath;
@@ -614,7 +665,7 @@ export function IdeaTreeView({
               const classes = [
                 "idea-tree-node",
                 "idea-tree-node-button",
-                `is-${current.status}`,
+                `is-${effectiveStatus}`,
                 `is-search-${current.searchStatus}`,
                 current.kind ? `is-kind-${current.kind}` : "is-kind-candidate",
                 isRecommended ? "is-recommended" : "",
@@ -863,12 +914,14 @@ function drawerHeadingText(hypothesis: string): string {
 
 export function IdeaNodeDetail({
   node,
+  research,
   recommended = false,
   busy = false,
   onClose,
   onRetry,
 }: {
   node: IdeaTreeNode;
+  research?: Pick<IdeaResearchState, "activities" | "currentNodeId" | "reason" | "status">;
   recommended?: boolean;
   busy?: boolean;
   onClose?: () => void;
@@ -876,9 +929,11 @@ export function IdeaNodeDetail({
 }) {
   const stages = ideaNodeStages(node);
   const isDirection = node.kind === "direction";
-  const isFailed = !isDirection && (node.status === "failed" || node.status === "needs_retry");
-  const isRunning = !isDirection && node.status === "running";
-  const isPending = !isDirection && node.status === "pending";
+  const failure = resolveIdeaNodeFailure(node, research);
+  const isFailed = failure.failed;
+  const isRunning = !isDirection && !isFailed && node.status === "running";
+  const isPending = !isDirection && !isFailed && node.status === "pending";
+  const effectiveStatus = isFailed ? "failed" : node.status;
   const isPruned = node.searchStatus === "pruned";
   const [pruneOpen, setPruneOpen] = useState(Boolean(node.pruneReason));
 
@@ -887,7 +942,7 @@ export function IdeaNodeDetail({
   }, [node.id, node.pruneReason]);
 
   const kindLabel = node.kind ? (t.kind[node.kind] ?? node.kind) : t.kind.candidate;
-  const statusLabel = t.status[node.status] ?? node.status;
+  const statusLabel = t.status[effectiveStatus] ?? effectiveStatus;
   const explorationText = isPruned
     ? t.search.pruned
     : isPending
@@ -942,7 +997,7 @@ export function IdeaNodeDetail({
           <div className="idea-drawer-subtitle">
             {isDirection ? null : (
               <>
-                <span className={`idea-drawer-status-dot is-${node.status}`}>
+                <span className={`idea-drawer-status-dot is-${effectiveStatus}`}>
                   {isRunning ? <SpinnerRaysGlyph size={11} /> : <span className="idea-drawer-ring" />}
                   <span>{statusLabel}</span>
                 </span>
@@ -972,7 +1027,7 @@ export function IdeaNodeDetail({
               <AlertCircleGlyph size={15} />
             </span>
             <span className="idea-drawer-error-text">
-              {t.failedBanner(node.pruneReason)}
+              {t.failedBanner(failure.reason)}
             </span>
             {onRetry ? (
               <button className="idea-drawer-retry-btn" disabled={busy} onClick={onRetry} type="button">
@@ -996,7 +1051,7 @@ export function IdeaNodeDetail({
             <span aria-hidden="true" className="idea-drawer-metric-icon">
               <PriorityShieldGlyph size={18} />
             </span>
-            <span className="idea-drawer-metric-value">{ideaDisplayPriority(node)}</span>
+            <span className="idea-drawer-metric-value">{ideaDisplayPriority(node, isFailed)}</span>
             <span className="idea-drawer-metric-label">{t.priority}</span>
           </div>
         </div>

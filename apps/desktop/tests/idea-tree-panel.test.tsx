@@ -1026,19 +1026,97 @@ test("pressing another node moves the detail instead of opening a second one (#2
   }
 });
 
-test("the node drawer stays inside the tree body so the panel header and footer remain reachable", async () => {
+test("the node drawer is full-height from the top edge while keeping the footer controls above and unobstructed", async () => {
   const panel = await mountTree(branch());
   try {
     await act(async () => { nodeButton(panel, "根假设").props.onClick(); });
+    const section = panel.root.findAll((item) => typeof item.type === "string"
+      && String(item.props.className ?? "").includes("idea-panel"))[0]!;
     const overlay = panel.root.findAll((item) => String(item.props.className ?? "") === "idea-drawer-overlay")[0]!;
-    const body = panel.root.findAll((item) => String(item.props.className ?? "") === "idea-panel-body")[0]!;
     const actions = panel.root.findAll((item) => String(item.props.className ?? "") === "idea-panel-actions")[0]!;
-    assert.equal(body.findAll((item) => item === overlay).length, 1, "the drawer is anchored inside the scrolling body");
-    assert.equal(actions.findAll((item) => item === overlay).length, 0, "the footer is not covered by the drawer subtree");
+    assert.match(String(section.props.className), /has-footer-actions/u, "resumable research marks footer actions present");
+    assert.equal(actions.findAll((item) => item === overlay).length, 0, "the footer is not inside the drawer subtree");
+
     const drawer = ruleBody(".idea-drawer-overlay");
-    assert.match(drawer, /position:\s*absolute/u, "the drawer stays inside the panel body instead of covering the window");
-    assert.doesNotMatch(drawer, /position:\s*fixed/u, "a fixed full-window drawer also covers the header and footer");
-    assert.match(ruleBody(".idea-panel-body"), /position:\s*relative/u, "the body is the drawer's containing block");
+    assert.match(drawer, /position:\s*fixed/u, "the drawer spans full viewport height from the top edge");
+    assert.match(drawer, /top:\s*0/u, "the drawer starts at the top of the screen");
+    assert.match(drawer, /bottom:\s*0/u, "the drawer reaches the bottom when no footer actions are rendered");
+
+    const withFooter = ruleBody(".idea-panel.has-footer-actions .idea-drawer-overlay");
+    assert.match(withFooter, /bottom:\s*\d+px/u, "when footer buttons exist, the drawer stops above them");
+    const footerCss = ruleBody(".idea-panel-actions");
+    assert.match(footerCss, /z-index:\s*396/u, "footer controls sit above the drawer z-index");
+  } finally {
+    panel.unmount();
+  }
+
+  // Completed research has no footer controls, so the drawer extends all the way to bottom: 0.
+  const completed = await mountTree(branch(), { status: "completed" });
+  try {
+    const section = completed.root.findAll((item) => typeof item.type === "string"
+      && String(item.props.className ?? "").includes("idea-panel"))[0]!;
+    assert.doesNotMatch(String(section.props.className), /has-footer-actions/u, "completed research lets the drawer span full height");
+  } finally {
+    completed.unmount();
+  }
+});
+
+test("an interrupted candidate still marked running is shown as failed with its activity/research reason", async () => {
+  const nodes = [
+    treeNode({ childrenIds: ["c1"], hypothesis: "根方向", id: "d1", kind: "direction", status: "done" }),
+    treeNode({ depth: 1, hypothesis: "模型报错候选", id: "c1", kind: "candidate", parentId: "d1", status: "running", pruneReason: null }),
+  ];
+  const panel = await mountTree(nodes, {
+    status: "interrupted",
+    currentNodeId: "c1",
+    reason: "research interrupted",
+    activities: [
+      {
+        role: "design",
+        nodeId: "c1",
+        round: 1,
+        status: "failed",
+        startedAt: "2026-12-17T08:00:00Z",
+        finishedAt: "2026-12-17T08:00:05Z",
+        error: "Rate limit exceeded (429)",
+      },
+    ],
+  });
+  try {
+    const card = nodeButton(panel, "模型报错候选");
+    assert.match(String(card.props.className), /is-failed-card/u, "the interrupted running candidate renders as failed");
+    assert.ok(renderedText(card).includes(t.detail.retryTag), "the candidate card shows the retry tag");
+
+    await act(async () => { card.props.onClick(); });
+    const banner = panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-drawer-error-banner"))[0]!;
+    assert.equal(banner.props.role, "alert");
+    assert.ok(
+      renderedText(banner).includes("Rate limit exceeded (429)"),
+      "the drawer error banner surfaces the failed activity error",
+    );
+    assert.ok(
+      renderedText(detailSections(panel)[0]!).includes(t.detail.status.failed),
+      "the drawer status subtitle shows failed rather than running",
+    );
+  } finally {
+    panel.unmount();
+  }
+});
+
+test("an interrupted candidate without activity error falls back to research.reason", async () => {
+  const nodes = [
+    treeNode({ hypothesis: "中断候选", id: "c2", kind: "candidate", status: "running", pruneReason: null }),
+  ];
+  const panel = await mountTree(nodes, {
+    status: "interrupted",
+    currentNodeId: "c2",
+    reason: "Model service unavailable",
+    activities: [],
+  });
+  try {
+    await act(async () => { nodeButton(panel, "中断候选").props.onClick(); });
+    const banner = panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-drawer-error-banner"))[0]!;
+    assert.ok(renderedText(banner).includes("Model service unavailable"));
   } finally {
     panel.unmount();
   }
