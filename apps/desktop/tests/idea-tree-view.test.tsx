@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { act, create } from "react-test-renderer";
+import { act, create, type ReactTestInstance } from "react-test-renderer";
 
 import type { IdeaTreeGraph, IdeaTreeNode } from "@sciencediscovery/schema";
 import {
@@ -12,6 +12,7 @@ import {
   IDEA_TREE_ZOOM_MIN,
   IdeaNodeDetail,
   IdeaTreeView,
+  ideaDisplayScore,
   ideaNodeStages,
   ideaScoreText,
   ideaTreeFitScale,
@@ -311,4 +312,118 @@ test("the detail panel leaves the execution status badge and score tile out for 
   const legacy = renderToStaticMarkup(React.createElement(IdeaNodeDetail, { node: node({ id: "l" }) }));
   assert.match(legacy, /idea-drawer-status-dot/, "a node without a kind keeps both");
   assert.match(legacy, new RegExp(t.score));
+});
+
+test("a direction node left in status=pending is never drawn as queued, on its edge, card, or drawer", () => {
+  const direction = node({
+    id: "d",
+    kind: "direction",
+    status: "pending",
+    parentId: "root",
+    depth: 1,
+    hypothesis: "方向：提升通量",
+  });
+  const treeHtml = renderToStaticMarkup(React.createElement(IdeaTreeView, {
+    graph: graph([
+      node({ id: "root", kind: "direction", status: "done", childrenIds: ["d"], hypothesis: "根方向" }),
+      direction,
+    ]),
+    onSelect: () => undefined,
+  }));
+  assert.equal(treeHtml.includes("is-pruned"), false, "the edge into a pending direction is solid");
+  assert.doesNotMatch(treeHtml, new RegExp(t.pendingHint), "a direction card has no pending hint");
+  assert.match(treeHtml, /方向：提升通量/u);
+
+  const detailHtml = renderToStaticMarkup(React.createElement(IdeaNodeDetail, { node: direction }));
+  assert.doesNotMatch(detailHtml, /idea-drawer-status-dot/, "a direction has no execution status badge");
+  assert.doesNotMatch(detailHtml, new RegExp(t.search.queued), "and is not described as queued");
+  assert.doesNotMatch(detailHtml, new RegExp(t.score), "nor shown with a score tile");
+  assert.match(detailHtml, /方向：提升通量/u);
+
+  // The gate is specific to direction nodes: a pending candidate is still dashed.
+  const candidateHtml = renderToStaticMarkup(React.createElement(IdeaTreeView, {
+    graph: graph([
+      node({ id: "root", kind: "direction", status: "done", childrenIds: ["c"], hypothesis: "根方向" }),
+      node({ id: "c", kind: "candidate", status: "pending", parentId: "root", depth: 1, hypothesis: "候选方案" }),
+    ]),
+    onSelect: () => undefined,
+  }));
+  assert.match(candidateHtml, /idea-tree-edge is-pruned/u, "a pending candidate keeps its dashed edge");
+});
+
+test("scores and priorities are shown with their full precision", () => {
+  assert.equal(ideaDisplayScore(0.8125), "0.8125");
+  assert.equal(ideaDisplayScore(0.4567), "0.4567");
+  assert.equal(ideaDisplayScore(0), "0");
+  assert.equal(ideaDisplayScore(null), "--");
+  assert.equal(ideaDisplayScore(Number.NaN), "--");
+
+  const candidate = node({
+    id: "c",
+    kind: "candidate",
+    status: "done",
+    hypothesis: "候选：方案 A",
+    score: 0.8125,
+    priority: 0.4567,
+    stages: {
+      aggregate: { text: "汇总", score: 0.4567 },
+      assessor_a: { text: "评估 A", score: 0.4567 },
+    },
+  });
+  const treeHtml = renderToStaticMarkup(React.createElement(IdeaTreeView, {
+    graph: graph([candidate]),
+    onSelect: () => undefined,
+  }));
+  assert.ok(treeHtml.includes(">0.8125<"), "the card prints the full score");
+  assert.equal(treeHtml.includes(">0.81<"), false, "the card does not round the score to two decimals");
+
+  const detailHtml = renderToStaticMarkup(React.createElement(IdeaNodeDetail, { node: candidate }));
+  assert.ok(detailHtml.includes(">0.8125<"), "the score tile prints the full score");
+  assert.ok(detailHtml.includes(">0.4567<"), "the priority tile prints the full priority");
+  assert.match(detailHtml, /汇总 · 0\.4567/u, "the aggregate stage score keeps its precision");
+  assert.match(detailHtml, /0\.4567<\/span>[\s\S]*评估 A/u, "an assessment score keeps its precision");
+  assert.equal(detailHtml.includes("0.46"), false, "no score is rounded to two decimals");
+});
+
+test("a stage section opens when an update first gives it content, but not after the reader collapsed it", async () => {
+  const renderedText = (item: ReactTestInstance): string =>
+    item.findAll(() => true)
+      .flatMap((child) => child.children.filter((value): value is string => typeof value === "string"))
+      .join(" ");
+  let view!: ReturnType<typeof create>;
+  await act(async () => {
+    view = create(React.createElement(IdeaNodeDetail, {
+      node: node({ id: "n1", kind: "candidate", status: "done", stages: { design: { text: "设计正文" } } }),
+    }));
+  });
+  const aggregateHead = () => view.root.findAll((item) =>
+    item.type === "button"
+    && String(item.props.className ?? "").includes("idea-drawer-section-head")
+    && renderedText(item).includes(t.aggregate))[0]!;
+  assert.equal(aggregateHead().props["aria-expanded"], false, "an empty aggregate section starts collapsed");
+
+  await act(async () => {
+    view.update(React.createElement(IdeaNodeDetail, {
+      node: node({
+        id: "n1", kind: "candidate", status: "done",
+        stages: { design: { text: "设计正文" }, aggregate: { text: "新汇总", score: 0.8125 } },
+      }),
+    }));
+  });
+  assert.equal(aggregateHead().props["aria-expanded"], true, "the section opens when its content first arrives");
+  assert.match(JSON.stringify(view.toJSON()), /新汇总/u);
+
+  // The reader collapses it by hand; a later live update must respect that.
+  await act(async () => { aggregateHead().props.onClick(); });
+  assert.equal(aggregateHead().props["aria-expanded"], false);
+  await act(async () => {
+    view.update(React.createElement(IdeaNodeDetail, {
+      node: node({
+        id: "n1", kind: "candidate", status: "done",
+        stages: { design: { text: "设计正文" }, aggregate: { text: "更新后的汇总", score: 0.9 } },
+      }),
+    }));
+  });
+  assert.equal(aggregateHead().props["aria-expanded"], false, "a hand-collapsed section stays collapsed");
+  view.unmount();
 });

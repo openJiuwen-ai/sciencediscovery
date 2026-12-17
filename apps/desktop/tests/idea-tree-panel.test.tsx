@@ -889,12 +889,35 @@ function treeNode(patch: Partial<IdeaTreeNode> & { id: string }): IdeaTreeNode {
 
 /** The panel's own read, answered with the given tree; a paused research never
  *  opens a stream, so an empty one is never read. */
-function treeClient(nodes: IdeaTreeNode[]): ApiClient {
-  const base = view("paused");
+function treeClient(
+  nodes: IdeaTreeNode[],
+  researchPatch: Partial<IdeaResearchView["research"]> = {},
+): ApiClient {
+  const base = view("paused", "提升膜通量", researchPatch);
   return {
     fetchStream: async () => new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }),
     request: async () => ({ ...base, graph: { ...base.graph, nodes } }),
   } as unknown as ApiClient;
+}
+
+/** A paused research with recorded calls and an optional held control response. */
+function nodeClient(
+  nodes: IdeaTreeNode[],
+  hold?: (operation: string) => Promise<void> | undefined,
+): ApiClient & { calls: Array<{ operation?: string }> } {
+  const calls: Array<{ operation?: string }> = [];
+  const base = view("paused");
+  const api = {
+    calls,
+    fetchStream: async () => new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }),
+    request: async (_path: string, init?: { method?: string; body?: string }) => {
+      const body = init?.body ? JSON.parse(init.body) as { operation?: string } : {};
+      calls.push({ operation: body.operation });
+      if (body.operation === "continue" && hold !== undefined) await hold(body.operation);
+      return { ...base, graph: { ...base.graph, nodes } };
+    },
+  };
+  return api as unknown as ApiClient & { calls: typeof calls };
 }
 
 /** The rendered text of a test instance, so a node button is found by its idea. */
@@ -904,10 +927,17 @@ function renderedText(item: ReactTestInstance): string {
     .join(" ");
 }
 
-async function mountTree(nodes: IdeaTreeNode[]): Promise<ReactTestRenderer> {
+async function mountTree(
+  nodes: IdeaTreeNode[],
+  researchPatch: Partial<IdeaResearchView["research"]> = {},
+): Promise<ReactTestRenderer> {
   let panel!: ReactTestRenderer;
   await act(async () => {
-    panel = create(React.createElement(IdeaResearchPanel, { client: treeClient(nodes), researchId: "research-1", sessionId: "s1" }));
+    panel = create(React.createElement(IdeaResearchPanel, {
+      client: treeClient(nodes, researchPatch),
+      researchId: "research-1",
+      sessionId: "s1",
+    }));
   });
   await act(async () => { await flush(); });
   return panel;
@@ -916,11 +946,36 @@ async function mountTree(nodes: IdeaTreeNode[]): Promise<ReactTestRenderer> {
 function nodeButton(panel: ReactTestRenderer, idea: string): ReactTestInstance {
   return panel.root.findAll((item) => item.type === "button"
     && String(item.props.className ?? "").includes("idea-tree-node-button")
-    && renderedText(item).includes(idea))[0]!;
+    && (renderedText(item).includes(idea) || item.props.title === idea))[0]!;
 }
 
 const detailSections = (panel: ReactTestRenderer): ReactTestInstance[] =>
   panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-node-detail"));
+
+function metricCell(panel: ReactTestRenderer, label: string): ReactTestInstance | undefined {
+  return panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-metric-cell"))
+    .find((cell) => renderedText(cell).includes(label));
+}
+
+function metricValue(panel: ReactTestRenderer, label: string): string {
+  const cell = metricCell(panel, label);
+  assert.ok(cell, `metric ${label} is rendered`);
+  const value = cell.findAll((item) => String(item.props.className ?? "").includes("idea-metric-value"))[0]!;
+  return value.children
+    .map((child) => (typeof child === "string" || typeof child === "number" ? String(child) : renderedText(child as ReactTestInstance)))
+    .join("");
+}
+
+function panelTab(panel: ReactTestRenderer, label: string): ReactTestInstance {
+  return panel.root.findAll((item) => item.type === "button"
+    && item.props.role === "tab"
+    && renderedText(item).includes(label))[0]!;
+}
+
+function drawerButton(panel: ReactTestRenderer, selector: string): ReactTestInstance {
+  return panel.root.findAll((item) => item.type === "button"
+    && String(item.props.className ?? "").includes(selector))[0]!;
+}
 
 const branch = (): IdeaTreeNode[] => [
   treeNode({ childrenIds: ["n2"], hypothesis: "根假设", id: "n1", kind: "direction" }),
@@ -1106,4 +1161,188 @@ test("a ready transition while the panel read is in flight queues one follow-up 
   assert.equal(reads, 2, "the follow-up read runs after the first settles");
   assert.equal(JSON.stringify(panel.toJSON()).includes("尚未就绪"), false);
   panel.unmount();
+});
+
+test("the overview tab shows the whole-precision best score and the graph metrics", async () => {
+  const nodes = [
+    treeNode({
+      childrenIds: ["n2", "n3", "n4"],
+      hypothesis: "根方向",
+      id: "n1",
+      kind: "direction",
+      status: "done",
+    }),
+    treeNode({ depth: 1, hypothesis: "高分候选", id: "n2", kind: "candidate", parentId: "n1", score: 0.8125, status: "done" }),
+    treeNode({ depth: 1, hypothesis: "次优候选", id: "n3", kind: "candidate", parentId: "n1", score: 0.4567, status: "done" }),
+    treeNode({ depth: 1, hypothesis: "待执行候选", id: "n4", kind: "candidate", parentId: "n1", status: "pending" }),
+  ];
+  const panel = await mountTree(nodes, { tokens: 9000, usageKnown: true });
+  try {
+    assert.equal(panelTab(panel, t.tabs.tree).props["aria-selected"], true, "the tree tab is the default");
+    assert.equal(panelTab(panel, t.tabs.overview).props["aria-selected"], false);
+    assert.equal(panel.root.findAllByType(IdeaTreeView).length, 1);
+    assert.equal(metricCell(panel, t.metrics.bestScore), undefined, "the best score is an overview metric");
+    assert.equal(panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-panel-legend")).length, 1);
+
+    await act(async () => { panelTab(panel, t.tabs.overview).props.onClick(); });
+
+    assert.equal(panelTab(panel, t.tabs.tree).props["aria-selected"], false);
+    assert.equal(panelTab(panel, t.tabs.overview).props["aria-selected"], true);
+    assert.equal(panel.root.findAllByType(IdeaTreeView).length, 0, "the overview replaces the canvas");
+    assert.equal(panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-panel-legend")).length, 0);
+    assert.equal(panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-overview-pane")).length, 1);
+    const overviewText = JSON.stringify(panel.toJSON());
+    assert.match(overviewText, new RegExp(t.overview.title), "the overview names the task section");
+    assert.match(overviewText, new RegExp(t.overview.taskHeading));
+    assert.match(overviewText, /提升膜通量/u, "the objective stays readable in the overview");
+    assert.equal(metricValue(panel, t.metrics.bestScore), "0.8125", "full precision, not 0.81");
+    assert.equal(metricValue(panel, t.metrics.recommendedCount), "1");
+    assert.equal(metricValue(panel, t.metrics.validNodes), "3/4");
+    assert.equal(metricValue(panel, t.metrics.depth), "2");
+    assert.equal(metricValue(panel, t.metrics.tokens), "9.0K");
+
+    await act(async () => { panelTab(panel, t.tabs.tree).props.onClick(); });
+    assert.equal(panel.root.findAllByType(IdeaTreeView).length, 1, "the tree comes back");
+    assert.equal(panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-panel-legend")).length, 1);
+    assert.equal(metricCell(panel, t.metrics.bestScore), undefined);
+  } finally {
+    panel.unmount();
+  }
+});
+
+test("the recommended candidate is badged and selecting it highlights only its lineage", async () => {
+  const nodes = [
+    treeNode({ childrenIds: ["n2", "n3"], hypothesis: "根方向", id: "n1", kind: "direction", status: "done" }),
+    treeNode({ depth: 1, hypothesis: "推荐候选", id: "n2", kind: "candidate", parentId: "n1", score: 0.8125, status: "done" }),
+    treeNode({ depth: 1, hypothesis: "普通候选", id: "n3", kind: "candidate", parentId: "n1", score: 0.4567, status: "done" }),
+  ];
+  const panel = await mountTree(nodes);
+  try {
+    const recommended = nodeButton(panel, "推荐候选");
+    const normal = nodeButton(panel, "普通候选");
+    assert.match(String(recommended.props.className), /is-recommended/u);
+    assert.ok(renderedText(recommended).includes(t.detail.recommended), "the badge says 推荐");
+    assert.doesNotMatch(String(normal.props.className), /is-recommended/u);
+
+    await act(async () => { nodeButton(panel, "推荐候选").props.onClick(); });
+    assert.match(String(nodeButton(panel, "根方向").props.className), /is-on-path/u, "the ancestor is on the selected path");
+    assert.match(String(nodeButton(panel, "推荐候选").props.className), /is-on-path/u, "the selected node is on its own path");
+    assert.match(String(nodeButton(panel, "普通候选").props.className), /is-dimmed/u, "the sibling is dimmed");
+    const drawerBadge = panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-drawer-recommended"))[0]!;
+    assert.ok(renderedText(drawerBadge).includes(t.detail.recommended), "the drawer repeats the recommendation");
+  } finally {
+    panel.unmount();
+  }
+});
+
+test("failed and pending cards stay distinct and the drawer retries or closes", async () => {
+  const nodes = [
+    treeNode({ hypothesis: "失败候选", id: "f1", kind: "candidate", pruneReason: "模型超时", status: "failed" }),
+    treeNode({ hypothesis: "排队候选", id: "p1", kind: "candidate", status: "pending" }),
+  ];
+  const panel = await mountTree(nodes);
+  try {
+    const failedCard = nodeButton(panel, "失败候选");
+    const pendingCard = nodeButton(panel, "排队候选");
+    assert.match(String(failedCard.props.className), /is-failed-card/u);
+    assert.ok(renderedText(failedCard).includes(t.detail.retryTag), "the failed card carries the retry tag");
+    assert.match(String(pendingCard.props.className), /is-pending-card/u);
+    assert.ok(renderedText(pendingCard).includes(t.detail.pendingHint), "the pending card says it is queued");
+
+    await act(async () => { nodeButton(panel, "失败候选").props.onClick(); });
+    const banner = panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-drawer-error-banner"))[0]!;
+    assert.equal(banner.props.role, "alert");
+    assert.ok(renderedText(banner).includes(t.detail.failedBanner("模型超时")));
+    const retry = drawerButton(panel, "idea-drawer-retry-btn");
+    assert.ok(renderedText(retry).includes(TEXT.ideaTree.clickRetry), "the drawer offers the retry action");
+    const close = drawerButton(panel, "idea-drawer-close");
+    assert.equal(close.props["aria-label"], t.detail.close);
+    await act(async () => { close.props.onClick(); });
+    assert.equal(detailSections(panel).length, 0, "closing puts the drawer away");
+
+    await act(async () => { nodeButton(panel, "排队候选").props.onClick(); });
+    assert.equal(detailSections(panel).length, 1);
+    assert.ok(renderedText(detailSections(panel)[0]!).includes(t.detail.search.queued));
+    assert.equal(panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-drawer-error-banner")).length, 0);
+  } finally {
+    panel.unmount();
+  }
+});
+
+test("moving the drawer to another node resets its stage sections", async () => {
+  const nodes = [
+    treeNode({ childrenIds: ["n2", "n3"], hypothesis: "根方向", id: "n1", kind: "direction", status: "done" }),
+    treeNode({
+      depth: 1,
+      hypothesis: "带汇总",
+      id: "n2",
+      kind: "candidate",
+      parentId: "n1",
+      stages: { aggregate: { score: 0.8125, text: "新汇总" } },
+      status: "done",
+    }),
+    treeNode({ depth: 1, hypothesis: "无汇总", id: "n3", kind: "candidate", parentId: "n1", status: "done" }),
+  ];
+  const stageHead = (title: string) => panel.root.findAll((item) => item.type === "button"
+    && String(item.props.className ?? "").includes("idea-drawer-section-head")
+    && renderedText(item).includes(title))[0]!;
+  const panel = await mountTree(nodes);
+  try {
+    await act(async () => { nodeButton(panel, "带汇总").props.onClick(); });
+    assert.equal(stageHead(t.detail.aggregate).props["aria-expanded"], true, "a node with an aggregate opens that section");
+    assert.ok(renderedText(detailSections(panel)[0]!).includes("新汇总"));
+
+    await act(async () => { nodeButton(panel, "无汇总").props.onClick(); });
+    assert.ok(renderedText(detailSections(panel)[0]!).includes("无汇总"));
+    assert.equal(stageHead(t.detail.aggregate).props["aria-expanded"], false, "the next node does not inherit the open section");
+  } finally {
+    panel.unmount();
+  }
+});
+
+test("a drawer retry while continue is in flight sends one request and re-enables on return", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const api = nodeClient(
+    [treeNode({ hypothesis: "失败候选", id: "f1", kind: "candidate", pruneReason: "模型超时", status: "failed" })],
+    async () => { await gate; },
+  );
+  const panel = await renderPanel(api);
+  try {
+    await act(async () => { nodeButton(panel, "失败候选").props.onClick(); });
+    const retry = () => drawerButton(panel, "idea-drawer-retry-btn");
+    await act(async () => { retry().props.onClick(); retry().props.onClick(); });
+    assert.equal(api.calls.filter((call) => call.operation === "continue").length, 1, "the second press is ignored while busy");
+    assert.equal(retry().props.disabled, true, "the retry button is disabled while busy");
+    await act(async () => { retry().props.onClick(); });
+    assert.equal(api.calls.filter((call) => call.operation === "continue").length, 1);
+
+    await act(async () => { release(); await flush(); });
+    assert.equal(api.calls.filter((call) => call.operation === "continue").length, 1);
+    assert.equal(retry().props.disabled, false, "the retry button recovers after the control returns");
+  } finally {
+    panel.unmount();
+  }
+});
+
+test("the footer resume while continue is in flight sends one request and re-enables on return", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const api = nodeClient(branch(), async () => { await gate; });
+  const panel = await renderPanel(api);
+  try {
+    const resume = () => panel.root.findAll((item) => item.type === "button"
+      && renderedText(item).includes(t.resume))[0]!;
+    await act(async () => { resume().props.onClick(); resume().props.onClick(); });
+    assert.equal(api.calls.filter((call) => call.operation === "continue").length, 1, "the second press is ignored while busy");
+    assert.equal(resume().props.disabled, true, "the footer button is disabled while busy");
+    await act(async () => { resume().props.onClick(); });
+    assert.equal(api.calls.filter((call) => call.operation === "continue").length, 1);
+
+    await act(async () => { release(); await flush(); });
+    assert.equal(api.calls.filter((call) => call.operation === "continue").length, 1);
+    assert.equal(resume().props.disabled, false, "the footer button recovers after the control returns");
+  } finally {
+    panel.unmount();
+  }
 });

@@ -9,6 +9,7 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { ApiRequestError, type ApiClient } from "../src/api/client.js";
 import { EN } from "../src/text/en.js";
 import { ZH } from "../src/text/zh.js";
+import { TEXT } from "../src/text.js";
 import { ListSelect } from "../src/views/settings/ListSelect.js";
 import { IdeaTreeSettings } from "../src/views/settings/IdeaTreeSettings.js";
 
@@ -119,7 +120,42 @@ function textareaByLabel(view: ReactTestRenderer, label: string) {
 }
 
 function saveButton(view: ReactTestRenderer) {
-  return view.root.findAll((node) => node.type === "button" && childrenText(node.props.children).includes("保存"))[0]!;
+  // The page-level Save lives in the bottom action row. A custom prompt editor
+  // draws its own Save button earlier in the DOM, so look inside the actions row
+  // rather than taking the first button that says 保存.
+  const actions = view.root.findAll((node) => node.type === "div" && String(node.props.className ?? "").includes("settings-actions"))[0]!;
+  return actions.findAllByType("button")[0]!;
+}
+
+function promptMode(view: ReactTestRenderer, label: string) {
+  return view.root.findAllByType(ListSelect).find((node) => String(node.props.label).includes(label))!;
+}
+
+function promptSaveButtons(view: ReactTestRenderer) {
+  return view.root.findAll((node) => node.type === "button" && String(node.props.className ?? "").includes("idea-prompt-save-btn"));
+}
+
+function promptCounter(view: ReactTestRenderer) {
+  return view.root.findAll((node) => node.type === "span" && String(node.props.className ?? "").includes("idea-prompt-counter"))[0]!;
+}
+
+function stubClient(initial: Record<string, unknown>) {
+  let server = { ...initial };
+  const calls: Array<{ path: string; method: string; body?: unknown }> = [];
+  const stub = {
+    calls,
+    request: async (path: string, init?: { method?: string; body?: string }) => {
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+      calls.push({ path, method, body });
+      if (method === "PUT") {
+        server = { ...server, ...body };
+        return server;
+      }
+      return server;
+    },
+  };
+  return { api: stub as unknown as ApiClient & { calls: typeof calls }, calls };
 }
 
 /** Fire the event the browser sends for this field. The fallback to `onChange`
@@ -508,4 +544,256 @@ test("the unavailable copy does not ask the user to start the shell-managed Evol
     assert.doesNotMatch(copy, /start the Evolve|Evolve service|启动 Evolve|Evolve 服务/iu);
     assert.match(copy, /not ready yet|尚未就绪/u);
   }
+});
+
+test("switching a stage prompt to Default clears only that prompt and keeps other drafts", async () => {
+  const { api, calls } = stubClient({
+    ...SETTINGS,
+    designSystemPrompt: "saved design",
+    aggregatorSystemPrompt: "saved agg",
+  });
+  const view = await openPane(api);
+  assert.equal(promptMode(view, "设计阶段").props.value, "custom");
+  assert.equal(textareaByLabel(view, "汇总阶段").props.value, "saved agg");
+  await act(async () => { typeNumber(view, "最大深度", "7"); });
+  await act(async () => { textareaByLabel(view, "汇总阶段").props.onChange({ target: { value: "edited agg" } }); });
+
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("default"); });
+  await act(async () => { await flush(); });
+
+  const puts = calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 1, "defaulting one prompt is a single clear request");
+  assert.deepEqual(puts[0]!.body, { designSystemPrompt: "" }, "only the cleared prompt is in the body");
+  assert.equal(promptMode(view, "设计阶段").props.value, "default");
+  assert.equal(textareaByLabel(view, "设计阶段"), undefined, "the cleared editor disappears");
+  assert.equal(textareaByLabel(view, "汇总阶段").props.value, "edited agg", "another prompt draft is kept");
+  assert.equal(inputByLabel(view, "最大深度").props.value, "7", "an unsaved scope edit is kept");
+  assert.equal(calls.filter((call) => call.method === "GET").length, 1, "clearing does not reload the page");
+  view.unmount();
+});
+
+test("a failed prompt clear stays in Custom mode with the saved text, and can be retried", async () => {
+  let server: Record<string, unknown> = { ...SETTINGS, designSystemPrompt: "saved design" };
+  let failNext = true;
+  const calls: Array<{ method: string; body?: unknown }> = [];
+  const stub = {
+    request: async (_path: string, init?: { method?: string; body?: string }) => {
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+      calls.push({ method, body });
+      if (method === "PUT") {
+        if (failNext) {
+          failNext = false;
+          throw new ApiRequestError("too busy", 500);
+        }
+        server = { ...server, ...body };
+        return server;
+      }
+      return server;
+    },
+  };
+  const view = await openPane(stub as unknown as ApiClient & { calls: unknown[] });
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("default"); });
+  await act(async () => { await flush(); });
+
+  let puts = calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 1);
+  assert.deepEqual(puts[0]!.body, { designSystemPrompt: "" });
+  assert.equal(promptMode(view, "设计阶段").props.value, "custom", "the failed clear does not pretend the prompt is gone");
+  assert.equal(textareaByLabel(view, "设计阶段").props.value, "saved design", "the saved text stays visible");
+  assert.match(JSON.stringify(view.toJSON()), /too busy/u, "the failure is shown");
+
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("default"); });
+  await act(async () => { await flush(); });
+  puts = calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 2, "picking Default again retries the clear");
+  assert.equal(promptMode(view, "设计阶段").props.value, "default");
+  assert.equal(textareaByLabel(view, "设计阶段"), undefined);
+  view.unmount();
+});
+
+test("an in-flight prompt clear disables the controls and sends one request", async () => {
+  let server: Record<string, unknown> = {
+    ...SETTINGS,
+    designSystemPrompt: "saved design",
+    aggregatorSystemPrompt: "saved agg",
+  };
+  const calls: Array<{ method: string; body?: unknown }> = [];
+  let releasePut!: () => void;
+  const gate = new Promise<void>((resolve) => { releasePut = resolve; });
+  let hold = true;
+  const stub = {
+    calls,
+    request: async (_path: string, init?: { method?: string; body?: string }) => {
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+      calls.push({ method, body });
+      if (method === "PUT") {
+        if (hold) {
+          hold = false;
+          await gate;
+        }
+        server = { ...server, ...body };
+        return server;
+      }
+      return server;
+    },
+  };
+  const view = await openPane(stub as unknown as ApiClient & { calls: unknown[] });
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("default"); });
+  await act(async () => { await flush(); });
+
+  assert.equal(promptMode(view, "设计阶段").props.disabled, true, "the mode select is disabled while clearing");
+  assert.equal(textareaByLabel(view, "设计阶段").props.disabled, true, "the textarea is disabled while clearing");
+  assert.equal(textareaByLabel(view, "汇总阶段").props.disabled, false, "the other prompt's editor stays usable");
+  assert.equal(saveButton(view).props.disabled, true, "page Save is disabled while the clear is in flight");
+  // A second pick while the request is pending must not send another clear.
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("default"); });
+  await act(async () => { await flush(); });
+  assert.equal(calls.filter((call) => call.method === "PUT").length, 1);
+
+  await act(async () => { releasePut(); await flush(); });
+  assert.equal(promptMode(view, "设计阶段").props.value, "default");
+  assert.equal(textareaByLabel(view, "设计阶段"), undefined);
+  assert.equal(textareaByLabel(view, "汇总阶段").props.value, "saved agg");
+  assert.equal(saveButton(view).props.disabled, false);
+  assert.equal(calls.filter((call) => call.method === "PUT").length, 1);
+  view.unmount();
+});
+
+test("switching a prompt to Custom during the post-save reload keeps its editor open", async () => {
+  const calls: Array<{ method: string; body?: unknown }> = [];
+  let server: Record<string, unknown> = { ...SETTINGS };
+  let gets = 0;
+  let releaseReload!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseReload = resolve; });
+  const stub = {
+    request: async (_path: string, init?: { method?: string; body?: string }) => {
+      const method = init?.method ?? "GET";
+      calls.push({ method, body: init?.body ? JSON.parse(init.body) : undefined });
+      if (method === "PUT") {
+        server = { ...server, ...(JSON.parse(init!.body!) as object) };
+        return server;
+      }
+      gets += 1;
+      if (gets === 2) await gate;
+      return server;
+    },
+  };
+  const view = await openPane(stub as unknown as ApiClient & { calls: unknown[] });
+  await act(async () => { typeNumber(view, "最大深度", "7"); });
+  await act(async () => { saveButton(view).props.onClick(); });
+  await act(async () => { await flush(); });
+  // The post-save GET is pending. Picking Custom is itself an edit and must
+  // keep the editor open when that stale GET lands (F2).
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("custom"); });
+  await act(async () => { releaseReload(); await flush(); });
+  assert.equal(promptMode(view, "设计阶段").props.value, "custom", "the choice survives the late reload");
+  assert.ok(textareaByLabel(view, "设计阶段"), "the editor stays open");
+  assert.equal(textareaByLabel(view, "设计阶段").props.value, "");
+  assert.equal(inputByLabel(view, "最大深度").props.value, "7");
+  view.unmount();
+});
+
+test("a legacy over-limit prompt is flagged, blocks its own save, and can be shortened and saved", async () => {
+  const legacy = "x".repeat(1001);
+  const { api, calls } = stubClient({ ...SETTINGS, designSystemPrompt: legacy });
+  const view = await openPane(api);
+  const tooLong = TEXT.settings.system.ideaTree.promptTooLong;
+  const textarea = () => textareaByLabel(view, "设计阶段");
+  assert.equal(promptMode(view, "设计阶段").props.value, "custom");
+  assert.equal(textarea().props.value, legacy, "the stored prompt is shown in full, not truncated");
+  assert.equal(textarea().props.maxLength, 1000);
+  assert.equal(textarea().props["aria-invalid"], true);
+  assert.equal(childrenText(promptCounter(view).props.children), "1001/1000");
+  assert.match(String(promptCounter(view).props.className), /is-error/u);
+  assert.equal(numberAlerts(view).length, 1);
+  assert.equal(numberAlerts(view)[0]!.props.children, tooLong);
+  assert.equal(textarea().props["aria-describedby"], numberAlerts(view)[0]!.props.id);
+  assert.equal(promptSaveButtons(view)[0]!.props.disabled, true, "the over-limit prompt cannot be saved as-is");
+  // The page save stays available because buildBody omits the untouched legacy
+  // prompt; the API keeps the stored value while other fields save.
+  assert.equal(saveButton(view).props.disabled, false);
+
+  await act(async () => { promptSaveButtons(view)[0]!.props.onClick(); });
+  await act(async () => { await flush(); });
+  assert.equal(calls.filter((call) => call.method === "PUT").length, 0, "the blocked prompt save sends nothing");
+
+  const shortened = "y".repeat(1000);
+  await act(async () => { textarea().props.onChange({ target: { value: shortened } }); });
+  assert.equal(numberAlerts(view).length, 0, "the error clears once within the limit");
+  assert.equal(childrenText(promptCounter(view).props.children), "1000/1000");
+  assert.doesNotMatch(String(promptCounter(view).props.className), /is-error/u);
+  assert.equal(textarea().props["aria-invalid"], false);
+  assert.equal(promptSaveButtons(view)[0]!.props.disabled, false, "the shortened prompt can be saved");
+  await act(async () => { promptSaveButtons(view)[0]!.props.onClick(); });
+  await act(async () => { await flush(); });
+  const puts = calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 1);
+  assert.equal((puts[0]!.body as { designSystemPrompt: string }).designSystemPrompt, shortened);
+  assert.equal(promptMode(view, "设计阶段").props.value, "custom");
+  assert.equal(textarea().props.value, shortened);
+  view.unmount();
+});
+
+test("a page save while a legacy over-limit prompt is stored preserves it and saves other fields", async () => {
+  const legacy = "x".repeat(1001);
+  const { api, calls } = stubClient({ ...SETTINGS, designSystemPrompt: legacy });
+  const view = await openPane(api);
+  await act(async () => { typeNumber(view, "最大深度", "7"); });
+  await act(async () => { saveButton(view).props.onClick(); });
+  await act(async () => { await flush(); });
+  let puts = calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 1);
+  assert.equal("designSystemPrompt" in (puts[0]!.body as object), false, "the over-limit legacy prompt is not resent");
+  assert.equal((puts[0]!.body as { maxDepth: number }).maxDepth, 7);
+  assert.equal(textareaByLabel(view, "设计阶段").props.value, legacy, "the stored prompt is still shown");
+  assert.equal(numberAlerts(view).length, 1, "and still flagged until shortened or cleared");
+  assert.equal(inputByLabel(view, "最大深度").props.value, "7");
+
+  // The flagged prompt can still be cleared deliberately through Default.
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("default"); });
+  await act(async () => { await flush(); });
+  puts = calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 2);
+  assert.deepEqual(puts[1]!.body, { designSystemPrompt: "" });
+  assert.equal(promptMode(view, "设计阶段").props.value, "default");
+  assert.equal(textareaByLabel(view, "设计阶段"), undefined);
+  assert.equal(numberAlerts(view).length, 0);
+  view.unmount();
+});
+
+test("a short local prompt draft shows its count and clears without a request", async () => {
+  const api = client();
+  const view = await openPane(api);
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("custom"); });
+  await act(async () => { textareaByLabel(view, "设计阶段").props.onChange({ target: { value: "abc" } }); });
+  assert.equal(childrenText(promptCounter(view).props.children), "3/1000");
+  assert.doesNotMatch(String(promptCounter(view).props.className), /is-error/u);
+  assert.equal(textareaByLabel(view, "设计阶段").props.maxLength, 1000);
+  assert.equal(numberAlerts(view).length, 0);
+
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("default"); });
+  await act(async () => { await flush(); });
+  assert.equal(api.calls.filter((call) => call.method === "PUT").length, 0, "clearing an unsaved local draft needs no request");
+  assert.equal(promptMode(view, "设计阶段").props.value, "default");
+  assert.equal(textareaByLabel(view, "设计阶段"), undefined);
+  assert.equal(api.calls.filter((call) => call.method === "GET").length, 1);
+  view.unmount();
+});
+
+test("an inline prompt save sends the draft and keeps the Custom editor open", async () => {
+  const api = client();
+  const view = await openPane(api);
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("custom"); });
+  await act(async () => { textareaByLabel(view, "设计阶段").props.onChange({ target: { value: "new prompt" } }); });
+  assert.equal(promptSaveButtons(view)[0]!.props.disabled, false);
+  await act(async () => { promptSaveButtons(view)[0]!.props.onClick(); });
+  await act(async () => { await flush(); });
+  const puts = api.calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 1);
+  assert.equal((puts[0]!.body as { designSystemPrompt: string }).designSystemPrompt, "new prompt");
+  assert.equal(promptMode(view, "设计阶段").props.value, "custom");
+  assert.equal(textareaByLabel(view, "设计阶段").props.value, "new prompt");
+  view.unmount();
 });

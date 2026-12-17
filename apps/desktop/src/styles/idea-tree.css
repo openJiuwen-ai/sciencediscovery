@@ -443,6 +443,8 @@
   pointer-events: none;
 }
 
+.idea-prompt-counter.is-error { color: var(--danger); }
+
 .idea-prompt-actions {
   display: flex;
   justify-content: flex-end;

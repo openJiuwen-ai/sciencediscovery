@@ -2526,6 +2526,7 @@ export const EN: Text = {
         promptPlaceholder: "Enter custom prompt",
         promptModeDefault: "Default",
         promptModeCustom: "Custom",
+        promptTooLong: "Prompts cannot exceed 1000 characters; shorten this prompt before saving it.",
         save: "Save",
         saving: "Saving…",
         saved: "Saved; it applies to later researches.",

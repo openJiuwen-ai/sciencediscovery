@@ -100,6 +100,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
   const leaveFullscreen = useCallback(() => setFullscreen(false), []);
   useTopmostEscapeWhileOpen(leaveFullscreen, fullscreen);
   const live = useRef<AbortController | undefined>(undefined);
+  const controlInFlight = useRef(false);
   const changed = useRef(onResearchChanged);
   useEffect(() => { changed.current = onResearchChanged; }, [onResearchChanged]);
 
@@ -299,6 +300,8 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
   }, [status, view?.research.createdAt]);
 
   const control = async (operation: "pause" | "continue" | "end") => {
+    if (controlInFlight.current) return;
+    controlInFlight.current = true;
     setBusy(true);
     setError(undefined);
     try {
@@ -319,6 +322,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
         await load(message);
       }
     } finally {
+      controlInFlight.current = false;
       setBusy(false);
       setConfirmEnd(false);
     }
@@ -597,6 +601,8 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
               {selectedNode ? (
                 <div className="idea-drawer-overlay">
                   <IdeaNodeDetail
+                    busy={busy}
+                    key={selectedNode.id}
                     node={selectedNode}
                     onClose={() => setSelectedId(undefined)}
                     onRetry={canResume ? () => void control("continue") : undefined}

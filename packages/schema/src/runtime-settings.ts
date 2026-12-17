@@ -316,6 +316,12 @@ export interface UpdateMemoryGraphSettingsRequest {
   neo4jPassword?: string | null;
 }
 
+/** Maximum length of a custom Idea Tree stage prompt accepted by the
+ *  settings API and the desktop settings pane. Prompts stored before this
+ *  limit existed remain readable and keep applying to research runs; only a
+ *  new write above the limit is rejected. */
+export const IDEA_TREE_PROMPT_MAX_LENGTH = 1000;
+
 /**
  * Idea Tree 系统设置。存在于 System Settings 中，不在 Session 级别。
  * 用户输入 /idea-tree 命令触发 idea-tree 功能，参数从此设置注入。
@@ -332,13 +338,13 @@ export interface IdeaTreeSettings {
   /** 评分方向 */
   scoreDirection: "maximize" | "minimize";
 
-  /** Design 阶段（Creative Designer）system prompt 覆盖 */
+  /** Design 阶段（Creative Designer）system prompt 覆盖，最长 IDEA_TREE_PROMPT_MAX_LENGTH 字符 */
   designSystemPrompt?: string;
 
-  /** Aggregator 的 system prompt 覆盖 */
+  /** Aggregator 的 system prompt 覆盖，最长 IDEA_TREE_PROMPT_MAX_LENGTH 字符 */
   aggregatorSystemPrompt?: string;
 
-  /** PROPAGATE 阶段 insight 合成指令覆盖。只影响合成指令文本，不触碰 runtime 的 childDigest 校验与逐级传播队列 */
+  /** PROPAGATE 阶段 insight 合成指令覆盖，最长 IDEA_TREE_PROMPT_MAX_LENGTH 字符。只影响合成指令文本，不触碰 runtime 的 childDigest 校验与逐级传播队列 */
   propagateInsightSystemPrompt?: string;
 }
 
@@ -377,7 +383,7 @@ export interface IdeaTreeSettingsDetails {
   propagateInsightSystemPrompt?: string;
 }
 
-/** Idea Tree 设置写入 payload。每个字段可选，独立更新。空值（空字符串/undefined）即使用默认。 */
+/** Idea Tree 设置写入 payload。每个字段可选，独立更新。空值（空字符串/undefined）即使用默认；prompt 字段最长 IDEA_TREE_PROMPT_MAX_LENGTH 字符。 */
 export interface UpdateIdeaTreeSettingsRequest {
   templateId?: "scientific-hypothesis-general/v1" | "water-treatment-materials/v1";
   explorationIntensity?: "quick" | "standard" | "deep";
