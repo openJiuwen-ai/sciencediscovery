@@ -1175,3 +1175,34 @@ test("a drain that resumes after its Session is deleted exits silently", async (
   await new Promise((resolveWait) => setTimeout(resolveWait, 100));
   assert.equal(store.getSession(session.id), undefined);
 });
+
+test("enqueueManual reviews current-Session revisions of an Artifact created in another Session", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-cross-session-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Cross session");
+  const prior = await store.createSession(project.id, "Prior", {}, {}, { allowUnconfiguredModel: true });
+  const current = await store.createSession(project.id, "Current", {}, {}, { allowUnconfiguredModel: true });
+  const v1 = await store.createArtifactVersion({
+    content: { hash: "1".repeat(64), size: 10 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: prior.id, sourcePath: "report.md",
+  });
+  const v2 = await store.createArtifactVersion({
+    artifactId: v1.artifact.id, baseVersionId: v1.version.id,
+    content: { hash: "2".repeat(64), size: 20 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: current.id, sourcePath: "report.md",
+  });
+  const reviewed: string[][] = [];
+  const coordinator = new ReviewerAuditCoordinator(store, {
+    run: async (task) => {
+      reviewed.push(task.artifactVersionIds);
+      return [];
+    },
+  }, { quickBatchQuietMs: 0 });
+  context.after(() => coordinator.close());
+  await coordinator.enqueueManual(current.id, randomUUID());
+  await waitFor(async () => reviewed.length === 1);
+  assert.deepEqual(reviewed[0], [v2.version.id]);
+});

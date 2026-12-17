@@ -1022,8 +1022,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         .map((versionId) => store.getArtifactVersion(task.sessionId, versionId))
         .filter((version): version is NonNullable<typeof version> => {
           const artifact = version ? store.getArtifact(task.sessionId, version.artifactId) : undefined;
-          return Boolean(version && artifact && artifact.createdInSessionId === task.sessionId
-            && version.sessionId === task.sessionId && isReviewerReportCandidate(artifact, version));
+          return Boolean(version && artifact && version.sessionId === task.sessionId
+            && isReviewerReportCandidate(artifact, version));
         });
       // An automatic task may outlive a superseded/deleted Artifact. It is a
       // normal race in an asynchronous workspace, not a Reviewer failure.
