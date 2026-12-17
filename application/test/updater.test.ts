@@ -4,14 +4,23 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   UPDATE_CHECK_INTERVAL_MS,
   UPDATE_FIRST_CHECK_DELAY_MS,
+  INSTALL_MARKER_FILE,
+  INSTALL_MARKER_TTL_MS,
   checkStepForUrl,
   classifyCheckFailure,
+  classifyInstallMarker,
   drainBlockedDialog,
   drainGateVerdict,
+  fileInstallMarkerStore,
   nextCheckDelayMs,
+  parseInstallMarker,
+  renderInstallMarker,
   shouldPromptForUpdate,
   stackStateFrom,
   updateCardModel,
@@ -21,6 +30,8 @@ import {
   type AutoUpdaterLike,
   type CheckResult,
   type DismissStore,
+  type InstallMarker,
+  type InstallMarkerStore,
   type UpdateCardModel,
 } from "../src/updater.ts";
 
@@ -384,6 +395,16 @@ function makeSetupHarness(opts?: {
   stackFacts?: () => { hasHandle: boolean; stopInFlight: boolean };
   stopStack?: () => Promise<void>;
   dismissStore?: DismissStore;
+  /** Issue #2610: platform passed to setupAutoUpdate (default win32). */
+  platform?: "win32" | "darwin";
+  /** Issue #2610: marker store (default an in-memory store). */
+  installMarkerStore?: InstallMarkerStore;
+  /** Issue #2610 (A): stale-marker flag from the early startup gate. */
+  initialInstallAborted?: boolean;
+  /** Issue #2610: clock for the marker timestamp. */
+  now?: () => number;
+  /** Issue #2610 (F1): extra handoff work that may throw. */
+  onInstallHandoff?: () => void;
 }) {
   const updater = makeFakeUpdater();
   const timers: ScheduledFn[] = [];
@@ -397,6 +418,15 @@ function makeSetupHarness(opts?: {
   const drainDismissedEvents: number[] = [];
   /** [W45] Every progress step the manual check narrated, in order. */
   const progressSteps: string[] = [];
+  /** Issue #2610: handoff notifications posted before quitAndInstall. */
+  let handoffCalls = 0;
+  const memoryMarkerStore: InstallMarkerStore & { marker: InstallMarker | null } = {
+    marker: null,
+    read() { return this.marker ? { ...this.marker } : null; },
+    write(marker) { this.marker = { ...marker }; },
+    clear() { this.marker = null; },
+  };
+  const markerStore = opts?.installMarkerStore ?? memoryMarkerStore;
   let retryHook: (() => void) | null = null;
   let dismissHook: (() => void) | null = null;
   let cardAction: (() => void) | null = null;
@@ -419,6 +449,8 @@ function makeSetupHarness(opts?: {
     drainDismissedEvents,
     progressSteps,
     get stopCalls() { return stopCalls; },
+    get handoffCalls() { return handoffCalls; },
+    markerStore: memoryMarkerStore,
     /** The card currently on screen (last push). */
     get card(): UpdateCardModel { return cards[cards.length - 1]; },
     fire(event: string, ...args: unknown[]) {
@@ -463,6 +495,11 @@ function makeSetupHarness(opts?: {
     onCheckResult: result => checkResults.push(result),
     dismissStore: opts?.dismissStore,
     onCheckProgress: step => progressSteps.push(step),
+    platform: opts?.platform,
+    onInstallHandoff: () => { handoffCalls++; opts?.onInstallHandoff?.(); },
+    installMarkerStore: markerStore,
+    initialInstallAborted: opts?.initialInstallAborted,
+    now: opts?.now,
   });
   return harness;
 }
@@ -1597,4 +1634,279 @@ test("checkNow: a 404 on the feed surfaces as feed-missing, with the error kept 
     assert.equal(result.reason, "feed-missing");
     assert.match(result.detail ?? "", /latest\.yml/, "the raw error survives for a bug report");
   }
+});
+
+// --- issue #2610: macOS install-window handling (copy, card note, marker) ----
+// The macOS install quits the app and hands the bundle to Squirrel's ShipIt,
+// which shows no window for about a minute. Reopening the app in that gap
+// cancels the install ("App Still Running Error") with no explanation.
+
+test("issue #2610: drain dialog warns the app closes on macOS and keeps the old copy elsewhere", () => {
+  const zhMac = drainBlockedDialog("stack-running", "zh-CN", true);
+  const enMac = drainBlockedDialog("stack-running", "en", true);
+  assert.equal(zhMac.detail,
+    "选择「停止并安装」将停止后端进程并关闭应用以安装更新，安装大约需要一分钟；应用会自动重新打开，期间请不要再次打开应用。选「暂不安装」将在下次检查时再次提醒。");
+  assert.equal(enMac.detail,
+    "Choose “Stop and install” to stop the backend and close the app to install the update. This takes about a minute; the app reopens by itself, so do not reopen it until then. Choose “Not now” to be reminded at the next check.");
+  // Language purity on the macOS wording too.
+  assert.ok(!/[\u4e00-\u9fff]/u.test(enMac.detail), "macOS en detail carries no CJK");
+  assert.ok(/[\u4e00-\u9fff]/u.test(zhMac.detail), "macOS zh detail is Chinese");
+  // Title, message and buttons are unchanged — only the detail differs.
+  assert.equal(zhMac.title, "ScienceDiscovery 更新");
+  assert.deepEqual(enMac.buttons, ["Not now", "Stop and install"]);
+  assert.equal(zhMac.message, drainBlockedDialog("stack-running", "zh-CN").message);
+  // Default (and explicit false) is the pre-existing Windows/Linux copy.
+  assert.equal(drainBlockedDialog("stack-running", "zh-CN", false).detail,
+    "选择「停止并安装」将停止后端进程并立即重启安装更新；选「暂不安装」将在下次检查时再次提醒。");
+  assert.equal(drainBlockedDialog("stack-stopping", "en").detail,
+    "Choose “Stop and install” to stop the backend and restart to install the update now; choose “Not now” to be reminded at the next check.");
+  // Both reasons share the macOS detail.
+  assert.equal(drainBlockedDialog("stack-stopping", "zh-CN", true).detail, zhMac.detail);
+});
+
+test("issue #2610: installing card says the window will close on macOS only", () => {
+  const zhMac = updateCardModel("ready", "0.4.1", 100, "zh-CN", true, false, true);
+  assert.equal(zhMac.note, "更新即将安装，窗口将关闭，请稍候…");
+  assert.equal(zhMac.installing, true);
+  assert.equal(zhMac.actionLabel, "正在安装…");
+  const enMac = updateCardModel("ready", "0.4.1", 100, "en", true, false, true);
+  assert.equal(enMac.note, "The window will close while the update installs…");
+  assert.ok(!/[\u4e00-\u9fff]/u.test(enMac.note), "en note carries no CJK");
+  // Windows/Linux keep the silent installing note.
+  assert.equal(updateCardModel("ready", "0.4.1", 100, "zh-CN", true, false, false).note, "");
+  assert.equal(updateCardModel("ready", "0.4.1", 100, "zh-CN", true, true, false).note, "",
+    "a stop failure is not shown while installing — the macOS hint replaces it");
+  assert.equal(updateCardModel("ready", "0.4.1", 100, "zh-CN", true, true, true).note,
+    "更新即将安装，窗口将关闭，请稍候…");
+});
+
+test("issue #2610: a stale marker puts 「上次更新未完成」 on the ready card", () => {
+  const zh = updateCardModel("ready", "0.4.1", 100, "zh-CN", false, false, false, true);
+  assert.equal(zh.note, "上次更新未完成，请重试");
+  assert.equal(zh.actionLabel, "重启并安装");
+  assert.equal(zh.installing, false);
+  assert.equal(zh.failed, false, "the download itself is fine — not the red title");
+  const en = updateCardModel("ready", "0.4.1", 100, "en", false, false, false, true);
+  assert.equal(en.note, "The last update did not finish. Please try again.");
+  assert.ok(!/[\u4e00-\u9fff]/u.test(en.note));
+  // A stop failure takes precedence over the stale note; installing shows neither.
+  assert.equal(updateCardModel("ready", "0.4.1", 100, "zh-CN", false, true, false, true).note,
+    "停止后端失败，更新尚未安装，请重试");
+  assert.equal(updateCardModel("ready", "0.4.1", 100, "zh-CN", true, false, false, true).note, "");
+  // F2: the first card after relaunch is the available one — it carries the
+  // same hint so an aborted install is never silently re-offered.
+  const availZh = updateCardModel("available", "0.4.1", null, "zh-CN", false, false, false, true);
+  assert.equal(availZh.note, "上次更新未完成，请重试");
+  assert.equal(availZh.actionLabel, "开始更新");
+  assert.equal(availZh.failed, false);
+  const availEn = updateCardModel("available", "0.4.1", null, "en", false, false, false, true);
+  assert.equal(availEn.note, "The last update did not finish. Please try again.");
+  assert.ok(!/[\u4e00-\u9fff]/u.test(availEn.note));
+  // Without the flag the available card stays plain.
+  assert.equal(updateCardModel("available", "0.4.1", null, "zh-CN").note, "");
+  // The note only applies to the offer / ready cards.
+  for (const phase of ["idle", "downloading"] as const) {
+    assert.equal(updateCardModel(phase, "0.4.1", 40, "zh-CN", false, false, false, true).note, "",
+      `${phase}: installAborted adds no note`);
+  }
+});
+
+test("issue #2610: install marker parse/render round-trip and rejects unusable input", () => {
+  const marker: InstallMarker = { fromVersion: "0.4.4", startedAt: 1_700_000_000_000 };
+  assert.deepEqual(parseInstallMarker(renderInstallMarker(marker)), marker);
+  // Anything unusable reads as "no marker" — a corrupt file must never brick startup.
+  for (const raw of [null, "", "not json", "[]", "null", "123", "{}",
+    JSON.stringify({ fromVersion: "0.4.4" }), JSON.stringify({ startedAt: 1 }),
+    JSON.stringify({ fromVersion: "", startedAt: 1 }),
+    JSON.stringify({ fromVersion: "  ", startedAt: 1 }),
+    JSON.stringify({ fromVersion: "0.4.4", startedAt: "yesterday" }),
+    JSON.stringify({ fromVersion: "0.4.4", startedAt: null }),
+  ]) {
+    assert.equal(parseInstallMarker(raw), null, `expected null for ${String(raw)}`);
+  }
+  assert.deepEqual(parseInstallMarker(JSON.stringify({ fromVersion: " 0.4.4 ", startedAt: 5 })),
+    { fromVersion: "0.4.4", startedAt: 5 }, "the version is trimmed");
+});
+
+test("issue #2610: marker classification — fresh/stale × same/new version", () => {
+  const now = 1_700_000_600_000;
+  const ttl = INSTALL_MARKER_TTL_MS;
+  const fresh: InstallMarker = { fromVersion: "0.4.4", startedAt: now - 30_000 };
+  const stale: InstallMarker = { fromVersion: "0.4.4", startedAt: now - ttl - 1 };
+  // No marker at all.
+  assert.equal(classifyInstallMarker(null, "0.4.4", now, ttl), "none");
+  // Fresh + same version: the swap is in flight → notify + exit early.
+  assert.equal(classifyInstallMarker(fresh, "0.4.4", now, ttl), "installing");
+  // Fresh + different version: the swap finished.
+  assert.equal(classifyInstallMarker(fresh, "0.4.5", now, ttl), "completed");
+  // Stale + same version: the install never finished → explain on the card.
+  assert.equal(classifyInstallMarker(stale, "0.4.4", now, ttl), "aborted");
+  // Stale + different version: old leftover from an older install → just clear.
+  assert.equal(classifyInstallMarker(stale, "0.4.5", now, ttl), "stale");
+  // Exactly at the boundary still counts as fresh.
+  const edge: InstallMarker = { fromVersion: "0.4.4", startedAt: now - ttl };
+  assert.equal(classifyInstallMarker(edge, "0.4.4", now, ttl), "installing");
+});
+
+test("issue #2610: file marker store is best-effort on both sides", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sd-install-marker-"));
+  try {
+    const store = fileInstallMarkerStore(dir);
+    assert.equal(store.read(), null, "no file → no marker");
+    store.write({ fromVersion: "0.4.4", startedAt: 42 });
+    assert.equal(readFileSync(join(dir, INSTALL_MARKER_FILE), "utf8"),
+      JSON.stringify({ fromVersion: "0.4.4", startedAt: 42 }));
+    assert.deepEqual(store.read(), { fromVersion: "0.4.4", startedAt: 42 });
+    // A corrupt file reads as no marker, never throws.
+    writeFileSync(join(dir, INSTALL_MARKER_FILE), "{not json", "utf8");
+    assert.equal(store.read(), null);
+    store.clear();
+    assert.equal(store.read(), null, "clear removes the marker");
+    // Clearing twice / clearing when absent is a no-op.
+    store.clear();
+    // A directory that does not exist: write is silent, read returns null.
+    const missing = fileInstallMarkerStore(join(dir, "does", "not", "exist"));
+    missing.write({ fromVersion: "0.4.4", startedAt: 1 });
+    assert.equal(missing.read(), null);
+    missing.clear();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("flow (issue #2610): macOS handoff writes the marker and notifies before quitAndInstall", async () => {
+  const h = makeSetupHarness({ platform: "darwin", now: () => 123456 });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  // Clicking ready: stop starts; the card already carries the macOS hint.
+  h.clickCard();
+  assert.equal(h.card.installing, true);
+  assert.equal(h.card.note, "更新即将安装，窗口将关闭，请稍候…");
+  assert.equal(h.handoffCalls, 0, "no handoff before the backend has stopped");
+  assert.equal(h.markerStore.read(), null, "no marker before the backend has stopped");
+  await flush(2);
+  assert.equal(h.updater.installs.length, 1);
+  assert.deepEqual(h.markerStore.read(), { fromVersion: "0.3.0", startedAt: 123456 },
+    "the marker records the version that started the install and when");
+  assert.equal(h.handoffCalls, 1, "the handoff notification fires once");
+});
+
+test("flow (issue #2610): non-macOS writes no marker, posts no handoff, keeps the old copy", async () => {
+  const h = makeSetupHarness({ platform: "win32", now: () => 123456 });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();
+  assert.equal(h.card.note, "", "Windows/Linux installing card keeps no hint");
+  await flush(2);
+  assert.equal(h.updater.installs.length, 1);
+  assert.equal(h.markerStore.read(), null, "no marker on Windows/Linux");
+  assert.equal(h.handoffCalls, 0, "no handoff notification on Windows/Linux");
+});
+
+test("flow (issue #2610): a failed stop leaves no marker and no handoff; a synchronous quitAndInstall throw clears it", async () => {
+  // Stop rejects → nothing installs, no marker, no notification.
+  const failed = makeSetupHarness({
+    platform: "darwin",
+    stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
+    stopStack: async () => { throw new Error("backend would not stop"); },
+  });
+  failed.fire("update-available", { version: "0.3.1" });
+  failed.clickCard();
+  failed.fire("update-downloaded");
+  failed.clickCard(); // gate blocks
+  failed.clickDrainRetry(); // stop fails
+  await flush(2);
+  assert.equal(failed.updater.installs.length, 0);
+  assert.equal(failed.markerStore.read(), null, "a failed stop leaves no marker");
+  assert.equal(failed.handoffCalls, 0, "a failed stop posts no handoff");
+
+  // quitAndInstall throws synchronously → the marker is cleared so the next
+  // launch is not told an install is in flight.
+  const h = makeSetupHarness({ platform: "darwin", now: () => 999 });
+  h.updater.quitAndInstall = () => { throw new Error("quitAndInstall blew up"); };
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();
+  await flush(2);
+  assert.equal(h.markerStore.read(), null, "a throwing quitAndInstall clears the marker");
+  assert.equal(h.card.busy, false, "the card goes back to ready (installStopFailed path)");
+  assert.ok(h.card.note.includes("停止后端失败"), "the failure note is shown");
+});
+
+test("flow (issue #2610): initialInstallAborted shows the note until the user acts", async () => {
+  const h = makeSetupHarness({ platform: "darwin", initialInstallAborted: true });
+  h.fire("update-available", { version: "0.3.1" });
+  // F2: the very first card after an aborted install is the available one —
+  // it must carry the hint, not look like an ordinary offer.
+  assert.equal(h.card.visible, true);
+  assert.equal(h.card.actionLabel, "开始更新");
+  assert.equal(h.card.note, "上次更新未完成，请重试", "the available card explains the aborted install");
+  // Acting on the offer consumes the hint: the downloading and ready cards
+  // are a fresh attempt, so they do not repeat it.
+  h.clickCard();
+  assert.equal(h.card.actionLabel, "下载中…");
+  assert.equal(h.card.note, "", "acting on the available card clears the stale hint");
+  h.fire("update-downloaded");
+  assert.equal(h.card.note, "", "the ready card belongs to the fresh attempt");
+  // A new click starts the install with the macOS hint.
+  h.clickCard();
+  assert.equal(h.card.note, "更新即将安装，窗口将关闭，请稍候…", "clicking starts the install");
+  await flush(2);
+  assert.equal(h.updater.installs.length, 1);
+
+  // Dismiss also clears it.
+  const d = makeSetupHarness({ platform: "darwin", initialInstallAborted: true });
+  d.fire("update-available", { version: "0.3.1" });
+  assert.equal(d.card.note, "上次更新未完成，请重试");
+  d.clickCardClose();
+  assert.equal(d.card.visible, false);
+  // A new offer does not carry the stale note over.
+  d.fire("update-available", { version: "0.3.2" });
+  assert.equal(d.card.note, "", "the stale note belonged to the previous version");
+  d.clickCard();
+  d.fire("update-downloaded");
+  assert.equal(d.card.note, "", "the stale note belonged to the previous version");
+});
+
+test("flow (issue #2610, F1): an asynchronous install error clears the marker", async () => {
+  const h = makeSetupHarness({ platform: "darwin", now: () => 5000 });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();
+  await flush(2);
+  assert.equal(h.updater.installs.length, 1);
+  assert.deepEqual(h.markerStore.read(), { fromVersion: "0.3.0", startedAt: 5000 },
+    "the marker is on disk while the install is in flight");
+  // Squirrel.Mac reports a staging failure asynchronously through `error`
+  // while the app is still running. The marker must not survive that: the
+  // next launch would otherwise classify it as in-flight and exit early.
+  h.fire("error", new Error("SQRLInstallerErrorDomain staging failed"));
+  assert.equal(h.markerStore.read(), null, "the async install error clears the in-flight marker");
+  assert.equal(classifyInstallMarker(h.markerStore.read(), "0.3.0", 5000 + 1000), "none",
+    "the next launch sees no install in flight");
+  assert.equal(h.card.busy, false, "the card is back to ready");
+  assert.equal(h.card.actionLabel, "重启并安装");
+});
+
+test("flow (issue #2610, F1): a throwing handoff clears the marker and keeps the ready card", async () => {
+  let n = 0;
+  const h = makeSetupHarness({
+    platform: "darwin",
+    now: () => 7000,
+    onInstallHandoff: () => { n++; throw new Error("notification failed"); },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();
+  await flush(2);
+  assert.equal(n, 1, "the handoff hook ran");
+  assert.equal(h.markerStore.read(), null, "a failed handoff does not leave a marker behind");
+  assert.equal(h.updater.installs.length, 0, "quitAndInstall is never reached");
+  assert.equal(h.card.busy, false, "the card returns to ready (installStopFailed path)");
+  assert.ok(h.card.note.includes("停止后端失败"));
 });

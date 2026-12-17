@@ -19,7 +19,10 @@ test("drain-blocked dialog: main.ts renders the whole dialog from the locale-awa
   const at = mainSrc.indexOf("onDrainBlocked:");
   assert.ok(at >= 0, "onDrainBlocked is not wired in main.ts");
   const block = mainSrc.slice(at, at + 1400);
-  assert.match(block, /drainBlockedDialog\(reason,\s*readShellLocale\(\)\)/u,
+  // Issue #2610: the call may carry the optional third platform argument
+  // (IS_DARWIN → the macOS wording that warns the app will close); the
+  // locale-aware two-argument form stays valid for Windows/Linux callers.
+  assert.match(block, /drainBlockedDialog\(reason,\s*readShellLocale\(\)(?:\s*,\s*[^)]+)?\)/u,
     "main.ts must build the dialog copy with the shell locale");
   for (const field of ["title: copy.title", "message: copy.message", "detail: copy.detail", "buttons: copy.buttons"]) {
     assert.ok(block.includes(field), `the showMessageBox call must use ${field}`);

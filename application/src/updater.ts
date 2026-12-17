@@ -12,7 +12,7 @@
 // stays a thin IO layer behind setupAutoUpdate().
 
 import type { App } from "electron";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** Policy constants (F11: conservative). Pure. */
@@ -233,7 +233,13 @@ export type DrainBlockedReason = "stack-running" | "stack-stopping";
 /** The "stop and install" confirmation dialog copy, in both languages. Pure.
  *  Whole dialog (title, message, detail, buttons) switches with the shell
  *  language — issue #2546 small issue 3: before this, only the message was
- *  English and the title/detail/buttons stayed Chinese on an English UI. */
+ *  English and the title/detail/buttons stayed Chinese on an English UI.
+ *
+ *  Issue #2610: `installClosesApp` is true only on macOS, where the install
+ *  quits the app and hands the bundle swap to Squirrel's ShipIt with no
+ *  window for roughly a minute (and reopening the app in that gap cancels
+ *  the install). Windows/Linux run the NSIS installer with its own UI and
+ *  keep the original copy — the default is the non-macOS wording. */
 export interface DrainBlockedDialog {
   title: string;
   message: string;
@@ -241,7 +247,11 @@ export interface DrainBlockedDialog {
   buttons: [string, string];
 }
 
-export function drainBlockedDialog(reason: DrainBlockedReason, locale: "zh-CN" | "en"): DrainBlockedDialog {
+export function drainBlockedDialog(
+  reason: DrainBlockedReason,
+  locale: "zh-CN" | "en",
+  installClosesApp = false,
+): DrainBlockedDialog {
   const zh = locale === "zh-CN";
   if (zh) {
     return {
@@ -249,7 +259,9 @@ export function drainBlockedDialog(reason: DrainBlockedReason, locale: "zh-CN" |
       message: reason === "stack-running"
         ? "后端仍在运行，请先完成或停止正在运行的任务——后端完全停止后才会安装更新。"
         : "后端仍在停止中，等它完全停止后会继续安装更新。",
-      detail: "选择「停止并安装」将停止后端进程并立即重启安装更新；选「暂不安装」将在下次检查时再次提醒。",
+      detail: installClosesApp
+        ? "选择「停止并安装」将停止后端进程并关闭应用以安装更新，安装大约需要一分钟；应用会自动重新打开，期间请不要再次打开应用。选「暂不安装」将在下次检查时再次提醒。"
+        : "选择「停止并安装」将停止后端进程并立即重启安装更新；选「暂不安装」将在下次检查时再次提醒。",
       buttons: ["暂不安装", "停止并安装"],
     };
   }
@@ -258,7 +270,9 @@ export function drainBlockedDialog(reason: DrainBlockedReason, locale: "zh-CN" |
     message: reason === "stack-running"
       ? "The backend is still running. Finish or stop the running tasks first — the update installs only after the backend has fully stopped."
       : "The backend is still shutting down. The update will continue once it has fully stopped.",
-    detail: "Choose “Stop and install” to stop the backend and restart to install the update now; choose “Not now” to be reminded at the next check.",
+    detail: installClosesApp
+      ? "Choose “Stop and install” to stop the backend and close the app to install the update. This takes about a minute; the app reopens by itself, so do not reopen it until then. Choose “Not now” to be reminded at the next check."
+      : "Choose “Stop and install” to stop the backend and restart to install the update now; choose “Not now” to be reminded at the next check.",
     buttons: ["Not now", "Stop and install"],
   };
 }
@@ -317,6 +331,17 @@ export function updateCardModel(
    *  install did not start. The download is still fine (title stays normal),
    *  but the note line says why nothing installed and invites a retry. */
   stopFailed = false,
+  /** Issue #2610: true only on macOS, where installing quits the app and the
+   *  bundle swap runs with no window for about a minute. While installing,
+   *  the card warns that the window is about to close instead of only saying
+   *  「正在安装…」. Non-macOS keeps the old silent note (Windows/Linux run
+   *  the NSIS installer, which has its own UI). */
+  installClosesApp = false,
+  /** Issue #2610 (A): the previous session wrote an install marker and came
+   *  back on the same version — the install did not finish (Squirrel's
+   *  ShipIt aborts when the app is reopened during the swap). The ready card
+   *  says so and invites a retry. Cleared on dismiss / new offer / next click. */
+  installAborted = false,
 ): UpdateCardModel {
   const zh = locale === "zh-CN";
   if (phase === "idle") {
@@ -336,7 +361,14 @@ export function updateCardModel(
       busy: false,
       installing: false,
       progress: null,
-      note: "",
+      // Issue #2610 (A): after a relaunch on a stale same-version marker the
+      // first card is this `available` one — it must carry the "last update
+      // did not finish" hint instead of looking like an ordinary offer. The
+      // flag is cleared when the user clicks, dismisses, or a new version is
+      // offered, so the hint lives exactly one offer.
+      note: installAborted
+        ? (zh ? "上次更新未完成，请重试" : "The last update did not finish. Please try again.")
+        : "",
       failed: false,
     };
   }
@@ -374,6 +406,18 @@ export function updateCardModel(
       failed: false,
     };
   }
+  let note = "";
+  if (installing) {
+    // Issue #2610: on macOS the window is about to close for roughly a minute
+    // while Squirrel swaps the bundle. Say so on the card, not only "installing".
+    if (installClosesApp) note = zh ? "更新即将安装，窗口将关闭，请稍候…" : "The window will close while the update installs…";
+  } else if (stopFailed) {
+    note = zh
+      ? "停止后端失败，更新尚未安装，请重试"
+      : "Could not stop the backend, so the update was not installed. Please try again.";
+  } else if (installAborted) {
+    note = zh ? "上次更新未完成，请重试" : "The last update did not finish. Please try again.";
+  }
   return {
     visible: true,
     title: zh ? "更新已下载，可以安装" : "Update downloaded",
@@ -385,11 +429,7 @@ export function updateCardModel(
     busy: installing,
     installing: phase === "ready" && installing,
     progress: null,
-    note: !installing && stopFailed
-      ? (zh
-        ? "停止后端失败，更新尚未安装，请重试"
-        : "Could not stop the backend, so the update was not installed. Please try again.")
-      : "",
+    note,
     failed: false,
   };
 }
@@ -457,6 +497,117 @@ export function fileDismissStore(userDataDir: string): DismissStore {
         writeFileSync(file, renderDismissedVersions(versions), "utf8");
       } catch {
         // best effort: the next session simply forgets the dismissal
+      }
+    },
+  };
+}
+
+/** Issue #2610: the userData-relative file that records "an install is in
+ *  flight" across the quit-and-swap gap. Written just before
+ *  quitAndInstall() on macOS; read at the very top of the next launch, before
+ *  any window or backend exists:
+ *    - same version + fresh timestamp → the swap is still running: notify and
+ *      exit immediately, so Squirrel's ShipIt does not see a running instance
+ *      of the old bundle and abort ("App Still Running Error");
+ *    - same version + stale timestamp → the install never completed (e.g. the
+ *      user reopened the app during the swap and ShipIt aborted): clear the
+ *      marker and tell the user on the ready card to try again;
+ *    - a different version → the install completed: clear the marker.
+ *  Only macOS writes it (Windows/Linux install via the NSIS installer, which
+ *  shows its own UI and cannot be cancelled by a relaunch). Best-effort: a
+ *  missing/corrupt file reads as "no marker" and a failed write never blocks
+ *  the install. */
+export const INSTALL_MARKER_FILE = "update-install-marker.json";
+/** How long a marker counts as "the install is still in flight". The macOS
+ *  swap measured ~13 s (bundle copy) + ~4 s (relaunch); the backend stop
+ *  precedes the marker and takes ~22 s at most. Five minutes covers a slow
+ *  disk comfortably while letting a genuinely stuck marker turn into the
+ *  "last update did not finish" message instead of an endless exit loop. */
+export const INSTALL_MARKER_TTL_MS = 5 * 60 * 1000;
+
+export interface InstallMarker {
+  /** The version that started the install (`app.getVersion()` before the swap). */
+  fromVersion: string;
+  /** Epoch ms when quitAndInstall was dispatched. */
+  startedAt: number;
+}
+
+/** Pure parse: file contents → marker, or null for anything unusable
+ *  (missing file, malformed JSON, wrong shape, blank version, non-finite
+ *  timestamp). A corrupt marker must never brick startup. */
+export function parseInstallMarker(raw: string | null): InstallMarker | null {
+  if (raw === null) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object") return null;
+  const record = value as { fromVersion?: unknown; startedAt?: unknown };
+  if (typeof record.fromVersion !== "string" || record.fromVersion.trim() === "") return null;
+  if (typeof record.startedAt !== "number" || !Number.isFinite(record.startedAt)) return null;
+  return { fromVersion: record.fromVersion.trim(), startedAt: record.startedAt };
+}
+
+/** Pure render: the marker → what the file holds. */
+export function renderInstallMarker(marker: InstallMarker): string {
+  return JSON.stringify({ fromVersion: marker.fromVersion, startedAt: marker.startedAt });
+}
+
+/** What the next launch should do about an install marker. Pure.
+ *  "none"       — no marker: a normal launch;
+ *  "installing" — same version, marker fresh: the swap is in flight → notify
+ *                 and exit immediately;
+ *  "aborted"    — same version, marker stale: the install never completed →
+ *                 clear the marker and show the "last update did not finish"
+ *                 note on the ready card;
+ *  "completed"  — the version changed: the install succeeded → clear the
+ *                 marker (optionally confirm the new version);
+ *  "stale"      — different version but the marker is stale: clear it, no
+ *                 message. */
+export function classifyInstallMarker(
+  marker: InstallMarker | null,
+  currentVersion: string,
+  now: number,
+  ttlMs: number = INSTALL_MARKER_TTL_MS,
+): "none" | "installing" | "aborted" | "completed" | "stale" {
+  if (!marker) return "none";
+  const fresh = now - marker.startedAt <= ttlMs;
+  if (marker.fromVersion === currentVersion) return fresh ? "installing" : "aborted";
+  return fresh ? "completed" : "stale";
+}
+
+/** The on-disk marker store. Best-effort like fileDismissStore: an unreadable
+ *  file reads as null and a failed write/clear never breaks the install. */
+export interface InstallMarkerStore {
+  read(): InstallMarker | null;
+  write(marker: InstallMarker): void;
+  clear(): void;
+}
+
+export function fileInstallMarkerStore(userDataDir: string): InstallMarkerStore {
+  const file = join(userDataDir, INSTALL_MARKER_FILE);
+  return {
+    read() {
+      try {
+        return parseInstallMarker(readFileSync(file, "utf8"));
+      } catch {
+        return null;
+      }
+    },
+    write(marker) {
+      try {
+        writeFileSync(file, renderInstallMarker(marker), "utf8");
+      } catch {
+        // best effort: the install itself still proceeds
+      }
+    },
+    clear() {
+      try {
+        rmSync(file, { force: true });
+      } catch {
+        // best effort: a leftover marker is classified stale next launch
       }
     },
   };
@@ -567,6 +718,24 @@ export interface SetupOptions {
    *  design (F11), and narrating a background probe would be noise nobody
    *  asked for in a place nobody is looking. */
   onCheckProgress?: (step: CheckStep) => void;
+  /** Issue #2610: the host platform. Only "darwin" changes behaviour — the
+   *  macOS dialog/card copy warns the app will close, the install marker is
+   *  written before quitAndInstall, and the handoff callback fires. Default
+   *  "win32" keeps the Windows/Linux copy and writes no marker. */
+  platform?: "win32" | "darwin";
+  /** Issue #2610: called right before quitAndInstall on macOS, after the
+   *  backend has stopped — main.ts posts the 「正在安装更新，请稍候…」 system
+   *  notification here. updater.ts never imports electron at runtime. */
+  onInstallHandoff?: () => void;
+  /** Issue #2610: where the in-flight install marker is kept between the quit
+   *  and the next launch. macOS only; without one no marker is written. */
+  installMarkerStore?: InstallMarkerStore;
+  /** Issue #2610 (A): true when the early-startup check classified a stale
+   *  marker on the old version — the ready card then shows "the last update
+   *  did not finish" until the user acts on it. */
+  initialInstallAborted?: boolean;
+  /** Issue #2610: clock for the marker timestamp (injectable for tests). */
+  now?: () => number;
 }
 
 /**
@@ -588,6 +757,10 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   const setTimeoutImpl = opts.setTimeout ?? setTimeout;
   const clearTimeoutImpl = opts.clearTimeout ?? clearTimeout;
   const policy = updatePolicy();
+  /** Issue #2610: macOS is the only platform whose install closes the app and
+   *  swaps the bundle with no window (ShipIt). */
+  const isMac = opts.platform === "darwin";
+  const now = opts.now ?? (() => Date.now());
 
   // F11: never silent — both automatic knobs OFF. The only path to install
   // is the user clicking the card, then the drain gate, then an explicit
@@ -612,6 +785,10 @@ export function setupAutoUpdate(opts: SetupOptions): void {
    *  carries a note saying the install did not happen. Cleared on the next
    *  click, on dismiss, and when a new offer replaces the current one. */
   let installStopFailed = false;
+  /** Issue #2610 (A): the previous session left a stale install marker on
+   *  this same version. Show "the last update did not finish" on the ready
+   *  card until the user acts (click / dismiss / new offer). */
+  let installAborted = opts.initialInstallAborted === true;
   /** F4: true only once `autoUpdater.quitAndInstall` has actually been called
    *  (set on the line before it, cleared when the install fails or the stop
    *  aborts). While the backend stop is still running the app is not installing
@@ -635,7 +812,10 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   };
 
   const pushCard = (): void => {
-    opts.onCard(updateCardModel(phase, offeredVersion, downloadProgress, opts.locale(), installing, installStopFailed));
+    opts.onCard(updateCardModel(
+      phase, offeredVersion, downloadProgress, opts.locale(),
+      installing, installStopFailed, isMac, installAborted,
+    ));
   };
 
   const setPhase = (next: UpdatePhase): void => {
@@ -658,6 +838,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     installing = true;
     installStopFailed = false;
     installDispatched = false;
+    installAborted = false;
     // The card must say so the moment the stop starts, not when the app
     // quits: stopping the backend takes seconds, and a button that still
     // looks idle through them is what invites the second click.
@@ -671,7 +852,31 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       // F4: from here on an `error` is the install's own failure (Squirrel.Mac
       // reports a failed staging / verification only that way).
       installDispatched = true;
-      autoUpdater.quitAndInstall(false, true);
+      if (isMac) {
+        // Issue #2610: the app is about to quit and Squirrel's ShipIt swaps
+        // the bundle with no window for about a minute. Record that an
+        // install is in flight (so the next launch can tell it apart from a
+        // normal start), then post the handoff notification. Both are
+        // best-effort and synchronous: the process is torn down right after.
+        // A marker written here must not survive a failed handoff, so the
+        // write and the notification sit inside the same try as the dispatch.
+        let markerWritten = false;
+        try {
+          opts.installMarkerStore?.write({ fromVersion: app.getVersion(), startedAt: now() });
+          markerWritten = true;
+          opts.onInstallHandoff?.();
+          autoUpdater.quitAndInstall(false, true);
+        } catch (err) {
+          // quitAndInstall threw synchronously (or the handoff failed before
+          // it): nothing is installing after all, so the in-flight marker
+          // must not survive to mislead the next launch. Rethrow into the
+          // catch below (installStopFailed path).
+          if (markerWritten) opts.installMarkerStore?.clear();
+          throw err;
+        }
+      } else {
+        autoUpdater.quitAndInstall(false, true);
+      }
     }).catch((err: unknown) => {
       // The stop failed, so nothing installs. Put the card back the way it
       // was: left busy, the button would read "installing" over an install
@@ -699,6 +904,9 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   const runCardAction = (): void => {
     if (phase === "available" || phase === "failed") {
       if (downloadInFlight) return;
+      // Issue #2610 (A): the stale-marker hint on the available card belongs
+      // to the previous attempt; the user is acting on it now.
+      if (installAborted) { installAborted = false; pushCard(); }
       downloadInFlight = true;
       setPhase("downloading");
       autoUpdater.downloadUpdate().catch(err => {
@@ -712,9 +920,10 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       return;
     }
     if (phase === "ready") {
-      // A previous failed stop left a note on the card; the user is trying
-      // again, so the stale note goes the moment the click lands.
-      if (installStopFailed) { installStopFailed = false; pushCard(); }
+      // A previous failed stop / aborted install left a note on the card;
+      // the user is trying again, so the stale note goes the moment the
+      // click lands.
+      if (installStopFailed || installAborted) { installStopFailed = false; installAborted = false; pushCard(); }
       const facts = opts.stackFacts();
       const verdict = drainGateVerdict(stackStateFrom(facts.hasHandle, facts.stopInFlight));
       if (!verdict.ok) {
@@ -750,6 +959,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
         : `update ${offeredVersion}: card dismissed — the periodic check skips this version; a manual check offers it again`);
       offeredVersion = "";
       installStopFailed = false;
+      installAborted = false;
       setPhase("idle");
     }
   });
@@ -933,6 +1143,11 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     // belonged to the previous version (never to this one — stopStack has not
     // been tried for it yet), so it must not carry over to its ready card.
     installStopFailed = false;
+    // Issue #2610: a stale-marker note from the early startup gate belongs to
+    // the version it was recorded for. On the first offer after startup the
+    // card is idle — keep the note so the offered card can show it. Only a new
+    // offer replacing a card already on screen (a different version) drops it.
+    if (phase !== "idle") installAborted = false;
     setPhase("available");
   });
 
@@ -980,6 +1195,11 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       installing = false;
       installDispatched = false;
       pendingInstall = false;
+      // Issue #2610 (F1): the app is still running with a fresh in-flight
+      // marker on disk. Without clearing it, the next launch within the TTL
+      // would classify it as `installing`, post the handoff notice and exit
+      // early — a boot loop for an install that already failed.
+      if (isMac) opts.installMarkerStore?.clear();
       log(`update install failed: ${String(err)}`);
       setPhase("ready");
     }
