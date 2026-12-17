@@ -391,6 +391,14 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
     || LIVE.includes(research.status)
     || resumable;
 
+  const phaseLabel = ideaResearchPhaseLabel(research, research.phase);
+  const showPhasePill = Boolean(phaseLabel)
+    && !panelStatusTitle.toLocaleLowerCase().includes(phaseLabel.toLocaleLowerCase());
+  const statusBadgeText = research.pendingStop === "end"
+    ? t.ending
+    : ((t.status as Record<string, string | undefined>)[research.status] ?? research.status);
+  const showSrStatus = !panelStatusTitle.includes(statusBadgeText);
+
   return (
     <section
       className={[
@@ -426,7 +434,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
         </div>
       </header>
 
-      <div className="idea-panel-status-strip">
+      <div className="idea-panel-status-strip idea-panel-progress">
         <div className={`idea-panel-status-heading is-${research.status}`}>
           {isActive ? (
             <span aria-hidden="true" className="idea-panel-status-icon is-live"><SpinnerRaysGlyph size={15} /></span>
@@ -438,13 +446,11 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
             <span aria-hidden="true" className="idea-panel-status-dot" />
           )}
           <strong>{panelStatusTitle}</strong>
+          {showSrStatus ? <span className="sr-only">{statusBadgeText}</span> : null}
         </div>
 
-        <div className="idea-panel-progress">
-          <span className="idea-progress-pill is-status">
-            {research.pendingStop === "end" ? t.ending : (t.status[research.status] ?? research.status)}
-          </span>
-          <span className="idea-progress-pill">{ideaResearchPhaseLabel(research, research.phase)}</span>
+        <div className="idea-panel-progress-meta">
+          {showPhasePill ? <span className="idea-progress-pill">{phaseLabel}</span> : null}
           <span className="idea-progress-pill">{t.round(research.round)}</span>
           {research.batch.length ? <span className="idea-progress-pill">{t.batch(research.batchCompleted, research.batch.length)}</span> : null}
           <span className="idea-progress-pill">{research.usageKnown ? t.tokens(research.tokens) : t.tokensUnknown}</span>
