@@ -33,6 +33,7 @@ export * from "./permission.js";
 export * from "./permission-description.js";
 export * from "./sandbox-network.js";
 export * from "./environment.js";
+export * from "./starter-bootstrap-timing.js";
 export * from "./execution.js";
 export * from "./recovery.js";
 export * from "./workspace-transfer.js";

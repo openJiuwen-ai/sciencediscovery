@@ -242,9 +242,10 @@ stack. Without `--shard`, the local entry point retains the full serial suite
 and the same isolation boundary.
 
 Managed scientific-environment readiness is a prerequisite of the journeys
-that use it, rather than a gate before every browser batch. J3 and the real
-request journey poll the existing setup status for at most 180 seconds, with
-each request limited to 10 seconds and the remaining total budget. A failed,
+that use it, rather than a gate before every browser batch. J3 and other
+short journeys poll the existing setup status for at most 180 seconds; J5
+allows 600 seconds so a retried managed Python bootstrap can finish. Each
+request is limited to 10 seconds and the remaining total budget. A failed,
 disabled or expired setup cannot satisfy the journey's ready precondition;
 unrelated journeys can still run and report their own results.
 

@@ -825,6 +825,150 @@ test("the starter bootstrap retries a per-attempt timeout kill but not an output
   assert.equal(creates, 1, "an oversized transcript is not retried");
 });
 
+test("managed Python starter retries expose redacted bounded attempt diagnostics while installing and clear on ready", async (context) => {
+  let creates = 0;
+  let releaseSecond!: () => void;
+  const secondGate = new Promise<void>((resolveGate) => { releaseSecond = resolveGate; });
+  let markSecondStarted!: () => void;
+  const secondStarted = new Promise<void>((resolveStarted) => { markSecondStarted = resolveStarted; });
+  const secretAddress = "http://user:secret-token@mirror.example.test/conda/repodata.json";
+  const firstFailure = new Error(
+    "critical libmamba Multiple errors occurred:\n"
+    + `  Download error (7) Could not connect to ${secretAddress}\n`
+    + "x".repeat(700),
+  );
+  const { store, timeline } = await fixture(context, {
+    beforeCommand: async (arguments_) => {
+      if (arguments_[1] !== "create") return;
+      creates += 1;
+      if (creates === 1) throw firstFailure;
+      if (creates === 2) {
+        markSecondStarted();
+        await secondGate;
+      }
+    },
+  });
+
+  await store.initialize();
+  const operation = store.setupManagedEnvironments();
+  await secondStarted;
+  const during = store.setup;
+  assert.equal(during.state, "installing");
+  assert.equal(during.phase, "creating-python-base");
+  assert.equal(during.components.conda.state, "installing");
+  assert.equal(during.components.conda.phase, "creating-python-base");
+  assert.deepEqual(
+    { attempt: during.components.conda.retry?.attempt, maxAttempts: during.components.conda.retry?.maxAttempts },
+    { attempt: 1, maxAttempts: 3 },
+  );
+  const lastError = during.components.conda.retry?.lastError ?? "";
+  assert.ok(lastError.length <= 500, `lastError must stay bounded, got ${lastError.length}`);
+  assert.ok(lastError.endsWith("…"));
+  assert.match(lastError, /\[network URL omitted\]/u);
+  assert.doesNotMatch(lastError, /secret-token|mirror\.example\.test/u);
+  assert.match(during.message, /attempt 1\/3/u);
+  assert.match(during.message, /\[network URL omitted\]/u);
+  assert.match(during.components.conda.message, /attempt 1\/3/u);
+  assert.doesNotMatch(during.message, /secret-token/u);
+  releaseSecond();
+
+  const ready = await operation;
+  assert.equal(ready.state, "ready");
+  assert.equal(ready.components.conda.state, "ready");
+  assert.equal(ready.components.conda.retry, null);
+  assert.equal(ready.components.conda.error, null);
+  assert.equal(creates, 2);
+  assert.deepEqual(
+    timeline.filter((job) => job.startsWith("bootstrap-python-attempt-")),
+    ["bootstrap-python-attempt-1", "bootstrap-python-attempt-2"],
+  );
+});
+
+test("managed Python starter keeps retry diagnostics across three attempts and clears them on terminal failure", async (context) => {
+  let creates = 0;
+  let releaseSecond!: () => void;
+  let releaseThird!: () => void;
+  let markSecondStarted!: () => void;
+  let markThirdStarted!: () => void;
+  const secondGate = new Promise<void>((resolveGate) => { releaseSecond = resolveGate; });
+  const thirdGate = new Promise<void>((resolveGate) => { releaseThird = resolveGate; });
+  const secondStarted = new Promise<void>((resolveStarted) => { markSecondStarted = resolveStarted; });
+  const thirdStarted = new Promise<void>((resolveStarted) => { markThirdStarted = resolveStarted; });
+  const { store } = await fixture(context, {
+    beforeCommand: async (arguments_) => {
+      if (arguments_[1] !== "create") return;
+      creates += 1;
+      if (creates === 1) throw micromambaConnectionRefused();
+      if (creates === 2) {
+        markSecondStarted();
+        await secondGate;
+        throw micromambaConnectionRefused();
+      }
+      if (creates === 3) {
+        markThirdStarted();
+        await thirdGate;
+        throw micromambaConnectionRefused();
+      }
+    },
+  });
+
+  await store.initialize();
+  const operation = store.setupManagedEnvironments();
+  await secondStarted;
+  assert.equal(store.setup.state, "installing");
+  assert.equal(store.setup.components.conda.retry?.attempt, 1);
+  assert.match(store.setup.message, /attempt 1\/3/u);
+  releaseSecond();
+  await thirdStarted;
+  assert.equal(store.setup.state, "installing");
+  assert.equal(store.setup.components.conda.retry?.attempt, 2);
+  assert.match(store.setup.message, /attempt 2\/3/u);
+  releaseThird();
+  await assert.rejects(operation, /Could not connect to server|Multiple errors/u);
+  assert.equal(creates, 3, "the managed starter still gets all three attempts");
+  const failed = store.setup;
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.components.conda.state, "failed");
+  assert.equal(failed.components.conda.retry, null);
+  assert.match(failed.components.conda.error ?? "", /Could not connect to server/u);
+});
+
+test("creating an R task does not report its starter bootstrap retry as managed Python setup progress", async (context) => {
+  let trackRetries = false;
+  let creates = 0;
+  let releaseSecond!: () => void;
+  let markSecondStarted!: () => void;
+  const secondGate = new Promise<void>((resolveGate) => { releaseSecond = resolveGate; });
+  const secondStarted = new Promise<void>((resolveStarted) => { markSecondStarted = resolveStarted; });
+  const { store } = await fixture(context, {
+    beforeCommand: async (arguments_) => {
+      if (!trackRetries || arguments_[1] !== "create") return;
+      creates += 1;
+      if (creates === 1) throw micromambaConnectionRefused();
+      if (creates === 2) {
+        markSecondStarted();
+        await secondGate;
+      }
+    },
+  });
+
+  await store.initialize();
+  assert.equal((await store.setupManagedEnvironments()).state, "ready");
+  trackRetries = true;
+  const taskOperation = store.createTask("r-task", "r");
+  await secondStarted;
+  assert.equal(store.setup.state, "ready");
+  assert.equal(store.setup.components.conda.state, "ready");
+  assert.equal(store.setup.components.conda.retry, null);
+  assert.equal(store.setup.message, "Python base environment is ready");
+  releaseSecond();
+  const task = await taskOperation;
+  assert.equal(task.kind, "task");
+  assert.equal(task.language, "r");
+  assert.equal(store.setup.state, "ready");
+  assert.equal(store.setup.components.conda.retry, null);
+});
+
 test("the starter bootstrap fails fast on an unsolvable package spec", async (context) => {
   const { commands, store } = await fixture(context, {
     beforeCommand: (arguments_) => {

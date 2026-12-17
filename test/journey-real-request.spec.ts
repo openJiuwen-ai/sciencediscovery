@@ -17,7 +17,13 @@ import { realModelApiVariant, realModelThinking } from "./helpers/real-model-thi
 
 import { writeCaseMetrics } from "./helpers/case-measurements.ts";
 import { requireRealEnv, requireRealStack, test } from "./helpers/e2e.ts";
-import { waitForEnvironmentSetup } from "./helpers/environment-setup.ts";
+import {
+  environmentSetupBlockedReason,
+  J5_ENVIRONMENT_SETUP_TIMEOUT_MS,
+  J5_RUN_TIMEOUT_MS,
+  J5_TEST_TIMEOUT_MS,
+  waitForEnvironmentSetup,
+} from "./helpers/environment-setup.ts";
 import {
   artifactTree,
   cleanupJourney,
@@ -36,7 +42,7 @@ test.describe("journey-real-request.spec", { tag: ["@category:e2e", "@os:linux",
  * E2E-META
  * Purpose: A real user request can generate measurements, calculate summary statistics, and deliver a referenced Markdown result through the full stack.
  * Steps:
- *   1. Gate real credentials/full-stack health, wait up to 180 seconds for managed Python readiness, then register the requested model and prepare a Project/Session.
+ *   1. Gate real credentials/full-stack health, wait up to 600 seconds for managed Python readiness including retried bootstrap attempts, then register the requested model and prepare a Project/Session.
  *   2. Ask naturally for generated measurement data, mean/standard deviation, and a Markdown report whose filename the model chooses.
  *   3. Observe running/terminal feedback and at least one user-visible code-execution-class tool step.
  *   4. Verify a non-empty answer, at least one previewable .md Artifact, and a filename mentioned by the answer that matches the Artifact catalog.
@@ -51,6 +57,7 @@ test.describe("journey-real-request.spec", { tag: ["@category:e2e", "@os:linux",
  * CostSideEffects: billable provider tokens/rate limits; temporary local model and Project records are deleted in finally.
  */
 test("J5 真实请求生成统计结果并交付 Markdown", { tag: "@real" }, async ({ journey, page }, testInfo) => {
+  test.setTimeout(J5_TEST_TIMEOUT_MS);
   journey.scenario({
     goal: "一位不关心内部机制的研究员，只想像跟同事说话一样提一个需求，然后拿到能打开的结果文件。"
       + "这条旅程回答的是「用户那样说，产品自己走得通吗」。",
@@ -64,20 +71,19 @@ test("J5 真实请求生成统计结果并交付 Markdown", { tag: "@real" }, as
   let real!: Record<string, string>;
   await journey.step(
     "确认真实模型凭据与整套栈的健康状态",
-    "缺少任一真实模型环境变量、栈不健康、托管 Python 安装失败或等待 180 秒仍未就绪时，本旅程判为前置未满足（BLOCKED），而不是通过。",
+    `缺少任一真实模型环境变量、栈不健康、托管 Python 安装失败或等待 ${J5_ENVIRONMENT_SETUP_TIMEOUT_MS / 1000} 秒仍未就绪时，本旅程判为前置未满足（BLOCKED），而不是通过。`,
     async () => {
       real = requireRealEnv(testInfo, "E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN");
       await requireRealStack(testInfo);
-      test.setTimeout(600_000);
-      const setup = await waitForEnvironmentSetup(timeoutMs => environmentSetup(page, timeoutMs));
+      const setup = await waitForEnvironmentSetup(
+        timeoutMs => environmentSetup(page, timeoutMs),
+        { timeoutMs: J5_ENVIRONMENT_SETUP_TIMEOUT_MS },
+      );
       await testInfo.attach("environment-setup-diagnostics", {
         body: JSON.stringify(setup, null, 2),
         contentType: "application/json",
       });
-      testInfo.skip(
-        setup.state !== "ready",
-        `BLOCKED: managed Python base is not ready (${setup.state}: ${setup.message})`,
-      );
+      testInfo.skip(setup.state !== "ready", environmentSetupBlockedReason(setup));
     },
   );
 
@@ -111,7 +117,7 @@ test("J5 真实请求生成统计结果并交付 Markdown", { tag: "@real" }, as
           "Generate a small set of measurement data, calculate its mean and standard deviation with code, and save a concise Markdown report. Tell me the report filename when you finish.",
         );
         await expect(page.getByRole("button", { name: "Stop the current run" })).toBeVisible({ timeout: 30_000 });
-        const terminal = await waitForRunTerminal(page, fixture.session.id, run.id, 540_000);
+        const terminal = await waitForRunTerminal(page, fixture.session.id, run.id, J5_RUN_TIMEOUT_MS);
         expect(terminal.status).toBe("completed");
       },
     );
