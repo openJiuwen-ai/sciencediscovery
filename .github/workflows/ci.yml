@@ -1706,7 +1706,26 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-2-install-duration-win.ps1 -Installer $installer -InstallDir $installDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:SD_PACKAGE_BACKEND -eq 'hyperbot') {
-            node application/scripts/verify-packaged-hyperbot.mjs (Join-Path $installDir 'resources')
+            # The WIZARD install (Q3) does not land flat under $installDir.
+            # electron-builder's instFilesPre (assistedInstaller.nsh:32-46)
+            # appends "\<APP_FILENAME>" whenever $INSTDIR lacks the product
+            # name, and that page callback only exists in the wizard flow -
+            # upstream's /S install never runs it, which is why the flat
+            # spelling used to be the right one. With /D=D:\ProgramData\SD the
+            # wizard installs to D:\ProgramData\SD\ScienceDiscovery (the same
+            # fact perf-smoke-win.ps1 documents for its recursive exe search).
+            # Resolve the root that is actually on disk; the flat spelling is
+            # still accepted so a root that already carries the product name,
+            # or a silent run, keeps working.
+            $resources = @((Join-Path $installDir 'resources'), (Join-Path (Join-Path $installDir 'ScienceDiscovery') 'resources')) |
+              Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (-not $resources) {
+              Write-Host "no installed resources directory under $installDir (looked at '<root>\resources' and '<root>\ScienceDiscovery\resources') - the install did not land a payload"
+              Get-ChildItem -LiteralPath $installDir -Force -ErrorAction SilentlyContinue | Select-Object -First 20 Name, Length, LastWriteTime | Format-Table -AutoSize | Out-String | Write-Host
+              exit 1
+            }
+            Write-Host "installed resources: $resources"
+            node application/scripts/verify-packaged-hyperbot.mjs $resources
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
