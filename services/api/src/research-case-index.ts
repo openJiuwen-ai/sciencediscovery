@@ -173,7 +173,6 @@ export class FileCaseIndex implements CaseIndexBackend {
   readonly #root: string;
   readonly #entries = new Map<string, Map<string, CaseIndexEntry>>();
   readonly #loaded = new Set<string>();
-  #writeChain: Promise<void> = Promise.resolve();
   #loadChain: Promise<void> = Promise.resolve();
 
   constructor(root: string) {
@@ -183,6 +182,9 @@ export class FileCaseIndex implements CaseIndexBackend {
   async put(entries: readonly CaseIndexCandidate[]): Promise<void> {
     const now = new Date().toISOString();
     for (const entry of entries) {
+      // A live write revives the scope: the deletion that retired it has already
+      // removed its file, and this is new data for a scope that exists again.
+      this.#retired.delete(entry.scopeId);
       const scope = await this.#ready(entry.scopeId);
       // A save lands as work to do, not as a finished entry: the caller returns
       // as soon as the case is durable, and the build below does the rest. Until
@@ -215,8 +217,12 @@ export class FileCaseIndex implements CaseIndexBackend {
 
   async remove(scopeId: string, caseIds?: readonly string[]): Promise<void> {
     if (!caseIds) {
+      // Retired first, so a commit already queued behind this one refuses to write.
+      this.#retired.add(scopeId);
       this.#entries.delete(scopeId);
-      await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
+      await this.#enqueue(scopeId, async () => {
+        await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
+      });
       return;
     }
     const scope = await this.#ready(scopeId);
@@ -273,6 +279,7 @@ export class FileCaseIndex implements CaseIndexBackend {
     for (const [scopeId, scopeEntries] of byScope) {
       // A rebuild is the authoritative answer for its scope, so it replaces the
       // map rather than merging into whatever was loaded.
+      this.#retired.delete(scopeId);
       const scope = new Map<string, CaseIndexEntry>();
       for (const entry of scopeEntries) {
         scope.set(entry.caseId, { scopeId, caseId: entry.caseId, evidenceSignature: entry.evidenceSignature,
@@ -332,26 +339,44 @@ export class FileCaseIndex implements CaseIndexBackend {
       }
     }
   }
+  /**
+   * One serial queue per scope, covering both commits and removals.
+   *
+   * A check before a write is not enough: the deletion can land between the check
+   * and the `rename`, and the file then reappears for a scope that no longer
+   * exists. Putting the commit and the removal in the same queue means one always
+   * finishes before the other starts, and the removal can mark the scope retired
+   * first so the queued commit sees it.
+   */
+  readonly #queues = new Map<string, Promise<void>>();
+  /** Scopes whose file must not be written again; cleared by a later `put`. */
+  readonly #retired = new Set<string>();
+
+  #enqueue(scopeId: string, work: () => Promise<void>): Promise<void> {
+    const previous = this.#queues.get(scopeId) ?? Promise.resolve();
+    const next = previous.then(work, work);
+    // The queue survives a failed step so the next one still runs; the caller gets
+    // its own result through `next`.
+    this.#queues.set(scopeId, next.catch(() => undefined));
+    return next;
+  }
+
   #flush(scopeIds: readonly string[]): Promise<void> {
-    // Serialize writes so two saves in one turn cannot interleave a rename. The
-    // chain keeps going after a failure — one bad scope must not block the next —
-    // but this call's own result is what the caller sees, so a failed write is
-    // reported as a failure rather than as a queued success.
-    const write = this.#writeChain.then(async () => {
+    return Promise.all(scopeIds.map((scopeId) => this.#enqueue(scopeId, async () => {
+      // Re-checked inside the queue: a removal that was enqueued before this commit
+      // has already run, and this write must not undo it.
+      if (this.#retired.has(scopeId)) return;
+      const scope = this.#entries.get(scopeId);
+      if (!scope) return;
       await mkdir(this.#root, { recursive: true });
-      for (const scopeId of scopeIds) {
-        const scope = this.#entries.get(scopeId);
-        if (!scope) continue;
-        const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
-        const temporary = `${target}.${process.pid}.tmp`;
-        await writeFile(temporary, JSON.stringify([...scope.values()]));
-        await rename(temporary, target);
-      }
-    });
-    this.#writeChain = write.catch((error: unknown) => {
+      const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
+      const temporary = `${target}.${process.pid}.tmp`;
+      await writeFile(temporary, JSON.stringify([...scope.values()]));
+      await rename(temporary, target);
+    }))).then(() => undefined).catch((error: unknown) => {
       apiLog.warn("case_index_write_failed", { error: (error as Error).message });
+      throw error;
     });
-    return write;
   }
 }
 
@@ -453,17 +478,26 @@ export class CaseIndexService {
       this.#rerun.add(scopeId);
       return running;
     }
-    const work = this.#runBuild(scopeId);
+    // The promise stored here covers the extra pass too, so a caller that joins
+    // mid-build waits for the work it caused rather than for the pass that missed
+    // it. Reporting `ready` before that pass finished is what made a retry look
+    // complete while an entry was still pending.
+    const work = (async () => {
+      await this.#runBuild(scopeId);
+      // A second pass for work that arrived while the first was running, and a
+      // third only if more arrived during that one. Bounded to two extra passes: a
+      // scope that keeps gaining work is served by the next save's own build rather
+      // than by an unbounded loop here.
+      for (let pass = 0; pass < 2 && this.#rerun.delete(scopeId); pass++) {
+        await this.#runBuild(scopeId);
+      }
+    })();
     this.#building.set(scopeId, work);
     try {
       await work;
     } finally {
       this.#building.delete(scopeId);
     }
-    // One more pass if work arrived while this one was running. Bounded to a single
-    // extra pass: a scope that keeps gaining work is served by the next save's own
-    // build rather than by an unbounded loop here.
-    if (this.#rerun.delete(scopeId)) await this.#build(scopeId);
   }
 
   async #runBuild(scopeId: string): Promise<void> {
@@ -609,3 +643,4 @@ export class CaseIndexService {
     apiLog.warn("case_index_degraded", { error: message });
   }
 }
+

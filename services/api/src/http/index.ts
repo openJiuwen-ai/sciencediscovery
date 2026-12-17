@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
-import { indexResearchCaseForVersion, recallCases, researchScopeId, retryEmbeddingScope, saveResearchCase, verifyResearchCase } from "../research-cases.js";
+import { indexResearchCaseForVersion, pendingEmbeddingCount, recallCases, researchScopeId, retryEmbeddingScope, saveResearchCase, verifyResearchCase } from "../research-cases.js";
 import { recallBackends } from "../research-case-index.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
@@ -4579,6 +4579,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           // The scope's own progress plus every backend that could have answered
           // it: "why did this miss" is usually one of the three not running.
           sendJson(response, 200, { ...await caseIndex.scopeStatus(scopeId),
+            // Reported apart from the term index: a semantic channel can be the only
+            // thing failing, and the surface needs a count to offer a retry for.
+            semanticPending: pendingEmbeddingCount(scopeId),
             backends: await recallBackends(caseIndex, semanticRecall) });
         }
         return;

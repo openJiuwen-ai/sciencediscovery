@@ -465,12 +465,17 @@ export function caseIndexText(card: { goal: string; conditions: string; action: 
  * for. The cases themselves are read-only here: nothing is written back to them.
  */
 export async function rebuildResearchCaseIndex(store: SessionStore, cas: CasStore, sessionId: string,
-  index?: CaseIndexService, semantic?: SemanticRecall): Promise<{ scopeId?: string; cases: number }> {
+  index?: CaseIndexService, semantic?: SemanticRecall): Promise<{ scopeId?: string; cases: number;
+    incomplete?: number }> {
   const session = store.getSession(sessionId);
   if (!session) throw new SessionStoreHttpError("Session not found", 404);
   const scopeId = researchScopeId(store, sessionId);
   if (!scopeId) return { cases: 0 };
   const entries: Array<{ caseId: string; evidenceSignature: string; text: string }> = [];
+  // A case that cannot be read is not the same as a scope with no cases. Distinguish
+  // them: an unreadable record means the scan is incomplete, and acting on an
+  // incomplete scan would delete good entries. Only a complete scan may replace.
+  let unreadable = 0;
   for (const artifact of store.listProjectArtifacts(session.projectId)) {
     if (artifact.originMeta?.kind !== RESEARCH_CASE_FORMAT || artifact.origin !== "server_generated"
       || !store.artifactSharesResearchScope(sessionId, artifact.createdInSessionId)) continue;
@@ -479,13 +484,23 @@ export async function rebuildResearchCaseIndex(store: SessionStore, cas: CasStor
     let card;
     try {
       card = await readCase(store, cas, sessionId, version);
-    } catch {
+    } catch (error) {
+      // A transient read failure (an IO error on the CAS) is not evidence the case
+      // is gone. Counting it as unreadable keeps the rebuild from emptying the scope.
+      apiLog.warn("research_case_rebuild_read_failed",
+        { caseId: version.content.hash, error: error instanceof Error ? error.message : String(error) });
+      unreadable++;
       continue;
     }
     // A case whose evidence no longer resolves is not indexed: recall would have
     // to reject it anyway, and an index entry for it would be a claim it cannot keep.
     if (!card) continue;
     entries.push({ caseId: card.caseId, evidenceSignature: card.evidenceSignature, text: caseIndexText(card) });
+  }
+  if (unreadable) {
+    // Leave both indexes as they were and say why. A retry after the fault clears
+    // produces the complete scan this call could not.
+    return { scopeId, cases: entries.length, incomplete: unreadable };
   }
   if (index?.enabled) await index.rebuild(entries.map((entry) => ({ ...entry, scopeId })), scopeId);
   if (semantic) {
@@ -502,6 +517,18 @@ export async function rebuildResearchCaseIndex(store: SessionStore, cas: CasStor
     for (const entry of entries) {
       if (embedded.has(entry.caseId)) continue;
       enqueueEmbedding({ semantic, scopeId, caseId: entry.caseId, text: entry.text });
+    }
+    // A rebuild is the authoritative statement about this scope, so a failed entry
+    // for a case that no longer exists must go too — otherwise a later retry would
+    // re-create a vector for a case the rebuild just removed.
+    const failed = embeddingFailed.get(scopeId);
+    if (failed) {
+      for (const caseId of [...failed]) {
+        if (valid.has(caseId)) continue;
+        failed.delete(caseId);
+        embeddingTexts.delete(embeddingKey(scopeId, caseId));
+      }
+      if (!failed.size) embeddingFailed.delete(scopeId);
     }
   }
   return { scopeId, cases: entries.length };
@@ -679,10 +706,14 @@ async function drainEmbeddings(): Promise<void> {
         // Registered as missing rather than only logged: the case is still saved
         // and still found by keyword, but without this record the retry entry point
         // would have nothing to try and the vector would stay absent forever.
-        const scope = embeddingFailed.get(work.scopeId) ?? new Set<string>();
-        scope.add(work.caseId);
-        embeddingFailed.set(work.scopeId, scope);
-        embeddingTexts.set(key, work.text);
+        // A scope retired while the model was answering is not registered at all —
+        // its failure would recreate exactly the data the deletion removed.
+        if (!retiredScopes.has(work.scopeId)) {
+          const scope = embeddingFailed.get(work.scopeId) ?? new Set<string>();
+          scope.add(work.caseId);
+          embeddingFailed.set(work.scopeId, scope);
+          embeddingTexts.set(key, work.text);
+        }
         apiLog.warn("case_embedding_failed", { caseId: work.caseId, error: (error as Error).message });
       } finally {
         embeddingPending.delete(key);

@@ -28,6 +28,8 @@ export interface CaseIndexScopeStatus {
   unavailable?: string;
   /** True when the index is off by configuration, not broken: render nothing. */
   configuredOff?: boolean;
+  /** Vector work waiting for a retry, counted apart from the term index. */
+  semanticPending?: number;
   /** Every retrieval backend and whether it contributed (T16). */
   backends?: RecallBackendStatus[];
 }
@@ -46,6 +48,8 @@ export interface CaseIndexRetryResult {
   ready: number;
   failed: number;
   unavailable?: string;
+  /** Vector work, reported apart from the term index. */
+  semantic?: { attempted: number; completed: number; failed: number };
 }
 
 const caseIndexPath = (sessionId: string) =>
@@ -61,5 +65,7 @@ export function retryCaseIndex(client: ApiClient, sessionId: string): Promise<Ca
 
 /** How much of this scope's index still needs work. */
 export function caseIndexWork(status: CaseIndexScopeStatus): number {
-  return status.counts.pending + status.counts.building + status.counts.failed;
+  // Vector work counts too: a semantic channel can be the only thing failing, and
+  // a scope with no term backlog would otherwise look finished and never poll.
+  return status.counts.pending + status.counts.building + status.counts.failed + (status.semanticPending ?? 0);
 }

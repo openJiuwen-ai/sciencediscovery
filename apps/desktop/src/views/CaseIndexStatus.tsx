@@ -68,6 +68,9 @@ export function caseIndexSummary(status: CaseIndexScopeStatus, disabled: boolean
   if (failed) return text.indexFailed(failed);
   if (building) return text.indexBuilding(building);
   if (pending) return text.indexPending(pending);
+  // A scope whose vectors are still missing is not finished, even when every term
+  // entry is ready: a semantic search would silently miss those cases.
+  if (status.semanticPending) return text.semanticPending(status.semanticPending);
   if (ready) return text.indexReady(ready);
   return text.indexIdle;
 }
@@ -119,9 +122,11 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
 
   if (disabled) return null;
   if (!status) return null;
-  // Off by configuration is not a fault: a deployment that never turned the index
-  // on must look exactly as it did before the feature existed.
-  if (status.configuredOff) return null;
+  // Hidden only when every optional channel is off by configuration. If either is
+  // running — even with the other off — there is state worth showing, and possibly a
+  // retry the reader needs.
+  const anyChannelOn = status.backends?.some((backend) => backend.name !== "keyword" && backend.enabled) ?? false;
+  if (status.configuredOff && !anyChannelOn) return null;
 
   const work = caseIndexWork(status);
   const onRetry = async (): Promise<void> => {
@@ -129,9 +134,14 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
     setOutcome(undefined);
     try {
       const result = await retryCaseIndex(client, sessionId);
+      // Both channels report their own outcome, so a recovered model is not read as
+      // a recovered index or the reverse.
+      const semantic = result.semantic;
       setOutcome(result.unavailable
         ? TEXT.researchCase.indexUnavailable(result.unavailable)
-        : TEXT.researchCase.indexRetryDone(result.ready, result.failed));
+        : semantic && semantic.failed
+          ? TEXT.researchCase.semanticPending(semantic.failed)
+          : TEXT.researchCase.indexRetryDone(result.ready, result.failed));
       const next = await read();
       if (next) setStatus(next);
     } catch {

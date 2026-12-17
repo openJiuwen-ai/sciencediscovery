@@ -118,7 +118,6 @@ export class SemanticCaseIndex {
   /** Each scope's in-flight file read, so concurrent first calls share one. */
   readonly #loads = new Map<string, Promise<void>>();
   readonly #model: string;
-  #writeChain: Promise<void> = Promise.resolve();
 
   constructor(dataDir: string, model: string) {
     this.#root = resolve(dataDir, "case-vectors");
@@ -127,6 +126,9 @@ export class SemanticCaseIndex {
 
   /** Store vectors for cases, replacing any previous vector for the same case. */
   async put(scopeId: string, entries: readonly { caseId: string; text: string; vector: number[] }[]): Promise<void> {
+    // A live write revives the scope: its file was removed by a deletion that has
+    // already run, and this is new data for a scope that exists again.
+    this.#retired.delete(scopeId);
     const scope = await this.#ready(scopeId);
     const now = new Date().toISOString();
     for (const entry of entries) {
@@ -137,8 +139,12 @@ export class SemanticCaseIndex {
 
   async remove(scopeId: string, caseIds?: readonly string[]): Promise<void> {
     if (!caseIds) {
+      // Retired first, so a commit already queued behind this one refuses to write.
+      this.#retired.add(scopeId);
       this.#scopes.delete(scopeId);
-      await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
+      await this.#enqueue(scopeId, async () => {
+        await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
+      });
       return;
     }
     const scope = await this.#ready(scopeId);
@@ -201,25 +207,36 @@ export class SemanticCaseIndex {
     }
   }
 
+  /** One serial queue per scope, covering commits and removals together. */
+  readonly #queues = new Map<string, Promise<void>>();
+  /** Scopes whose file must not be written again; cleared by a later write. */
+  readonly #retired = new Set<string>();
+
+  #enqueue(scopeId: string, work: () => Promise<void>): Promise<void> {
+    const previous = this.#queues.get(scopeId) ?? Promise.resolve();
+    const next = previous.then(work, work);
+    this.#queues.set(scopeId, next.catch(() => undefined));
+    return next;
+  }
+
   #flush(scopeIds: readonly string[]): Promise<void> {
-    // Same rule as the term index: the chain survives a failure so the next scope
-    // can still be written, but this call reports its own outcome.
-    const write = this.#writeChain.then(async () => {
+    // A check before the write is not enough: a deletion can land between it and the
+    // `rename`. Committing and removing through the same per-scope queue means one
+    // finishes before the other starts, and the removal retires the scope first.
+    return Promise.all(scopeIds.map((scopeId) => this.#enqueue(scopeId, async () => {
+      if (this.#retired.has(scopeId)) return;
+      const scope = this.#scopes.get(scopeId);
+      if (!scope) return;
       await mkdir(this.#root, { recursive: true });
-      for (const scopeId of scopeIds) {
-        const scope = this.#scopes.get(scopeId);
-        if (!scope) continue;
-        const payload: ScopeFile = { model: this.#model, vectors: [...scope.values()] };
-        const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
-        const temporary = `${target}.${process.pid}.tmp`;
-        await writeFile(temporary, JSON.stringify(payload));
-        await rename(temporary, target);
-      }
-    });
-    this.#writeChain = write.catch((error: unknown) => {
+      const payload: ScopeFile = { model: this.#model, vectors: [...scope.values()] };
+      const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
+      const temporary = `${target}.${process.pid}.tmp`;
+      await writeFile(temporary, JSON.stringify(payload));
+      await rename(temporary, target);
+    }))).then(() => undefined).catch((error: unknown) => {
       apiLog.warn("case_vectors_write_failed", { error: (error as Error).message });
+      throw error;
     });
-    return write;
   }
 }
 
@@ -294,3 +311,4 @@ export class SemanticRecall implements CaseRecallAugmenter {
     }
   }
 }
+

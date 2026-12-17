@@ -171,6 +171,7 @@ export const EN: Text = {
       : `Retry finished: ${ready} ready.`,
     indexDegraded: "This recall answered from keywords; the case index did not take part.",
     indexEntryFailed: (reason: string) => `Reason: ${reason}`,
+    semanticPending: (count: number) => `${count} case${count === 1 ? "" : "s"} waiting for a semantic vector`,
     backendsTitle: "Retrieval channels",
     backendKeyword: "Keywords",
     backendIndex: "Case index",

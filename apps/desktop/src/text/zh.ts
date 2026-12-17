@@ -167,6 +167,7 @@ export const ZH = {
       : `重试完成：${ready} 条已就绪。`,
     indexDegraded: "本次召回按关键词完成，案例索引未参与。",
     indexEntryFailed: (reason: string) => `失败原因：${reason}`,
+    semanticPending: (count: number) => `${count} 条案例的语义向量待补建`,
     backendsTitle: "检索通道",
     backendKeyword: "关键词",
     backendIndex: "案例索引",
