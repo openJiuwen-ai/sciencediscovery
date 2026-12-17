@@ -464,12 +464,14 @@ test("run_shell's environment_id says when to omit it and where a valid id comes
   // Told to pass an id but shown no list, a model invents one ("default") and
   // the Runner fails the whole call as an unknown environment.
   assert.match(environment.description ?? "", /[Oo]mit/u, "the model learns that the system Shell needs no id");
-  assert.match(environment.description ?? "", /Session-selected or global-default environment.*local Runner.*system Shell sandbox/u,
-    "and that local Session or global defaults take effect before the system Shell");
+  assert.match(environment.description ?? "", /active external Session selection or global-default external environment.*local Runner.*system Shell sandbox/u,
+    "and that active local external defaults take effect before the system Shell");
+  assert.match(environment.description ?? "", /Managed Session selection on the local Runner resolves to no environment id, i\.e\., the system Shell sandbox/u,
+    "and that Managed mode leaves run_shell on the system Shell sandbox");
   assert.match(environment.description ?? "", /environment_list/u, "and which tool reports real ids");
   assert.match(environment.description ?? "", /never guess/u, "and that an invented id is not an option");
-  assert.match(environment.description ?? "", /takes precedence over an explicit environment_id/u,
-    "and that a local Session selection or global default overrides a passed id");
+  assert.match(environment.description ?? "", /external Session selection, global-default external environment, or Managed Session selection suppresses an explicit environment_id/u,
+    "and that active local Session or Managed selections suppress a passed id");
   assert.doesNotMatch(tool.description, /Choose runner_id and environment_id/u);
 });
 
