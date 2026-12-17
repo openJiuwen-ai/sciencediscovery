@@ -1103,6 +1103,29 @@ test("an interrupted candidate still marked running is shown as failed with its 
   }
 });
 
+test("a completed research status strip does not repeat 已完成 three times while keeping live phase labels", async () => {
+  const completed = await mountTree(branch(), { status: "completed", phase: "complete", round: 3, tokens: 957655, usageKnown: true });
+  try {
+    const strip = completed.root.findAll((item) => String(item.props.className ?? "").includes("idea-panel-status-strip"))[0]!;
+    const pills = strip.findAll((item) => String(item.props.className ?? "").includes("idea-progress-pill"));
+    assert.equal(pills.some((pill) => renderedText(pill).includes(t.status.completed)), false, "no redundant status/phase 已完成 pills");
+    assert.ok(renderedText(strip).includes(t.panelStatus.completed), "keeps the single heading 研究已完成");
+    assert.ok(renderedText(strip).includes(t.round(3)), "keeps round info");
+  } finally {
+    completed.unmount();
+  }
+
+  const running = await mountTree(branch(), { status: "running", phase: "design", round: 1 });
+  try {
+    const strip = running.root.findAll((item) => String(item.props.className ?? "").includes("idea-panel-status-strip"))[0]!;
+    const pills = strip.findAll((item) => String(item.props.className ?? "").includes("idea-progress-pill"));
+    assert.equal(pills.some((pill) => renderedText(pill).includes(t.role.design)), true, "active phase pill stays visible while running");
+    assert.equal(pills.some((pill) => String(pill.props.className ?? "").includes("is-status")), false, "no separate status pill duplicates the heading");
+  } finally {
+    running.unmount();
+  }
+});
+
 test("an interrupted candidate without activity error falls back to research.reason", async () => {
   const nodes = [
     treeNode({ hypothesis: "中断候选", id: "c2", kind: "candidate", status: "running", pruneReason: null }),
