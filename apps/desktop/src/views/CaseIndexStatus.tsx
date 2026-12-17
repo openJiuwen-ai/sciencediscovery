@@ -122,13 +122,18 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
 
   if (disabled) return null;
   if (!status) return null;
-  // Hidden only when every optional channel is off by configuration. If either is
-  // running — even with the other off — there is state worth showing, and possibly a
-  // retry the reader needs.
-  const anyChannelOn = status.backends?.some((backend) => backend.name !== "keyword" && backend.enabled) ?? false;
-  if (status.configuredOff && !anyChannelOn) return null;
+  // Hidden when nothing optional is running. A term index that is off by
+  // configuration with no vector work pending has nothing to report; so does a scope
+  // where both channels are off. A deployment that never turned the feature on must
+  // look exactly as it did before the feature existed.
+  const termOff = status.configuredOff ?? false;
+  if (termOff && !status.semanticPending) return null;
 
   const work = caseIndexWork(status);
+  // A channel that is configured but not answering is worth a retry on its own: the
+  // term index may be fully ready while the semantic one is the only thing failing.
+  const channelDown = status.backends?.some((backend) => backend.name !== "keyword" && backend.enabled
+    && Boolean(backend.unavailable)) ?? false;
   const onRetry = async (): Promise<void> => {
     setRetrying(true);
     setOutcome(undefined);
@@ -197,7 +202,7 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
           ))}
         </ul>
       ) : null}
-      {work > 0 || status.unavailable ? (
+      {work > 0 || status.unavailable || channelDown ? (
         <button className="case-index-retry" disabled={retrying} onClick={() => void onRetry()} type="button">
           {retrying ? TEXT.researchCase.indexRetrying : TEXT.researchCase.indexRetry}
         </button>
