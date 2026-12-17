@@ -86,6 +86,18 @@ export async function shimsCacheFromHost(
 export interface SeatbeltProfileOptions {
   /** Host paths visible for reading (workspace, runtimes and packaged assets). */
   readPaths: string[];
+  /**
+   * Host directories granted through a D1 consent card. Each one is authorized
+   * at BOTH the approved (literal) path and its canonical target, because
+   * Seatbelt has no bind mount: bwrap shows the approved path by binding the
+   * source there, so on macOS the sandbox has to be told about both names
+   * separately. Without the literal entry, walking `/approved/link/file` needs
+   * a lookup on `/approved/link` that the profile never granted, and the
+   * documented "the sandbox sees the directory at the approved path" contract
+   * silently fails. Without the canonical entry, a path whose own ancestors are
+   * symlinks is not reachable at its resolved location.
+   */
+  directoryReadPaths?: string[];
   /** Host paths writable by the workload (normally workspace and its temp dir). */
   writePaths: string[];
   /**
@@ -108,7 +120,14 @@ export interface SeatbeltProfileOptions {
  * absent or limited to one runner-owned loopback proxy port.
  */
 export async function buildSeatbeltProfile(options: SeatbeltProfileOptions): Promise<string> {
-  const readPaths = [...new Set(await Promise.all(options.readPaths.map(canonicalPath)))];
+  // The granted host directories keep their approved spelling as well as the
+  // canonical one; everything else keeps the historical canonical-only rule.
+  const literalReads = options.directoryReadPaths ?? [];
+  const readPaths = [...new Set([
+    ...literalReads.map((path) => path.replace(/\/+/g, "/").replace(/\/$/, "") || "/"),
+    ...await Promise.all(options.readPaths.map(canonicalPath)),
+    ...await Promise.all(literalReads.map(canonicalPath)),
+  ])];
   const writePaths = [...new Set(await Promise.all(options.writePaths.map(canonicalPath)))];
   const pathRules = (operation: "file-read*" | "file-write*", paths: string[]) => paths
     .map((path) => `  (allow ${operation} (subpath ${seatbeltString(path)}))`)

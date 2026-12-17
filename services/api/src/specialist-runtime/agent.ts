@@ -10,7 +10,7 @@ import { buildTools, type NativeAgentHandle, type NativeAgentOptions } from "../
 import { CodexSpecialistAdapter, SpecialistUnavailableError } from "./codex.js";
 import type { SpecialistRuntimeAdapter, SpecialistRuntimeEvent } from "./adapter.js";
 
-const PLATFORM_TOOLS = new Set(["request_sandbox_network", "request_direct_execution", "run_direct_shell", "list_files", "read_file", "run_shell", "run_python", "run_scientific", "declare_artifact", "list_artifacts", "read_artifact", "materialize_artifact", "check_runner", "wait_for_runner", "execution_status", "execution_logs", "execution_cancel"]);
+const PLATFORM_TOOLS = new Set(["request_sandbox_network", "request_directory_access", "request_direct_execution", "run_direct_shell", "list_files", "read_file", "run_shell", "run_python", "run_scientific", "declare_artifact", "list_artifacts", "read_artifact", "materialize_artifact", "check_runner", "wait_for_runner", "execution_status", "execution_logs", "execution_cancel"]);
 
 /** Replace only the model-loop factory; execution and artifact bindings remain platform-owned. */
 export function codexAgentFactory(config: {
