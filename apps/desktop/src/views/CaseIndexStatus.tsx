@@ -122,18 +122,15 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
 
   if (disabled) return null;
   if (!status) return null;
-  // Hidden when nothing optional is running. A term index that is off by
-  // configuration with no vector work pending has nothing to report; so does a scope
-  // where both channels are off. A deployment that never turned the feature on must
-  // look exactly as it did before the feature existed.
-  const termOff = status.configuredOff ?? false;
-  if (termOff && !status.semanticPending) return null;
-
-  const work = caseIndexWork(status);
-  // A channel that is configured but not answering is worth a retry on its own: the
-  // term index may be fully ready while the semantic one is the only thing failing.
+  // Hidden only when nothing optional is running and nothing is broken. A term
+  // index that is off by configuration is quiet — unless a channel it left running
+  // is failing, which the reader needs to see and can retry.
   const channelDown = status.backends?.some((backend) => backend.name !== "keyword" && backend.enabled
     && Boolean(backend.unavailable)) ?? false;
+  const termOff = status.configuredOff ?? false;
+  if (termOff && !status.semanticPending && !channelDown) return null;
+
+  const work = caseIndexWork(status);
   const onRetry = async (): Promise<void> => {
     setRetrying(true);
     setOutcome(undefined);
