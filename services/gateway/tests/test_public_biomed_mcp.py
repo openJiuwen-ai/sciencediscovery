@@ -1277,6 +1277,71 @@ class PublicBiomedMcpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("history", pm_meta)
         self.assertIn("references", pm_meta)
 
+    async def test_batch_queries_isolate_failures_support_offset_and_compact_detail(self):
+        async def stub(url: str, *, params=None):
+            if "esearch" in url:
+                term = params["term"]
+                if term == "fail-q":
+                    raise RuntimeError("upstream 503")
+                return {"esearchresult": {"count": "12", "idlist": ["101", "102"]}}
+            if "esummary" in url:
+                return {"result": {
+                    "101": {
+                        "uid": "101", "title": "Paper A", "pubdate": "2023 Jan",
+                        "fulljournalname": "Nature", "authors": [{"name": "A One"}],
+                        "articleids": [{"idtype": "doi", "value": "10.1000/a"}],
+                        "references": ["heavy-ref"],
+                    },
+                    "102": {
+                        "uid": "102", "title": "Paper B", "pubdate": "2024 Feb",
+                        "fulljournalname": "Science", "authors": [{"name": "B Two"}],
+                    },
+                }}
+            q = params["query"]
+            if q == "epmc-fail":
+                raise RuntimeError("epmc timeout")
+            return {
+                "hitCount": 20,
+                "resultList": {"result": [{
+                    "id": "501", "source": "MED", "pmcid": "PMC501", "doi": "10.1000/epmc",
+                    "title": "EPMC Compact", "authorString": "C Three",
+                    "firstPublicationDate": "2025-02-01", "journalTitle": "Cell",
+                    "abstractText": "Long abstract omitted in compact mode.",
+                    "meshHeadingList": {"meshHeading": [{"descriptorName": "BRCA1"}]},
+                }]},
+            }
+
+        with patch("sciencediscovery_gateway.public_biomed_mcp._get_json", new=AsyncMock(side_effect=stub)):
+            pm_batch = await _pubmed_search(
+                None, 2, offset=4, queries=["ok-q", "fail-q"], detail="compact",
+            )
+            epmc_batch = await _europe_pmc_search(
+                None, 2, offset=2, queries=["epmc-ok", "epmc-fail"], detail="compact",
+            )
+
+        self.assertEqual(pm_batch["data"]["batch"], True)
+        self.assertEqual(pm_batch["data"]["detail"], "compact")
+        self.assertEqual(len(pm_batch["data"]["groups"]), 2)
+        self.assertTrue(pm_batch["data"]["groups"][0]["ok"])
+        self.assertEqual(pm_batch["data"]["groups"][0]["offset"], 4)
+        self.assertEqual(pm_batch["data"]["groups"][0]["nextOffset"], 6)
+        self.assertTrue(pm_batch["data"]["groups"][0]["hasMore"])
+        self.assertFalse(pm_batch["data"]["groups"][1]["ok"])
+        self.assertIn("upstream 503", pm_batch["data"]["groups"][1]["error"])
+        self.assertNotIn("references", pm_batch["records"][0]["structuredData"])
+        self.assertEqual(pm_batch["records"][0]["structuredData"]["doi"], "10.1000/a")
+
+        self.assertEqual(epmc_batch["data"]["batch"], True)
+        self.assertTrue(epmc_batch["data"]["groups"][0]["ok"])
+        self.assertFalse(epmc_batch["data"]["groups"][1]["ok"])
+        self.assertNotIn("abstract", epmc_batch["records"][0])
+        self.assertNotIn("meshHeadingList", epmc_batch["records"][0]["structuredData"])
+        self.assertEqual(epmc_batch["records"][0]["structuredData"]["journalTitle"], "Cell")
+
+        with self.assertRaises(ValueError):
+            await _pubmed_search("a", 5, queries=["b"])
+        with self.assertRaises(ValueError):
+            await _europe_pmc_search(None, 5, queries=[])
 
 
 if __name__ == "__main__":

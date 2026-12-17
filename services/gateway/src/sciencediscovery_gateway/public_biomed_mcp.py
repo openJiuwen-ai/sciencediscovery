@@ -31,7 +31,7 @@ import ssl
 import time
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Awaitable, Callable
 from urllib.parse import quote
 
 import certifi
@@ -252,7 +252,163 @@ async def _arxiv_feed(params: dict[str, Any]) -> ET.Element:
     return ET.fromstring(payload)
 
 
-def _arxiv_records(root: ET.Element) -> list[dict[str, Any]]:
+_MAX_BATCH_QUERIES = 8
+_BATCH_QUERY_TIMEOUT_SECONDS = 12.0
+
+
+def _normalize_detail(detail: str | None) -> str:
+    value = (detail or "full").strip().lower()
+    if value not in {"compact", "full"}:
+        raise ValueError("detail must be 'compact' or 'full'")
+    return value
+
+
+def _normalize_search_queries(query: str | None, queries: list[str] | None) -> tuple[bool, list[str]]:
+    if query is not None and queries is not None:
+        raise ValueError("Provide either query or queries, not both")
+    if query is not None:
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query must be a non-empty string")
+        return False, [query]
+    if queries is None:
+        raise ValueError("Provide either query or queries")
+    if not isinstance(queries, list) or not (1 <= len(queries) <= _MAX_BATCH_QUERIES):
+        raise ValueError(f"queries must contain between 1 and {_MAX_BATCH_QUERIES} items")
+    cleaned: list[str] = []
+    for item in queries:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("Each item in queries must be a non-empty string")
+        cleaned.append(item.strip())
+    return True, cleaned
+
+
+def _compact_literature_metadata(source: str, item: dict[str, Any]) -> dict[str, Any]:
+    compact: dict[str, Any] = {}
+    if source == "pubmed":
+        if journal := _clean(item.get("fulljournalname") or item.get("source"), 240):
+            compact["journalTitle"] = journal
+        for key in ("volume", "issue", "pages"):
+            if value := _clean(item.get(key), 64):
+                compact[key] = value
+        for entry in item.get("articleids") or ():
+            if not isinstance(entry, dict):
+                continue
+            id_type = entry.get("idtype")
+            id_val = _clean(entry.get("value"), 120)
+            if id_type == "doi" and id_val and "doi" not in compact:
+                compact["doi"] = id_val
+            elif id_type == "pmc" and id_val and "pmcid" not in compact:
+                compact["pmcid"] = id_val
+    elif source == "europe-pmc":
+        for key in ("pmid", "pmcid", "doi"):
+            if value := _clean(item.get(key), 120):
+                compact[key] = value
+        journal_info = item.get("journalInfo") if isinstance(item.get("journalInfo"), dict) else {}
+        journal = journal_info.get("journal") if isinstance(journal_info.get("journal"), dict) else {}
+        if title := _clean(item.get("journalTitle") or journal.get("title"), 240):
+            compact["journalTitle"] = title
+        for key in ("volume", "issue"):
+            if value := _clean(item.get(key) or journal_info.get(key), 64):
+                compact[key] = value
+        if isinstance(item.get("citedByCount"), int):
+            compact["citedByCount"] = item["citedByCount"]
+    return compact
+
+
+async def _run_batch_search(
+    source: str,
+    queries: list[str],
+    runner: Callable[[str], Awaitable[dict[str, Any]]],
+    *,
+    max_concurrency: int,
+    min_interval_seconds: float = 0.0,
+    detail: str = "full",
+) -> dict[str, Any]:
+    semaphore = asyncio.Semaphore(max_concurrency)
+    pace_lock = asyncio.Lock()
+    last_started = 0.0
+
+    async def run_one(index: int, item: str) -> tuple[int, str, dict[str, Any] | None, str | None]:
+        nonlocal last_started
+        async with semaphore:
+            if min_interval_seconds > 0:
+                async with pace_lock:
+                    wait = min_interval_seconds - (time.monotonic() - last_started)
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                    last_started = time.monotonic()
+            try:
+                outcome = await asyncio.wait_for(runner(item), timeout=_BATCH_QUERY_TIMEOUT_SECONDS)
+                return index, item, outcome, None
+            except Exception as exc:
+                return index, item, None, f"{type(exc).__name__}: {exc}"
+
+    outcomes = await asyncio.gather(*(run_one(index, item) for index, item in enumerate(queries)))
+    outcomes.sort(key=lambda entry: entry[0])
+    records: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    groups: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    seen_warnings: set[str] = set()
+
+    def add_warning(text: str) -> None:
+        if text and text not in seen_warnings:
+            seen_warnings.add(text)
+            warnings.append(text)
+
+    for index, item, outcome, error in outcomes:
+        if error is not None or outcome is None:
+            message = error or "Query failed"
+            groups.append({
+                "error": message,
+                "index": index,
+                "ok": False,
+                "query": item,
+                "recordIds": [],
+                "returned": 0,
+            })
+            add_warning(f"Query {index + 1} failed: {message}")
+            continue
+        sub_records = outcome.get("records") or []
+        sub_data = outcome.get("data") if isinstance(outcome.get("data"), dict) else {}
+        for warning in outcome.get("warnings") or []:
+            add_warning(str(warning))
+        record_ids: list[str] = []
+        for record in sub_records:
+            identifier = str(record.get("identifier", ""))
+            if identifier:
+                record_ids.append(identifier)
+            if identifier not in seen_ids:
+                seen_ids.add(identifier)
+                records.append(record)
+        groups.append({
+            "hasMore": bool(sub_data.get("hasMore", False)),
+            "index": index,
+            "nextOffset": sub_data.get("nextOffset"),
+            "offset": sub_data.get("offset", 0),
+            "ok": True,
+            "query": item,
+            "recordIds": record_ids,
+            "returned": len(sub_records),
+            **({"total": sub_data["total"]} if "total" in sub_data and sub_data["total"] is not None else {}),
+        })
+
+    return _result(
+        source,
+        "search",
+        records,
+        data={
+            "batch": True,
+            "detail": detail,
+            "groups": groups,
+            "queryCount": len(queries),
+            "returned": len(records),
+        },
+        warnings=warnings,
+    )
+
+
+def _arxiv_records(root: ET.Element, *, detail: str = "full") -> list[dict[str, Any]]:
     atom = {"atom": "http://www.w3.org/2005/Atom"}
     records: list[dict[str, Any]] = []
     for entry in root.findall("atom:entry", atom):
@@ -261,19 +417,23 @@ def _arxiv_records(root: ET.Element) -> list[dict[str, Any]]:
         identifier = raw_id.removeprefix(article_prefix).removeprefix(article_prefix.replace("https://", "http://", 1))
         if not re.fullmatch(r"(?:\d{4}\.\d{4,5}|[A-Za-z.-]+/\d{7})(?:v\d+)?", identifier):
             continue
+        compact = detail == "compact"
         title = _clean(entry.findtext("atom:title", default="", namespaces=atom), 1_000) or f"arXiv {identifier}"
-        abstract = _clean(entry.findtext("atom:summary", default="", namespaces=atom), 20_000)
+        abstract = None if compact else _clean(entry.findtext("atom:summary", default="", namespaces=atom), 20_000)
         authors = [
             _clean(author.findtext("atom:name", default="", namespaces=atom), 200)
             for author in entry.findall("atom:author", atom)
         ]
         published = _clean(entry.findtext("atom:published", default="", namespaces=atom), 40)
+        structured = {"published": published} if compact else {
+            "published": published, "updated": _clean(entry.findtext("atom:updated", default="", namespaces=atom), 40),
+        }
         records.append(_record(
             "arxiv",
             identifier,
             title,
             format_external_url("data_sources.arxiv.article_template", identifier=identifier),
-            {"published": published, "updated": _clean(entry.findtext("atom:updated", default="", namespaces=atom), 40)},
+            structured,
             abstract=abstract or None,
             authors=[author for author in authors if author],
             role="preprint",
@@ -320,9 +480,22 @@ def _date_window(from_date: str | None, to_date: str | None) -> tuple[str | None
     return (start, end) if start is not None or end is not None else None
 
 
-async def _arxiv_search(query: str, limit: int, offset: int = 0,
-                        from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
-    normalized_query = query if ":" in query else f"all:{query}"
+async def _arxiv_search(query: str | None, limit: int = 5, offset: int = 0,
+                        from_date: str | None = None, to_date: str | None = None,
+                        *, queries: list[str] | None = None, detail: str = "full") -> dict[str, Any]:
+    normalized_detail = _normalize_detail(detail)
+    is_batch, query_list = _normalize_search_queries(query, queries)
+    if is_batch:
+        return await _run_batch_search(
+            "arxiv",
+            query_list,
+            lambda item: _arxiv_search(item, limit, offset, from_date, to_date, detail=normalized_detail),
+            max_concurrency=1,
+            min_interval_seconds=3.0,
+            detail=normalized_detail,
+        )
+    single_query = query_list[0]
+    normalized_query = single_query if ":" in single_query else f"all:{single_query}"
     window = _date_window(from_date, to_date)
     if window is not None:
         start, end = window
@@ -339,7 +512,7 @@ async def _arxiv_search(query: str, limit: int, offset: int = 0,
         "sortOrder": "descending",
         "start": bounded_offset,
     })
-    records = _arxiv_records(root)
+    records = _arxiv_records(root, detail=normalized_detail)
     total = _arxiv_total(root, len(records))
     returned = len(records)
     next_offset = bounded_offset + returned
@@ -350,7 +523,7 @@ async def _arxiv_search(query: str, limit: int, offset: int = 0,
             "hasMore": has_more,
             "nextOffset": next_offset if has_more else None,
             "offset": bounded_offset,
-            "query": query,
+            "query": single_query,
             "returned": returned,
             "sortBy": "relevance",
             "sortOrder": "descending",
@@ -375,10 +548,27 @@ async def _arxiv_get_paper(identifier: str) -> dict[str, Any]:
     )
 
 
-async def _pubmed_search(query: str, limit: int,
-                         from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+async def _pubmed_search(query: str | None, limit: int = 5,
+                         from_date: str | None = None, to_date: str | None = None,
+                         *, offset: int = 0, queries: list[str] | None = None,
+                         detail: str = "full") -> dict[str, Any]:
+    normalized_detail = _normalize_detail(detail)
+    is_batch, query_list = _normalize_search_queries(query, queries)
+    if is_batch:
+        return await _run_batch_search(
+            "pubmed",
+            query_list,
+            lambda item: _pubmed_search(item, limit, from_date, to_date, offset=offset, detail=normalized_detail),
+            max_concurrency=2,
+            detail=normalized_detail,
+        )
+    single_query = query_list[0]
     window = _date_window(from_date, to_date)
-    search_params: dict[str, Any] = {"db": "pubmed", "retmax": max(1, min(limit, 25)), "retmode": "json", "term": query}
+    bounded_limit = max(1, min(limit, 25))
+    bounded_offset = max(0, min(offset, 10_000))
+    search_params: dict[str, Any] = {"db": "pubmed", "retmax": bounded_limit, "retmode": "json", "term": single_query}
+    if bounded_offset > 0:
+        search_params["retstart"] = bounded_offset
     if window is not None:
         # E-utilities filters by publication date with its own parameters and a
         # YYYY/MM/DD spelling.
@@ -395,50 +585,102 @@ async def _pubmed_search(query: str, limit: int,
         external_url("data_sources.ncbi.eutils_esearch"),
         params=search_params,
     )
+    esearch = search.get("esearchresult", {})
+    raw_count = esearch.get("count")
+    total = int(raw_count) if str(raw_count).isdigit() else None
     ids = [
-        value for value in search.get("esearchresult", {}).get("idlist", [])
+        value for value in esearch.get("idlist", [])
         if re.fullmatch(r"\d{1,9}", str(value))
-    ][:limit]
+    ][:bounded_limit]
     if not ids:
-        return _result("pubmed", "search", [])
+        return _result("pubmed", "search", [], data={
+            "hasMore": False,
+            "nextOffset": None,
+            "offset": bounded_offset,
+            "query": single_query,
+            "returned": 0,
+            **({"total": total} if total is not None else {}),
+        })
     summaries = await _get_json(
         external_url("data_sources.ncbi.eutils_esummary"),
         params={"db": "pubmed", "id": ",".join(ids), "retmode": "json"},
     )
     result = summaries.get("result", {})
     records: list[dict[str, Any]] = []
+    compact = normalized_detail == "compact"
     for pmid in ids:
         item = result.get(pmid, {})
         title = _clean(item.get("title"), 1_000) or f"PubMed {pmid}"
         authors = [_clean(author.get("name"), 200) for author in item.get("authors", []) if isinstance(author, dict)]
         pubdate = _clean(item.get("pubdate"), 40)
+        structured = _compact_literature_metadata("pubmed", item) if compact and isinstance(item, dict) else item
         records.append(_record(
             "pubmed",
             pmid,
             title,
             format_external_url("data_sources.ncbi.pubmed_article_template", pmid=pmid),
-            item,
+            structured,
             authors=[author for author in authors if author],
             role="primary-literature",
             scope="metadata",
             year=(re.search(r"\d{4}", pubdate).group(0) if re.search(r"\d{4}", pubdate) else None),
         ))
-    return _result("pubmed", "search", records)
+    returned = len(records)
+    next_offset = bounded_offset + returned
+    has_more = total is not None and returned > 0 and next_offset < total
+    return _result("pubmed", "search", records, data={
+        "hasMore": has_more,
+        "nextOffset": next_offset if has_more else None,
+        "offset": bounded_offset,
+        "query": single_query,
+        "returned": returned,
+        **({"total": total} if total is not None else {}),
+    })
 
 
-async def _europe_pmc_search(query: str, limit: int,
-                             from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+async def _europe_pmc_search(query: str | None, limit: int = 5,
+                             from_date: str | None = None, to_date: str | None = None,
+                             *, offset: int = 0, queries: list[str] | None = None,
+                             detail: str = "full") -> dict[str, Any]:
+    normalized_detail = _normalize_detail(detail)
+    is_batch, query_list = _normalize_search_queries(query, queries)
+    if is_batch:
+        return await _run_batch_search(
+            "europe-pmc",
+            query_list,
+            lambda item: _europe_pmc_search(item, limit, from_date, to_date, offset=offset, detail=normalized_detail),
+            max_concurrency=2,
+            detail=normalized_detail,
+        )
+    single_query = query_list[0]
+    effective_query = single_query
     window = _date_window(from_date, to_date)
     if window is not None:
         # Europe PMC takes the window inside the query itself.
         start, end = window
-        query = f"({query}) AND (FIRST_PDATE:[{start or '1800-01-01'} TO {end or '2100-12-31'}])"
+        effective_query = f"({effective_query}) AND (FIRST_PDATE:[{start or '1800-01-01'} TO {end or '2100-12-31'}])"
+    bounded_limit = max(1, min(limit, 25))
+    bounded_offset = max(0, min(offset, 10_000))
+    compact = normalized_detail == "compact"
+    params: dict[str, Any] = {
+        "format": "json",
+        "pageSize": bounded_limit,
+        "query": effective_query,
+        "resultType": "lite" if compact else "core",
+    }
+    if bounded_offset > 0:
+        params["page"] = (bounded_offset // bounded_limit) + 1
     payload = await _get_json(
         external_url("data_sources.europe_pmc.search_api"),
-        params={"format": "json", "pageSize": max(1, min(limit, 25)), "query": query, "resultType": "core"},
+        params=params,
     )
+    raw_items = payload.get("resultList", {}).get("result", [])
+    if bounded_offset > 0:
+        page_start = (bounded_offset // bounded_limit) * bounded_limit
+        skip = max(0, bounded_offset - page_start)
+        raw_items = raw_items[skip:]
     records: list[dict[str, Any]] = []
-    for item in payload.get("resultList", {}).get("result", []):
+    for item in raw_items:
         pmcid = _clean(item.get("pmcid"), 32).upper()
         source_id = _clean(item.get("id"), 80)
         source = _clean(item.get("source"), 20).upper()
@@ -446,7 +688,7 @@ async def _europe_pmc_search(query: str, limit: int,
         if not identifier:
             continue
         title = _clean(item.get("title"), 1_000) or f"Europe PMC {identifier}"
-        abstract = _clean(item.get("abstractText"), 20_000)
+        abstract = None if compact else _clean(item.get("abstractText"), 20_000)
         url = (
             format_external_url("data_sources.europe_pmc.pmc_article_template", identifier=pmcid)
             if pmcid
@@ -454,19 +696,33 @@ async def _europe_pmc_search(query: str, limit: int,
                 "data_sources.europe_pmc.article_template", source=source or "MED", identifier=source_id
             )
         )
+        year_raw = _clean(item.get("firstPublicationDate") or item.get("pubYear"), 40)
+        structured = _compact_literature_metadata("europe-pmc", item) if compact else item
         records.append(_record(
             "europe-pmc",
             identifier,
             title,
             url,
-            item,
+            structured,
             abstract=abstract or None,
             authors=[name.strip() for name in _clean(item.get("authorString"), 4_000).split(",") if name.strip()],
             role="primary-literature",
             scope="abstract" if abstract else "metadata",
-            year=_clean(item.get("firstPublicationDate"), 40)[:4] or None,
+            year=year_raw[:4] or None,
         ))
-    return _result("europe-pmc", "search", records)
+    raw_hit_count = payload.get("hitCount")
+    total = int(raw_hit_count) if isinstance(raw_hit_count, int) or str(raw_hit_count).isdigit() else None
+    returned = len(records)
+    next_offset = bounded_offset + returned
+    has_more = total is not None and returned > 0 and next_offset < total
+    return _result("europe-pmc", "search", records, data={
+        "hasMore": has_more,
+        "nextOffset": next_offset if has_more else None,
+        "offset": bounded_offset,
+        "query": single_query,
+        "returned": returned,
+        **({"total": total} if total is not None else {}),
+    })
 
 
 async def _pmc_pdf_candidate(source: str, identifier: str) -> dict[str, Any]:
@@ -560,10 +816,11 @@ async def _pmc_pdf_candidate(source: str, identifier: str) -> dict[str, Any]:
 
 
 @SERVER.tool()
-async def arxiv_search(query: str, limit: int = 5, offset: int = 0,
-                       from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
-    """Search arXiv metadata and abstracts, optionally inside a submission window."""
-    return await _arxiv_search(query, limit, offset, from_date, to_date)
+async def arxiv_search(query: str | None = None, limit: int = 5, offset: int = 0,
+                       from_date: str | None = None, to_date: str | None = None,
+                       queries: list[str] | None = None, detail: str = "full") -> dict[str, Any]:
+    """Search arXiv metadata and abstracts, supporting batch queries and compact shortlists."""
+    return await _arxiv_search(query, limit, offset, from_date, to_date, queries=queries, detail=detail)
 
 
 @SERVER.tool()
@@ -593,10 +850,11 @@ async def arxiv_prepare_paper_download(identifier: str) -> dict[str, Any]:
 
 
 @SERVER.tool()
-async def pubmed_search(query: str, limit: int = 5,
-                        from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
-    """Search PubMed metadata, optionally inside a publication window."""
-    return await _pubmed_search(query, limit, from_date, to_date)
+async def pubmed_search(query: str | None = None, limit: int = 5, offset: int = 0,
+                        from_date: str | None = None, to_date: str | None = None,
+                        queries: list[str] | None = None, detail: str = "full") -> dict[str, Any]:
+    """Search PubMed metadata, supporting batch queries, pagination, and compact shortlists."""
+    return await _pubmed_search(query, limit, from_date, to_date, offset=offset, queries=queries, detail=detail)
 
 
 @SERVER.tool()
@@ -608,10 +866,11 @@ async def pubmed_prepare_paper_download(identifier: str) -> dict[str, Any]:
 
 
 @SERVER.tool(name="europe-pmc_search")
-async def europe_pmc_search(query: str, limit: int = 5,
-                            from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
-    """Search Europe PMC metadata and abstracts, optionally inside a first-publication window."""
-    return await _europe_pmc_search(query, limit, from_date, to_date)
+async def europe_pmc_search(query: str | None = None, limit: int = 5, offset: int = 0,
+                            from_date: str | None = None, to_date: str | None = None,
+                            queries: list[str] | None = None, detail: str = "full") -> dict[str, Any]:
+    """Search Europe PMC metadata and abstracts, supporting batch queries, pagination, and compact shortlists."""
+    return await _europe_pmc_search(query, limit, from_date, to_date, offset=offset, queries=queries, detail=detail)
 
 
 @SERVER.tool(name="europe-pmc_prepare_paper_download")

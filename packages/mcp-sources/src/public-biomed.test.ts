@@ -192,8 +192,17 @@ test("every literature search declares the retrieval window it can pass on (#189
       assert.ok(field in properties, `${sourceId} search must declare ${field}`);
       assert.equal(properties[field]!.pattern, "^\\d{4}-\\d{2}-\\d{2}$", `${sourceId}.${field} is an ISO date`);
     }
-    // Optional: a bare cutoff is `to_date` alone.
-    assert.deepEqual((search.inputSchema as { required?: string[] }).required, ["query"],
-      `${sourceId} keeps only query required`);
+    // Optional: a bare cutoff is `to_date` alone, and either `query` or `queries` is accepted.
+    assert.deepEqual((search.inputSchema as { required?: string[] }).required, [],
+      `${sourceId} allows either query or queries without requiring date bounds`);
+    assert.equal(source.validateInput("search", { query: "BRCA1" }).valid, true, `${sourceId} accepts single query`);
+    assert.equal(source.validateInput("search", { queries: ["BRCA1", "TP53"], detail: "compact", offset: 5 }).valid, true,
+      `${sourceId} accepts batch queries with compact detail and offset`);
+    assert.equal(source.validateInput("search", {}).valid, false, `${sourceId} rejects missing query and queries`);
+    assert.equal(source.validateInput("search", { query: "BRCA1", queries: ["TP53"] }).valid, false,
+      `${sourceId} rejects mutually exclusive query and queries`);
+    assert.equal(source.validateInput("search", { queries: [] }).valid, false, `${sourceId} rejects empty queries`);
+    assert.equal(source.validateInput("search", { queries: Array.from({ length: 9 }, (_, i) => `q${i}`) }).valid, false,
+      `${sourceId} caps batch queries at 8`);
   }
 });

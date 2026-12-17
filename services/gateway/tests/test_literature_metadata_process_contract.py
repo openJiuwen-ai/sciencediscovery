@@ -412,3 +412,27 @@ class PreprintMetadataProcessTest(unittest.IsolatedAsyncioTestCase):
             failure = await invoke(client, "biorxiv_prepare_paper_download", {"doi": doi}, error=True)
             self.assertIn(f"biorxiv did not return a record for {doi}", failure)
             self.assertEqual([path for path, _, _ in calls], [f"/preprints/biorxiv/doi/{doi}"])
+
+    async def test_europe_pmc_batch_queries_with_compact_detail_and_offset(self):
+        row_a = {"pmcid": "PMC101", "id": "101", "source": "PMC", "title": "Study A",
+                 "authorString": "A. One", "pubYear": "2024", "journalTitle": "J A",
+                 "abstractText": "Abstract A"}
+        row_b = {"pmcid": "PMC102", "id": "102", "source": "PMC", "title": "Study B",
+                 "authorString": "B. Two", "pubYear": "2025", "journalTitle": "J B",
+                 "abstractText": "Abstract B"}
+        async with literature(
+            response_json({"hitCount": 10, "resultList": {"result": [row_a]}}),
+            response_json({"hitCount": 10, "resultList": {"result": [row_b]}}),
+        ) as (client, _, calls):
+            result = await invoke(client, "europe-pmc_search", {
+                "queries": ["brca1", "tp53"],
+                "limit": 1,
+                "offset": 1,
+                "detail": "compact",
+            })
+            self.assertTrue(result["data"]["batch"])
+            self.assertEqual(result["data"]["detail"], "compact")
+            self.assertEqual([g["query"] for g in result["data"]["groups"]], ["brca1", "tp53"])
+            self.assertEqual(len(result["records"]), 2)
+            self.assertTrue(all("abstract" not in r for r in result["records"]))
+            self.assertTrue(all(params["resultType"] == ["lite"] and params["page"] == ["2"] for _, params, _ in calls))
