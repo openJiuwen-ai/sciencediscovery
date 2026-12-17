@@ -14,7 +14,11 @@ for (const language of ["zh-CN", "en"]) {
     // App imports CSS through unrelated artifact views, so this runs in its own
     // process for the same reason app-model-setup-render does.
     const { stdout } = await run(process.execPath, [
-      "--import", "tsx", fileURLToPath(new URL("./support/idea-open-session-footer-render.ts", import.meta.url)), language,
+      // The harness mounts App; its views import CSS and illustrations, so the
+      // child needs the same asset loader the suite itself registers (#2409 F8).
+      "--import", "tsx",
+      "--import", fileURLToPath(new URL("./support/css-preload.mjs", import.meta.url)),
+      fileURLToPath(new URL("./support/idea-open-session-footer-render.ts", import.meta.url)), language,
     ], {
       cwd: fileURLToPath(new URL("../../../", import.meta.url)),
       // Cold loading the App's TSX module graph can exceed 30 seconds on a WSL-mounted checkout.
