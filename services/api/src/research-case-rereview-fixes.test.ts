@@ -232,7 +232,8 @@ test("a rebuild that finds no cases clears the scope instead of keeping stale en
     const session = await store.createSession(project.id, "s", {}, {}, { allowUnconfiguredModel: true });
     const index = new CaseIndexService(new FileCaseIndex(context.root));
     const scopeId = `project:${project.id}`;
-    await index.index([{ scopeId, caseId: "stale", evidenceSignature: "s", text: "旧条目" }]);
+    // Pre-seed a stale entry as a completed build would leave it.
+    await index.rebuild([{ scopeId, caseId: "stale", evidenceSignature: "s", text: "旧条目" }]);
     assert.equal((await index.scopeStatus(scopeId)).counts.ready, 1);
 
     // No case in this scope resolves, so the rebuild's answer is "nothing".
