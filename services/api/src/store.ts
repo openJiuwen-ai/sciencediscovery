@@ -19,7 +19,7 @@ import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import type { ConfigurationLiveActivation, ConfigurationSnapshot } from "./configuration/types.js";
 import { normalizeSpecialistAllowedTools, normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
 import type { ConfigurationScope, ConfigurationValues as ScopedConfigurationValues } from "@sciencediscovery/schema";
-import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, normalizePermissionDescription, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, neverAutoApproves, normalizePermissionDescription, refusesMatchingGrant, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AUTO_APPROVAL_GRANT_CANNOT_ANSWER, decideAutoApproval, ExecutionBlocks, type AutoApprovalPlatform } from "@sciencediscovery/governance";
 import { createHash, randomUUID } from "node:crypto";
@@ -8237,7 +8237,13 @@ export class SessionStore {
     const resource = resourceValue.trim().slice(0, 500);
     const summary = action === "direct_code" ? summaryValue.trim() : summaryValue.trim().replace(/\s+/g, " ").slice(0, action === "sandbox_network" ? 6000 : 500);
     if (!resource || !summary) throw new Error("Permission resource and summary are required");
-    if (!context.executionId) {
+    if (!context.executionId && !refusesMatchingGrant(action)) {
+      // Reusing a card answered before the run started is for requests whose
+      // answer can be spent on the next call. A directory grant cannot: it is
+      // bound to the paths its card named and to a one-use ticket, so a second
+      // call would inherit an authorization for a path list nobody re-approved.
+      // The directory flow passes an executionId anyway; this is the belt to
+      // that brace, not the whole defence.
       const approvedPreflight = this.catalog.permissionRequests.findLast((request) =>
         request.sessionId === session.id
         && request.action === action
@@ -8258,7 +8264,10 @@ export class SessionStore {
     }
     // Always Allow means what it says: a command that runs on the host is
     // authorized here like any other action instead of asking forever (#2136).
-    if (session.approvalMode === "always_allow") {
+    // A host-directory grant exposes host data to a model-driven caller, so it
+    // stays card-only: always a card, never auto-approved. (#2136 removed the
+    // earlier direct_code exemption; directory is the only remaining one.)
+    if (session.approvalMode === "always_allow" && !neverAutoApproves(action)) {
       const authorization = this.createPermissionAuthorization({
         action,
         ...context,
@@ -8271,6 +8280,12 @@ export class SessionStore {
       await this.appendPermissionAuthorizations([authorization]);
       return { allowed: true, authorization: structuredClone(authorization) };
     }
+    // A directory grant ignores every standing grant, including a one-use one.
+    // Each authorization is bound to the paths its card named, so a grant —
+    // from a stale client that still offered "allow matching", or from an
+    // older catalog — must not stand in for the user's decision now. Its
+    // one-use flow is the consent ticket, not a grant. `direct_code` keeps
+    // honouring its grants: that is the existing product behaviour.
     const matcherResource = permissionMatcherResource(action, resource);
     // The Auto preset decides before any grant: a read-only action is allowed
     // with an audit record, an uncertain one falls through to the usual grant
@@ -8312,7 +8327,13 @@ export class SessionStore {
     // A grant answers the class of operation the reader approved, not the
     // concrete target. A high-risk command and every target/path decision Auto
     // could not prove safe must ask again even when a grant exists.
-    const grant = autoDecision && AUTO_APPROVAL_GRANT_CANNOT_ANSWER.has(autoDecision.rule)
+    // A directory grant ignores every standing grant and every one-use grant:
+    // refusesMatchingGrant(action) short-circuits the lookup before the Auto
+    // rule below is consulted, so a blanket mode, a stale grant or a one-use
+    // grant left in an older catalog can never stand in for the card.
+    const grant = refusesMatchingGrant(action)
+      ? undefined
+      : autoDecision && AUTO_APPROVAL_GRANT_CANNOT_ANSWER.has(autoDecision.rule)
       ? undefined
       : standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
       && matchesResource(candidate.resource)
@@ -8395,6 +8416,17 @@ export class SessionStore {
       const allowed = decision !== "deny";
       let grant: PermissionGrant | undefined;
       if (decision === "allow_matching") {
+        // A matching grant is a blanket approval. `directory` cannot have one:
+        // every directory authorization is bound to the exact paths in its card
+        // and to a one-use ticket, so a standing grant would answer "which
+        // paths" for requests the user never saw a card for. The UI hides the
+        // answer, but the HTTP endpoint accepts it from any client, so the
+        // refusal belongs here rather than in a renderer. `direct_code` keeps
+        // the button: pressing it is a real decision, and that is the existing
+        // product behaviour.
+        if (refusesMatchingGrant(request.action)) {
+          throw new Error(`A ${request.action} permission cannot be allowed for matching requests; use allow_once or deny`);
+        }
         grant = {
           action: request.action,
           createdAt: decidedAt,
@@ -8555,7 +8587,7 @@ export class SessionStore {
       // guessing on the reader's behalf. Only Always Allow settles them all.
       const resolvedPendingRequests = approvalMode === "always_allow"
         ? this.catalog.permissionRequests.filter((request) =>
-            request.sessionId === session.id && request.state === "pending")
+            request.sessionId === session.id && request.state === "pending" && !neverAutoApproves(request.action))
         : [];
       const authorizations = resolvedPendingRequests.map((request) => {
         request.decidedAt = permissionEpoch.createdAt;

@@ -33,12 +33,15 @@ import {
   DEFAULT_MAX_OUTPUT_BYTES,
   DEFAULT_MAX_WORKSPACE_BYTES,
   assertSandboxWorkspaceLinks,
+  assertSingleWorkspaceMount,
   RESOURCE_LIMIT_MODE,
   RUNNER_VERSION,
   environmentPrefixBindArguments,
   executorSandboxKind,
   executionTimeoutMs,
   hostInterpreterMaskArguments,
+  directoryMountsKeyOf,
+  resolveDirectoryMounts,
   resolveHostRuntimeSupport,
   prepareSandboxEgress,
   prepareSandboxLaunch,
@@ -63,6 +66,7 @@ import {
   workspaceUsageBytes,
   type SandboxLaunch,
   type SandboxSkillRoots,
+  type ValidatedDirectoryMount,
 } from "./executor.js";
 import { agentExecutionKey, KeyedTaskQueue } from "./agent-execution.js";
 import type { SessionEnvProfile } from "./session-env-profile.js";
@@ -140,6 +144,8 @@ class ManagedKernel {
     readonly workspaceRoot: string,
     readonly readOnlyWorkspaceRoot: string | undefined,
     readonly skillPackagesRoot: string | undefined,
+    /** D1: joined read-only host-directory mounts this kernel was started with. */
+    readonly directoryMountsKey: string,
     private idleTimeoutMs: number,
     private readonly onIdle: (kernel: ManagedKernel) => void,
     private readonly onUnexpectedExit: (kernel: ManagedKernel, reason: string) => void,
@@ -352,11 +358,14 @@ export class KernelManager {
       throw new Error("Persistent kernels are not allowed for once-scoped execute grants");
     }
     const networkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
-    if (request.permissionEpoch.mounts.length !== 1
-      || request.permissionEpoch.mounts[0]?.source !== "workspace"
-      || request.permissionEpoch.mounts[0]?.mode !== "read-write") {
-      throw new Error("Persistent kernels accept exactly one read-write workspace mount");
+    assertSingleWorkspaceMount(request.permissionEpoch, "Persistent kernels");
+    if (request.directoryMounts?.length) {
+      throw new Error("One-use directory authorizations are not supported on persistent kernels; pass the mounts via the Permission Epoch or use ephemeral mode");
     }
+    // D1: a persistent kernel is a resident sandbox; its mount set is fixed
+    // at start, from the epoch snapshot only.
+    const directoryMounts = await resolveDirectoryMounts(this.config.dataDir, request);
+    const directoryMountsKey = directoryMountsKeyOf(directoryMounts);
     const workspaceRoot = await validatedWorkspace(this.config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(this.config, request));
     const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
       ? await validatedWorkspace(this.config.dataDir, request.readOnlyWorkspaceRoot, authorizedWorkspaceRoots(this.config, request))
@@ -416,11 +425,13 @@ export class KernelManager {
         readOnlyWorkspaceRoot,
         skillRoots,
         networkAccess,
+        directoryMounts,
       );
       this.kernels.set(key, kernel);
     } else if (kernel.workspaceRoot !== workspaceRoot
       || kernel.readOnlyWorkspaceRoot !== readOnlyWorkspaceRoot
-      || kernel.skillPackagesRoot !== skillRoots?.packagesRoot) {
+      || kernel.skillPackagesRoot !== skillRoots?.packagesRoot
+      || kernel.directoryMountsKey !== directoryMountsKey) {
       throw new Error("Persistent kernel Session-Agent identity cannot be reused with different workspace mounts");
     }
 
@@ -557,6 +568,7 @@ export class KernelManager {
     readOnlyWorkspaceRoot: string | undefined,
     skillRoots: SandboxSkillRoots | undefined,
     networkAccess: SandboxNetworkAccess,
+    directoryMounts: ValidatedDirectoryMount[],
   ): Promise<ManagedKernel> {
     const id = `kernel-${randomUUID()}`;
     const linuxInterpreter = `/opt/science-env/bin/${language === "python" ? "python" : "R"}`;
@@ -578,6 +590,7 @@ export class KernelManager {
     }
     const launch = await prepareSandboxLaunch(this.config, {
       chdir: await resolveProfileChdir(envProfile, workspaceBinds, workspaceRoot, readOnlyWorkspaceRoot),
+      directoryBinds: directoryMounts,
       egress: await prepareSandboxEgress(this.config.dataDir, networkAccess, this.gateways, sandbox, request.sandboxEgressProxy),
       environmentBinds: environmentPrefixBindArguments(prefixPath),
       environmentPaths: [prefixPath],
@@ -640,6 +653,7 @@ export class KernelManager {
       workspaceRoot,
       readOnlyWorkspaceRoot,
       skillRoots?.packagesRoot,
+      directoryMountsKeyOf(directoryMounts),
       idleTimeoutMs,
       (kernel) => {
         const reason = `Persistent kernel idle timeout after ${kernel.configuredIdleTimeoutMs} ms`;

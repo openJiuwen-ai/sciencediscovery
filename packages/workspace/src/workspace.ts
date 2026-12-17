@@ -132,6 +132,26 @@ const SUBAGENT_RESULT_TEXT_LIMIT = 20_000;
 
 const SANDBOX_NETWORK_PURPOSE_ERROR = /network purpose must be 1[–-]100 characters/i;
 const SANDBOX_NETWORK_AUTHORIZATION_ERROR = /(?:unknown|consumed|foreign).*sandbox network authorization|sandbox network authorization.*(?:unknown|consumed|foreign)/i;
+const DIRECTORY_PURPOSE_ERROR = /directory purpose must be 1[–-]100 characters/i;
+const DIRECTORY_AUTHORIZATION_ERROR = /(?:unknown|consumed|foreign).*directory authorization|directory authorization.*(?:unknown|consumed|foreign)|directory grant was revoked/i;
+
+function directoryArgumentRecovery(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (DIRECTORY_PURPOSE_ERROR.test(message)) {
+    return invalidToolArguments(
+      "Invalid request_directory_access arguments: purpose must be a short reason from 1 to 100 characters. "
+      + "Shorten the purpose and issue a new request; do not reuse the failed call.",
+    );
+  }
+  if (DIRECTORY_AUTHORIZATION_ERROR.test(message)) {
+    return invalidToolArguments(
+      "The directory authorization is unknown, consumed, revoked, or belongs to another run. "
+      + "Discard the old directory_authorization_id, call request_directory_access again for the complete path set, "
+      + "then use the new token in one new run_shell call.",
+    );
+  }
+  return undefined;
+}
 
 function sandboxNetworkArgumentRecovery(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
@@ -531,6 +551,10 @@ export interface WorkspaceToolOptions {
   sandboxNetwork?: {
     request(input: { hosts: string[]; purpose: string; runnerId?: string }, signal?: AbortSignal, toolCallId?: string): Promise<import("@sciencediscovery/schema").SandboxNetworkPermissionResult>;
   };
+  /** D1: in-conversation read-only host-directory authorization. */
+  directoryAccess?: {
+    request(input: { paths: string[]; purpose: string; runnerId?: string }, signal?: AbortSignal, toolCallId?: string): Promise<import("@sciencediscovery/schema").DirectoryAccessPermissionResult>;
+  };
 
   directExecution?: {
     request(input: { operationId?: string; runnerId?: string; command: string; cwd: string }, signal?: AbortSignal, toolCallId?: string): Promise<unknown>;
@@ -546,7 +570,7 @@ export interface WorkspaceToolOptions {
     cancel(id: string): unknown;
   };
   shellExecutions?: {
-    start(code: string, input: { background?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
+    start(code: string, input: { background?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     wait(id: string, waitMs: number, signal?: AbortSignal): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     list(): import("@sciencediscovery/schema").AgentShellExecution[];
     get(id: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
@@ -594,7 +618,7 @@ export interface WorkspaceToolOptions {
     signal?: AbortSignal,
     toolCallId?: string,
     machine?: string,
-    environment?: { environmentId?: string; cwd?: string; networkAuthorizationId?: string },
+    environment?: { environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string },
   ) => Promise<ShellExecutionResult>;
   executeScientific?: (
     language: ScientificLanguage,
@@ -2223,6 +2247,28 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     };
     tools.push(request);
   }
+  if (options.directoryAccess) {
+    const parameters = Type.Object({
+      paths: Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), { minItems: 1, maxItems: 8, description: "Absolute host directory paths to mount read-only, exactly as the user named them." }),
+      purpose: Type.String({ minLength: 1, maxLength: 100, description: "Short reason for access, 1-100 characters; do not include a long analysis plan." }),
+      ...machineParameter,
+    });
+    const requestDirectory: AgentTool<typeof parameters> = {
+      name: "request_directory_access", label: "Request read-only host directory access", parameters,
+      description: "When the user names a host file or directory outside the sandbox workspace (for example an absolute path like /data/reports) and reading it inside the sandbox would fail with ENOENT, request to mount those host directories read-only. Pass the exact absolute paths the user named, and a short purpose. Pauses on an in-conversation permission card; the user approves read-only access or denies it. Approval NEVER executes code and never grants writes: files under the paths are readable, not writable. Returns a one-use directory authorization for run_shell on the same Runner, Agent and run; pass directory_authorization_id in a NEW run_shell call. Denied or consumed means the paths stay invisible to the sandbox: report the reads as blocked, do not claim their content. Persistent sessions do not accept one-use directory tokens; use an ephemeral run_shell. Do not batch this request with dependent execution.",
+      execute: async (id, params, signal) => {
+        try {
+          const value = await options.directoryAccess!.request({ paths: params.paths, purpose: params.purpose, runnerId: params.runner_id }, signal, id);
+          return { isError: value.state === "blocked", content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+        } catch (error) {
+          const recovery = directoryArgumentRecovery(error);
+          if (recovery) return recovery;
+          throw error;
+        }
+      },
+    };
+    tools.push(requestDirectory);
+  }
   if (options.directExecution) {
     const consentParameters = Type.Object({ operation_id: Type.Optional(Type.String()), runner_id: Type.Optional(runnerIdParameter), command: Type.String({ minLength: 1, maxLength: 20000 }), cwd: Type.String() });
     const consent: AgentTool<typeof consentParameters> = {
@@ -2274,6 +2320,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         attemptToken: Type.String({ pattern: "^[A-Za-z0-9_:.-]{1,160}$" }),
       }, { description: "Explicit NEW continuation attempt from execution_status evidence. Same token/request returns the existing attempt, including unknown; change token only for an intentional new attempt. Runner rechecks all prerequisites; ordinary permissions still apply." })),
       network_authorization_id: Type.Optional(Type.String({ description: "One-use token returned by request_sandbox_network for this Runner, Agent and run. Use it exactly once in a new execution; never reuse a consumed, failed, or older-run token." })),
+      directory_authorization_id: Type.Optional(Type.String({ description: "One-use token returned by request_directory_access for this Runner, Agent and run. Use it exactly once in a new run_shell call to mount the approved host directories read-only; never reuse a consumed, failed, or older-run token, and never combine it with network_authorization_id in the same call." })),
       background: Type.Optional(Type.Boolean({ description: "Return after acceptance without waiting (unless wait_ms > 0 is also given). Only use when you have independent non-shell work (e.g. subagent tasks or file reads) to run concurrently; workspace run_shell calls serialize on one write lock." })),
       wait_ms: Type.Optional(Type.Union([Type.Integer(), Type.String({ maxLength: 32 })], {
         description: `Wait budget (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS} ms in foreground, max ${MAX_SHELL_FOREGROUND_WAIT_MS} ms), not a process timeout. Accepts an integer or a numeric string (for example "30000") within 0..${MAX_SHELL_FOREGROUND_WAIT_MS}; anything outside that range is rejected before dispatch with the field, the received value and the 0..${MAX_SHELL_FOREGROUND_WAIT_MS} bound.`,
@@ -2359,7 +2406,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             background: params.background ?? false,
             ...(params.recovery_metadata_path ? { recoveryMetadataPath: params.recovery_metadata_path } : {}),
             ...(params.recovery_context ? { recoveryContext: params.recovery_context as import("@sciencediscovery/schema").RecoveryContext } : {}),
-            environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}),
+            environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}),
           }, signal, toolCallId, params.runner_id);
           const explicitWaitMs = waitMs !== undefined ? Math.max(0, waitMs) : undefined;
           // `background: true` returns on acceptance, except when the caller also
@@ -2403,7 +2450,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         }
         if (params.background || params.wait_ms !== undefined || params.recovery_context || params.recovery_metadata_path) throw new Error("Managed Shell Execution is unavailable on this runtime");
         const result = await options.executeShell!(code, "ephemeral", signal, toolCallId, params.runner_id, {
-          environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}),
+          environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}),
         });
         // The command ran and returned; its exit code is the command's verdict.
         const modelView = shellExecutionModelView({ id: result.executionId, result, state: "completed" });

@@ -50,6 +50,33 @@ the sources, `node --import tsx --test "src/**/*.test.ts"`, and the quotes have
 to stay — Node's test runner does that matching itself, and a pattern the shell
 ate would leave the command passing with nothing run.
 
+### The runner D1 mount suite needs a scratch root outside the guard trees
+
+`services/runner/src/directory-mounts.test.ts` passes every fixture it creates
+through the same guards that validate a real host-directory grant, so the
+directory its fixtures live in must be outside the denied roots (`/etc`,
+`/var`, `/usr`, ...), the sandbox-reserved paths (`/tmp`, `/workspace`, ...)
+and the account home running the tests. On a stock Linux dev box all of
+`/tmp`, `$HOME` and often nothing else is writable, which is why the suite
+picks a root the same way CI does and fails with one actionable message when
+no candidate passes:
+
+```bash
+sudo mkdir -p /srv/sd-test-mounts && sudo chown "$(id -un):$(id -gn)" /srv/sd-test-mounts
+pnpm --filter @sciencediscovery/runner test
+```
+
+Or point `SD_TEST_MOUNT_ROOT` at any writable directory outside those trees
+(the variable is validated the same way — a value inside a guard tree is
+refused with the same message, never silently accepted).
+
+In CI, the UT job picks that root in the same order: `/srv/sd-test-mounts`
+when it is already writable or passwordless `sudo` can create it (GitHub-hosted
+runners and root containers), otherwise `${SD_CI_CACHE_DIR:-/ci-cache}/sd-test-mounts`
+on self-hosted runners, which grant no `sudo` and keep `/srv` root-owned. The
+step exports the chosen path as `SD_TEST_MOUNT_ROOT` and fails if neither is
+writable, so the suite never runs without a valid root.
+
 ## Agent-loop smoke tests
 
 Targeted adapter/integration smokes, not wired into `pnpm smoke`; run from the

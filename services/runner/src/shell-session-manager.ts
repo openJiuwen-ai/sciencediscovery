@@ -33,10 +33,13 @@ import {
   DEFAULT_MAX_OUTPUT_BYTES,
   DEFAULT_MAX_WORKSPACE_BYTES,
   assertSandboxWorkspaceLinks,
+  assertSingleWorkspaceMount,
   RESOURCE_LIMIT_MODE,
   RUNNER_VERSION,
   executorSandboxKind,
   executionTimeoutMs,
+  directoryMountsKeyOf,
+  resolveDirectoryMounts,
   resolveHostRuntimeSupport,
   prepareSandboxEgress,
   prepareSandboxLaunch,
@@ -59,6 +62,7 @@ import {
   workspaceUsageBytes,
   type SandboxLaunch,
   type SandboxSkillRoots,
+  type ValidatedDirectoryMount,
 } from "./executor.js";
 import { agentExecutionKey, KeyedTaskQueue } from "./agent-execution.js";
 import { SessionEnvProfileStore } from "./session-env-profile.js";
@@ -162,6 +166,8 @@ class ManagedShellSession {
     readonly skillPackagesRoot: string | undefined,
     /** The GitHub read token this shell was launched with, if any. */
     readonly githubReadToken: string | undefined,
+    /** D1: joined read-only host-directory mounts this session was started with. */
+    readonly directoryMountsKey: string,
     private idleTimeoutMs: number,
     /** Invoked exactly once, on every stop path (idle, teardown, exit, error). */
     private readonly onStopped: (shellSession: ManagedShellSession, reason: string) => void,
@@ -418,11 +424,7 @@ export class ShellSessionManager {
       throw new Error("Persistent shell sessions are not allowed for once-scoped execute grants");
     }
     const networkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
-    if (request.permissionEpoch.mounts.length !== 1
-      || request.permissionEpoch.mounts[0]?.source !== "workspace"
-      || request.permissionEpoch.mounts[0]?.mode !== "read-write") {
-      throw new Error("Persistent shell sessions accept exactly one read-write workspace mount");
-    }
+    assertSingleWorkspaceMount(request.permissionEpoch, "Persistent shell sessions");
     const workspaceRoot = await validatedWorkspace(this.config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(this.config, request));
     const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
       ? await validatedWorkspace(this.config.dataDir, request.readOnlyWorkspaceRoot, authorizedWorkspaceRoots(this.config, request))
@@ -486,12 +488,21 @@ export class ShellSessionManager {
       this.profiles.clear(sessionId, request.agentId, request.permissionEpoch.id);
       shellSession = undefined;
     }
+    if (request.directoryMounts?.length) {
+      throw new Error("One-use directory authorizations are not supported on persistent shell sessions; pass the mounts via the Permission Epoch or use ephemeral mode");
+    }
+    // D1: a persistent session is a resident sandbox; its mount set is fixed
+    // at start. The epoch snapshot is the standing authorization, so resolve
+    // it here once — a re-used session must see exactly the same set.
+    const directoryMounts = await resolveDirectoryMounts(this.config.dataDir, request);
+    const directoryMountsKey = directoryMountsKeyOf(directoryMounts);
     if (!shellSession) {
-      shellSession = await this.startSession(request, key, workspaceRoot, readOnlyWorkspaceRoot, skillRoots, networkAccess);
+      shellSession = await this.startSession(request, key, workspaceRoot, readOnlyWorkspaceRoot, skillRoots, networkAccess, directoryMounts);
       this.sessions.set(key, shellSession);
     } else if (shellSession.workspaceRoot !== workspaceRoot
       || shellSession.readOnlyWorkspaceRoot !== readOnlyWorkspaceRoot
-      || shellSession.skillPackagesRoot !== skillRoots?.packagesRoot) {
+      || shellSession.skillPackagesRoot !== skillRoots?.packagesRoot
+      || shellSession.directoryMountsKey !== directoryMountsKey) {
       throw new Error("Persistent shell Session-Agent identity cannot be reused with different workspace mounts");
     }
     // Snapshot before evaluating: a loss caused by THIS evaluation (e.g. user
@@ -622,6 +633,7 @@ export class ShellSessionManager {
     readOnlyWorkspaceRoot: string | undefined,
     skillRoots: SandboxSkillRoots | undefined,
     networkAccess: SandboxNetworkAccess,
+    directoryMounts: ValidatedDirectoryMount[],
   ): Promise<ManagedShellSession> {
     const id = `shell-${randomUUID()}`;
     const workspaceBinds = workspaceBindArguments(workspaceRoot, readOnlyWorkspaceRoot);
@@ -636,6 +648,7 @@ export class ShellSessionManager {
     }
     const launch = await prepareSandboxLaunch(this.config, {
       chdir: workspaceBinds.chdir,
+      directoryBinds: directoryMounts,
       egress: await prepareSandboxEgress(this.config.dataDir, networkAccess, this.gateways, sandbox, request.sandboxEgressProxy),
       environmentBinds: [],
       environmentPaths: [],
@@ -689,6 +702,7 @@ export class ShellSessionManager {
       readOnlyWorkspaceRoot,
       skillRoots?.packagesRoot,
       request.githubReadToken,
+      directoryMountsKeyOf(directoryMounts),
       idleTimeoutMs,
       (shellSession, reason) => {
         if (this.sessions.get(key) === shellSession) this.sessions.delete(key);
