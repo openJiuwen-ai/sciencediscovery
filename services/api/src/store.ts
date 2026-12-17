@@ -32,6 +32,7 @@ import { installedPlugins } from "./plugins/catalog.js";
 import { PluginControl } from "./plugins/control.js";
 import { canonicalize, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace } from "@sciencediscovery/cas";
 import { dirname, relative, resolve } from "node:path";
+import { notifyCaseSetChanged, type CaseSetChange } from "./research-scope-life.js";
 import { DatabaseSync } from "node:sqlite";
 import { AgentNotifications } from "./agent-notifications.js";
 import { ShellExecutions } from "./shell-executions.js";
@@ -5783,8 +5784,52 @@ export class SessionStore {
     const now = new Date().toISOString();
     artifact.deletedAt = now;
     artifact.updatedAt = now;
+    const changes = this.#caseSetChanges(artifact);
     await this.saveCatalog();
+    // One case leaving, or evidence a case cites, is not a scope retiring. The
+    // indexes drop that case and advance the content revision so a scan that
+    // already read the old set cannot write it back.
+    await notifyCaseSetChanged(this.dataDir, changes);
     return structuredClone(artifact);
+  }
+
+  /**
+   * Scopes whose derived case index must notice this artifact is gone.
+   *
+   * Deleting the case names its ids, so only those entries are removed. Deleting
+   * evidence a case cites names the scope and no id: the next scan rereads the
+   * cases and drops whichever citation no longer resolves. Another case in the
+   * same scope stays.
+   */
+  #caseSetChanges(artifact: ScientificArtifact): CaseSetChange[] {
+    const versions = this.catalog.artifactVersions.filter((version) =>
+      version.artifactId === artifact.id && version.projectId === artifact.projectId);
+    const versionIds = new Set(versions.map((version) => version.id));
+    const byScope = new Map<string, Set<string>>();
+    const add = (sessionId: string | undefined, caseIds: readonly string[]) => {
+      if (!sessionId) return;
+      const session = this.getSession(sessionId);
+      if (!session || session.projectId !== artifact.projectId) return;
+      const scopeId = session.researchSnapshot
+        ? `snapshot:${session.researchSnapshot.operationId}`
+        : `project:${session.projectId}`;
+      const ids = byScope.get(scopeId) ?? new Set<string>();
+      for (const caseId of caseIds) ids.add(caseId);
+      byScope.set(scopeId, ids);
+    };
+    if (artifact.originMeta?.kind === "sd-research-case-v1") {
+      add(artifact.createdInSessionId, versions.map((version) => version.content.hash));
+    }
+    for (const version of this.catalog.artifactVersions) {
+      if (version.projectId !== artifact.projectId) continue;
+      if (!version.inputArtifactVersionIds?.some((id) => versionIds.has(id))) continue;
+      const owner = this.catalog.artifacts.find((candidate) =>
+        candidate.id === version.artifactId && candidate.projectId === artifact.projectId);
+      if (!owner || owner.originMeta?.kind !== "sd-research-case-v1") continue;
+      if (owner.deletedAt && owner.id !== artifact.id) continue;
+      add(owner.createdInSessionId, owner.id === artifact.id ? versions.map((item) => item.content.hash) : []);
+    }
+    return [...byScope].map(([scopeId, caseIds]) => ({ scopeId, caseIds: [...caseIds] }));
   }
 
   /**

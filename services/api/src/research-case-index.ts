@@ -27,7 +27,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 import { resolve } from "node:path";
 
 import { apiLog } from "./logging.js";
-import { ScopeLife } from "./research-scope-life.js";
+import { registerCaseClock, ScopeLife } from "./research-scope-life.js";
 
 /** A case index status is per scope and case; see the table in the docs. */
 export type CaseIndexState = "pending" | "building" | "ready" | "failed";
@@ -190,6 +190,7 @@ export class FileCaseIndex implements CaseIndexBackend {
 
   constructor(root: string) {
     this.#root = resolve(root, "case-index");
+    registerCaseClock(this, root, this.#life, (scopeId, caseIds) => this.remove(scopeId, caseIds));
   }
 
   generation(scopeId: string): number {

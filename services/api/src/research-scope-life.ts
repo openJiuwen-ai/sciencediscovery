@@ -1,6 +1,8 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
+import { resolve } from "node:path";
+
 /**
  * Per-index lifetime of one research scope.
  *
@@ -17,8 +19,9 @@
  * dropped, even though the scope itself is still alive.
  *
  * `revision` counts changes to the case set inside a live scope. A new save does
- * not change the generation — the scope is still that scope — so a scan pins the
- * revision it started with and must not publish if a case arrived while it read.
+ * not change the generation — the scope is still that scope — and neither does
+ * deleting one case. A scan pins the revision it started with and must not
+ * publish if a case arrived or disappeared while it read.
  */
 
 export class ScopeLife {
@@ -37,15 +40,21 @@ export class ScopeLife {
   }
 
   /**
-   * A case was saved into this scope.
+   * The case set changed: a case was saved, or one case (or its evidence) left.
    *
-   * Called by the save, not by a scan. The scan's captured revision then no
-   * longer matches, and its full replace is discarded.
+   * Called by that change, not by a scan. The scan's captured revision then no
+   * longer matches, and its full replace is discarded. Deleting one case does
+   * not retire the scope.
    */
   touch(scopeId: string): number {
     const next = this.revision(scopeId) + 1;
     this.#revision.set(scopeId, next);
     return next;
+  }
+
+  /** One case is no longer valid. Other cases in the scope stay accepted. */
+  unaccept(scopeId: string, caseId: string): void {
+    this.#accepted.get(scopeId)?.delete(caseId);
   }
 
   /** True when `generation` is the live one and the scope has not been retired. */
@@ -125,4 +134,64 @@ export class ScopeLife {
     if (!accepted) return true;
     return accepted.has(caseId);
   }
+}
+
+/** One scope whose case set changed. `caseIds` empty means "reread; do not drop a named case". */
+export type CaseSetChange = { scopeId: string; caseIds: readonly string[] };
+
+export type CaseClock = {
+  directory: string;
+  life: ScopeLife;
+  forget(scopeId: string, caseIds: readonly string[]): Promise<void>;
+};
+
+const caseClocks = new Set<WeakRef<CaseClock>>();
+/** Strong ref from the index instance to its clock, so the weak set above stays populated. */
+const heldClocks = new WeakMap<object, CaseClock>();
+const caseSetListeners = new Set<(changes: readonly CaseSetChange[]) => void>();
+
+/**
+ * Register `owner`'s clock. The owner is the index; while it is alive, so is the clock.
+ *
+ * The notification set only keeps a weak reference, so a test's index can be
+ * collected with its data directory. A notification is matched on that directory:
+ * two tests can both use `project:p1` against different directories.
+ */
+export function registerCaseClock(owner: object, directory: string, life: ScopeLife,
+  forget: CaseClock["forget"]): void {
+  const clock: CaseClock = { directory: resolve(directory), life, forget };
+  heldClocks.set(owner, clock);
+  caseClocks.add(new WeakRef(clock));
+}
+
+export function onCaseSetChanged(listener: (changes: readonly CaseSetChange[]) => void): () => void {
+  caseSetListeners.add(listener);
+  return () => caseSetListeners.delete(listener);
+}
+
+/**
+ * A case was removed, or evidence a case cites no longer resolves.
+ *
+ * Every index for this data directory advances the scope's content revision and,
+ * when the case itself is named, drops that one entry. The scope stays open.
+ */
+export async function notifyCaseSetChanged(directory: string, changes: readonly CaseSetChange[]): Promise<void> {
+  if (!changes.length) return;
+  const root = resolve(directory);
+  const tasks: Array<Promise<void>> = [];
+  for (const ref of caseClocks) {
+    const clock = ref.deref();
+    if (!clock) {
+      caseClocks.delete(ref);
+      continue;
+    }
+    if (clock.directory !== root) continue;
+    for (const change of changes) {
+      clock.life.touch(change.scopeId);
+      for (const caseId of change.caseIds) clock.life.unaccept(change.scopeId, caseId);
+      if (change.caseIds.length) tasks.push(clock.forget(change.scopeId, change.caseIds));
+    }
+  }
+  for (const listener of caseSetListeners) listener(changes);
+  await Promise.all(tasks);
 }

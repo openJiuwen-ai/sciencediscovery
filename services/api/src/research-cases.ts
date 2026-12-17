@@ -13,6 +13,7 @@ import type { CaseIndexService } from "./research-case-index.js";
 import type { SemanticRecall } from "./research-case-semantic.js";
 import type { TurnObservations } from "./turn-observations.js";
 import { apiLog } from "./logging.js";
+import { onCaseSetChanged } from "./research-scope-life.js";
 
 export const RESEARCH_CASE_FORMAT = "sd-research-case-v1";
 const field = Type.String({ minLength: 1, maxLength: 500, pattern: "\\S" });
@@ -564,7 +565,7 @@ function snapshotStale(scopeId: string, snapshot: ScopeSnapshot, index?: CaseInd
 
 export async function rebuildResearchCaseIndex(store: SessionStore, cas: CasStore, sessionId: string,
   index?: CaseIndexService, semantic?: SemanticRecall): Promise<{ scopeId?: string; cases: number;
-    incomplete?: number }> {
+    incomplete?: number; stale?: boolean }> {
   const session = store.getSession(sessionId);
   if (!session) throw new SessionStoreHttpError("Session not found", 404);
   const scopeId = researchScopeId(store, sessionId);
@@ -586,8 +587,38 @@ export async function rebuildResearchCaseIndex(store: SessionStore, cas: CasStor
     if (published === "retired") return { scopeId, cases: snapshot.entries.length };
     return { scopeId, cases: snapshot.entries.length };
   }
-  // Still moving. The stale snapshot was not written; a later reconcile reads it.
-  return { scopeId, cases: 0 };
+  // The case set kept moving. This call stops, and a follow-up rebuild runs after
+  // the writes settle. Returning zero cases here is "not finished", not "empty".
+  followRebuild(store, cas, sessionId, index, semantic, scopeId);
+  return { scopeId, cases: 0, stale: true };
+}
+
+const rebuildFollowers = new Set<string>();
+
+/**
+ * Keep rebuilding one scope until a pass sees a stable case set, or the scope is gone.
+ *
+ * The pass that gave up does not wait for this. Callers already returned. A second
+ * give-up joins the follower that is already running instead of starting another.
+ */
+function followRebuild(store: SessionStore, cas: CasStore, sessionId: string, index: CaseIndexService | undefined,
+  semantic: SemanticRecall | undefined, scopeId: string): void {
+  if (rebuildFollowers.has(scopeId)) return;
+  rebuildFollowers.add(scopeId);
+  void (async () => {
+    try {
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const next = await rebuildResearchCaseIndex(store, cas, sessionId, index, semantic);
+        if (!next.stale) return;
+      }
+    } catch (error) {
+      apiLog.warn("research_case_rebuild_followup_failed",
+        { scopeId, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      rebuildFollowers.delete(scopeId);
+    }
+  })();
 }
 
 /**
@@ -858,8 +889,22 @@ export async function indexResearchCaseForVersion(store: SessionStore, cas: CasS
  * One queue per process, drained in order: an embedding service is happier with a
  * steady stream than with a burst, and the order keeps a rebuild's entries together.
  */
-const embeddingQueue: Array<{ semantic: SemanticRecall; scopeId: string; caseId: string; text: string; generation: number }> = [];
+type EmbeddingWork = {
+  semantic: SemanticRecall;
+  scopeId: string;
+  caseId: string;
+  text: string;
+  generation: number;
+  /** Settles when this case's model call finishes, including one joined by a retry. */
+  done: Promise<void>;
+  finish(): void;
+  fail(error: unknown): void;
+};
+
+const embeddingQueue: EmbeddingWork[] = [];
 const embeddingPending = new Set<string>();
+/** The model call already running or queued for one case. A retry awaits this instead of starting another. */
+const embeddingInflight = new Map<string, Promise<void>>();
 /**
  * Scopes that have been retired. A vector write for one of these is refused, not
  * just ignored: the queue may hold work from before the deletion, and letting it
@@ -868,18 +913,49 @@ const embeddingPending = new Set<string>();
 const retiredScopes = new Set<string>();
 let embeddingDraining = false;
 
-function enqueueEmbedding(work: { semantic: SemanticRecall; scopeId: string; caseId: string; text: string; generation: number }): void {
+function enqueueEmbedding(work: { semantic: SemanticRecall; scopeId: string; caseId: string; text: string; generation: number }): Promise<void> {
+  const key = embeddingKey(work.scopeId, work.caseId);
+  const running = embeddingInflight.get(key);
+  if (running) return running;
   // The global set still drops work queued before a deletion. A generation that
   // is current belongs to a save that reopened the scope, and must not be refused
   // just because an older deletion recorded the same scope id.
-  if (!work.semantic.current(work.scopeId, work.generation)) return;
-  if (!work.semantic.allows(work.scopeId, work.generation, work.caseId)) return;
-  const key = `${work.scopeId}\u0000${work.caseId}`;
-  if (embeddingPending.has(key)) return;
+  if (!work.semantic.current(work.scopeId, work.generation)) return Promise.resolve();
+  if (!work.semantic.allows(work.scopeId, work.generation, work.caseId)) return Promise.resolve();
+  let finish!: () => void;
+  let fail!: (error: unknown) => void;
+  const done = new Promise<void>((resolve, reject) => {
+    finish = resolve;
+    fail = reject;
+  });
+  // A background enqueue does not await this. The rejection is still delivered
+  // to a retry that joined the same promise; this handler only keeps it from
+  // surfacing as unhandled when nobody is waiting.
+  done.catch(() => undefined);
+  embeddingInflight.set(key, done);
   embeddingPending.add(key);
-  embeddingQueue.push(work);
+  embeddingQueue.push({ ...work, done, finish, fail });
   void drainEmbeddings();
+  return done;
 }
+
+onCaseSetChanged((changes) => {
+  for (const change of changes) {
+    // A settled reconcile for the old case set must not suppress the next pass.
+    reconcileState.delete(change.scopeId);
+    for (const caseId of change.caseIds) {
+      dropEmbeddingFailure(change.scopeId, caseId);
+      const key = embeddingKey(change.scopeId, caseId);
+      for (let index = embeddingQueue.length - 1; index >= 0; index--) {
+        const queued = embeddingQueue[index]!;
+        if (queued.scopeId !== change.scopeId || queued.caseId !== caseId) continue;
+        embeddingQueue.splice(index, 1);
+        embeddingPending.delete(key);
+        queued.finish();
+      }
+    }
+  }
+});
 
 /**
  * Refuse further vector writes for scopes that were deleted.
@@ -896,9 +972,13 @@ export function retireEmbeddingScopes(scopes: readonly string[]): void {
       if (key.startsWith(`${scopeId}\u0000`)) embeddingTexts.delete(key);
     }
     for (let index = embeddingQueue.length - 1; index >= 0; index--) {
-      if (embeddingQueue[index]!.scopeId !== scopeId) continue;
-      embeddingPending.delete(`${scopeId}\u0000${embeddingQueue[index]!.caseId}`);
+      const work = embeddingQueue[index]!;
+      if (work.scopeId !== scopeId) continue;
+      const key = embeddingKey(scopeId, work.caseId);
+      embeddingPending.delete(key);
+      embeddingInflight.delete(key);
       embeddingQueue.splice(index, 1);
+      work.finish();
     }
   }
 }
@@ -942,7 +1022,10 @@ export async function retryEmbeddingScope(semantic: SemanticRecall | undefined, 
       continue;
     }
     try {
-      await semantic.remember(scopeId, [{ caseId, text }], generation);
+      // Same promise the background queue is already waiting on, when one is.
+      // A manual retry skips the status-poll backoff, but it does not start a
+      // second model call for a case that is already being embedded.
+      await enqueueEmbedding({ semantic, scopeId, caseId, text, generation });
       if (!semantic.allows(scopeId, generation, caseId)) continue;
       dropEmbeddingFailure(scopeId, caseId);
       completed++;
@@ -975,6 +1058,7 @@ async function drainEmbeddings(): Promise<void> {
             dropEmbeddingFailure(work.scopeId, work.caseId);
           }
         }
+        work.finish();
       } catch (error) {
         // Registered as missing rather than only logged: the case is still saved
         // and still found by keyword, but without this record the retry entry point
@@ -992,8 +1076,10 @@ async function drainEmbeddings(): Promise<void> {
           dropEmbeddingFailure(work.scopeId, work.caseId);
         }
         apiLog.warn("case_embedding_failed", { caseId: work.caseId, error: (error as Error).message });
+        work.fail(error);
       } finally {
         embeddingPending.delete(key);
+        embeddingInflight.delete(key);
       }
     }
   } finally {

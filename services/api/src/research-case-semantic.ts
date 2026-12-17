@@ -27,7 +27,7 @@ import { resolve } from "node:path";
 
 import { apiLog } from "./logging.js";
 import type { CaseRecallAugmenter } from "./research-cases.js";
-import { ScopeLife } from "./research-scope-life.js";
+import { registerCaseClock, ScopeLife } from "./research-scope-life.js";
 
 /** What the embedding service must answer. Kept minimal so any BGE server fits. */
 export interface EmbeddingBackend {
@@ -124,6 +124,9 @@ export class SemanticCaseIndex {
   constructor(dataDir: string, model: string) {
     this.#root = resolve(dataDir, "case-vectors");
     this.#model = model;
+    registerCaseClock(this, dataDir, this.#life, async (scopeId, caseIds) => {
+      await this.remove(scopeId, caseIds);
+    });
   }
 
   generation(scopeId: string): number {
