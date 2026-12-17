@@ -226,3 +226,53 @@ test("Reviewer computation evidence gateway reads the latest successful Executio
   assert.ok(result.materials?.every((item) => item.locator.executionId === "new-run"), "only the latest successful run is cited");
   assert.equal(result.materials?.find((item) => item.sourceType === "code")?.content, "print('new-run')");
 });
+
+test("Reviewer computation evidence gateway resolves a current-Session revision of an Artifact created in another Session", async () => {
+  const data = new Map([
+    ["data-v2", "metric,rate\nresponse,42%"],
+    ["code-v2", "print('42%')"],
+    ["stdout-v2", "42%\n"],
+  ]);
+  const artifact = { createdInSessionId: "prior-session", id: "data-artifact" } as ScientificArtifact;
+  const priorVersion = {
+    artifactId: artifact.id, content: ref("data-v1", "metric,rate\nresponse,10%"), executionRunIds: ["prior-run"],
+    id: "data-v1", mediaType: "text/csv", sessionId: "prior-session", sourcePath: "outputs/rates.csv", version: 1,
+  } as ScientificArtifactVersion;
+  const currentVersion = {
+    artifactId: artifact.id, baseVersionId: priorVersion.id, content: ref("data-v2", "metric,rate\nresponse,42%"),
+    executionRunIds: ["current-run"], id: "data-v2", mediaType: "text/csv", sessionId: "session-1", sourcePath: "outputs/rates.csv", version: 2,
+  } as ScientificArtifactVersion;
+  const priorRun = {
+    code: ref("code-v1", "print('10%')"), finishedAt: "2026-09-09T00:00:00.000Z", id: "prior-run",
+    sessionId: "prior-session", status: "succeeded", stdout: ref("stdout-v1", "10%\n"),
+  } as ExecutionRun;
+  const currentRun = {
+    code: ref("code-v2", "print('42%')"), finishedAt: "2026-09-10T00:00:00.000Z", id: "current-run",
+    sessionId: "session-1", status: "succeeded", stdout: ref("stdout-v2", "42%\n"),
+  } as ExecutionRun;
+  const gateway = new ReviewerComputationEvidenceGateway({
+    getArtifact: () => artifact,
+    getArtifactVersion: () => undefined,
+    listArtifactVersions: () => [priorVersion, currentVersion],
+    listExecutionRuns: async () => [priorRun, currentRun],
+  } as never, {
+    read: async (hash: string) => Buffer.from(data.get(hash) ?? ""),
+    verify: async (hash: string) => data.has(hash),
+  } as never);
+
+  const available = await gateway.resolve("session-1", {
+    alias: "artifact1", artifactId: artifact.id, artifactVersion: 2, excerpt: "Rate was 42% [artifact1].", values: ["42%"],
+  });
+  assert.equal(available.status, "available");
+  assert.deepEqual(available.materials?.map((item) => item.sourceType), ["artifact", "code", "execution"]);
+  assert.deepEqual(available.materials?.[0]?.locator, { column: "rate", executionId: "current-run", outputPath: "outputs/rates.csv", row: "2", table: "data" });
+  assert.equal(available.materials?.find((item) => item.sourceType === "artifact")?.content, "rate (row 2): 42%");
+  assert.equal(available.materials?.find((item) => item.sourceType === "code")?.content, "print('42%')");
+  assert.equal(available.materials?.find((item) => item.sourceType === "execution")?.content, "42%");
+
+  const priorBlocked = await gateway.resolve("session-1", {
+    alias: "artifact1", artifactId: artifact.id, artifactVersion: 1, excerpt: "Rate was 10% [artifact1].", values: ["10%"],
+  });
+  assert.equal(priorBlocked.status, "unavailable");
+  assert.match(priorBlocked.message ?? "", /not available in this Session/u);
+});
