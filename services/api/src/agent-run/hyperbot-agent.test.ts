@@ -107,6 +107,28 @@ test("failed Skill continuations release the gate without marking the Skill load
   }
 });
 
+test("an unanswered first-page read_skill is named in the continuation instead of an empty list", () => {
+  const loaded: string[] = [];
+  const reads = new NativeSkillReads(name => loaded.push(name));
+  const pending = (text: string | undefined) => text?.slice(text.indexOf("Pending reads: ") + "Pending reads: ".length);
+  // Two Skill loads were proposed in the same model turn as other work, and
+  // neither native reply has arrived when that work reaches the bridge.
+  reads.start("brief", "read_skill", { name: "life-science-evidence-brief" });
+  reads.start("writer", "read_skill", { name: "report-writer" });
+  assert.equal(reads.allows("run_shell"), false);
+  assert.equal(reads.continuation(),
+    "Skill instructions are incomplete. Wait for any pending read_skill reply, then continue with native read_tool_result until next_offset is null before other work. Do not reload the first page. Pending reads: "
+    + '[{"name":"life-science-evidence-brief","waiting_for":"read_skill"},{"name":"report-writer","waiting_for":"read_skill"}]');
+  reads.observe("writer", "read_skill", { name: "report-writer" }, "Complete inline Skill instructions.", "complete");
+  assert.equal(pending(reads.continuation()), '[{"name":"life-science-evidence-brief","waiting_for":"read_skill"}]');
+  // The first page has arrived: what remains is a page read_tool_result can fetch.
+  reads.observe("brief", "read_skill", { name: "life-science-evidence-brief" }, JSON.stringify({
+    status: "partial", result_id: "brief-pages", text: "first page", next_offset: 12000,
+  }));
+  assert.equal(pending(reads.continuation()), '[{"name":"life-science-evidence-brief","result_id":"brief-pages","offset":12000}]');
+  assert.deepEqual(loaded, ["report-writer"]);
+});
+
 test("partial native Skill reads block host work until complete without invoking another loader", async context => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-skill-pages-"));
   context.after(() => rm(dataDir, { recursive: true, force: true }));
