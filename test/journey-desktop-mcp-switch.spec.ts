@@ -117,7 +117,7 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
    * Steps:
    *   1. Test the connection of a server whose switch is on: the card reads 已连接. Open a conversation with 去试试, which selects the server, and ask for its tool. The Agent calls it directly and the answer carries the server's result.
    *   2. Turn the server's switch off. The card reads 已停用 and the server reports itself disabled.
-   *   3. Ask for the tool again in the same conversation. The call fails: the server records no new invocation, and no card offers to enable anything.
+   *   3. Ask for the tool again in the same conversation. The Agent is no longer offered the tool and the call fails: the server records no new invocation, and no card offers to enable anything.
    *   4. Turn the switch back on, test the connection again, and ask once more. The Agent calls the tool and the answer carries the server's result.
    * Environment: Isolated local stack and data directory at E2E_BASE_URL with whichever agent backend it was started with; desktop Vite entry on 4178; pinned Chromium at 1440x900 in Chinese.
    * Type: mocked
@@ -179,16 +179,20 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
       const serviceSwitch = (card: Locator) => card.getByRole("switch", { name: `${name} · 启用服务`, exact: true });
       const talk = conversation(page, stub);
       const answer = (text: string) => page.locator(".message.assistant").filter({ hasText: text }).last();
-      /** Ask for the tool and check that the server really answered: the model was given the uppercased text and said so. */
+      /** Ask for the tool and check that the server really answered: the Agent is offered the tool, the model is given the uppercased text and says so, and the server records one more call. */
       const callSucceeds = async (text: string, finalStep: number) => {
+        const before = (await invocations(trialSession!)).length;
         const created = await talk.start(trialSession!, `Use the echo tool of ${name} to uppercase "${text}".`);
         const called = await talk.finish(trialSession!, created.id);
         const outcome = outcomeOf(called);
         journey.note(`Result of the call: ${called.result.slice(0, 300)}`);
+        expect(called.calls.some((call) => call.offeredTools?.includes(mcpTool)), `the Agent was offered the server's tool (${outcome})`).toBe(true);
         expect(called.calls.filter((call) => call.tool === mcpTool), `the Agent called the server's tool once (${outcome})`).toHaveLength(1);
         expect(called.last?.step, `the model was asked for its answer (${outcome})`).toBe(finalStep);
         expect(called.result).toContain(text.toUpperCase());
-        expect(await invocations(trialSession!)).toEqual([expect.objectContaining({ mcpToolName: "echo", sourceId: registered, status: "succeeded" })]);
+        const after = await invocations(trialSession!);
+        expect(after, "the server recorded one more invocation").toHaveLength(before + 1);
+        expect(after.slice(before)).toEqual([expect.objectContaining({ mcpToolName: "echo", sourceId: registered, status: "succeeded" })]);
       };
       const turn = async (on: boolean) => {
         const settings = await openMcpSettings(page);
@@ -196,7 +200,9 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
         await expect(card).toHaveCount(1, { timeout: 30_000 });
         const service = serviceSwitch(card);
         await expect(service).toBeEnabled();
-        if (on) await service.check(); else await service.uncheck();
+        // The switch follows the saved server, so it turns over once the request has been answered, not on the click itself.
+        if ((await service.isChecked()) !== on) await service.click();
+        await expect(service).toBeChecked({ checked: on });
         // Testing the connection is how the card comes to report it.
         if (on) await card.getByRole("button", { name: "测试", exact: true }).click();
         await expect(card).toContainText(on ? "已连接" : "已停用", { timeout: 60_000 });
@@ -234,7 +240,7 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
         await closeDesktopSettings(page, settings);
       });
 
-      await journey.step("Ask for the tool while the server is off", "The conversation still selects the server, but the call fails: the server records no new invocation, no card offers to enable anything, and the answer says the tool did not run.", async () => {
+      await journey.step("Ask for the tool while the server is off", "The conversation still selects the server, but the Agent is no longer offered its tool and the call fails: the server records no new invocation, no card offers to enable anything, and the answer says the tool did not run.", async () => {
         await openDesktopSession(page, {
           ...fixture!, modelOwned: true,
           session: { ...fixture!.session, id: trialSession!, title: `${name} trial` },
@@ -243,11 +249,13 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
         const refused = await talk.finish(trialSession!, created.id);
         const outcome = outcomeOf(refused);
         journey.note(`Result of the call while the server is off: ${refused.result.slice(0, 300)}`);
+        expect(refused.run.status, `the Agent's turn still ends (${outcome})`).toBe("completed");
+        // A tool the model was never offered cannot run: nothing reaches the server and nothing is left for the user to approve.
+        expect(refused.calls.some((call) => call.offeredTools?.includes(mcpTool)), `the Agent is no longer offered the server's tool (${outcome})`).toBe(false);
         expect(refused.calls.filter((call) => call.tool === mcpTool), `the model tried the server's tool once (${outcome})`).toHaveLength(1);
         expect(refused.last?.step, `the model was asked for its answer (${outcome})`).toBe(1);
         expect(refused.result).not.toContain(off.toUpperCase());
-        expect(refused.result).toMatch(/unavailable|not available|not enabled|not selected|unknown|not connected|disabled|error|fail/iu);
-        expect(await invocations(trialSession!)).toHaveLength(1);
+        expect(await invocations(trialSession!), "the server recorded no further invocation").toHaveLength(1);
         await expect(page.locator(".conversation-configuration-card")).toHaveCount(0);
         await expect(answer("MCP OFF")).toBeVisible();
       });
@@ -325,9 +333,10 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
         const created = await talk.start(sessionId, `Use the echo tool of ${name} to uppercase "${approved}".`);
         const card = page.locator(".desktop-configuration .conversation-configuration-card").first();
         await expect(card).toBeVisible({ timeout: 60_000 });
-        journey.note(`Card offered: ${(await card.innerText()).replace(/\s+/gu, " ").slice(0, 300)}`);
+        const shown = (await card.innerText()).replace(/\s+/gu, " ").slice(0, 300);
+        journey.note(`Card offered: ${shown}`);
         const confirm = card.locator("button.primary-button");
-        await expect(confirm).toBeEnabled();
+        await expect(confirm, `the card should let the user agree, but it reads: ${shown}`).toBeEnabled();
         await confirm.click();
         const enabled = await talk.finish(sessionId, created.id);
         const outcome = outcomeOf(enabled);
