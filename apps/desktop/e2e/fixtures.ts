@@ -770,11 +770,6 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         });
       }
 
-      const sessionSettings = /^\/api\/sessions\/([^/]+)\/settings$/.exec(path);
-      if (sessionSettings && method === "GET") {
-        return json(route, 200, { effective: {}, overrides: {}, sources: {} });
-      }
-
       if (path === "/api/providers" && method === "GET") {
         return json(route, 200, { presets: [], providers: state.providers });
       }
