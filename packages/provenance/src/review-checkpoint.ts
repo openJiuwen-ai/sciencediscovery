@@ -272,14 +272,13 @@ function selectVersions(options: RunReviewerCheckpointOptions): ScientificArtifa
     return requested.flatMap((id) => {
       const version = options.store.getArtifactVersion(options.sessionId, id);
       const artifact = version ? options.store.getArtifact(options.sessionId, version.artifactId) : undefined;
-      if (!version || !artifact || artifact.createdInSessionId !== options.sessionId || version.sessionId !== options.sessionId) {
+      if (!version || !artifact || version.sessionId !== options.sessionId) {
         throw new Error(`Artifact version not found in this Session: ${id}`);
       }
       return isReviewerReportCandidate(artifact, version) ? [version] : [];
     });
   }
   return options.store.listArtifacts(options.sessionId)
-    .filter((artifact) => artifact.createdInSessionId === options.sessionId)
     .flatMap((artifact) => options.store.listArtifactVersions(options.sessionId, artifact.id)
       .filter((version) => version.sessionId === options.sessionId && isReviewerReportCandidate(artifact, version)))
     .filter((version) => version.turnId === options.parentRunId)
@@ -346,7 +345,7 @@ export function evaluateDeliverableCompleteness(
   const paths = [...new Set((requirements?.paths ?? []).map(normalizeDeliverablePath).filter(Boolean))];
   if (!paths.length) return { required: [], source: "none", status: "unconfirmed" };
   const versions = store.listArtifacts(sessionId)
-    .filter((artifact) => artifact.createdInSessionId === sessionId && !artifact.deletedAt)
+    .filter((artifact) => !artifact.deletedAt)
     .flatMap((artifact) => store.listArtifactVersions(sessionId, artifact.id)
       .filter((version) => version.sessionId === sessionId)
       .map((version) => ({ artifact, version })));

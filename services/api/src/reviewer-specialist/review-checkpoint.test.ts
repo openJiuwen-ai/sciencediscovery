@@ -296,6 +296,37 @@ test("Reviewer checkpoint excludes Artifacts and versions created by another Ses
     }),
     /Artifact version not found in this Session: artifact-version-2/,
   );
+
+  // When session-1 continues an Artifact originally created in session-2, the
+  // session-1 version itself must be reviewable, while session-2's version stays excluded.
+  const continuedVersion: ScientificArtifactVersion = {
+    ...version,
+    artifactId: foreignArtifact.id,
+    baseVersionId: foreignVersion.id,
+    id: "artifact-version-continued",
+    sessionId: "session-1",
+    turnId: "run-1",
+    version: 2,
+  };
+  const continuedStore = {
+    ...store,
+    getArtifact: (_sessionId: string, artifactId: string) => artifactId === foreignArtifact.id ? foreignArtifact : artifact,
+    getArtifactVersion: (_sessionId: string, versionId: string) =>
+      versionId === continuedVersion.id ? continuedVersion : versionId === foreignVersion.id ? foreignVersion : version,
+    listArtifacts: () => [foreignArtifact],
+    listArtifactVersions: () => [foreignVersion, continuedVersion],
+  } as unknown as SessionStore;
+
+  const continued = await runReviewerCheckpoint({
+    artifactVersionIds: [continuedVersion.id],
+    cas,
+    parentRunId: "run-1",
+    reason: "Review continued version owned by current Session",
+    sessionId: "session-1",
+    store: continuedStore,
+  });
+  assert.deepEqual(continued.checkpoint.candidateArtifactVersionIds, [continuedVersion.id]);
+  assert.deepEqual(continued.checkpoint.reviewedArtifactVersionIds, [continuedVersion.id]);
 });
 
 test("Quick checkpoint keeps Citation findings available when the graph is disabled", async () => {

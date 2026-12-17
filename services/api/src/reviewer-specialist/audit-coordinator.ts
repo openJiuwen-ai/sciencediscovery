@@ -229,9 +229,10 @@ export class ReviewerAuditCoordinator {
 
   private latestReportArtifactVersionIds(sessionId: string): string[] {
     return this.store.listArtifacts(sessionId)
-      .filter((artifact) => artifact.createdInSessionId === sessionId)
       .flatMap((artifact) => {
-        const version = this.store.listArtifactVersions(sessionId, artifact.id).at(-1);
+        const version = this.store.listArtifactVersions(sessionId, artifact.id)
+          .filter((candidate) => candidate.sessionId === sessionId)
+          .at(-1);
         return version && isReviewerReportCandidate(artifact, version) ? [version] : [];
       })
       .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt))
