@@ -227,9 +227,11 @@ dmg:
 #    one is a security decision as much as an engineering one: see the
 #    publisherName note in docs/self-hosted-update-feed.md.
 #  * WHAT IS POSSIBLE: choosing the address AT BUILD TIME. That is
-#    `node scripts/build-win.mjs --feed <url>`, which swaps this block for a
-#    generic one. See docs/self-hosted-update-feed.md — including why an
-#    `extends`-based sibling config cannot do it.
+#    `node scripts/build-win.mjs --feed <url>` on Windows and
+#    `node scripts/build-mac.mjs --feed <url>` on macOS, which swap this block
+#    for a generic one (same shared surgery, scripts/lib/update-feed.mjs).
+#    See docs/self-hosted-update-feed.md — including why an `extends`-based
+#    sibling config cannot do it.
 #
 # Review F2: the update source MUST point at the OFFICIAL org repo — a
 # personal fork here would mean every installed client checks for updates

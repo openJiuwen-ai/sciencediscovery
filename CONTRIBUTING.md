@@ -347,9 +347,11 @@ gate built into a release tagged with that version, named
 `ScienceDiscovery-<version>-<platform>`; the uploader proves every artifact
 records that one version before it renames anything, and the job only runs after
 the gate and the external ST both passed. On a dispatch, `push-to-gitcode` starts
-off and must be ticked; a version tag push turns it on by itself. A dispatch
-never creates or edits the GitHub Release Note: only a version tag push creates
-the GitHub draft Release and its note.
+off and must be ticked; a version tag push turns it on by itself. A version tag
+push creates the GitHub draft Release and its note; a Release dispatch at a
+version tag with `sign-macos` ticked publishes that GitHub release and its note
+as well (see the macOS update feed below). A dispatch whose `publish` is skipped
+never creates or edits the GitHub Release Note.
 
 A Nightly signs its macOS DMG on the schedule and on a dispatch that sets
 `sign-macos`; a Release dispatch signs when `sign-macos` is set (the L5 gate
@@ -366,10 +368,11 @@ Huawei Cloud OBS through `publish-obs.yml` —
 `daily/<date>/` and `release/<version>/`, each file under the name the release
 itself publishes plus a `.sha256` sidecar — and point the release notes at OBS:
 every row of the Daily Builds table on gitcode.com and GitHub whose package is
-readable from OBS, and the four-row download table of a version's note. On a
-version tag push that note is the GitHub draft Release created by `publish`, so
-both hosts are updated; a dispatch passes no GitHub tag and updates only the
-GitCode note. A link is written only after an anonymous HEAD answered 200 for
+readable from OBS, and the four-row download table of a version's note. Whenever
+`publish` ran — a version tag push, or a signed version-tag dispatch — that note
+is the GitHub release `publish` created or replaced, so `publish-obs` waits for
+it and updates both hosts; a dispatch whose `publish` was skipped passes no
+GitHub tag and updates only the GitCode note. A link is written only after an anonymous HEAD answered 200 for
 it, so a
 date that is not in OBS keeps its GitCode link; `.ci/obs-backfill.mjs` copies the
 dates already published so the whole table can move. OBS is never pruned by CI.

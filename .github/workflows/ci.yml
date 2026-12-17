@@ -2437,8 +2437,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload the macOS uninstaller (signed mode evidence, F4)
-        if: ${{ needs.policy.outputs.macos_signed == 'true' }}
+      - name: Upload the macOS uninstaller
+        # Uploaded in every mode, not just signed: the uninstaller is a
+        # release asset (build-mac.sh 5f F4 — a release must ship it), and a
+        # tag-push release is ad-hoc yet still publishes `uninstall-mac.command`.
         uses: actions/upload-artifact@v4
         with:
           name: package-macos-uninstaller-${{ github.sha }}

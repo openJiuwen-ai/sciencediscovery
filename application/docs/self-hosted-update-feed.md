@@ -116,3 +116,56 @@ curl -sS https://dl.example.com/sciencediscovery/latest.yml
 
 If the first command shows `provider: github`, the `publish` swap did not
 happen — do not upload that build.
+
+## macOS: the same script, a different three-piece set
+
+macOS builds use `scripts/build-mac.mjs` — the same publish-block swap as the
+Windows script, shared through `scripts/lib/update-feed.mjs` — and the same
+static HTTP(S) directory:
+
+```bash
+node scripts/build-mac.mjs --feed https://dl.example.com/sciencediscovery/ \
+  --mac --publish never
+```
+
+The three files a mac release publishes (all written to `release/` by the zip
+target, and gated by `build-mac.sh` step 5f in both ad-hoc and signed builds):
+
+| File | Role |
+| --- | --- |
+| `latest-mac.yml` | the announcement — version, zip name, sha512 |
+| `ScienceDiscovery-<version>-mac-arm64.zip` | the payload Squirrel.Mac stages |
+| `ScienceDiscovery-<version>-mac-arm64.zip.blockmap` | makes the next update a delta |
+
+Differences from Windows worth knowing:
+
+- **The channel filename is fixed: `latest-mac.yml`.** electron-updater's
+  `getChannelFilePrefix()` returns `-mac` for darwin. v1 ships arm64 only; a
+  future x64 build needs its own release/directory, or the two `latest-mac.yml`
+  overwrite each other.
+- **The blockmap name is `…-mac-arm64.zip.blockmap`** (electron-builder 26.x
+  appends `.blockmap` to the full zip name). The updater fetches
+  `${zipUrl.pathname}.blockmap`, so a 25.x-style `…-mac-arm64.blockmap` is
+  never fetched; `build-mac.sh` 5f and the release verify step both refuse it.
+- **The DMG is for a first install, not for upgrades.** Auto-update reads the
+  zip, not the DMG.
+- **Squirrel.Mac checks the signature.** The native updater only installs an
+  update whose code signature matches the running app (same Developer ID /
+  designated requirement). An ad-hoc signed build (the default `build-mac.sh`
+  output, and what a tag push's release gate produces unless the dispatch set
+  `sign-macos`) therefore cannot serve as a working upgrade target: build the
+  feed's releases signed, and keep the same identity. For that reason a tag
+  push's GitHub Release publishes only the `-mac-arm64-unsigned.dmg` and the
+  uninstaller, never `latest-mac.yml`; the feed is published by a Release
+  dispatch on the version tag with `sign-macos` ticked. See
+  `scripts/README-signed-release.md`.
+
+Verify a feed before uploading it with the real-wire probe:
+
+```bash
+node scripts/probe-update-feed.mjs --feed <dir> --current 0.4.3 --expect available:0.4.4
+```
+
+On macOS the probe runs electron-updater's `MacUpdater` (not `NsisUpdater`),
+so it requests `latest-mac.yml` and reads the mac channel exactly like the
+shipped client.

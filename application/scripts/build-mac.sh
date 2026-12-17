@@ -437,6 +437,20 @@ else
     unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID || true
     unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_KEYCHAIN_PROFILE || true
     EB_ARGS=(--mac --config.mac.identity=-)
+    # Same F14 wipe as the signed branch: the ad-hoc mode runs the same 5f
+    # update-feed gate (latest-mac.yml / zip / zip.blockmap / version / zip
+    # name) now that 5f is out of the signed-only block. A leftover
+    # same-version carrier or yml from an earlier run in release/ would
+    # satisfy that gate with STALE update info, so wipe it before packaging.
+    APP_VERSION_EARLY="$(node -p "require('$SHELL_ROOT/package.json').version")"
+    rm -f "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-*.dmg \
+          "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-mac-*.zip \
+          "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-mac-*.zip.blockmap \
+          "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-mac-*.blockmap \
+          "$SHELL_ROOT/release/latest-mac.yml" \
+          "$SHELL_ROOT/release/sd-notary-app.zip"
+    rm -rf "$SHELL_ROOT/release/mac-arm64"
+    unset APP_VERSION_EARLY
   fi
 
   ( cd "$SHELL_ROOT" && npx electron-builder "${EB_ARGS[@]}" --publish never ) \
@@ -705,70 +719,71 @@ $(cat "$APP_UPDATE_YML")"
     printf '%s\n' "$SPCTL_APP" | grep -q 'accepted' \
       || die "spctl rejected the .app: $SPCTL_APP"
     echo "spctl accepted DMG + .app — notarized release OK"
-
-    # --- 5f. release asset manifest (B4-2: upload is manual, this gates) ---
-    # The zip target emits latest-mac.yml + .blockmap alongside the carrier
-    # zip (ArchiveTarget isWriteUpdateInfo=true — requires the publish
-    # section to exist, which is why electron-builder.yml carries it).
-    # Gate: all five assets must exist; upload itself is MANUAL (gh CLI or
-    # the GitHub web UI) — commands printed below, run after review.
-    LATEST_YML="$SHELL_ROOT/release/latest-mac.yml"
-    [ -f "$LATEST_YML" ] || die "5f: missing latest-mac.yml (zip target did not write update info — is the publish section present in electron-builder.yml?)"
-    # electron-builder 26.x appends .blockmap to the FULL carrier name
-    # (ScienceDiscovery-…-mac-arm64.zip.blockmap); 25.x replaced the .zip
-    # suffix (…-mac-arm64.blockmap). The 26.x name is not just the current
-    # toolchain's output — it is the UPDATER CONTRACT: electron-updater's
-    # Provider.getBlockMapFiles() fetches `${zipUrl.pathname}.blockmap`, so
-    # a 25.x-named file is unreachable at update time regardless of what we
-    # publish (verified in electron-updater@6.8.12 out/providers/Provider.js).
-    # Gate accordingly: only ${ZIP}.blockmap (the name the updater requests)
-    # is accepted; a legacy-named file beside this carrier is stale by
-    # definition and must fail the gate (review round 2 on #1217).
-    BLOCKMAP="${ZIP}.blockmap"
-    if [ -f "$BLOCKMAP" ]; then
-      if [ -f "${ZIP%.zip}.blockmap" ]; then
-        die "5f: found BOTH ${ZIP}.blockmap (26.x name) and ${ZIP%.zip}.blockmap (25.x name) in $(dirname "$ZIP") — a stale same-version blockmap from a previous build/naming is present; clean release/ and rerun the gate"
-      fi
-    elif [ -f "${ZIP%.zip}.blockmap" ]; then
-      die "5f: only the legacy ${ZIP%.zip}.blockmap (25.x name) exists, no ${ZIP}.blockmap — the 26.x build did not write its blockmap AND the updater can never fetch the legacy name (electron-updater requests \${zipUrl}.blockmap); clean release/ and rerun electron-builder (zip target) then the gate"
-    else
-      die "5f: missing ${ZIP}.blockmap (26.x name) / ${ZIP%.zip}.blockmap (25.x name) — the differential-update data was not written; rerun electron-builder (zip target) then the gate"
-    fi
-    # F11: the update feed must describe THIS build. A stale yml from an
-    # earlier run (or a mismatched version) would push the wrong update to
-    # every user — gate the version and the exact carrier filename.
-    # (electron-builder writes `url:` entries + a `path:` carrier field.)
-    YML_VERSION="$(sed -n 's/^version: *//p' "$LATEST_YML" | head -1)"
-    [ "$YML_VERSION" = "$APP_VERSION" ] \
-      || die "5f: latest-mac.yml version '$YML_VERSION' != this build's $APP_VERSION — stale update info, rerun the gate"
-    grep -q "url: $(basename "$ZIP")" "$LATEST_YML" \
-      || die "5f: latest-mac.yml does not list this build's zip '$(basename "$ZIP")' — stale update info, rerun the gate"
-    # F4: the uninstaller must ship WITH the release — a macOS user who
-    # wants out (or hits a broken install) has no other supported removal
-    # path. Gate it here so a release cannot go out without it.
-    UNINSTALLER="$SHELL_ROOT/scripts/uninstall-mac.command"
-    [ -f "$UNINSTALLER" ] || die "5f: missing scripts/uninstall-mac.command (the supported macOS removal path — a release must ship it)"
-    echo ""
-    echo "=== release asset manifest (upload manually, D4 §1) ==================="
-    for asset in "$DMG" "$ZIP" "$LATEST_YML" "$BLOCKMAP" "$UNINSTALLER"; do
-      printf '  %s  (%s bytes)\n' "$(basename "$asset")" "$(stat -f%z "$asset")"
-    done
-    echo "======================================================================="
-    echo "Create a draft release (v${SD_RELEASE_TAG:-<version>}), upload all five assets,"
-    echo "verify Gatekeeper on a clean machine, then publish. gh CLI:"
-    echo "  gh release create v<version> \\"
-    echo "    '$DMG' '$ZIP' '$LATEST_YML' '$BLOCKMAP' '$UNINSTALLER' --draft --title 'v<version>'"
-    echo "or with the API token electron-builder knows:"
-    if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
-      echo "  GH_TOKEN=<token> npx electron-builder --mac --publish always \\"
-      echo "    --config.mac.identity='$SD_MAC_IDENTITY'"
-    else
-      echo "  (this ad-hoc smoke build has no signing identity — for a signed"
-      echo "   release rerun with SD_MAC_SIGN=1 + SD_MAC_IDENTITY)"
-    fi
-    echo "(update-source URL is frozen from first public release — D4 §5 iron rule;"
-    echo " the publish block in electron-builder.yml IS that source of truth)"
   fi
+
+  # --- 5f. release asset manifest (B4-2: upload is manual, this gates) ---
+  # The zip target emits latest-mac.yml + .blockmap alongside the carrier
+  # zip (ArchiveTarget isWriteUpdateInfo=true — requires the publish
+  # section to exist, which is why electron-builder.yml carries it).
+  # Gate: all five assets must exist; upload itself is MANUAL (gh CLI or
+  # the GitHub web UI) — commands printed below, run after review.
+  LATEST_YML="$SHELL_ROOT/release/latest-mac.yml"
+  [ -f "$LATEST_YML" ] || die "5f: missing latest-mac.yml (zip target did not write update info — is the publish section present in electron-builder.yml?)"
+  # electron-builder 26.x appends .blockmap to the FULL carrier name
+  # (ScienceDiscovery-…-mac-arm64.zip.blockmap); 25.x replaced the .zip
+  # suffix (…-mac-arm64.blockmap). The 26.x name is not just the current
+  # toolchain's output — it is the UPDATER CONTRACT: electron-updater's
+  # Provider.getBlockMapFiles() fetches `${zipUrl.pathname}.blockmap`, so
+  # a 25.x-named file is unreachable at update time regardless of what we
+  # publish (verified in electron-updater@6.8.12 out/providers/Provider.js).
+  # Gate accordingly: only ${ZIP}.blockmap (the name the updater requests)
+  # is accepted; a legacy-named file beside this carrier is stale by
+  # definition and must fail the gate (review round 2 on #1217).
+  BLOCKMAP="${ZIP}.blockmap"
+  if [ -f "$BLOCKMAP" ]; then
+    if [ -f "${ZIP%.zip}.blockmap" ]; then
+      die "5f: found BOTH ${ZIP}.blockmap (26.x name) and ${ZIP%.zip}.blockmap (25.x name) in $(dirname "$ZIP") — a stale same-version blockmap from a previous build/naming is present; clean release/ and rerun the gate"
+    fi
+  elif [ -f "${ZIP%.zip}.blockmap" ]; then
+    die "5f: only the legacy ${ZIP%.zip}.blockmap (25.x name) exists, no ${ZIP}.blockmap — the 26.x build did not write its blockmap AND the updater can never fetch the legacy name (electron-updater requests \${zipUrl}.blockmap); clean release/ and rerun electron-builder (zip target) then the gate"
+  else
+    die "5f: missing ${ZIP}.blockmap (26.x name) / ${ZIP%.zip}.blockmap (25.x name) — the differential-update data was not written; rerun electron-builder (zip target) then the gate"
+  fi
+  # F11: the update feed must describe THIS build. A stale yml from an
+  # earlier run (or a mismatched version) would push the wrong update to
+  # every user — gate the version and the exact carrier filename.
+  # (electron-builder writes `url:` entries + a `path:` carrier field.)
+  YML_VERSION="$(sed -n 's/^version: *//p' "$LATEST_YML" | head -1)"
+  [ "$YML_VERSION" = "$APP_VERSION" ] \
+    || die "5f: latest-mac.yml version '$YML_VERSION' != this build's $APP_VERSION — stale update info, rerun the gate"
+  grep -q "url: $(basename "$ZIP")" "$LATEST_YML" \
+    || die "5f: latest-mac.yml does not list this build's zip '$(basename "$ZIP")' — stale update info, rerun the gate"
+  # F4: the uninstaller must ship WITH the release — a macOS user who
+  # wants out (or hits a broken install) has no other supported removal
+  # path. Gate it here so a release cannot go out without it.
+  UNINSTALLER="$SHELL_ROOT/scripts/uninstall-mac.command"
+  [ -f "$UNINSTALLER" ] || die "5f: missing scripts/uninstall-mac.command (the supported macOS removal path — a release must ship it)"
+  echo ""
+  echo "=== release asset manifest (upload manually, D4 §1) ==================="
+  for asset in "$DMG" "$ZIP" "$LATEST_YML" "$BLOCKMAP" "$UNINSTALLER"; do
+    printf '  %s  (%s bytes)\n' "$(basename "$asset")" "$(stat -f%z "$asset")"
+  done
+  echo "======================================================================="
+  echo "Create a draft release (v${SD_RELEASE_TAG:-<version>}), upload all five assets,"
+  echo "verify Gatekeeper on a clean machine, then publish. gh CLI:"
+  echo "  gh release create v<version> \\"
+  echo "    '$DMG' '$ZIP' '$LATEST_YML' '$BLOCKMAP' '$UNINSTALLER' --draft --title 'v<version>'"
+  echo "or with the API token electron-builder knows:"
+  if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
+    echo "  GH_TOKEN=<token> npx electron-builder --mac --publish always \\"
+    echo "    --config.mac.identity='$SD_MAC_IDENTITY'"
+  else
+    echo "  (this ad-hoc smoke build has no signing identity — for a signed"
+    echo "   release rerun with SD_MAC_SIGN=1 + SD_MAC_IDENTITY)"
+  fi
+  echo "(update-source URL is frozen from first public release — D4 §5 iron rule;"
+  echo " the publish block in electron-builder.yml IS that source of truth)"
+
 fi
 
 # --- 6. perf smoke (opt-in): launch the packed .app, judge its first run ------

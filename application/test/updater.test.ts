@@ -392,6 +392,8 @@ function makeSetupHarness(opts?: {
   const cards: UpdateCardModel[] = [];
   /** Issue #2546 small issue 3: onDrainBlocked now receives the REASON. */
   const drainBlockedMessages: string[] = [];
+  /** [W42] Verdicts reported back to the settings page's 「检查更新」 button. */
+  const checkResults: CheckResult[] = [];
   const drainDismissedEvents: number[] = [];
   /** [W45] Every progress step the manual check narrated, in order. */
   const progressSteps: string[] = [];
@@ -412,6 +414,7 @@ function makeSetupHarness(opts?: {
     timers,
     logs,
     cards,
+    checkResults,
     drainBlockedMessages,
     drainDismissedEvents,
     progressSteps,
@@ -457,6 +460,7 @@ function makeSetupHarness(opts?: {
     registerCardDismiss: dismiss => { cardDismiss = dismiss; },
     registerCardRepaint: repaint => { cardRepaint = repaint; },
     registerCheckNow: checkNow => { checkNowHook = checkNow; },
+    onCheckResult: result => checkResults.push(result),
     dismissStore: opts?.dismissStore,
     onCheckProgress: step => progressSteps.push(step),
   });
@@ -917,6 +921,99 @@ test("flow (review F2): a stop-failure note does not carry over onto a newly off
   assert.equal(h.card.version, "0.3.2");
   assert.equal(h.card.note, "", "Y's ready card has no stop-failure note");
   assert.equal(h.card.failed, false);
+});
+
+test("flow (mac-upgrade): an install-stage error restores the ready card and allows a retry", async () => {
+  // Squirrel.Mac reports a staging / verification failure only as an `error`
+  // event — quitAndInstall() returns normally. Without a handler that leaves
+  // `installing`, the card stays on 「正在安装…」 forever and every later
+  // click returns at the guard in stopStackThenInstall.
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();
+  await flush(2);
+  assert.equal(h.card.installing, true, "the card shows installing while the install runs");
+  assert.equal(h.card.actionLabel, "正在安装…");
+  h.fire("error", new Error("could not stage update"));
+  assert.equal(h.card.installing, false, "the card is no longer stuck in installing");
+  assert.equal(h.card.busy, false, "the button is clickable again");
+  assert.equal(h.card.actionLabel, "重启并安装", "the card offers the install again");
+  assert.ok(h.logs.some((l) => l.includes("update install failed")), "the failure is logged");
+  h.clickCard();
+  await flush(2);
+  assert.equal(h.updater.installs.length, 2, "a retry starts a second install");
+});
+
+test("flow (mac-upgrade): an error while the backend stop is still running leaves the install in flight", async () => {
+  // F4. `installing` is raised the moment the stop starts so no second click
+  // can jump ahead of it. A check that began before the click can fail during
+  // the multi-second stop and emit `error` — that is not an install failure:
+  // quitAndInstall has not been dispatched yet. Treating it as one would drop
+  // the card back to 「重启并安装」 and let another click start a second
+  // stopStack/quitAndInstall while the first is still in flight (F12).
+  let finishStop: () => void = () => {};
+  const stopping = new Promise<void>(resolve => { finishStop = resolve; });
+  let stops = 0;
+  const h = makeSetupHarness({
+    stopStack: async () => { stops++; await stopping; },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // starts the stop; it stays pending
+  await flush(1);
+  assert.equal(stops, 1, "the stop starts with the click");
+  assert.equal(h.card.installing, true, "the card shows installing from the moment the stop starts");
+  h.fire("error", new Error("feed hiccup while stopping"));
+  assert.equal(h.card.installing, true, "an error before quitAndInstall is dispatched leaves the card installing");
+  assert.equal(h.card.actionLabel, "正在安装…");
+  assert.equal(h.card.busy, true, "the button stays inert");
+  assert.ok(!h.logs.some((l) => l.includes("update install failed")),
+    "an error while the stop is still running is not an install failure");
+  h.clickCard();
+  h.clickDrainRetry();
+  assert.equal(stops, 1, "no click starts a second stop while the first one is running");
+  assert.equal(h.updater.installs.length, 0, "nothing installs before the stop resolves");
+  finishStop();
+  await flush(3);
+  assert.equal(h.updater.installs.length, 1, "exactly one install when the stop resolves");
+});
+
+test("flow (mac-upgrade): an install in flight is busy for the periodic and the manual check", async () => {
+  // F4: while `installing` is true the updater must not start another check —
+  // a check that errors mid-stop was what let the error handler clear the
+  // install state. Both triggers read the same busy state.
+  let finishStop: () => void = () => {};
+  const stopping = new Promise<void>(resolve => { finishStop = resolve; });
+  const h = makeSetupHarness({ stopStack: async () => { await stopping; } });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();
+  await flush(1);
+  assert.equal(h.card.installing, true);
+  h.runTimers(); // the scheduled probe comes due while the backend is stopping
+  await flush(2);
+  assert.equal(h.updater.checks, 0, "a periodic check must not start while an install is in flight");
+  await h.checkNow();
+  assert.deepEqual(h.checkResults.map((r) => r.kind), ["busy"],
+    "the settings button is told the updater is busy");
+  assert.equal(h.updater.checks, 0, "a manual check must not start either");
+  assert.ok(h.logs.some((l) => l.includes("manual check ignored")));
+  finishStop();
+  await flush(3);
+  assert.equal(h.updater.installs.length, 1, "the install still completes once the stop resolves");
+});
+
+test("flow (mac-upgrade): an error outside an install only logs and leaves the card alone", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  const before = h.card;
+  h.fire("error", new Error("feed hiccup"));
+  assert.equal(h.card, before, "the card is untouched by a non-install error");
+  assert.ok(h.logs.some((l) => l.includes("updater error")), "the error is still logged");
 });
 
 test("flow (W19): a failed stop drops the pending install, so the periodic check is not answered as busy", async () => {

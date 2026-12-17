@@ -23,14 +23,16 @@ function jobBlock(workflow, name) {
 test('the OBS archive follows the GitCode mirror switch and runs after it', () => {
   // Archiving is publishing: it happens on a version tag push, or on a dispatch
   // that ticked push-to-gitcode, behind both halves of the gate, and after the
-  // mirror wrote the GitCode release whose note it then edits. On a tag push it
-  // waits for `publish` as well, because that job creates the GitHub note it also
-  // edits; on a dispatch `publish` is skipped and the GitHub side is left alone.
+  // mirror wrote the GitCode release whose note it then edits. `publish` runs on
+  // a version tag push or on a signed version-tag dispatch (sign-macos ticked);
+  // publish-obs waits for it whenever it ran (a failed publish stops the archive
+  // before it edits the GitHub note), and proceeds when publish was skipped, as
+  // on a dispatch without sign-macos, where the GitHub side is left alone.
   const job = jobBlock(release, 'publish-obs');
   assert.match(job, /^    needs: \[version, gate, st-external, publish-gitcode, publish\]$/m);
   assert.match(
     job,
-    /^    if: \$\{\{ always\(\) && needs\.version\.outputs\.publish == 'true' && needs\.gate\.result == 'success' && needs\.st-external\.result == 'success' && needs\.publish-gitcode\.result == 'success' && \(github\.event_name != 'push' \|\| needs\.publish\.result == 'success'\) \}\}$/m,
+    /^    if: \$\{\{ always\(\) && needs\.version\.outputs\.publish == 'true' && needs\.gate\.result == 'success' && needs\.st-external\.result == 'success' && needs\.publish-gitcode\.result == 'success' && \(needs\.publish\.result == 'success' \|\| needs\.publish\.result == 'skipped'\) \}\}$/m,
   );
   assert.match(job, /^    uses: \.\/\.github\/workflows\/publish-obs\.yml$/m);
 });
@@ -40,11 +42,12 @@ test("the archive holds the release's own names and the run's signing decision",
   assert.match(job, /^      kind: release$/m);
   assert.match(job, /^      build-label: \$\{\{ needs\.version\.outputs\.version \}\}$/m);
   assert.match(job, /^      gitcode-tag: \$\{\{ needs\.version\.outputs\.version \}\}$/m);
-  // Only a tag push has a GitHub Release Note to edit; a dispatch passes an
-  // empty tag and therefore never creates or edits one.
+  // `publish` ran whenever there is a GitHub Release Note to edit — a version
+  // tag push, or a signed version-tag dispatch — and only a successful publish
+  // has one; a skipped publish passes an empty tag and leaves GitHub alone.
   assert.match(
     job,
-    /^      github-tag: \$\{\{ github\.event_name == 'push' && github\.ref_type == 'tag' && needs\.version\.outputs\.version \|\| '' \}\}$/m,
+    /^      github-tag: \$\{\{ needs\.publish\.result == 'success' && needs\.version\.outputs\.version \|\| '' \}\}$/m,
   );
   // A constant here would mislabel a signed DMG, or reserve the signed name for
   // a build that never signed it, exactly as it would on GitCode.
@@ -69,15 +72,39 @@ test('a tag push turns on the mirror, the archive and the GitHub note together',
   const job = jobBlock(release, 'publish-obs');
   assert.match(job, /needs\.publish\.result == 'success'/);
   const publish = jobBlock(release, 'publish');
-  assert.match(publish, /^    if: \$\{\{ github\.event_name == 'push' && github\.ref_type == 'tag' \}\}$/m);
+  assert.match(
+    publish,
+    /^    if: \$\{\{ \(github\.event_name == 'push' && github\.ref_type == 'tag'\) \|\| \(github\.event_name == 'workflow_dispatch' && github\.ref_type == 'tag' && needs\.version\.outputs\.sign_macos == 'true'\) \}\}$/m,
+  );
 });
 
-test('a dispatch with push-to-gitcode archives to OBS but leaves the GitHub note alone', () => {
+test('a signed version-tag dispatch archives to OBS and updates the GitHub note it published', () => {
+  // A signed version-tag dispatch runs `publish`, which creates or replaces the
+  // GitHub release and its note. publish-obs must then wait for that publish
+  // (a failure stops the archive) and pass the version so the OBS download
+  // table is added to the same GitHub note.
   const job = jobBlock(release, 'publish-obs');
-  assert.match(job, /github-tag: .*github\.event_name == 'push'.*\|\| ''/);
+  assert.match(
+    job,
+    /^      github-tag: \$\{\{ needs\.publish\.result == 'success' && needs\.version\.outputs\.version \|\| '' \}\}$/m,
+  );
+  assert.match(job, /\(needs\.publish\.result == 'success' \|\| needs\.publish\.result == 'skipped'\)/);
+  const publish = jobBlock(release, 'publish');
+  assert.match(
+    publish,
+    /github\.event_name == 'workflow_dispatch' && github\.ref_type == 'tag' && needs\.version\.outputs\.sign_macos == 'true'/,
+  );
+});
+
+test('a dispatch without sign-macos with push-to-gitcode archives to OBS but leaves the GitHub note alone', () => {
+  // On such a dispatch `publish` is skipped, so the job condition lets the
+  // archive run while github-tag is empty; only the GitCode note is updated.
+  const job = jobBlock(release, 'publish-obs');
+  assert.match(
+    job,
+    /github-tag: .*needs\.publish\.result == 'success'.*\|\| ''/,
+  );
   assert.doesNotMatch(job, /^      github-tag: \$\{\{ needs\.version\.outputs\.version \}\}$/m);
-  // The GitHub draft is still only created by a tag push.
-  assert.match(jobBlock(release, 'publish'), /^    if: \$\{\{ github\.event_name == 'push' && github\.ref_type == 'tag' \}\}$/m);
 });
 
 test('a version whose GitHub release does not exist yet is told so, not failed', () => {

@@ -105,7 +105,13 @@ function parseArgs(argv) {
  * package.json, and shipping a second checked-in app directory for it would
  * be a lot of ceremony for a release-check script.
  */
-function mainProcessSource({ feedDir, github, wantDownload }) {
+function mainProcessSource({ feedDir, github, wantDownload, platform = process.platform }) {
+  // macOS auto-update runs through Squirrel.Mac, i.e. electron-updater's
+  // MacUpdater (latest-mac.yml + zip carrier). NsisUpdater would ask a mac
+  // feed for latest.yml and an .exe nobody publishes, so the probe must
+  // construct the same updater class the shipped client does.
+  const isMac = platform === "darwin";
+  const updaterClass = isMac ? "MacUpdater" : "NsisUpdater";
   return `
 const http = require("node:http");
 const fs = require("node:fs");
@@ -137,7 +143,7 @@ function serve(root) {
 
 (async () => {
   const { app } = require("electron");
-  const { NsisUpdater } = require("electron-updater");
+  const { ${updaterClass} } = require("electron-updater");
   await app.whenReady();
 
   let options;
@@ -150,12 +156,18 @@ function serve(root) {
     closer = () => server.close();
   }
 
-  const updater = new NsisUpdater(options);
+  const updater = new ${updaterClass}(options);
   // electron-updater's autoDownload defaults to true, and checkForUpdates()
   // honours it: a check alone would start the transfer, and the --download
   // branch would merely join it. Off, so that bytes move only through the
   // explicit downloadUpdate() below, and a check-only run stays read-only.
   updater.autoDownload = false;
+  // MacUpdater inherits autoInstallOnAppQuit = true. With it on, finishing a
+  // download hands the zip to Squirrel.Mac inside updateDownloaded() — which
+  // would try to stage an update in the probe, and can hang or quit the probe
+  // before it reports. The probe only measures the wire.
+  // (NsisUpdater defaults to false; setting it there too is harmless.)
+  if (${isMac}) updater.autoInstallOnAppQuit = false;
   // A dev run has isPackaged === false, and checkForUpdates() short-circuits to
   // null in that case (isUpdaterActive). This flag is electron-updater's own
   // escape hatch for exactly that: it says "treat this as packaged", which is

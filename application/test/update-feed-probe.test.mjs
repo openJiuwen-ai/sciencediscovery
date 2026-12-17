@@ -163,3 +163,47 @@ test("W44: the probe directory is ignored by git, so a leftover is never staged"
   });
   assert.equal(run.status, 0, `git check-ignore must recognise ${probeRelative}; stderr: ${run.stderr}`);
 });
+
+// ---------------------------------------------------------------------------
+// mac-upgrade: the probe chooses the platform's real updater class
+// ---------------------------------------------------------------------------
+
+test("mac-upgrade: on darwin the probe runs MacUpdater, not NsisUpdater", () => {
+  // macOS auto-update goes through Squirrel.Mac and electron-updater's
+  // MacUpdater (which reads latest-mac.yml and a zip carrier). NsisUpdater
+  // would request latest.yml and a .exe — the wrong feed contract for a mac
+  // client — so a probe left on NsisUpdater would report a verdict about a
+  // file the mac app never asks for.
+  const source = mainProcessSource({ feedDir: "/f", github: null, wantDownload: false, platform: "darwin" });
+  assert.match(source, /const \{ MacUpdater \} = require\("electron-updater"\);|MacUpdater\s*=\s*require\("electron-updater"\)\.MacUpdater/);
+  assert.match(source, /new MacUpdater\(options\)/);
+  assert.ok(!/new NsisUpdater\(options\)/.test(source), "the mac probe must not construct NsisUpdater");
+  assert.ok(!/\bNsisUpdater\b/.test(source.replace(/^\s*\/\/.*$/gm, "")), "no NsisUpdater in the mac main process");
+});
+
+test("mac-upgrade: on win32 and linux the probe keeps NsisUpdater", () => {
+  for (const platform of ["win32", "linux"]) {
+    const source = mainProcessSource({ feedDir: "/f", github: null, wantDownload: false, platform });
+    assert.match(source, /new NsisUpdater\(options\)/, `${platform} must use NsisUpdater`);
+    assert.ok(!/\bMacUpdater\b/.test(source.replace(/^\s*\/\/.*$/gm, "")), `${platform} must not use MacUpdater`);
+  }
+});
+
+test("mac-upgrade: the mac probe turns autoInstallOnAppQuit off before the check", () => {
+  // MacUpdater inherits AppUpdater's autoInstallOnAppQuit = true. With it on,
+  // finishing a --download hands the zip to Squirrel.Mac inside
+  // updateDownloaded(), which would try to stage/install an update in the
+  // probe and can hang or quit the probe process before it reports. The
+  // probe only measures the wire, so it must opt out before checkForUpdates().
+  const source = mainProcessSource({ feedDir: "/f", github: null, wantDownload: true, platform: "darwin" });
+  const offAt = source.indexOf("updater.autoInstallOnAppQuit = false;");
+  assert.notEqual(offAt, -1, "the mac main process must set autoInstallOnAppQuit = false");
+  const checkAt = source.indexOf("updater.checkForUpdates()");
+  assert.ok(offAt < checkAt, "and it must be set before the first check");
+});
+
+test("mac-upgrade: the default platform is the host's own", () => {
+  const source = mainProcessSource({ feedDir: "/f", github: null, wantDownload: false });
+  const expected = process.platform === "darwin" ? /new MacUpdater\(options\)/ : /new NsisUpdater\(options\)/;
+  assert.match(source, expected, "a real probe run uses this host's updater class");
+});

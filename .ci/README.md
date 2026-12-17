@@ -343,9 +343,10 @@ gh workflow run package.yml --ref <branch> -f package-platform=macos-signed
 to Huawei Cloud OBS, and points the release notes at them. It runs after
 `publish-gitcode.yml` in Nightly, so it runs on the nights that mirror, and after
 `publish-gitcode` in Release, so it runs on a version tag push or a dispatch that
-ticked `push-to-gitcode`. On a tag push it waits for `publish` and updates both
-the GitHub draft Release Note and the GitCode note; a dispatch updates only the
-GitCode note and never creates or edits the GitHub Release Note. The notes link
+ticked `push-to-gitcode`. Whenever `publish` ran (a version tag push, or a
+signed version-tag dispatch) it waits for `publish` and updates both the GitHub
+release Note and the GitCode note; a dispatch whose `publish` was skipped updates
+only the GitCode note and never creates or edits the GitHub Release Note. The notes link
 to objects anonymously, so every upload sets a public-read ACL on the object;
 the bucket itself may stay private. Uploading needs the key.
 
@@ -383,9 +384,9 @@ and its cases run with the rest of `.ci`.
 A release's DMG follows the dispatch's `sign-macos` switch, exactly as it does on
 GitCode: signed and notarized it is archived and listed as `mac-arm64.dmg`, and
 ad-hoc signed as `mac-arm64-unsigned.dmg`; a version tag push does not sign. On a
-version tag push the GitHub draft Release Note is created by `publish` and then
-updated with the OBS table; a dispatch never creates or edits the GitHub Release
-Note.
+version tag push or a signed version-tag dispatch the GitHub release Note is
+created by `publish` and then updated with the OBS table; a dispatch whose
+`publish` was skipped never creates or edits the GitHub Release Note.
 
 ### Merge queue and credentials: repository setup
 
