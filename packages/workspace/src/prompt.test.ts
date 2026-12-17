@@ -59,7 +59,7 @@ test("system prompt shows produced images by path and links produced files", () 
   assert.match(prompt, /save it as an image file such as PNG/);
   assert.match(prompt, /Declare the useful ones as artifacts/);
   assert.ok(prompt.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
-assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.9");
+assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.10");
 });
 
 test("the file-reference guidance reaches the main agent, not a subagent", () => {
@@ -90,6 +90,12 @@ test("managed environment prompt directs mutations through governed tools", () =
   assert.match(prompt, /omit unnecessary exact == pins/i);
   assert.match(prompt, /upgrade or align packages with environment_install/i);
   assert.doesNotMatch(prompt, /only the user can create, install, delete/);
+  // This paragraph is the model's only prompt guidance about environment_id.
+  // Written as an unconditional "select an ID", it invited a guessed id for any
+  // command; it must agree with run_shell's parameter description.
+  assert.match(prompt, /To run in a managed environment, pass run_shell an environment ID copied from environment_list/u);
+  assert.match(prompt, /run_shell without environment_id uses the system Shell sandbox/u);
+  assert.doesNotMatch(prompt, /Select an environment ID with run_shell/u);
 });
 
 test("system prompt lists selected skill metadata without injecting instructions", () => {
