@@ -62,8 +62,6 @@ test("R2-APPC-102 live node replacement reconnects from durable state and stale 
   await researchService.update(id, undefined, "Owned replacement insight"); researchService.emit(id); await expect(panel).toContainText("Owned replacement insight"); await expect(panel).toContainText("Owned updated assessment");
   const connections = researchService.connections;
   await researchService.update(id, undefined, "Owned reconnect insight"); researchService.disconnect(id); await expect.poll(() => researchService.connections).toBeGreaterThan(connections); await expect(panel).toContainText("Owned reconnect insight");
-  // The node detail drawer is a full-height slide-over on the tree tab, so close it before using the research footer actions.
-  await panel.getByRole("button", { name: "Close node detail", exact: true }).click();
   let held = false, delivered = false, release!: () => void; const gate = new Promise<void>(done => { release = done; });
   await researchService.update(id, "interrupted");
   const listPath = `**/api/sessions/${workspace.sessionId}/idea-tree/research`;
