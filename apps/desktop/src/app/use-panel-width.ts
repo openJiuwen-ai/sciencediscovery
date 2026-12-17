@@ -16,6 +16,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { PANEL_WIDTH_STORAGE_KEY, readStoredJson, writeStoredJson } from "../state/storage.js";
 import {
+  PANEL_COMPACT_WIDTH,
+  PANEL_COMPACT_MIN_WIDTH,
+  PANEL_MAX_WIDTH,
+  PANEL_MIN_WIDTH,
   PANEL_DEFAULT_WIDTH,
   PANEL_SIDEBAR_WIDTH,
   boundedPanelWidth,
@@ -75,10 +79,21 @@ function desiredWidth(): number {
 export function usePanelWidth(
   sidebarOpen = false,
   sidebarWidth: number = PANEL_SIDEBAR_WIDTH,
+  compact = false,
 ): PanelResize {
-  const [desired, setDesired] = useState(desiredWidth);
+  const storageKey = compact ? `${PANEL_WIDTH_STORAGE_KEY}:compact` : PANEL_WIDTH_STORAGE_KEY;
+  const minimum = compact ? PANEL_COMPACT_MIN_WIDTH : PANEL_MIN_WIDTH;
+  const bound = (value: number) => Math.max(minimum, Math.min(
+    typeof value === "number" && Number.isFinite(value) ? value : (compact ? PANEL_COMPACT_WIDTH : PANEL_DEFAULT_WIDTH),
+    PANEL_MAX_WIDTH,
+  ));
+  const [desired, setDesired] = useState(() => compact
+    ? bound(readStoredJson<number>(localStorage, storageKey, PANEL_COMPACT_WIDTH))
+    : desiredWidth());
   const [viewport, setViewport] = useState(() => window.innerWidth);
-  const width = clampPanelWidth(desired, viewport, sidebarOpen, sidebarWidth);
+  const width = compact
+    ? Math.max(minimum, Math.min(desired, panelCeiling(viewport, sidebarOpen, sidebarWidth)))
+    : clampPanelWidth(desired, viewport, sidebarOpen, sidebarWidth);
   const fitsThreeColumns = threeColumnsFit(viewport, sidebarWidth);
   // The pointer-down handler runs outside React's render, so it reads the
   // current width from here rather than from a stale closure.
@@ -104,10 +119,10 @@ export function usePanelWidth(
     // Only a width the window can actually lay out is remembered, and only its
     // own two bounds are folded into it.
     if (asked > panelCeiling(window.innerWidth, sidebarOpen, sidebarWidth)) return;
-    const next = boundedPanelWidth(asked);
+    const next = bound(asked);
     setDesired(next);
-    writeStoredJson(localStorage, PANEL_WIDTH_STORAGE_KEY, next);
-  }, [sidebarOpen, sidebarWidth]);
+    writeStoredJson(localStorage, storageKey, next);
+  }, [sidebarOpen, sidebarWidth, compact]);
 
   const start = useCallback((event: React.PointerEvent<HTMLElement>) => {
     const handle = event.currentTarget;
@@ -123,7 +138,7 @@ export function usePanelWidth(
       if (active === null) return;
       // Bounds only, not the ceiling: a drag that the window cuts short still
       // means the width the user was reaching for.
-      const next = boundedPanelWidth(
+      const next = bound(
         panelWidthFromDrag(active.startWidth, active.startX, moveEvent.clientX),
       );
       // Remembered here as well as in state: `pointerup` can arrive in the same
@@ -140,14 +155,14 @@ export function usePanelWidth(
       handle.removeEventListener("pointerup", end);
       handle.removeEventListener("pointercancel", end);
       handle.removeEventListener("lostpointercapture", end);
-      writeStoredJson(localStorage, PANEL_WIDTH_STORAGE_KEY, stopped);
+      writeStoredJson(localStorage, storageKey, stopped);
     };
 
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", end);
     handle.addEventListener("pointercancel", end);
     handle.addEventListener("lostpointercapture", end);
-  }, []);
+  }, [compact]);
 
   return { fitsThreeColumns, nudge, start, viewport, width };
 }

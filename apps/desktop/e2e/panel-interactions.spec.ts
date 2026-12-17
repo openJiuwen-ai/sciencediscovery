@@ -778,6 +778,7 @@ test.describe("列表分隔条", () => {
   });
 
   test("with nothing open the list has the panel, and the reading width comes back with a document", async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
     await installMockApi(page, {
       artifactContents: { "artifact-1-v1": "综述的内容" },
       artifacts: [output("artifact-1", 1, { title: "综述" })],
@@ -795,14 +796,14 @@ test.describe("列表分隔条", () => {
     await expect(panel).toBeVisible();
 
     // #1866: no document open is one list column — no half-panel placeholder,
-    // no divider against a column that is not there, no draggable edge for a
-    // width the content decides.
+    // no divider against a column that is not there. The outer edge remains
+    // resizable even without an open document (#2608).
     await expect(panel).toHaveClass(/is-compact/u);
     const compact = (await panel.boundingBox())!.width;
-    expect(compact).toBeLessThanOrEqual(300);
+    expect(compact).toBe(408);
     await expect(panel.locator(".panel-doc")).toHaveCount(0);
     await expect(panel.getByRole("separator", { name: "调整列表宽度" })).toHaveCount(0);
-    await expect(panel.getByRole("separator", { name: "调整面板宽度" })).toHaveCount(0);
+    await expect(panel.getByRole("separator", { name: "调整面板宽度" })).toBeVisible();
 
     // Opening a row brings back the remembered reading width and the two
     // columns; the list did not spend that width while nothing was open.
@@ -1018,4 +1019,63 @@ test("the session settings refresh keeps the app mounted with the complete fixtu
   await expect(page.locator(".app-shell")).toBeVisible();
   await expect(page.locator("#composer-textarea")).toBeVisible();
   expect(pageErrors).toEqual([]);
+});
+
+test.describe('expanded list-only width (#2608)', () => {
+  for (const locale of ['zh', 'en'] as const) {
+    test(`${locale}: labels, resize persistence, and independent reading width`, async ({ page }) => {
+      await page.setViewportSize({ width: 1920, height: 1080 });
+      await installMockApi(page, {
+        artifactContents: { 'artifact-1-v1': 'Panel regression document' },
+        artifacts: [output('artifact-1', 1, { title: 'Panel regression' })],
+        sessions: [makeSessionWithTranscript()],
+      });
+      await page.addInitScript(({ locale }) => {
+        localStorage.setItem('sciencediscovery-desktop:right-panel', '1');
+        localStorage.setItem('sciencediscovery-desktop:sidebar', '0');
+        localStorage.setItem('sciencediscovery-desktop:locale', locale);
+      }, { locale });
+      await page.goto('/');
+      const panel = page.locator('.workspace-panel');
+      const width = async () => Math.round((await panel.boundingBox())!.width);
+      await expect(panel).toBeVisible();
+      await expect.poll(width).toBe(408);
+      const checkLabels = async () => {
+        for (const label of await panel.locator('.panel-group-tab > span').all()) {
+          await expect(label).toBeVisible();
+          expect(await label.evaluate(node => node.getBoundingClientRect().right <= node.closest('aside')!.getBoundingClientRect().right)).toBe(true);
+        }
+      };
+      await checkLabels();
+      await panel.locator('.panel-group-tab').nth(1).click();
+      await checkLabels();
+      const edge = panel.locator('.workspace-splitter');
+      const box = (await edge.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + 200);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 - 100, box.y + 200, { steps: 10 });
+      await page.mouse.up();
+      await expect.poll(width).toBe(508);
+      await edge.focus();
+      await page.keyboard.press('ArrowRight');
+      await expect.poll(width).toBe(492);
+      await page.reload();
+      await expect.poll(width).toBe(492);
+      await panel.getByRole('button', { name: 'Panel regression', exact: true }).click();
+      await expect(panel.locator('.doc-body')).toContainText('Panel regression document');
+      await expect.poll(width).toBe(720);
+      await panel.locator('.panel-group-tab').nth(1).click();
+      await expect.poll(width).toBe(492);
+      await panel.locator('.panel-head-actions button').click();
+      await expect(panel).not.toBeVisible();
+      await page.getByRole('button', { name: locale === 'zh' ? '工作区面板' : 'Workspace panel', exact: true }).click();
+      await expect(panel).toBeVisible();
+      await panel.locator('.panel-group-tab').nth(1).click();
+      await expect.poll(width).toBe(492);
+      await page.setViewportSize({ width: 1208, height: 650 });
+      await expect(panel).toBeVisible();
+      await checkLabels();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    });
+  }
 });

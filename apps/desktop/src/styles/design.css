@@ -3565,17 +3565,10 @@ button.upload-card:focus-visible {
   color: #191919;
 }
 
-/* Compact header: the active group keeps its name, the others are their icons
-   with the name as the tooltip and accessible label. That is what lets the
-   three groups fit in the list's own width instead of widening the panel to
-   the reading width it is trying not to use. */
+/* Keep every group label readable in the list-only panel. */
 .workspace-panel.is-compact .panel-group-tab {
   gap: 6px;
   padding: 0 10px;
-}
-
-.workspace-panel.is-compact .panel-group-tab:not(.is-active) > span {
-  display: none;
 }
 
 .panel-head-actions {
