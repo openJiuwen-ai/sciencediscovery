@@ -15,10 +15,14 @@ API journeys and distribution checks; nightly and release add research.
 `nightly.yml` and `release.yml` call the same workflow. Release currently takes
 the same eligible cases and evaluation modes as daily; it needs credentials.
 
-UT, E2E, and binary smoke install bubblewrap and clear Ubuntu 24.04's AppArmor
-restriction on unprivileged user namespaces before probing the sandbox. If the
-probe fails, diagnose the host policy; do not replace the sandbox or remove the
-tests.
+UT, ST, E2E, and binary smoke install bubblewrap and clear Ubuntu 24.04's
+AppArmor restriction on unprivileged user namespaces before probing the sandbox.
+If the probe fails, diagnose the host policy; do not replace the sandbox or
+remove the tests. Both UT and ST run bounded concurrent worker groups
+(`UT_WORKERS = 4`, `ST_WORKERS = 4`); ST starts isolated per-slot JiuwenSwarm
+instances for `swarm:required` groups and reuses the same JiuwenSwarm install
+cache as UT (`actions/cache` on GitHub-hosted runners and
+`.ci/use-local-swarm-cache.sh` on self-hosted runners).
 
 GitHub is `openJiuwen-ai/sciencediscovery`, where changes are proposed; it
 syncs periodically to the GitCode repository. That direction is the reverse of
@@ -95,11 +99,15 @@ publishes evidence, and keep the test command's failure visible as the job
 conclusion.
 
 Run `pnpm ci:l1` and `pnpm ci:selftest` for policy/matrix/accounting changes,
-then the affected slices. Scheduler changes need a complete execution of all
+then the affected slices. When reducing stage wall-clock time, prefer
+concurrent grouping (bounded per-group workers, per-slot isolated service
+instances, or isolated matrix shards) over skipping cases or weakening waits;
+see [the CI skill](../SKILL.md#reducing-wall-clock-time-prefer-concurrent-grouping).
+Scheduler changes need a complete execution of all
 selected workers plus reconciliation; selection-only checks do not establish
-that the stacks can run concurrently. Keep Playwright workers/retries and
-case assertions intact. Report elapsed stage time separately from summed
-runner time, and do not confuse either with provider billing.
+that the stacks or worker groups can run concurrently. Keep Playwright
+workers/retries and case assertions intact. Report elapsed stage time separately
+from summed runner time, and do not confuse either with provider billing.
 
 Check the actual workflow `needs`: UT, ST and mocked planning follow L1;
 mocked workers follow planning; L3 real planning follows `policy` and L1 and

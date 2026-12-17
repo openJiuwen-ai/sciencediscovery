@@ -41,16 +41,35 @@ case "${1:-}" in
     export JIUWENSWARM_HOME="${JIUWENSWARM_HOME:-${CI_RUNTIME_DIR:-$PWD/.test-runs}/swarm-contract}"
     [[ "$JIUWENSWARM_HOME" == /* ]] || export JIUWENSWARM_HOME="$PWD/$JIUWENSWARM_HOME"
     bash scripts/jiuwenswarm.sh setup
-    swarm_python="${JIUWENSWARM_SRC:-${JIUWENSWARM_ROOT:-$PWD/.sciencediscovery-data/jiuwenswarm}/src}/.venv/bin/python"
+    swarm_src="${JIUWENSWARM_SRC:-${JIUWENSWARM_ROOT:-$PWD/.sciencediscovery-data/jiuwenswarm}/src}"
+    swarm_python="$swarm_src/.venv/bin/python"
     # setup syncs slim (jiuwenswarm.sh passes --no-default-groups) so the
-    # shipped venv carries no pytest or lint tooling. The contract suite below
-    # runs against that same venv, so put the test runner back here. This
-    # script is CI-only and never runs on an installed product, so the payload
-    # keeps the slim venv while the check gets what it needs.
-    uv pip install --python "$swarm_python" "pytest>=8.3.5"
+    # shipped venv carries no pytest or lint tooling. Only install pytest when
+    # missing so a pre-warmed shared self-hosted cache venv is never mutated.
+    if ! "$swarm_python" -c "import pytest" >/dev/null 2>&1; then
+      uv pip install --python "$swarm_python" "pytest>=8.3.5"
+    fi
+    # Read-only caches (such as .ci/use-local-swarm-cache.sh) intentionally
+    # strip .git from JIUWENSWARM_SRC. test_patch_installation.py builds its
+    # fixtures via `git archive` at the pinned tag, so provide a run-local git
+    # checkout patched with the exact shipped patches while keeping the cached
+    # interpreter.
+    contract_src="$swarm_src"
+    if [[ ! -d "$contract_src/.git" ]]; then
+      jw_tag="${JIUWENSWARM_TAG:-workswarm0.2.6}"
+      jw_git_url="${JIUWENSWARM_GIT_URL:-https://gitcode.com/openJiuwen/jiuwenswarm.git}"
+      contract_src="${CI_RUNTIME_DIR:-$PWD/.test-runs}/swarm-contract-src"
+      [[ "$contract_src" == /* ]] || contract_src="$PWD/$contract_src"
+      if [[ ! -d "$contract_src/.git" ]]; then
+        rm -rf "$contract_src"
+        mkdir -p "$(dirname -- "$contract_src")"
+        git clone --quiet --depth 1 --branch "$jw_tag" "$jw_git_url" "$contract_src"
+      fi
+      python3 scripts/swarm-patches.py apply "$contract_src" "$jw_tag"
+    fi
     report_dir="${CI_RESULTS_DIR:-$PWD/.test-runs}/swarm-contract"
     mkdir -p "$report_dir"
-    PYTHONPATH="$PWD/services/adapter/src" "$swarm_python" -m pytest -q --tb=short jiuwen_swarm/tests --junitxml="$report_dir/results.xml"
+    JIUWENSWARM_SRC="$contract_src" PYTHONPATH="$PWD/services/adapter/src" "$swarm_python" -m pytest -q --tb=short jiuwen_swarm/tests --junitxml="$report_dir/results.xml"
     "$swarm_python" - "$report_dir/results.xml" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
