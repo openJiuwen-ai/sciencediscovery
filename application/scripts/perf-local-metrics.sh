@@ -14,23 +14,18 @@
 #                                              no --hang-only here)
 #   4. residue check  perf-6-uninstall-residue-mac.sh (sweeps the smoke's
 #                                              throwaway paths, by reference)
-#   5. report         perf-report-html.mjs      (single-file HTML with all
-#                                              six metrics + evidence logs)
-#   3. smoke          perf-smoke-mac.sh         (first + warm sessions, full
-#                                              judgment — the LOCAL machine
-#                                              is the baseline machine, so
-#                                              no --hang-only here)
-#   4. residue check  perf-6-uninstall-residue-mac.sh (sweeps the smoke's
-#                                              throwaway paths, by reference)
-#   5. report         perf-report-html.mjs      (single-file HTML with all
-#                                              six metrics + evidence logs)
+#   5. reports        perf-report-plan.mjs       (the six-metric report:
+#                                              big-metric cards + ledger)
+#                     perf-report-html.mjs      (detailed version: log
+#                                              evidence + CI chain overview)
 #
 # OUTPUT: application/release/perf-local/<timestamp>/ holding the D3 JSONs
 # (perf-1-installer-size-mac.json / perf-2-install-duration-mac.json /
 # perf-3-cold-start-mac.json / perf-4-warm-start-mac.json /
 # perf-5-first-chat-mac.json / perf-6-uninstall-residue-mac.json /
 # perf-6-residue-scan-targets-mac.json), every gate's captured log (*.log),
-# and win安装包性能报告.html.
+# and TWO single-file HTML reports: win安装包性能报告.html (the one to open)
+# and win安装包性能报告-详细版.html (evidence).
 # Open the report; everything else is evidence.
 #
 # A gate FAILING does not abort the chain (each step's rc is recorded and
@@ -187,11 +182,16 @@ else
   fi
 fi
 
-# --- 5. HTML report ---------------------------------------------------------------------
-step "5/5 HTML report"
+# --- 5. HTML reports --------------------------------------------------------------------
+# Two reports from the same JSONs: the plan report (six-metric layout, the
+# one to read) and the detailed report (log evidence + CI chain overview).
+step "5/5 HTML reports"
 REPORT_RC=0
-node "$SCRIPT_DIR/perf-report-html.mjs" "$OUT" 2>&1 | tee "$OUT/report-build.log" || REPORT_RC=$?
+node "$SCRIPT_DIR/perf-report-plan.mjs" "$OUT" 2>&1 | tee "$OUT/report-build.log" || REPORT_RC=$?
 note_rc "report" "$REPORT_RC"
+DETAIL_RC=0
+node "$SCRIPT_DIR/perf-report-html.mjs" "$OUT" --out "$OUT/win安装包性能报告-详细版.html" 2>&1 | tee "$OUT/report-build-detail.log" || DETAIL_RC=$?
+note_rc "report (detailed)" "$DETAIL_RC"
 
-step "done — report: $OUT/win安装包性能报告.html (worst gate code: $worst)"
+step "done — report: $OUT/win安装包性能报告.html (detailed: $OUT/win安装包性能报告-详细版.html; worst gate code: $worst)"
 exit "$worst"
