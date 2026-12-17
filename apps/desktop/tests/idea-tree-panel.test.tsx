@@ -99,19 +99,23 @@ test("the progress line localizes every engine phase and assessor id, never the 
   }
 });
 
-test("the panel header shows the whole objective the transcript card shortened", async () => {
+function openOverviewTab(panel: ReactTestRenderer) {
+  const tab = panel.root.findAll((node) => node.type === "button" && node.props.role === "tab" && renderedText(node).includes(t.tabs.overview))[0]!;
+  return act(async () => { tab.props.onClick(); });
+}
+
+test("the overview tab shows the whole objective the transcript card shortened, without repeating it on the tree tab", async () => {
   const objective = "评估不同预处理工艺对水处理膜通量衰减的影响并给出最优参数组合与运行条件";
   const api = fakeClient({ objective });
   let panel!: ReactTestRenderer;
   await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
   await act(async () => { await flush(); });
-  // The description is a paragraph now, not the bold heading it used to be; the
-  // point of this case is unchanged: the panel shows the text in full, not the
-  // shortened title the transcript card folds it into.
-  const blocks = panel.root.findAll((node) =>
-    typeof node.type === "string"
-    && String(node.props?.className ?? "").split(" ").includes("idea-panel-objective"));
-  assert.equal(blocks.length, 1, "one description block");
+  // On the default tree tab, the objective paragraph is not duplicated above the tree.
+  assert.equal(objectiveParagraphs(panel).length, 0, "no duplicate objective strip on the tree tab");
+  // Switching to 任务概述 shows the full objective paragraph.
+  await openOverviewTab(panel);
+  const blocks = objectiveParagraphs(panel);
+  assert.equal(blocks.length, 1, "one description block on the overview tab");
   assert.equal(String(blocks[0]!.props.children), objective);
   panel.unmount();
 });
@@ -597,6 +601,7 @@ test("the objective reads as body text and keeps the lines its author wrote", as
   let panel!: ReactTestRenderer;
   await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
   await act(async () => { await flush(); });
+  await openOverviewTab(panel);
 
   const blocks = objectiveParagraphs(panel);
   assert.equal(blocks.length, 1, "the description is drawn as a paragraph, not a heading");
@@ -642,6 +647,7 @@ async function mountPanel(objective: string, box: { createNodeMock: (element: { 
     );
   });
   await act(async () => { await flush(); });
+  await openOverviewTab(panel);
   return panel;
 }
 

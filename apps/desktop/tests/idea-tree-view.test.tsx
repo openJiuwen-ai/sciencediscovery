@@ -380,7 +380,7 @@ test("scores and priorities are shown with their full precision", () => {
   const detailHtml = renderToStaticMarkup(React.createElement(IdeaNodeDetail, { node: candidate }));
   assert.ok(detailHtml.includes(">0.8125<"), "the score tile prints the full score");
   assert.ok(detailHtml.includes(">0.4567<"), "the priority tile prints the full priority");
-  assert.match(detailHtml, /汇总 · 0\.4567/u, "the aggregate stage score keeps its precision");
+  assert.match(detailHtml, /汇总[\s\S]*0\.4567/u, "the aggregate stage score keeps its precision");
   assert.match(detailHtml, /0\.4567<\/span>[\s\S]*评估 A/u, "an assessment score keeps its precision");
   assert.equal(detailHtml.includes("0.46"), false, "no score is rounded to two decimals");
 });

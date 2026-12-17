@@ -559,15 +559,32 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
         ) : null}
       </div>
 
-      {/* The objective stays mounted so tests and screen readers can inspect it
-          and toggle its clamp; in the tree tab it lives inside a compact
-          sub-bar only when on the overview tab, or hidden visually when on tree
-          unless expanded — wait: keep it cleanly visible in overview tab and
-          preserve DOM availability. */}
       <div className="idea-panel-body">
         {activeTab === "tree" ? (
-          <>
-            <div className="idea-panel-objective-strip">
+          <div className="idea-panel-stage">
+            <IdeaTreeView
+              fitMode={fullscreen ? "contain" : "width"}
+              graph={view.graph}
+              onSelect={(node) => setSelectedId((current) => (current === node.id ? undefined : node.id))}
+              scoreDirection={scoreDirection}
+              selectedId={selectedId}
+            />
+          </div>
+        ) : (
+          <div className="idea-overview-pane">
+            <div className="idea-overview-head">
+              <h3>{t.overview.title}</h3>
+              <div className="idea-overview-meta">
+                {timestamp ? <span>{timestamp}</span> : null}
+                {timestamp ? <span aria-hidden="true">|</span> : null}
+                <span className="idea-overview-type">
+                  <IdeaTreeGlyph size={13} />
+                  <span>{t.researchType}</span>
+                </span>
+              </div>
+            </div>
+            <div className="idea-overview-section">
+              <h4>{t.overview.taskHeading}</h4>
               <p
                 className={objectiveExpanded ? "idea-panel-objective is-expanded" : "idea-panel-objective"}
                 ref={objectiveRef}
@@ -589,39 +606,6 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
                   {objectiveExpanded ? t.objectiveCollapse : t.objectiveExpand}
                 </button>
               ) : null}
-            </div>
-            <div className="idea-panel-stage">
-              <IdeaTreeView
-                fitMode={fullscreen ? "contain" : "width"}
-                graph={view.graph}
-                onSelect={(node) => setSelectedId((current) => (current === node.id ? undefined : node.id))}
-                scoreDirection={scoreDirection}
-                selectedId={selectedId}
-              />
-            </div>
-          </>
-        ) : (
-          <div className="idea-overview-pane">
-            <div className="idea-overview-head">
-              <h3>{t.overview.title}</h3>
-              <div className="idea-overview-meta">
-                {timestamp ? <span>{timestamp}</span> : null}
-                {timestamp ? <span aria-hidden="true">|</span> : null}
-                <span className="idea-overview-type">
-                  <IdeaTreeGlyph size={13} />
-                  <span>{t.researchType}</span>
-                </span>
-              </div>
-            </div>
-            <div className="idea-overview-section">
-              <h4>{t.overview.taskHeading}</h4>
-              <p
-                className="idea-panel-objective is-expanded"
-                ref={objectiveRef}
-                tabIndex={0}
-              >
-                {research.objective}
-              </p>
             </div>
           </div>
         )}
