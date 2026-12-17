@@ -46,7 +46,7 @@ import {
 import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
 import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
-import { drainBlockedDialog, setupAutoUpdate, updateEnabled, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
+import { classifyInstallMarker, drainBlockedDialog, fileInstallMarkerStore, INSTALL_MARKER_TTL_MS, setupAutoUpdate, updateEnabled, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
 import { type AgentInfo } from "./agent-ready.ts";
 // electron-updater exports a PLATFORM SINGLETON (NsisUpdater on win /
 // MacUpdater on darwin) — use it as-is, never `new`. esbuild bundles this
@@ -339,6 +339,66 @@ function readShellLocale(): "zh-CN" | "en" {
   } catch {
     return "zh-CN";
   }
+}
+
+// --- [issue #2610] install-window handling (macOS) -----------------------------
+// On macOS an in-app update quits the app and hands the bundle swap to
+// Squirrel's ShipIt, which shows no window for roughly a minute. Reopening
+// the app during that gap starts the old bundle again and ShipIt aborts the
+// install ("App Still Running Error"). These helpers make the gap visible
+// (notification + card note) and guard the next launch with a marker file.
+
+/** Localised body for the 「正在安装更新，请稍候…」 notification — both the
+ *  handoff notification (fired just before quitAndInstall) and the early
+ *  relaunch notice use the same wording. */
+function installHandoffBody(): string {
+  return readShellLocale() === "en"
+    ? "Installing the update, please wait…"
+    : "正在安装更新，请稍候…";
+}
+
+/** Post the install-in-progress system notification, best-effort. */
+function notifyInstallInProgress(): void {
+  if (!Notification.isSupported()) return;
+  new Notification({ title: "ScienceDiscovery", body: installHandoffBody() }).show();
+}
+
+/** Issue #2610: true when the early startup gate found a stale install
+ *  marker on the current version — the previous install never finished.
+ *  setupAutoUpdate turns it into the 「上次更新未完成，请重试」 note. */
+let installAbortedThisSession = false;
+
+/** Issue #2610 (A): the early-startup install-marker gate. Runs at the very
+ *  top of whenReady, before any window, backend or wizard exists — a launch
+ *  that races ShipIt's swap has to leave immediately.
+ *
+ *  - fresh marker for this same version → the swap is in flight: notify and
+ *    return "exiting" (the caller calls app.exit(0) without creating a
+ *    window or spawning the stack — that is what lets ShipIt finish);
+ *  - stale marker for this same version → the install never completed: clear
+ *    it, remember installAbortedThisSession, and continue a normal start
+ *    (setupAutoUpdate then shows the "last update did not finish" note);
+ *  - any marker on a different version → the install succeeded: clear it.
+ *  Packaged macOS only; dev builds and Windows/Linux never read a marker. */
+function checkInstallMarkerEarly(): "continue" | "exiting" {
+  if (!IS_DARWIN || !updateEnabled(app.isPackaged)) return "continue";
+  const store = fileInstallMarkerStore(app.getPath("userData"));
+  const marker = store.read();
+  if (!marker) return "continue";
+  const verdict = classifyInstallMarker(marker, app.getVersion(), Date.now(), INSTALL_MARKER_TTL_MS);
+  if (verdict === "installing") {
+    log(`update: install in flight (from ${marker.fromVersion}) — exiting early so the swap is not cancelled`);
+    notifyInstallInProgress();
+    return "exiting";
+  }
+  store.clear();
+  if (verdict === "aborted") {
+    log("update: previous install did not finish — marker cleared, the ready card will say so");
+    installAbortedThisSession = true;
+  } else if (verdict === "completed" || verdict === "stale") {
+    log(`update: install marker cleared (${verdict})`);
+  }
+  return "continue";
 }
 
 /** [W41] Push the update card's state to the renderer overlay.
@@ -2521,6 +2581,13 @@ void app.whenReady().then(async () => {
   // Second instance that failed to take the lock: it called app.quit() at
   // module load; never start windows/stack in a process that is leaving.
   if (!gotSingleInstanceLock) return;
+  // Issue #2610: before anything else, check whether the last quit handed
+  // the bundle to Squirrel's ShipIt. A fresh marker means the swap is still
+  // running: exit at once (no window, no backend) so ShipIt does not abort.
+  if (checkInstallMarkerEarly() === "exiting") {
+    app.exit(0);
+    return;
+  }
   SD_PERF("app-ready", `sinceModuleLoad=${Date.now() - sdPerfT0}ms`);
   // A suspended machine does not run the renderer's refresh timer, so the
   // access token can expire while the machine sleeps. Tell every window to
@@ -2782,7 +2849,7 @@ void app.whenReady().then(async () => {
       onDrainBlocked: (reason) => {
         // Issue #2546 small issue 3: the whole dialog copy (title, message,
         // detail, buttons) follows the shell language, not only the message.
-        const copy = drainBlockedDialog(reason, readShellLocale());
+        const copy = drainBlockedDialog(reason, readShellLocale(), IS_DARWIN);
         void dialog.showMessageBox(mainWindow!, {
           type: "warning",
           title: copy.title,
@@ -2823,6 +2890,14 @@ void app.whenReady().then(async () => {
         lastCheckResult = result;
       },
       onCheckProgress: (step) => { lastCheckStep = step; },
+      // Issue #2610: macOS closes the app and swaps the bundle under ShipIt
+      // with no window for about a minute — the dialog copy says so, the
+      // install is recorded in a marker and announced before quitAndInstall,
+      // and a stale marker turns into the 「上次更新未完成」 note.
+      platform: IS_DARWIN ? "darwin" : "win32",
+      onInstallHandoff: () => { notifyInstallInProgress(); },
+      installMarkerStore: fileInstallMarkerStore(app.getPath("userData")),
+      initialInstallAborted: installAbortedThisSession,
     });
   }
 
