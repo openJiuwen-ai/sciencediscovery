@@ -348,6 +348,22 @@ test("native fetch replies become graph-ready page bodies", () => {
     JSON.stringify({ pages: [{ requestedUrl: "https://example.org/page", status: "ok", truncated: false }] })), undefined,
   "batch replies keep bodies in a task artifact");
   assert.equal(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" }, "not json"), undefined);
+  // Window-pressure offloading prunes the middle and appends a footer, breaking JSON.parse.
+  const pruned = '{"status":"ok","evidence":{"kind":"body","observed":1,"new":1},"reused":false,"remainingPages":9,'
+    + '"untrustedPage":{"url":"https://example.org/page","title":"Example","text":"Head body.'
+    + '\n\n[... Hyperbot tool result middle pruned for window capacity ...]\n\nTail body.","truncated":true}}'
+    + "\n[Hyperbot offloaded the remainder of this read-only `fetch_webpage` result to free window capacity. Re-run the tool if the full text is still required.]";
+  assert.deepEqual(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" }, pruned), {
+    ...expected,
+    content: "Head body.\n\n[... Hyperbot tool result middle pruned for window capacity ...]\n\nTail body.",
+  });
+  assert.deepEqual(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" },
+    JSON.stringify({ status: "offloaded", tool: "fetch_webpage", result_id: "result-3", preview: page, note: "dropped" })),
+  expected);
+  assert.equal(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" },
+    '{"status":"unavailable","reason":"http_status","httpStatus":403,"untrustedPage":null}'
+    + "\n[Hyperbot offloaded the remainder of this read-only `fetch_webpage` result to free window capacity.]"),
+  undefined);
 });
 
 test("Hyperbot replaces a host web tool only when the Bot has the native equivalent", async () => {
