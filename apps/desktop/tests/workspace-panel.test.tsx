@@ -493,7 +493,7 @@ test("nothing open gives the list the panel, not a list beside an empty page", (
   assert.match(artifacts, /report\.md/);
   assert.doesNotMatch(artifacts, /class="panel-doc"/);
   assert.doesNotMatch(artifacts, /class="panel-splitter"/);
-  assert.doesNotMatch(artifacts, /class="workspace-splitter"/);
+  assert.match(artifacts, /class="workspace-splitter"/);
   assert.match(artifacts, /class="panel-body is-doc-closed"/);
   // The list is the panel, so it has no divider against a column that is not
   // there.
@@ -526,7 +526,7 @@ test("the compact width is the list's, not the reading panel's minimum", () => {
   // The panel's floor is 480 because a reading column needs it; the compact
   // state is not a reading column, so it is sized by the list and must not be
   // clamped up to that floor. The shell publishes it; the panel reads it.
-  assert.equal(PANEL_COMPACT_WIDTH, 272, "compact is the 240 list plus its 16px sides");
+  assert.equal(PANEL_COMPACT_WIDTH, 408, "the default list-only width is 1.5x its former 272px");
   assert.ok(PANEL_COMPACT_WIDTH < PANEL_MIN_WIDTH, "the compact panel stays below the reading minimum");
 
   const compact = render(initialTabState(), {
