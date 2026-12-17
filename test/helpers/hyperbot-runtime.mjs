@@ -8,7 +8,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export async function prepareHyperbotRuntime(root, { tools = false, webSearch = false, dynamicPort = false } = {}) {
@@ -60,6 +60,17 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
   const ownerToken = randomUUID();
   const modelRoute = "sciencediscovery-gateway";
   const toolCatalog = tools ? { SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG: "science-tools", SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION: "1" } : {};
+  // The product writes the per-Skill switches and keeps the user's Skill
+  // packages beside its own data. Hyperbot's host extension only reads them
+  // from there when it is told where that is, as the product's own launchers
+  // do (services/launcher/src/hyperbot.ts). Without it a switch turned in the
+  // product never reaches the Agent, and a Skill the user created is not one
+  // the Agent can load.
+  const dataDir = process.env.SCIENCE_DISCOVERY_DATA_DIR?.trim() || process.env.SCIENCE_AGENT_DATA_DIR?.trim();
+  const skills = dataDir ? {
+    SCIENCE_AGENT_HYPERBOT_SKILLS_STATE: join(dataDir, "hyperbot", "skills-state.json"),
+    SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT: join(dataDir, "skills"),
+  } : {};
   const env = {
     SCIENCE_AGENT_EXECUTOR: "hyperbot",
     ...(port && { SCIENCE_AGENT_HYPERBOT_URL: `http://127.0.0.1:${port}` }),
@@ -97,6 +108,7 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
           SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: bridgeToken,
           SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: modelRoute,
           ...toolCatalog,
+          ...skills,
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
