@@ -1091,11 +1091,15 @@
 }
 
 .idea-panel-actions {
+  position: relative;
+  z-index: 396;
   display: flex;
   gap: 8px;
   justify-content: flex-end;
   align-items: center;
   flex-shrink: 0;
+  padding-top: 8px;
+  background: #ffffff;
 }
 
 .idea-panel-actions:empty {
@@ -1549,14 +1553,22 @@
 /* ── 6. Slide-over node detail drawer (节点详情-打开位置.png & 详细.png) ──────── */
 
 .idea-drawer-overlay {
-  position: absolute;
+  position: fixed;
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 6;
+  z-index: 395;
   width: min(440px, 46vw);
   display: flex;
   pointer-events: none;
+}
+
+/* When lifecycle controls (暂停 / 继续 / 结束) are shown at the panel foot,
+ * stop the full-height drawer just above the footer bar so those buttons
+ * stay unobstructed and clickable while keeping the drawer full height from
+ * the top edge of the viewport down to the footer. */
+.idea-panel.has-footer-actions .idea-drawer-overlay {
+  bottom: 64px;
 }
 
 .idea-node-detail {

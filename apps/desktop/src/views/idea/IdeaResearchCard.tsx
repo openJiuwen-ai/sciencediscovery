@@ -137,7 +137,9 @@ export function IdeaResearchCard({ onOpen, onRetry, view }: {
 
   const elapsed = ideaElapsedSeconds(research);
   const batchTotal = research.batch.length;
-  const failureReason = failed && research.reason ? t.reason(research.reason) : undefined;
+  const failureReason = failed
+    ? (research.reason ? t.reason(research.reason) : t.cardStatus.failed)
+    : undefined;
   const canRetry = failed && onRetry !== undefined
     && !(research.round >= research.settings.maxRounds && research.batch.length === 0);
 

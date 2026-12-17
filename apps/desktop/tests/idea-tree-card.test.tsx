@@ -179,6 +179,20 @@ test("a failed card shows the reason and disables its retry action while the ret
   card.unmount();
 });
 
+test("an interrupted card without an explicit reason still renders the failure line", async () => {
+  let card!: ReactTestRenderer;
+  await act(async () => {
+    card = create(React.createElement(IdeaResearchCard, {
+      onOpen: () => undefined,
+      view: view({ status: "interrupted", reason: null }),
+    }));
+  });
+  const failureLines = card.root.findAll((node) => String(node.props.className ?? "").includes("idea-run-failure-line"));
+  assert.equal(failureLines.length, 1, "a failed card always displays the failure row");
+  assert.ok(JSON.stringify(card.toJSON()).includes(t.cardStatus.failed));
+  card.unmount();
+});
+
 test("a queued stop names the action instead of hiding it behind the working chip", async () => {
   // #1625: the live card replaced every active status with a generic "Working"
   // chip, so even "Pausing" was invisible, and a queued "end" looked lost.
