@@ -24,6 +24,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const css = readFileSync(new URL("../src/styles/system-settings.css", import.meta.url), "utf8");
+const settingsCss = readFileSync(new URL("../src/styles/settings.css", import.meta.url), "utf8");
 
 test("a group's rows share one light panel", () => {
   assert.match(css, /\.settings-group-detail \.settings-section\.is-row-panel > \.settings-row \{[^}]*background: var\(--surface-subtle\)/u,
@@ -53,4 +54,27 @@ test("groups keep a small gap and rows inside cards keep their own lines", () =>
   assert.ok(panelRule.includes(">"), "the panel rule is direct-child scoped");
   assert.ok(panelRule.includes(".is-row-panel"), "the panel is opt-in per section");
   assert.ok(!panelRule.includes(".proxy-card"), "the proxy card is not re-styled here");
+});
+
+test("the runner environment catalog is one panel with hairlines", () => {
+  assert.match(settingsCss,
+    /\.settings-list:has\(> \.environment-card\) > \.environment-card \{[^}]*background: var\(--surface-subtle\)/u,
+    "an environment card lost the shared panel surface");
+  assert.match(settingsCss,
+    /\.settings-list:has\(> \.environment-card\) > \.environment-card \{[^}]*padding: 16px/u);
+  assert.match(settingsCss,
+    /\.settings-list:has\(> \.environment-card\) > \.environment-card \{[^}]*border: 0/u);
+  assert.match(settingsCss,
+    /\.settings-list:has\(> \.environment-card\) > \.environment-card \{[^}]*border-radius: 6px/u);
+  assert.match(settingsCss, /\.settings-list:has\(> \.environment-card\) \{[^}]*gap: 0/u,
+    "the environment catalog kept its card gaps");
+  assert.match(settingsCss,
+    /\.settings-list:has\(> \.environment-card\) > \.environment-card \+ \.environment-card \{[^}]*border-top: 1px solid #ededed/u,
+    "consecutive environments are not divided by a hairline");
+  assert.match(settingsCss,
+    /\.settings-list:has\(> \.environment-card\) > \.environment-card:first-child \{[^}]*border-radius: 6px 6px 0 0/u);
+  assert.match(settingsCss,
+    /\.settings-list:has\(> \.environment-card\) > \.environment-card:last-child \{[^}]*border-radius: 0 0 6px 6px/u);
+  assert.match(settingsCss,
+    /\.settings-list:has\(> \.environment-card\) > \.environment-card:only-child \{[^}]*border-radius: 6px/u);
 });

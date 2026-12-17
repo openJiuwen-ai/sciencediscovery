@@ -43,7 +43,7 @@ export function EnvironmentSources({ client }: { client: ApiClient }) {
   const text = TEXT.settings.system.migrated.environments;
   const options = (["upstream", "tsinghua", "ustc", "huawei"] as const)
     .map(value => ({ value, label: text.sourceLabels[value] }));
-  return <LoadGate loaded={loaded}>{settings => <Group heading={text.sources}>
+  return <LoadGate loaded={loaded}>{settings => <Group className="is-row-panel" heading={text.sources}>
     <p className="settings-note">{text.sourcesHint}</p>
     {(["condaSource", "pipSource"] as const).map(field => <Row key={field} title={field === "condaSource" ? text.conda : text.pip}>
       <Select label={field === "condaSource" ? text.conda : text.pip} value={settings[field]}
@@ -147,24 +147,26 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
           onClick={() => void run(api.initialize)}>{setup.state === "failed" ? text.retry : text.initialize}</button>
       </div> : null}
       <p className="settings-note">{text.catalogHint}</p>
-      {!environments.length ? <p className="settings-empty">{text.empty}</p> : environments.map(environment => {
-        const externalEnvironment = environment.kind === "external";
-        return <div className="settings-card" key={environment.id}>
-          <button className="settings-card-main" type="button" disabled={disabled} onClick={() => setSelectedId(environment.id)}>
-            <strong>{environment.name}</strong>
-            <small>{environment.language.toUpperCase()} · {environment.kind === "starter"
-              ? text.base : externalEnvironment
-                ? (environment.external?.installAuthorized
-                  ? text.externalAuthorized
-                  : setup.external?.readOnlyEnforced === false ? text.externalUnenforced : text.externalReadOnly)
-                : text.managed}</small>
-            {externalEnvironment && environment.external
-              ? <small><code>{environment.external.interpreterPath}</code></small> : null}
-          </button>
-          {canSetDefault && defaultEnvironmentId === environment.id ? <Tag>{text.externalDefault}</Tag> : null}
-          <Tag>{text.environmentStates[environment.status ?? "ready"]}</Tag>
-        </div>;
-      })}
+      {!environments.length ? <p className="settings-empty">{text.empty}</p> : <div className="settings-list environment-list">
+        {environments.map(environment => {
+          const externalEnvironment = environment.kind === "external";
+          return <div className="settings-card environment-card" key={environment.id}>
+            <button className="settings-card-main" type="button" disabled={disabled} onClick={() => setSelectedId(environment.id)}>
+              <strong>{environment.name}</strong>
+              <small>{environment.language.toUpperCase()} · {environment.kind === "starter"
+                ? text.base : externalEnvironment
+                  ? (environment.external?.installAuthorized
+                    ? text.externalAuthorized
+                    : setup.external?.readOnlyEnforced === false ? text.externalUnenforced : text.externalReadOnly)
+                  : text.managed}</small>
+              {externalEnvironment && environment.external
+                ? <small><code>{environment.external.interpreterPath}</code></small> : null}
+            </button>
+            {canSetDefault && defaultEnvironmentId === environment.id ? <Tag>{text.externalDefault}</Tag> : null}
+            <Tag>{text.environmentStates[environment.status ?? "ready"]}</Tag>
+          </div>;
+        })}
+      </div>}
       <WriteStatus state={write} pendingLabel={creationWrite ? text.creating : undefined} successLabel={creationWrite ? text.created : undefined} />
       {creating ? <CreateEnvironment onClose={() => setCreating(false)} busy={disabled} write={write}
         onCreate={async body => { if (await run(() => api.create(body), true)) setCreating(false); }} /> : null}

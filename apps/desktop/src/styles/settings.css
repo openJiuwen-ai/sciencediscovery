@@ -2561,3 +2561,38 @@ a.secondary-button {
   border-radius: 6px;
   background: var(--surface-subtle);
 }
+
+/* #2401: the runner's environment catalog is one light panel, matching the
+   remote-host list above: 16px inset, 6px outer corners, 1px hairlines and no
+   per-card border or gap. `:has` carries the list scope so the base
+   `.settings-card` rule in `design.css` cannot win this surface. */
+.settings-list:has(> .environment-card) > .environment-card {
+  padding: 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}
+
+.settings-list:has(> .environment-card) {
+  gap: 0;
+}
+
+.settings-list:has(> .environment-card) > .environment-card:first-child {
+  border-radius: 6px 6px 0 0;
+}
+
+.settings-list:has(> .environment-card) > .environment-card:last-child {
+  border-radius: 0 0 6px 6px;
+}
+
+.settings-list:has(> .environment-card) > .environment-card:only-child {
+  border-radius: 6px;
+}
+
+.settings-list:has(> .environment-card) > .environment-card:not(:first-child):not(:last-child) {
+  border-radius: 0;
+}
+
+.settings-list:has(> .environment-card) > .environment-card + .environment-card {
+  border-top: 1px solid #ededed;
+}
