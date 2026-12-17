@@ -111,6 +111,16 @@ ScienceDiscovery 在你的本机运行：智能体阅读文献、在沙箱中编
 
 问题反馈与功能建议请提交到 [GitHub Issues](https://github.com/openJiuwen-ai/sciencediscovery/issues)，贡献流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。如果 ScienceDiscovery 对你的研究有帮助，欢迎点一个 Star，让更多研究者发现它。
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=openJiuwen-ai%2Fsciencediscovery&type=date&legend=top-right">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=openJiuwen-ai/sciencediscovery&type=date&theme=dark&legend=top-right" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=openJiuwen-ai/sciencediscovery&type=date&legend=top-right" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=openJiuwen-ai/sciencediscovery&type=date&legend=top-right" />
+ </picture>
+</a>
+
 ## 许可证
 
 [Apache License 2.0](LICENSE)。ScienceDiscovery 是开源、自托管的工作区。

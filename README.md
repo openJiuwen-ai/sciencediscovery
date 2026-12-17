@@ -111,6 +111,16 @@ Join the ScienceDiscovery community on Slack or Feishu to ask questions, share r
 
 Bug reports and feature ideas are welcome on [GitHub Issues](https://github.com/openJiuwen-ai/sciencediscovery/issues), and contributions are described in [CONTRIBUTING.md](CONTRIBUTING.md). If ScienceDiscovery helps your work, a star on the repository helps more researchers find it.
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=openJiuwen-ai%2Fsciencediscovery&type=date&legend=top-right">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=openJiuwen-ai/sciencediscovery&type=date&theme=dark&legend=top-right" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=openJiuwen-ai/sciencediscovery&type=date&legend=top-right" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=openJiuwen-ai/sciencediscovery&type=date&legend=top-right" />
+ </picture>
+</a>
+
 ## License
 
 [Apache License 2.0](LICENSE). ScienceDiscovery is open source and self-hosted.
