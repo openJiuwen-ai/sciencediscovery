@@ -1305,6 +1305,57 @@ test("tool_search is registered before executor-owned tools are discovered", asy
   }
 });
 
+test("the model is offered the tools an Agent's instructions name first, and only for that Agent", async () => {
+  const unused = async (): Promise<never> => { throw new Error("this test only assembles tools"); };
+  // What the run entry gives a report-writer: the citation-chain instructions and the graph callbacks they use.
+  const reportWriter = { memoryGraphEnabled: true, queryGraph: unused, declareEvidence: unused, declareClaim: unused };
+  const byPolicy = {
+    label: "Probe", name: "paper_probe", description: "Probe a family the shared policy defers.",
+    parameters: Type.Object({}), execute: unused,
+  };
+  const byFlag = {
+    deferred: true, label: "Probe", name: "probe_deferred", description: "Probe a tool that defers itself.",
+    parameters: Type.Object({}), execute: unused,
+  };
+  // JiuwenSwarm holds every registered tool and names them all in its model request; this run's model
+  // gateway decides what the model may see on the first turn.
+  const offeredToModel = async (extra: Partial<NativeAgentOptions>) => {
+    let names: string[] = [];
+    const adapter = await fakeAdapter(async ({ body }, response) => {
+      response.writeHead(200);
+      await fetch(`${body.model.baseUrl}/chat/completions`, {
+        method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` },
+        // The SDK's own request shape: every tool it holds, as a function declaration.
+        body: JSON.stringify({ messages: [{ role: "user", content: "go" }],
+          tools: body.tools.map((tool: { name: string; description: string; inputSchema: unknown }) =>
+            ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } })) }),
+      });
+      response.end(line({ done: { finalText: "ok" } }));
+    });
+    try {
+      await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, modelStreamer: async (_endpoint, _systemPrompt, _history, tools) => {
+        names = tools.map((tool) => tool.name);
+        return { assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [] };
+      } })(options({ ...reportWriter, extraTools: [byPolicy, byFlag] as never, ...extra })).execute("go");
+      return names;
+    } finally { await adapter.close(); }
+  };
+  // The tools the citation-chain instructions name by name; the shared policy keeps them behind discovery.
+  const cited = ["query_graph", "declare_evidence", "declare_claim"];
+  const report = await offeredToModel({ eagerToolNames: new Set([...cited, byFlag.name]) });
+  const unlisted = await offeredToModel({});
+  for (const name of cited) {
+    assert.ok(report.includes(name), `${name} is on the report-writer's first turn: ${report.join(", ")}`);
+    assert.equal(unlisted.includes(name), false, `${name} stays behind tool_search for an Agent without the list`);
+  }
+  // Discovery stays offered, and only the listed names move: the rest of the policy and a tool that defers itself stay behind it.
+  for (const names of [report, unlisted]) {
+    assert.ok(names.includes("tool_search"));
+    assert.equal(names.includes(byPolicy.name), false);
+    assert.equal(names.includes(byFlag.name), false);
+  }
+});
+
 test("the tools offered are exactly the native registry's, every one with its own schema plus tool and skill discovery", async () => {
   const planStore = { latest: async () => undefined, update: async () => ({ id: "p", steps: [] }) as never };
   const deferredTool = {

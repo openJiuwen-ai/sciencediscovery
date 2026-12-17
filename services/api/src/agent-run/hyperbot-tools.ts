@@ -4,7 +4,7 @@
 import type { HostToolSpec } from "@hyperbot/contracts";
 import { DurableContextStore } from "@sciencediscovery/context";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
-import { isDeferredToolName, type ToolSpec } from "@sciencediscovery/tools";
+import { toolDeferral, type ToolSpec } from "@sciencediscovery/tools";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
 import { composeSystemPrompt, formatRunContract, createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
@@ -205,7 +205,7 @@ export async function prepareHyperbotTools(
       ...options, projectArtifactReadTool, loadedSkillIds,
       webSearch: nativeSearch ? undefined : options.webSearch, ...(nativePageReader && { webFetch: undefined }),
     }, plugins, durable, {
-      deferTool: isDeferredToolName,
+      deferTool: toolDeferral(options.eagerToolNames),
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
     });
     // Hyperbot's agent-native-skills plugin already offers read_skill. Submitting

@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import {
   ARTIFACT_DESCRIPTION_GUIDANCE,
   BASE_WORKSPACE_SYSTEM_PROMPT,
+  CITATION_CHAIN_TOOL_NAMES,
   MAIN_AGENT_FILE_REFERENCE_GUIDANCE,
   WORKSPACE_SYSTEM_PROMPT,
   WORKSPACE_SYSTEM_PROMPT_VERSION,
@@ -347,6 +348,19 @@ test("memory graph prompt lays out the citation-chain flow in order", () => {
   // Silence rule: do not narrate declare/query steps to the user.
   assert.match(prompt, /Do NOT narrate these steps to the user/i);
   assert.match(prompt, /never say .*I will declare these files as artifacts/i);
+});
+
+test("the citation instructions and the tools they keep on the first turn are one list", () => {
+  const part = buildWorkspacePromptParts([], false, { memoryGraphEnabled: true }).find(item => item.id === "citation.governance");
+  assert.ok(part);
+  for (const name of CITATION_CHAIN_TOOL_NAMES) {
+    assert.ok(part.content.includes(`${name} —`), `the citation instructions name ${name}`);
+  }
+  // The instructions also name tools that are never deferred; those need no list.
+  for (const name of ["list_artifacts", "declare_artifact"]) {
+    assert.ok(part.content.includes(name), name);
+    assert.equal(CITATION_CHAIN_TOOL_NAMES.includes(name), false, `${name} is not deferred by the shared policy`);
+  }
 });
 
 test("memory graph prompt is absent when the feature is disabled", () => {

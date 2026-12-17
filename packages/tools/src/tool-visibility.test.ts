@@ -5,7 +5,25 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { DEFERRED_TOOL_NAMES, DEFERRED_TOOL_PREFIXES, isDeferredTool, isDeferredToolName } from "./tool-visibility.js";
+import { DEFERRED_TOOL_NAMES, DEFERRED_TOOL_PREFIXES, isDeferredTool, isDeferredToolName, toolDeferral } from "./tool-visibility.js";
+
+test("an Agent keeps the tools it names on its first turn while the shared policy stays as it is", () => {
+  const report = toolDeferral(new Set(["query_graph", "declare_evidence", "declare_claim"]));
+  for (const name of ["query_graph", "declare_evidence", "declare_claim"]) {
+    assert.equal(report(name), false, `${name} is offered to this Agent on its first turn`);
+    // Every other Agent still discovers it: the shared policy is not edited per Agent.
+    assert.equal(isDeferredToolName(name), true, name);
+    assert.equal(DEFERRED_TOOL_NAMES.has(name), true, name);
+    assert.equal(toolDeferral()(name), true, `an Agent without a list defers ${name}`);
+    assert.equal(toolDeferral(new Set())(name), true, `an empty list defers ${name}`);
+  }
+  // Only the listed tools move; the rest of this Agent's catalog stays behind discovery.
+  for (const name of ["review_checkpoint", "trace_provenance", "read_skill", "timer_create", "environment_list"]) {
+    assert.equal(report(name), true, name);
+  }
+  // Listing a name the policy keeps eager changes nothing.
+  assert.equal(report("list_artifacts"), false);
+});
 
 test("the shared policy defers everyday-on-demand capabilities", () => {
   for (const name of [

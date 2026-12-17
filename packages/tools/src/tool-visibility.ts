@@ -18,6 +18,10 @@
  * model to call an unoffered name, pay a rejection, and retry — which costs
  * more than the schema bytes it saved. Deferral is for capabilities the model
  * cannot know about on its own.
+ *
+ * The policy is one for every Agent, but a prompt that names a listed tool is
+ * that Agent's own reason to offer it: `toolDeferral` narrows the policy by the
+ * tools one Agent is told to use, and leaves the policy itself alone.
  */
 export const DEFERRED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   // Skills stay behind discovery: a run loads the ones it needs, and the rest
@@ -70,6 +74,17 @@ export const DEFERRED_TOOL_PREFIXES: readonly string[] = [
 /** Whether the policy hides this tool name behind discovery. */
 export function isDeferredToolName(name: string): boolean {
   return DEFERRED_TOOL_NAMES.has(name) || DEFERRED_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+/**
+ * The `deferTool` hook of one Agent: the shared policy without the tools in
+ * `eagerToolNames`, which are offered on that Agent's first turn. The shared
+ * lists are not changed, so every other Agent still discovers those tools. A
+ * tool that sets `deferred` on its own definition stays deferred.
+ */
+export function toolDeferral(eagerToolNames?: ReadonlySet<string>): (name: string) => boolean {
+  if (!eagerToolNames?.size) return isDeferredToolName;
+  return (name) => !eagerToolNames.has(name) && isDeferredToolName(name);
 }
 
 /** Whether this tool is deferred: the policy, or the tool's own `deferred` flag. */
