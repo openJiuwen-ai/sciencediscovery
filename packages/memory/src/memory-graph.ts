@@ -27,6 +27,7 @@
 import { Buffer } from "node:buffer";
 
 import type {
+  ArtifactVersionMirror,
   ComposerReferenceKind,
   DeclareChipEntry,
   DeclareClaimInput,
@@ -49,6 +50,7 @@ import type {
 } from "@sciencediscovery/schema";
 
 export type {
+  ArtifactVersionMirror,
   DeclareChipEntry,
   DeclareClaimInput,
   DeclareClaimOk,
@@ -363,6 +365,9 @@ export interface MemoryGraphSnapshot {
 }
 
 export class MemoryGraphClient {
+  private readonly shutdown = new AbortController();
+  /** Stop mirror HTTP requests when the owning API is shutting down. */
+  close(): void { this.shutdown.abort(); }
   private readonly snapshotRevisions = new Map<string, number>();
   /** Successful graph writes invalidate export metadata without exporting the graph to poll it. */
   snapshotRevision(sessionIds: string[]): number[] { return sessionIds.map((id) => this.snapshotRevisions.get(id) ?? 0); }
@@ -857,15 +862,15 @@ export class MemoryGraphClient {
   /**
    * Look up one WebPage's CAS content_hash by node id (O(1) sidecar index
    * hit) instead of pulling the whole subgraph. Mirrors ``getSubgraph``'s
-   * defensive contract: an unreachable sidecar or an absent node resolves to
-   * ``{ contentHash: null, reason }`` rather than throwing. The id encoding
-   * follows the sidecar's ``_node_identity``: ``"url:<...>"`` for url-only
-   * web_search results, the bare identifier otherwise.
+   * defensive contract: ``found`` distinguishes an absent node from one
+   * without a body, and ``reason`` identifies sidecar failures. The id
+   * encoding follows the sidecar's ``_node_identity``: ``"url:<...>"`` for
+   * url-only web_search results, the bare identifier otherwise.
    */
   async getWebPageContentHash(
     sessionId: string,
     webPageId: string,
-  ): Promise<{ contentHash: string | null; reason?: string }> {
+  ): Promise<{ contentHash: string | null; found?: boolean; reason?: string }> {
     const url = `${this.baseUrl}/web-pages/content-hash?session_id=${encodeURIComponent(sessionId)}&web_page_id=${encodeURIComponent(webPageId)}`;
     let response: Response;
     try {
@@ -883,8 +888,8 @@ export class MemoryGraphClient {
         response.status, sessionId, reason);
       return { contentHash: null, reason };
     }
-    const body = (await response.json()) as { content_hash?: string | null; reason?: string };
-    return { contentHash: body.content_hash ?? null, reason: body.reason };
+    const body = (await response.json()) as { content_hash?: string | null; found?: boolean | null; reason?: string };
+    return { contentHash: body.content_hash ?? null, found: body.found ?? undefined, reason: body.reason };
   }
 
   /**
@@ -1243,6 +1248,30 @@ export class MemoryGraphClient {
         // The Node-side declare callback fills this from the store; the LLM
         // never sees versions. Absent → sidecar falls back to latest.
         ...(input.citesArtifactVersions ? { cites_artifact_versions: input.citesArtifactVersions } : {}),
+        // The same versions' authoritative catalog records. The sidecar repairs
+        // a missing Artifact node from these before writing the supports edge:
+        // the graph mirror can lag or miss a version entirely (fire-and-forget
+        // failure, no execution run, package import, backend switch), while
+        // list_artifacts/read_artifact keep reading the catalog. Keys align with
+        // cites_artifact_aliases.
+        ...(input.citesArtifactMetadata
+          ? {
+              cites_artifact_metadata: Object.fromEntries(
+                Object.entries(input.citesArtifactMetadata).map(([alias, ref]) => [alias, {
+                  artifact_id: ref.artifactId,
+                  version: ref.version,
+                  session_id: ref.sessionId,
+                  ...(ref.projectId ? { project_id: ref.projectId } : {}),
+                  ...(ref.path ? { path: ref.path } : {}),
+                  ...(ref.logicalName ? { logical_name: ref.logicalName } : {}),
+                  ...(ref.mediaType ? { media_type: ref.mediaType } : {}),
+                  ...(ref.contentHash ? { content_hash: ref.contentHash } : {}),
+                  ...(ref.turnId ? { turn_id: ref.turnId } : {}),
+                  ...(ref.executionRunId ? { execution_id: ref.executionRunId } : {}),
+                }]),
+              ),
+            }
+          : {}),
         // sourcefile cites: alias → file_id for uploaded non-PDF data files
         // that directly support the claim (SourceFile -[:supports]-> Claim).
         // No version companion (SourceFile has no version). Absent → no
@@ -1284,6 +1313,26 @@ export class MemoryGraphClient {
     });
   }
 
+  /** Rebuild one Artifact version node from its authoritative catalog record.
+   *  Idempotent (the sidecar MERGEs on the composite key). The compensating
+   *  mirror for versions the execution mirror never wrote (no run) or lost
+   *  (fire-and-forget failure). Citation repairs travel inline with the claim
+   *  instead of through this call, so a citation never races the repair. */
+  async reconcileArtifactVersion(ref: ArtifactVersionMirror): Promise<void> {
+    await this.post("/observe/artifact-version", {
+      artifact_id: ref.artifactId,
+      version: ref.version,
+      session_id: ref.sessionId,
+      ...(ref.projectId ? { project_id: ref.projectId } : {}),
+      ...(ref.path ? { path: ref.path } : {}),
+      ...(ref.logicalName ? { logical_name: ref.logicalName } : {}),
+      ...(ref.mediaType ? { media_type: ref.mediaType } : {}),
+      ...(ref.contentHash ? { content_hash: ref.contentHash } : {}),
+      ...(ref.turnId ? { turn_id: ref.turnId } : {}),
+      ...(ref.executionRunId ? { execution_id: ref.executionRunId } : {}),
+    });
+  }
+
   /** Post helper that preserves the 422 {code, message} body for declare tools.
    *
    * The read path's `postJson` swallows non-2xx into a degraded-empty result;
@@ -1293,6 +1342,7 @@ export class MemoryGraphClient {
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}${path}`, {
+        signal: this.shutdown.signal,
         method: "POST",
         headers: this.initHeaders(true),
         body: JSON.stringify(body),
@@ -1375,6 +1425,7 @@ export class MemoryGraphClient {
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}${path}`, {
+        signal: this.shutdown.signal,
         method: "POST",
         headers: this.initHeaders(true),
         body: JSON.stringify(body),
@@ -1480,6 +1531,7 @@ export class MemoryGraphClient {
 
   private async post(path: string, body: unknown): Promise<void> {
     const response = await fetch(`${this.baseUrl}${path}`, {
+      signal: this.shutdown.signal,
       method: "POST",
       headers: this.initHeaders(true),
       body: JSON.stringify(body),
@@ -1525,8 +1577,30 @@ export interface ObserveSearchProgressPayload {
 }
 
 export class MemoryGraphSink {
+  private closed = false;
+  private readonly pending = new Set<Promise<unknown>>();
+  private readonly retryTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  private track(work: Promise<unknown>): void {
+    this.pending.add(work);
+    void work.then(() => this.pending.delete(work), () => this.pending.delete(work));
+  }
+
+  /** Mirrors are projections of durable records. Cancel deferred work and join
+   * admitted requests (including their logging) before releasing the API root. */
+  async close(): Promise<void> {
+    this.closed = true;
+    for (const timer of this.retryTimers) clearTimeout(timer);
+    this.retryTimers.clear();
+    for (const buffer of this.searchBuffers.values()) if (buffer.timer) clearTimeout(buffer.timer);
+    this.searchBuffers.clear();
+    this.client?.close?.();
+    while (this.pending.size) await Promise.allSettled([...this.pending]);
+  }
   private readonly client: MemoryGraphClient | null;
   private readonly isEnabled: () => boolean;
+  /** Backoff between mirror retries; overridable so tests do not sleep. */
+  private readonly retryDelaysMs: readonly number[];
   /** Per-search event buffers; see `observeSearchProgress`. */
   private readonly searchBuffers = new Map<string, {
     records: unknown[];
@@ -1535,9 +1609,10 @@ export class MemoryGraphSink {
     timer?: NodeJS.Timeout;
   }>();
 
-  constructor(client: MemoryGraphClient | null, enabled: () => boolean) {
+  constructor(client: MemoryGraphClient | null, enabled: () => boolean, options: { retryDelaysMs?: readonly number[] } = {}) {
     this.client = client;
     this.isEnabled = enabled;
+    this.retryDelaysMs = options.retryDelaysMs ?? [250, 1000];
   }
 
   /** Live toggle state, read from the store on each call so flipping the
@@ -1545,25 +1620,72 @@ export class MemoryGraphSink {
    *  restart. Preserved as a getter so existing `sink.enabled` readers
    *  (e.g. run-metadata population) keep working and stay live. */
   get enabled(): boolean {
-    return this.isEnabled();
+    return !this.closed && this.isEnabled();
+  }
+
+  /** Run one fire-and-forget mirror, retrying a bounded number of times.
+   *
+   * A transient sidecar failure used to drop the write for good. The Artifact
+   * node it would have written is exactly what a later `declare_claim` looks
+   * for, so the user-visible symptom was a citation that failed forever.
+   * Only transport/5xx failures retry: `MemoryGraphClient.post` reports those
+   * as ``failed: <status>``, while a 4xx payload error cannot heal. Never
+   * throws into the caller. */
+  private mirrorWithRetry(description: string, run: () => Promise<void>): void {
+    const attempt = (index: number): void => {
+      if (this.closed) return;
+      this.track(run()
+        .then(() => undefined)
+        .catch((error: unknown) => {
+          if (this.closed) return;
+          const message = error instanceof Error ? error.message : String(error);
+          const delay = this.retryDelaysMs[index];
+          if (delay !== undefined && !/\bfailed: 4\d\d\b/.test(message)) {
+            mgLog.warn("%s (attempt %d), retrying in %dms: %s",
+              description, index + 1, delay, message);
+            const timer = setTimeout(() => {
+              this.retryTimers.delete(timer);
+              attempt(index + 1);
+            }, delay);
+            this.retryTimers.add(timer);
+            return;
+          }
+          mgLog.warn("%s: %s", description, message);
+        }));
+    };
+    attempt(0);
   }
 
   /** Never throws into the caller. Errors are swallowed and logged. */
   observeExecution(payload: ObserveExecutionPayload): void {
-    if (!this.isEnabled() || !this.client) {
+    if (this.closed) return;
+    if (!this.enabled || !this.client) {
       mgLog.debug("mirror skipped: memory graph not enabled (execution=%s)", payload.executionId);
       return;
     }
     mgLog.info("execution finished, mirroring to memory graph: execution=%s session=%s",
       payload.executionId, payload.sessionId);
-    void this.client
-      .observeExecution(payload)
-      .then(() => undefined)
-      .catch((error: unknown) => {
-        mgLog.warn("mirror failed: execution=%s session=%s, error %s",
-          payload.executionId, payload.sessionId,
-          error instanceof Error ? error.message : String(error));
-      });
+    this.mirrorWithRetry(
+      `mirror failed: execution=${payload.executionId} session=${payload.sessionId}`,
+      () => this.client!.observeExecution(payload),
+    );
+  }
+
+  /** Rebuild one Artifact version node from its catalog record. Never throws;
+   *  a disabled/unreachable graph leaves the write to the citation path, which
+   *  carries the same record inline. */
+  reconcileArtifactVersion(ref: ArtifactVersionMirror): void {
+    if (this.closed) return;
+    if (!this.enabled || !this.client) {
+      mgLog.debug("mirror skipped: memory graph not enabled (artifact=%s v%s)", ref.artifactId, ref.version);
+      return;
+    }
+    mgLog.info("artifact version registered, reconciling memory graph node: artifact=%s v%s session=%s",
+      ref.artifactId, ref.version, ref.sessionId);
+    this.mirrorWithRetry(
+      `artifact version mirror failed: artifact=${ref.artifactId} v${ref.version}`,
+      () => this.client!.reconcileArtifactVersion(ref),
+    );
   }
 
   /** Mirror a tool call into one ToolCall + its products (unified path).
@@ -1572,20 +1694,21 @@ export class MemoryGraphSink {
    *  and the WebBroker emits web_search products — both
    *  funnel through this single write ticket. */
   observeToolCall(payload: ObserveToolCallPayload): void {
+    if (this.closed) return;
     if (!this.enabled || !this.client) {
       mgLog.debug("mirror skipped: memory graph not enabled (tool_call=%s)", payload.taskId);
       return;
     }
     mgLog.info("tool call finished, mirroring to memory graph: task_id=%s session=%s products=%d",
       payload.taskId, payload.sessionId, payload.products.length);
-    void this.client
+    this.track(this.client
       .observeToolCall(payload)
       .then(() => undefined)
       .catch((error: unknown) => {
         mgLog.warn("mirror failed: task_id=%s session=%s, error %s",
           payload.taskId, payload.sessionId,
           error instanceof Error ? error.message : String(error));
-      });
+      }));
   }
 
   /** Mirror a subagent's lifecycle into one scope SubTask node. Never throws;
@@ -1594,39 +1717,41 @@ export class MemoryGraphSink {
    * scope never carries products — each internal toolcall is a separate child
    * hung off this scope by upsert_execution / upsert_tool_call. */
   observeSubagent(payload: ObserveSubagentPayload): void {
+    if (this.closed) return;
     if (!this.enabled || !this.client) {
       mgLog.debug("mirror skipped: memory graph not enabled (subagent=%s)", payload.subagentId);
       return;
     }
     mgLog.info("subagent %s, mirroring to memory graph: subagent=%s session=%s",
       payload.status === "running" ? "started" : "finished", payload.subagentId, payload.sessionId);
-    void this.client
+    this.track(this.client
       .observeSubagent(payload)
       .then(() => undefined)
       .catch((error: unknown) => {
         mgLog.warn("mirror failed: subagent=%s session=%s, error %s",
           payload.subagentId, payload.sessionId,
           error instanceof Error ? error.message : String(error));
-      });
+      }));
   }
 
   /** Mirror a session's first user message into a ResearchGoal.
    * Never throws; a disabled/unreachable graph leaves chat unblocked. */
   observeSessionFirstMessage(payload: ObserveSessionFirstMessagePayload): void {
+    if (this.closed) return;
     if (!this.enabled || !this.client) {
       mgLog.debug("mirror skipped: memory graph not enabled (first-message session=%s)", payload.sessionId);
       return;
     }
     mgLog.info("first user message, mirroring ResearchGoal to memory graph: session=%s goal=%s",
       payload.sessionId, payload.goalId);
-    void this.client
+    this.track(this.client
       .observeSessionFirstMessage(payload)
       .then(() => undefined)
       .catch((error: unknown) => {
         mgLog.warn("mirror failed: first-message session=%s goal=%s, error %s",
           payload.sessionId, payload.goalId,
           error instanceof Error ? error.message : String(error));
-      });
+      }));
   }
 
   /** Mirror an uploaded file into a SourceFile node + ``feeds`` edge to
@@ -1634,6 +1759,7 @@ export class MemoryGraphSink {
    * degraded or disabled. Idempotent (MERGE on deterministic file_id) so
    * re-uploading the same file creates no duplicate. */
   observeUploadFile(payload: ObserveUploadFilePayload): void {
+    if (this.closed) return;
     if (!this.enabled || !this.client) {
       mgLog.debug("mirror skipped: memory graph not enabled (upload session=%s file=%s)",
         payload.sessionId, payload.fileId);
@@ -1641,14 +1767,14 @@ export class MemoryGraphSink {
     }
     mgLog.info("file uploaded, mirroring SourceFile to memory graph: session=%s file=%s",
       payload.sessionId, payload.fileId);
-    void this.client
+    this.track(this.client
       .observeUploadFile(payload)
       .then(() => undefined)
       .catch((error: unknown) => {
         mgLog.warn("mirror failed: upload session=%s file=%s, error %s",
           payload.sessionId, payload.fileId,
           error instanceof Error ? error.message : String(error));
-      });
+      }));
   }
 
   /** Link a just-landed report Artifact version to its turn's Claims via
@@ -1656,6 +1782,7 @@ export class MemoryGraphSink {
    * unreachable graph never blocks the report write. ``artifactVersion`` pins
    * stated_in to the report's exact version (composite key). */
   linkClaimsToReport(artifactId: string, artifactVersion: number, claimIds: string[], sessionId: string): void {
+    if (this.closed) return;
     if (!this.enabled || !this.client || !claimIds.length) {
       mgLog.debug("stated_in link skipped: memory graph not enabled or no claims (artifact=%s v%s)",
         artifactId, artifactVersion);
@@ -1663,14 +1790,14 @@ export class MemoryGraphSink {
     }
     mgLog.info("report landed, linking stated_in to claims: artifact=%s v%s session=%s claims=%d",
       artifactId, artifactVersion, sessionId, claimIds.length);
-    void this.client
+    this.track(this.client
       .linkClaimsToReport(artifactId, artifactVersion, claimIds, sessionId)
       .then(() => undefined)
       .catch((error: unknown) => {
         mgLog.warn("stated_in link failed: artifact=%s v%s session=%s, error %s",
           artifactId, artifactVersion, sessionId,
           error instanceof Error ? error.message : String(error));
-      });
+      }));
   }
 
   /** Delete one explicitly named Evidence record, reporting the outcome to
@@ -1693,35 +1820,37 @@ export class MemoryGraphSink {
    *  unreachable graph never blocks the HTTP deletion response — the store
    *  deletion has already committed, the graph is a mirror. */
   cleanupSession(sessionId: string): void {
+    if (this.closed) return;
     if (!this.enabled || !this.client) {
       mgLog.debug("cleanup skipped: memory graph not enabled (session=%s)", sessionId);
       return;
     }
     mgLog.info("session deleted, cleaning graph: session=%s", sessionId);
-    void this.client
+    this.track(this.client
       .cleanupSession(sessionId)
       .then(() => undefined)
       .catch((error: unknown) => {
         mgLog.warn("cleanup failed: session=%s, error %s",
           sessionId, error instanceof Error ? error.message : String(error));
-      });
+      }));
   }
 
   /** Delete every node of a project (by its session-id snapshot).
    *  Fire-and-forget; never blocks the HTTP deletion response. */
   cleanupProject(projectId: string, sessionIds: string[]): void {
+    if (this.closed) return;
     if (!this.enabled || !this.client) {
       mgLog.debug("cleanup skipped: memory graph not enabled (project=%s)", projectId);
       return;
     }
     mgLog.info("project deleted, cleaning graph: project=%s sessions=%d", projectId, sessionIds.length);
-    void this.client
+    this.track(this.client
       .cleanupProject(projectId, sessionIds)
       .then(() => undefined)
       .catch((error: unknown) => {
         mgLog.warn("cleanup failed: project=%s, error %s",
           projectId, error instanceof Error ? error.message : String(error));
-      });
+      }));
   }
 
   /**
@@ -1740,14 +1869,16 @@ export class MemoryGraphSink {
   /** The run's published result — fire-and-forget like every other observe.
    *  No buffering: this fires once per run, after the terminal event. */
   linkSearchArtifacts(payload: LinkSearchArtifactsPayload): void {
+    if (this.closed) return;
     if (!this.enabled || !this.client || !payload.artifacts.length) return;
-    this.client.linkSearchArtifacts(payload).catch(() => {
+    this.track(this.client.linkSearchArtifacts(payload).catch(() => {
       // Logged inside the client; the graph is a projection and the artifact
       // stays real in SessionStore either way.
-    });
+    }));
   }
 
   observeSearchProgress(payload: ObserveSearchProgressPayload): void {
+    if (this.closed) return;
     if (!this.enabled || !this.client || !payload.records.length) return;
     const buffer = this.searchBuffers.get(payload.searchId) ?? {
       records: [] as unknown[],
@@ -1769,6 +1900,7 @@ export class MemoryGraphSink {
 
   /** Send whatever has accumulated for one search. Safe to call at any time. */
   flushSearchProgress(searchId: string): void {
+    if (this.closed) return;
     const buffer = this.searchBuffers.get(searchId);
     if (!buffer) return;
     if (buffer.timer) clearTimeout(buffer.timer);
@@ -1776,7 +1908,7 @@ export class MemoryGraphSink {
     if (!this.enabled || !this.client || !buffer.records.length) return;
     mgLog.info("search progress, mirroring to memory graph: search=%s records=%d",
       searchId, buffer.records.length);
-    void this.client
+    this.track(this.client
       .observeSearchProgress({
         records: buffer.records,
         searchId,
@@ -1787,7 +1919,7 @@ export class MemoryGraphSink {
       .catch((error: unknown) => {
         mgLog.warn("search progress mirror failed: search=%s, error %s",
           searchId, error instanceof Error ? error.message : String(error));
-      });
+      }));
   }
 }
 

@@ -507,7 +507,11 @@ class OpenEvolveAggregator:
         if not code:
             code = self.domain.initial_program
         valid, metrics, error = self._evaluate(code)
+        if not valid and metrics.get("undecidable") and metrics.get("gradingDispersion") == "stddev":
+            valid, metrics, error = self._evaluate(code)
         if not valid:
+            if metrics.get("undecidable"):
+                raise RuntimeError(f"the baseline judge is unstable; search cannot start: {error}")
             raise RuntimeError(f"initial OpenEvolve program failed: {error}")
         self.archive.add_program(
             Program(

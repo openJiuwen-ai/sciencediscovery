@@ -31,8 +31,9 @@ export function portsForEpoch(epoch: number): StackPorts {
   };
 }
 
-export function healthUrlForPorts(p: StackPorts): string {
-  return `http://127.0.0.1:${p.legacyPort}/api/health`;
+export function healthUrlForPorts(p: StackPorts, useAdapter = true): string {
+  const apiPort = useAdapter ? p.legacyPort : p.publicPort;
+  return `http://127.0.0.1:${apiPort}/api/health`;
 }
 
 export function uiUrlForPorts(p: StackPorts): string {
@@ -43,12 +44,28 @@ export function uiUrlForPorts(p: StackPorts): string {
  * Env overrides for start-stack.mjs. Epoch 0 is the stack's own default, so
  * we pass nothing and keep the stack's default contract byte-identical; a non-zero epoch
  * pins the full port set explicitly.
+ *
+ * The runner URL's host follows SCIENCE_AGENT_RUNNER_HOST (default
+ * 127.0.0.1) — the same variable start-stack.mjs binds the runner to — so a
+ * non-loopback bind keeps URL and listener on one host instead of the URL
+ * pinning loopback while the runner listens elsewhere (the API's runner
+ * client would keep reporting RUNNER_UNAVAILABLE, and start-stack's own
+ * readiness probe would follow the wrong host).
  */
-export function stackEnvForPorts(p: StackPorts): NodeJS.ProcessEnv {
+export function stackEnvForPorts(p: StackPorts, runnerHost?: string): NodeJS.ProcessEnv {
   if (p.epoch === 0) return {};
+  const host = runnerHost?.trim() || "127.0.0.1";
   return {
     SCIENCE_AGENT_PORT: String(p.publicPort),
     SCIENCE_AGENT_RUNNER_PORT: String(p.runnerPort),
+    // The API's runner client is URL-driven (bootstrap/config.ts reads
+    // SCIENCE_AGENT_RUNNER_URL with a default of :4311), exactly like the
+    // memory-graph client below. Without this line a non-zero epoch leaves
+    // the API pointed at the default :4311 — which epoch 1 hands to the
+    // adapter, so every runner request 404s and run_shell reports
+    // RUNNER_UNAVAILABLE while the runner itself is healthy on its shifted
+    // port.
+    SCIENCE_AGENT_RUNNER_URL: `http://${host}:${p.runnerPort}`,
     SCIENCE_AGENT_LEGACY_PORT: String(p.legacyPort),
     SCIENCE_AGENT_MEMORY_GRAPH_PORT: String(p.memoryGraphPort),
     // The API's memory-graph client is URL-driven (bootstrap/config.ts), so
@@ -76,10 +93,11 @@ export async function probeHealthyEpoch(
   fetchImpl: typeof fetch,
   maxEpoch = MAX_PORT_EPOCH,
   timeoutMs = 800,
+  useAdapter = true,
 ): Promise<number | null> {
   for (let epoch = 0; epoch <= maxEpoch; epoch++) {
     try {
-      const res = await fetchImpl(healthUrlForPorts(portsForEpoch(epoch)), {
+      const res = await fetchImpl(healthUrlForPorts(portsForEpoch(epoch), useAdapter), {
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (res.ok) return epoch;
@@ -94,13 +112,14 @@ export async function probeHealthyEpoch(
 export async function firstFreeEpoch(
   isPortFree: (port: number) => boolean | Promise<boolean>,
   maxEpoch = MAX_PORT_EPOCH,
+  useAdapter = true,
 ): Promise<number | null> {
   for (let epoch = 0; epoch <= maxEpoch; epoch += 1) {
     const p = portsForEpoch(epoch);
     const free = await Promise.all([
       isPortFree(p.publicPort),
       isPortFree(p.runnerPort),
-      isPortFree(p.legacyPort),
+      ...(useAdapter ? [isPortFree(p.legacyPort)] : []),
       isPortFree(p.memoryGraphPort),
       isPortFree(p.evolvePort),
     ]);

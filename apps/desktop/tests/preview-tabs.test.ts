@@ -67,6 +67,42 @@ test("clicking a document that is already open focuses its tab instead of openin
   assert.equal(again.tabs[0]?.content, first.tabs[0]?.content, "and nothing is read again");
 });
 
+test("the same path from another Session is a different document", () => {
+  // The panel lists every Session's artifacts, and two workspaces can hold the
+  // same relative path. Reusing the first Session's tab would show its bytes
+  // under the second Session's name.
+  const first = placeDocument(initialTabState().tabs, HOME_TAB_ID, { ...DOC, sessionId: "session-a" });
+  const same = placeDocument(first.tabs, first.activeTabId, { ...DOC, sessionId: "session-a" });
+  assert.equal(same.reused, true);
+  const other = placeDocument(same.tabs, same.activeTabId, { ...DOC, sessionId: "session-b" });
+  assert.equal(other.reused, false);
+  assert.equal(other.tabs.length, 2);
+  assert.deepEqual(other.tabs.map((tab) => tab.sessionId), ["session-a", "session-b"]);
+});
+
+test("a file's comparison and the file itself are two tabs, whichever opens first", () => {
+  const diff = placeDocument(initialTabState().tabs, HOME_TAB_ID, { ...DOC, diff: true, runId: "run-1" });
+  assert.equal(diff.tabs[0]?.diffMode, true);
+  const file = placeDocument(diff.tabs, diff.activeTabId, DOC);
+  assert.equal(file.reused, false, "asking for the file does not land on its comparison");
+  assert.equal(file.tabs.length, 2);
+  const back = placeDocument(file.tabs, file.activeTabId, { ...DOC, diff: true, runId: "run-1" });
+  assert.equal(back.reused, true, "asking for the same run's comparison again focuses its tab");
+  assert.equal(back.activeTabId, diff.activeTabId);
+  assert.equal(back.tabs.length, 2);
+});
+
+test("a second run's change to the same file is a different comparison", () => {
+  const first = placeDocument(initialTabState().tabs, HOME_TAB_ID, { ...DOC, diff: true, runId: "run-1" });
+  const second = placeDocument(first.tabs, first.activeTabId, { ...DOC, diff: true, runId: "run-2" });
+  assert.equal(second.reused, false, "the first run's tab is not reused for the second run");
+  assert.equal(second.tabs.length, 2);
+  assert.equal(second.tabs[1]?.runId, "run-2");
+  const again = placeDocument(second.tabs, second.activeTabId, { ...DOC, diff: true, runId: "run-1" });
+  assert.equal(again.reused, true, "the first run's comparison is still its own tab");
+  assert.equal(again.activeTabId, first.activeTabId);
+});
+
 test("an open document comes to the front from whichever tab is showing", () => {
   const first = placeDocument(initialTabState().tabs, HOME_TAB_ID, DOC);
   const second = placeDocument(first.tabs, first.activeTabId, { label: "notes.md", path: "out/notes.md" });

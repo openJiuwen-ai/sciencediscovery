@@ -117,7 +117,7 @@ def test_auto_omits_thinking_wire_controls_even_with_snapshot_effort(model_serve
     assert "reasoning_effort" not in _RecordingModel.bodies[0]
 
 
-@pytest.mark.parametrize("status", [502, 503, 504, 524])
+@pytest.mark.parametrize("status", [429, 502, 503, 504, 524])
 def test_transient_http_failure_retries_then_succeeds(status, monkeypatch):
     import io
     import urllib.error
@@ -135,7 +135,9 @@ def test_transient_http_failure_retries_then_succeeds(status, monkeypatch):
     assert 0 < calls[1] < calls[0], "retries share the original deadline"
 
 
-@pytest.mark.parametrize("status,expected", [(524, 3), (400, 1), (401, 1), (422, 1), (429, 1)])
+# A 422 whose body does not name the truncated-stream class is structural
+# (malformed JSON, invalid envelope, byte limit): documented single-shot.
+@pytest.mark.parametrize("status,expected", [(429, 3), (524, 3), (400, 1), (401, 1), (422, 1)])
 def test_http_retry_limit_and_nonretryable_errors(status, expected, monkeypatch):
     import io
     import urllib.error
@@ -146,23 +148,144 @@ def test_http_retry_limit_and_nonretryable_errors(status, expected, monkeypatch)
         raise urllib.error.HTTPError("http://synthetic.test", status, "failure", {}, io.BytesIO(b"failed"))
 
     monkeypatch.setattr("urllib.request.urlopen", respond)
-    assert completion_for("http://synthetic.test", "token", max_retries=99, retry_backoff=0)("hello", on_failure=failures.append) == ""
+    assert completion_for("http://synthetic.test", "token", max_retries=99, retry_backoff=0,
+                          broken_stream_backoff=0)("hello", on_failure=failures.append) == ""
     assert len(calls) == expected
     assert len(failures) == 1 and f"HTTP {status}" in failures[0]
 
 
-def test_capped_empty_completion_is_charged_once_without_retry(monkeypatch):
+def test_a_broken_stream_is_retried_once_and_can_succeed(monkeypatch):
+    # #1669: the provider dropped the stream mid-answer (HTTP 422). The request was
+    # fine — the same goal produced valid candidates on the same run just before —
+    # so one retry is worth more than the expansion slot it costs to give up.
+    import io
+    import urllib.error
+    calls, failures = [], []
+
+    def respond(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError("http://synthetic.test", 422, "broken stream", {},
+                                         io.BytesIO(b'{"code":"model_stream_truncated","error":"Model stream did not produce a valid completed response"}'))
+        return io.BytesIO(b'{"choices":[{"message":{"content":"recovered"}}]}')
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    complete = completion_for("http://synthetic.test", "token", broken_stream_backoff=0)
+    assert complete("hello", on_failure=failures.append) == "recovered"
+    assert len(calls) == 2
+    assert failures == []
+
+
+def test_a_broken_stream_retry_is_not_paid_for_by_the_transient_budget(monkeypatch):
+    # One 422 and then a 502: the 422 uses its own single retry, and the 5xx
+    # budget stays intact, so the run does not lose the second chance it has.
+    import io
+    import urllib.error
+    statuses, calls = [], []
+
+    def respond(*args, **kwargs):
+        calls.append(1)
+        status = 422 if len(calls) == 1 else 502 if len(calls) == 2 else None
+        statuses.append(status)
+        if status == 422:
+            raise urllib.error.HTTPError("http://synthetic.test", 422, "broken stream", {},
+                                         io.BytesIO(b'{"code":"model_stream_truncated"}'))
+        if status is not None:
+            raise urllib.error.HTTPError("http://synthetic.test", status, "failure", {}, io.BytesIO(b"failed"))
+        return io.BytesIO(b'{"choices":[{"message":{"content":"recovered"}}]}')
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    complete = completion_for("http://synthetic.test", "token", retry_backoff=0, broken_stream_backoff=0)
+    assert complete("hello") == "recovered"
+    assert statuses == [422, 502, None]
+
+
+def test_two_broken_streams_drop_the_expansion_and_keep_the_http_reason(monkeypatch):
+    # Both attempts 422: the expansion is lost, and the reason the card must show
+    # is the provider sentence, not "the model returned nothing".
+    import io
+    import urllib.error
+    calls, failures = [], []
+
+    def respond(*args, **kwargs):
+        calls.append(1)
+        raise urllib.error.HTTPError("http://synthetic.test", 422, "broken stream", {},
+                                     io.BytesIO(b'{"code":"model_stream_truncated","error":"Model stream did not produce a valid completed response"}'))
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    complete = completion_for("http://synthetic.test", "token", broken_stream_backoff=0)
+    assert complete("hello", on_failure=failures.append) == ""
+    assert len(calls) == 2
+    assert len(failures) == 1
+    assert "HTTP 422" in failures[0] and "Model stream did not produce a valid completed response" in failures[0]
+
+
+def test_the_reason_is_the_status_that_ended_the_call_not_the_one_that_was_retried(monkeypatch):
+    # Review F6 on #1733: the 422 body is read to decide whether to re-send, and
+    # the call can still end on a different error. The record must name the body
+    # of the failure that ended it, not the truncated-stream one from before.
+    import io
+    import urllib.error
+    calls, failures = [], []
+
+    def respond(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError("http://synthetic.test", 422, "broken stream", {},
+                                         io.BytesIO(b'{"code":"model_stream_truncated"}'))
+        raise urllib.error.HTTPError("http://synthetic.test", 502, "upstream", {},
+                                     io.BytesIO(b"gateway said no"))
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    complete = completion_for("http://synthetic.test", "token", retry_backoff=0, broken_stream_backoff=0)
+    assert complete("hello", on_failure=failures.append) == ""
+    assert len(calls) == 4, "one stream retry, then the 5xx budget"
+    assert len(failures) == 1
+    assert "HTTP 502" in failures[0] and "gateway said no" in failures[0]
+    assert "model_stream_truncated" not in failures[0], "the retried 422 body is not reused"
+
+
+def test_structural_422_after_truncation_reports_the_second_body(monkeypatch):
+    import io
+    import urllib.error
+    calls, failures = [], []
+
+    def respond(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            detail = b'{"code":"model_stream_truncated"}'
+        else:
+            detail = b'{"code":"model_response_invalid","error":"invalid envelope"}'
+        raise urllib.error.HTTPError("http://synthetic.test", 422, "failure", {}, io.BytesIO(detail))
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    complete = completion_for("http://synthetic.test", "token", broken_stream_backoff=0)
+    assert complete("hello", on_failure=failures.append) == ""
+    assert len(calls) == 2
+    assert len(failures) == 1
+    assert "model_response_invalid" in failures[0] and "invalid envelope" in failures[0]
+    assert "model_stream_truncated" not in failures[0]
+
+
+@pytest.mark.parametrize("reported_reasoning", [None, 15999])
+def test_capped_empty_completion_is_charged_once_without_retry(monkeypatch, reported_reasoning):
     import io
     calls, usage = [], []
 
     def respond(*args, **kwargs):
         calls.append(1)
-        return io.BytesIO(b'{"choices":[{"message":{"content":null},"finish_reason":"length"}],"usage":{"completion_tokens":16000,"total_tokens":16010}}')
+        response_usage = dict(completion_tokens=16000, total_tokens=16010)
+        if reported_reasoning is not None:
+            response_usage["completion_tokens_details"] = dict(reasoning_tokens=reported_reasoning)
+        return io.BytesIO(json.dumps(dict(
+            choices=[dict(message=dict(content=None), finish_reason="length")], usage=response_usage,
+        )).encode())
 
     monkeypatch.setattr("urllib.request.urlopen", respond)
     assert completion_for("http://synthetic.test", "token", on_usage=usage.append)("hello") == ""
     assert len(calls) == 1
     assert len(usage) == 1 and usage[0].capped and usage[0].total == 16010
+    assert usage[0].reasoning == reported_reasoning
 
 
 def test_stop_after_failure_prevents_retry(monkeypatch):
@@ -293,3 +416,47 @@ def test_a_genuine_empty_reply_is_not_reported_as_a_cancellation(monkeypatch):
                     on_cancelled=cancellations.append) == ""
     assert cancellations == [], "the model answered; the run was not stopped"
     assert failures == [], "and the answer was not a failed call either"
+
+
+@pytest.mark.parametrize("retry_after, timeout, expected_delay", [
+    ("3.5", 10, 3.5),
+    ("Thu, 01 Jan 1970 00:01:44 GMT", 10, 4),
+    ("120", 1, None),
+])
+def test_http_429_honors_retry_after_when_it_fits_the_deadline(monkeypatch, retry_after, timeout, expected_delay):
+    import email.message
+    import io
+    import urllib.error
+
+    from sciencediscovery_evolve import completion as completion_module
+
+    clock = 0.0
+    calls = 0
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+
+    def respond(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            headers = email.message.Message()
+            headers["Retry-After"] = retry_after
+            raise urllib.error.HTTPError("http://synthetic.test", 429, "rate limited", headers, io.BytesIO(b"slow down"))
+        return io.BytesIO(b'{"choices":[{"message":{"content":"ok"}}]}')
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    monkeypatch.setattr(completion_module.time, "sleep", sleep)
+    monkeypatch.setattr(completion_module.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(completion_module.time, "time", lambda: 100.0)
+    failures: List[str] = []
+    complete = completion_for("http://synthetic.test", "token", timeout=timeout, retry_backoff=0)
+    if expected_delay is None:
+        assert complete("hello", on_failure=failures.append) == ""
+        assert calls == 1 and clock == 0
+        assert "429" in failures[0]
+    else:
+        assert complete("hello", on_failure=failures.append) == "ok"
+        assert calls == 2 and clock == pytest.approx(expected_delay)
+        assert failures == []

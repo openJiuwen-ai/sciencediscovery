@@ -40,6 +40,36 @@ and transport bugs; research business logic remains in ScienceDiscovery.
 The pinned `openjiuwen` dependency remains the ordinary upstream package.
 ScienceDiscovery keeps the original configuration tool call waiting in its
 application layer; setup and packaging do not replace or patch the core wheel.
+
+One recorded exception (owner decision, 2026-12-04): the adapter's
+`sitecustomize.py` installs
+`services/adapter/src/sciencediscovery_adapter/shell_structure_patch.py`, which
+narrows the permission engine's `too_complex` verdict for ordinary shell
+structure — pipes, `;`-separated statements and variable expansion — at the
+`_collect_tree_sitter_flags` seam the engine resolves at call time. It edits no
+wheel file and replaces no dependency; the engine still decides, and what it
+still considers complex (command substitution, process substitution, heredocs,
+subshells, command groups) keeps asking. Input/output redirection and
+`&&`/`||`/`&`/`|&` on their own are already `simple`; they keep a command asking
+only when that command also carries something the hook would otherwise relax,
+such as a `$var` expansion. The rule and
+its measurements are in `docs/en/reference/shell-permission-complexity.md` and
+`docs/zh/reference/shell-permission-complexity.md`.
+A second recorded exception (owner decision, 2026-12-10; issue `#2135`) is the
+memory tools. The same `sitecustomize.py` hook installs
+`services/adapter/src/sciencediscovery_adapter/memory_tools_patch.py`, which
+wraps `openjiuwen.core.memory.lite.memory_tool_ops.read_memory_with_context` and
+`memory_get_with_context` so that a memory file which does not exist answers
+`success=false, error="file_not_found"` from **both** tools - instead of the
+engine's `'NoneType' object has no attribute 'content'` on `read_memory` and
+`success=true` with an empty body on `memory_get`. It edits no wheel file and
+replaces no dependency: only the missing-file answer changes, a file that exists
+is untouched, and a path outside the memory directory keeps the engine's own
+refusal. The patch is live in the JiuwenSwarm process (both the venv launch through
+`sitecustomize` and the frozen `sd-jw` entry through its runtime hook), which is
+where the `tui` channel runs; the rule, its measurements and the limit of that coverage are
+in `docs/en/reference/memory-file-not-found.md` and
+`docs/zh/reference/memory-file-not-found.md`.
 Ready MCP connectors can become available in the same task through
 `mcp_readiness` and `mcp_recovered_call`; their execution authorization remains
 independent of configuration approval. Model, thinking and review settings are

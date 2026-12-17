@@ -34,3 +34,22 @@ test("installed Plan is unavailable without its port; activation and disposal ar
   assert.equal(plugins.status.find(item=>item.id==="scheduler")?.active,true);
   await plugins.dispose();assert.ok(plugins.status.every(item=>!item.active));
 });
+test("scheduler plugin in runtime scope forwards workflowProfiles, analysisPreflightEnabled, and projectArtifactReadTool", async()=>{
+  const plugins=await createRuntimePluginScope({
+    scope:"main" as AgentScope,
+    workspace:{
+      ...workspace,
+      analysisPreflightEnabled:true,
+      projectArtifactReadTool:"read_project_artifact",
+      workflowProfiles:[{skillId:"science-research-team",profiles:[{id:"knowledge",description:"Literature and evidence"}]}],
+    },
+    durable:new DurableContextStore(),
+  });
+  const task=plugins.contributions.flatMap(item=>item.tools).find(tool=>tool.name==="task");
+  assert.ok(task);
+  const properties=(task.parameters as {properties:Record<string,unknown>}).properties;
+  assert.ok("workflow" in properties);
+  assert.ok("analysisPhase" in properties);
+  assert.match(task.description,/read_project_artifact/);
+  await plugins.dispose();
+});

@@ -38,23 +38,27 @@ export function permissionMatchingKey(request: PermissionRequest): string {
 export function PermissionDecisionActions({
   action,
   resource,
+  description,
   busy,
   onDecision,
 }: {
   action: PermissionRequest["action"];
   resource: string;
+  description?: PermissionRequest["description"];
   busy: boolean;
   onDecision: (decision: PermissionDecision) => void;
 }) {
   const { t } = useLocale();
   const helpId = useId();
   const sandboxNetwork = action === "sandbox_network";
+  const directHost = action === "direct_code" && description?.kind === "direct-host";
   const prefixParts = action === "connector" || action === "artifact_download" ? 2 : action === "remote_job" ? 3 : 0;
   const matchingHelp = sandboxNetwork ? t("permissions.allowSandboxNetworkHostsHelp")
-    : action === "code" && resource === "workspace-code" ? t("permissions.allowWorkspaceCodeHelp")
-      : prefixParts && resource.split(":").length >= prefixParts
-        ? t("permissions.allowMatchingPrefixHelp", { count: prefixParts, resource: matchingResource(action, resource) })
-        : t("permissions.allowMatchingExactHelp", { resource });
+    : directHost ? t("permissions.allowDirectHostHelp")
+      : action === "code" && resource === "workspace-code" ? t("permissions.allowWorkspaceCodeHelp")
+        : prefixParts && resource.split(":").length >= prefixParts
+          ? t("permissions.allowMatchingPrefixHelp", { count: prefixParts, resource: matchingResource(action, resource) })
+          : t("permissions.allowMatchingExactHelp", { resource });
   return <>
     <div className="permission-decision-help">
       <p>{t("permissions.waiting")}</p>

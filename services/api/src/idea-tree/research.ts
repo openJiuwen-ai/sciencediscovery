@@ -23,12 +23,16 @@ const COMMAND_TIMEOUT_MS = 15_000;
 const RECOVERY_READ_MS = 5_000;
 
 /** A refusal the engine itself answered: it did not start anything. */
-class CommandRefused extends Error {
+export class CommandRefused extends Error {
   /** The status it answered with. A 404 is how it says it knows no such research. */
   readonly status: number;
-  constructor(message: string, status: number) {
+  /** Numbers the engine spelled out only in prose, so the HTTP layer can answer
+   *  with a machine-readable code instead of flattening the refusal. */
+  readonly details?: Record<string, unknown>;
+  constructor(message: string, status: number, details?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -95,9 +99,12 @@ export function createIdeaResearchClient(options: {
       return { reached: error instanceof CommandRefused };
     }
   }
-  async function invoke(sessionId: string, operation: string, input: Record<string, unknown> = {}, timeoutMs = COMMAND_TIMEOUT_MS): Promise<any> {
+  async function invoke(sessionId: string, operation: string, input: Record<string, unknown> = {}, timeoutMs = COMMAND_TIMEOUT_MS, internal = false): Promise<any> {
     const target = await connection();
-    const session = operation === "list" || operation === "get" || operation === "defaults"
+    // `internal` is the package-import path: the target Session is an imported
+    // read-only snapshot by design, so that one write must not be refused by the
+    // rule that protects it from user commands. Nothing else gets this bypass.
+    const session = internal || ["list", "get", "defaults", "revisions"].includes(operation)
       ? options.store.getSession(sessionId) : options.store.assertSessionWritable(sessionId);
     if (!session) throw new Error("Session not found");
     let payload: Record<string, unknown> = { ...input, operation, projectId: session.projectId, sessionId };
@@ -159,11 +166,22 @@ export function createIdeaResearchClient(options: {
         // before it builds its answer, so an error while producing that answer
         // arrives with the run already going — the same case as a lost answer, and
         // it takes the read-back below.
-        if (response.status < 500) throw new CommandRefused(message, response.status);
+        if (response.status < 500) {
+          // The spent-round refusal is the one 4xx whose numbers the engine states
+          // only in its message; attach them while the state it was decided from is
+          // still at hand, so the route can return a stable code and details.
+          const spentRoundBudget = response.status === 409 && operation === "continue"
+            && message.includes("spent its round budget") && beforeState
+            && beforeState.batch.length === 0 && beforeState.round >= beforeState.settings.maxRounds
+            ? { maxRounds: beforeState.settings.maxRounds, round: beforeState.round } : undefined;
+          throw new CommandRefused(message, response.status, spentRoundBudget);
+        }
         throw new Error(message);
       }
       if (body === undefined) throw new Error(`The answer to the ${operation} command could not be read.`);
-      const views: IdeaResearchView[] = body.items ?? (body.research ? [body] : []);
+      // `revisions` answers flat stat rows, not research views; every other
+      // command that can carry a terminal status answers a view.
+      const views: IdeaResearchView[] = operation === "revisions" ? [] : body.items ?? (body.research ? [body] : []);
       for (const view of views) {
         if (terminal(view.research.status) && grants.has(view.research.id) && grants.get(view.research.id) === observedGrants.get(view.research.id)) retire(view.research.id);
       }
@@ -240,8 +258,18 @@ export function createIdeaResearchClient(options: {
     }
   }, RETIRE_SWEEP_MS);
   timer.unref();
+  /**
+   * Write a research carried by a package into this engine.
+   *
+   * The caller has already remapped the project, Session and research ids. This
+   * is the import path, not a user command: the target Session is an imported
+   * read-only snapshot, so it is deliberately allowed here and nowhere else.
+   */
+  async function restore(sessionId: string, snapshot: Record<string, unknown>) {
+    return await invoke(sessionId, "import", { snapshot }, COMMAND_TIMEOUT_MS, true);
+  }
   async function command(sessionId: string, operation: string, input: Record<string, unknown> = {}) {
-    const mutation = !["get", "list", "defaults"].includes(operation);
+    const mutation = !["get", "list", "defaults", "revisions"].includes(operation);
     if (mutation && pending.has(sessionId)) throw new Error("Another research control request is in progress");
     if (mutation) pending.add(sessionId);
     try { return await invoke(sessionId, operation, input); }
@@ -352,5 +380,5 @@ export function createIdeaResearchClient(options: {
       id: n.id, hypothesis: n.hypothesis, status: n.status, score: n.score, insight: n.insight,
     })), insight: view.graph.nodes.find(n => n.id === "ROOT")?.insight };
   }
-  return { command, cleanup, events, summary, close() { clearInterval(timer); for (const id of [...grants.keys()]) retire(id); } };
+  return { command, restore, cleanup, events, summary, close() { clearInterval(timer); for (const id of [...grants.keys()]) retire(id); } };
 }

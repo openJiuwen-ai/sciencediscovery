@@ -7,7 +7,6 @@
 本地模式通过：
 
 ```bash
-scripts/jiuwenswarm.sh setup
 ./scripts/start-stack.sh --mode local
 ```
 
@@ -19,7 +18,7 @@ scripts/jiuwenswarm.sh setup
 2. 检查依赖；
 3. 按需安装与构建；
 4. 在 Linux 选择 Bubblewrap，在 macOS 选择 Seatbelt；
-5. 启动 JiuwenSwarm、adapter、API/Web 和 Runner 所需组件；
+5. 启动 API/Web 和 Runner，通过已配置的 Hyperbot 服务执行 Agent 对话；
 6. 打印 `Open to sign in` 链接与本地服务访问令牌。
 
 历史入口 `./scripts/run-local.sh [--no-build]`、`pnpm start` 与 `pnpm server` 继续作为兼容入口。

@@ -3,12 +3,34 @@
 // you may not use this file except in compliance with the License.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { constants, access } from "node:fs/promises";
 import { promisify } from "node:util";
 import { detectSandboxCapability, detectSeatbeltCapability, sandboxUnusableMessage, procFallbackMessage, disableUsernsOmittedMessage, missingSandboxExecutableMessage } from "@sciencediscovery/sandbox-capability";
 import type { RunnerExecutionCapability, SandboxKind } from "@sciencediscovery/schema";
 
 const execute = promisify(execFile);
 const requiredOptions = ["--cap-drop", "--die-with-parent", "--new-session", "--seccomp", "--unshare-all", "--unshare-user"];
+
+/** The Shell the none-provider routes launch on POSIX/darwin: the host's own. */
+export const HOST_SHELL_PATH = "/bin/bash";
+
+/**
+ * Probe the Shell a none-provider POSIX/darwin Runner will actually launch.
+ * Only the executable is checked; a launch that still fails fails closed at the
+ * execution. Windows keeps its managed m2-bash contract instead. The path is a
+ * parameter so the negative verdict is testable without removing /bin/bash.
+ */
+export async function hostShellCapability(
+  executable = HOST_SHELL_PATH,
+): Promise<NonNullable<RunnerExecutionCapability["shell"]>> {
+  try {
+    await access(executable, constants.X_OK);
+  } catch {
+    return { available: false, name: "bash", utilities: [],
+      unavailableReason: `The host Shell ${executable} is unavailable or not executable; Shell execution is refused` };
+  }
+  return { available: true, name: "bash", utilities: [] };
+}
 
 /** One bounded, single-flight probe in the actual execution process. */
 export class RunnerReadiness {
@@ -44,6 +66,10 @@ export class RunnerReadiness {
       return {
         instanceId: this.instanceId, checkedAt: new Date().toISOString(), sandbox: "none",
         dependencyAvailable: true, sandboxUsable: false,
+        // Direct execution runs on the host network. The runner proxy filters
+        // what honours it; nothing stops a raw socket, so execution readiness
+        // is not network isolation (#2056).
+        networkIsolation: "proxy-only",
         // `ready` stays the Python channel, which a Shell gap must never block;
         // `reason` and `readyFor` are what tell a caller the routes apart.
         ready: true,
@@ -84,6 +110,9 @@ export class RunnerReadiness {
         ? await detectSeatbeltCapability(this.executable, { refresh: true })
         : await this.probeBubblewrap();
       return { ...report, checkedAt: new Date().toISOString(), sandboxUsable: capability.sandboxUsable,
+        // bubblewrap runs in its own network namespace and Seatbelt denies
+        // outbound traffic by default, so the host itself holds the boundary.
+        networkIsolation: "enforced",
         ready: capability.sandboxUsable, reason: capability.sandboxUsable ? "ready" : "sandbox-unusable",
         // A sandboxed Runner reports the managed Shell only on Windows direct
         // execution, so an absent field means "not probed here" and shell

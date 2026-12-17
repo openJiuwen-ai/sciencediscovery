@@ -18,11 +18,32 @@ on:
   workflow_dispatch:
     inputs:
       package-platform:
-        description: Package targets
+        description: Package targets (all includes signed and notarized macOS)
         type: choice
-        options: [linux-windows, macos, all]
+        options: [linux-windows, macos, macos-signed, all]
         default: linux-windows
+      package-backend:
+        description: Agent backend for the generated packages
+        type: choice
+        options: [hyperbot, jiuwenswarm]
+        default: hyperbot
 
+      gitcode-repo:
+        description: "GitCode owner/repo to publish to; leave empty to skip publishing"
+        required: false
+        default: ""
+      gitcode-tag:
+        description: "GitCode release tag, e.g. daily or 0.4.5; leave empty to skip publishing"
+        required: false
+        default: ""
+      gitcode-version:
+        description: "Version the gate builds and this job verifies; required when publishing"
+        required: false
+        default: ""
+      gitcode-target:
+        description: "Branch/commit in the GitCode repo the tag points at"
+        required: false
+        default: "main"
 permissions:
   contents: read
 
@@ -30,6 +51,50 @@ jobs:
   gate:
     name: Gate
     uses: ./.github/workflows/ci.yml
+    # ci.yml's windows-desktop/macos-desktop jobs declare job-level
+    # `actions: read` (T3.2 two-strike perf trend chain). A reusable
+    # workflow's job permissions cannot exceed what the caller grants,
+    # and the workflow-level `contents: read` above lacks it — every
+    # workflow_call into ci.yml failed startup on main since ef2db1a0d.
+    # Grant it here, job-scoped, so the called jobs can request it.
+    permissions:
+      actions: read
+      contents: read
+    # Same contract as release.yml/nightly.yml: ci.yml reads the signing
+    # secrets (SD_MAC_IDENTITY/P12/P12_PASS/P8/KEY_ID/ISSUER_ID) for the
+    # macos-signed profile, and a reusable workflow only sees the secrets
+    # its caller passes. Package dispatches from arbitrary branches hand
+    # the run the repo secrets — the exposure the release path already
+    # accepts, so the signed profile follows the same rule.
+    secrets: inherit
     with:
       profile: package
       package-platform: ${{ inputs['package-platform'] }}
+      package-backend: ${{ inputs['package-backend'] }}
+      # Stamps the version into the Linux artefacts (name, VERSION manifest,
+      # payload manifest) so the publishing job can verify what it ships
+      # instead of labelling it from an input. Empty keeps the previous
+      # `git describe` default for runs that do not publish.
+      release-version: ${{ inputs['gitcode-version'] }}
+
+  publish-gitcode:
+    name: Upload packages to GitCode
+    needs: gate
+    # Opt-in: both a repository and a tag must be named on dispatch, so a
+    # routine Package run never writes to or prunes a public GitCode release.
+    # Unlike the GitHub path in release.yml there is no draft stage — the
+    # release is visible once created — which is a further reason this job
+    # only runs when a person asked for a mirror upload. The upload itself is
+    # publish-gitcode.yml, because Nightly mirrors to the same place.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs['gitcode-repo'] != '' && inputs['gitcode-tag'] != '' }}
+    uses: ./.github/workflows/publish-gitcode.yml
+    permissions:
+      contents: read
+    secrets:
+      GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+    with:
+      gitcode-repo: ${{ inputs['gitcode-repo'] }}
+      gitcode-tag: ${{ inputs['gitcode-tag'] }}
+      gitcode-version: ${{ inputs['gitcode-version'] }}
+      gitcode-target: ${{ inputs['gitcode-target'] }}
+      package-backend: ${{ inputs['package-backend'] }}

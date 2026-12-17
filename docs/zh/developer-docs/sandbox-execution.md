@@ -33,11 +33,15 @@ Runner 是无 root 的代码执行器：Agent 的常规执行统一使用 `run_s
 
 每个 Runner 在自己的进程中探测可执行文件及沙箱配置。携带有效 bearer token 的 `GET /health` 响应中，`execution` 包含 `instanceId`、`checkedAt`、依赖可用性、沙箱可用性、就绪状态与原因。带鉴权的 `GET /execution-capability` 读取缓存；`POST` 在修复后刷新，同时刷新共用的沙箱配置缓存。API 对应入口为 `/api/runners/{runnerId}/execution-capability`。没有此接口的旧 Runner 视为能力未知，需要升级，不能直接视为安全可用。
 
-Runner 设置保留能力状态与**重新检查**按钮。Agent 可调用 `check_runner(runner_id?)`，直接刷新目标 Runner 的同一份能力报告，不依赖沙箱。该工具只诊断，不执行代码、不挂起等待。执行前发现 Runner 不可用时，工具返回 `RUNNER_UNAVAILABLE`、`dispatched: false`、`operationId`、原因与修复建议；本次调用已结束，不进入执行队列。Agent 自行决定继续其他工作、说明阻塞并结束本轮，或显式调用 `wait_for_runner(operation_id)`。
+Runner 设置保留能力状态与**重新检查**按钮。Agent 可调用 `check_runner(runner_id?)`，不依赖沙箱即可刷新目标 Runner 的能力报告。该工具只诊断，不执行代码、不挂起等待。
 
-Agent 决定等待用户选择时，须调用等待工具；仅最终回复“已暂停”不会创建待处理操作。展示卡片不执行修复、安装、切换机器或代码，因此即使用户禁止这些操作，也无需为展示用户请求的选项再次确认。收到选择后仍须遵守用户约束。框架不会把每次 Runner 失败都强制变为等待状态。
+会话字段 `runnerRecovery` 控制派发前受阻的处理方式，主 Agent 与子 Agent 共用。未配置或设为 `"fail"` 时保留原行为：立即返回 `RUNNER_UNAVAILABLE`，不自动弹卡，Agent 可说明阻塞后结束、继续无关工作或显式调用 `wait_for_runner`。创建会话或通过 `PATCH /api/sessions/{sessionId}` 设置 `runnerRecovery: "ask"`，可为后续任务启用框架等待；该字段不授予执行权限，目前没有设置界面入口。
 
-只有 `wait_for_runner` 才会创建对话卡片并暂停 Agent 的外部等待计时。卡片展示 Agent、待执行操作、原因和建议，提供修复后重检、选择可用且已授权的其他 Runner、取消本次操作（非整个任务）。不同操作的选择彼此独立。所有选择均返回 Agent；重试与切换会重新探测，但**绝不执行或重放旧调用**，须由 Agent 重新调用执行工具；换机器时先准备目标工作区、输入与环境。重检失败也返回诊断，是否再次等待仍由 Agent 决定，不自动轮询修复状态。任务取消、进程关闭或十分钟未决定会清理等待。刷新浏览器通过 `GET /api/sessions/{sessionId}/execution-blocks` 恢复卡片，响应经 `POST /api/sessions/{sessionId}/execution-blocks/{id}` 提交；重复或过期响应不会下发代码。等待存于内存，不提供 API 重启后的任务恢复。设置页定期读取能力缓存，也能反映 Agent 发起检查后的状态。
+设为 `"ask"` 后，执行派发前确认 Runner 不可用时，框架暂停执行工具及其外部等待计时，并显示恢复卡，无需模型发现或调用 `wait_for_runner`，也不依赖模型口头表示等待。卡片展示 Agent、待执行操作、原因和建议，提供修复后重检、选择可用且已授权的其他 Runner、取消本次操作。展示卡片不执行修复、安装、切换机器或代码；不同操作的选择彼此独立。
+
+重检与切换会刷新执行能力。所选执行路径仍不可用时，框架更新诊断并继续等待用户选择，不自动轮询。恢复就绪或取消后，原调用返回 `RUNNER_UNAVAILABLE`、`dispatched: false`、`operationId`、诊断与 `recovery` 决策，**绝不执行或重放旧调用**。后续执行须由 Agent 发起新工具调用，仍需正常授权；换机器时先准备目标工作区、输入与环境。取消后，Agent 不得在没有用户新请求时重新提交该操作。`wait_for_runner` 保留用于 `"fail"` 路径返回的尚未处理的 operationId。
+
+任务取消、进程关闭或十分钟未决定会清理等待。刷新浏览器通过 `GET /api/sessions/{sessionId}/execution-blocks` 恢复卡片，响应经 `POST /api/sessions/{sessionId}/execution-blocks/{id}` 提交；重复或过期响应不会下发代码。等待存于内存，不提供 API 重启后的任务恢复。设置页定期读取能力缓存，也能反映 Agent 发起检查后的状态。
 
 Runner 自身也会在占用执行 ID 前，以 HTTP 503 和 `EXECUTION_UNAVAILABLE` 拒绝不可用的沙箱执行，读取/取消/管理接口仍可使用。**没有无沙箱兜底**，Always Allow 也不会关闭沙箱。探测成功仅证明沙箱可以构建，不保证每个科学依赖包或 GPU 配置正确。检查与受阻结果记录在工具轨迹中；API 操作日志记录 `runner_wait_requested`、`execution_decision`，Runner 记录 `execution_unavailable`。宿主机执行与扩大授权范围属于后续独立特性。
 
@@ -91,6 +95,20 @@ Docker 默认的 readonlyPaths / maskedPaths 会让内核拒绝在沙箱自己�
 ```
 
 旧同步端点在客户端断开时 abort。受管理 Shell Execution 不因客户端等待期限或断开而自动停止，取消须走 Execution 管理端点。
+
+macOS 的 Seatbelt 后端没有挂载这一步：它默认拒绝，只对系统目录放行读与执行。其 Shell 的 `PATH` 以
+`/usr/bin:/bin:/sbin` 结尾，由 `sandboxPathEntries`（`services/runner/src/executor.ts`）统一拼装；存在
+Command Line Tools 目录或所选环境时，对应的 `bin` 目录位于这些条目之前。包含 `/sbin` 是因为 macOS 把
+`md5` 等 BSD 校验工具放在该目录，而配置本就允许执行该子树——漏掉它只会把一个能跑的二进制变成
+`command not found`（#2072）。这只改变命令按名称解析的结果：`/sbin` 中依赖沙箱所禁止能力的工具仍会失败，
+例如 `ping` 能被找到，但会以 `ping: sendto: Operation not permitted` 失败。`sysctl` 所在的 `/usr/sbin`
+仍不在 `PATH` 中。Linux 沙箱仍为 `/usr/bin:/bin`，因此依赖 `/sbin` 工具的命令
+在两者之间不可移植；需要在两边都能跑时，用 `cksum`、`shasum` 或 `python3 -c 'import hashlib …'`。
+
+Seatbelt 配置还允许命令使用自己的文件描述符：`/dev/fd/N` 可读可写（`/dev/stdin`、`/dev/stdout`、
+`/dev/stderr` 都指向它），`/dev/zero` 可读，因此进程替换（`cat <(…)`）、重定向到 `/dev/stdout` 以及
+`dd if=/dev/zero` 都能在沙箱内运行。`/dev` 下的其他设备一律不放行，`/dev/zero` 也不可写（#2280）。`node test/api/sandbox-shell-idioms-journey.mjs`
+会在 Mac 上对着生产 Runner 逐项验证这些用法。
 
 ### 3.1 沙箱网络访问
 
@@ -185,9 +203,11 @@ launch 具体做的事：
 
 ## 4. 执行模型与配额
 
+工作区路径的写法取决于目标 Runner 的沙箱。bubblewrap 把工作区读写挂载到 `/workspace`，因此 `run_shell` 会把命令中的工作区宿主路径改写为该挂载路径。Seatbelt 与直接执行（`sandbox: "none"`，包括 Windows 桌面 Runner）不做任何挂载：`pwd`、`workingDirectory` 与会话环境 profile 携带工作区的宿主路径，`run_shell` 也原样透传宿主路径而不再改写成 `/workspace`（#2071、#2283）。在这类后端上使用宿主路径或相对于 cwd 的路径；bubblewrap 之外 `/workspace` 既不存在也不会被合成。
+
 - **同一 Workspace 单写**：同一物理 Workspace 的写入跨进程串行，不同 Workspace 可并行。执行进程退出并完成 CAS 快照/ref 提交后才释放租约；状态和日志查询不取写锁。
 - **配额**（可配置）：
-  - 工作区总量默认 **10 GiB**（`SCIENCE_AGENT_MAX_WORKSPACE_BYTES` / 系统设置 `runnerMaxWorkspaceBytes`）；**`0` = 不限制**。有限时执行前检查，执行中每 100 ms 轮询，超限 `SIGKILL`。
+  - 工作区总量默认 **10 GiB**（`SCIENCE_AGENT_MAX_WORKSPACE_BYTES` / 系统设置 `runnerMaxWorkspaceBytes`）；**`0` = 不限制**。有限时执行前检查，执行中每 100 ms 轮询，超限 `SIGKILL`。已经超限的工作区不会被拒绝（#2279）：其中的执行可以删除内容，或用同样大小或更小的文件替换现有文件，但不能让工作区超过它首次超限时的大小。Runner 会为该工作区记住这个大小，并且只下调它。让工作区变大的执行会失败，它创建的文件会被移除。如果变大的文件是原本就存在的文件，则在执行之外移除这部分内容或调高配额之前，这个工作区无法启动其他执行。
   - **无单文件配额**（`/health.maxFileBytes` 固定为 `0`）。
   - 执行输出默认保留 **1 GiB**（`SCIENCE_AGENT_MAX_OUTPUT_BYTES` / `runnerMaxOutputBytes`）；超限时截断首尾并标注，**不判失败**；`0` = 不截断。
   - 上传单文件默认 **1 GiB**、单次 multipart 请求默认 **10 GiB**（`uploadMaxFileBytes` / `uploadMaxRequestBytes`）；`0` = 不限制。
@@ -244,9 +264,13 @@ curl -s -X PUT -H "authorization: Bearer $TOKEN" -H "content-type: application/j
 
 HTTP `/execute`、`/execute-shell`、`/shell-executions` 在创建 Workspace 或启动代码之前拒绝 `kernelMode=persistent`。一次性授权也不再静默降级该请求。省略此字段或使用 `ephemeral`；长任务使用受管理 Shell Execution。
 
-持久解释器可能在一次调用返回后留下线程或子进程，越过 Workspace 写锁与快照提交边界继续写入。Linux ephemeral 执行在最终快照和释放租约前结束整个 Bubblewrap PID namespace。受管理后台 Execution 则在真实负载运行期间持续持有写入权；它不是可跨调用复用的交互式 Shell。
+持久解释器可能在一次调用返回后留下线程或子进程，越过 Workspace 写锁与快照提交边界继续写入。Linux ephemeral 执行在最终快照和释放租约前结束整个 Bubblewrap PID namespace。在 macOS 上，以及在 POSIX 系统的 `none` provider 上，每次执行使用独立的进程组，命令退出后 Runner 会终止该进程组中剩余的进程，因此后台进程同样无法在执行结束后继续存活；自行创建新会话的进程是例外（#2278）。Windows 的 `none` provider 没有进程组，仍然通过终止进程树来结束执行。受管理后台 Execution 则在真实负载运行期间持续持有写入权；它不是可跨调用复用的交互式 Shell。
+
+服务停止（`SIGTERM` 或 `SIGINT`）会取消所有仍在运行的执行，并在进程退出前把每一项记录为已取消，与请求取消走同一条路径。Runner 最多为此等待八秒；届时仍未结束的执行保持原状，Runner 以状态码 1 退出。`SIGHUP` 以同样的方式停止 socket 模式的 Runner，因为这种 Runner 属于启动它的 SSH 会话；监听端口的 Runner 不处理 `SIGHUP`。被直接杀死的 Runner 无法取消任何执行：在 macOS 和 `none` provider 上，正在运行的执行所启动的进程会留存到自行结束，下次启动时这些执行会被标记为 `unknown`，其工作区被隔离。
 
 历史 Session profile 不再注入。每次显式选择 cwd 与环境，需要的 export 和命令写在同一个脚本中。Python/R 内存不跨调用保留；Notebook 式共享内存不属于本次实现。
+
+终态 Execution 记录携带两个判定，而不是一个。`state` 表示执行是否以已发布的结果结束；`outcome` 表示命令自己的退出码意味着什么（`succeeded`、`command-failed`、`network-denied`、`infrastructure-failed`、`cancelled`）。非零退出是 `completed` + `outcome: "command-failed"`，不会是 `state: "failed"`。对带有 `outcome` 的记录，该状态表示执行结束时没有已发布的结果：什么都没跑，例如提交被拒或沙箱从未启动；或者结果没能提交——这时记录为 `failed` + `outcome: "infrastructure-failed"`，记录上仍带着结果。在 `outcome` 字段出现之前写入的记录，把跑过且非零退出的命令记为 `state: "failed"` 加非零退出码，按同一规则读取。在下"什么都没跑"的结论之前，先看 `outcome` 和结果本身。检查点续跑读的同样是 `outcome`：它只从"跑过且失败"的命令继续，而沙箱从未启动就没有可续的东西。
 
 ## 8. Runner 恢复的真实模型 E2E
 
@@ -301,10 +325,18 @@ Runner 实例、OS 账号、工作区、命令及失去隔离的影响。拒绝�
 的绝对路径。裸命令 `python3` 只搜索最小 PATH；在 macOS 上可能选中系统占位
 程序或失败，而不是使用预期的安装。更换解释器会改变命令，需要匹配的直执授权。
 
-沙箱的 Always Allow 和 JiuwenSwarm 普通工具授权不包含直执许可。“允许匹配”仅
-覆盖当前 Session、Agent、run、目标实例、账号、工作区/目录及完全相同的命令。
-不设固定 TTL；可通过现有权限管理撤销，run 结束或取消后不可继续使用，也不会
-传给子 Agent 或后续 run。每个返回的授权在提交前即被消耗，即使提交失败也不可
+沙箱的 Always Allow 会把主机执行当作普通动作授权，切换到该模式也会结算已在等待的
+主机请求。“允许同类操作”按命令类别保留本会话级授权：取程序加上该 CLI 声明的子命令
+（`gh issue edit …` 同属 `gh issue edit`，`kubectl get pods …` 同属 `kubectl get pods`，
+`gh issue close …` 则是另一类）；未声明子命令的程序只按整条命令匹配，因此
+`rm -rf build` 不覆盖 `rm -rf build /etc`，而每条 `git` 命令各自成类
+（git 未声明子命令，它的破坏力在 flag 与后续操作数上）。子命令尚未取全就遇到 flag
+（如 `gh --repo x issue edit …`）、串联、重定向、命令替换、带引号或经
+`sudo`/`env`/`sh -c` 包装的行只按原样匹配。
+该授权绑定批准时的 Runner、目标、账号、工作区与目录（同样的命令换到另一台 Runner 或
+工作区会重新询问），覆盖本会话的后续 run 与子 Agent，直到通过现有权限管理撤销，
+不设固定 TTL。
+每个返回的授权在提交前即被消耗，即使提交失败也不可
 重用。Runner 重启会改变实例标识，需要重新授权。当前仅支持沙箱故障后的恢复。
 
 执行仍使用 Execution ID、日志、取消、超时、工作区版本和产物溯源；记录包含

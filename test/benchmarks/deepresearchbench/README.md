@@ -63,6 +63,18 @@ export JINA_API_KEY='your-jina-key'
 export E2E_DRB_EVALUATION=full
 ```
 
+FACT source fetching and validation use four concurrent URL groups by default.
+Set `E2E_DRB_FACT_WORKERS=1` for a serial comparison, or choose 1–8 workers
+(`evaluate.py --fact-workers` overrides the environment). This limit applies
+per evaluator process; concurrent research shards each have their own pool.
+Cleaning, RACE scoring, citation extraction and deduplication remain sequential.
+The upstream prompts, validation retries and scoring rules are unchanged.
+Scorecards record `fact_workers`; judge calls carry `evidence_id` linking their
+input/output/response files. FACT IDs use `fact-<source ordinal>-<attempt>` in
+deduplicated URL order, independent of completion order. Failed judge calls are
+retained with unknown usage when no usage was returned; absent responses are
+never fabricated. Only the coordinator writes the combined validation snapshot.
+
 Alternatively, use the upstream `openrouter` backend and its
 `OPENROUTER_API_KEY` / `OPENROUTER_BASE_URL` settings. Judge credentials are
 independent of the generator's credentials. Do not commit credentials.

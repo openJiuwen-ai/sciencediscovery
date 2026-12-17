@@ -1,0 +1,339 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { ChatMessage, SessionRun } from "@sciencediscovery/schema";
+
+import { createTest } from "../../../../test/support/tagged/compat.mjs";
+import { ApiStatusError } from "../http/api-status-error.js";
+import { SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
+import { isSteerReplayable, rejectUndeliveredSteers, replayableMessages, steerSessionRun } from "./index.js";
+import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
+
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
+
+const message = (id: string): ChatMessage => ({
+  content: `steer ${id}`,
+  createdAt: new Date().toISOString(),
+  id,
+  kind: "steer",
+  role: "user",
+  runId: "run-1",
+});
+
+test("an inbox marks a steer delivered once and keeps the rest pending", () => {
+  const applied: ChatMessage[] = [];
+  const inbox = new SteerInbox((messages) => applied.push(...messages));
+  inbox.push(message("s1"));
+  inbox.push(message("s2"));
+  assert.equal(inbox.pending().length, 2);
+
+  inbox.applied(["s1"]);
+  assert.deepEqual(applied.map((entry) => entry.id), ["s1"]);
+  assert.equal(inbox.pending().length, 1);
+  assert.notEqual(inbox.all().find((entry) => entry.message.id === "s1")?.deliveredAt, undefined);
+
+  // The same request may be retried; the run's stream reports the steer once.
+  inbox.applied(["s1"]);
+  assert.equal(applied.length, 1);
+});
+
+test("releasing an inbox stops accepting it and returns the undelivered steers", () => {
+  const inbox = new SteerInbox(() => {});
+  inbox.push(message("s1"));
+  inbox.push(message("s2"));
+  inbox.applied(["s1"]);
+  registerSteerInbox("run-release", inbox);
+  assert.equal(getSteerInbox("run-release"), inbox);
+
+  const pending = releaseSteerInbox("run-release");
+  assert.deepEqual(pending.map((entry) => entry.message.id), ["s2"]);
+  assert.equal(getSteerInbox("run-release"), undefined);
+});
+
+function fakeStore(run: Partial<SessionRun>, options: {
+  archived?: boolean;
+  appendGate?: { at: number; entered: () => void; release: Promise<void> };
+  closeInboxOnAppend?: boolean;
+  failEventPublish?: boolean;
+  markRejects?: boolean;
+  pendingPermission?: boolean;
+} = {}) {
+  const appended: unknown[][] = [];
+  const published: unknown[] = [];
+  const rejected: string[] = [];
+  const session = { archivedAt: options.archived ? "2026-12-14T00:00:00.000Z" : undefined };
+  const store = {
+    dataDir: "/tmp/steer-test",
+    getSession: () => session,
+    assertSessionWritable: () => {
+      // The real store throws this bare 409 for an archived Session; the route
+      // must answer its own coded refusal before reaching it.
+      if (options.archived) throw new SessionStoreHttpError("Session is archived and read-only", 409);
+      return session;
+    },
+    getSessionRun: async () => ({ id: "run-1", sessionId: "session-1", status: "running", ...run }),
+    listPermissionRequests: () => options.pendingPermission
+      ? [{ id: "permission-1", state: "pending", sessionId: "session-1" }]
+      : [],
+    appendMessage: async (...args: unknown[]) => {
+      appended.push(args);
+      if (options.appendGate?.at === appended.length) {
+        options.appendGate.entered();
+        await options.appendGate.release;
+      }
+      if (options.closeInboxOnAppend) releaseSteerInbox("run-1");
+      return {
+        content: String(args[2]),
+        createdAt: new Date().toISOString(),
+        id: `steer-message-${appended.length}`,
+        kind: args[6] as ChatMessage["kind"],
+        role: "user",
+        runId: args[9] as string | undefined,
+      } satisfies ChatMessage;
+    },
+    appendSessionRunEvent: async (sessionId: string, runId: string, event: unknown) => {
+      if (options.failEventPublish) throw new Error("run event store unavailable");
+      published.push(event);
+      return { createdAt: new Date().toISOString(), event, runId, sequence: 1, sessionId };
+    },
+    markSteerRejected: async (_sessionId: string, messageId: string) => {
+      if (options.markRejects) throw new Error("message store unavailable");
+      rejected.push(messageId);
+    },
+  };
+  return { appended, published, rejected, store: store as unknown as SteerStore };
+}
+
+test("a steer is persisted, put on the run stream, and handed to the live inbox", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const { store, appended, published } = fakeStore({});
+  try {
+    const persisted = await steerSessionRun(store, "session-1", "run-1", "  correct the direction  ");
+    assert.equal(persisted.content, "correct the direction");
+    assert.equal(appended[0]?.[6], "steer");
+    assert.equal(appended[0]?.[9], "run-1");
+    assert.deepEqual(published, [{ message: persisted, type: "run.steered" }]);
+    assert.deepEqual(inbox.all().map((entry) => entry.message.id), ["steer-message-1"]);
+    assert.equal(inbox.pending().length, 1, "an accepted steer starts undelivered");
+  } finally {
+    releaseSteerInbox("run-1");
+  }
+});
+
+async function refusal(promise: Promise<unknown>): Promise<ApiStatusError> {
+  try {
+    await promise;
+  } catch (error) {
+    assert.ok(error instanceof ApiStatusError, "a refusal is an ApiStatusError");
+    return error;
+  }
+  assert.fail("expected the steer to be refused");
+}
+
+test("a steer is refused when the run cannot take one", async () => {
+  const cases: Array<{ options: { archived?: boolean; pendingPermission?: boolean }; reason: string; run: Partial<SessionRun>; status: number }> = [
+    { run: { status: "completed" }, reason: "not_running", status: 409, options: {} },
+    { run: { status: "running", configurationWait: true }, reason: "waiting", status: 409, options: {} },
+    { run: { status: "running", blockedReason: { kind: "permission", requestId: "permission-1" } }, reason: "waiting", status: 409, options: {} },
+    { run: { status: "running" }, reason: "session_read_only", status: 409, options: { archived: true } },
+  ];
+  for (const item of cases) {
+    const { store } = fakeStore(item.run, item.options);
+    const failure = await refusal(steerSessionRun(store, "session-1", "run-1", "steer"));
+    assert.equal(failure.statusCode, item.status);
+    assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, item.reason);
+  }
+});
+
+test("a steer is refused when the executor has no live inbox", async () => {
+  const { store } = fakeStore({});
+  const failure = await refusal(steerSessionRun(store, "session-1", "run-1", "steer"));
+  assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+  assert.equal((failure.details as { reason?: string } | undefined)?.reason, "unsupported_backend");
+});
+
+test("a steer is refused when empty", async () => {
+  const { store } = fakeStore({});
+  assert.equal((await refusal(steerSessionRun(store, "session-1", "run-1", "  "))).code, "STEER_INVALID");
+});
+
+test("a long steer is accepted while the run's budget allows it", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const { store } = fakeStore({});
+  try {
+    const text = "x".repeat(5_000);
+    const persisted = await steerSessionRun(store, "session-1", "run-1", text);
+    assert.equal(persisted.content.length, 5_000);
+  } finally {
+    releaseSteerInbox("run-1");
+  }
+});
+
+test("the run refuses a ninth steer", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const { appended, store } = fakeStore({});
+  try {
+    for (let index = 0; index < 8; index += 1) {
+      await steerSessionRun(store, "session-1", "run-1", `steer ${index}`);
+    }
+    const failure = await refusal(steerSessionRun(store, "session-1", "run-1", "one too many"));
+    assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "too_many");
+    assert.equal(appended.length, 8, "the refusal happens before the message is stored");
+  } finally {
+    releaseSteerInbox("run-1");
+  }
+});
+
+test("the run refuses a steer that would overflow its character budget", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const { appended, store } = fakeStore({});
+  try {
+    await steerSessionRun(store, "session-1", "run-1", "x".repeat(12_000));
+    const failure = await refusal(steerSessionRun(store, "session-1", "run-1", "y".repeat(5_000)));
+    assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "too_large");
+    assert.equal(appended.length, 1);
+  } finally {
+    releaseSteerInbox("run-1");
+  }
+});
+
+test("a failed run.steered write still answers with the accepted steer", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const { published, store } = fakeStore({}, { failEventPublish: true });
+  try {
+    const persisted = await steerSessionRun(store, "session-1", "run-1", "steer");
+    assert.equal(persisted.content, "steer");
+    assert.deepEqual(published, []);
+    assert.equal(inbox.pending().length, 1, "the live inbox still carries it");
+  } finally {
+    releaseSteerInbox("run-1");
+  }
+});
+
+test("a steer is refused when the inbox closes while the message is written", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const { rejected, store, published } = fakeStore({}, { closeInboxOnAppend: true });
+  const failure = await refusal(steerSessionRun(store, "session-1", "run-1", "late steer"));
+  assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+  assert.equal((failure.details as { reason?: string } | undefined)?.reason, "not_deliverable");
+  assert.deepEqual(rejected, ["steer-message-1"]);
+  assert.deepEqual(published, [], "a rejected steer is not announced as steered");
+});
+
+test("a real archived store answers the stable STEER_NOT_ACCEPTED reason", async () => {
+  const root = await mkdtemp(join(tmpdir(), "steer-store-"));
+  const store = new SessionStore(root);
+  await store.load();
+  try {
+    const project = await store.createProject("Steer store");
+    const session = await store.createSession(project.id, "Archived", {}, {}, { allowUnconfiguredModel: true });
+    await store.archiveSession(session.id);
+    const failure = await refusal(steerSessionRun(store, session.id, "run-1", "steer"));
+    assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "session_read_only");
+  } finally {
+    store.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("a rejected steer is not replayed into the next run's prompt", () => {
+  const rejected = { ...message("steer-1"), kind: "steer" as const, steerStatus: "rejected" as const };
+  const delivered = { ...message("steer-2"), kind: "steer" as const };
+  const question = { ...message("question"), kind: "message" as const };
+  assert.equal(isSteerReplayable(rejected), false);
+  assert.equal(isSteerReplayable(delivered), true);
+  assert.equal(isSteerReplayable(question), true);
+  assert.deepEqual(replayableMessages([rejected, delivered, question]).map((entry) => entry.id),
+    [delivered.id, question.id], "both history readers use the same filtered list");
+  assert.deepEqual(replayableMessages([question]).map((entry) => entry.id), [question.id]);
+});
+
+test("a failed rejection mark does not abort teardown or ask for a queue fallback", async () => {
+  const { published, store } = fakeStore({}, { markRejects: true });
+  const entry: SteerEntry = { message: message("steer-1") };
+  await rejectUndeliveredSteers(store, "session-1", "run-1", [entry]);
+  assert.deepEqual(published, [], "no rejection notice when the mark failed");
+});
+
+test("a rejected steer survives the message store round trip", async () => {
+  const root = await mkdtemp(join(tmpdir(), "steer-replay-store-"));
+  const store = new SessionStore(root);
+  await store.load();
+  try {
+    const project = await store.createProject("Steer replay");
+    const session = await store.createSession(project.id, "Steer", {}, {}, { allowUnconfiguredModel: true });
+    const stored = await store.appendMessage(session.id, "user", "steer text", undefined, undefined,
+      undefined, "steer", undefined, undefined, "run-1");
+    await store.markSteerRejected(session.id, stored.id);
+    const reread = (await store.readMessages(session.id)).find((message) => message.id === stored.id);
+    assert.equal(reread?.steerStatus, "rejected", "the flag is durable, not just in memory");
+  } finally {
+    store.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("a delivered rejection marks the message and publishes the notice", async () => {
+  const { published, rejected, store } = fakeStore({});
+  const entry: SteerEntry = { message: message("steer-1") };
+  await rejectUndeliveredSteers(store, "session-1", "run-1", [entry]);
+  assert.deepEqual(rejected, ["steer-1"]);
+  assert.deepEqual(published, [{
+    content: "steer steer-1",
+    messageId: "steer-1",
+    reason: "run_ended",
+    type: "run.steer.rejected",
+  }]);
+});
+
+test("a budget taken during appendMessage reports too_many, not run-ended", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { store } = fakeStore({}, { appendGate: { at: 8, entered: entered.resolve, release: release.promise } });
+  try {
+    for (let index = 0; index < 7; index += 1) {
+      await steerSessionRun(store, "session-1", "run-1", `steer ${index}`);
+    }
+    const eighth = steerSessionRun(store, "session-1", "run-1", "eighth");
+    await entered.promise;
+    // The ninth reaches the inbox while the eighth is still being written and
+    // takes the last slot. The eighth's own push then fails on the count.
+    await steerSessionRun(store, "session-1", "run-1", "ninth");
+    release.resolve();
+    const failure = await refusal(eighth);
+    assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "too_many");
+    assert.equal(inbox.isClosed(), false, "the run is still alive");
+  } finally {
+    release.resolve();
+    releaseSteerInbox("run-1");
+  }
+});

@@ -53,7 +53,10 @@ test("a result's detail names its Project and, for an artifact, its Session", ()
   assert.equal(searchDetail(hit("session", "a", { projectName: "材料", snippet: "We grew a crystal" })), "材料",
     "a content hit keeps its Project line separate");
   assert.equal(searchSnippet(hit("session", "a", { snippet: "We grew a crystal" })), "We grew a crystal");
-  assert.equal(searchSnippet(hit("artifact", "f", { snippet: "ignored" })), undefined);
+  assert.equal(searchSnippet(hit("artifact", "notes.md", { snippet: "membrane pressure rose 8%" })), "membrane pressure rose 8%",
+    "an artifact found by its body shows the matching line too");
+  assert.equal(searchSnippet(hit("artifact", "notes.md", {})), undefined, "a name-only artifact hit has no line");
+  assert.equal(searchSnippet(hit("project", "p", { snippet: "ignored" })), undefined, "a Project has no text to match");
 });
 
 test("an empty query is not sent, and an archived result is marked", () => {

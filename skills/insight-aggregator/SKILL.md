@@ -1,6 +1,6 @@
 ---
 name: insight-aggregator
-description: Synthesize insights from multiple independent assessment results into a concise, actionable summary. Cross-validates expert scores, identifies patterns and discrepancies, and produces a semantic insight that propagates upward through the Idea Tree. Does NOT calculate or override scores.
+description: Synthesize completed independent material assessments into cross-validated insights, patterns and discrepancies. Use after assessors finish; do not design candidates, calculate scores or override assessor scores.
 ---
 
 # Insight Aggregator

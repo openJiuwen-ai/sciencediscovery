@@ -30,7 +30,7 @@ const viewports = [
 
 for (const language of languages) {
   test.describe(`Empty-state onboarding ${language.locale}`, {
-    tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"],
+    tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"],
   }, () => {
     test.use({ locale: language.browserLocale });
 

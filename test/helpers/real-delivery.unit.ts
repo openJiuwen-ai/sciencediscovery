@@ -208,6 +208,16 @@ test("intermediate artifacts do not satisfy required benchmark outputs", () => {
   assert.equal(finalReportArtifact(notes, "deepresearchbench-59.md", "Done."), undefined);
 });
 
+test("resolve the requested path among current outputs and keep ambiguous nested matches unresolved", () => {
+  const nested = { id: "draft", logicalName: "outputs/answer.txt", version: "v1", producerRunOrder: 1 };
+  const exact = { id: "answer", logicalName: "answer.txt", version: "v2", producerRunOrder: 1 };
+  assert.equal(requiredArtifacts([nested, exact], ["answer.txt"]).found.get("answer.txt"), exact);
+  const alternate = { ...nested, id: "other", logicalName: "other/answer.txt" };
+  assert.deepEqual(requiredArtifacts([nested, alternate], ["answer.txt"]).missing, ["answer.txt"]);
+  const earlier = { ...exact, producerRunOrder: 0 };
+  assert.equal(requiredArtifacts([nested, earlier], ["answer.txt"]).found.get("answer.txt"), nested);
+});
+
 test("nested required outputs and an explicitly handed off renamed report are accepted", () => {
   const artifacts = [
     { id: "trace", logicalName: "results/trace.md", version: "v1", text: "Trace", bytes: 5 },

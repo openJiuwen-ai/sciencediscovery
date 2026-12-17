@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { nodeSourcesForCategories } from "../test/support/tagged/shared.mjs";
+import { nodeSourcesForCategories, pythonSourcesForCategories } from "../test/support/tagged/shared.mjs";
 import { createTest } from "../test/support/tagged/compat.mjs";
 import { comparePlans, planIdentitySet } from "./plan-stability.mjs";
 
@@ -15,7 +15,9 @@ test("shared Node collection includes the category slices and ignores standalone
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const desktop = "apps/desktop/tests";
   mkdirSync(join(root, desktop), { recursive: true });
+  mkdirSync(join(root, "application/test"), { recursive: true });
   mkdirSync(join(root, "test/api"), { recursive: true });
+  writeFileSync(join(root, "application/test/build.st.test.ts"), '// "category:st"');
   writeFileSync(join(root, "test/api/agent_loop_smoke.ts"), '// "category:st"');
   writeFileSync(join(root, desktop, "standalone.test.ts"), 'import { test } from "node:test";');
   for (const category of ["ut", "st", "e2e"]) {
@@ -23,9 +25,25 @@ test("shared Node collection includes the category slices and ignores standalone
   }
   const sources = categories => nodeSourcesForCategories(categories, root).map(file => file.replaceAll("\\", "/"));
   assert.deepEqual(sources(["ut", "st", "e2e"]), [
-    `${desktop}/e2e.test.ts`, `${desktop}/st.test.ts`, `${desktop}/ut.test.ts`, "test/api/agent_loop_smoke.ts",
+    "application/test/build.st.test.ts", `${desktop}/e2e.test.ts`, `${desktop}/st.test.ts`, `${desktop}/ut.test.ts`, "test/api/agent_loop_smoke.ts",
   ]);
   assert.deepEqual(sources(["ut"]), [`${desktop}/ut.test.ts`]);
+});
+
+test("ST-only collection includes Python system suites and combined collection does not duplicate them", t => {
+  const root = mkdtempSync(join(tmpdir(), "python-plan-sources-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const gateway = "services/gateway/tests";
+  const system = `${gateway}/test_gateway_process.py`;
+  const unit = `${gateway}/test_public_parser.py`;
+  mkdirSync(join(root, gateway), { recursive: true });
+  writeFileSync(join(root, system), 'pytestmark = pytest.mark.science_tags(\n    category="st", os="linux"\n)\n');
+  writeFileSync(join(root, unit), 'def test_valid_atom(): pass\n');
+  const sources = categories => pythonSourcesForCategories(categories, root)
+    .map(({ project, sources }) => ({ project, sources: sources.map(file => file.replaceAll("\\", "/")) }));
+  assert.deepEqual(sources(["st"]), [{ project: "gateway", sources: [system] }]);
+  assert.deepEqual(sources(["ut", "st"]), [{ project: "gateway", sources: [system, unit] }]);
+  assert.deepEqual(sources(["e2e"]), []);
 });
 
 test("plan stability compares revision, catalog, digest and identity set", () => {

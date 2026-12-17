@@ -238,7 +238,7 @@ test.afterAll(async () => {
  *   local Artifact evidence. The Project and model are deleted and built-in specialist toggles are restored in finally.
  */
 test("desktop literature review: adult vs pediatric liver immune pathways with a 14-pathway chart", {
-  tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
+  tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
 }, async ({ journey, page }, info: TestInfo) => {
   const runBudget = positiveNumber("E2E_LIT_REVIEW_RUN_TIMEOUT_MS", 3_600_000);
   test.setTimeout(runBudget + 300_000);

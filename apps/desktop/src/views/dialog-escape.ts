@@ -45,22 +45,70 @@ export function claimsEscape(event: { defaultPrevented: boolean; key: string }):
  * the last one before acting on Escape. Closing order decides, not mount
  * order. `useTopmostEscape` is the React wrapper every dialog uses.
  */
-const openDialogs: symbol[] = [];
+const openDialogs: Array<{ token: symbol; blocksSearch: boolean }> = [];
 
-/** Registers a freshly opened dialog and returns the token it is known by. */
-export function enterDialog(): symbol {
+/** Registers a freshly opened dialog and returns the token it is known by.
+ *
+ *  `blocksSearch` is what a shortcut that opens a surface of its own asks about:
+ *  a dialog owns the keyboard and must not have a palette opened over it, but a
+ *  surface the reader is *in* rather than *under* — the full-screen reading mode
+ *  the search is meant to stand down — takes a token for the Escape ranking and
+ *  still lets the shortcut through (#1732 queue review). */
+export function enterDialog(blocksSearch = true): symbol {
   const token = Symbol("dialog");
-  openDialogs.push(token);
+  openDialogs.push({ token, blocksSearch });
   return token;
 }
 
 /** Forgets a dialog that has closed. Safe to call for a token already gone. */
 export function leaveDialog(token: symbol): void {
-  const index = openDialogs.lastIndexOf(token);
+  const index = openDialogs.findLastIndex((entry) => entry.token === token);
   if (index >= 0) openDialogs.splice(index, 1);
 }
 
 /** Whether this dialog is the one a key press is meant for. */
 export function isTopDialog(token: symbol): boolean {
-  return openDialogs.at(-1) === token;
+  return openDialogs.at(-1)?.token === token;
+}
+
+/**
+ * Whether any dialog is open.
+ *
+ * A shortcut that opens a surface of its own asks this first: the surface would
+ * otherwise mount behind the dialog the reader is looking at, put the focus in a
+ * field they cannot see, and take the visible dialog out of reach.
+ */
+export function hasOpenDialog(): boolean {
+  return openDialogs.some((entry) => entry.blocksSearch);
+}
+
+/**
+ * The layers this app draws a dialog on, as one shared rule.
+ *
+ * `use-file-drop.ts` already declares it for "a drop belongs to this dialog":
+ * the shared `.modal-backdrop`, the settings page's `.config-backdrop`, and any
+ * element that declares itself modal (`[aria-modal="true"]` — the evolve
+ * candidate inspector portals one of those, and it carries neither class). A
+ * layer matching it is not "the page behind": it owns the keyboard while open.
+ *
+ * Reading the same rule here is the point — a second, narrower list is how the
+ * guard ended up blind to the inspector (#1732 review, F7).
+ */
+import { DIALOG_SURFACE } from "../app/use-file-drop.js";
+
+export { DIALOG_SURFACE };
+
+/**
+ * Whether a dialog is open on screen: in the shared stack, or drawn as a layer.
+ *
+ * The stack only knows the dialogs that register with `useTopmostEscape`; the
+ * settings page, the settings drawer, the MCP modal, the research package, the
+ * Idea Tree override, the evolve dialogs and the candidate inspector keep their
+ * own escape handling and never register. Asking the document as well covers
+ * them, so the shortcut cannot open a search behind a surface the reader is
+ * looking at.
+ */
+export function hasOpenSurface(): boolean {
+  if (hasOpenDialog()) return true;
+  return typeof document !== "undefined" && document.querySelector(DIALOG_SURFACE) !== null;
 }

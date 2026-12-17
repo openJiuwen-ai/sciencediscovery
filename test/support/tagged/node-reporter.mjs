@@ -41,5 +41,8 @@ export default async function* reporter(source) {
     if (event.type === 'test:diagnostic' && event.data.message?.startsWith('LLM_EVIDENCE ')) {
       yield `${JSON.stringify({ type: 'evidence', content: event.data.message.slice(13) })}\n`;
     }
+    if (event.type === 'test:diagnostic' && /^(?:Warning: |Error: )/u.test(event.data.message ?? '')) {
+      yield `${JSON.stringify({ type: 'diagnostic', message: event.data.message })}\n`;
+    }
   }
 }

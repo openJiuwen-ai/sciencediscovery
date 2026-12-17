@@ -253,8 +253,18 @@ export function CheckpointCard({ checkpoint, trailing }: {
             />
           </div>
           <div className="evolve-checkpoint-actions">
-            {/* One answer, as the handoff draws it: the note is the change, and
-                confirming it is what sends it. Escape closes the form. */}
+            {/* The form used to be Esc-only to leave, which is not an entrance a
+                reader can see. Cancel is the same path Escape takes (#1702): it
+                resets the card and drops the draft. It stays enabled while busy —
+                it writes nothing, and a busy card with no visible way back is the
+                defect this adds the button for. */}
+            <button
+              className="evolve-checkpoint-cancel"
+              onClick={() => closeAdjust()}
+              type="button"
+            >
+              {text.cancel}
+            </button>
             <button
               className="evolve-checkpoint-confirm"
               disabled={reply.busy || note.trim() === ""}

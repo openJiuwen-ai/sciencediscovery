@@ -1,6 +1,6 @@
 {
   "name": "sd-shell",
-  "version": "0.4.0",
+  "version": "0.4.3",
   "private": true,
   "author": "ScienceDiscovery",
   "description": "ScienceDiscovery Windows desktop shell (Electron). Loads the SD web UI, injects the local access token, owns the backend stack lifecycle.",
@@ -10,7 +10,7 @@
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",
     "start": "node scripts/build.mjs && electron .",
-    "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
+    "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts test/*.test.mjs test/*.test.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "make-icon": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icon.ps1",
     "assemble": "node scripts/assemble-backend.mjs",

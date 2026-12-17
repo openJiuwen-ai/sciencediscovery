@@ -36,9 +36,11 @@ import type {
   RuntimeSettingsOverrides,
 } from "../../../api/types.js";
 import type { ConfirmRequest, Toast } from "../../../app/use-workspace.js";
+import { canOpenExternalInShell, delegateExternalToShell } from "../../../app/shell-bridge.js";
 import { useLoaded } from "../../../app/use-loaded.js";
 import { writeSettingsCache } from "../../../app/settings-cache.js";
 import { TEXT } from "../../../text.js";
+import { useTabs } from "../../use-tabs.js";
 import { McpModal } from "../McpModal.js";
 import { McpAddMenu } from "../McpAddMenu.js";
 import { draftOf, emptyDraft, inputOf, parseMcpDrafts, draftProblem, secretProblem, type Draft, type SecretRow } from "../mcp-config.js";
@@ -135,15 +137,22 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     setFailure(undefined);
     setDetailId(id);
   };
-  /** The provider URL minted for the row now waiting on consent; kept so a
-   *  blocked popup still leaves a way to reach the provider. */
-  const [authorizingUrl, setAuthorizingUrl] = useState<{ id: string; url: string }>();
+  /** Track consent started here even when its callback wins the first catalog read. */
+  const [authorizingUrls, setAuthorizingUrls] = useState<Record<string, string>>({});
+  const authorizationTests = useRef(new Set<string>());
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string>();
   const [discovery, setDiscovery] = useState<{ base: Page; servers: CustomMcpServerDetails[] }>();
   const servers = discovery?.base === loaded.value ? discovery?.servers : loaded.value?.custom;
 
   const [category, setCategory] = useState<"all" | "mine" | "official">("all");
+  const categoryTabs = useTabs({
+    idBase: "mcp-source",
+    onChange: setCategory,
+    sharedPanelId: "mcp-server-list",
+    value: category,
+    values: ["all", "mine", "official"] as const,
+  });
   const [query, setQuery] = useState("");
   const matches = (name: string, description: string) => `${name} ${description}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
   const visibleServers = (servers ?? []).filter((server) => category !== "official" && matches(server.name, server.description));
@@ -222,20 +231,25 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
 
   /** Open the provider's page and hand it the URL the route minted.
    *
-   *  The minted URL is kept for the row as well: a blocked popup would otherwise
-   *  leave an `authorizing` state the user has no way to finish, and the page it
-   *  points at must not be able to navigate this window (`opener` cleared). */
+   *  Under the desktop shell the page opens in the system browser and no popup
+   *  is created; the minted URL is still kept for the row in case the OS
+   *  refuses. In a plain browser the popup must be created synchronously in
+   *  this click gesture (`opener` cleared), and the row link covers a blocked
+   *  popup. Neither path may let the provider navigate this window. */
   const authorize = async (server: CustomMcpServerDetails) => {
     setBusy(true);
     setFailure(undefined);
-    const popup = typeof window === "undefined" || typeof window.open !== "function"
+    const delegated = canOpenExternalInShell();
+    const popup = delegated || typeof window === "undefined" || typeof window.open !== "function"
       ? null
       : window.open("about:blank", "_blank", "popup,width=620,height=760");
     if (popup !== null) popup.opener = null;
     try {
       const started = await startMcpAuthorization(client, server.id, `${window.location.origin}/api/mcp/oauth/callback`);
-      if (popup !== null && !popup.closed) popup.location.replace(started.authorizationUrl);
-      setAuthorizingUrl({ id: server.id, url: started.authorizationUrl });
+      if (delegated) delegateExternalToShell(started.authorizationUrl);
+      else if (popup !== null && !popup.closed) popup.location.replace(started.authorizationUrl);
+      authorizationTests.current.delete(server.id);
+      setAuthorizingUrls((current) => ({ ...current, [server.id]: started.authorizationUrl }));
       loaded.reload();
     } catch (reason) {
       if (popup !== null) popup.close();
@@ -250,6 +264,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     setFailure(undefined);
     try {
       await (operation === "clear" ? clearMcpAuthorization(client, server.id) : cancelMcpAuthorization(client, server.id));
+      setAuthorizingUrls(({ [server.id]: _removed, ...remaining }) => remaining);
       loaded.reload();
     } catch (reason) {
       setFailure(reason instanceof Error ? reason.message : TEXT.errors.generic);
@@ -340,23 +355,42 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
   const authorizingIds = (servers ?? [])
     .filter((server) => server.authorization?.state === "authorizing")
     .map((server) => server.id);
-  const authorizingKey = authorizingIds.join(",");
+  const authorizingKey = [...new Set([...authorizingIds, ...Object.keys(authorizingUrls)])].sort().join(",");
+  const reloadServers = loaded.reload;
   useEffect(() => {
     if (authorizingKey === "") return undefined;
-    const waiting = authorizingKey.split(",");
+    const waiting = new Set(authorizingKey.split(","));
     let active = true;
+    let polling = false;
     const poll = async () => {
+      if (polling) return;
+      polling = true;
       try {
         const items = await listMcpServers(client);
         if (!active) return;
-        const granted = items.filter((item) => waiting.includes(item.id) && item.authorization?.state === "authorized");
-        for (const item of granted) {
-          await testMcpServer(client, item.id).catch(() => undefined);
-          if (!active) return;
+        const settled = new Set(waiting);
+        for (const item of items) {
+          if (waiting.has(item.id) && item.authorization?.state === "authorizing") {
+            settled.delete(item.id);
+            authorizationTests.current.delete(item.id);
+          }
         }
-        loaded.reload();
+        for (const item of items) {
+          if (settled.has(item.id) && item.authorization?.state === "authorized" && !authorizationTests.current.has(item.id)) {
+            authorizationTests.current.add(item.id);
+            await testMcpServer(client, item.id).catch(() => undefined);
+            if (!active) return;
+          }
+        }
+        if (!active) return;
+        if (settled.size > 0) {
+          setAuthorizingUrls((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !settled.has(id))));
+        }
+        reloadServers();
       } catch {
         // The next tick retries; a failed read must not stop the watch.
+      } finally {
+        polling = false;
       }
     };
     const timer = globalThis.setInterval(() => void poll(), 1_500);
@@ -364,13 +398,21 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
       active = false;
       globalThis.clearInterval(timer);
     };
-  }, [authorizingKey, client, loaded]);
+  }, [authorizingKey, client, reloadServers]);
 
   const submit = async (form: HTMLFormElement) => {
     if (!current || busy || importOpen && importError) return;
     if (current.name.trim() === "") { setFailure(TEXT.settings.system.mcp.nameRequired); return; }
-    const problem = secretProblem(current.transport === "stdio" ? current.envRows : current.headerRows);
-    if (problem) { setFailure(problem); return; }
+    const secretRows = current.transport === "stdio" ? current.envRows : current.headerRows;
+    const problem = secretProblem(secretRows);
+    if (problem) {
+      setFailure(problem);
+      if (problem === TEXT.settings.system.mcp.secretRenameRequired) {
+        const index = secretRows.findIndex(row => row.originalKey !== undefined && row.originalKey !== row.key.trim() && row.value === "");
+        form.querySelectorAll(".mcp-secret-row")[index]?.querySelector<HTMLInputElement>('input[type="password"]')?.focus();
+      }
+      return;
+    }
     if (!form.reportValidity()) return;
     // Every hidden batch entry is checked before the first write.
     if (importOpen && importEntries && importEntries.length > 1) {
@@ -400,6 +442,18 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     setBusy(true); setFailure(undefined);
     try {
       const saved = await saveMcpServer(client, inputOf(current), current.id);
+      // A reader can reopen the form before the catalog reload returns. Keep
+      // the server-confirmed secret-key map so removed keys cannot reappear as
+      // null credentials in that next draft.
+      const base = loaded.value;
+      if (base) {
+        const previous = servers ?? base.custom;
+        const custom = previous.some(server => server.id === saved.id)
+          ? previous.map(server => server.id === saved.id ? saved : server)
+          : [...previous, saved];
+        writeSettingsCache(client, "mcp-servers", { ...base, custom });
+        setDiscovery({ base, servers: custom });
+      }
       let checkedProblem: string | undefined;
       if (!editing) {
         try { checkedProblem = testProblem(await testMcpServer(client, saved.id)); }
@@ -465,9 +519,9 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
         {(page) => (
           <Group>
             <div className="settings-catalog-toolbar mcp-page-toolbar">
-              <div role="tablist" aria-label="MCP">
-                {(["all", "mine", "official"] as const).map((value) => <button key={value} role="tab" type="button"
-                  aria-selected={category === value} onClick={() => setCategory(value)}>
+              <div {...categoryTabs.tabListProps} role="tablist" aria-label="MCP">
+                {(["all", "mine", "official"] as const).map((value) => <button {...categoryTabs.tabProps(value)} key={value} type="button"
+                  onClick={() => setCategory(value)}>
                   {value === "all" ? TEXT.settings.system.mcp.allMcp : value === "mine" ? TEXT.settings.system.mcp.myMcp : TEXT.settings.system.mcp.officialMcp}
                   {" "}({value === "all" ? (servers ?? page.custom).length + page.builtins.length : value === "mine" ? (servers ?? page.custom).length : page.builtins.length})
                 </button>)}
@@ -486,9 +540,14 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
             </div>
             <p className="mcp-bulk-hint">{TEXT.settings.system.mcp.bulkHint}</p>
             {page.custom.length === 0 && page.builtins.length === 0 ? (
-              <p className="settings-empty">{TEXT.settings.system.mcp.empty}</p>
+              // The panel element exists in the empty state as well: every tab
+              // names it with `aria-controls`, and an IDREF to nothing is what
+              // an empty catalog used to hand assistive tech (#1855 review).
+              <div {...categoryTabs.panelProps(category)} className="mcp-servers-grid">
+                <p className="settings-empty">{TEXT.settings.system.mcp.empty}</p>
+              </div>
             ) : (
-              <div className="mcp-servers-grid">
+              <div {...categoryTabs.panelProps(category)} className="mcp-servers-grid">
                 {!visibleServers.length && !visibleBuiltins.length ? <p className="settings-empty">{TEXT.settings.system.mcp.noMatches}</p> : null}
                 {visibleServers.map((server) => <McpServerCard key={server.id}
                   name={server.name} description={server.description} builtin={false}
@@ -518,7 +577,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
         returnFocus={detailFocus.current}
         status={statusLabel(detailServer?.status ?? detailSource?.status.status ?? "untested")}
         selected={isSelected(detailId ?? "")} busy={busy} onClose={() => setDetailId(undefined)}
-        authorizationUrl={authorizingUrl?.id === detailId ? authorizingUrl?.url : undefined}
+        authorizationUrl={detailId ? authorizingUrls[detailId] : undefined}
         onEdit={() => { if (detailServer) openEdit(detailServer); }} onTest={() => { if (detailServer) testServer(detailServer); }}
         onAuthorize={() => { if (detailServer) void authorize(detailServer); }}
         onEndAuthorization={(operation) => { if (detailServer) void endAuthorization(detailServer, operation); }} /> : null}

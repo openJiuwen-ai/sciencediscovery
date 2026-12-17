@@ -35,6 +35,7 @@ retries.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -43,6 +44,70 @@ from .logging_config import get_logger
 from .backend import handle
 
 log = get_logger("persistence")
+
+# arXiv identifiers are either new-style (YYMM.NNNNN with 4-5 digits) or
+# old-style (archive/category/NNNNNNN). A trailing vN names a version of the
+# same paper — one Paper node covers every version (#2406).
+_ARXIV_ID_RE = re.compile(r"(?:\d{4}\.\d{4,5}|[A-Za-z.-]+/\d{7})(?:v\d+)?")
+_ARXIV_ABS_URL_RE = re.compile(
+    r"^(?:https?://)?(?:www\.|export\.)?arxiv\.org/abs/(?P<id>[^?#]+)",
+    re.IGNORECASE,
+)
+_ARXIV_PAGE_URL_RE = re.compile(
+    r"^(?:https?://)?(?:www\.|export\.)?arxiv\.org/(?:abs|pdf|html)/(?P<id>[^?#]+)",
+    re.IGNORECASE,
+)
+
+
+def _arxiv_id(text: str) -> str | None:
+    """Strip a recognized arXiv spelling to its bare identifier, version dropped.
+
+    Lowercased like every other part of the normalized link so an upper-case
+    category (``math.NA/0601234``) matches the stored form.
+    """
+    cleaned = text.strip().rstrip("/")
+    if cleaned.lower().startswith("arxiv:"):
+        cleaned = cleaned[len("arxiv:"):].strip()
+    if not _ARXIV_ID_RE.fullmatch(cleaned):
+        return None
+    return re.sub(r"v\d+$", "", cleaned).lower()
+
+
+def arxiv_paper_id(url: str) -> str | None:
+    """Return the arXiv paper id named by a Paper spelling of ``url``.
+
+    A Paper link is the article page: the ``abs`` URL, a bare identifier
+    (``2511.16108v1``, ``math.NA/0601234``), or the ``arXiv:`` prefix. The
+    html/pdf views are fetched pages, not the Paper's own link, so they return
+    None here (see ``arxiv_page_id``) and stay distinct WebPage URLs.
+    """
+    text = url.strip()
+    if not text:
+        return None
+    match = _ARXIV_ABS_URL_RE.match(text)
+    if match:
+        return _arxiv_id(match.group("id"))
+    return _arxiv_id(text)
+
+
+def arxiv_page_id(url: str) -> str | None:
+    """Return the arXiv paper id any arxiv.org view of the paper belongs to.
+
+    Used to explain a missing Paper: a fetched ``/html/`` or ``/pdf/`` page
+    is a WebPage node for the same paper, not a Paper node (#2406).
+    """
+    text = url.strip()
+    if not text:
+        return None
+    match = _ARXIV_PAGE_URL_RE.match(text)
+    if match:
+        page = match.group("id").rstrip("/")
+        if page.lower().endswith(".pdf"):
+            page = page[:-4]
+        return _arxiv_id(page)
+    return _arxiv_id(text)
+
+
 def _normalize_link(url: str) -> str:
     """Normalize a Paper URL into a stable dedup key.
 
@@ -71,6 +136,13 @@ def _normalize_link(url: str) -> str:
     if lowered.startswith("10.") and "/" in raw:
         # Looks like a bare DOI (e.g. 10.1038/abc); canonicalize.
         return format_external_url("data_sources.doi.canonical_template", doi=raw.lower())
+    # arXiv: every spelling of the same paper (bare id, arXiv: prefix, abs URL,
+    # with or without a version suffix) canonicalizes onto the article URL so a
+    # get_paper mirror and an abs link cite one Paper (#2406). The html/pdf
+    # views belong to fetched WebPage nodes and keep their own URLs.
+    paper_id = arxiv_paper_id(raw)
+    if paper_id:
+        return format_external_url("data_sources.arxiv.article_template", identifier=paper_id.lower())
     # Lowercase the scheme before urlsplit: Python's urlsplit mis-parses the
     # host when the scheme is uppercase (e.g. "HTTPS://" can eat the first host
     # char). Normalizing the scheme first sidesteps that.
@@ -393,6 +465,102 @@ def upsert_execution(
                  1 + 1 + len(produced_artifacts), 1 + len(produced_artifacts))
     except Exception as exc:
         log.exception("upsert failed: execution=%s session=%s: %s", execution_id, session_id, exc)
+        raise
+
+
+def upsert_artifact_version(
+    *,
+    artifact_id: str,
+    version: int,
+    session_id: str,
+    project_id: str | None = None,
+    path: str | None = None,
+    logical_name: str | None = None,
+    media_type: str | None = None,
+    content_hash: str | None = None,
+    turn_id: str | None = None,
+    execution_id: str | None = None,
+) -> bool:
+    """Re-create one Artifact version node from its authoritative store record.
+
+    The Node store's Artifact catalog is the source of truth; the graph is a
+    rebuildable index over it. ``upsert_execution`` writes this node when an
+    execution produces the version, but that mirror is fire-and-forget and
+    skips every version with no execution run (uploads, MCP downloads, reader
+    publishes), and a package import or a local/Neo4j backend switch can leave
+    the catalog ahead of the graph. Without a repair path a citation of an
+    existing version 422s forever ("not found"), because ``list_artifacts`` /
+    ``read_artifact`` read the catalog and keep returning the same value.
+
+    MERGE on the composite ``(artifact_id, version)`` is idempotent and mirrors
+    the execution path's node shape. ``session_id`` is the version's *owning*
+    Session (``ScientificArtifactVersion.sessionId``), not the declaring one:
+    a report in another Session of the same project cites this node, and the
+    chip's card reads it back from the owner. ``reconciled_from_store`` marks a
+    node rebuilt this way so provenance readers can tell it from an execution
+    mirror. The producer edge is best-effort: ``Code -[:produces]-> Artifact``
+    is restored only when the ``Code`` node still exists, so a version whose
+    execution mirror lost both nodes is rebuilt without a producer rather than
+    with a fabricated one. Returns False when the graph is unreachable.
+    """
+    driver = handle()
+    if not driver.is_reachable():
+        log.warning("upsert_artifact_version skipped: graph unreachable (artifact=%s v%s)",
+                    artifact_id, version)
+        return False
+    try:
+        with driver.session() as session:
+            session.run(
+                """
+                MERGE (a:Artifact {artifact_id: $artifact_id, version: $version})
+                  ON CREATE SET a.session_id   = $session_id,
+                                a.project_id   = $project_id,
+                                a.path         = $path,
+                                a.logical_name = $logical_name,
+                                a.media_type   = $media_type,
+                                a.content_hash = $content_hash,
+                                a.turn_id      = $turn_id,
+                                a.created_at   = datetime(),
+                                a.reconciled_from_store = true
+                  ON MATCH  SET a.project_id   = coalesce($project_id, a.project_id),
+                                a.path         = coalesce($path, a.path),
+                                a.logical_name = coalesce($logical_name, a.logical_name),
+                                a.media_type   = coalesce($media_type, a.media_type),
+                                a.content_hash = coalesce($content_hash, a.content_hash),
+                                a.turn_id      = coalesce($turn_id, a.turn_id),
+                                a.session_id   = coalesce(a.session_id, $session_id)
+                """,
+                artifact_id=artifact_id,
+                version=version,
+                session_id=session_id,
+                project_id=project_id,
+                path=path,
+                logical_name=logical_name,
+                media_type=media_type,
+                content_hash=content_hash,
+                turn_id=turn_id,
+            ).consume()
+            # Best-effort producer edge: the execution mirror may still have
+            # written the Code node even when it lost the Artifact write. A
+            # missing Code matches nothing, so the node stays without a
+            # producer instead of failing the repair.
+            if execution_id:
+                session.run(
+                    """
+                    MATCH (c:Code {code_id: $code_id})
+                    MATCH (a:Artifact {artifact_id: $artifact_id, version: $version})
+                    MERGE (c)-[:produces]->(a)
+                    """,
+                    code_id=execution_id,
+                    artifact_id=artifact_id,
+                    version=version,
+                ).consume()
+        log.info("upsert_artifact_version done: artifact=%s v%s session=%s",
+                 artifact_id, version, session_id)
+        return True
+    except Exception as exc:
+        log.exception("upsert_artifact_version failed: artifact=%s v%s: %s",
+                      artifact_id, version, exc)
         raise
 
 
@@ -1198,7 +1366,10 @@ def upsert_subagent(
                                     st.created_at      = $created_at,
                                     st.turn_id         = $turn_id,
                                     st.status          = $graph_status,
-                                    st.seq             = $seq
+                                    st.seq             = $seq,
+                                    st.finished_at     = $finished_at,
+                                    st.summary         = $terminal_summary,
+                                    st.failure_reason  = $failure_reason
                       ON MATCH  SET st.status         = $graph_status,
                                     st.finished_at    = $finished_at,
                                     st.summary         = $terminal_summary,

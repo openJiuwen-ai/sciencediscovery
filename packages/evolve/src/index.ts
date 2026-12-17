@@ -64,7 +64,7 @@ export {
 export interface EvolveToolRuntime {
   /** Shapes one sentence of the create tool's description; the approval card
    *  is the user's, so the tool has to say which one they will see. */
-  approvalMode?: "always_allow" | "ask_for_dangerous";
+  approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   /** Validate the proposal, run the discrimination probe, start the run. */
   createEvolveRun(input: EvolveRunProposal, signal?: AbortSignal): Promise<EvolveRunProposalResult>;
   /** The numbers `createEvolveRun` will apply for this session's model. Read
@@ -259,7 +259,11 @@ export function createEvolveTools(runtime?: EvolveToolRuntime): AgentTool[] {
     expansions: Type.Integer({ maximum: EVOLVE_EXPANSIONS_MAX, minimum: EVOLVE_EXPANSIONS_MIN }),
     frozenGlobs: Type.Optional(Type.Array(Type.String({ maxLength: 500, minLength: 1 }), { maxItems: 50 })),
     howScored: Type.String({ maxLength: 400, minLength: 1 }),
-    judgeModelId: Type.Optional(Type.String({ maxLength: 200, minLength: 1 })),
+    judgeModelId: Type.Optional(Type.String({
+      description: "llm_judge only: the id of the configured model that grades. Leave it out to grade with this Run's "
+        + "model. An id, not a model name or a display name.",
+      maxLength: 200, minLength: 1,
+    })),
     metric: Type.Optional(Type.String({
       description: "dataset_metric only: accuracy / mae / r2 / rmse / seconds.",
       maxLength: 40, minLength: 1,
@@ -320,8 +324,10 @@ export function createEvolveTools(runtime?: EvolveToolRuntime): AgentTool[] {
     split: Type.Optional(Type.Object({
       // The gate is what every candidate's score is measured on — what the
       // tree ranks and selects by — so it is the split that must be largest,
-      // and the floor under it is the highest of the three.
-      gateShards: Type.Integer({ maximum: 64, minimum: 8 }),
+      // and the floor under it is the highest of the three. Judged scorecards
+      // pay a model call per shard, so the schema floor is 4 (`llm_judge`);
+      // proposal/preflight still enforce 8 for deterministic modes.
+      gateShards: Type.Integer({ maximum: 64, minimum: 4 }),
       // Minimum 4, like the gate. These are what the tree ranks candidates
       // with, and one of them means every candidate is compared on a single
       // measurement — a coarse metric then gives them all the same number.

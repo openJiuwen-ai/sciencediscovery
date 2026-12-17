@@ -20,6 +20,21 @@ import type { SessionStore } from "../store.js";
 import { sandboxNetworkAccess } from "../store/sandbox-network.js";
 import { runLog } from "../logging.js";
 
+/** Why a one-use network ticket was refused. The message stays unchanged for
+ *  existing readers and tests; the code is the structured half a caller or an
+ *  audit record can branch on without parsing English (#2056). */
+export type SandboxNetworkTicketFailureCode =
+  | "SANDBOX_NETWORK_AUTHORIZATION_UNKNOWN"
+  | "SANDBOX_NETWORK_AUTHORIZATION_FOREIGN"
+  | "SANDBOX_NETWORK_GRANT_REVOKED";
+
+export class SandboxNetworkTicketError extends Error {
+  constructor(readonly code: SandboxNetworkTicketFailureCode, message: string) {
+    super(message);
+    this.name = "SandboxNetworkTicketError";
+  }
+}
+
 const RETRY = "No code was executed by this decision. For a previous execution, reconcile files and remote side effects first. Then explicitly issue a safe NEW run_shell call with network_authorization_id. Never replay a running or unknown execution. Report required retrieval as blocked until it succeeds; do not silently substitute web_search success.";
 
 export interface SandboxNetworkCommandScope {
@@ -34,7 +49,7 @@ export interface SandboxNetworkCommandScope {
  * Always Allow auto-authorization that would survive a switch to Ask mode.
  */
 const reusableShellSource = (source?: PermissionAuthorizationSource) =>
-  source !== undefined && source !== "always_allow";
+  source !== undefined && source !== "always_allow" && source !== "auto";
 
 /** Owned by one binding, never the shared root permission cell or Session epoch. */
 export function createSandboxNetworkConsent(options: {
@@ -58,7 +73,10 @@ export function createSandboxNetworkConsent(options: {
   const ticketFor = async (id: string, runnerId: string, signal?: AbortSignal) => {
     await active(runnerId, signal);
     const ticket = tickets.get(id);
-    if (!ticket || ticket.runnerId !== runnerId) throw new Error("Unknown, consumed or foreign sandbox network authorization");
+    if (!ticket) throw new SandboxNetworkTicketError("SANDBOX_NETWORK_AUTHORIZATION_UNKNOWN",
+      "Unknown, consumed or foreign sandbox network authorization");
+    if (ticket.runnerId !== runnerId) throw new SandboxNetworkTicketError("SANDBOX_NETWORK_AUTHORIZATION_FOREIGN",
+      "Unknown, consumed or foreign sandbox network authorization");
     return ticket;
   };
   const request = async (input: { hosts: string[]; purpose: string; runnerId?: string }, signal?: AbortSignal, toolCallId?: string,
@@ -93,6 +111,7 @@ export function createSandboxNetworkConsent(options: {
     if (authorization.source === "always_allow") {
       try {
         await options.publishRunEvent?.({
+          action: "sandbox_network",
           agentId: options.agentId,
           authorizationId: authorization.id,
           executionId: options.executionId,
@@ -116,6 +135,11 @@ export function createSandboxNetworkConsent(options: {
   };
   return {
     request,
+    /** Model-facing inspection may repeat only a still-owned, unspent ticket. */
+    isAuthorizationActive(id: string): boolean {
+      const ticket = tickets.get(id);
+      return Boolean(ticket && grantActive(ticket.grantId));
+    },
     /**
      * The shell approval a matching token re-run may reuse, or undefined when
      * it must ask again. Reuse requires the exact command/cwd/Runner scope, an
@@ -140,8 +164,13 @@ export function createSandboxNetworkConsent(options: {
       if (!id) return epoch;
       await active(runnerId, signal);
       const ticket = tickets.get(id);
-      if (!ticket || ticket.runnerId !== runnerId) throw new Error("Unknown, consumed or foreign sandbox network authorization");
-      if (ticket.grantId && options.store.getPermissionGrant(ticket.grantId)?.state !== "active") throw new Error("Sandbox network grant was revoked");
+      if (!ticket) throw new SandboxNetworkTicketError("SANDBOX_NETWORK_AUTHORIZATION_UNKNOWN",
+        "Unknown, consumed or foreign sandbox network authorization");
+      if (ticket.runnerId !== runnerId) throw new SandboxNetworkTicketError("SANDBOX_NETWORK_AUTHORIZATION_FOREIGN",
+        "Unknown, consumed or foreign sandbox network authorization");
+      if (ticket.grantId && options.store.getPermissionGrant(ticket.grantId)?.state !== "active") {
+        throw new SandboxNetworkTicketError("SANDBOX_NETWORK_GRANT_REVOKED", "Sandbox network grant was revoked");
+      }
       tickets.delete(id); // Consume before dispatch, including uncertain transport outcomes.
       const base = epochSandboxNetworkAccess(epoch);
       const { revision: _revision, ...settings } = base;

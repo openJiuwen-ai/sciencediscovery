@@ -27,7 +27,7 @@ import {
 } from "./helpers/journeys.ts";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("journey-delegate-subtask.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("journey-delegate-subtask.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
 
 /**
  * E2E-META
@@ -180,7 +180,7 @@ test("J4 委派子任务后可核对过程与两份交付物", { tag: "@mocked" 
         await card.getByRole("button", { name: /^Open SubAgent: / }).click();
         const conversation = page.locator("section.subagent-conversation");
         await expect(conversation).toBeVisible();
-        await expect(conversation.locator(".subagent-page-meta")).toContainText(/tokens|Usage unavailable/);
+        await expect(conversation.locator(".subagent-page-meta")).toContainText(/tokens/);
         // The subagent executes the two journey tools without a mode-selection round trip.
         await expect(conversation.locator(".run-timeline details.timeline-disclosure.tool")).toHaveCount(2);
         const execution = conversation.locator(".run-timeline details.timeline-disclosure.tool").first();

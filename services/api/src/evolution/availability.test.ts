@@ -31,7 +31,7 @@ test("default config and all sidecar operations refuse an uninitialized service 
     assert.deepEqual(await access.refresh(), { state: "not_initialized", canInitialize: false });
     assert.equal(access.ready, false);
     await assert.rejects(access.connection(), /not initialized/);
-    const client = new EvolveSidecarClient(settings.evolve);
+    const client = new EvolveSidecarClient({ ...settings.evolve, fetch: (url, init) => globalThis.fetch(url, init) });
     const spec = { searchId: "synthetic", scorecardHash: "synthetic", algorithm: "puct", expansions: 1, llm: { url: "http://synthetic.invalid", token: "synthetic-only" } };
     await assert.rejects(client.probe(spec), /not initialized/);
     await assert.rejects(async () => { for await (const _ of client.stream(spec)) {} }, /not initialized/);
@@ -120,7 +120,11 @@ test("dynamic sidecar transport uses only the authenticated owned endpoint and g
   };
   try {
     const availability = new EvolveAvailability(settings);
-    const client = new EvolveSidecarClient({ ...settings, connection: () => availability.connection() });
+    const client = new EvolveSidecarClient({
+      ...settings,
+      connection: () => availability.connection(),
+      fetch: (url, init) => globalThis.fetch(url, init),
+    });
     const spec = { searchId: "fixture", algorithm: "puct", expansions: 1, scorecardHash: "fixture", llm: { url: "http://synthetic.invalid", token: "synthetic-model-only" } };
     await assert.rejects(client.probe(spec), /Evolve authentication failed/);
     rejectAuth = false; assert.equal((await client.probe(spec)).flat, false);

@@ -24,6 +24,7 @@ import { basename, dirname, resolve } from "node:path";
 import { PathBudgetExceededError } from "./environment-paths.js";
 import {
   EnvironmentStore,
+  type EnvironmentStoreConfig,
   executeEnvironmentCommand,
   describeFetchFailure,
   installManagedMicromamba,
@@ -188,7 +189,7 @@ test("scientific environment lifecycle advances immutable revisions only after s
 
   await assert.rejects(store.install(task.id, ["conflict=1"], ["conda-forge"]), /dependency conflict/);
   assert.equal(store.list().find((environment) => environment.id === task.id)?.currentRevisionId, uninstalled.id);
-  await assert.rejects(store.install("starter-python", ["scanpy=1.10"]), /read-only/);
+  await assert.rejects(store.install("starter-python", ["scanpy=1.10"]), { code: "ENVIRONMENT_READ_ONLY" });
   await assert.rejects(store.uninstall("starter-python", ["numpy"]), /read-only/);
   await assert.rejects(store.deleteTask("starter-python"), /cannot be deleted/);
 
@@ -206,6 +207,30 @@ test("scientific environment lifecycle advances immutable revisions only after s
   assert.ok(store.getRevision(installed.id), "deleting runtime retains past revision metadata");
   assert.deepEqual(await store.snapshotBytes(installed.id), snapshot);
   await assert.rejects(store.withRuntime(task.id, async () => undefined), /Unknown scientific environment/);
+});
+
+test("unknown environment errors list usable ids and explain display names", async (context) => {
+  const { store } = await fixture(context);
+  await store.initialize();
+  await store.setupManagedEnvironments();
+  const task = await store.createTask("My Analysis", "python");
+  await assert.rejects(store.withRuntime("not-an-id", async () => undefined), (error: Error) => {
+    assert.match(error.message, /Unknown scientific environment: not-an-id/);
+    assert.match(error.message, /Available: .*"starter-python"/);
+    assert.match(error.message, new RegExp(`"${task.id}"`));
+    return true;
+  });
+  await assert.rejects(store.withRuntime("My Analysis", async () => undefined), (error: Error) => {
+    assert.match(error.message, new RegExp(`Did you mean id="${task.id}"\\?`));
+    assert.match(error.message, /name is display-only/);
+    assert.match(error.message, /Available: .*"starter-python"/);
+    return true;
+  });
+  await assert.rejects(store.withRuntime("Starter Python", async () => undefined), (error: Error) => {
+    assert.match(error.message, /Did you mean id="starter-python"\?/);
+    assert.match(error.message, /name is display-only/);
+    return true;
+  });
 });
 
 test("new task prefixes use compact directory names while public ids stay full", async (context) => {
@@ -741,6 +766,12 @@ test("the starter bootstrap retries the other network shapes emitted by pinned m
   const failures = [
     ["HTTP 503", new Error("critical libmamba Multiple errors occurred:\n"
       + "  Transfer finalized, status: 503 [http://127.0.0.1:8765/conda-forge/noarch/repodata.json] 17 bytes")],
+    // A mirror that refuses an egress answers 403 with no 5xx in the transcript:
+    // observed on a hosted runner fetching TUNA conda-forge (run 48936440082),
+    // where the single attempt failed the whole shard before any model call.
+    ["HTTP 403 from a mirror", new Error("critical libmamba Multiple errors occurred:\n"
+      + "  Transfer finalized, status: 403 [http://127.0.0.1:8765/conda-forge/linux-64/repodata.json] 6315 bytes\n"
+      + "  Subdir http://127.0.0.1:8765/conda-forge/linux-64 not loaded!\n (1)")],
     ["curl timeout", new Error("curl (28) Timeout was reached: Connection timed out after 60001 milliseconds\n"
       + "Download error (28) Operation timed out after 60001 milliseconds")],
     ["DNS lookup", new Error("curl (6) Could not resolve host: no-such-host.invalid\n"
@@ -792,6 +823,150 @@ test("the starter bootstrap retries a per-attempt timeout kill but not an output
   await overflowed.store.initialize();
   await assert.rejects(overflowed.store.setupManagedEnvironments(), /ERR_CHILD_PROCESS_STDIO_MAXBUFFER|Command failed/u);
   assert.equal(creates, 1, "an oversized transcript is not retried");
+});
+
+test("managed Python starter retries expose redacted bounded attempt diagnostics while installing and clear on ready", async (context) => {
+  let creates = 0;
+  let releaseSecond!: () => void;
+  const secondGate = new Promise<void>((resolveGate) => { releaseSecond = resolveGate; });
+  let markSecondStarted!: () => void;
+  const secondStarted = new Promise<void>((resolveStarted) => { markSecondStarted = resolveStarted; });
+  const secretAddress = "http://user:secret-token@mirror.example.test/conda/repodata.json";
+  const firstFailure = new Error(
+    "critical libmamba Multiple errors occurred:\n"
+    + `  Download error (7) Could not connect to ${secretAddress}\n`
+    + "x".repeat(700),
+  );
+  const { store, timeline } = await fixture(context, {
+    beforeCommand: async (arguments_) => {
+      if (arguments_[1] !== "create") return;
+      creates += 1;
+      if (creates === 1) throw firstFailure;
+      if (creates === 2) {
+        markSecondStarted();
+        await secondGate;
+      }
+    },
+  });
+
+  await store.initialize();
+  const operation = store.setupManagedEnvironments();
+  await secondStarted;
+  const during = store.setup;
+  assert.equal(during.state, "installing");
+  assert.equal(during.phase, "creating-python-base");
+  assert.equal(during.components.conda.state, "installing");
+  assert.equal(during.components.conda.phase, "creating-python-base");
+  assert.deepEqual(
+    { attempt: during.components.conda.retry?.attempt, maxAttempts: during.components.conda.retry?.maxAttempts },
+    { attempt: 1, maxAttempts: 3 },
+  );
+  const lastError = during.components.conda.retry?.lastError ?? "";
+  assert.ok(lastError.length <= 500, `lastError must stay bounded, got ${lastError.length}`);
+  assert.ok(lastError.endsWith("…"));
+  assert.match(lastError, /\[network URL omitted\]/u);
+  assert.doesNotMatch(lastError, /secret-token|mirror\.example\.test/u);
+  assert.match(during.message, /attempt 1\/3/u);
+  assert.match(during.message, /\[network URL omitted\]/u);
+  assert.match(during.components.conda.message, /attempt 1\/3/u);
+  assert.doesNotMatch(during.message, /secret-token/u);
+  releaseSecond();
+
+  const ready = await operation;
+  assert.equal(ready.state, "ready");
+  assert.equal(ready.components.conda.state, "ready");
+  assert.equal(ready.components.conda.retry, null);
+  assert.equal(ready.components.conda.error, null);
+  assert.equal(creates, 2);
+  assert.deepEqual(
+    timeline.filter((job) => job.startsWith("bootstrap-python-attempt-")),
+    ["bootstrap-python-attempt-1", "bootstrap-python-attempt-2"],
+  );
+});
+
+test("managed Python starter keeps retry diagnostics across three attempts and clears them on terminal failure", async (context) => {
+  let creates = 0;
+  let releaseSecond!: () => void;
+  let releaseThird!: () => void;
+  let markSecondStarted!: () => void;
+  let markThirdStarted!: () => void;
+  const secondGate = new Promise<void>((resolveGate) => { releaseSecond = resolveGate; });
+  const thirdGate = new Promise<void>((resolveGate) => { releaseThird = resolveGate; });
+  const secondStarted = new Promise<void>((resolveStarted) => { markSecondStarted = resolveStarted; });
+  const thirdStarted = new Promise<void>((resolveStarted) => { markThirdStarted = resolveStarted; });
+  const { store } = await fixture(context, {
+    beforeCommand: async (arguments_) => {
+      if (arguments_[1] !== "create") return;
+      creates += 1;
+      if (creates === 1) throw micromambaConnectionRefused();
+      if (creates === 2) {
+        markSecondStarted();
+        await secondGate;
+        throw micromambaConnectionRefused();
+      }
+      if (creates === 3) {
+        markThirdStarted();
+        await thirdGate;
+        throw micromambaConnectionRefused();
+      }
+    },
+  });
+
+  await store.initialize();
+  const operation = store.setupManagedEnvironments();
+  await secondStarted;
+  assert.equal(store.setup.state, "installing");
+  assert.equal(store.setup.components.conda.retry?.attempt, 1);
+  assert.match(store.setup.message, /attempt 1\/3/u);
+  releaseSecond();
+  await thirdStarted;
+  assert.equal(store.setup.state, "installing");
+  assert.equal(store.setup.components.conda.retry?.attempt, 2);
+  assert.match(store.setup.message, /attempt 2\/3/u);
+  releaseThird();
+  await assert.rejects(operation, /Could not connect to server|Multiple errors/u);
+  assert.equal(creates, 3, "the managed starter still gets all three attempts");
+  const failed = store.setup;
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.components.conda.state, "failed");
+  assert.equal(failed.components.conda.retry, null);
+  assert.match(failed.components.conda.error ?? "", /Could not connect to server/u);
+});
+
+test("creating an R task does not report its starter bootstrap retry as managed Python setup progress", async (context) => {
+  let trackRetries = false;
+  let creates = 0;
+  let releaseSecond!: () => void;
+  let markSecondStarted!: () => void;
+  const secondGate = new Promise<void>((resolveGate) => { releaseSecond = resolveGate; });
+  const secondStarted = new Promise<void>((resolveStarted) => { markSecondStarted = resolveStarted; });
+  const { store } = await fixture(context, {
+    beforeCommand: async (arguments_) => {
+      if (!trackRetries || arguments_[1] !== "create") return;
+      creates += 1;
+      if (creates === 1) throw micromambaConnectionRefused();
+      if (creates === 2) {
+        markSecondStarted();
+        await secondGate;
+      }
+    },
+  });
+
+  await store.initialize();
+  assert.equal((await store.setupManagedEnvironments()).state, "ready");
+  trackRetries = true;
+  const taskOperation = store.createTask("r-task", "r");
+  await secondStarted;
+  assert.equal(store.setup.state, "ready");
+  assert.equal(store.setup.components.conda.state, "ready");
+  assert.equal(store.setup.components.conda.retry, null);
+  assert.equal(store.setup.message, "Python base environment is ready");
+  releaseSecond();
+  const task = await taskOperation;
+  assert.equal(task.kind, "task");
+  assert.equal(task.language, "r");
+  assert.equal(store.setup.state, "ready");
+  assert.equal(store.setup.components.conda.retry, null);
 });
 
 test("the starter bootstrap fails fast on an unsolvable package spec", async (context) => {
@@ -1252,4 +1427,439 @@ test("an offline starter-package upgrade failure no longer fails the whole setup
   assert.match(setup.message, /Starter package upgrade skipped: offline cache is missing pysocks/);
   assert.ok(store.capability.available);
   assert.ok(commands.some((command) => command[1] === "install" && command.some((argument) => argument.startsWith("pysocks"))));
+});
+
+// --- External environments (#2252, PR1) ---------------------------------
+
+async function externalEnvironmentFixture(context: { after: (callback: () => Promise<void>) => void }, version = "3.12.4") {
+  const root = resolve(process.cwd(), ".tmp", `external-store-${process.pid}-${Date.now()}-${Math.random()}`);
+  const prefix = resolve(root, "envs", "sci");
+  await mkdir(resolve(prefix, "bin"), { recursive: true });
+  const interpreter = resolve(prefix, "bin", "python");
+  await writeFile(interpreter, [
+    "#!/bin/sh",
+    "case \"$*\" in",
+    "  *\"import socks\"*) exit 1 ;;",
+    "  *\"fail-pip\"*) echo \"pip broke\" >&2; exit 1 ;;",
+    `  *"-m pip"*) printf '%s\\n' "$*" >> ${JSON.stringify(resolve(root, "interpreter.log"))}; env >> ${JSON.stringify(resolve(root, "pip-env.log"))}; exit 0 ;;`,
+    "  *\"print('ok')\"*) echo ok ;;",
+    `  *) if [ -e ${JSON.stringify(resolve(root, "inventory-fail"))} ]; then echo "inventory broke" >&2; exit 1; fi; if [ -n "$SCIENCE_AGENT_RUNNER_TOKEN" ]; then env >> ${JSON.stringify(resolve(root, "inventory-env.log"))}; fi; printf '%s\\n' '${JSON.stringify({
+      version,
+      platform: "linux",
+      machine: "x86_64",
+      executable: interpreter,
+      packages: [{ name: "numpy", version: "1.26.0" }],
+    })}' ;;`,
+    "esac",
+    "",
+  ].join("\n"));
+  await chmod(interpreter, 0o755);
+  await writeFile(resolve(prefix, "pyvenv.cfg"), "home = /usr/bin\n");
+  await mkdir(resolve(root, "scientific-envs"), { recursive: true });
+  context.after(() => rm(root, { force: true, recursive: true }));
+  return { interpreter, prefix, root, storeRoot: resolve(root, "scientific-envs") };
+}
+
+function externalStore(root: string, platform = "linux", overrides: Partial<EnvironmentStoreConfig> = {}): EnvironmentStore {
+  return new EnvironmentStore({
+    allowedChannels: ["conda-forge"],
+    bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
+    enabled: true,
+    ...overrides,
+    platform,
+    root,
+    runnerVersion: "test",
+  });
+}
+
+test("an external environment is usable while the managed starter is not ready", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  assert.equal(store.capability.available, false, "managed setup has not run");
+
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  assert.equal(environment.kind, "external");
+  assert.equal(environment.language, "python");
+  assert.equal(environment.status, "ready");
+  assert.equal(environment.external?.interpreterPath, fixture.interpreter);
+  assert.equal(environment.external?.prefixPath, fixture.prefix);
+  assert.equal(environment.external?.pythonVersion, "3.12.4");
+  assert.equal(environment.external?.installAuthorized, false);
+  assert.equal(environment.external?.validation.packages[0]?.name, "numpy");
+  assert.equal(store.listAll().some((candidate) => candidate.id === environment.id), true);
+  assert.equal(store.getEnvironment(environment.id)?.kind, "external");
+  assert.equal(store.isExternalEnvironment(environment.id), true);
+
+  const runtime = store.resolveRuntime(environment.currentRevisionId, "python");
+  assert.equal(runtime.interpreterPath, fixture.interpreter);
+  assert.equal(runtime.prefixPath, fixture.prefix);
+  assert.equal(runtime.revision.provisioner, "external");
+  assert.equal(runtime.revision.id, environment.currentRevisionId);
+  assert.equal(store.getRevision(environment.currentRevisionId)?.environmentId, environment.id);
+  assert.throws(() => store.resolveRuntime(environment.currentRevisionId, "r"), /Python-only/);
+
+  const throughLease = await store.withRuntime(environment.id, async (leased) => leased.prefixPath);
+  assert.equal(throughLease, fixture.prefix);
+
+  const revision = store.listRevisions().find((candidate) => candidate.id === environment.currentRevisionId);
+  assert.equal(revision?.provisioner, "external");
+  assert.equal(revision?.environmentId, environment.id);
+  const snapshot = await store.snapshotBytes(environment.currentRevisionId);
+  assert.equal(createHash("sha256").update(snapshot).digest("hex"), revision?.snapshot.hash);
+});
+
+test("external environments persist across a Runner restart", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const first = externalStore(fixture.storeRoot);
+  await first.initialize();
+  const created = await first.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+
+  const second = externalStore(fixture.storeRoot);
+  await second.initialize();
+  const loaded = second.listExternal();
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0]?.id, created.id);
+  assert.equal(loaded[0]?.external?.interpreterPath, fixture.interpreter);
+
+  const runtime = await second.withRuntime(created.id, async (leased) => leased.interpreterPath);
+  assert.equal(runtime, fixture.interpreter);
+});
+
+test("external environments reject duplicate paths and names", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const other = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await assert.rejects(
+    () => store.createExternal({ interpreterPath: fixture.interpreter, name: "sci-copy" }),
+    { code: "ENVIRONMENT_ALREADY_REGISTERED" },
+  );
+  await assert.rejects(
+    () => store.createExternal({ interpreterPath: other.interpreter, name: "sci" }),
+    { code: "ENVIRONMENT_NAME_TAKEN" },
+  );
+});
+
+test("deleting an external environment removes only the record", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  const marker = resolve(fixture.prefix, "marker.txt");
+  await writeFile(marker, "keep me\n");
+
+  await store.deleteExternal(environment.id);
+  assert.equal(store.isExternalEnvironment(environment.id), false);
+  assert.equal(existsSync(marker), true, "the user's environment is untouched");
+  assert.equal(existsSync(fixture.interpreter), true);
+  await assert.rejects(() => store.deleteExternal(environment.id), /Unknown external environment/);
+});
+
+test("external environments are refused on platforms this release does not support", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot, "aix");
+  await store.initialize();
+  assert.equal(store.externalCapability.supported, false);
+  assert.match(store.externalCapability.reason ?? "", /not supported/);
+  await assert.rejects(
+    () => store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" }),
+    /not supported/,
+  );
+});
+
+test("an authorized external install records the revision and audit", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  const revision = await store.install(environment.id, ["numpy"], undefined, "pip");
+  assert.match(revision.id, /^external-rev-/u);
+  const saved = store.getEnvironment(environment.id)!;
+  assert.equal(saved.currentRevisionId, revision.id);
+  assert.equal(saved.external?.installAudit?.length, 1);
+  assert.deepEqual(saved.external?.installAudit?.[0]?.packages, ["numpy"]);
+});
+
+test("an external pip child does not inherit Runner credentials", async (context) => {
+  const previous = process.env.SCIENCE_AGENT_RUNNER_TOKEN;
+  process.env.SCIENCE_AGENT_RUNNER_TOKEN = "runner-secret-sentinel";
+  context.after(() => {
+    if (previous === undefined) delete process.env.SCIENCE_AGENT_RUNNER_TOKEN;
+    else process.env.SCIENCE_AGENT_RUNNER_TOKEN = previous;
+  });
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  await store.install(environment.id, ["numpy"], undefined, "pip");
+
+  const dumped = await readFile(resolve(fixture.root, "pip-env.log"), "utf8");
+  assert.doesNotMatch(dumped, /runner-secret-sentinel/u);
+  assert.match(dumped, /^PIP_DEFAULT_TIMEOUT=20$/mu);
+  assert.match(dumped, /^PATH=/mu);
+  assert.equal(existsSync(resolve(fixture.root, "inventory-env.log")), false,
+    "the post-install inventory probe must not see Runner credentials either");
+});
+
+test("an external install with an offline cache passes --no-index --find-links", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const cache = resolve(fixture.root, "wheel-cache");
+  await mkdir(cache, { recursive: true });
+  const store = externalStore(fixture.storeRoot, "linux", { packageCacheDir: cache });
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  await store.install(environment.id, ["numpy"], undefined, "pip");
+
+  const log = (await readFile(resolve(fixture.root, "interpreter.log"), "utf8")).trim();
+  assert.match(log, new RegExp(`--no-index --find-links ${cache}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u"));
+  assert.doesNotMatch(log, /--index-url/u);
+});
+
+test("external install authorization and manager are coded for the API boundary", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+
+  await assert.rejects(
+    () => store.install(environment.id, ["numpy"], undefined, "pip"),
+    { code: "ENVIRONMENT_NOT_AUTHORIZED" },
+  );
+  await store.setExternalInstallAuthorization(environment.id, true);
+  await assert.rejects(
+    () => store.install(environment.id, ["numpy"], undefined, "conda"),
+    { code: "ENVIRONMENT_PIP_ONLY" },
+  );
+});
+
+test("a failed external pip install records an audit entry with the error", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+
+  await assert.rejects(
+    () => store.install(environment.id, ["fail-pip"], undefined, "pip"),
+    { code: "ENVIRONMENT_INSTALL_FAILED" },
+  );
+  const audit = store.getEnvironment(environment.id)?.external?.installAudit?.at(-1);
+  assert.deepEqual(audit?.packages, ["fail-pip"]);
+  assert.match(audit?.error ?? "", /pip broke/u);
+  assert.deepEqual(audit?.after, []);
+});
+
+test("a post-install inventory failure has its own code", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  await writeFile(resolve(fixture.root, "inventory-fail"), "");
+
+  await assert.rejects(
+    () => store.install(environment.id, ["numpy"], undefined, "pip"),
+    { code: "ENVIRONMENT_INVENTORY_FAILED" },
+  );
+  const audit = store.getEnvironment(environment.id)?.external?.installAudit?.at(-1);
+  assert.deepEqual(audit?.packages, ["numpy"]);
+  assert.match(audit?.error ?? "", /inventory broke/u);
+  assert.deepEqual(audit?.after, []);
+});
+
+test("a SOCKS-routed external install without PySocks is refused before pip runs", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+
+  await assert.rejects(
+    () => store.withNetworkProxy({ mode: "url", url: "socks5://proxy.example.test:1080" },
+      () => store.install(environment.id, ["numpy"], undefined, "pip")),
+    /SOCKS proxy until PySocks is installed/u,
+  );
+  assert.equal(existsSync(resolve(fixture.root, "interpreter.log")), false,
+    "pip must not run: it cannot reach the index over SOCKS without PySocks");
+  assert.equal(store.getEnvironment(environment.id)?.external?.installAudit?.length ?? 0, 0);
+});
+
+test("a failed authorization save restores the previous authorization", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  // Make the catalog write fail: the atomic rename cannot replace a directory.
+  const catalog = resolve(fixture.storeRoot, "external-environments.json");
+  await rm(catalog, { force: true });
+  await mkdir(catalog);
+
+  await assert.rejects(() => store.setExternalInstallAuthorization(environment.id, true));
+  const listed = store.listExternal()[0]!;
+  assert.equal(listed.external?.installAuthorized, false);
+  assert.equal(listed.updatedAt, environment.updatedAt);
+});
+
+test("Windows reports external environments without requiring a sandbox", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = new EnvironmentStore({
+    allowedChannels: ["conda-forge"],
+    enabled: true,
+    platform: "win32",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+  });
+  await store.initialize();
+  assert.deepEqual(store.externalCapability, { readOnlyEnforced: false, supported: true });
+});
+
+test("macOS requires seatbelt (sandbox-exec) before advertising external environments", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const missing = new EnvironmentStore({
+    allowedChannels: ["conda-forge"],
+    enabled: true,
+    platform: "darwin",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+    seatbeltPath: resolve(fixture.root, "missing-sandbox-exec"),
+  });
+  await missing.initialize();
+  assert.equal(missing.externalCapability.supported, false);
+  assert.match(missing.externalCapability.reason ?? "", /seatbelt/u);
+
+  const seatbelt = resolve(fixture.root, "sandbox-exec");
+  await writeFile(seatbelt, "#!/bin/sh\n");
+  await chmod(seatbelt, 0o755);
+  const store = new EnvironmentStore({
+    allowedChannels: ["conda-forge"],
+    enabled: true,
+    platform: "darwin",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+    seatbeltPath: seatbelt,
+  });
+  await store.initialize();
+  assert.deepEqual(store.externalCapability, { readOnlyEnforced: true, supported: true });
+});
+
+test("a store using the direct-execution provider does not advertise external environments", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const seatbelt = resolve(fixture.root, "sandbox-exec");
+  await writeFile(seatbelt, "#!/bin/sh\n");
+  await chmod(seatbelt, 0o755);
+  const store = new EnvironmentStore({
+    allowedChannels: ["conda-forge"],
+    enabled: true,
+    platform: "darwin",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+    sandboxProvider: "none",
+    seatbeltPath: seatbelt,
+  });
+  await store.initialize();
+  assert.equal(store.externalCapability.supported, false);
+  assert.match(store.externalCapability.reason ?? "", /sandbox provider|direct execution/u);
+});
+
+test("an external environment below the recommended Python is saved with a warning", async (context) => {
+  const fixture = await externalEnvironmentFixture(context, "3.11.9");
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  assert.equal(environment.external?.validation.status, "warning");
+  assert.match(environment.external?.validation.warning ?? "", /below the recommended 3\.12/);
+});
+
+test("external environments refuse a Runner without a usable bubblewrap", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = new EnvironmentStore({
+    allowedChannels: [],
+    bwrapPath: resolve(fixture.root, "missing-bwrap"),
+    enabled: true,
+    platform: "linux",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+  });
+  await store.initialize();
+  assert.equal(store.externalCapability.supported, false);
+  assert.equal(store.externalCapability.readOnlyEnforced, false);
+  assert.match(store.externalCapability.reason ?? "", /bubblewrap/);
+  await assert.rejects(
+    () => store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" }),
+    /bubblewrap/,
+  );
+});
+
+test("an external environment whose interpreter disappeared reports stale, not ready", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await rm(fixture.interpreter, { force: true });
+  await assert.rejects(
+    () => store.withRuntime(environment.id, async () => "unreachable"),
+    /stale: .*missing or not executable/,
+  );
+});
+
+test("concurrent external creates with the same name leave exactly one record", async (context) => {
+  const first = await externalEnvironmentFixture(context);
+  const second = await externalEnvironmentFixture(context);
+  const store = externalStore(first.storeRoot);
+  await store.initialize();
+  const results = await Promise.allSettled([
+    store.createExternal({ interpreterPath: first.interpreter, name: "sci" }),
+    store.createExternal({ interpreterPath: second.interpreter, name: "sci" }),
+  ]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+  assert.equal(store.listExternal().length, 1);
+  assert.equal(store.listExternal()[0]?.name, "sci");
+});
+
+test("an external record can still be deleted after the Runner loses bubblewrap", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+
+  // A restart without a usable bwrap must not make the record impossible to remove.
+  const restarted = new EnvironmentStore({
+    allowedChannels: [],
+    bwrapPath: resolve(fixture.root, "missing-bwrap"),
+    enabled: true,
+    platform: "linux",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+  });
+  await restarted.initialize();
+  assert.equal(restarted.externalCapability.supported, false);
+  assert.equal(restarted.listExternal().length, 1);
+  await restarted.deleteExternal(environment.id);
+  assert.equal(restarted.listExternal().length, 0);
+});
+
+test("external install authorization is off by default and persists when enabled", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  assert.equal(environment.external?.installAuthorized, false);
+
+  const authorized = await store.setExternalInstallAuthorization(environment.id, true);
+  assert.equal(authorized.external?.installAuthorized, true);
+  assert.equal(store.resolveRuntime(authorized.currentRevisionId, "python").writable, false,
+    "authorization enables host installs, not writable execution mounts");
+
+  const reopened = externalStore(fixture.storeRoot);
+  await reopened.initialize();
+  assert.equal(reopened.listExternal()[0]?.external?.installAuthorized, true);
+
+  await reopened.setExternalInstallAuthorization(environment.id, false);
+  assert.equal(reopened.listExternal()[0]?.external?.installAuthorized, false);
 });

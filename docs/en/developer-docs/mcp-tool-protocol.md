@@ -38,7 +38,15 @@ interface McpToolResult {
 
 MCP returns records, citations, candidates, warnings, and structured data. Claims and Evidence are produced later by Agent reading/reasoning, not directly by query MCP.
 
-The interface above is Node's normalized result, not a wire format required from arbitrary custom servers. The generic adapter places MCP `content` and optional `structuredContent` in `data`, returns empty `records` and `warnings`, and marks the result `untrusted: true`. It does not automatically interpret text or links as scientific evidence or download candidates.
+The interface above is Node's normalized result, not a wire format required from arbitrary custom servers. The generic adapter places MCP `content` and optional `structuredContent` in `data` and marks the result `untrusted: true`. When a tool’s payload carries a `structuredContent.records` array, each entry whose identifier field (`doi`, `identifier`, `id`, `url`, `pmid`, `pmcid` or `accession`) holds a non-empty string or a finite number becomes a standard `McpRecord` — identifier, title, URL, one synthesized citation, and the original entry as `structuredData` — so the audit ledger’s `resultCount` reflects what the provider returned. Entries with no identifiable field are left out, and a payload with no `records` array still normalizes to empty `records`; the adapter never interprets free text or links as scientific evidence or download candidates.
+
+### 3.1 Failure contract
+
+A failed call remains `isError: true`; it never enters success normalization or caching. Bundled servers attach `structuredContent` with `ok: false`, `version: 1`, `kind` (`http` or `transport`), `failureKind`, `records: []` and `untrusted: true`. Optional facts include `statusCode`, origin-only `endpoint`, `method`, `failureScope`, `retryAfterMs`, `exception`, `phase` and timeout-only `budgetS`. The invocation supplies the authoritative `sourceId` and `toolId`; `attempts[].failure` retains the typed cause and the raw-response CAS blob retains the sanitized content blocks and structured payload.
+
+Structured facts take priority over legacy markers and prose for classification, retry timing, HTTP attribution and error codes. Legacy markers and then text classification remain fallbacks when no structured envelope is supplied. Transport faults do not acquire an HTTP `upstream` entry. Error text remains available to the Agent.
+
+Bundled tools retain their permissive dictionary `outputSchema`, which accepts both success dictionaries and failure envelopes. The gateway wrapper returns `CallToolResult` on the decorated error path to bypass success-only server validation. The Node SDK still validates structured failures against the advertised output schema; tests check both schema compatibility and actual client calls. A custom server with a stricter schema must include its error shape in that schema or omit the schema.
 
 ## 4. Source Manifest
 
@@ -198,15 +206,17 @@ Failure is a structured Tool Result with code, bounded message, retryability, at
 
 ## 8. Permission and audit
 
-Session approval mode is `always_allow` or default `ask_for_dangerous`. Dangerous actions create independent requests:
+Session approval mode is `auto`, `always_allow`, or default `ask_for_dangerous`. Dangerous actions create independent requests:
 
 - `allow_once` authorizes only that action and creates no Grant.
 - `allow_matching` creates a Session Grant for normalized action/resource and atomically releases matching pending actions; later matches reuse it.
-- `deny` rejects only that action.
+- `deny` refuses that capability — the pair of `action` and `resource` — for the rest of the turn. A later request for the same capability is refused without a new card, and the refusal the agent receives says the capability is refused for the turn and not to retry it with another tool (#1599). Allowing something later in that run starts the turn clean: the record is dropped and the capability is asked again. A different resource of the same action is a separate question, and so is the next turn.
 
-`always_allow` authorizes directly without wildcard/once Grants. Every allow, deny, or existing-grant hit appends a single-use `PermissionAuthorization`; reusable/revocable capability belongs to `PermissionGrant`. ArtifactPlan/Job and McpInvocation reference the authorization. Legacy `permissionGrantId` is read-only compatibility.
+This record belongs to the native permission runtime (`packages/governance/src/permission-runtime.ts`). A JiuwenSwarm approval question reaches the store directly (`requestApproval` in `services/api/src/runs/index.ts`) and does not enter it, so on that backend whether the same capability is asked again is JiuwenSwarm's own rule rather than this one.
 
-Human wait pauses the corresponding main/child run deadline (`beginExternalWait`). Decisions are independent. Disconnect/run end cancels remaining pending requests. Switching to always-allow rotates the permission epoch and wakes each current pending action. Plans are only recorded progress; there is no plan approval API/gate.
+`always_allow` authorizes directly without wildcard/once Grants. `auto` evaluates each action with the deterministic policy in `packages/governance/src/auto-approval-policy.ts` before any Grant: a read-only action is allowed with a `source: "auto"` authorization carrying the policy `reason` and no card; every other action falls through to a Grant or a request. A high-risk match, and every target decision the policy could not prove safe (path outside the workspace, sensitive path, unresolved symlink, glob, directory search, hidden recursion, opaque wrapper, truncated command), skips Grants and always asks. Auto writes no Grant, so switching back to Ask does not inherit its decisions. Remote shell/Python requests ask rather than being judged against the local workspace. Every allow, deny, or existing-grant hit appends a single-use `PermissionAuthorization`; reusable/revocable capability belongs to `PermissionGrant`. ArtifactPlan/Job and McpInvocation reference the authorization. Legacy `permissionGrantId` is read-only compatibility.
+
+Human wait pauses the corresponding main/child run deadline (`beginExternalWait`). A decision answers the request it was made for; a refusal additionally stays in force for the turn until a later allow in that run starts it clean. Disconnect/run end cancels remaining pending requests. Switching to always-allow rotates the permission epoch and wakes each current pending action; a new turn starts with no refusals in force. Plans are only recorded progress; there is no plan approval API/gate.
 
 ## 9. Lifecycle
 
@@ -233,7 +243,7 @@ Source Catalog exposes list/reload/detail/status/tools. Session invocation route
 
 Existing Session Invocation endpoints can query past Agent and Inspector calls.
 
-Decision values are `allow_once|allow_matching|deny`; mode values are `ask_for_dangerous|always_allow`. A short-lived historical `never_ask` value migrates to `always_allow`. Agent tools create/wait for jobs; HTTP is for audit, human authorization, and UI, not a one-step bypass of download/extract semantics.
+Decision values are `allow_once|allow_matching|deny`; mode values are `ask_for_dangerous|always_allow|auto`. A short-lived historical `never_ask` value migrates to `always_allow`. Agent tools create/wait for jobs; HTTP is for audit, human authorization, and UI, not a one-step bypass of download/extract semantics.
 
 ## 12. Test requirements
 

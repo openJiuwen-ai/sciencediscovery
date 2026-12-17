@@ -12,8 +12,10 @@ import { prepareRealE2EResults } from './prepare-real-e2e-results.mjs';
 import { caseExecutionSummary } from './case-execution.mjs';
 import { profiles } from '../test/support/tagged/profiles.mjs';
 import { biomniCase, realShards } from '../test/support/tagged/execution.mjs';
+import { applyBiomniCaseFilter, applyRealCaseFilter, buildRealMatrix, LONG_RUNNING_REAL_CASES, parseBiomniCaseFilter, parseRealCaseFilter } from './real-matrix.mjs';
+import { PROVIDER_FAULT } from '../test/support/tagged/provider-fault.mjs';
 import { dataset, l5Tasks, manifestHash, evaluateSuite, projectMetrics, validateMetrics, renderSuite } from './biomni-gate.mjs';
-import { generationTokens, judgeTokens, toolMetrics, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
+import { generationTokens, judgeTokens, teamWorkflowEvidence, toolMetrics, orphanedChildExecutions, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const catalog = l5Tasks.map(t => ({ id: `playwright:test/biomnibench-da-swarm.spec.ts::BiomniBench-${t.id}%20analysis`,
   source: 'test/biomnibench-da-swarm.spec.ts', sourceHash: 'a'.repeat(64), runner: 'playwright',
@@ -56,6 +58,30 @@ test('complete evidence creates an unapproved candidate, including a valid zero 
   assert.equal(result.status, 'baseline_candidate');
   assert.equal(result.non_regression_certified, false);
   assert.equal(result.measured, 45); assert.equal(result.summary.min_score, 0);
+});
+
+test('a scored delivery without engineering or review receipts remains eligible for the suite', () => {
+  const docs = documents();
+  const workflow = teamWorkflowEvidence([], [], 'hyperbot', 'science-research-team');
+  assert.deepEqual(workflow, { engineer_completed: false, independent_review_recorded: false,
+    writer_completed_after_review: false, team_skill_read: false, team_workflow_read: false });
+  docs[0].team_workflow = workflow;
+  assert.equal(evaluateSuite(plan, docs, policy).status, 'baseline_candidate');
+  assert.deepEqual(projectMetrics(docs[0]).team_workflow, workflow);
+  assert.equal(projectMetrics(docs[0]).evaluation.score, 80);
+});
+
+test('team evidence records ordered, completed specialist work separately from the grade', () => {
+  const children = [
+    { id: 'a', specialistId: 'builtin-code-engineer', status: 'completed', turnCount: 1, finishedAt: '01' },
+    { id: 'b', specialistId: 'builtin-result-evaluator', status: 'completed', turnCount: 1,
+      createdAt: '02', finishedAt: '03', structuredResult: 'ACCEPT_AND_PROCEED' },
+    { id: 'c', specialistId: 'builtin-report-writer', status: 'completed', turnCount: 1, createdAt: '04' },
+  ];
+  assert.deepEqual(teamWorkflowEvidence(children, [], 'jiuwenswarm', 'team'), {
+    engineer_completed: true, independent_review_recorded: true, writer_completed_after_review: true });
+  children[1].status = 'timed_out';
+  assert.equal(teamWorkflowEvidence(children, [], 'jiuwenswarm', 'team').writer_completed_after_review, false);
 });
 
 test('missing, duplicate, foreign, incomplete and non-finite metrics fail closed', () => {
@@ -145,6 +171,11 @@ test('tool rounds deduplicate lifecycle events, group parallel calls and include
 
 test('background executions, timers, children and queued wakes prevent early completion', () => {
   const done = {runs:[{status:'completed'}],children:[],activity:{executions:[],transfers:[],timers:[]}};
+  const expired = { ...done, children: [{ id: 'expired', status: 'timed_out' }], activity: { ...done.activity,
+    executions: [{ id: 'job', agentId: 'subagent:expired', state: 'running' }] } };
+  assert.deepEqual(orphanedChildExecutions(expired), ['job']);
+  assert.deepEqual(orphanedChildExecutions({ ...expired, activity: { ...expired.activity, timers: [{ state: 'scheduled' }] } }), []);
+  assert.deepEqual(orphanedChildExecutions({ ...expired, children: [{ id: 'expired', status: 'running' }] }), []);
   assert.equal(settled(done),true);
   for (const kind of ['executions','transfers','timers']) assert.equal(settled({...done,activity:{...done.activity,[kind]:[{state:'pending'}]}}),false);
   assert.equal(settled({...done,children:[{status:'running'}]}),false);
@@ -183,6 +214,13 @@ test('suite reports all missing workers even when no artifact directory exists',
   assert.equal(verdict.planned, 45);
   assert.equal(verdict.executed, 0);
   assert.equal(verdict.problems.filter(p => p.includes('SHARD_EVIDENCE_MISSING')).length, 45);
+  // #1695: the reconciliation publishes one certification line for the suite.
+  // Echoing every problem under it doubled each one, so the count above read 90.
+  const certification = verdict.problems.filter(p => p.startsWith('BIOMNI_NON_REGRESSION_NOT_CERTIFIED:'));
+  assert.equal(certification.length, 1);
+  assert.match(certification[0], /^BIOMNI_NON_REGRESSION_NOT_CERTIFIED: \d+ real-suite problems$/);
+  assert.equal(new Set(verdict.problems).size, verdict.problems.length);
+  assert.equal(verdict.biomni.non_regression_certified, false);
   assert.equal(verdict.biomni.measured, 0);
   assert.ok(existsSync(join(resultRoot, 'biomni-gate.md')));
 });
@@ -261,6 +299,70 @@ test('matrix, score packaging and suite accounting preserve all metrics and reje
   assertMissingOrDuplicate(); // Do not fall back to the failed first attempt.
 });
 
+// #1695: the contract belongs to the CLI, not to the helper, so this drives
+// `.ci/real-report.mjs` on a plan whose 45 Biomni cases all pass while one
+// ordinary L3 case fails — the situation that was reported as a `failed` gate.
+test('a failing non-Biomni case withdraws the certification without rewriting the gate status', t => {
+  const root = mkdtempSync(join(tmpdir(), 'biomni-gate-product-failure-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const basic = { id: 'playwright:test/journey-basic-real-api.spec.ts::Journey%20basic',
+    source: 'test/journey-basic-real-api.spec.ts', sourceHash: 'b'.repeat(64), runner: 'playwright',
+    tags: ['category:e2e','tier:l3','os:linux','arch:amd64','fixture:standard','isolation:fresh'] };
+  // The release selector is L5-only, so this plan names no selector: it carries
+  // the 45 Biomni cases plus one ordinary L3 case, which is the whole point.
+  const mixed = { ...createPlan([...catalog, basic], { revision: 'candidate', profile: 'release',
+    selector: '', targets: [{ os: 'linux', arch: 'amd64' }],
+    execution: { backend: 'jiuwenswarm', model: 'generator', judge: 'judge' } }), evaluatorRevision: 'evaluator' };
+  const parent = subplan(mixed, mixed.entries);
+  const parentPath = join(root, 'plan.json');
+  writeFileSync(parentPath, JSON.stringify(parent));
+  const docs = documents(), workers = new Map();
+  for (const shard of realShards(parent)) {
+    const worker = subplan(parent, parent.entries.filter(entry => shard.keys.includes(entry.key)));
+    const directory = join(root, `real-e2e-results-${shard.name}`, 'e2e-real');
+    mkdirSync(join(directory, 'tagged'), { recursive: true });
+    writeFileSync(join(directory, 'tagged/plan.json'), JSON.stringify(worker));
+    workers.set(shard.name, worker);
+    const failing = shard.name === 'basic';
+    const results = worker.entries.map(entry => ({ key: entry.key, outcome: failing ? 'FAIL' : 'PASS',
+      actualTarget: entry.target, actualBackend: entry.backend }));
+    writeFileSync(join(directory, 'tagged/summary.json'), JSON.stringify(verifyResults(worker, results)));
+    if (!failing) writeFileSync(join(directory, 'benchmark-metrics.json'),
+      JSON.stringify(projectMetrics(docs.find(doc => doc.key === worker.entries[0].key))));
+  }
+  const report = fileURLToPath(new URL('./real-report.mjs', import.meta.url));
+  const policyPath = join(root, 'candidate-policy.json');
+  writeFileSync(policyPath, JSON.stringify(policy));
+  const run = () => spawnSync(process.execPath, [report, parentPath, root, policyPath], { cwd: root, encoding: 'utf8' });
+  const verdict = () => JSON.parse(readFileSync(join(root, 'verdict.json'), 'utf8'));
+  const certification = gate => gate.problems.filter(problem => problem.startsWith('BIOMNI_NON_REGRESSION_NOT_CERTIFIED: '));
+
+  const failedRun = run();
+  assert.equal(failedRun.status, 1, failedRun.stdout + failedRun.stderr);
+  const productFailure = verdict();
+  const failedEntry = workers.get('basic').entries[0];
+  assert.equal(productFailure.status, 'FAIL');
+  assert.equal(productFailure.biomni.status, 'baseline_candidate', 'another suite rewrote the Biomni gate status');
+  assert.equal(productFailure.biomni.measured, 45);
+  assert.equal(productFailure.biomni.non_regression_certified, false);
+  assert.deepEqual(certification(productFailure), [`BIOMNI_NON_REGRESSION_NOT_CERTIFIED: FAIL: ${failedEntry.key}`]);
+  assert.equal(new Set(productFailure.problems).size, productFailure.problems.length);
+
+  // The same plan with a gateway fault instead: only the certification line goes.
+  const basicWorker = workers.get('basic');
+  writeFileSync(join(root, 'real-e2e-results-basic', 'e2e-real', 'tagged', 'summary.json'), JSON.stringify(verifyResults(
+    basicWorker, basicWorker.entries.map(entry => ({ key: entry.key, outcome: PROVIDER_FAULT,
+      actualTarget: entry.target, actualBackend: entry.backend })))));
+  const faultRun = run();
+  assert.equal(faultRun.status, 1, faultRun.stdout + faultRun.stderr);
+  const fault = verdict();
+  assert.equal(fault.status, 'PROVIDER_FAULT');
+  assert.deepEqual(certification(fault), []);
+  // The Biomni block in the verdict is exactly the gate's own report, so a fault
+  // must leave it byte-identical: only the suite's product failure moves it.
+  assert.deepEqual(fault.biomni, productFailure.biomni);
+});
+
 // The frozen execution target must agree with the measured host architecture.
 test('ARM64 metrics keep their actual architecture and reject a mismatched host', () => {
   const entry = { ...plan.entries[0], target: { os: 'linux', arch: 'arm64' } };
@@ -272,11 +374,159 @@ test('ARM64 metrics keep their actual architecture and reject a mismatched host'
 });
 
 test('default release stays AMD64 and explicit ARM64 selects exactly 45 active Biomni cases', () => {
-  assert.deepEqual(profiles.release.targets, [{ os: 'linux', arch: 'amd64' }]);
+  // Both architectures are declared; a run without `--target-arch` plans the
+  // first one, so the default release plan stays AMD64.
+  assert.deepEqual(profiles.release.targets[0], { os: 'linux', arch: 'amd64' });
+  assert.ok(profiles.release.targets.some(target => target.arch === 'arm64'));
   const portable = catalog.map(e => ({ ...e, tags: [...e.tags, 'arch:arm64'] }));
   const arm = createPlan(portable, { revision: 'candidate', profile: 'release',
     selector: profiles.release.selector, targets: [{ os: 'linux', arch: 'arm64' }],
     execution: { backend: 'jiuwenswarm', model: 'generator', judge: 'judge' } });
   assert.equal(arm.entries.length, 45);
   assert.ok(arm.entries.every(e => e.target.arch === 'arm64'));
+});
+
+test('CI_BIOMNI_CASE_FILTER keeps only named Biomni cases and skips the full L5 matrix gate', t => {
+  assert.equal(parseBiomniCaseFilter(''), null);
+  assert.equal(parseBiomniCaseFilter('  '), null);
+  assert.deepEqual(parseBiomniCaseFilter('da-11-1, da-3-5,da-11-1'), ['da-11-1', 'da-3-5']);
+  assert.throws(() => parseBiomniCaseFilter('not-a-case'), /INVALID_BIOMNI_CASE_FILTER/);
+
+  const ids = ['da-11-1', 'da-15-2', 'da-20-3', 'da-3-5', 'da-4-1', 'da-6-2'];
+  const missing = ids.filter(id => !l5Tasks.some(t => t.id === id));
+  assert.deepEqual(missing, [], 'fixture ids must remain in the active L5 set');
+
+  const filtered = applyBiomniCaseFilter(plan, ids);
+  assert.deepEqual(filtered.biomniCaseFilter, ids);
+  assert.deepEqual(filtered.entries.map(biomniCase), ids);
+  assert.equal(realShards(filtered).length, ids.length);
+  assert.ok(realShards(filtered).every(s => s.name.startsWith('research-')));
+  const matrix = buildRealMatrix(filtered);
+  assert.equal(matrix.include.length, ids.length);
+  assert.deepEqual(matrix.include.map(e => e.biomni_case), ids);
+  assert.ok(matrix.include.every(e => e.timeout === 360));
+
+  assert.throws(() => applyBiomniCaseFilter(plan, ['da-99-99']), /BIOMNI_CASE_FILTER_NOT_IN_PLAN/);
+
+  // Script path: filter rewrites the plan artifact and omits BIOMNI_L5_CASE_SET_REQUIRED.
+  const root = mkdtempSync(join(tmpdir(), 'biomni-filter-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const parentPath = join(root, 'plan.json');
+  writeFileSync(parentPath, JSON.stringify(subplan(plan, plan.entries)));
+  const githubOutput = join(root, 'matrix.txt');
+  execFileSync(process.execPath, [fileURLToPath(new URL('./real-matrix.mjs', import.meta.url)), parentPath], {
+    env: { ...process.env, GITHUB_OUTPUT: githubOutput, CI_BIOMNI_CASE_FILTER: ids.join(',') },
+  });
+  const rewritten = JSON.parse(readFileSync(parentPath, 'utf8'));
+  assert.deepEqual(rewritten.biomniCaseFilter, ids);
+  assert.equal(rewritten.entries.length, ids.length);
+  const scriptMatrix = JSON.parse(readFileSync(githubOutput, 'utf8').trim().slice('matrix='.length));
+  assert.equal(scriptMatrix.include.length, ids.length);
+  assert.deepEqual(scriptMatrix.include.map(e => e.biomni_case), ids);
+
+  const docs = documents().filter(d => ids.includes(d.case_id));
+  const report = evaluateSuite(rewritten, docs, { mode: 'temporary', baseline: null,
+    temporary_population: { reference_case_count: 50, active_case_count: 45 },
+    temporary_baseline: { mean_score: 67.7, sum_e2e_ms: 1, p95_peak_rss_gib: 1 },
+    thresholds: { score_drop: { warning: 3, block: 5 }, sum_e2e_ms: { warning: 0.3, block: 0.5 },
+      p95_peak_rss_gib: { warning: 0.2, block: 0.3, warning_min_gib: 1, block_min_gib: 2 } } });
+  assert.ok(!report.problems.includes('BIOMNI_L5_CASE_SET_REQUIRED'));
+  assert.equal(report.expected, ids.length);
+  assert.equal(report.measured, ids.length);
+  assert.ok(report.warnings.includes('FILTERED_BIOMNI_SUITE'));
+  assert.equal(report.scope, `filtered-${ids.length}`);
+  assert.equal(report.summary_complete, false);
+  assert.equal(report.non_regression_certified, false);
+
+  // Worker path: full plan + same filter + --shard research-N must match the
+  // filtered parent shard keys (run 47973865720 failed with SHARD_IDENTITY_MISMATCH
+  // when workers sliced the unfiltered L5 catalog by ordinal).
+  const parentShards = realShards(filtered);
+  assert.deepEqual(parentShards.map(s => s.name), ids.map((_, i) => `research-${i + 1}`));
+  for (const row of matrix.include) {
+    const workerBase = applyBiomniCaseFilter(plan, ids);
+    const selected = realShards(workerBase).find(s => s.name === row.shard);
+    assert.ok(selected, `missing worker shard ${row.shard}`);
+    const parentSelected = parentShards.find(s => s.name === row.shard);
+    assert.deepEqual(selected.keys, parentSelected.keys);
+    const workerEntries = workerBase.entries.filter(e => selected.keys.includes(e.key));
+    assert.deepEqual(workerEntries.map(biomniCase), [row.biomni_case]);
+    assert.equal(biomniCase(workerEntries[0]), row.biomni_case);
+  }
+  // Unfiltered research-1 is not the first filter id (proves remapping matters).
+  const unfilteredFirst = biomniCase(plan.entries.filter(e => !e.tags.includes('tier:l3'))[0]);
+  assert.notEqual(unfilteredFirst, ids[0]);
+  assert.equal(matrix.include[0].biomni_case, ids[0]);
+
+  const workflow = readFileSync(new URL('../.github/workflows/manual-validation.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /CI_BIOMNI_CASE_FILTER: \$\{\{ inputs\.biomni-cases \}\}/);
+  assert.match(workflow, /CI_REAL_CASE_FILTER: \$\{\{ inputs\.research-cases \}\}/);
+  assert.match(workflow, /SCIENCE_E2E_HYPERBOT_HOME:/);
+  assert.match(workflow, /provision-hyperbot-e2e\.sh/);
+});
+
+test('CI_REAL_CASE_FILTER selects named research cases such as DRB-59', t => {
+  assert.equal(parseRealCaseFilter(''), null);
+  assert.deepEqual(parseRealCaseFilter('DRB-59, DRB-58, DRB-59'), ['DRB-59', 'DRB-58']);
+  assert.throws(() => parseRealCaseFilter('bad$case'), /INVALID_REAL_CASE_FILTER/);
+  assert.equal(LONG_RUNNING_REAL_CASES.length, 20);
+  assert.deepEqual(parseRealCaseFilter('long-running'), LONG_RUNNING_REAL_CASES);
+
+  const extraCases = [
+    ['test/deepresearchbench-swarm.spec.ts', 'DRB-58%20hard%20delegated%20research%20integration'],
+    ['test/deepresearchbench-swarm.spec.ts', 'DRB-59%20easy%20delegated%20research%20integration'],
+    ['test/deepresearchbench-swarm.spec.ts', 'DRB-64%20medium%20delegated%20research%20integration'],
+    ['test/deepresearchbench-swarm.spec.ts', 'DRB-75%20very-hard%20delegated%20research%20integration'],
+    ['test/science-research-team-real.spec.ts', 'TC-E2E-01%20research%20team%20with%20custom%20Specialist%20and%20MCP%20signoff'],
+    ['test/evolve-rubric-real.spec.ts', 'a%20judged%20search%20records%20the%20rubric-driven%20scores'],
+    ['test/desktop-literature-review-immune-liver-real.spec.ts', 'desktop%20literature%20review%3A%20adult%20vs%20pediatric%20liver%20immune%20pathways%20with%20a%2014-pathway%20chart'],
+    ['test/journey-idea-tree-l5.spec.ts', 'L5%20Idea%20Tree%3A%20Resume%20a%20materials%20research'],
+  ].map(([source, title], index) => ({
+    id: `playwright:${source}::${title}`,
+    source, sourceHash: String(index).repeat(64).slice(0, 64), runner: 'playwright',
+    tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', source === 'test/science-research-team-real.spec.ts' ? 'tier:l5' : 'tier:l4'],
+  }));
+  const mixedPlan = createPlan([...catalog, ...extraCases], { revision: 'candidate', profile: 'l5', selector: profiles.l5.selector,
+    targets: [{ os: 'linux', arch: 'amd64' }], execution: { backend: 'hyperbot', model: 'generator', judge: 'judge' } });
+  const longFiltered = applyRealCaseFilter(mixedPlan, parseRealCaseFilter('long-running'));
+  assert.deepEqual(longFiltered.entries.map(entry => {
+    const title = decodeURIComponent(entry.id).split('::').at(-1);
+    return biomniCase(entry) ?? title.match(/^(DRB-\d+|TC-E2E-01) /)?.[1]
+      ?? (title.startsWith('L5 Idea Tree: ') ? title.slice('L5 Idea Tree: '.length) : entry.source.split('/').at(-1).replace('.spec.ts', ''));
+  }), LONG_RUNNING_REAL_CASES);
+  assert.throws(() => applyRealCaseFilter(mixedPlan, ['DRB-7']), /REAL_CASE_FILTER_NOT_IN_PLAN/);
+  assert.throws(() => applyRealCaseFilter(mixedPlan, ['deepresearchbench-swarm']), /REAL_CASE_FILTER_AMBIGUOUS: .*DRB-/);
+  const mixed = applyRealCaseFilter(mixedPlan, ['DRB-59', 'da-11-1']);
+  const doc = documents().find(doc => doc.case_id === 'da-11-1');
+  doc.key = mixed.entries.find(entry => biomniCase(entry) === doc.case_id).key;
+  doc.identity.backend = mixed.execution.backend;
+  const partial = evaluateSuite({ ...mixed, evaluatorRevision: plan.evaluatorRevision }, [doc], { mode: 'temporary' });
+  assert.deepEqual(partial.problems, []);
+  assert.equal(partial.scope, 'filtered-1');
+  assert.equal(partial.expected, 1);
+  assert.equal(partial.measured, 1);
+  assert.equal(partial.status, 'temporary_baseline_warning');
+  assert.ok(partial.warnings.includes('FILTERED_BIOMNI_SUITE'));
+  assert.equal(partial.summary_complete, false);
+  assert.equal(partial.non_regression_certified, false);
+  const filtered = applyRealCaseFilter(mixedPlan, ['DRB-59']);
+  assert.deepEqual(filtered.realCaseFilter, ['DRB-59']);
+  assert.equal(filtered.entries.length, 1);
+  assert.match(filtered.entries[0].id, /DRB-59/);
+  assert.throws(() => applyRealCaseFilter(mixedPlan, ['DRB-999']), /REAL_CASE_FILTER_NOT_IN_PLAN/);
+
+  const root = mkdtempSync(join(tmpdir(), 'real-filter-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const parentPath = join(root, 'plan.json');
+  writeFileSync(parentPath, JSON.stringify(subplan(mixedPlan, mixedPlan.entries)));
+  const githubOutput = join(root, 'matrix.txt');
+  execFileSync(process.execPath, [fileURLToPath(new URL('./real-matrix.mjs', import.meta.url)), parentPath], {
+    env: { ...process.env, GITHUB_OUTPUT: githubOutput, CI_REAL_CASE_FILTER: 'DRB-59' },
+  });
+  const rewritten = JSON.parse(readFileSync(parentPath, 'utf8'));
+  assert.deepEqual(rewritten.realCaseFilter, ['DRB-59']);
+  assert.equal(rewritten.entries.length, 1);
+  const scriptMatrix = JSON.parse(readFileSync(githubOutput, 'utf8').trim().slice('matrix='.length));
+  assert.deepEqual(scriptMatrix.include, [{ shard: 'research-1', timeout: 300, biomni_case: '' }]);
+  assert.equal(evaluateSuite(rewritten, [], { mode: 'temporary', baseline: null }), undefined);
 });

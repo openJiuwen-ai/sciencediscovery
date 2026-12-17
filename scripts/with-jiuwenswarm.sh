@@ -24,12 +24,16 @@
 #
 # One instance and one adapter serve every process the command starts. JiuwenSwarm
 # has one tool server per instance, so two adapters on one instance would take it
-# from each other.
+# from each other. Concurrency therefore means several wrappers, each with an
+# instance of its own: CI_RUNTIME_DIR (or JIUWENSWARM_HOME) must differ between
+# them, and CI_SWARM_START_LOCK, when set, serializes their provisioning and
+# start-up on the one pinned installation they share.
 #
 # The shared test runner starts it this way for the tests that declare
 # `swarm:required`, and only for them (test/support/tagged/swarm.mjs): the command
 # it runs here hands these exports back and holds the instance, and the runner
-# gives them to those tests one at a time. No CI layer wraps a whole run in it.
+# gives them to those tests one at a time per instance, across as many instances
+# as it started. No CI layer wraps a whole run in it.
 set -uo pipefail
 
 repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,9 +54,18 @@ log="$state_dir/jiuwenswarm-test.log"
 
 adapter_pid=""
 jiuwenswarm_started=0
+swarm_lock_fd=""
+release_swarm_lock() {
+  if [[ -n "$swarm_lock_fd" ]]; then
+    flock -u "$swarm_lock_fd" 2>/dev/null || true
+    exec 8>&-
+    swarm_lock_fd=""
+  fi
+}
 cleanup() {
+  release_swarm_lock
   if [[ -n "$adapter_pid" ]]; then kill "$adapter_pid" 2>/dev/null; wait "$adapter_pid" 2>/dev/null; fi
-  if [[ "$jiuwenswarm_started" -eq 1 ]]; then "$repository_root/scripts/jiuwenswarm.sh" stop >> "$log" 2>&1; fi
+  if [[ "$jiuwenswarm_started" -eq 1 ]]; then "$repository_root/scripts/jiuwenswarm.sh" stop 8>&- >> "$log" 2>&1; fi
   return 0
 }
 trap cleanup EXIT
@@ -64,14 +77,34 @@ blocked() {
   exit 2
 }
 
-"$repository_root/scripts/jiuwenswarm.sh" setup >> "$log" 2>&1 || blocked "JiuwenSwarm could not be installed"
-eval "$("$repository_root/scripts/jiuwenswarm.sh" env)" || blocked "the JiuwenSwarm instance $JIUWENSWARM_INSTANCE is not set up"
-gateway_port="${JIUWENSWARM_GATEWAY_URL##*:}"; gateway_port="${gateway_port%%/*}"
-if ! "$repository_root/scripts/jiuwenswarm.sh" status >/dev/null 2>&1; then
-  jiuwenswarm_started=1
-  "$repository_root/scripts/jiuwenswarm.sh" start >> "$log" 2>&1 || blocked "JiuwenSwarm did not start"
+load_endpoints() {
+  local exports
+  exports="$("$repository_root/scripts/jiuwenswarm.sh" env 8>&- 2>>"$log")" || return 1
+  unset JIUWENSWARM_GATEWAY_URL JIUWENSWARM_MGMT_URL
+  eval "$exports" || return 1
+  [[ -n "${JIUWENSWARM_GATEWAY_URL:-}" && -n "${JIUWENSWARM_MGMT_URL:-}" ]]
+}
+
+# Several wrappers may run at once, each for an instance of its own: the
+# pinned installation is shared and the host is one, so provisioning and
+# start-up take turns and each instance finishes binding its auto-allocated
+# ports before the next one looks for its own. Every child command closes fd 8
+# (`8>&-`) so a daemonized JiuwenSwarm never inherits the lock descriptor.
+if [[ -n "${CI_SWARM_START_LOCK:-}" ]] && command -v flock >/dev/null 2>&1; then
+  mkdir -p "$(dirname -- "$CI_SWARM_START_LOCK")"
+  exec 8>"$CI_SWARM_START_LOCK"
+  flock 8
+  swarm_lock_fd=8
 fi
-eval "$("$repository_root/scripts/jiuwenswarm.sh" env)" || blocked "the started instance has no endpoints"
+
+"$repository_root/scripts/jiuwenswarm.sh" setup 8>&- >> "$log" 2>&1 || blocked "JiuwenSwarm could not be installed"
+load_endpoints || blocked "the JiuwenSwarm instance $JIUWENSWARM_INSTANCE has no configured endpoints"
+if ! "$repository_root/scripts/jiuwenswarm.sh" status 8>&- >/dev/null 2>&1; then
+  jiuwenswarm_started=1
+  "$repository_root/scripts/jiuwenswarm.sh" start 8>&- >> "$log" 2>&1 || blocked "JiuwenSwarm did not start"
+fi
+load_endpoints || blocked "the started instance has no endpoints"
+release_swarm_lock
 
 # The adapter's own environment, next to the state directory, so a test run never touches the one a stack uses.
 adapter_env="$state_dir/adapter-env"
@@ -80,19 +113,44 @@ if [[ ! -x "$adapter_env/bin/python" ]]; then
     || blocked "the adapter environment could not be provisioned"
 fi
 
-free_port() { "$adapter_env/bin/python" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
-adapter_port="${SCIENCE_AGENT_TEST_ADAPTER_PORT:-$(free_port)}"
-# The adapter proxies what it does not serve to a legacy API; nothing listens there, and nothing here needs it.
-SCIENCE_AGENT_PORT="$adapter_port" SCIENCE_AGENT_LEGACY_PORT="$(free_port)" SCIENCE_AGENT_EXECUTOR=jiuwenswarm \
-SCIENCE_AGENT_ADAPTER_TOKEN="" JIUWENSWARM_GATEWAY_URL="$JIUWENSWARM_GATEWAY_URL" JIUWENSWARM_MGMT_URL="$JIUWENSWARM_MGMT_URL" \
-  "$adapter_env/bin/python" -m sciencediscovery_adapter.server >> "$log" 2>&1 &
+# Keep the listener bound from OS port allocation through Uvicorn startup.
+# A probe-and-release port can be taken by another lane before the adapter binds.
+SCIENCE_AGENT_EXECUTOR=jiuwenswarm SCIENCE_AGENT_ADAPTER_TOKEN="" \
+JIUWENSWARM_GATEWAY_URL="$JIUWENSWARM_GATEWAY_URL" JIUWENSWARM_MGMT_URL="$JIUWENSWARM_MGMT_URL" \
+  "$adapter_env/bin/python" - >> "$log" 2>&1 <<'PYTHON' &
+import os
+import socket
+
+import uvicorn
+from sciencediscovery_adapter.app import create_app
+from sciencediscovery_adapter.config import Settings
+
+with socket.socket() as listener, socket.socket() as unused_legacy:
+    listener.bind(("127.0.0.1", int(os.environ.get("SCIENCE_AGENT_TEST_ADAPTER_PORT") or "0")))
+    # Reserve the deliberately non-listening legacy port for this adapter's lifetime.
+    unused_legacy.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    os.environ["SCIENCE_AGENT_PORT"] = str(port)
+    os.environ["SCIENCE_AGENT_HOST"] = "127.0.0.1"
+    os.environ["SCIENCE_AGENT_LEGACY_PORT"] = str(unused_legacy.getsockname()[1])
+    settings = Settings.from_env()
+    server = uvicorn.Server(uvicorn.Config(create_app(settings), host=settings.host, port=port))
+    print(f"SD_BOUND_ADAPTER_PORT={port}", flush=True)
+    server.run(sockets=[listener])
+PYTHON
 adapter_pid=$!
+adapter_port=""
 for _ in $(seq 1 60); do
-  curl --noproxy 127.0.0.1 --silent --fail "http://127.0.0.1:$adapter_port/agent/info" >/dev/null 2>&1 && break
   kill -0 "$adapter_pid" 2>/dev/null || blocked "the adapter exited"
+  if [[ -z "$adapter_port" ]]; then
+    adapter_port="$(sed -n 's/^SD_BOUND_ADAPTER_PORT=\([0-9][0-9]*\)$/\1/p' "$log" | tail -1)"
+  fi
+  if [[ -n "$adapter_port" ]] && curl --noproxy 127.0.0.1 --silent --fail "http://127.0.0.1:$adapter_port/agent/info" >/dev/null 2>&1; then
+    break
+  fi
   sleep 0.5
 done
-curl --noproxy 127.0.0.1 --silent --fail "http://127.0.0.1:$adapter_port/agent/info" | grep -q '"reachable": *true' \
+[[ -n "$adapter_port" ]] && curl --noproxy 127.0.0.1 --silent --fail "http://127.0.0.1:$adapter_port/agent/info" | grep -q '"reachable": *true' \
   || blocked "the adapter does not reach JiuwenSwarm"
 
 export SCIENCE_AGENT_EXECUTOR=jiuwenswarm

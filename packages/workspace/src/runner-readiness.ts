@@ -25,6 +25,9 @@ export function runnerBlockedModelText(result: RunnerBlockedResult): string {
   const shellAvailable = runner.readyFor?.shell ?? runner.capability?.shell?.available;
   const suggestions = [...new Set(runner.suggestions.map(suggestion => {
     const text = suggestion.trim();
+    // When the framework already collected a recovery decision, this
+    // operation_id is settled; do not suggest calling wait_for_runner on it.
+    if (result.recovery && /\bwait_for_runner\b/.test(text)) return "";
     // Existing readiness producers prefix repair advice with the same detail
     // already used as the reason. Remove only that exact duplicate prefix.
     if (text === reason) return "";
@@ -36,6 +39,8 @@ export function runnerBlockedModelText(result: RunnerBlockedResult): string {
       code: result.code,
       dispatched: result.dispatched,
       operationId: result.operationId,
+      ...(result.recovery ? { recovery: { action: result.recovery.action,
+        ...(result.recovery.runner ? { runnerId: result.recovery.runner.runnerId, ready: result.recovery.runner.ready } : {}) } } : {}),
       runner: {
         runnerId: runner.runnerId,
         connected: runner.connected,
@@ -46,6 +51,7 @@ export function runnerBlockedModelText(result: RunnerBlockedResult): string {
     }),
     "reason:", reason,
     ...(suggestions.length ? ["suggestions:", ...suggestions.map(value => `- ${value}`)] : []),
-    "No code was dispatched or queued. Python readiness is independent; python through run_shell still needs Bash. Continue other work, explain the blocker and finish, or call wait_for_runner(operation_id) if choosing to wait for user help; text alone does not wait. Respect the user's constraints. Checking or waiting executes nothing; use a new execution call after repair. Do not retry unchanged failures.",
+    result.recovery ? result.recovery.instruction
+      : "No code was dispatched or queued. Python readiness is independent; python through run_shell still needs Bash. Continue other work, explain the blocker and finish, or call wait_for_runner(operation_id) if choosing to wait for user help; text alone does not wait. Respect the user's constraints. Checking or waiting executes nothing; use a new execution call after repair. Do not retry unchanged failures.",
   ].join("\n");
 }

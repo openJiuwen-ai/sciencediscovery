@@ -40,6 +40,7 @@ function trackClockTimers() {
   globalThis.clearTimeout=timer=>{pendingTimers.delete(timer);nativeClearTimeout(timer);};
 }
 mock.module(new URL('../../src/agent-run/create-agent-run.ts',import.meta.url).href, {namedExports:{
+  configuredAgentExecutor(){ return {name:'native'}; },
   createAgentRun(profile,bindings,input) {
     return {abort(){},beginExternalWait(){return ()=>{};},async execute(){
       if (profile.kind === 'main') {

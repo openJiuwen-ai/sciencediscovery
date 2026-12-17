@@ -29,9 +29,9 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { copyFile, cp, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   copyVenvRuntimeDlls, greenletRuntimeProblem, greenletVersionAtLeast,
   replaceVenvSymlinks, pythonNamesFor, relocatablePythonTree,
@@ -39,11 +39,19 @@ import {
 import {
   DISTRIBUTION_SNAPSHOT_PROGRAM, parseDistributionSnapshot, venvPreflightProblem,
 } from "./lib/venv-lock-consistency.mjs";
+import { failureDetail } from "./lib/freeze-build-guards.mjs";
 import { makeJwSrcFilter } from "./lib/jw-src-filter.mjs";
 import { matchJwVenvSweep, isDeadVenvScript, JW_VENV_SWEEP_NESTED, codexVendorDirs, leftoverCodexVendorDirs } from "./lib/payload-slim.mjs";
+import { pycSuffixForVersion, pycSuffixFrom, uncompilablePycFiles } from "./lib/pyc-path.mjs";
 import { payloadCompileEnv, pycBudgetVerdict, regionsBelowRatio, PYC_MIN_RATIO } from "./lib/pyc-budget.mjs";
 import { stagedPatchTag, patchVerifyCommand, patchVerifyFailureDetail } from "./lib/patch-consistency.mjs";
 import { parseAssemblePlatform, assembleDialect, finderAnchorLevel, sitePackagesDepth } from "./lib/assemble-platform.mjs";
+import {
+  freezeServicesPackagesMismatch, loadServicesPackagesManifest, packagesForBackend, prunePlanForBackend,
+} from "./lib/freeze-services-packages.mjs";
+import { unresolvedRelativeImports } from "../../scripts/lib/payload-relative-imports.mjs";
+
+import { bundleDesktopHyperbot } from "./lib/bundle-hyperbot.mjs";
 
 const shellRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -75,6 +83,50 @@ const { platform: assemblePlatform, error: platformError } = parseAssemblePlatfo
 if (platformError) fail(platformError);
 const dialect = assembleDialect(assemblePlatform);
 say(`platform = ${assemblePlatform} (${dialect.family})`);
+
+const agentBackend = process.env.SD_PACKAGE_BACKEND || "hyperbot";
+if (agentBackend !== "jiuwenswarm" && agentBackend !== "hyperbot") {
+  fail("SD_PACKAGE_BACKEND must be jiuwenswarm or hyperbot");
+}
+const includeSwarm = agentBackend === "jiuwenswarm";
+const includeHyperbot = agentBackend === "hyperbot";
+// [#2209] One manifest drives the sidecars staged into envs-template, the
+// package list handed to the PyInstaller sd-services spec, the PYZ probe and
+// the payload import self-check. Keeping separate hand-written lists is how
+// hyperbot kept demanding adapter metadata after assemble had pruned it.
+const servicesManifestPath = join(repo, "application", "scripts", "freeze", "services-packages.json");
+let servicesManifest;
+try {
+  servicesManifest = loadServicesPackagesManifest(servicesManifestPath);
+} catch (error) {
+  fail(`services package manifest invalid: ${error.message}`);
+}
+const servicesPackages = packagesForBackend(servicesManifest, agentBackend);
+const servicesModules = servicesPackages.map((pkg) => pkg.module);
+const sidecars = servicesPackages.map((pkg) => pkg.service);
+
+/** [PR #1806 review] The frozen onedir launcher is platform-spelled: a
+ *  win32 PyInstaller run produces `<name>.exe`, a darwin run the bare
+ *  Mach-O name (the freeze specs name the onedir without an extension,
+ *  and build-mac.sh's 3d gate asserts exactly that shape). Every spot
+ *  that references a frozen launcher — the 5.5/5.5b existence gates, the
+ *  venv-retirement checks, the A2 requiredFiles manifest, the A6 face —
+ *  must derive the name from the dialect, never hardcode `.exe`, or the
+ *  darwin assemble dies inside §5.5 before the build can produce a
+ *  payload. Mirrors frozenExeName() in application/src/bootstrap.ts.
+ *
+ *  frozenLauncher(name) = `join(name, name, frozenExeFor(name))` is the
+ *  payload onedir shape RELATIVE to a `frozen/` directory: PyInstaller's
+ *  --distpath <root>/frozen/<name> produces <name>/<name>.exe (TWO levels
+ *  below the dist dir). The 5.5/5.5b gates check a build whose
+ *  --distpath is already `<...>/frozen/<name>`, so there the exe is only
+ *  ONE level deeper: join(frozenOut, <name>, frozenExeFor(<name>)).
+ *  Doubling up (join(frozenOut, frozenLauncher(name))) points one level
+ *  past the real onedir and killed every win32 full assemble at §5.5
+ *  with "produced no exe" right after a successful PyInstaller run
+ *  (first full-chain run on 1831009d, 2026-12-07). */
+const frozenExeFor = (name) => (dialect.family === "win32" ? `${name}.exe` : name);
+const frozenLauncher = (name) => join(name, name, frozenExeFor(name));
 
 // SIZEOPT W2: the five Python sidecars share one venv (uv workspace,
 // "sd-services"); assemble stages that single venv instead of five.
@@ -124,8 +176,8 @@ say(`out     = ${out}`);
 
 for (const p of [
   join(repo, "scripts", "start-stack.mjs"),
-  join(repo, "scripts", "jiuwenswarm.mjs"),
   join(repo, "scripts", "lib", "stack-platform.mjs"),
+  join(repo, "scripts", "lib", "stack-lockfile-mutex.mjs"),
   join(repo, "services", "api", "dist", "server.js"),
   join(repo, "services", "runner", "dist", "server.js"),
   join(repo, "services", "paper", "paper_worker.py"),
@@ -133,7 +185,7 @@ for (const p of [
   join(repo, "skills"),
   join(repo, "extensions_config.json"),
   join(data, "scientific-envs", "bin", dialect.micromambaName),
-  join(data, "jiuwenswarm", "src", ".venv", "pyvenv.cfg"),
+  ...(includeSwarm ? [join(data, "jiuwenswarm", "src", ".venv", "pyvenv.cfg")] : []),
 ]) {
   if (!existsSync(p)) fail(`missing expected input: ${p}`);
 }
@@ -155,7 +207,7 @@ let PYTHON_MINOR;
     /^version_info\s*=\s*(\d+\.\d+)/m.exec(readFileSync(join(venvDir, "pyvenv.cfg"), "utf8"))?.[1];
   const bundled = [
     ...VENV_NAMES.map((name) => ({ label: `envs/${name}`, dir: join(data, "envs", name) })),
-    { label: "jiuwenswarm", dir: join(data, "jiuwenswarm", "src", ".venv") },
+    ...(includeSwarm ? [{ label: "jiuwenswarm", dir: join(data, "jiuwenswarm", "src", ".venv") }] : []),
   ];
   const base = venvPython(join(data, "envs", "sd-services"));
   for (const { label, dir } of bundled) {
@@ -235,7 +287,7 @@ async function newestMtime(dir, exclude) {
 // 759 s). Comparing the two here — before `out` is recreated, so before a byte
 // is written — turns that into a seconds-long refusal; the end gate stays as
 // the second line of defence for a venv that changes mid-run.
-{
+if (includeSwarm) {
   const jwSrcDir = join(data, "jiuwenswarm", "src");
   const patchedLock = join(jwSrcDir, "uv.lock");
   const devVenvPython = join(jwSrcDir, ".venv", dialect.venvBin, dialect.venvPythonName);
@@ -468,14 +520,30 @@ if (missing > 0) fail(`${missing} direct deps missing after flatten`);
 
 const copySet = [
   { src: join(repo, "scripts", "start-stack.mjs"), dest: join(backendOut, "scripts", "start-stack.mjs") },
-  { src: join(repo, "scripts", "jiuwenswarm.mjs"), dest: join(backendOut, "scripts", "jiuwenswarm.mjs") },
-  { src: join(repo, "scripts", "swarm-patches.py"), dest: join(backendOut, "scripts", "swarm-patches.py") },
-  // jiuwenswarm.mjs runs `swarm-patches.py apply/verify <src> <tag>` on every
-  // cold start; the patch set lives in jiuwen_swarm/patches/<tag> relative to
-  // the backend root — shipping the script without it kills the stack
-  // (field bugfix: coworker first-run timeouts traced back to this).
-  { src: join(repo, "jiuwen_swarm", "patches"), dest: join(backendOut, "jiuwen_swarm", "patches") },
+  ...(includeSwarm ? [
+    { src: join(repo, "scripts", "jiuwenswarm.mjs"), dest: join(backendOut, "scripts", "jiuwenswarm.mjs") },
+    { src: join(repo, "scripts", "swarm-patches.py"), dest: join(backendOut, "scripts", "swarm-patches.py") },
+    // jiuwenswarm.mjs runs `swarm-patches.py apply/verify <src> <tag>` on every
+    // cold start; the patch set lives in jiuwen_swarm/patches/<tag> relative to
+    // the backend root — shipping the script without it kills the stack
+    // (field bugfix: coworker first-run timeouts traced back to this).
+    { src: join(repo, "jiuwen_swarm", "patches"), dest: join(backendOut, "jiuwen_swarm", "patches") },
+    // The API statically imports the shared frontmatter helper, so the
+    // jiuwenswarm payload must carry it even without the Hyperbot profile.
+    { src: join(repo, "config", "hyperbot", "skill-frontmatter.mjs"), dest: join(backendOut, "config", "hyperbot", "skill-frontmatter.mjs") },
+  ] : [
+    { src: join(repo, "config", "hyperbot"), dest: join(backendOut, "config", "hyperbot") },
+  ]),
+  ...(includeHyperbot ? ["hyperbot-desktop.mjs", "hyperbot-identity.mjs"].map((name) => ({
+    src: join(repo, "scripts", "lib", name), dest: join(backendOut, "scripts", "lib", name),
+  })) : []),
   { src: join(repo, "scripts", "lib", "stack-platform.mjs"), dest: join(backendOut, "scripts", "lib", "stack-platform.mjs") },
+  // start-stack imports the stale-lock mutex helpers at module load; omitting
+  // it kills the packaged stack with ERR_MODULE_NOT_FOUND (same class as #2173).
+  { src: join(repo, "scripts", "lib", "stack-lockfile-mutex.mjs"), dest: join(backendOut, "scripts", "lib", "stack-lockfile-mutex.mjs") },
+  // start-stack reads the Hyperbot connection file the product writes; a
+  // payload without this module cannot start at all (#2173).
+  { src: join(repo, "scripts", "lib", "hyperbot-connection.mjs"), dest: join(backendOut, "scripts", "lib", "hyperbot-connection.mjs") },
   { src: join(repo, "services", "api", "dist"), dest: join(backendOut, "services", "api", "dist") },
   { src: join(repo, "services", "api", "package.json"), dest: join(backendOut, "services", "api", "package.json") },
   { src: join(repo, "services", "runner", "dist"), dest: join(backendOut, "services", "runner", "dist") },
@@ -542,7 +610,7 @@ const svcFilter = (src) => {
   const top = parts[parts.length - 1];
   return !["README.md", ".gitignore", "pyrightconfig.json"].includes(top);
 };
-for (const name of ["gateway", "memory-graph", "evolve", "adapter"]) {
+for (const name of sidecars) {
   await mkdir(join(backendOut, "services", name), { recursive: true });
   await cp(join(repo, "services", name), join(backendOut, "services", name), {
     recursive: true,
@@ -554,6 +622,71 @@ say("copying backend static tree (scripts/api/runner/paper/sidecars/web/skills)"
 for (const { src, dest } of copySet) {
   await mkdir(dirname(dest), { recursive: true });
   await cp(src, dest, { recursive: true, force: true });
+}
+// Model catalog snapshot (same contract as binary-release/build-payload.sh).
+// Without this file a packaged desktop start logs model_catalog_unavailable and
+// Hyperbot falls back to contextWindow=131072 (nativeWindowTokens≈114688), which
+// is far below DeepSeek Flash's real ~1M window and ends literature runs with
+// agent_context_unfit. Prefer a live download; fall back to the checked-in
+// fixture envelope so offline local assembles still ship a usable catalog.
+{
+  const catalogDest = join(backendOut, "resources", "model-catalog", "models-dev.json");
+  const catalogFixture = join(repo, "test", "fixtures", "model-catalog.json");
+  const catalogSource = process.env.SCIENCE_AGENT_MODEL_CATALOG_SOURCE?.trim();
+  await mkdir(dirname(catalogDest), { recursive: true });
+  let staged = false;
+  try {
+    const args = [join(repo, "scripts", "fetch-model-catalog.mjs"), "--output", catalogDest];
+    if (catalogSource) args.push("--source", catalogSource);
+    say("Downloading the model catalog snapshot...");
+    execFileSync(process.execPath, args, { cwd: repo, stdio: "inherit" });
+    staged = existsSync(catalogDest) && lstatSync(catalogDest).isFile() && lstatSync(catalogDest).size > 0;
+  } catch (error) {
+    say(`model catalog download failed (${error instanceof Error ? error.message : String(error)})`);
+  }
+  if (!staged) {
+    if (!existsSync(catalogFixture)) {
+      fail("The model catalog snapshot is missing from the payload and no fixture is available");
+    }
+    say("Shipping the checked-in model catalog fixture envelope instead");
+    await copyFile(catalogFixture, catalogDest);
+    staged = existsSync(catalogDest) && lstatSync(catalogDest).isFile() && lstatSync(catalogDest).size > 0;
+  }
+  if (!staged) fail("The model catalog snapshot is missing from the payload");
+  say(`model catalog staged at ${relative(out, catalogDest)}`);
+}
+
+// [W27] The desktop SPA's HUAWEI sign-in URL is baked at build time from
+// VITE_ACCOUNTS_API (apps/desktop/.env.production is the production default).
+// A bundle built with NO value anywhere compiles buildEnv() to "" — "same
+// origin" — and the sign-in button then navigates to a path the local API's
+// static fallback answers with index.html: a reload loop that looks like a
+// crash (2026-11-27, 78 navigations observed on one install). The same
+// check covers apps/web, whose browser deployment needs the same absolute
+// origin. Content check, not a re-run of vite: the compiled buildEnv object
+// literal carries the URL verbatim, so its absence in the bundle is the
+// defect itself. Dev/e2e bundles (mode=development) never reach this copy.
+for (const appDir of ["apps/desktop", "apps/web"]) {
+  const distDir = join(backendOut, appDir.replace("/", sep), "dist", "assets");
+  let baked = false;
+  if (existsSync(distDir)) {
+    for (const f of await readdir(distDir)) {
+      if (!f.endsWith(".js")) continue;
+      const text = await readFile(join(distDir, f), "utf8");
+      if (text.includes("https://sciencediscovery.openjiuwen.com/accounts")) { baked = true; break; }
+    }
+  }
+  if (!baked) {
+    fail(
+      `[W27] ${appDir} bundle does not carry the accounts origin. `
+      + "The HUAWEI sign-in URL is compiled from VITE_ACCOUNTS_API; with no "
+      + "value the button navigates to a same-origin path the SPA fallback "
+      + "swallows (reload loop, see problems/W27). Build the bundle with the "
+      + "env set (apps/*/.env.production is the default) — pnpm --filter "
+      + `${appDir === "apps/desktop" ? "@sciencediscovery/desktop" : "@sciencediscovery/web"} build.`,
+    );
+  }
+  say(`${appDir}: accounts origin baked into the bundle (W27 guard)`);
 }
 // If a prepared SEA directory was staged under services/runner/dist, remove
 // that duplicate after copying it to the node_modules layout above.
@@ -617,25 +750,6 @@ const jwPayload = join(backendOut, "jw");
 const jwSrcOut = jwPayload;
 const jwSrcIn = join(data, "jiuwenswarm", "src");
 
-// The filter-rule lessons live with the rules themselves:
-// scripts/lib/jw-src-filter.mjs (unit-tested in test/jw-src-filter.test.ts).
-// Field incident: frontend/node_modules (329.5 MB) shipped — the filter now
-// excludes node_modules at any depth.
-const jwSrcFilter = makeJwSrcFilter(jwSrcIn);
-
-say(`copying JiuwenSwarm src (minus top-level .git/docs) into backend tree`);
-await mkdir(jwSrcOut, { recursive: true });
-await cp(jwSrcIn, jwSrcOut, {
-  recursive: true,
-  force: true,
-  filter: jwSrcFilter,
-});
-
-// Lesson: fs.cp --force OVERLAYS the target — files that an older
-// build copied before a filter rule existed (or that the filter now excludes)
-// stay behind forever and keep shipping in every installer. Sweep the known
-// dead weight out of the target tree after the copy so the payload reflects
-// the filter, not the history of this build directory.
 async function rmIfPresent(p) {
   // Best-effort stays best-effort (fresh trees legitimately lack the junk),
   // but a swallowed delete is no longer SILENT: the W16 rebuild shipped
@@ -645,9 +759,6 @@ async function rmIfPresent(p) {
   try { await rm(p, { recursive: true, force: true }); say(`swept stale payload: ${relative(jwSrcOut, p)}`); }
   catch (e) { say(`warning: sweep rm FAILED (left in payload): ${relative(jwSrcOut, p)} — ${e instanceof Error ? e.message : String(e)}`); }
 }
-for (const junk of ["htmlcov", "coverage.xml", ".coverage", ".pytest_cache"]) {
-  await rmIfPresent(join(jwSrcOut, junk));
-}
 async function sweepPycache(dir) {
   let entries;
   try { entries = await readdir(dir, { withFileTypes: true }); } catch { return; }
@@ -656,94 +767,173 @@ async function sweepPycache(dir) {
     if (e.isDirectory()) await sweepPycache(join(dir, e.name));
   }
 }
-await sweepPycache(join(jwSrcOut, "tests"));
 
-// Sweep-backstop for node_modules: the filter rule alone only
-// protects fresh copies — anything already sitting in the output tree from a
-// build that predated the rule must go too. .venv is skipped (a Python venv
-// never contains node_modules; skipping keeps the sweep off the 1.2 GB tree).
-async function sweepNodeModules(dir) {
-  let entries;
-  try { entries = await readdir(dir, { withFileTypes: true }); } catch { return; }
-  for (const e of entries) {
-    if (e.name === ".venv") continue;
-    if (e.name === "node_modules" && e.isDirectory()) {
-      await rmIfPresent(join(dir, e.name));
-      continue;
+if (includeSwarm) {
+  // The filter-rule lessons live with the rules themselves:
+  // scripts/lib/jw-src-filter.mjs (unit-tested in test/jw-src-filter.test.ts).
+  // Field incident: frontend/node_modules (329.5 MB) shipped — the filter now
+  // excludes node_modules at any depth.
+  const jwSrcFilter = makeJwSrcFilter(jwSrcIn);
+
+  say(`copying JiuwenSwarm src (minus top-level .git/docs) into backend tree`);
+  await mkdir(jwSrcOut, { recursive: true });
+  await cp(jwSrcIn, jwSrcOut, {
+    recursive: true,
+    force: true,
+    filter: jwSrcFilter,
+  });
+
+  // Lesson: fs.cp --force OVERLAYS the target — files that an older
+  // build copied before a filter rule existed (or that the filter now excludes)
+  // stay behind forever and keep shipping in every installer. Sweep the known
+  // dead weight out of the target tree after the copy so the payload reflects
+  // the filter, not the history of this build directory.
+  for (const junk of ["htmlcov", "coverage.xml", ".coverage", ".pytest_cache"]) {
+    await rmIfPresent(join(jwSrcOut, junk));
+  }
+  await sweepPycache(join(jwSrcOut, "tests"));
+
+  // Sweep-backstop for node_modules: the filter rule alone only
+  // protects fresh copies — anything already sitting in the output tree from a
+  // build that predated the rule must go too. .venv is skipped (a Python venv
+  // never contains node_modules; skipping keeps the sweep off the 1.2 GB tree).
+  async function sweepNodeModules(dir) {
+    let entries;
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (e.name === ".venv") continue;
+      if (e.name === "node_modules" && e.isDirectory()) {
+        await rmIfPresent(join(dir, e.name));
+        continue;
+      }
+      if (e.isDirectory()) await sweepNodeModules(join(dir, e.name));
     }
-    if (e.isDirectory()) await sweepNodeModules(join(dir, e.name));
+  }
+  await sweepNodeModules(jwSrcOut);
+
+  // SIZEOPT 1B-1: sweep audit-proven dead weight out of the bundled venv.
+  // Fresh trees should not contain any of these (setup syncs slim, JW patch
+  // 0018 drops playwright/uv from pyproject) — this is the backstop for stale
+  // data dirs, same philosophy as the sweeps above. Best-effort by design.
+  {
+    const sp = join(jwSrcOut, ".venv", ...dialect.sitePackages(PYTHON_MINOR).split("/"));
+    let sweptAny = false;
+    try {
+      for (const e of await readdir(sp, { withFileTypes: true })) {
+        const rule = matchJwVenvSweep(e.name);
+        if (!rule) continue;
+        await rmIfPresent(join(sp, e.name));
+        say(`swept dead weight: ${e.name} (${rule.why})`);
+        sweptAny = true;
+      }
+      for (const nested of JW_VENV_SWEEP_NESTED) {
+        const p = join(sp, ...nested.split("/"));
+        if (existsSync(p)) { await rmIfPresent(p); say(`swept dead weight: ${nested} (google_adk namespace subtree)`); sweptAny = true; }
+      }
+    } catch (e) { say(`warning: dead-weight sweep could not list site-packages — ${e instanceof Error ? e.message : String(e)}`); }
+    const scriptsDir = join(jwSrcOut, ".venv", dialect.venvBin);
+    try {
+      for (const e of await readdir(scriptsDir, { withFileTypes: true })) {
+        if (!e.isFile() || !isDeadVenvScript(e.name)) continue;
+        await rmIfPresent(join(scriptsDir, e.name));
+        say(`swept dead venv script: ${e.name}`);
+        sweptAny = true;
+      }
+    } catch { /* no Scripts dir (POSIX venv) — nothing to sweep */ }
+    if (!sweptAny) say("dead-weight sweep: nothing to remove (tree was already slim)");
+  }
+
+  // Rewrite the setuptools editable finder so package paths resolve relative to
+  // [D3 P3-4 RETIREMENT MARKER — venv-rail step] The frozen exe has no
+  // editable installs (its imports resolve from the PYZ); this whole
+  // rewrite retires with the jw venv staging. Keep until the P4 window
+  // closes — it is load-bearing for the venv rail the rollback uses.
+  // wherever the payload got installed (site-packages → .venv → src).
+  const finderGlob = /^(?:__editable___.*_finder\.py)$/;
+  const sitePackages = join(jwSrcOut, ".venv", ...dialect.sitePackages(PYTHON_MINOR).split("/"));
+  // parents[N] must land exactly on the jw src root: N is derived from the
+  // site-packages depth of THIS dialect's venv layout (win32 Lib\site-packages
+  // = depth 2 → parents[3]; darwin lib/python3.<minor>/site-packages = depth 3
+  // → parents[4]), so a future layout change moves the anchor by editing the
+  // dialect table, not this rewrite.
+  const anchorLevel = finderAnchorLevel(sitePackagesDepth(dialect, PYTHON_MINOR));
+  for (const e of await readdir(sitePackages, { withFileTypes: true })) {
+    if (!e.isFile() || !finderGlob.test(e.name)) continue;
+    const file = join(sitePackages, e.name);
+    const text = await readFile(file, "utf8");
+    const mappingLine = /^MAPPING: dict\[str, str\] = \{.*\}$/m.exec(text);
+    if (!mappingLine) { say(`warning: no MAPPING line in ${e.name}; left as-is`); continue; }
+    const entries = [...mappingLine[0].matchAll(/'([^']+)':\s*'([^']+)'/g)];
+    if (entries.length === 0) { say(`warning: empty MAPPING in ${e.name}; left as-is`); continue; }
+    const rewritten = entries.map(([, pkg, abs]) => {
+      const rel = relative(jwSrcIn, abs);
+      // Field incident (stale editable venv): a venv carried over from a moved
+      // checkout still mapped into the old absolute path; relative() happily
+      // produced a ".." hop chain that resolved nowhere on the installed
+      // machine, and the payload shipped with every jw import dead. Anything
+      // not strictly inside the jw src tree is a broken payload.
+      if (rel === "" || rel.startsWith("..") || /^[a-zA-Z]:[\\/]/.test(rel)) {
+        fail(`editable mapping for ${pkg} does not live under the jw src tree (mapped to ${abs}); the bundled venv's editable install is stale — reinstall it from this tree before assembling`);
+      }
+      const tail = rel.split(/[\\/]+/).filter(Boolean);
+      return `'${pkg}': str(_SRC.joinpath(${tail.map((t) => `'${t}'`).join(", ")}))`;
+    }).join(", ");
+    const lines = text.split("\n");
+    const idx = lines.findIndex((l) => /^MAPPING: dict\[str, str\] = /.test(l));
+    lines.splice(idx, 1, `_SRC = Path(__file__).resolve().parents[${anchorLevel}]`, `MAPPING: dict[str, str] = {${rewritten}}`);
+    await writeFile(file, lines.join("\n"), "utf8");
+    say(`rewrote editable finder ${e.name} (paths now resolve relative to the payload)`);
   }
 }
-await sweepNodeModules(jwSrcOut);
 
-// SIZEOPT 1B-1: sweep audit-proven dead weight out of the bundled venv.
-// Fresh trees should not contain any of these (setup syncs slim, JW patch
-// 0018 drops playwright/uv from pyproject) — this is the backstop for stale
-// data dirs, same philosophy as the sweeps above. Best-effort by design.
-{
-  const sp = join(jwSrcOut, ".venv", ...dialect.sitePackages(PYTHON_MINOR).split("/"));
-  let sweptAny = false;
-  try {
-    for (const e of await readdir(sp, { withFileTypes: true })) {
-      const rule = matchJwVenvSweep(e.name);
-      if (!rule) continue;
-      await rmIfPresent(join(sp, e.name));
-      say(`swept dead weight: ${e.name} (${rule.why})`);
-      sweptAny = true;
+if (includeSwarm) {
+  // ---------------------------------------------------------------------------
+  // 5.5 JiuwenSwarm frozen onedir (D3 P1-5)
+  //
+  // Build the frozen sd-jw exe from the STAGED jw src tree's venv and place it
+  // at backend/jw/frozen/sd-jw/ — the layout jiuwenswarm.mjs's frozenJwExe()
+  // resolves (P1-3). The venv+src staging above STAYS for the dual-rail
+  // verification window (SD_JW_FREEZE=0); retirement of that staging is P3-3
+  // once P4's window closes.
+  //
+  // Build contract: PyInstaller runs from the staged tree's OWN venv python
+  // (the spec asserts this — collect_* must resolve against exactly the venv
+  // the payload ships). CODEBUDDY_SAFE_DELETE_ENABLED=0: PyInstaller's build
+  // cleanup triggers the sandbox safe-delete shim at bulk thresholds (lesson
+  // L8), killing otherwise-successful builds.
+  // ---------------------------------------------------------------------------
+  const sdFreezeSpec = join(repo, "application", "scripts", "freeze", "sd-jw.spec");
+  if (!existsSync(sdFreezeSpec)) {
+    fail(`D3 freeze spec missing: ${relative(out, sdFreezeSpec)}`);
+  }
+  {
+    const frozenOut = join(jwPayload, "frozen", "sd-jw");
+    const stagedVenvPython = join(jwPayload, ".venv", dialect.venvBin, dialect.venvPythonName);
+    if (!existsSync(stagedVenvPython)) {
+      fail(`staged jw venv python missing (freeze build source): ${relative(out, stagedVenvPython)}`);
     }
-    for (const nested of JW_VENV_SWEEP_NESTED) {
-      const p = join(sp, ...nested.split("/"));
-      if (existsSync(p)) { await rmIfPresent(p); say(`swept dead weight: ${nested} (google_adk namespace subtree)`); sweptAny = true; }
+    say("building frozen sd-jw onedir (PyInstaller, ~6 min)");
+    try {
+      // payloadCompileEnv (the compileAll env filter, defined later at §7)
+      // is not yet in scope here; build a minimal env instead — the freeze
+      // build child needs PATH and the shim-disable, nothing else exported.
+      // SD_FREEZE_VENV: the spec's venv guard + project_root follow the
+      // STAGED tree when this is set (see sd-jw.spec's staged-mode block).
+      const stagedVenvBin = join(jwPayload, ".venv", dialect.venvBin);
+      const freezeEnv = { ...process.env, CODEBUDDY_SAFE_DELETE_ENABLED: "0", SD_FREEZE_VENV: stagedVenvBin };
+      execFileSync(stagedVenvPython, ["-m", "PyInstaller", "--distpath", frozenOut, "--workpath", join(out, "..", "freeze-work"), sdFreezeSpec, "--noconfirm"], {
+        env: freezeEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
+      });
+    } catch (error) {
+      fail(`frozen sd-jw build FAILED:\n${failureDetail(error)}`);
     }
-  } catch (e) { say(`warning: dead-weight sweep could not list site-packages — ${e instanceof Error ? e.message : String(e)}`); }
-  const scriptsDir = join(jwSrcOut, ".venv", dialect.venvBin);
-  try {
-    for (const e of await readdir(scriptsDir, { withFileTypes: true })) {
-      if (!e.isFile() || !isDeadVenvScript(e.name)) continue;
-      await rmIfPresent(join(scriptsDir, e.name));
-      say(`swept dead venv script: ${e.name}`);
-      sweptAny = true;
+    const frozenExe = join(frozenOut, "sd-jw", frozenExeFor("sd-jw"));
+    if (!existsSync(frozenExe)) {
+      fail(`frozen build produced no exe: ${relative(out, frozenExe)}`);
     }
-  } catch { /* no Scripts dir (POSIX venv) — nothing to sweep */ }
-  if (!sweptAny) say("dead-weight sweep: nothing to remove (tree was already slim)");
-}
+    say(`frozen sd-jw OK: ${relative(out, frozenExe)}`);
+  }
 
-// Rewrite the setuptools editable finder so package paths resolve relative to
-// wherever the payload got installed (site-packages → .venv → src).
-const finderGlob = /^(?:__editable___.*_finder\.py)$/;
-const sitePackages = join(jwSrcOut, ".venv", ...dialect.sitePackages(PYTHON_MINOR).split("/"));
-// parents[N] must land exactly on the jw src root: N is derived from the
-// site-packages depth of THIS dialect's venv layout (win32 Lib\site-packages
-// = depth 2 → parents[3]; darwin lib/python3.<minor>/site-packages = depth 3
-// → parents[4]), so a future layout change moves the anchor by editing the
-// dialect table, not this rewrite.
-const anchorLevel = finderAnchorLevel(sitePackagesDepth(dialect, PYTHON_MINOR));
-for (const e of await readdir(sitePackages, { withFileTypes: true })) {
-  if (!e.isFile() || !finderGlob.test(e.name)) continue;
-  const file = join(sitePackages, e.name);
-  const text = await readFile(file, "utf8");
-  const mappingLine = /^MAPPING: dict\[str, str\] = \{.*\}$/m.exec(text);
-  if (!mappingLine) { say(`warning: no MAPPING line in ${e.name}; left as-is`); continue; }
-  const entries = [...mappingLine[0].matchAll(/'([^']+)':\s*'([^']+)'/g)];
-  if (entries.length === 0) { say(`warning: empty MAPPING in ${e.name}; left as-is`); continue; }
-  const rewritten = entries.map(([, pkg, abs]) => {
-    const rel = relative(jwSrcIn, abs);
-    // Field incident (stale editable venv): a venv carried over from a moved
-    // checkout still mapped into the old absolute path; relative() happily
-    // produced a ".." hop chain that resolved nowhere on the installed
-    // machine, and the payload shipped with every jw import dead. Anything
-    // not strictly inside the jw src tree is a broken payload.
-    if (rel === "" || rel.startsWith("..") || /^[a-zA-Z]:[\\/]/.test(rel)) {
-      fail(`editable mapping for ${pkg} does not live under the jw src tree (mapped to ${abs}); the bundled venv's editable install is stale — reinstall it from this tree before assembling`);
-    }
-    const tail = rel.split(/[\\/]+/).filter(Boolean);
-    return `'${pkg}': str(_SRC.joinpath(${tail.map((t) => `'${t}'`).join(", ")}))`;
-  }).join(", ");
-  const lines = text.split("\n");
-  const idx = lines.findIndex((l) => /^MAPPING: dict\[str, str\] = /.test(l));
-  lines.splice(idx, 1, `_SRC = Path(__file__).resolve().parents[${anchorLevel}]`, `MAPPING: dict[str, str] = {${rewritten}}`);
-  await writeFile(file, lines.join("\n"), "utf8");
-  say(`rewrote editable finder ${e.name} (paths now resolve relative to the payload)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -756,6 +946,29 @@ for (const name of VENV_NAMES) {
     force: true,
     filter: pyFilter(),
   });
+  const site = join(out, "envs-template", name, ...dialect.sitePackages(PYTHON_MINOR).split("/"));
+  if (!existsSync(site)) {
+    // The prune and the freeze-list guard both live here; skipping them would
+    // defer the failure to PyInstaller with the opaque message this change is
+    // meant to remove.
+    fail(`staged site-packages missing for ${name} (freeze package list cannot be checked): ${relative(out, site)}`);
+  }
+  // [#2209] Manifest-driven prune: remove the editable marker and dist
+  // metadata of every manifest package this backend does not ship (hyperbot
+  // excludes sciencediscovery-adapter; jiuwenswarm removes nothing). The
+  // old branch hardcoded the adapter and left sd-services.spec demanding its
+  // metadata, so dist died with PackageNotFoundError: sciencediscovery-adapter.
+  const prune = prunePlanForBackend(servicesManifest, agentBackend, await readdir(site));
+  for (const { entry } of prune) {
+    await rm(join(site, entry), { recursive: true, force: true });
+  }
+  if (prune.length > 0) {
+    say(`pruned ${prune.length} excluded service package entr${prune.length === 1 ? "y" : "ies"} from ${name}: ${prune.map((item) => item.entry).join(", ")}`);
+  }
+  // Fail here, with the package names, instead of inside PyInstaller: the
+  // freeze list and the staged venv must describe the same package set.
+  const mismatch = freezeServicesPackagesMismatch(servicesManifest, agentBackend, await readdir(site));
+  if (mismatch) fail(mismatch.message);
   // _editable_impl_*.pth contains an absolute path into the dev repo; swap the
   // repo prefix for the placeholder the shell resolves at first run. The
   // separator inside the rewritten body follows the TARGET platform's
@@ -784,6 +997,134 @@ for (const name of VENV_NAMES) {
     await writeFile(file, `${BACKEND_PLACEHOLDER}${dialect.pthSeparator}${tail}\n`, "utf8");
     say(`placeholdered ${name}/${e.name}`);
   }
+}
+
+// ---------------------------------------------------------------------------
+// 5.5b sd-services frozen onedir (D3 P2-2/P2-5)
+//
+// ORDER: this block MUST run after §6 (envs-template staging) — it builds
+// from the STAGED sd-services venv, which §6 is what copies into place.
+// (First full-assemble run failed here with "staged venv python missing"
+// because 5.5b sat before §6; keep the numbering but not the position.)
+//
+// Same contract as 5.5 but for the shared services venv: build the
+// sd-services exe from the STAGED envs-template venv and place it at
+// backend/envs-template/frozen/sd-services/ — the layout resolveMcpPython
+// (node-client.ts) and config.ts (paperFrozenCommand) probe on the target
+// machine. start-stack.mjs's FROZEN_SERVICES_EXE resolves the same path.
+// The venv staging stays (dual rail); retirement is P3-3.
+// ---------------------------------------------------------------------------
+{
+  const sdServicesSpec = join(repo, "application", "scripts", "freeze", "sd-services.spec");
+  if (!existsSync(sdServicesSpec)) {
+    fail(`D3 services freeze spec missing: ${relative(out, sdServicesSpec)}`);
+  }
+  const frozenOut = join(out, "envs-template", "frozen", "sd-services");
+  const stagedVenvDir = join(out, "envs-template", "sd-services");
+  const stagedVenvPython = join(stagedVenvDir, dialect.venvBin, dialect.venvPythonName);
+  if (!existsSync(stagedVenvPython)) {
+    fail(`staged sd-services venv python missing (freeze build source): ${relative(out, stagedVenvPython)}`);
+  }
+  say("building frozen sd-services onedir (PyInstaller, ~3 min)");
+  try {
+    const stagedVenvBin2 = join(stagedVenvDir, dialect.venvBin);
+    const freezeEnv = {
+      ...process.env,
+      CODEBUDDY_SAFE_DELETE_ENABLED: "0",
+      SD_FREEZE_VENV: stagedVenvBin2,
+      // [#2209] The spec reads the SAME manifest and must freeze exactly the
+      // packages assemble left in the staged venv.
+      SD_FREEZE_SERVICES_MANIFEST: servicesManifestPath,
+      SD_FREEZE_SERVICES_PACKAGES: JSON.stringify(servicesModules),
+    };
+    execFileSync(stagedVenvPython, ["-m", "PyInstaller", "--distpath", frozenOut, "--workpath", join(out, "..", "freeze-work"), sdServicesSpec, "--noconfirm"], {
+      env: freezeEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch (error) {
+    fail(`frozen sd-services build FAILED:\n${failureDetail(error)}`);
+  }
+  const frozenServicesExe = join(frozenOut, "sd-services", frozenExeFor("sd-services"));
+  if (!existsSync(frozenServicesExe)) {
+    fail(`frozen services build produced no exe: ${relative(out, frozenServicesExe)}`);
+  }
+  say(`frozen sd-services OK: ${relative(out, frozenServicesExe)}`);
+  // [D3 P3-4, W13 — hollow-exe post-mortem probe] The 5.5b build once
+  // produced an exe whose PYZ contained ZERO sciencediscovery_adapter and
+  // ZERO sciencediscovery_memory_graph modules (collect_submodules silently
+  // emptied by the placeholdered staged venv; only the dispatcher's static
+  // imports survived) — every installed machine then died at the adapter,
+  // the UI's front door. A file-counting manifest cannot see a missing
+  // MODULE, so grep the freeze workdir's PYZ archive TOC (the exact list of
+  // what went into the exe) and require every first-party package to be
+  // present with real submodule depth. This is the probe that would have
+  // caught W13 at build time, and it needs zero cooperation from the
+  // packages (no __main__ entry points, no probe flags).
+  {
+    const pyzToc = join(out, "..", "freeze-work", "sd-services", "PYZ-00.toc");
+    if (!existsSync(pyzToc)) {
+      fail(`frozen exe module probe FAILED: PYZ TOC not found at ${pyzToc}`);
+    }
+    const tocText = readFileSync(pyzToc, "utf8");
+    // Same resolved list the spec froze (#2209): hyperbot probes three
+    // packages, jiuwenswarm four — never a second hand-written package list.
+    for (const pkg of servicesModules) {
+      // Count "…'pkg.sub…'" archive entries; the entry form is
+      // ('pkg.module', 'path.pyc', 'PYZ-00.pyz', ...). The bare package
+      // root counts as 1, so a healthy sweep is always >= 1; W13's hollow
+      // builds scored exactly 0 for adapter/memory_graph.
+      const re = new RegExp(`'${pkg}(?:\.[A-Za-z0-9_]+)?'`, "g");
+      const hits = tocText.match(re)?.length ?? 0;
+      if (hits < 2) {
+        fail(`frozen exe module probe FAILED: ${pkg} has ${hits} module(s) in the PYZ (hollow exe — W13 regression). Refusing to ship.`);
+      }
+      say(`frozen exe module probe OK: ${pkg} (${hits} modules)`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5.5c frozen-payload integrity manifest (D3 P3-1)
+//
+// ORDER: MUST run after BOTH 5.5 (jw freeze) and 5.5b (services freeze) —
+// it snapshots the two frozen onedirs. Sat before 5.5b until the first
+// full-chain run caught a services manifest with 0 entries.
+//
+// Snapshot every file of both frozen onedirs into frozen-manifest.json
+// and self-verify it BEFORE the tree ships. The W25 lesson in its new
+// shape: a silently-wrong file (sweep ate it, AV quarantined it, the
+// copy raced) must fail THIS build, not the first spawn on a user
+// machine. The bootstrap (P3-3) re-verifies on first run.
+// ---------------------------------------------------------------------------
+{
+  // Windows: dynamic import of an absolute path needs a file:// URL
+  // (ERR_UNSUPPORTED_ESM_URL_SCHEME otherwise; first full assemble catch).
+  const { buildFrozenManifest, verifyFrozenManifest } = await import(pathToFileURL(join(repo, "scripts", "lib", "frozen-manifest.mjs")).href);
+  const jwOnedir = join(jwPayload, "frozen", "sd-jw", "sd-jw");
+  const servicesOnedir = join(out, "envs-template", "frozen", "sd-services", "sd-services");
+  const manifest = await buildFrozenManifest({
+    jw: jwOnedir,
+    services: servicesOnedir,
+  });
+  const covered = Object.keys(manifest.onedirs);
+  if (covered.length === 0) {
+    fail("frozen manifest: no onedir found to snapshot (5.5/5.5b must run first)");
+  }
+  say(`A6 frozen snapshot: ${covered.map((k) => `${k}=${manifest.onedirs[k].fileCount} files`).join(", ")}`);
+
+  // Self-check: the snapshot must verify against the tree it just walked.
+  const resolver = (entryPath) => {
+    const [rootKey, ...rest] = entryPath.split("/");
+    const base = rootKey === "jw" ? jwOnedir : servicesOnedir;
+    return join(base, ...rest);
+  };
+  const { problems } = await verifyFrozenManifest(manifest, resolver);
+  if (problems.length > 0) {
+    fail(`frozen manifest self-check FAILED (${problems.length} problems; first: ${JSON.stringify(problems[0])})`);
+  }
+
+  const manifestPath = join(out, "frozen-manifest.json");
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+  say(`A6 frozen manifest written: ${relative(out, manifestPath)} (${manifest.files.length} entries)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -850,7 +1191,7 @@ say(dialect.hasTrampolines
   : "rewriting venv launchers for the darwin payload (symlink hop to the bundled interpreter)");
 const launcherDirs = [
   ...VENV_NAMES.map((name) => join(out, "envs-template", name)),
-  join(jwPayload, ".venv"),
+  ...(includeSwarm ? [join(jwPayload, ".venv")] : []),
 ];
 if (dialect.hasTrampolines) {
   // [win32, upstream fc9e0b71] Normalize venv launchers to the bundled CPython
@@ -993,6 +1334,12 @@ if (dialect.hasTrampolines) {
 // no-op. checked-hash (PEP 552): validity keys on the source CONTENT hash, so
 // downstream copy chains (electron-builder → NSIS → dataDir) may restamp
 // mtimes freely without invalidating what we ship.
+// [D3 P3-4 RETIREMENT MARKER — venv-rail step] Retires together with the
+// venv staging in 5/6 and A6's pyc face when the dual-rail window closes
+// (P4: two clean releases, then delete 7c + the precompileTargets call
+// in bootstrap). The frozen onedirs need NO precompile — their bytecode
+// is baked into the PYZ archives; frozen integrity is A6's frozen face
+// (frozen-manifest), not this step.
 say("precompiling Python bytecode for bundled venvs");
 // Do NOT spread process.env into the compile environment unfiltered. It used to
 // read `{...process.env, PYTHONWARNINGS: "ignore"}`, which let a build script's
@@ -1006,20 +1353,142 @@ const compileEnv = payloadCompileEnv(process.env, { warn: say });
 const compileAll = (pythonExe, target, exclude) =>
   execFileSync(pythonExe, ["-m", "compileall", "-q", "--invalidation-mode", "checked-hash",
     ...(exclude ? ["-x", exclude] : []), target], { env: compileEnv, windowsHide: true, stdio: "pipe", maxBuffer: 64 * 1024 * 1024 });
+
+/** A `compileall -x` pattern covering the .py files whose bytecode cannot be
+ *  written, or null when every file fits.
+ *
+ *  Which files those are is decided by lib/pyc-path.mjs, where each rule and
+ *  its exact boundary is under test (test/pyc-path.test.mjs). Two of those
+ *  rules matter for what this build leaves out:
+ *   - the full-path limit is Windows' alone. The same tree on macOS has no
+ *     such ceiling, so a build there must not leave files out for that reason;
+ *   - the bytecode suffix is read from the interpreter (pycSuffix below)
+ *     rather than derived from the version, so an unusual build (free-threaded,
+ *     debug) is measured with the name it really writes.
+ *
+ *  Why one bad file takes down the whole tree: `compileall` exits 1 if ANY
+ *  file fails. The 0.4.2 build died with "bytecode precompile FAILED for
+ *  jiuwenswarm venv" on 13 files out of 30,400 — `FileNotFoundError` from a
+ *  262-character temp path while the shipped tree stayed under 260. The src
+ *  target (the parent of that same tree) has 31 over-long files out of 34,478;
+ *  the 13 are a subset of the 31, since site-packages lives inside the payload.
+ *  That failure is fatal by design (a silent skip ships a multi-minute
+ *  first-run compile in the field), so the fix must be to not request
+ *  impossible work rather than to swallow the error.
+ *
+ *  The affected files are skill/tool assets under `.../skills/<name>/scripts/`
+ *  plus deep SDK model trees (lark_oapi, anthropic types); nothing imports them
+ *  as modules — they are read as files — so shipping them without bytecode
+ *  costs nothing at runtime.
+ *
+ *  The pattern is per FILE, not per directory. 7 of the 8 affected
+ *  directories also hold short-named neighbours that compile fine (~190 files
+ *  in the payload target), and a directory exclusion would drop those too.
+ *  `compile_file` applies `-x` as `rx.search(fullname)` against the SOURCE
+ *  path (not the directory), so anchoring `^...$` on that exact path is the
+ *  only precise form — a `[/\\]name$` suffix match was tried first and
+ *  excluded nothing, because `search` still has to find the pattern somewhere
+ *  in the full path and the files live many levels below the directory being
+ *  named.
+ *
+ *  Length is load-bearing: the assembled alternation is passed as a single
+ *  command line argument. Measured worst case here is ~9.5 KB for the payload
+ *  target, inside the 32,767 Windows limit but not by orders of magnitude, so
+ *  the size is asserted rather than assumed. */
+function uncompilablePattern(target) {
+  const overlong = uncompilablePycFiles(target, {
+    family: dialect.family,
+    suffix: pycSuffix,
+    list: (directory) => readdirSync(directory, { withFileTypes: true }),
+  });
+  if (overlong.length === 0) return null;
+  const limit = dialect.family === "win32" ? "the Windows path limit" : "the file-name limit";
+  say(`skipping bytecode for ${overlong.length} file(s) whose .pyc would exceed ${limit}`);
+  // Separators first, then escape what is still a regex metacharacter. Doing
+  // it the other way round turns `\` into `\\` and then splits that into two
+  // empty separator classes, which silently matches nothing.
+  const asPattern = (path) => path.replaceAll("\\", "\u0000").replaceAll("/", "\u0000")
+    .split("\u0000").map((segment) => segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[/\\\\]");
+  const pattern = `^(?:${overlong.map(asPattern).join("|")})$`;
+  if (pattern.length > 30000) {
+    fail(`compileall exclusion pattern is ${pattern.length} characters for ${target}; `
+      + `that will not survive a Windows command line (32,767 limit). `
+      + `The payload has grown past what a single -x can name — switch this target to a short --out path (lesson L29) instead of extending the pattern.`);
+  }
+  return pattern;
+}
+
 const basePythonExe = join(out, "python", ...dialect.bundledBasePythonPath.split("/"));
+if (includeHyperbot) {
+  say("bundling the Hyperbot headless service and Python Worker");
+  await bundleDesktopHyperbot({
+    platform: assemblePlatform,
+    destination: join(backendOut, "hyperbot"),
+    cache: join(shellRoot, "build", ".hyperbot-cache"),
+    python: basePythonExe,
+  });
+}
 const jwVenvPython = join(jwPayload, ".venv", dialect.venvBin, dialect.venvPythonName);
+
+/** The bytecode suffix the bundled interpreter writes, read from the
+ *  interpreter itself.
+ *
+ *  `pycSuffixFrom` asks it for the name it would give a compiled file, so the
+ *  answer holds for any build. When the interpreter cannot be run the suffix
+ *  falls back to the one a normal build of that version uses, and the build
+ *  log says so, because the fallback is a guess about a file name. */
+const pycSuffix = (() => {
+  const fromInterpreter = pycSuffixFrom(jwVenvPython, execFileSync);
+  const fallback = pycSuffixForVersion(`3.${PYTHON_MINOR}`);
+  if (fromInterpreter) return fromInterpreter;
+  say(`warning: could not read the bytecode suffix from the interpreter; assuming ${fallback}`);
+  return fallback;
+})();
+
+// sd-services venv interpreter as staged in the payload (envs-template):
+// the A1b+ probe collection's --env services run uses it. Same dialect
+// resolution as jwVenvPython above.
+const sdServicesVenvPython = join(out, "envs-template", "sd-services", dialect.venvBin, dialect.venvPythonName);
+const jwSitePackages = join(jwPayload, ".venv", ...dialect.sitePackages(PYTHON_MINOR).split("/"));
 const compileTargets = [
   { label: "python stdlib", python: basePythonExe, path: join(out, "python", ...dialect.stdlibCompileTarget(PYTHON_MINOR)) },
   ...VENV_NAMES.map(name => ({ label: `venv ${name}`, python: basePythonExe, path: join(out, "envs-template", name, ...dialect.sitePackages(PYTHON_MINOR).split("/")) })),
-  // jw's venv compiles with ITS OWN interpreter (site-packages + the editable
-  // src mount both resolve through it; the base python failed on this pair).
-  { label: "jiuwenswarm venv", python: jwVenvPython, path: join(jwPayload, ".venv", ...dialect.sitePackages(PYTHON_MINOR).split("/")) },
-  // Lesson: compiling the WHOLE src tree also compiles tests/**, which
-  // resurrects the very __pycache__ the post-copy sweep removed (~40 dirs of
-  // dead weight that shipped in every installer). -x skips path
-  // components named tests so the bytecode is never generated in the first
-  // place; the post-compile sweep below is the belt-and-suspenders net.
-  { label: "jiuwenswarm src", python: jwVenvPython, path: jwPayload, exclude: "[/\\\\]tests[/\\\\]" },
+  ...(includeHyperbot ? [{
+    label: "Hyperbot Worker", python: basePythonExe, path: join(backendOut, "hyperbot", "worker"),
+    // On Windows, precompiling all SDK and model definitions adds thousands of
+    // files to NSIS extraction. Python can compile these sources when imported.
+    ...(dialect.family === "win32" ? {
+      exclude: String.raw`[/\\]worker[/\\]lib[/\\](?:anthropic|openai|transformers)(?:[/\\]|$)`,
+    } : {}),
+  }] : []),
+  ...(includeSwarm ? [
+    // jw's venv compiles with ITS OWN interpreter (site-packages + the editable
+    // src mount both resolve through it; the base python failed on this pair).
+    // `exclude` is computed, not literal: the deep skill/asset trees inside
+    // site-packages are what pushed the 0.4.2 build over the Windows path
+    // limit. See uncompilablePattern above. It reads the tree, so it runs only
+    // when the swarm is actually bundled (the payload does not exist otherwise).
+    { label: "jiuwenswarm venv", python: jwVenvPython, path: jwSitePackages, exclude: uncompilablePattern(jwSitePackages) },
+    // Lesson: compiling the WHOLE src tree also compiles tests/**, which
+    // resurrects the very __pycache__ the post-copy sweep removed (~40 dirs of
+    // dead weight that shipped in every installer). -x skips path
+    // components named tests so the bytecode is never generated in the first
+    // place; the post-compile sweep below is the belt-and-suspenders net.
+    // [W26] frozen/ is excluded for the opposite reason: the onedir's datas
+    // pyc files were snapshotted by the 5.5c manifest BEFORE this step runs.
+    // compileall with checked-hash would rewrite any pyc whose source-hash
+    // mismatches (the skills __pycache__ shipped in the jw source tree does
+    // not match what this venv's python regenerates — 140 files, +31B each),
+    // silently invalidating the manifest we just wrote. The frozen onedirs
+    // need NO precompile anyway (bytecode lives in the PYZ archives; the
+    // comment above this section says exactly that) — keep compileall out.
+    // The computed over-long exclusions are appended for the same reason as the
+    // venv target above: the src mount carries the same deep skill trees.
+    { label: "jiuwenswarm src", python: jwVenvPython, path: jwPayload, exclude: [
+      "[/\\\\](?:tests|frozen)[/\\\\]",
+      uncompilablePattern(jwPayload),
+    ].filter(Boolean).join("|") },
+  ] : []),
 ];
 for (const { label, python, path: target, exclude } of compileTargets) {
   if (!existsSync(target)) continue;
@@ -1033,15 +1502,26 @@ for (const { label, python, path: target, exclude } of compileTargets) {
     // >260-char payload path broke compileall atomically and this warning
     // was the only signal). JW failures must kill the build; the service
     // venvs keep the soft warning.
+    //
+    // W10: `error.message` alone is useless here. compileall runs with
+    // stdio: "pipe", so execFileSync's message is the literal "Command
+    // failed: <python> -m compileall ...", and the Python traceback — which
+    // names the file that failed and WHY — is in the piped stdout/stderr,
+    // which this never printed. The 2026-12-14 run died this way after 40
+    // minutes of dist and the output said only "Command failed".
+    //
+    // failureDetail() exists for exactly this (it is already used for the two
+    // frozen builds at :848 and :931) and is biased to the TAIL, where a
+    // traceback sits after thousands of jw INFO lines.
     if (label.startsWith("jiuwenswarm")) {
-      fail(`bytecode precompile FAILED for ${label}: ${error.message}`);
+      fail(`bytecode precompile FAILED for ${label}:\n${failureDetail(error)}`);
     }
-    say(`warning: bytecode precompile skipped for ${label}: ${error.message}`);
+    say(`warning: bytecode precompile skipped for ${label}:\n${failureDetail(error)}`);
   }
 }
 // Belt and suspenders: whatever re-created test bytecode above (regex misses,
 // future code paths) gets swept here, after ALL compileall runs.
-await sweepPycache(join(jwSrcOut, "tests"));
+if (includeSwarm) await sweepPycache(join(jwSrcOut, "tests"));
 
 // ---------------------------------------------------------------------------
 // 8. micromamba
@@ -1060,12 +1540,16 @@ await cp(join(data, "scientific-envs", "bin", dialect.micromambaName),
 // ship. This is the check that would have caught the silent precompile skip.
 say("verifying payload imports (self-check)");
 const sdVenvPython = join(out, "envs-template", "sd-services", dialect.venvBin, dialect.venvPythonName);
-const sdServiceSrcs = ["gateway", "memory-graph", "evolve", "adapter"]
-  .map((name) => join(out, "backend", "services", name, "src"));
+const sdServiceSrcs = sidecars.map((name) => join(out, "backend", "services", name, "src"));
+// Packages the manifest excludes for this backend must not be importable from
+// the payload venv or PYTHONPATH (hyperbot: adapter has no code or metadata).
+const excludedServiceModules = servicesManifest.packages
+  .filter((pkg) => !servicesModules.includes(pkg.module))
+  .map((pkg) => pkg.module);
 // PYTHONPATH list separator is a platform dialect too (Windows ";", POSIX ":").
 const pythonPathSep = dialect.family === "darwin" ? ":" : ";";
 const smokeRuns = [
-  {
+  ...(includeSwarm ? [{
     label: "jiuwenswarm venv",
     python: jwVenvPython,
     // greenlet's native extension is loaded here, not merely its Python
@@ -1074,7 +1558,7 @@ const smokeRuns = [
     // what this import cannot on a build machine that has the redistributable.
     code: "import jiuwenswarm.common.config, jiuwenswarm.gateway.app_gateway, jiuwenswarm.server.app_agentserver; "
       + "import greenlet; from greenlet import greenlet as _greenlet; _greenlet(lambda: None).switch()",
-  },
+  }] : []),
   {
     // The sd-services venv ships with PLACEHOLDERED editable .pth files
     // (the shell rewrites them to the installed backend path at first run),
@@ -1083,7 +1567,12 @@ const smokeRuns = [
     // the payload's venv deps + shipped service sources.
     label: "sd-services venv",
     python: sdVenvPython,
-    code: "import sciencediscovery_gateway, sciencediscovery_memory_graph, sciencediscovery_evolve, sciencediscovery_adapter",
+    code: "import " + servicesModules.join(", ")
+      + (includeSwarm ? "" : "; import importlib.util; assert importlib.util.find_spec('jiuwenswarm') is None")
+      + (excludedServiceModules.length > 0
+        ? "; import importlib.util; " + excludedServiceModules
+          .map((module) => `assert importlib.util.find_spec(${JSON.stringify(module)}) is None`).join("; ")
+        : ""),
     extraEnv: { PYTHONPATH: sdServiceSrcs.join(pythonPathSep) },
   },
 ];
@@ -1103,7 +1592,7 @@ for (const { label, python, code, extraEnv } of smokeRuns) {
 // inspect the shipped extension for the DLL name instead of trusting the
 // local machine. Use the fixed wheel rather than copying a system DLL from
 // the build machine into the payload.
-if (dialect.hasTrampolines) {
+if (includeSwarm && dialect.hasTrampolines) {
   let greenletVersion;
   try {
     greenletVersion = execFileSync(jwVenvPython, ["-c", "import greenlet; print(greenlet.__version__)"], {
@@ -1153,30 +1642,64 @@ const probeScript = join(dirname(fileURLToPath(import.meta.url)), "probe-payload
 if (!existsSync(probeScript)) {
   fail(`runtime probe script missing: ${relative(out, probeScript)}`);
 }
-try {
-  // A payload build must NOT inherit SD_PROBE_DEV_TREE: compileEnv spreads
-  // process.env, so a dev machine that happens to export it (to run the probe
-  // against a dev venv) would silently skip the probe's ABSENT half here and
-  // let an unswept payload through — exactly the "gate green but nothing swept"
-  // failure F12 is about. The switch is for a human running the probe by hand,
-  // never for this path, so it is removed rather than passed through.
-  const probeEnv = { ...compileEnv };
-  delete probeEnv.SD_PROBE_DEV_TREE;
-  if ("SD_PROBE_DEV_TREE" in compileEnv) {
-    say("warning: SD_PROBE_DEV_TREE was set in the build environment; ignoring it for the payload probe");
+if (includeSwarm) {
+  try {
+    // A payload build must NOT inherit SD_PROBE_DEV_TREE: compileEnv spreads
+    // process.env, so a dev machine that happens to export it (to run the probe
+    // against a dev venv) would silently skip the probe's ABSENT half here and
+    // let an unswept payload through — exactly the "gate green but nothing swept"
+    // failure F12 is about. The switch is for a human running the probe by hand,
+    // never for this path, so it is removed rather than passed through.
+    const probeEnv = { ...compileEnv };
+    delete probeEnv.SD_PROBE_DEV_TREE;
+    if ("SD_PROBE_DEV_TREE" in compileEnv) {
+      say("warning: SD_PROBE_DEV_TREE was set in the build environment; ignoring it for the payload probe");
+    }
+    const probeOut = execFileSync(jwVenvPython, [probeScript], { env: probeEnv, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
+    // Require the sentinel, not just exit 0: a probe that dies before its own
+    // assertions would still leave an interpreter exit code behind, and this repo
+    // has already shipped one check that trusted an exit code (problems W22 /
+    // lesson L51 — makensis exits 0 on an undefined symbol).
+    if (!/^PROBE_OK$/m.test(probeOut ?? "")) {
+      fail(`payload runtime probe FAILED (jw venv): no PROBE_OK sentinel in output\n${probeOut ?? ""}`);
+    }
+    say("payload runtime probe OK: package table swept as the rules intend, jw venv store write+query, default-EF fallback readable, HTML compressor on trafilatura");
+  } catch (error) {
+    const detail = (error.stdout?.toString?.() ?? "") + (error.stderr?.toString?.() ?? error.message);
+    fail(`payload runtime probe FAILED (jw venv):\n${detail}`);
   }
-  const probeOut = execFileSync(jwVenvPython, [probeScript], { env: probeEnv, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
-  // Require the sentinel, not just exit 0: a probe that dies before its own
-  // assertions would still leave an interpreter exit code behind, and this repo
-  // has already shipped one check that trusted an exit code (problems W22 /
-  // lesson L51 — makensis exits 0 on an undefined symbol).
-  if (!/^PROBE_OK$/m.test(probeOut ?? "")) {
-    fail(`payload runtime probe FAILED (jw venv): no PROBE_OK sentinel in output\n${probeOut ?? ""}`);
+}
+
+
+// 6b. [D3 P3-4 EARLY RETIREMENT — venv rail removed from the PAYLOAD]
+// Ordered after the probe collection on purpose: the staged sd-services
+// venv and backend/jw/.venv are the FREEZE BUILD SOURCE (5.5/5.5b) and
+// the probe target (A1b+), so they must exist until the last consumer
+// has run. From here on the frozen onedirs are the ONLY Python runtime
+// shipped; deleting the venv trees here (rather than never staging
+// them) keeps 5.5/5.5b/A1b+ byte-identical to the verified dual-rail
+// build — the retirement is a pure SUBTRACTION at the payload end.
+{
+  const servicesFrozenExe = join(out, "envs-template", "frozen", frozenLauncher("sd-services"));
+  if (!existsSync(servicesFrozenExe)) {
+    fail(`venv retirement refused: sd-services frozen launcher missing (${relative(out, servicesFrozenExe)}) — 5.5b must run first`);
   }
-  say("payload runtime probe OK: package table swept as the rules intend, jw venv store write+query, default-EF fallback readable, HTML compressor on trafilatura");
-} catch (error) {
-  const detail = (error.stdout?.toString?.() ?? "") + (error.stderr?.toString?.() ?? error.message);
-  fail(`payload runtime probe FAILED (jw venv):\n${detail}`);
+  if (includeSwarm) {
+    const jwFrozenExe = join(jwPayload, "frozen", frozenLauncher("sd-jw"));
+    if (!existsSync(jwFrozenExe)) {
+      fail(`venv retirement refused: jw frozen launcher missing (${relative(out, jwFrozenExe)}) — 5.5 must run first`);
+    }
+  }
+  const retired = [
+    join(out, "envs-template", "sd-services"),
+    ...(includeSwarm ? [join(jwPayload, ".venv")] : []),
+  ];
+  for (const dir of retired) {
+    if (!existsSync(dir)) continue;
+    await rm(dir, { recursive: true, force: true });
+    say(`venv rail retired from payload: ${relative(out, dir)}`);
+  }
+  say("venv retirement complete: frozen onedirs are the only Python runtime shipped");
 }
 
 
@@ -1184,11 +1707,25 @@ try {
 // before the build is accepted (field history: a missing patch directory
 // killed the stack cold start in a shipped installer).
 const requiredFiles = [
-  join(jwPayload, ".sciencediscovery-patches.json"),
-  join(jwPayload, ".venv", dialect.venvBin, dialect.family === "darwin" ? "jiuwenswarm-start" : "jiuwenswarm-start.exe"),
+  // Imported statically by services/api/dist/agent-run/hyperbot-skills.js
+  // for both backends; omitting it makes the API fail at module load.
+  join(backendOut, "config", "hyperbot", "skill-frontmatter.mjs"),
+  ...(includeSwarm ? [
+    join(jwPayload, ".sciencediscovery-patches.json"),
+    // [D3 P3-4 early retirement] jiuwenswarm-start.exe lived in the jw venv;
+    // the frozen exe below is the spawn entry the stack resolves now.
+    join(jwPayload, "frozen", frozenLauncher("sd-jw")),
+  ] : [join(backendOut, "config", "hyperbot", "profile.json")]),
+  ...(includeHyperbot ? [
+    join(backendOut, "hyperbot", "bin", dialect.family === "win32" ? "node.exe" : "node"),
+    join(backendOut, "hyperbot", "server", "dist", "headless.js"),
+    join(backendOut, "hyperbot", "worker", "worker.py"),
+    join(backendOut, "hyperbot", "worker", dialect.family === "win32" ? "lib" : "site-packages", "openjiuwen"),
+  ] : []),
+  // [D3 P2-2] services onedir — always shipped (MCP/evolve/memory-graph rail).
+  join(out, "envs-template", "frozen", frozenLauncher("sd-services")),
   join(out, "backend", "services", "api", "dist", "server.js"),
   join(out, "backend", "services", "runner", "dist", "server.js"),
-  join(out, "envs-template", "sd-services", ...dialect.sitePackages(PYTHON_MINOR).split("/"), "_editable_impl_sciencediscovery_gateway.pth"),
   join(out, "micromamba", dialect.micromambaName),
   join(out, "python", ...dialect.bundledBasePythonPath.split("/")),
 ];
@@ -1210,6 +1747,14 @@ if (missingRequired.length > 0) {
 }
 say(`required-files manifest OK (${requiredFiles.length} entries)`);
 
+// The API loads its module graph before listening, so every relative import
+// emitted into its dist must resolve inside the payload for every backend.
+const unresolvedApiImports = await unresolvedRelativeImports(join(backendOut, "services", "api", "dist"), backendOut);
+if (unresolvedApiImports.length > 0) {
+  fail(`API dist has unresolved relative imports:\n  ${unresolvedApiImports.join("\n  ")}`);
+}
+say("API dist relative imports resolve inside the payload");
+
 // A2b patch-consistency gate: the staged jw tree must pass the verify the
 // installer will run on every cold start, against the patch set being shipped.
 // Field incident (2026-11-12 build): the jw tree came from the build data dir
@@ -1218,10 +1763,15 @@ say(`required-files manifest OK (${requiredFiles.length} entries)`);
 // runtime probe. See lib/patch-consistency.mjs for the full failure chain.
 // The receipt's tag drives the verify (it describes the tree being shipped);
 // a missing receipt is a hard failure — the runtime verify reads it too.
-{
+if (includeSwarm) {
   const stagedTag = stagedPatchTag(jwPayload);
+  // [D3 P3-4 early retirement] the verifier runs on the BUNDLED base
+  // interpreter, not the jw venv python — 6b retired .venv from the payload
+  // above, and swarm-patches.py is pure stdlib (argparse/hashlib/json/re),
+  // which the base python fully covers. A2b runs after 6b, so jwVenvPython
+  // is a deleted file here (spawn ENOENT, caught in the first retired build).
   const command = patchVerifyCommand({
-    jwPython: jwVenvPython,
+    jwPython: basePythonExe,
     swarmPatchesPy: join(backendOut, "scripts", "swarm-patches.py"),
     jwPayloadDir: jwPayload,
     tag: stagedTag,
@@ -1343,6 +1893,56 @@ const pycByRegion = {};
   topRel.length = Math.min(topRel.length, 10);
 }
 say(`A5 path budget: maxRel=${maxRel} (runtime limit ${maxRelRuntime} @ default root ${DEFAULT_ROOT_LEN}, build limit ${maxRelBuild} incl. compileall +${COMPILEALL_TEMP_MARGIN}) — longest: ${maxRelPath}`);
+
+// [D3 P3-2] A5 frozen-face report: the onedir rails' deepest paths are
+// a TREND quantity of their own — the frozen trees are what P3-3 leaves
+// behind after the venv retirement, and their maxRel (measured in the
+// same install-root-relative space, payload prefix INCLUDED) decides
+// the post-dual-rail budget. The dual-rail gate above still uses the
+// WHOLE payload max (venv trees included); this report is the leading
+// indicator for the day that shrinks. 2026-11-23 first measurement
+// (win32 sandbox build): jw=185 services=148 (payload prefixes
+// backend\jw\frozen\sd-jw\sd-jw resp. envs-template\frozen\
+// sd-services\sd-services included) — jw's deep path is
+// jiuwenswarm\agents\harness\code\rails\...\basic-information.aet.md;
+// 185 < 195 but only by 10, so the jw onedir prefix is the next
+// squeeze target if the post-retirement budget needs room (P3-3 can
+// move it to backend\f\sd-jw\, buying 9).
+{
+  const frozenMaxRel = (onedirDir) => {
+    let deepest = 0;
+    let deepestPath = "";
+    const stack = [onedirDir];
+    while (stack.length > 0) {
+      const dir = stack.pop();
+      let entries;
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      for (const e of entries) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) { stack.push(p); continue; }
+        const rel = installRootRel(p);
+        if (rel.length > deepest) { deepest = rel.length; deepestPath = rel; }
+      }
+    }
+    return { deepest, deepestPath };
+  };
+  const faces = {
+    jw: join(jwPayload, "frozen", "sd-jw", "sd-jw"),
+    services: join(out, "envs-template", "frozen", "sd-services", "sd-services"),
+  };
+  const parts = [];
+  for (const [key, dir] of Object.entries(faces)) {
+    if (!existsSync(dir)) continue;
+    const { deepest, deepestPath } = frozenMaxRel(dir);
+    parts.push(`${key}=${deepest}`);
+    if (dialect.hasTrampolines && deepest > maxRelRuntime) {
+      fail(`A5 frozen face: onedir '${key}' maxRel=${deepest} > ${maxRelRuntime} (${deepestPath}) — the frozen rail itself breaches the budget`);
+    }
+  }
+  if (parts.length > 0) {
+    say(`A5 frozen faces: ${parts.join(", ")} (runtime limit ${maxRelRuntime}; venv-era deep paths retire with P3-3, these are what stays)`);
+  }
+}
 if (dialect.hasTrampolines && maxRel > maxRelRuntime) {
   fail(`payload path budget exceeded: maxRel=${maxRel} > ${maxRelRuntime} (over by ${maxRel - maxRelRuntime}) under the worst-case default install root (${DEFAULT_ROOT_LEN} chars).\n` +
     `  Longest paths:\n    ${topRel.map(([n, p]) => `${n}  ${p}`).join("\n    ")}\n` +
@@ -1379,11 +1979,27 @@ if (!dialect.hasTrampolines) {
 // eroding is a budget that fails all at once. The ratio and its calibration
 // live in scripts/lib/pyc-budget.mjs, pinned against both release6 trees by
 // test/pyc-budget.test.ts — change the limit there, not here.
+//
+// [D3 P3-4 early retirement] SCOPE CHANGE: with the venv rail gone from the
+// payload (6b), the only region a first-launch compileall can still tax is
+// the bundled stdlib. The frozen onedirs carry their bytecode inside the PYZ
+// archives — the loose .py files there are package DATA, imports never touch
+// them — and backend/jw's loose .py tree is the jw source-of-record the
+// patch-verify chain fingerprints (swarm-patches.py), not an import surface.
+// The gate therefore judges the PRECOMPILE FACE (region allowlist below)
+// instead of the whole tree; frozen/jw-src .py files drop out of BOTH the
+// ratio and the advisory. version.json's bytecode.byRegion keeps every
+// region (audit trail) but the gate and bootstrap's unpacked-verdict read
+// the same allowlist.
+const PYC_FACE_REGIONS = ["python"];
 {
-  const verdict = pycBudgetVerdict(pyCount, pycCount);
+  const facePy = PYC_FACE_REGIONS.reduce((n, r) => n + (pycByRegion[r]?.py ?? 0), 0);
+  const facePyc = PYC_FACE_REGIONS.reduce((n, r) => n + (pycByRegion[r]?.pyc ?? 0), 0);
+  const verdict = pycBudgetVerdict(facePy, facePyc);
   const pct = (n) => `${(n * 100).toFixed(1)}%`;
-  say(`A6 bytecode budget: ${pycCount} .pyc for ${pyCount} .py = ${pct(verdict.ratio)} (limit ${pct(PYC_MIN_RATIO)})`);
-  const weak = regionsBelowRatio(pycByRegion);
+  say(`A6 bytecode budget (precompile face ${JSON.stringify(PYC_FACE_REGIONS)}): ${facePyc} .pyc for ${facePy} .py = ${pct(verdict.ratio)} (limit ${pct(PYC_MIN_RATIO)})`);
+  const faceRegions = Object.fromEntries(PYC_FACE_REGIONS.map((r) => [r, pycByRegion[r]]).filter(([, v]) => v));
+  const weak = regionsBelowRatio(faceRegions);
   if (weak.length > 0) {
     // Advisory, not a failure: the gate is whole-tree, and a whole-tree ratio
     // has a blind spot proportional to a region's size — a SMALL target losing
@@ -1396,6 +2012,32 @@ if (!dialect.hasTrampolines) {
     fail(`payload bytecode budget failed: ${verdict.reason}.\n` +
       `  The .pyc files are either missing or were written OUTSIDE the payload. Check the build environment for PYTHONPYCACHEPREFIX (it redirects compileall's output and still exits 0 — problems W25) and check the "precompiled bytecode for <label>" lines above for a target that was skipped.\n` +
       `  Do NOT ship: the installed tree recompiles on first run, a multi-minute startup regression.`);
+  }
+}
+
+// [D3 P3-1] A6 frozen face: when a frozen onedir ships, its integrity
+// manifest must exist AND cover it — this is the gate-side twin of the
+// 5.5c self-check (the same file, asserted from the gate's side so a
+// 5.5c regression cannot ship an onedir without its manifest).
+{
+  const frozenJwExe = join(jwPayload, "frozen", frozenLauncher("sd-jw"));
+  const manifestPath = join(out, "frozen-manifest.json");
+  if (existsSync(frozenJwExe)) {
+    if (!existsSync(manifestPath)) {
+      fail(`A6: frozen sd-jw exe shipped but ${relative(out, manifestPath)} is missing (5.5c snapshot step failed)`);
+    }
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    const covered = manifest.onedirs ?? {};
+    for (const key of ["jw", "services"]) {
+      const onedir = key === "jw"
+        ? join(jwPayload, "frozen", "sd-jw", "sd-jw")
+        : join(out, "envs-template", "frozen", "sd-services", "sd-services");
+      if (!existsSync(onedir)) continue;
+      if (!covered[key] || covered[key].fileCount < 50) {
+        fail(`A6: frozen onedir '${key}' shipped with no/too-thin manifest coverage (${covered[key]?.fileCount ?? 0} entries; a real onedir is hundreds+)`);
+      }
+    }
+    say(`A6 frozen integrity: manifest covers ${manifest.files.length} entries (${Object.keys(covered).join(", ")})`);
   }
 }
 
@@ -1427,6 +2069,7 @@ const manifest = {
   // dimension for version.json consumers (a darwin shell must never boot a
   // win32 payload, and the requiredFiles manifest differs per platform).
   platform: assemblePlatform,
+  agentBackend,
   piecesMB: pieces,
   micromambaSha256: createHash("sha256").update(mmBuf).digest("hex"),
   // #897 §2 first half: record the precompiled set so bootstrap can verify the

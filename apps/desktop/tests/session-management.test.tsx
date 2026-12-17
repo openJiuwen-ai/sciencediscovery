@@ -77,6 +77,10 @@ test("the delete action is the only one drawn as destructive", () => {
   const markup = render([{ project: project("p1", "催化剂"), session: session("s1", "铁基催化剂筛选") }]);
   const destructive = markup.match(/session-management-button is-destructive/g) ?? [];
   assert.equal(destructive.length, 1, "exactly one row action is destructive");
+  // The destructive action is an icon: its word lives in the accessible name,
+  // not in painted text (review F1).
+  assert.match(markup, new RegExp(`<button[^>]*aria-label="${t.remove}"[^>]*>`), "the control is named");
+  assert.ok(!markup.includes(`>${t.remove}<`), "the control paints no text");
 });
 
 test("the directory offers 会话管理 as a page of its own", () => {

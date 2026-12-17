@@ -94,6 +94,7 @@ function versionSource(version: SkillVersionSummary, t: SkillFileTranslate): str
     case "local-import": return t("skillExplorer.source.localImport");
     case "manual": return t("skillExplorer.source.humanEdit");
     case "session-distill": return t("skillExplorer.source.sessionDistill");
+    case "skill-hub": return t("skillExplorer.source.skillMarketplace", { version: provenance.skillHub?.version ?? "" });
     default: return version.kind === "agent-proposal" ? t("skillExplorer.source.agentProposal") : t("skillExplorer.source.legacy");
   }
 }

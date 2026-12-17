@@ -139,3 +139,16 @@ test("a page render reads reachability without waiting for the machine", async (
   assert.equal(target.reachability?.state, "checking");
   assert.equal(target.runnerStatus?.state, "disconnected");
 });
+
+test("environment authorization forwards the boolean and rejects other bodies", async () => {
+  const calls: unknown[][] = [];
+  const runner = {
+    setExternalEnvironmentAuthorization: async (...args: unknown[]) => { calls.push(args); return { id: "env" }; },
+  } as unknown as RunnerClient;
+  await manageRunnerEnvironment(runner, {} as SessionStore, "environments/env/authorization", "PUT", { authorized: true });
+  assert.deepEqual(calls, [["env", true]]);
+  await assert.rejects(
+    manageRunnerEnvironment(runner, {} as SessionStore, "environments/env/authorization", "PUT", { authorized: "yes" }),
+    /authorized must be a boolean/u,
+  );
+});

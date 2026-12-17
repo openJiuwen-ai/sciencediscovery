@@ -29,6 +29,9 @@ export const FEEDBACK_KINDS: readonly FeedbackKind[] = ["bug", "idea", "other"];
 export const FEEDBACK_MIN_BODY = 10;
 export const FEEDBACK_MAX_BODY = 2000;
 export const FEEDBACK_MAX_TITLE = 120;
+/** The local history keeps a short copy of the description, not the whole body:
+ *  it lives in `localStorage` beside up to 50 other records (#1752). */
+export const FEEDBACK_MAX_EXCERPT = 200;
 export const FEEDBACK_MAX_DIAGNOSTICS = 4000;
 
 /**
@@ -89,6 +92,103 @@ export function generateReceipt(randomBytes: RandomBytes = cryptoRandomBytes): s
 
 export function isValidReceipt(value: string): boolean {
   return RECEIPT_PATTERN.test(value);
+}
+
+// ---------------------------------------------------------------------------
+// Processing status. The relay owns the mapping from tracker labels to these
+// values; both clients only render what it returns.
+// ---------------------------------------------------------------------------
+
+export const FEEDBACK_STATUS_PATH = "/api/feedback/status";
+/** A status read is one GitHub round trip behind the Worker, so it needs less
+ *  headroom than a submission with screenshots. */
+export const FEEDBACK_STATUS_TIMEOUT_MS = 15_000;
+export const FEEDBACK_STATUS_MAX_RESULT = 500;
+
+/**
+ * PENDING CONTRACT (feedback bot not wired yet): marker texts, the author
+ * allowlist and the 20 KB note cap below are placeholders. Keep them here so
+ * the bot integration changes one file, not the Worker and both clients.
+ */
+export const FEEDBACK_PUBLIC_NOTE_MARKER = "<!-- sd-feedback:public-note -->";
+export const FEEDBACK_MAIN_ISSUE_MARKER = "<!-- sd-feedback:main-issue -->";
+export const FEEDBACK_PUBLIC_NOTE_MAX_BYTES = 20 * 1024;
+export const FEEDBACK_PUBLIC_NOTES_LIMIT = 100;
+export const FEEDBACK_PUBLIC_NOTES_MAX_BYTES = 256 * 1024;
+
+/** Removes every internal marker from reporter-controlled text, so only the
+ *  Worker/sync job can write a block the status route will read. */
+export function stripFeedbackMarkers(text: string): string {
+  return text.replace(/<!--\s*sd-feedback:[^>]*-->/giu, "");
+}
+export const FEEDBACK_MAIN_ISSUE_PATTERN = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/;
+
+export interface FeedbackPublicNote {
+  id: string;
+  body: string;
+  createdAt: string;
+}
+
+export const FEEDBACK_STATUSES = ["received", "in-progress", "resolved", "declined", "closed"] as const;
+export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
+
+export interface FeedbackStatusResponse {
+  receipt: string;
+  status: FeedbackStatus;
+  /** Maintainer-approved text from the tracker; never the report body. */
+  result?: string;
+  /** PENDING CONTRACT: comments the bot/maintainers marked as public. Absent
+   *  means the read failed; an empty array means there are none right now. */
+  notes?: FeedbackPublicNote[];
+  /** PENDING CONTRACT: the byte budget stopped the list before it was complete. */
+  notesTruncated?: boolean;
+  /** PENDING CONTRACT: the public main-repo issue the user can open themselves. */
+  issueUrl?: string;
+  updatedAt: string;
+}
+
+export function isFeedbackStatus(value: unknown): value is FeedbackStatus {
+  return typeof value === "string" && (FEEDBACK_STATUSES as readonly string[]).includes(value);
+}
+
+/** Validates the wire response before a client stores or renders it. */
+export function parseFeedbackStatus(value: unknown): FeedbackStatusResponse | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Partial<FeedbackStatusResponse>;
+  if (typeof record.receipt !== "string" || !isValidReceipt(record.receipt)) return undefined;
+  if (!isFeedbackStatus(record.status)) return undefined;
+  if (typeof record.updatedAt !== "string" || Number.isNaN(Date.parse(record.updatedAt))) return undefined;
+  if (record.result !== undefined) {
+    if (typeof record.result !== "string" || record.result.length > FEEDBACK_STATUS_MAX_RESULT) return undefined;
+  }
+  const parsed: FeedbackStatusResponse = {
+    receipt: record.receipt,
+    status: record.status,
+    updatedAt: record.updatedAt,
+  };
+  if (record.result) parsed.result = record.result;
+  if (record.notes !== undefined) {
+    if (!Array.isArray(record.notes) || record.notes.length > FEEDBACK_PUBLIC_NOTES_LIMIT) return undefined;
+    const notes: FeedbackPublicNote[] = [];
+    for (const note of record.notes) {
+      if (typeof note !== "object" || note === null) return undefined;
+      const item = note as Partial<FeedbackPublicNote>;
+      if (typeof item.id !== "string" || item.id.length === 0) return undefined;
+      if (typeof item.body !== "string" || new TextEncoder().encode(item.body).length > FEEDBACK_PUBLIC_NOTE_MAX_BYTES) return undefined;
+      if (typeof item.createdAt !== "string" || Number.isNaN(Date.parse(item.createdAt))) return undefined;
+      notes.push({ id: item.id, body: item.body, createdAt: item.createdAt });
+    }
+    parsed.notes = notes;
+  }
+  if (record.notesTruncated !== undefined) {
+    if (typeof record.notesTruncated !== "boolean") return undefined;
+    if (record.notesTruncated) parsed.notesTruncated = true;
+  }
+  if (record.issueUrl !== undefined) {
+    if (typeof record.issueUrl !== "string" || !FEEDBACK_MAIN_ISSUE_PATTERN.test(record.issueUrl)) return undefined;
+    parsed.issueUrl = record.issueUrl;
+  }
+  return parsed;
 }
 
 // ---------------------------------------------------------------------------
@@ -215,6 +315,42 @@ export function deriveFeedbackTitle(body: string): string {
   return redactFeedbackText(firstLine).replace(/\s+/g, " ").trim().slice(0, FEEDBACK_MAX_TITLE);
 }
 
+/**
+ * The description as one paragraph for the local history row. Redaction runs
+ * before the slice because the result is written to `localStorage`; the cap
+ * includes the ellipsis so a stored excerpt never exceeds `max`.
+ */
+export function deriveFeedbackExcerpt(body: string, max: number = FEEDBACK_MAX_EXCERPT): string {
+  const flattened = redactFeedbackText(body).replace(/\s+/g, " ").trim();
+  if (flattened.length <= max) return flattened;
+  return `${flattened.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
+/**
+ * The excerpt with a derived title removed from its front. The title is the
+ * first non-empty line, so the flattened description normally begins with it;
+ * showing both would repeat the same sentence on the history row (#1752).
+ */
+export function deriveFeedbackExcerptAfterTitle(
+  body: string,
+  title: string,
+  max: number = FEEDBACK_MAX_EXCERPT,
+): string {
+  const flattened = redactFeedbackText(body).replace(/\s+/g, " ").trim();
+  const boundary = flattened.charAt(title.length);
+  // The derived title may be the first line truncated at the title cap, so the
+  // character after it is still inside that line. Strip in that case too; the
+  // boundary rule exists for a seeded title the body merely starts with.
+  const derivedTitle = deriveFeedbackTitle(flattened);
+  const startsWithTitle = title.length > 0
+    && flattened.startsWith(title)
+    && (title === derivedTitle || boundary === "" || /^[\s:：·,，.。;；\-]$/u.test(boundary));
+  const rest = startsWithTitle ? flattened.slice(title.length) : flattened;
+  const cleaned = rest.replace(/^[\s:：·,，.。;；\-]+/u, "").trim();
+  if (cleaned.length <= max) return cleaned;
+  return `${cleaned.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
 export interface BuildFeedbackOptions {
   kind: FeedbackKind;
   title: string;
@@ -251,12 +387,92 @@ export function buildFeedbackPayload(options: BuildFeedbackOptions): FeedbackSub
 
 export interface FeedbackFieldError { field: string; reason: string }
 
+/** PENDING CONTRACT: the follow-up marker is also what the bot will key on. */
+export const FEEDBACK_FOLLOW_UP_PATH = "/api/feedback/follow-up";
+export const FEEDBACK_FOLLOW_UP_MARKER = "<!-- sd-feedback:user-reply -->";
+export const FEEDBACK_FOLLOW_UP_MIN_BODY = 1;
+
+export interface FeedbackFollowUpSubmission {
+  v: 1;
+  receipt: string;
+  installId: string;
+  body: string;
+  meta?: FeedbackMeta;
+  images?: FeedbackImage[];
+  clientTs: string;
+}
+
 function isString(value: unknown): value is string {
   return typeof value === "string";
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
+}
+
+/** Screenshots are validated like every other JSON field: shape first, then
+ *  type, then size. Decoding to check the real byte count (rather than the
+ *  Base64 length) keeps the limit identical to what the client compressed to. */
+function validateFeedbackImages(value: unknown): FeedbackFieldError[] {
+  const errors: FeedbackFieldError[] = [];
+  if (value === undefined) return errors;
+  if (!Array.isArray(value)) {
+    errors.push({ field: "images", reason: "expected array" });
+  } else if (value.length > FEEDBACK_MAX_IMAGES) {
+    errors.push({ field: "images", reason: `max ${FEEDBACK_MAX_IMAGES}` });
+  } else {
+    for (let index = 0; index < value.length; index += 1) {
+      const field = `images[${index}]`;
+      const image = asRecord(value[index]);
+      if (!image) {
+        errors.push({ field, reason: "expected object" });
+        continue;
+      }
+      if (!isString(image.name) || image.name.length === 0 || image.name.length > FEEDBACK_MAX_IMAGE_NAME) {
+        errors.push({ field: `${field}.name`, reason: `1..${FEEDBACK_MAX_IMAGE_NAME}` });
+      }
+      if (!isString(image.mime) || !FEEDBACK_IMAGE_MIME_TYPES.includes(image.mime as FeedbackImageMime)) {
+        errors.push({ field: `${field}.mime`, reason: FEEDBACK_IMAGE_MIME_TYPES.join("|") });
+      }
+      if (!isString(image.data)) {
+        errors.push({ field: `${field}.data`, reason: "expected base64 string" });
+        continue;
+      }
+      const bytes = base64DecodedBytes(image.data);
+      if (bytes === undefined) {
+        errors.push({ field: `${field}.data`, reason: "invalid base64" });
+      } else if (bytes > FEEDBACK_MAX_IMAGE_BYTES) {
+        errors.push({ field: `${field}.data`, reason: `max ${FEEDBACK_MAX_IMAGE_BYTES} bytes` });
+      }
+    }
+  }
+  return errors;
+}
+
+export function validateFeedbackFollowUp(input: FeedbackFollowUpSubmission): FeedbackFieldError[] {
+  const errors: FeedbackFieldError[] = [];
+  const raw = asRecord(input) ?? {};
+  if (!isString(raw.receipt) || !isValidReceipt(raw.receipt)) errors.push({ field: "receipt", reason: "expected FB-XXXX-XXXX" });
+  if (!isString(raw.installId) || raw.installId.length === 0 || raw.installId.length > 64) {
+    errors.push({ field: "installId", reason: "1..64" });
+  }
+  if (!isString(raw.body) || raw.body.trim().length < FEEDBACK_FOLLOW_UP_MIN_BODY || raw.body.length > FEEDBACK_MAX_BODY) {
+    errors.push({ field: "body", reason: `1..${FEEDBACK_MAX_BODY}` });
+  }
+  if (raw.meta !== undefined) {
+    const meta = asRecord(raw.meta);
+    if (!meta) {
+      errors.push({ field: "meta", reason: "expected object" });
+    } else {
+      for (const field of ["installId", "version", "os", "locale"] as const) {
+        if (meta[field] !== undefined && !isString(meta[field])) {
+          errors.push({ field: `meta.${field}`, reason: "expected string" });
+        }
+      }
+    }
+  }
+  errors.push(...validateFeedbackImages(raw.images));
+  return errors;
 }
 
 export function validateFeedbackSubmission(input: FeedbackSubmission): FeedbackFieldError[] {
@@ -287,42 +503,7 @@ export function validateFeedbackSubmission(input: FeedbackSubmission): FeedbackF
     }
   }
 
-  // Screenshots are validated like every other JSON field: shape first, then
-  // type, then size. Decoding to check the real byte count (rather than the
-  // Base64 length) keeps the limit identical to what the client compressed to.
-  if (raw.images !== undefined) {
-    const images = raw.images;
-    if (!Array.isArray(images)) {
-      errors.push({ field: "images", reason: "expected array" });
-    } else if (images.length > FEEDBACK_MAX_IMAGES) {
-      errors.push({ field: "images", reason: `max ${FEEDBACK_MAX_IMAGES}` });
-    } else {
-      for (let index = 0; index < images.length; index += 1) {
-        const field = `images[${index}]`;
-        const image = asRecord(images[index]);
-        if (!image) {
-          errors.push({ field, reason: "expected object" });
-          continue;
-        }
-        if (!isString(image.name) || image.name.length === 0 || image.name.length > FEEDBACK_MAX_IMAGE_NAME) {
-          errors.push({ field: `${field}.name`, reason: `1..${FEEDBACK_MAX_IMAGE_NAME}` });
-        }
-        if (!isString(image.mime) || !FEEDBACK_IMAGE_MIME_TYPES.includes(image.mime as FeedbackImageMime)) {
-          errors.push({ field: `${field}.mime`, reason: FEEDBACK_IMAGE_MIME_TYPES.join("|") });
-        }
-        if (!isString(image.data)) {
-          errors.push({ field: `${field}.data`, reason: "expected base64 string" });
-          continue;
-        }
-        const bytes = base64DecodedBytes(image.data);
-        if (bytes === undefined) {
-          errors.push({ field: `${field}.data`, reason: "invalid base64" });
-        } else if (bytes > FEEDBACK_MAX_IMAGE_BYTES) {
-          errors.push({ field: `${field}.data`, reason: `max ${FEEDBACK_MAX_IMAGE_BYTES} bytes` });
-        }
-      }
-    }
-  }
+  errors.push(...validateFeedbackImages(raw.images));
 
   if (raw.meta !== undefined) {
     const meta = asRecord(raw.meta);

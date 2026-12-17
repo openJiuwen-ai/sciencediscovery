@@ -26,15 +26,26 @@ import { DatabaseSync } from "node:sqlite";
 import { AgentNotifications } from "../agent-notifications.js";
 import { ShellExecutions } from "../shell-executions.js";
 
-import type { NpuJob, PermissionEpoch, RunnerExecutionCapability } from "@sciencediscovery/schema";
+import type { NpuJob, PermissionEpoch, RunnerExecutionCapability, RunnerBlockedResult } from "@sciencediscovery/schema";
 import { NO_SANDBOX_NETWORK_ACCESS } from "@sciencediscovery/schema";
 import { VersionStore } from "@sciencediscovery/cas";
 import { ProvenanceRecorder } from "@sciencediscovery/provenance";
 import type { RunnerClient } from "@sciencediscovery/executor";
 import { SessionStore } from "../store.js";
+import { RunnerUnavailableError } from "@sciencediscovery/workspace";
 import type { AgentPermissionRuntime, PrivilegeRequest } from "@sciencediscovery/governance";
 import { ExecutionBlocks } from "@sciencediscovery/governance";
 import { createWorkspaceExecutionBindings } from "./workspace-bindings.js";
+import { createNativeAgent, setModelTurnStreamerForTest } from "../native-agent/index.js";
+
+async function pendingRunnerBlock(queue: ExecutionBlocks, sessionId: string) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const block = queue.list(sessionId)[0];
+    if (block) return block;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.fail("The framework did not open a Runner recovery card");
+}
 
 for (const scenario of [
   { name: "missing shell utilities", sandbox: "none", ready: false, reason: "dependency-unavailable",
@@ -129,7 +140,70 @@ for (const scenario of [
     assert.doesNotMatch(result.suggestions.join(" "), /Managed Bash is/);
   });
 
+  test("sandboxKindFor reads each Runner's capability once, forgets a failure and ends with the run", async t => {
+    const queue = new ExecutionBlocks();
+    t.after(() => queue.close());
+    const capability = (sandbox: RunnerExecutionCapability["sandbox"]): RunnerExecutionCapability => ({
+      instanceId: "runner", checkedAt: new Date().toISOString(), dependencyAvailable: true, sandboxUsable: true,
+      sandbox, ready: true, reason: "ready",
+    });
+    const localProbes: { refresh: boolean; signal?: AbortSignal }[] = [];
+    let remoteReachable = false;
+    const options = {
+      agentId: "main", executionId: "run", sessionId: "s", workspaceRoot: "/workspace", permissionScopeLabel: "test",
+      permission: {} as AgentPermissionRuntime,
+      provenanceRecorder: {} as ProvenanceRecorder,
+      store: { executionBlocks: queue, assertSessionWritable() {}, assertSessionAllowsRunner() {} } as unknown as SessionStore,
+    };
+    const bindings = createWorkspaceExecutionBindings({
+      ...options,
+      runnerClient: {
+        executionCapability: async (refresh = false, signal?: AbortSignal) => {
+          localProbes.push({ refresh, ...(signal ? { signal } : {}) });
+          return capability("seatbelt");
+        },
+      } as RunnerClient,
+      remoteTargets: [{ runnerId: "remote", hostAlias: "Lab", workspaceKey: "remote-workspace",
+        runnerClient: () => ({ executionCapability: async () => {
+          if (!remoteReachable) throw new Error("Disconnected");
+          return capability("bubblewrap");
+        } } as RunnerClient) }],
+    });
+    assert.ok(bindings.sandboxKindFor);
+    // The answer only changes when the machine is replaced, so one read serves the run.
+    assert.equal(await bindings.sandboxKindFor(), "seatbelt");
+    assert.equal(await bindings.sandboxKindFor("local"), "seatbelt");
+    assert.equal(localProbes.length, 1);
+    assert.equal(localProbes[0]?.refresh, false, "a forced refresh would run the sandbox checks again");
+    assert.equal(await bindings.sandboxKindFor("remote"), undefined, "a Runner that cannot be asked has no answer");
+    remoteReachable = true;
+    assert.equal(await bindings.sandboxKindFor("remote"), "bubblewrap", "a failure is not remembered");
+    assert.equal(await bindings.sandboxKindFor("other"), undefined, "a Runner the Session may not use is not asked");
+
+    // A Runner that has not answered when the run stops is abandoned, not waited for.
+    let asked: AbortSignal | undefined;
+    const silent = createWorkspaceExecutionBindings({
+      ...options,
+      runnerClient: {
+        executionCapability: (_refresh = false, signal?: AbortSignal) => new Promise<RunnerExecutionCapability>((_resolve, reject) => {
+          asked = signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+      } as unknown as RunnerClient,
+    });
+    assert.ok(silent.sandboxKindFor);
+    const controller = new AbortController();
+    const answer = silent.sandboxKindFor("local", controller.signal);
+    for (let attempt = 0; attempt < 50 && asked === undefined; attempt++) await new Promise(resolve => setImmediate(resolve));
+    assert.ok(asked, "the probe receives a signal");
+    controller.abort(new Error("run stopped"));
+    const settled = await Promise.race([answer, new Promise<string>(resolve => setTimeout(() => resolve("still waiting"), 2_000))]);
+    assert.equal(settled, undefined, "a stopped run does not wait for the Runner");
+  });
+
   test("a Shell refusal on a sandboxed Runner reports the sandbox, not a Shell gap", async t => {
+    const dataDir = await mkdtemp(resolve(tmpdir(), "sandbox-recovery-"));
+    t.after(() => rm(dataDir, { force: true, recursive: true }));
     // `readyFor.shell` is false here because the sandbox is unusable, and an
     // absent `shell` field must not be described as a dead managed Shell
     // (#1118 review 1).
@@ -142,11 +216,12 @@ for (const scenario of [
       detail: "bubblewrap cannot create a user namespace here",
     };
     const bindings = createWorkspaceExecutionBindings({
+      runnerRecovery: "ask",
       agentId: "main", executionId: "run", sessionId: "s", workspaceRoot: "/workspace", permissionScopeLabel: "test",
       runnerClient: { executionCapability: async () => capability } as RunnerClient,
       permission: { requirePrivilege: async () => ({ outcome: "allowed" }) } as unknown as AgentPermissionRuntime,
       provenanceRecorder: {} as ProvenanceRecorder,
-      store: { executionBlocks: queue, assertSessionWritable() {}, assertSessionAllowsRunner() {} } as unknown as SessionStore,
+      store: { dataDir, executionBlocks: queue, assertSessionWritable() {}, assertSessionAllowsRunner() {}, effectiveRunnerIds: () => ["local"] } as unknown as SessionStore,
     });
     const shell = await bindings.runnerReadiness!.check("local");
     assert.deepEqual(shell.readyFor, { python: false, shell: false });
@@ -157,14 +232,41 @@ for (const scenario of [
     // decides a Shell refusal's reason. Drive the Shell route as well: this is
     // the answer a model gets from `run_shell` on the same capability (#1118
     // review 2, F1).
-    await assert.rejects(bindings.executeShell!("echo hi", "ephemeral"), (error: Error) => {
+    const failed = assert.rejects(bindings.executeShell!("echo hi", "ephemeral"), (error: Error) => {
       const refusal = (error as unknown as { result: { runner: { reason: string } } }).result;
       assert.equal(error.name, "RunnerUnavailableError");
       assert.match(refusal.runner.reason, /bubblewrap cannot create a user namespace here/);
       assert.doesNotMatch(refusal.runner.reason, /managed Shell environment is unavailable/i);
       return true;
     });
+    const block = await pendingRunnerBlock(queue, "s");
+    queue.decide("s", block.id, { action: "cancel" });
+    await failed;
   });
+for (const runnerRecovery of [undefined, "fail"] as const) {
+  test(`Runner recovery ${runnerRecovery ?? "default"} returns immediately without a card or dispatch`, async t => {
+    const queue = new ExecutionBlocks(); t.after(() => queue.close());
+    let waits = 0, dispatched = 0;
+    const bindings = createWorkspaceExecutionBindings({
+      runnerRecovery, agentId: "main", executionId: "run", sessionId: "s", workspaceRoot: "/workspace", permissionScopeLabel: "test",
+      runnerClient: { executionCapability: async () => ({ ready: false, reason: "sandbox-unusable" }) } as RunnerClient,
+      beginExternalWait: () => { waits++; return () => { waits--; }; },
+      permission: { requirePrivilege: async () => undefined } as unknown as AgentPermissionRuntime,
+      provenanceRecorder: { executePython: async () => { dispatched++; } } as unknown as ProvenanceRecorder,
+      store: { executionBlocks: queue, assertSessionWritable() {}, assertSessionAllowsRunner() {} } as unknown as SessionStore,
+    });
+    await assert.rejects(bindings.executePython!("print('test')"), (error: unknown) => {
+      assert.ok(error instanceof RunnerUnavailableError);
+      assert.equal(error.result.recovery, undefined);
+      assert.equal(error.result.dispatched, false);
+      assert.match(error.result.instruction, /explain the blocker and finish/);
+      return true;
+    });
+    assert.equal(waits, 0); assert.equal(dispatched, 0);
+    assert.deepEqual(queue.list("s"), []);
+  });
+}
+
 for (const action of ["retry", "cancel", "switch"] as const) {
   test(`execution readiness ${action} is pre-dispatch and releases the external wait`, async t => {
     const dataDir = await mkdtemp(resolve(tmpdir(), "binding-readiness-"));
@@ -176,6 +278,7 @@ for (const action of ["retry", "cancel", "switch"] as const) {
       refreshes.push(refresh); return { ready: repaired, reason: "sandbox-unusable" };
     } } as RunnerClient;
     const bindings = createWorkspaceExecutionBindings({
+      runnerRecovery: "ask",
       agentId: "main", executionId: "run", sessionId: "session", workspaceRoot: dataDir, permissionScopeLabel: "test",
       runnerClient,
       remoteTargets: [{ runnerId: "remote", hostAlias: "Lab", workspaceKey: "remote-workspace",
@@ -187,33 +290,36 @@ for (const action of ["retry", "cancel", "switch"] as const) {
       permission: { requirePrivilege: async () => undefined, getEpoch: () => ({ id: "epoch" }) } as unknown as AgentPermissionRuntime,
       provenanceRecorder: { executePython: async () => { dispatched++; return { exitCode: 0 }; } } as unknown as ProvenanceRecorder,
     });
-    let operationId = "";
-    await assert.rejects(bindings.executePython("print('run once')"), (error: Error) => {
-      const result = JSON.parse(error.message);
-      assert.equal(result.code, "RUNNER_UNAVAILABLE"); assert.equal(result.dispatched, false);
-      assert.match(result.instruction, /call wait_for_runner\(operation_id\)/);
-      assert.match(result.instruction, /text saying.*does not create a pending operation/);
-      assert.match(result.instruction, /does not repair, install, switch machines or execute code/);
-      assert.match(result.instruction, /explain the blocker and finish/);
-      operationId = result.operationId; return true;
-    });
-    assert.equal(waits, 0); assert.deepEqual(queue.list("session"), []);
+    let result: RunnerBlockedResult | undefined;
+    let settled = false;
+    const failed = assert.rejects(bindings.executePython("print('run once')"), (error: unknown) => {
+      assert.ok(error instanceof RunnerUnavailableError);
+      result = error.result;
+      assert.equal(result.code, "RUNNER_UNAVAILABLE");
+      assert.equal(result.dispatched, false);
+      assert.match(result.instruction, /framework paused/);
+      return true;
+    }).then(() => { settled = true; });
+    const block = await pendingRunnerBlock(queue, "session");
+    assert.ok(block.operationId);
+    assert.equal(settled, false, "the failed tool cannot return to the model before the user decides");
     assert.equal(dispatched, 0);
+    assert.equal(waits, 1);
     await assert.rejects(bindings.runnerReadiness!.wait("foreign-operation"), /Unknown/);
-    const pending = bindings.runnerReadiness!.wait(operationId);
-    for (let attempt = 0; attempt < 50 && !queue.list("session").length; attempt++) await new Promise(resolve => setImmediate(resolve));
-    const block = queue.list("session")[0]; assert.ok(block);
-    assert.equal(dispatched, 0); assert.equal(waits, 1);
+    await assert.rejects(bindings.runnerReadiness!.wait(block.operationId), /already waiting/);
     repaired = true;
     queue.decide("session", block.id, action === "switch" ? { action, runnerId: "remote" } : { action });
-    const result = await pending as { action: string; dispatched: boolean };
-    assert.equal(result.action, action); assert.equal(result.dispatched, false);
+    await failed;
+    assert.ok(result);
+    assert.equal(result.recovery?.action, action);
+    assert.equal(result.recovery?.dispatched, false);
     assert.equal(dispatched, 0, "a decision never replays the failed execution");
-    await assert.rejects(bindings.runnerReadiness!.wait(operationId), /Unknown/);
+    await assert.rejects(bindings.runnerReadiness!.wait(block.operationId), /Unknown/);
     if (action === "retry") {
       assert.deepEqual(refreshes, [false, true]);
       await bindings.executePython("print('a NEW call')"); assert.equal(dispatched, 1);
     }
+    if (action === "switch") assert.equal(result.recovery?.runner?.runnerId, "remote");
     assert.equal(waits, 0); assert.deepEqual(queue.list("session"), []);
   });
 }
@@ -226,6 +332,7 @@ async function shellPrecheckBindings(t: TestContext, capability: () => Record<st
   const pythonDispatches: Array<Record<string, unknown>> = [];
   const runnerClient = { executionCapability: async () => capability() } as unknown as RunnerClient;
   const bindings = createWorkspaceExecutionBindings({
+      runnerRecovery: "ask",
     agentId: "main", executionId: "run", sessionId: "session", workspaceRoot: root, permissionScopeLabel: "test",
     runnerClient,
     permission: { getEpoch: () => ({ id: "epoch" }), requirePrivilege: async () => undefined } as unknown as AgentPermissionRuntime,
@@ -241,37 +348,72 @@ async function shellPrecheckBindings(t: TestContext, capability: () => Record<st
       effectiveRunnerIds: () => ["local"], npuDeviceSelection: () => [], resolveSandboxEgressProxy: () => undefined,
     } as unknown as SessionStore,
   });
-  return { bindings, queue, shellDispatches, pythonDispatches };
+  return { bindings, queue, shellDispatches, pythonDispatches, root };
 }
 
-test("an explicitly unavailable managed Shell blocks run_shell before any execution record exists", async t => {
+test("an explicitly unavailable managed Shell automatically waits before any execution record exists", async t => {
   const unavailableReason = "Managed Bash is missing required utilities: head";
   const f = await shellPrecheckBindings(t, () => ({ ready: true, reason: "ready",
     shell: { available: false, name: "bash", utilities: [], unavailableReason } }));
-  let operationId = "";
-  await assert.rejects(f.bindings.executeShell!("echo hi", "ephemeral"), (error: Error) => {
-    const result = JSON.parse(error.message);
-    operationId = result.operationId;
-    assert.equal(result.code, "RUNNER_UNAVAILABLE");
-    assert.equal(result.dispatched, false);
-    assert.equal(result.runner.ready, false);
-    assert.equal(result.runner.reason, unavailableReason);
-    assert.match(result.instruction, /no Shell execution record was created/);
-    assert.match(result.instruction, /independent Python execution channel is unaffected/);
-    assert.match(result.instruction, /python -c through run_shell still requires Bash/);
+  let settled = false;
+  const failed = assert.rejects(f.bindings.executeShell!("echo hi", "ephemeral"), (error: unknown) => {
+    assert.ok(error instanceof RunnerUnavailableError);
+    assert.equal(error.result.code, "RUNNER_UNAVAILABLE");
+    assert.equal(error.result.runner.ready, false);
+    assert.equal(error.result.runner.reason, unavailableReason);
+    assert.match(error.result.instruction, /no Shell execution record was created/);
+    assert.match(error.result.instruction, /independent Python execution channel is unaffected/);
+    assert.equal(error.result.recovery?.action, "cancel");
     return true;
+  }).then(() => { settled = true; });
+  const first = await pendingRunnerBlock(f.queue, "session");
+  assert.equal(first.reason, unavailableReason);
+  assert.equal(settled, false);
+  assert.equal(f.shellDispatches.length, 0);
+  f.queue.decide("session", first.id, { action: "retry" });
+  const second = await pendingRunnerBlock(f.queue, "session");
+  assert.equal(second.operationId, first.operationId);
+  assert.notEqual(second.id, first.id);
+  assert.equal(settled, false, "an unsuccessful recheck stays blocked without asking the model to wait again");
+  assert.equal(f.shellDispatches.length, 0);
+  f.queue.decide("session", second.id, { action: "cancel" });
+  await failed;
+  assert.equal(f.shellDispatches.length, 0);
+});
+
+test("the model cannot finish an unavailable execution before the framework receives a user decision", async t => {
+  const f = await shellPrecheckBindings(t, () => ({ ready: false, reason: "dependency-unavailable" }));
+  let modelCalls = 0;
+  const restore = setModelTurnStreamerForTest(async (_endpoint, _prompt, history) => {
+    modelCalls++;
+    if (modelCalls === 1) {
+      const toolCall = { id: "blocked-shell", name: "run_shell", args: { command: "echo science" } };
+      return { assistantMessage: { role: "assistant", content: "", tool_calls: [{
+        id: toolCall.id, type: "function", function: { name: toolCall.name, arguments: JSON.stringify(toolCall.args) },
+      }] }, toolCalls: [toolCall] };
+    }
+    assert.equal(modelCalls, 2);
+    assert.match(JSON.stringify(history), /RUNNER_UNAVAILABLE/);
+    assert.match(JSON.stringify(history), /cancel/);
+    return { assistantMessage: { role: "assistant", content: "The operation was cancelled." }, toolCalls: [] };
   });
-  assert.equal(f.shellDispatches.length, 0, "no Shell execution is recorded or dispatched");
-  // The failed call is a real blocked operation the Agent can discuss, not a
-  // throw with no continuation path.
-  const waiting = f.bindings.runnerReadiness!.wait(operationId);
-  for (let i = 0; i < 50 && !f.queue.list("session").length; i++) await new Promise(resolve => setImmediate(resolve));
-  const block = f.queue.list("session")[0]!;
-  assert.equal(block.reason, unavailableReason);
-  f.queue.decide("session", block.id, { action: "retry" });
-  const decided = await waiting as { dispatched: boolean; runner: { ready: boolean } };
-  assert.equal(decided.dispatched, false, "a failed recheck never executes the call");
-  assert.equal(decided.runner.ready, false);
+  t.after(restore);
+  const agent = createNativeAgent({
+    ...f.bindings, sessionId: "session", workspaceRoot: f.root, enabledConnectorIds: [],
+    config: { baseUrl: "http://model.test", dataDir: f.root, model: "stub" },
+  });
+  let completed = false;
+  const run = agent.execute("Run the calculation and explain any failure.").then(result => { completed = true; return result; });
+  const block = await pendingRunnerBlock(f.queue, "session");
+  assert.equal(modelCalls, 1, "the model is not asked to decide whether to wait");
+  assert.equal(completed, false);
+  assert.equal(f.shellDispatches.length, 0);
+  f.queue.decide("session", block.id, { action: "cancel" });
+  const result = await run;
+  assert.equal(modelCalls, 2);
+  assert.ok(result.finalMessages.some(message => message.role === "assistant"));
+  assert.equal(f.shellDispatches.length, 0);
+  assert.deepEqual(f.queue.list("session"), []);
 });
 
 test("a Shell gap never blocks Python execution on the same Runner", async t => {
@@ -295,12 +437,13 @@ for (const [label, capability] of [
   });
 }
 
-test("failed recheck returns to the Agent; a second explicit wait is cancellable and checks authorization", async t => {
+test("automatic recovery preserves subagent ownership, permission checks and run cancellation", async t => {
   const dataDir = await mkdtemp(resolve(tmpdir(), "runner-recheck-"));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
   const queue = new ExecutionBlocks(); t.after(() => queue.close());
   let allowed = true, waits = 0;
   const bindings = createWorkspaceExecutionBindings({
+      runnerRecovery: "ask",
     agentId: "subagent:one", executionId: "child-run", sessionId: "s", workspaceRoot: dataDir, permissionScopeLabel: "test",
     runnerClient: { executionCapability: async () => ({ ready: false, reason: "sandbox-unusable" }) } as RunnerClient,
     beginExternalWait: () => { waits++; return () => { waits--; }; },
@@ -310,46 +453,49 @@ test("failed recheck returns to the Agent; a second explicit wait is cancellable
       assertSessionAllowsRunner(_s: string, id: string) { if (!allowed || id !== "local") throw new Error("Runner not allowed"); },
     } as unknown as SessionStore,
   });
-  let operationId = "";
-  await assert.rejects(bindings.executePython("print('test')"), (error: Error) => { operationId = JSON.parse(error.message).operationId; return true; });
-  const first = bindings.runnerReadiness!.wait(operationId);
-  for (let i = 0; i < 50 && !queue.list("s").length; i++) await new Promise(resolve => setImmediate(resolve));
-  const block = queue.list("s")[0]!;
-  assert.equal(block.agentId, "subagent:one");
-  await assert.rejects(bindings.runnerReadiness!.wait(operationId), /already waiting/);
-  queue.decide("s", block.id, { action: "retry" });
-  const result = await first as { runner: { ready: boolean } };
-  assert.equal(result.runner.ready, false); assert.equal(waits, 0); assert.deepEqual(queue.list("s"), []);
-  allowed = false;
-  await assert.rejects(bindings.runnerReadiness!.wait(operationId), /not allowed/);
-  await assert.rejects(bindings.runnerReadiness!.check("local"), /not allowed/);
-  allowed = true;
   const controller = new AbortController();
-  const again = bindings.runnerReadiness!.wait(operationId, controller.signal);
-  const rejected = assert.rejects(again, /abort/i);
-  for (let i = 0; i < 50 && !queue.list("s").length; i++) await new Promise(resolve => setImmediate(resolve));
-  controller.abort(); await rejected;
+  const failed = assert.rejects(bindings.executePython("print('test')", controller.signal), /abort/i);
+  const first = await pendingRunnerBlock(queue, "s");
+  assert.equal(first.agentId, "subagent:one");
+  assert.ok(first.operationId);
+  await assert.rejects(bindings.runnerReadiness!.wait(first.operationId), /already waiting/);
+  queue.decide("s", first.id, { action: "retry" });
+  const second = await pendingRunnerBlock(queue, "s");
+  assert.equal(second.operationId, first.operationId);
+  assert.equal(waits, 1);
+  allowed = false;
+  await assert.rejects(bindings.runnerReadiness!.check("local"), /not allowed/);
+  controller.abort(); await failed;
   assert.equal(waits, 0); assert.deepEqual(queue.list("s"), []);
-  await assert.rejects(bindings.runnerReadiness!.wait(operationId), /Unknown/);
+  assert.throws(() => queue.decide("s", second.id, { action: "retry" }), /expired/);
+  allowed = true;
+  await assert.rejects(bindings.runnerReadiness!.wait(first.operationId), /Unknown/);
 });
 
-test("an offline remote returns a structured failure without touching the local Runner or opening a card", async () => {
-  const queue = new ExecutionBlocks();
+test("an offline remote returns a structured failure and opens a recovery card without touching the local Runner", async t => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "offline-recovery-"));
+  t.after(() => rm(dataDir, { force: true, recursive: true }));
+  const queue = new ExecutionBlocks(); t.after(() => queue.close());
   const bindings = createWorkspaceExecutionBindings({
+      runnerRecovery: "ask",
     agentId: "main", executionId: "run", sessionId: "s", workspaceRoot: "/workspace", permissionScopeLabel: "test",
     runnerClient: new Proxy({} as RunnerClient, { get() { throw new Error("must not probe local Runner"); } }),
     remoteTargets: [{ runnerId: "lab", hostAlias: "Lab", workspaceKey: "s", runnerClient() { throw new Error("remote offline"); } }],
     permission: { requirePrivilege: async () => undefined } as unknown as AgentPermissionRuntime,
     provenanceRecorder: {} as ProvenanceRecorder,
-    store: { executionBlocks: queue, assertSessionWritable() {}, assertSessionAllowsRunner() {} } as unknown as SessionStore,
+    store: { dataDir, executionBlocks: queue, assertSessionWritable() {}, assertSessionAllowsRunner() {}, effectiveRunnerIds: () => ["lab"] } as unknown as SessionStore,
   });
   const diagnostic = await bindings.runnerReadiness!.check("lab");
   assert.equal(diagnostic.connected, false); assert.match(diagnostic.reason, /remote offline/);
-  await assert.rejects(bindings.executePython("print('remote')", undefined, "tool-remote", "lab"), (error: Error) => {
+  const failed = assert.rejects(bindings.executePython("print('remote')", undefined, "tool-remote", "lab"), (error: Error) => {
     const result = JSON.parse(error.message);
     assert.equal(result.dispatched, false); assert.equal(result.runner.runnerId, "lab");
     return true;
   });
+  const block = await pendingRunnerBlock(queue, "s");
+  assert.equal(block.runnerId, "lab");
+  queue.decide("s", block.id, { action: "cancel" });
+  await failed;
   assert.deepEqual(queue.list("s"), []);
 });
 
@@ -649,19 +795,24 @@ test("main and child execution bindings route by Runner ID and record isolated w
 
 test("main and child scientific environment operations use the selected Runner and recheck authorization", async () => {
   const calls: Array<{ method: string; args: unknown[] }> = [];
+  const descriptions: Array<{ name?: string; operation?: string }> = [];
   let allowed = true;
   let revokeOnApproval = false;
   let approvals = 0;
   const remote = Object.fromEntries(["createEnvironment", "deleteEnvironment", "installEnvironment", "uninstallEnvironment",
     "listEnvironments", "getEnvironmentSetup", "setupScientificEnvironments"].map((method) => [method, async (...args: unknown[]) => {
     calls.push({ method, args });
-    return method === "listEnvironments" ? [] : {};
+    return method === "listEnvironments" ? [{ id: "task-test", name: "Remote Science" }] : {};
   }])) as unknown as RunnerClient;
   for (const agentId of ["main", "subagent:child"]) {
     const workspaceKey = agentId === "main" ? "project/session" : "project/session/agents/child";
     const binding = createWorkspaceExecutionBindings({
       agentId, executionId: "test", sessionId: "session", permissionScopeLabel: "test", workspaceRoot: "/local/workspace",
-      permission: { requirePrivilege: async () => { approvals++; if (revokeOnApproval) allowed = false; } } as unknown as AgentPermissionRuntime,
+      permission: { requirePrivilege: async (input: { description?: { name?: string; operation?: string } }) => {
+        approvals++;
+        if (input.description) descriptions.push(input.description);
+        if (revokeOnApproval) allowed = false;
+      } } as unknown as AgentPermissionRuntime,
       store: { assertSessionWritable() {}, assertSessionAllowsRunner() {}, getEnvironmentSourceSettings: () => ({ condaSource: "upstream", pipSource: "upstream" }),
         replaceScientificEnvironmentCatalog: async () => { throw new Error("remote catalog must not replace local catalog"); },
       } as unknown as SessionStore,
@@ -679,20 +830,142 @@ test("main and child scientific environment operations use the selected Runner a
     }]);
     await binding.uninstall("task-test", { packages: ["numpy"] }, undefined, "runner-1");
     await binding.delete("task-test", undefined, "runner-1");
+    const remoteMutations = descriptions.filter(item => ["delete", "install", "uninstall"].includes(item.operation ?? ""));
+    assert.ok(remoteMutations.length >= 3);
+    assert.ok(remoteMutations.every(item => item.name === "Remote Science"), JSON.stringify(remoteMutations));
     const beforeStatus = approvals;
     await binding.setup!(false, undefined, "runner-1");
     assert.equal(approvals, beforeStatus);
     await binding.setup!(true, undefined, "runner-1");
     assert.equal(approvals, beforeStatus + 1);
     await assert.rejects(binding.create({ name: "no", language: "r" }, undefined, "not-allowed"), /may not run/);
-    const beforeRevocation = calls.length;
+    // Reading the catalog to name the environment in the approval description
+    // is allowed before approval; mutations are not.
+    const mutations = () => calls.filter(item => item.method !== "listEnvironments").length;
+    const beforeRevocation = mutations();
     revokeOnApproval = true;
     await assert.rejects(binding.delete("task-test", undefined, "runner-1"), /revoked/);
-    assert.equal(calls.length, beforeRevocation);
+    assert.equal(mutations(), beforeRevocation);
     revokeOnApproval = false;
     allowed = true;
   }
-  assert.equal(calls.length, 14);
+  const counts = calls.reduce<Record<string, number>>((total, call) => {
+    total[call.method] = (total[call.method] ?? 0) + 1;
+    return total;
+  }, {});
+  assert.deepEqual(counts, {
+    // Two Sessions; each reads the catalog from list() and once per
+    // install/uninstall/delete before approval. The revoked delete still
+    // records that pre-approval read, then throws before deleteEnvironment.
+    createEnvironment: 2,
+    deleteEnvironment: 2,
+    getEnvironmentSetup: 2,
+    installEnvironment: 2,
+    listEnvironments: 10,
+    setupScientificEnvironments: 2,
+    uninstallEnvironment: 2,
+  });
+});
+
+test("a local Runner revoked during approval does not mutate the environment", async () => {
+  let allowed = true;
+  const installs: unknown[] = [];
+  const bindings = createWorkspaceExecutionBindings({
+    agentId: "main",
+    executionId: "run-1",
+    permission: {
+      getEpoch: () => ({ id: "epoch-1" }),
+      requirePrivilege: async () => { allowed = false; },
+    } as unknown as AgentPermissionRuntime,
+    permissionScopeLabel: "in test",
+    provenanceRecorder: {} as ProvenanceRecorder,
+    runnerClient: {
+      installEnvironment: async (...args: unknown[]) => { installs.push(args); return {} as never; },
+      listEnvironments: async () => [{ id: "env", name: "Env" }],
+    } as unknown as RunnerClient,
+    scientificEnvironments: [],
+    sessionId: "session-1",
+    store: {
+      assertSessionAllowsRunner() { if (!allowed) throw new Error("runner revoked"); },
+      assertSessionWritable() {},
+      getEnvironmentSourceSettings: () => ({ condaSource: "tsinghua", pipSource: "ustc" }),
+      listEnvironments: () => [{ id: "env", name: "Env" }],
+      replaceScientificEnvironmentCatalog: async () => undefined,
+    } as unknown as SessionStore,
+    workspaceRoot: "/workspace",
+  });
+
+  await assert.rejects(
+    bindings.environmentManagement!.install("env", { manager: "pip", packages: ["six"] }, undefined, "local"),
+    /runner revoked/,
+  );
+  assert.equal(installs.length, 0);
+});
+
+test("an unresponsive remote catalog does not hold the approval card", async () => {
+  const summaries: string[] = [];
+  const installs: unknown[] = [];
+  const remote = {
+    installEnvironment: async (...args: unknown[]) => { installs.push(args); return {} as never; },
+    listEnvironments: () => new Promise<never>(() => undefined),
+  } as unknown as RunnerClient;
+  const bindings = createWorkspaceExecutionBindings({
+    agentId: "main",
+    executionId: "run-1",
+    permission: {
+      getEpoch: () => ({ id: "epoch-1" }),
+      requirePrivilege: async (input: { summary: string }) => { summaries.push(input.summary); },
+    } as unknown as AgentPermissionRuntime,
+    permissionScopeLabel: "in test",
+    provenanceRecorder: {} as ProvenanceRecorder,
+    remoteTargets: [{ hostAlias: "remote", runnerId: "runner-1", runnerClient: () => remote, workspaceKey: "wk" }],
+    runnerClient: new Proxy({} as RunnerClient, { get() { throw new Error("must not call local Runner"); } }),
+    scientificEnvironments: [],
+    sessionId: "session-1",
+    store: {
+      assertSessionAllowsRunner() {}, assertSessionWritable() {},
+      getEnvironmentSourceSettings: () => ({ condaSource: "tsinghua", pipSource: "ustc" }),
+      replaceScientificEnvironmentCatalog: async () => undefined,
+    } as unknown as SessionStore,
+    workspaceRoot: "/workspace",
+  });
+
+  await bindings.environmentManagement!.install("env", { manager: "pip", packages: ["six"] }, undefined, "runner-1");
+  assert.equal(summaries.length, 1);
+  assert.equal(installs.length, 1);
+});
+
+test("a disconnected remote Runner still raises the approval card", async () => {
+  const summaries: string[] = [];
+  const bindings = createWorkspaceExecutionBindings({
+    agentId: "main",
+    executionId: "run-1",
+    permission: {
+      getEpoch: () => ({ id: "epoch-1" }),
+      requirePrivilege: async (input: { summary: string }) => { summaries.push(input.summary); },
+    } as unknown as AgentPermissionRuntime,
+    permissionScopeLabel: "in test",
+    provenanceRecorder: {} as ProvenanceRecorder,
+    remoteTargets: [{
+      hostAlias: "remote", runnerId: "runner-1", workspaceKey: "wk",
+      runnerClient: () => { throw new Error("Remote runner is not connected"); },
+    }],
+    runnerClient: new Proxy({} as RunnerClient, { get() { throw new Error("must not call local Runner"); } }),
+    scientificEnvironments: [],
+    sessionId: "session-1",
+    store: {
+      assertSessionAllowsRunner() {}, assertSessionWritable() {},
+      getEnvironmentSourceSettings: () => ({ condaSource: "tsinghua", pipSource: "ustc" }),
+      replaceScientificEnvironmentCatalog: async () => undefined,
+    } as unknown as SessionStore,
+    workspaceRoot: "/workspace",
+  });
+
+  await assert.rejects(
+    bindings.environmentManagement!.install("env", { manager: "pip", packages: ["six"] }, undefined, "runner-1"),
+    /not connected/,
+  );
+  assert.equal(summaries.length, 1);
 });
 
 test("scientific executions forward the current outbound route and omit it for no-network epochs", async () => {
@@ -741,6 +1014,7 @@ test("scientific executions forward the current outbound route and omit it for n
 
 test("environment install forwards the trusted workspace only from the Agent binding", async () => {
   const installInputs: unknown[] = [];
+  const permissionDescriptions: unknown[] = [];
   const permissionSummaries: string[] = [];
   const revision = {
     channels: ["https://pypi.org/simple"], createdAt: new Date().toISOString(), environmentId: "task-python",
@@ -753,7 +1027,10 @@ test("environment install forwards the trusted workspace only from the Agent bin
     executionId: "run-1",
     permission: {
       getEpoch: () => ({ id: "epoch-1" }),
-      requirePrivilege: async (input: { summary: string }) => { permissionSummaries.push(input.summary); },
+      requirePrivilege: async (input: { description?: unknown; summary: string }) => {
+        permissionDescriptions.push(input.description);
+        permissionSummaries.push(input.summary);
+      },
     } as unknown as AgentPermissionRuntime,
     permissionScopeLabel: "in test",
     provenanceRecorder: { cas: { verify: async () => true } } as unknown as ProvenanceRecorder,
@@ -767,6 +1044,7 @@ test("environment install forwards the trusted workspace only from the Agent bin
     store: {
       assertSessionWritable() {}, assertSessionAllowsRunner() {},
       getEnvironmentSourceSettings: () => ({ condaSource: "tsinghua", pipSource: "ustc" }),
+      listEnvironments: () => [{ id: "task-python", name: "Task Python" }],
       replaceScientificEnvironmentCatalog: async () => undefined,
     } as unknown as SessionStore,
     workspaceRoot: "/data/projects/session-1",
@@ -799,6 +1077,10 @@ test("environment install forwards the trusted workspace only from the Agent bin
   assert.deepEqual(permissionSummaries, [
     "Install pip packages in named environment task-python",
     "Install pip packages in named environment task-python",
+  ]);
+  assert.deepEqual(permissionDescriptions, [
+    { environmentId: "task-python", kind: "environment", manager: "pip", name: "Task Python", operation: "install" },
+    { environmentId: "task-python", kind: "environment", manager: "pip", name: "Task Python", operation: "install" },
   ]);
 });
 
@@ -1096,7 +1378,7 @@ test("NPU broker bindings omit observeNpuJob when the broker is disabled", () =>
   assert.equal(bindings.npuBroker, undefined);
 });
 
-async function directBindingFixture(t: TestContext, machine = "local", initiallyReady = false) {
+async function directBindingFixture(t: TestContext, machine = "local", initiallyReady = false, pinnedExternal = false, defaultExternal = false, managedExternal = false) {
   const root = await mkdtemp(resolve(tmpdir(), "direct-binding-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   let allowed = true, connected = true, active = true, unknown = false, revoked = false, selected = true, ready = initiallyReady;
@@ -1124,6 +1406,16 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
     // fixture measures, so they answer "no cards, no egress proxy".
     npuDeviceSelection: () => [],
     resolveSandboxEgressProxy: () => undefined,
+    getSessionSettings: () => ({
+      effective: managedExternal
+        ? { externalEnvironmentId: null }
+        : pinnedExternal ? { externalEnvironmentId: "external-1" } : {},
+      overrides: {}, sources: {},
+    }),
+    getDefaultExternalEnvironmentId: () => defaultExternal ? "external-1" : undefined,
+    listEnvironments: () => pinnedExternal || defaultExternal
+      ? [{ currentRevisionId: "external-rev-1", id: "external-1", kind: "external", status: "ready" }]
+      : [],
     notifications: { markRead() {} },
     shellExecutions: { list: () => unknown ? [{ runnerId: machine, state: "unknown" }] : [],
       start: async (_owner: unknown, identity: Record<string, unknown>, _runner: unknown, record: (id: string) => Promise<unknown>) => {
@@ -1141,9 +1433,13 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
   } } as unknown as AgentPermissionRuntime;
   const make = (agentId = "main", executionId = "run") => createWorkspaceExecutionBindings({
     rootRunId: "run", agentId, executionId, sessionId: "session", workspaceRoot: root,
+    scientificEnvironments: [],
     store, runnerClient: machine === "local" ? runnerClient : {} as RunnerClient,
     remoteTargets: machine === "local" ? [] : [{ runnerId: machine, hostAlias: "remote alias", runnerClient: () => runnerClient, get workspaceKey() { return workspaceKey; } }],
-    permission, permissionScopeLabel: "test", provenanceRecorder: { executeShell: async (input: Record<string, unknown>) => { dispatches.push(input); } } as unknown as ProvenanceRecorder,
+    permission, permissionScopeLabel: "test", provenanceRecorder: {
+      executeScientific: async (input: Record<string, unknown>) => { dispatches.push(input); },
+      executeShell: async (input: Record<string, unknown>) => { dispatches.push(input); },
+    } as unknown as ProvenanceRecorder,
   });
   const binding = make();
   let operationId = "";
@@ -1162,6 +1458,30 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
     remove: () => { selected = false; }, recover: () => { ready = true; }, changeWorkspace: () => { workspaceKey = "other/main"; },
     changeTarget: () => { target = "replacement"; }, changeAccount: () => { account = "other"; } };
 }
+
+test("a Session-pinned external environment only applies on the Runner that owns it", async t => {
+  const local = await directBindingFixture(t, "local", true, true);
+  await local.binding.executeScientific!("python", "print('local')", undefined, "ephemeral");
+  assert.equal(local.dispatches.at(-1)?.environmentRevisionId, "external-rev-1",
+    "the local Runner resolves the Session's external environment");
+
+  const remote = await directBindingFixture(t, "remote", true, true);
+  await remote.binding.executeScientific!("python", "print('remote')", undefined, "ephemeral", undefined, undefined, "remote");
+  assert.equal(remote.dispatches.at(-1)?.environmentRevisionId, undefined,
+    "a remote Runner must not receive a local external revision id");
+});
+
+test("the global environment default applies when the Session inherits, and managed suppresses it", async t => {
+  const inherited = await directBindingFixture(t, "local", true, false, true);
+  await inherited.binding.executeScientific!("python", "print('global')", "model-revision", "ephemeral");
+  assert.equal(inherited.dispatches.at(-1)?.environmentRevisionId, "external-rev-1",
+    "an inherited Session resolves the global external default");
+
+  const managed = await directBindingFixture(t, "local", true, false, false, true);
+  await managed.binding.executeScientific!("python", "print('managed')", "model-revision", "ephemeral");
+  assert.equal(managed.dispatches.at(-1)?.environmentRevisionId, undefined,
+    "an explicit managed choice suppresses the model's environment");
+});
 
 test("shell and direct-host approvals carry the structured description a client composes", async t => {
   const root = await mkdtemp(resolve(tmpdir(), "permission-description-"));
@@ -1200,6 +1520,8 @@ test("shell and direct-host approvals carry the structured description a client 
 
   const shell = requests.find((request) => request.action === "code");
   assert.equal(shell?.description?.kind, "shell", "a shell approval sends fields, not only an English sentence");
+  assert.equal(shell?.description?.kind === "shell" ? shell.description.command : undefined, "printf hello",
+    "the approval policy needs the command; the fixed workspace-code resource does not carry it");
   assert.equal(shell?.summary, "Run a shell script in the Session workspace", "the canonical English sentence is still sent");
   const direct = requests.find((request) => request.action === "direct_code");
   // The direct-host warning is several consequences long; a client that can
@@ -1207,9 +1529,12 @@ test("shell and direct-host approvals carry the structured description a client 
   // it needs instead: the runner, target, account, workspace, cwd and command.
   if (direct?.description?.kind !== "direct-host") throw new Error("Expected a direct-host description");
   assert.deepEqual(direct.description, {
-    account: "user:1000:1000", command: "printf hello", cwd: "", kind: "direct-host",
+    account: "user:1000:1000", command: "printf hello", cwd: ".", kind: "direct-host",
     runnerId: "local", target: "machine:instance", workspaceRoot: root,
   });
+  // The prose and the structured field show the same root form, so a caller
+  // that retries with what it read cannot be refused (#1696).
+  assert.match(direct.summary ?? "", /workspace .*cwd \.\. No sandbox/);
 });
 
 /**
@@ -1219,10 +1544,10 @@ test("shell and direct-host approvals carry the structured description a client 
  * recorder is the only thing that "runs": it reports the host as denied until
  * the one-use token adds it.
  */
-async function networkReuseFixture(t: TestContext) {
+async function networkReuseFixture(t: TestContext, options: { denial?: boolean } = {}) {
   const root = await mkdtemp(resolve(tmpdir(), "network-reuse-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  let runActive = true, revoked = false, denyNetwork = false, alwaysAllow = false, managedExecutions = 0;
+  let runActive = true, revoked = false, denyNetwork = false, alwaysAllow = false, managedExecutions = 0, staleEnvironment = false;
   const epoch = { id: "epoch", networkPolicy: "none", networkAccess: NO_SANDBOX_NETWORK_ACCESS } as PermissionEpoch;
   const cards: Array<{ action: string; resource: string; summary: string }> = [];
   const dispatched: Array<{ code: string; cwd: string; networkPolicy: string; allowedDomains: string[] }> = [];
@@ -1238,6 +1563,12 @@ async function networkReuseFixture(t: TestContext) {
     getSessionRun: async () => ({ status: runActive ? "running" : "completed" }),
     getPermissionGrant: () => ({ state: revoked ? "revoked" : "active" }),
     npuDeviceSelection: () => [],
+    getSessionSettings: () => ({ effective: { externalEnvironmentId: "external-1" }, overrides: {}, sources: {} }),
+    getDefaultExternalEnvironmentId: () => undefined,
+    listEnvironments: () => [{
+      currentRevisionId: "external-rev-1", id: "external-1", kind: "external",
+      status: staleEnvironment ? "failed" : "ready",
+    }],
     notifications: { markRead() {} },
     resolveSandboxEgressProxy: () => undefined,
     workspaceIdentity: () => ({ id: "workspace" }),
@@ -1277,7 +1608,7 @@ async function networkReuseFixture(t: TestContext) {
       const policy = (input.permissionEpoch as { networkPolicy: string }).networkPolicy;
       dispatched.push({ code: String(input.code), cwd: String(input.cwd ?? ""), networkPolicy: policy,
         allowedDomains: [...access.allowedDomains] });
-      const denied = !access.allowedDomains.includes("example.com:443");
+      const denied = (options.denial ?? true) && !access.allowedDomains.includes("example.com:443");
       return { createdFiles: [], exitCode: denied ? 1 : 0, networkDeniedHosts: denied ? ["example.com:443"] : [],
         stderr: denied ? "CONNECT tunnel failed" : "", stdout: denied ? "" : "HTTP 200" };
     },
@@ -1298,7 +1629,8 @@ async function networkReuseFixture(t: TestContext) {
     options: { token?: string; cwd?: string; machine?: string } = {}) => binding.shellExecutions!.start(code, environment(options),
     undefined, undefined, options.machine ?? "local");
   return { make, run, runManaged, cards, dispatched, epoch, setAlwaysAllow: (value: boolean) => { alwaysAllow = value; },
-    revoke: () => { revoked = true; }, denyNetwork: () => { denyNetwork = true; } };
+    revoke: () => { revoked = true; }, denyNetwork: () => { denyNetwork = true; },
+    staleEnvironment: (value: boolean) => { staleEnvironment = value; } };
 }
 
 const blockedCommand = "curl -sS -m 8 https://example.com/";
@@ -1312,6 +1644,20 @@ async function blockedToken(f: Awaited<ReturnType<typeof networkReuseFixture>>, 
   f.cards.length = 0;
   return token!.authorizationId!;
 }
+
+test("a stale environment does not spend the one-use network ticket", async t => {
+  const f = await networkReuseFixture(t);
+  const binding = f.make();
+  const token = await blockedToken(f, binding);
+  f.staleEnvironment(true);
+  await assert.rejects(() => f.run(binding, blockedCommand, { cwd: "retrieval", token }),
+    /missing or not ready/u);
+  f.cards.length = 0;
+  f.staleEnvironment(false);
+  const retried = await f.run(binding, blockedCommand, { cwd: "retrieval", token });
+  assert.equal(f.cards.length, 0, "the ticket survived the failed lookup");
+  assert.equal(retried.exitCode, 0);
+});
 
 test("a token re-run of the same command, cwd and Runner reuses the shell approval", async t => {
   const f = await networkReuseFixture(t);
@@ -1381,6 +1727,75 @@ test("a changed cwd re-asks shell approval instead of reusing it", async t => {
   assert.deepEqual(f.cards.map((card) => card.action), ["code"], "the same command in another cwd must be reviewed again");
   assert.equal(second.exitCode, 0);
   assert.equal(f.dispatched[1]!.cwd, "elsewhere");
+});
+
+test("a token is spent at the same boundary whichever route started the shell", async t => {
+  const f = await networkReuseFixture(t);
+  const binding = f.make();
+  // The direction only a shared registry can produce: a ticket ISSUED by the
+  // ephemeral route has to be accepted by the managed route (review F1). A
+  // refusal assertion cannot tell "spent here" from "foreign to this route",
+  // because both answer with the same message.
+  const token = await blockedToken(f, binding);
+  const managed = await f.runManaged(binding, blockedCommand, { cwd: "retrieval", token });
+  assert.equal((managed.result as { exitCode?: number }).exitCode, 0,
+    "the managed route must spend a ticket issued by the ephemeral route");
+  assert.deepEqual(f.cards.map(card => card.action), []);
+
+  // The reverse: a ticket issued by the managed route is spent there, and the
+  // ephemeral route then refuses it before dispatching anything.
+  const first = await f.runManaged(binding, blockedCommand, { cwd: "retrieval" });
+  const other = (first.result as { networkPermission?: { authorizationId?: string } }).networkPermission?.authorizationId;
+  assert.ok(other);
+  f.cards.length = 0;
+  const again = await f.runManaged(binding, blockedCommand, { cwd: "retrieval", token: other });
+  assert.equal((again.result as { exitCode?: number }).exitCode, 0);
+  const before = f.dispatched.length;
+  await assert.rejects(f.run(binding, blockedCommand, { cwd: "retrieval", token: other }), /Unknown, consumed or foreign/);
+  assert.equal(f.dispatched.length, before, "a consumed ticket must not start an execution on the other route");
+  assert.equal(f.cards.length, 0);
+});
+
+test("two outstanding tickets are never guessed: only the named one widens the execution", async t => {
+  const f = await networkReuseFixture(t);
+  const binding = f.make();
+  // The binding's consent surface is optional in the type because not every
+  // Agent gets one; this fixture's binding does, which the assertions below rely on.
+  const consent = binding.sandboxNetwork;
+  assert.ok(consent, "this fixture's binding exposes sandbox network consent");
+  const alpha = await consent.request({ hosts: ["alpha.example.org"], purpose: "alpha retrieval" });
+  const beta = await consent.request({ hosts: ["beta.example.org"], purpose: "beta retrieval" });
+  assert.ok(alpha.authorizationId && beta.authorizationId);
+  assert.notEqual(alpha.authorizationId, beta.authorizationId);
+  f.cards.length = 0;
+
+  await f.run(binding, blockedCommand, { cwd: "retrieval", token: alpha.authorizationId });
+  const last = f.dispatched.at(-1)!;
+  assert.equal(last.networkPolicy, "domain-allowlist");
+  assert.ok(last.allowedDomains.includes("alpha.example.org"), `alpha host missing: ${JSON.stringify(last.allowedDomains)}`);
+  assert.equal(last.allowedDomains.includes("beta.example.org"), false,
+    "an unmentioned outstanding ticket must not be folded into the execution");
+
+  // Beta is still unused, so it can be spent on its own — and only then.
+  f.cards.length = 0;
+  await f.run(binding, blockedCommand, { cwd: "retrieval", token: beta.authorizationId });
+  assert.ok(f.dispatched.at(-1)!.allowedDomains.includes("beta.example.org"));
+});
+
+test("an offline command runs without a ticket and is given no network", async t => {
+  // A command that touches no network: the recorder reports nothing denied, so
+  // this test sees only what the shell path itself does.
+  const f = await networkReuseFixture(t, { denial: false });
+  const binding = f.make();
+  // This fixture's recorder reports its simulated denial for every command, so
+  // the command's own exit code says nothing here; what matters is that the
+  // execution starts with no consent card and no network at all.
+  const result = await f.run(binding, "printf offline", { cwd: "retrieval" });
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(f.cards.map(card => card.action), ["code"],
+    "an offline command asks for its own execution approval and never for network consent");
+  assert.equal(f.dispatched.at(-1)!.networkPolicy, "none");
+  assert.deepEqual(f.dispatched.at(-1)!.allowedDomains, []);
 });
 
 test("a consumed token is rejected before another shell card and never starts an execution", async t => {
@@ -1465,6 +1880,44 @@ test(`${machine}: direct approval never dispatches; a new confirmed submission c
   assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
   assert.equal(f.submissions(), 1);
   await assert.rejects(f.binding.directExecution!.start(consent), /consumed/);
+});
+
+test(`${machine}: the cwd on the approval card is the value a confirmed submission accepts`, async t => {
+  const f = await directBindingFixture(t, machine);
+  const consent = await f.consent();
+  const card = f.privilegeRequests.find((request) => request.action === "direct_code")!;
+  // The workspace root has one canonical form: what the card shows, what the
+  // structured description carries and what the ticket compares are all ".".
+  assert.equal(consent.cwd, ".");
+  assert.equal(card.description?.kind === "direct-host" ? card.description.cwd : undefined, ".");
+  assert.match(card.summary!, /cwd \.\. No sandbox/);
+  // Submitting the card's value is accepted, which the previous "" ticket refused.
+  await f.binding.directExecution!.start({ ...consent, cwd: "." });
+  assert.equal(f.submissions(), 1);
+});
+
+test(`${machine}: a different relative cwd is refused and the error names the approved value`, async t => {
+  const f = await directBindingFixture(t, machine);
+  const consent = await f.consent();
+  await assert.rejects(f.binding.directExecution!.start({ ...consent, cwd: "sub" }), (error: Error) => {
+    assert.match(error.message, /mismatched/);
+    assert.match(error.message, /cwd \(approved "\.", submitted "sub"; submit the approved value\)/);
+    return true;
+  });
+  assert.equal(f.submissions(), 0);
+  // A refused submission does not consume the approval: the right value still runs.
+  await f.binding.directExecution!.start(consent);
+  assert.equal(f.submissions(), 1);
+});
+
+test(`${machine}: missing and consumed approvals are reported apart`, async t => {
+  const f = await directBindingFixture(t, machine);
+  await assert.rejects(f.binding.directExecution!.start({ authorizationId: "never-issued", command: "printf hello", cwd: ".",
+    account: "user:1000:1000", target: "machine:instance" }), /Missing direct execution authorization/);
+  const consent = await f.consent();
+  await f.binding.directExecution!.start(consent);
+  await assert.rejects(f.binding.directExecution!.start(consent), /already consumed/);
+  assert.equal(f.submissions(), 1);
 });
 
 for (const failure of ["deny", "disconnect", "end", "uncertain"] as const) {

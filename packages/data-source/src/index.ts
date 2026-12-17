@@ -8,6 +8,7 @@ export * from "./resource-rate-limiter.js";
 export * from "./result-cache.js";
 export * from "./transport.js";
 export * from "./web/broker.js";
+export * from "./web/content-quality.js";
 export * from "./web/cache.js";
 export * from "./web/native/index.js";
 export * from "./web/workspace-tools.js";

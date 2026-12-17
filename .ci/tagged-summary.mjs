@@ -16,73 +16,18 @@
 /**
  * Report what a job's slices of the shared plan actually executed.
  *
- * A layer that stopped before its tests produces no summary at all, and a
- * Playwright run that skipped a journey still exits 0. Both used to reach the
- * run summary as a green check with a sentence about missing results, so this
- * reads the frozen plan's own accounting instead and fails on anything that is
- * not `planned == executed == passed` with nothing skipped.
+ * The gather/render step lives in `summary-report.mjs` so `pnpm ci:summary`
+ * prints exactly this table instead of maintaining a second reader.
  */
 
-import { appendFile, readdir, readFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { appendFile } from "node:fs/promises";
 
-const configuredRoot = process.env.CI_RESULTS_DIR?.trim() || ".ci-results";
-const resultsRoot = isAbsolute(configuredRoot) ? configuredRoot : resolve(process.cwd(), configuredRoot);
+import { collectPlanSummaries, renderSummaryMarkdown, resolveResultsRoot } from "./summary-report.mjs";
 
-let layers;
-try {
-  layers = (await readdir(resultsRoot, { withFileTypes: true }))
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort();
-} catch {
-  layers = [];
-}
+const resultsRoot = resolveResultsRoot(process.env.CI_RESULTS_DIR ?? ".ci-results");
+const { rows, problems, affectedSelection } = await collectPlanSummaries(resultsRoot);
+const report = renderSummaryMarkdown(rows, problems, affectedSelection);
 
-const rows = [];
-const problems = [];
-for (const layer of layers) {
-  // Under a layer entry point the plan's evidence sits beside that layer's own
-  // log, in `tagged/`; `pnpm test:shared --output` writes it directly. Read
-  // either, so the same command reports a local run and a CI one.
-  let summary;
-  for (const candidate of [join(resultsRoot, layer, "tagged", "summary.json"), join(resultsRoot, layer, "summary.json")]) {
-    try {
-      const parsed = JSON.parse(await readFile(candidate, "utf8"));
-      if (typeof parsed.planned === "number") { summary = parsed; break; }
-    } catch { /* the next candidate, or no plan for this layer at all */ }
-  }
-  if (!summary) continue;
-  rows.push({ layer, ...summary });
-  const { planned = 0, executed = 0, passed = 0, failed = 0, skipped = 0, blocked = 0, notRun = summary.not_run ?? 0, providerFaults = summary.provider_fault ?? 0 } = summary;
-  // A provider fault is the model gateway's outage, not the product's
-  // failure, and the table keeps it visible under its own count. It is not a
-  // pass either: a planned case that only faulted is unverified, so the layer
-  // cannot report green. A product failure in the same layer still fails it
-  // as a product failure.
-  if (summary.status !== "PASS" && summary.status !== "PROVIDER_FAULT") problems.push(`${layer}: status ${summary.status}`);
-  if (providerFaults > 0 || summary.status === "PROVIDER_FAULT") problems.push(`${layer}: ${providerFaults} provider fault(s) — an unverified case is not a pass`);
-  if (planned === 0) problems.push(`${layer}: selected no test`);
-  if (executed !== planned) problems.push(`${layer}: executed ${executed} of ${planned} planned`);
-  if (passed !== planned) problems.push(`${layer}: passed ${passed} of ${planned} planned`);
-  if (failed > 0) problems.push(`${layer}: ${failed} failed`);
-  if (skipped > 0) problems.push(`${layer}: ${skipped} skipped — a skip is not a pass`);
-  if (blocked > 0) problems.push(`${layer}: ${blocked} blocked — required environment or runner was unavailable`);
-  if (notRun > 0) problems.push(`${layer}: ${notRun} planned case(s) had no result`);
-}
-
-if (rows.length === 0) problems.push(`no frozen plan reported under ${resultsRoot}; the layer stopped before it collected its tests`);
-
-const lines = ["### Shared plan", "", "| slice | plan digest | planned | collected | executed | passed | passed after retry | failed | skipped | blocked | not run | provider faults |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"];
-for (const row of rows) {
-  lines.push(`| ${row.layer} | \`${String(row.planDigest).slice(0, 12)}\` | ${row.planned} | ${row.collected ?? row.planned} | ${row.executed} | ${row.passed} | ${row.recoveredAfterRetry ?? 0} | ${row.failed} | ${row.skipped} | ${row.blocked ?? 0} | ${row.notRun ?? row.not_run ?? 0} | ${row.providerFaults ?? row.provider_fault ?? 0} |`);
-}
-if (problems.length > 0) lines.push("", "Problems:", "", ...problems.map((problem) => `- ${problem}`));
-for (const row of rows) {
-  for (const problem of (row.problems ?? []).slice(0, 50)) lines.push(`- ${row.layer}: ${problem}`);
-}
-
-const report = `${lines.join("\n")}\n`;
 process.stdout.write(report);
 if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, report);
 process.exitCode = problems.length > 0 ? 1 : 0;

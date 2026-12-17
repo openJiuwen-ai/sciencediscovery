@@ -26,7 +26,7 @@ async function fixture(context: TestContext) {
   await store.replaceSessionSettings(session.id, { enabledConnectorIds: [] });
   const run = await store.createSessionRun({ sessionId: session.id, prompt: "Original task", settingsSnapshot: store.resolveRuntimeSettings(session.id).effective });
   await store.updateSessionRun(session.id, run.id, { status: "running" });
-  const framework = configurationFramework(store, { nativeExecutor: false, jiuwenLiveWait: true,
+  const framework = configurationFramework(store, { nativeExecutor: false, liveToolWait: true,
     connector: () => ({ name: "Offline connector", ready: true }),
     resume: async () => { throw new Error("Must not start another task"); } });
   const waits: Array<{ controller: AbortController; result: Promise<unknown> }> = [];

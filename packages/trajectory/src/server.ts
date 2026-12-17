@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { CasStore, RefStore, VersionStore, type AgentStateRef, type TrajectoryStep } from "@sciencediscovery/cas";
 import { isDeepStrictEqual } from "node:util";
-import { contextBlocks, eventKind, object, redact, type TrajectoryAgent, type TrajectoryDetail, type TrajectoryEntry, type TrajectoryIndex } from "./index.js";
+import { contextBlocks, eventKind, object, previewOf, redact, resultPreviewOf, usageOf, type TrajectoryAgent, type TrajectoryDetail, type TrajectoryEntry, type TrajectoryIndex } from "./index.js";
 import { readAgentJournal, type JournalEvent } from "./journal.js";
 
 export interface RecordedEvent { id: string; agentId: string; createdAt: string; runId: string; event: unknown; streamId?: string; sequence?: number }
@@ -11,9 +11,54 @@ export interface SessionTrajectorySource {
   /** Server-owned relocation of imported evidence; never used to discover source refs. */
   agentAliases?: Record<string, string>;
 }
-interface Assembly { capturedAt?: string; state: AgentStateRef; modelContext: AgentStateRef; turn: number }
+/** One recorded request in the order the Agent made it. */
+export interface TrajectoryRequestRef {
+  id: string;
+  agentId: string;
+  turn?: number;
+  /** The per-Agent trajectory id this request belongs to (`AgentStateSnapshot.trajectoryId`). */
+  runId?: string;
+  /** The Session Run this request executed, from the Agent revision's
+   *  `requestExecutionId`. Distinct from `runId`; absent when the record
+   *  predates the revision or an imported package does not carry it. */
+  requestExecutionId?: string;
+}
+/** The exact model input of one request, plus the compaction policy statistics it recorded. */
+export interface TrajectoryModelInput { input: unknown; config?: unknown; compaction?: unknown }
+interface Assembly { capturedAt?: string; state: AgentStateRef; modelContext: AgentStateRef; turn: number; trace?: unknown }
+/** What the index shows inline for a payload: its first line and reported usage. */
+type EntryMeta = { preview?: string; usage?: TrajectoryEntry["usage"] };
+/**
+ * A CAS digest addresses its content, so what was computed from a payload never
+ * changes. The cache lives for the process because the index is rebuilt on every
+ * poll while a Session runs: a per-build cache would re-read every reply payload
+ * on every poll. It is bounded because one server serves many Sessions; an
+ * evicted entry costs only a re-read.
+ */
+const entryMetaCache = new Map<string, EntryMeta>();
+const ENTRY_META_CACHE_LIMIT = 4096;
+function entryMetaKey(dataDir: string, digest: string): string {
+  return `${dataDir}\u0000${digest}`;
+}
+function cachedEntryMeta(dataDir: string, digest: string): EntryMeta | undefined {
+  return entryMetaCache.get(entryMetaKey(dataDir, digest));
+}
+function cacheEntryMeta(dataDir: string, digest: string, meta: EntryMeta): void {
+  if (entryMetaCache.size >= ENTRY_META_CACHE_LIMIT) {
+    const oldest = entryMetaCache.keys().next().value;
+    if (oldest !== undefined) entryMetaCache.delete(oldest);
+  }
+  entryMetaCache.set(entryMetaKey(dataDir, digest), meta);
+}
 function timestamp(value: unknown): string | null {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+}
+function compareKey(left: readonly number[], right: readonly number[]): number {
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index] ?? Number.POSITIVE_INFINITY, b = right[index] ?? Number.POSITIVE_INFINITY;
+    if (a !== b) return a < b ? -1 : 1;
+  }
+  return 0;
 }
 function toolRecord(value: unknown): { type: unknown; trace: Record<string, unknown> } {
   const event = object(value), step = object(event.step);
@@ -35,6 +80,38 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
   const journal: JournalEvent[] = [], journalRuns = new Set<string>(), coveredExecutions = new Set<string>();
   const unifiedRuns = new Set<string>();
   const contexts = new Map<string, { ref: AgentStateRef; assembly: Assembly; agentId: string; runId?: string; requestId?: string }>();
+  // Requests are ordered by trajectory publication, then turn, then attempt —
+  // not by discovery order, because attempt payloads are read after the steps.
+  const contextOrder = new Map<string, { key: [number, number, number]; insertion: number }>();
+  const trajectoryOrder = new Map<string, number>();
+  let insertion = 0;
+  const trajectoryIndex = (agentId: string, trajectoryId: string | undefined): number =>
+    trajectoryId === undefined ? Number.POSITIVE_INFINITY : trajectoryOrder.get(`${agentId}:${trajectoryId}`) ?? Number.POSITIVE_INFINITY;
+  /** Key a context by the request that recorded it; the earliest attempt wins. */
+  const noteContext = (ref: AgentStateRef, attempt?: { turn: number; index: number }) => {
+    const id = `context:${ref.digest}`, context = contexts.get(id);
+    if (context === undefined) return;
+    const turn = attempt?.turn ?? (Number.isFinite(context.assembly.turn) ? context.assembly.turn : Number.POSITIVE_INFINITY);
+    const key: [number, number, number] = [trajectoryIndex(context.agentId, context.runId), turn, attempt?.index ?? Number.POSITIVE_INFINITY];
+    const previous = contextOrder.get(id);
+    if (previous === undefined) contextOrder.set(id, { key, insertion: insertion++ });
+    else if (compareKey(key, previous.key) < 0) previous.key = key;
+  };
+  // The preview and usage live in record payloads the index does not otherwise
+  // read. Each distinct payload is read once per process (see `entryMetaCache`):
+  // the index is rebuilt on every poll while a Session runs, and a long Session
+  // holds hundreds of model replies.
+  /** Entry id to the digest of the payload its preview and usage come from. */
+  const entryPayloads = new Map<string, string>();
+  const rememberMeta = (ref: AgentStateRef, kind: string, eventType: string | undefined, value: unknown): void => {
+    if (cachedEntryMeta(dataDir, ref.digest) !== undefined) return;
+    const meta: EntryMeta = {};
+    const preview = previewOf(kind, eventType, value);
+    if (preview !== undefined) meta.preview = preview;
+    const usage = usageOf(value);
+    if (usage !== undefined) meta.usage = usage;
+    cacheEntryMeta(dataDir, ref.digest, meta);
+  };
   const legacyLinks = new Map<string, { contextId: string; args?: unknown }>();
   const responses = new Map<string, string>(), calls = new Map<string, { contextId: string; agentId: string } | null>();
   const rememberCall = (id: string, contextId: string, agentId: string) => {
@@ -159,8 +236,14 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
           && object(item.event).responseId === event.responseId);
         if (candidates.length && candidates.map(item => String(object(item.event).delta ?? "")).join("") === object(value).delta) continue;
       }
+      const segCall = object(event.call ?? event.trace ?? event.step);
+      const segCallId = typeof segCall.id === "string" ? segCall.id
+        : typeof event.toolCallId === "string" ? event.toolCallId : undefined;
+      const segResult = resultPreviewOf(String(event.type), value);
       add({ id: `segment:${ref.digest}:${first}`, agentId, streamId: `segment:${ref.digest}`, sequence: first, kind: eventKind(event), label: String(event.type),
         eventType: String(event.type), ...(typeof event.state === "string" ? { status: event.state } : {}),
+        ...(segCallId === undefined ? {} : { callId: segCallId }),
+        ...(segResult === undefined ? {} : { preview: segResult, resultPreview: segResult }),
         timestamp: timestamp(event.recordedAt), ...(endTime ? { endTime } : {}), ...(contextRef ? { contextId: `context:${contextRef.digest}` } : {}) }, async () => value);
     }
   };
@@ -170,6 +253,15 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
     const scopes = source.agents.map(agent => ({ agent, steps: refs.history(`agents/${encodeURIComponent(agent.id)}/head`),
       starts: refs.list(`agents/${encodeURIComponent(agent.id)}/trajectories/`) }));
     for (const { agent, steps, starts } of scopes) {
+      // Publication order, not name order: trajectory ids are random and an
+      // Agent's runs must stay in the order they were committed.
+      const orderedStarts = [...starts].sort((left, right) =>
+        (refs.publicationSequence(left.name) ?? 0) - (refs.publicationSequence(right.name) ?? 0)
+        || left.name.localeCompare(right.name));
+      orderedStarts.forEach((start, index) => {
+        trajectoryOrder.set(`${agent.id}:${decodeURIComponent(start.name.split("/").at(-1)!)}`, index);
+      });
+      let fallbackOrder = orderedStarts.length;
       const trajectories = new Set(starts.map(start => decodeURIComponent(start.name.split("/").at(-1)!)));
       for (const ref of steps) {
         signal.throwIfAborted();
@@ -177,14 +269,29 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
           const step = await record(ref, "TrajectoryStep") as TrajectoryStep;
           if (step.agentId !== agent.id) throw new Error("Step ownership mismatch");
           trajectories.add(step.trajectoryId);
+          if (!trajectoryOrder.has(`${agent.id}:${step.trajectoryId}`)) trajectoryOrder.set(`${agent.id}:${step.trajectoryId}`, fallbackOrder++);
           await addContext(agent.id, step.context);
+          noteContext(step.context);
           for (const segment of step.eventSegments) await addSegment(agent.id, segment.events);
           const contextId = `context:${step.context.digest}`;
           if (journalRuns.has(`${agent.id}:${step.trajectoryId}`)) continue;
           for (const [i, action] of step.actions.entries()) {
             const payload = object(await record(action)), call = object(payload.call);
             if (typeof call.id === "string") rememberCall(call.id, contextId, agent.id);
-            add({ id: `action:${ref.digest}:${i}`, agentId: agent.id, runId: step.trajectoryId, kind: i === 0 ? "output" : eventKind({ type: "tool", call }), ...(i === 0 ? { eventType: "model.completed" } : {}), label: `${i === 0 ? "Model result" : String(call.name ?? "Tool result")} · turn ${step.turn}`, timestamp: null, turn: step.turn, contextId }, async () => payload);
+            const kind = i === 0 ? "output" : eventKind({ type: "tool", call });
+            const eventType = i === 0 ? "model.completed" : undefined;
+            // The payload is read here anyway, so its preview and usage cost
+            // nothing extra; remember them by digest for the index pass.
+            // A reply is read from its recorded model turn (`result`); a tool
+            // call keeps its name and arguments beside the result, under `call`.
+            rememberMeta(action, kind, eventType, i === 0 ? payload.result : payload);
+            entryPayloads.set(`action:${ref.digest}:${i}`, action.digest);
+            const callId = typeof call.id === "string" ? call.id : undefined;
+            const resultPreview = kind === "tool" || kind === "mcp" ? resultPreviewOf("tool.completed", payload) : undefined;
+            add({ id: `action:${ref.digest}:${i}`, agentId: agent.id, runId: step.trajectoryId, kind, ...(i === 0 ? { eventType } : {}),
+              ...(callId === undefined ? {} : { callId }),
+              ...(resultPreview === undefined ? {} : { resultPreview }),
+              label: `${i === 0 ? "Model result" : String(call.name ?? "Tool result")} · turn ${step.turn}`, timestamp: null, turn: step.turn, contextId }, async () => payload);
           }
           add({ id: `after:${ref.digest}`, agentId: agent.id, runId: step.trajectoryId, kind: "state", label: `State after · turn ${step.turn}`, timestamp: null, turn: step.turn, contextId }, () => record(step.after, "AgentStateSnapshot"));
         } catch (error) {
@@ -199,9 +306,12 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
           catch { signal.throwIfAborted(); warnings.add(`Some event segments for ${agent.label} cannot be read.`); }
         }
         for (const attempt of refs.list(`attempts/${encodeURIComponent(trajectory)}/`)) {
-          for (const ref of refs.history(attempt.name)) {
-            try { await addContext(agent.id, ref); }
-            catch { signal.throwIfAborted(); warnings.add(`Some model attempts for ${agent.label} cannot be read.`); }
+          const turn = Number(attempt.name.split("/").at(-1));
+          for (const [index, ref] of refs.history(attempt.name).entries()) {
+            try {
+              await addContext(agent.id, ref);
+              noteContext(ref, { turn: Number.isFinite(turn) ? turn : Number.POSITIVE_INFINITY, index });
+            } catch { signal.throwIfAborted(); warnings.add(`Some model attempts for ${agent.label} cannot be read.`); }
           }
         }
       }
@@ -210,7 +320,7 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
   for (let i = 0; i < journal.length; i++) {
     const event = journal[i]!, contextId = event.contextRef ? `context:${event.contextRef.digest}` : undefined;
     if (event.contextRef) {
-      try { await addContext(event.agentId, event.contextRef); }
+      try { await addContext(event.agentId, event.contextRef); noteContext(event.contextRef); }
       catch { signal.throwIfAborted(); warnings.add("A journal context is missing or invalid; the event remains available."); }
     }
     const packets = [event];
@@ -253,7 +363,7 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
     const evidence = metadata.agentId === item.agentId ? metadata : {};
     const contextRef = evidence.contextRef as AgentStateRef | undefined;
     if (contextRef) {
-      try { await addContext(item.agentId, contextRef); linkedContexts.add(`context:${contextRef.digest}`); }
+      try { await addContext(item.agentId, contextRef); linkedContexts.add(`context:${contextRef.digest}`); noteContext(contextRef); }
       catch { signal.throwIfAborted(); warnings.add("A Run event context is missing or invalid; the event remains available."); }
     }
     // Chat projections of recorded model/tool events are not a second timeline.
@@ -300,9 +410,32 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
       });
       if (finish) endTime = timestamp(object(object(finish.event).evidence).recordedAt ?? finish.createdAt);
     }
-    add({ id, agentId: item.agentId, kind: eventKind({ ...event, type: eventType }),
+    const payloadRef = event.type === "agent.record" ? event.payloadRef as AgentStateRef | undefined : undefined;
+    // A model reply's usage is only in its payload. Read it for the index, once
+    // per payload; a reply whose payload cannot be read simply carries none.
+    if (payloadRef !== undefined && eventType === "model.completed") {
+      // The association is per build; only the payload read is per process.
+      entryPayloads.set(`event:${item.id}`, payloadRef.digest);
+      if (cachedEntryMeta(dataDir, payloadRef.digest) === undefined) {
+        try {
+          const saved = await store.readRecord(payloadRef);
+          rememberMeta(payloadRef, "output", "model.completed", saved.kind === "ModelAction" ? object(saved.value).result : saved.value);
+        } catch { signal.throwIfAborted(); cacheEntryMeta(dataDir, payloadRef.digest, {}); }
+      }
+    }
+    const eventCall = object(event.trace ?? event.call ?? event.step);
+    const eventCallId = typeof eventCall.id === "string" ? eventCall.id
+      : typeof event.toolCallId === "string" ? event.toolCallId
+        : typeof step.toolCallId === "string" ? step.toolCallId : undefined;
+    const toolKind = eventKind({ ...event, type: eventType });
+    const directPreview = toolKind === "tool" || toolKind === "mcp" ? previewOf(toolKind, eventType, payload) : undefined;
+    const resultPreview = resultPreviewOf(eventType, payload);
+    add({ id, agentId: item.agentId, kind: toolKind,
       eventType, ...(typeof event.state === "string" ? { status: event.state } : {}),
       ...(contextId ? { contextId } : {}),
+      ...(eventCallId === undefined || (toolKind !== "tool" && toolKind !== "mcp") ? {} : { callId: eventCallId }),
+      ...((resultPreview ?? directPreview) === undefined ? {} : { preview: (resultPreview ?? directPreview)! }),
+      ...(resultPreview === undefined ? {} : { resultPreview }),
       label: String(event.toolId ?? trace.name ?? trace.tool ?? step.toolName ?? step.kind ?? eventType), timestamp: timestamp(evidence.recordedAt ?? item.createdAt),
       ...(typeof evidence.turn === "number" ? { turn: evidence.turn } : {}),
       ...(typeof evidence.requestExecutionId === "string" ? { requestExecutionId: evidence.requestExecutionId } : {}),
@@ -313,6 +446,57 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
         if (saved.kind !== "AgentEventPayload" && !(event.name === "model.completed" && saved.kind === "ModelAction")) throw new Error("Unexpected event payload kind");
         return { ...object(saved.kind === "ModelAction" ? object(saved.value).result : saved.value), ...event, type: eventType };
       });
+  }
+  // Every recorded request, in the order its Agent made it. A request is a
+  // context snapshot; several entries and events can point at the same one.
+  const orderedIds = [...contexts.keys()].sort((left, right) => {
+    const a = contextOrder.get(left), b = contextOrder.get(right);
+    return compareKey(a?.key ?? [], b?.key ?? [])
+      || (a?.insertion ?? 0) - (b?.insertion ?? 0)
+      || left.localeCompare(right);
+  });
+  const requests: TrajectoryRequestRef[] = orderedIds.map((id) => {
+    const context = contexts.get(id)!;
+    return {
+      id, agentId: context.agentId,
+      ...(Number.isFinite(context.assembly.turn) ? { turn: context.assembly.turn } : {}),
+      ...(context.runId === undefined ? {} : { runId: context.runId }),
+      ...(context.requestId === undefined ? {} : { requestExecutionId: context.requestId }),
+    };
+  });
+  const inputs = new Map<string, Promise<TrajectoryModelInput | undefined>>();
+  /** The exact input sent for one request, redacted. What was recorded is returned as-is; nothing is inferred. */
+  const modelInput = (id: string): Promise<TrajectoryModelInput | undefined> => {
+    const cached = inputs.get(id);
+    if (cached !== undefined) return cached;
+    const pending = (async () => {
+      const context = contexts.get(id);
+      if (context === undefined) return undefined;
+      signal.throwIfAborted();
+      const snapshot = object(await record(context.assembly.modelContext, "ModelContextSnapshot"));
+      const trace = object(context.assembly.trace);
+      // Producers record the rendered context as `renderedContext`; older
+      // records used `rendered`. Accept both, as the system-prompt reader does.
+      const rendered = object(trace.renderedContext ?? trace.rendered);
+      const compaction = object(rendered.compaction);
+      return {
+        input: redact(snapshot.input),
+        ...(snapshot.config === undefined ? {} : { config: redact(snapshot.config) }),
+        ...(Object.keys(compaction).length === 0 ? {} : { compaction }),
+      };
+    })();
+    inputs.set(id, pending);
+    return pending;
+  };
+  // Attach what the payloads carried. An entry without a remembered payload
+  // keeps no preview or usage, and the client shows a dash for it. Committed
+  // step actions carry no event timestamp and live with the untimed records.
+  for (const entry of [...entries, ...historicalEntries]) {
+    if (entry.kind !== "output" && entry.kind !== "tool" && entry.kind !== "mcp" && entry.kind !== "thinking") continue;
+    const payloadDigest = entryPayloads.get(entry.id);
+    const meta = payloadDigest === undefined ? undefined : cachedEntryMeta(dataDir, payloadDigest);
+    if (meta?.preview !== undefined) entry.preview = meta.preview;
+    if (meta?.usage !== undefined && entry.eventType === "model.completed") entry.usage = meta.usage;
   }
   const ordered = orderEvents(entries);
   // Assign element by element: spreading `ordered` into `splice` passes one
@@ -401,7 +585,7 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
     }
     yield JSON.stringify({ type: "complete", entries: entries.length + history.length, capturedAt: index.capturedAt }) + "\n";
   }
-  return { index, detail, exportRecords };
+  return { index, detail, exportRecords, requests, modelInput };
 }
 
 /** Merge stream heads by wall time without reversing a producer's sequence. */

@@ -28,6 +28,8 @@ export type SpecialistCapabilityAccess = "all" | "specific";
 export type SpecialistRuntime = { kind: "native" } | { [K in ExternalSpecialistRuntimeKind]: { kind: K; model?: string; fallback?: boolean; execution?: "sandbox" | "direct"; timeoutSeconds?: number; reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" } }[ExternalSpecialistRuntimeKind];
 
 export interface Specialist {
+  /** Optional tool-name ceiling for native execution; [] allows no tools. */
+  allowedTools?: string[];
   /** Optional conversation starters, never automatically included in system instructions. */
   promptExamples?: string[];
   runtime?: SpecialistRuntime;
@@ -57,6 +59,8 @@ export interface Specialist {
 }
 
 export interface CreateSpecialistRequest {
+  /** null removes the ceiling; omission preserves it on update. */
+  allowedTools?: string[] | null;
   capabilityAccess?: SpecialistCapabilityAccess;
   promptExamples?: string[];
   runtime?: SpecialistRuntime;

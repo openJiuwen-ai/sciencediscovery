@@ -1,6 +1,6 @@
 ---
 name: creative-material-design
-description: Creative material design specialist for water treatment materials. Generates innovative, feasible material solutions with complete structural descriptions, property predictions, and database-verified feasibility analysis. Outputs structured JSON designs ready for multi-dimensional assessment.
+description: Generate water-treatment material candidates with structures, predicted properties and verified feasibility. Use for requested designs before assessment; not scoring, cross-design synthesis or literature retrieval.
 ---
 
 # Creative Material Design

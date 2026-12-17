@@ -267,8 +267,12 @@ test("complete research package import restores a visible Session history", { ta
     });
     await journey.step("Inspect archived task logs", "The imported completed execution shows its original output without contacting the source Runner.", async () => {
       await page.getByRole("button", { name: "关闭 ScienceMemory", exact: true }).click();
-      // Close any artifact viewer left beneath the memory explorer.
-      await page.keyboard.press("Escape");
+      await expect(page.locator(".memory-explorer-panel")).toBeHidden();
+      const artifact = page.locator(".artifact-modal-panel");
+      if (await artifact.isVisible()) {
+        await artifact.getByRole("button", { name: "关闭产物查看器", exact: true }).click();
+      }
+      await expect(artifact).toBeHidden();
       const tasks = page.locator('aside.workspace-panel [data-folder="tasks"]');
       if (await tasks.getAttribute("open") === null) await tasks.locator(":scope > summary").click();
       await tasks.locator("summary").filter({ hasText: "执行" }).click();

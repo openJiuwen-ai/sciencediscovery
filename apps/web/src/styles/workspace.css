@@ -216,6 +216,9 @@
 /* An audit line names a runner, hosts and a purpose; the generic single-line
    ellipsis would hide the very grant it records, so it wraps instead. */
 .boundary-note.network-authorization p { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: pre-wrap; }
+/* An Auto decision carries a reason and a resource, so it needs the same wrap. */
+.boundary-note.auto-approved p { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: pre-wrap; }
+.boundary-note.auto-approved code { margin-left: 6px; }
 .boundary-note strong { color: var(--warning); font-size: 11px; }
 .trust-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-top: 15px; }
 .trust-metrics > div { min-width: 0; padding: 11px 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-subtle); text-align: center; }

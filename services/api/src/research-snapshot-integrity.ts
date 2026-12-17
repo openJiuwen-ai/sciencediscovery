@@ -24,12 +24,53 @@ type Row = Record<string, unknown>;
 type Records = { sessions?: Row[]; artifacts?: Array<Row & { versions?: ScientificArtifactVersion[] }>; memoryGraph?: MemoryGraphSnapshot };
 const rows = (value: unknown): Row[] => Array.isArray(value) ? value as Row[] : [];
 const comparable = (value: unknown): string => value === undefined ? "undefined" : jsonDigest(value);
+// A mismatch on a large array is described by counts only: naming every item would
+// turn a diagnostic into a payload dump.
+const DIAGNOSED_ARRAY_LIMIT = 1000;
+const DESCRIBED_TEXT_LIMIT = 72;
+/** One bounded, human-readable label for an item that differs between two arrays. */
+const describedText = (value: string): string => JSON.stringify(value.length > DESCRIBED_TEXT_LIMIT ? `${value.slice(0, DESCRIBED_TEXT_LIMIT - 3)}...` : value);
+function describeItem(value: unknown): string {
+  if (value !== null && typeof value === "object") {
+    const row = value as Row;
+    const entry = row.entry !== null && typeof row.entry === "object" ? row.entry as Row : undefined;
+    const identity = [row.id, entry?.id, row.runId, row.path].find((candidate): candidate is string => typeof candidate === "string" && candidate.length > 0);
+    return identity ? `id ${describedText(identity)}` : "an unnamed record";
+  }
+  if (typeof value === "string") return describedText(value);
+  return JSON.stringify(value) ?? String(value);
+}
+/** Multiset difference of two arrays, counted and exemplified but never dumped. */
+function arrayDifference(expected: readonly unknown[], actual: readonly unknown[]): string {
+  const remaining = new Map<string, number>();
+  const examples = new Map<string, unknown>();
+  for (const item of actual) {
+    const key = comparable(item);
+    remaining.set(key, (remaining.get(key) ?? 0) + 1);
+    if (!examples.has(key)) examples.set(key, item);
+  }
+  let missing = 0, unexpected = 0, example: unknown;
+  for (const item of expected) {
+    const key = comparable(item), count = remaining.get(key) ?? 0;
+    if (count > 0) remaining.set(key, count - 1);
+    else { missing++; example ??= item; }
+  }
+  for (const [key, count] of remaining) if (count > 0) { unexpected += count; example ??= examples.get(key); }
+  const counts = [missing ? `${missing} missing` : "", unexpected ? `${unexpected} unexpected` : ""].filter(Boolean).join(", ");
+  return ` (${counts}; e.g. ${describeItem(example)})`;
+}
 // Runner workspace receipts point at the source runner installation. Historical
 // shell results intentionally drop those receipts during restore, so they are
 // not part of the portable research copy. The command output and all other
 // result metadata remain covered by the integrity check.
 function equal(label: string, expected: unknown, actual: unknown): void {
-  if (comparable(expected) !== comparable(actual)) throw new Error(`Research copy integrity mismatch: ${label}`);
+  if (comparable(expected) === comparable(actual)) return;
+  const difference = Array.isArray(expected) && Array.isArray(actual)
+    ? expected.length > DIAGNOSED_ARRAY_LIMIT || actual.length > DIAGNOSED_ARRAY_LIMIT
+      ? ` (expected ${expected.length} items, actual ${actual.length})`
+      : arrayDifference(expected, actual)
+    : "";
+  throw new Error(`Research copy integrity mismatch: ${label}${difference}`);
 }
 function restoredSubagentField(field: string, value: unknown): unknown {
   if (field === "status" && value === "running") return "cancelled";
@@ -76,7 +117,9 @@ export function verifyResearchCopy(sourceValue: unknown, targetValue: unknown, i
       const actual = copy.trajectory as PackageTrajectory | undefined;
       if (!actual) throw new Error("Research copy trajectory missing");
       equal("trajectory details", expected.details, actual.details);
-      for (const field of ["agents", "entries", "untimedEntries", "warnings"] as const) equal(`trajectory.${field}`, expected.index[field], actual.index[field]);
+      // `warnings` says what a view rebuild on this install could not read; the copy
+      // keeps its own list and shows it, but prose is not record identity (#1870).
+      for (const field of ["agents", "entries", "untimedEntries"] as const) equal(`trajectory.${field}`, expected.index[field], actual.index[field]);
       equal("trajectory runs", expected.runIds, actual.runIds);
     }
     equal("transcript", remapMessages(original.messages as ChatMessage[] ?? [], ids, projectId), copy.messages ?? []);

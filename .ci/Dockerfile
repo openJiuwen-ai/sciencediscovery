@@ -31,7 +31,7 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 RUN apt-get update \
  && apt-get install --yes --no-install-recommends \
       bash \
-      bubblewrap \
+      bubblewrap xvfb xauth openbox \
       build-essential \
       ca-certificates \
       curl \

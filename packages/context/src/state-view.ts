@@ -1,6 +1,8 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
+import { performance } from "node:perf_hooks";
+
 /** JSON snapshots only: no live services, credentials or mutable handles. */
 export interface ComponentState {
   id: string;
@@ -41,9 +43,7 @@ export function canonicalState(value: unknown): string {
   throw new Error("State must contain only finite JSON values");
 }
 
-/** Never return the retained object: a consumer cannot mutate another projection. */
-export function createStateView(input: StateCheckpoint): StateView {
-  const snapshot = JSON.parse(canonicalState(input)) as StateCheckpoint;
+function freezeValidatedStateView(snapshot: StateCheckpoint): StateView {
   if (!snapshot.id || !snapshot.scope) throw new Error("State checkpoint identity is required");
   const states = new Map<string, ComponentState>();
   for (const state of snapshot.components) {
@@ -68,9 +68,25 @@ export function createStateView(input: StateCheckpoint): StateView {
   });
 }
 
+/** Never return the retained object: a consumer cannot mutate another projection. */
+export function createStateView(input: StateCheckpoint): StateView {
+  const snapshot = JSON.parse(canonicalState(input)) as StateCheckpoint;
+  return freezeValidatedStateView(snapshot);
+}
+
 export interface StateProvider {
   readonly id: string;
   capture(signal: AbortSignal): Promise<ComponentState>;
+  /** Optional scoped capture for providers whose capture already enforces
+   *  immutability under an exclusive lease (such as workspace snapshots), so the
+   *  barrier captures it once and double-checks all remaining providers inside. */
+  withCapturedState?<T>(signal: AbortSignal, run: (captured: ComponentState) => Promise<T>): Promise<T>;
+}
+
+export interface StateCaptureMetrics {
+  attempts: number;
+  totalMs: number;
+  providerMs: Record<string, number>;
 }
 
 /**
@@ -84,33 +100,87 @@ export async function captureStateView(input: {
   providers: readonly StateProvider[];
   signal: AbortSignal;
   maxAttempts?: number;
+  onMetrics?: (metrics: StateCaptureMetrics) => void;
 }): Promise<StateView> {
+  const startedAt = performance.now();
   const providers = [...input.providers].sort((a, b) => a.id.localeCompare(b.id));
   if (new Set(providers.map((p) => p.id)).size !== providers.length) throw new Error("Duplicate state provider");
   const attempts = input.maxAttempts ?? 3;
   if (!Number.isSafeInteger(attempts) || attempts < 1 || attempts > 10) throw new Error("Invalid state capture retry limit");
-  const references = new Map<string, ComponentState>();
-  const read = async () => {
-    const values: ComponentState[] = [];
-    for (const provider of providers) {
+  const scopedProviders = providers.filter((provider) => typeof provider.withCapturedState === "function");
+  const barrierProviders = providers.filter((provider) => typeof provider.withCapturedState !== "function");
+  const providerMs: Record<string, number> = {};
+  const references = new Map<string, { snapshot: ComponentState; canonical: string }>();
+
+  const validateComponent = (provider: StateProvider, state: ComponentState): { snapshot: ComponentState; canonical: string } => {
+    if (state.id !== provider.id) throw new Error(`State provider identity mismatch: ${provider.id}`);
+    const canonical = canonicalState(state);
+    return { snapshot: JSON.parse(canonical) as ComponentState, canonical };
+  };
+
+  const readBarrier = async () => {
+    const values: Array<{ snapshot: ComponentState; canonical: string }> = [];
+    for (const provider of barrierProviders) {
       input.signal.throwIfAborted();
-      const state = references.get(provider.id) ?? await provider.capture(input.signal);
-      if (state.id !== provider.id) throw new Error(`State provider identity mismatch: ${provider.id}`);
-      const snapshot = JSON.parse(canonicalState(state)) as ComponentState;
-      if (snapshot.fidelity === "reference-only") references.set(provider.id, snapshot);
-      values.push(snapshot);
+      const cached = references.get(provider.id);
+      if (cached) {
+        values.push(cached);
+        continue;
+      }
+      const t0 = performance.now();
+      const state = await provider.capture(input.signal);
+      providerMs[provider.id] = (providerMs[provider.id] ?? 0) + (performance.now() - t0);
+      const entry = validateComponent(provider, state);
+      if (entry.snapshot.fidelity === "reference-only") references.set(provider.id, entry);
+      values.push(entry);
     }
     input.signal.throwIfAborted();
     return values;
   };
-  const changed = new Set<string>();
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    const before = await read();
-    const after = await read();
-    if (canonicalState(before) === canonicalState(after)) return createStateView({ id: input.id, scope: input.scope, components: after });
-    for (let index = 0; index < before.length; index++) {
-      if (canonicalState(before[index]) !== canonicalState(after[index])) changed.add(before[index]!.id);
+
+  const runInsideScopes = (index: number, scopedSnapshots: Map<string, ComponentState>): Promise<StateView> => {
+    if (index < scopedProviders.length) {
+      const provider = scopedProviders[index]!;
+      input.signal.throwIfAborted();
+      const t0 = performance.now();
+      return provider.withCapturedState!(input.signal, async (state) => {
+        providerMs[provider.id] = (providerMs[provider.id] ?? 0) + (performance.now() - t0);
+        const entry = validateComponent(provider, state);
+        scopedSnapshots.set(provider.id, entry.snapshot);
+        return runInsideScopes(index + 1, scopedSnapshots);
+      });
     }
-  }
-  throw new Error(`State changed during checkpoint capture: ${[...changed].join(", ")}`);
+    return (async () => {
+      let attemptCount = 0;
+      const changed = new Set<string>();
+      const finalize = (barrierValues: Array<{ snapshot: ComponentState; canonical: string }>) => {
+        const barrierById = new Map(barrierProviders.map((provider, i) => [provider.id, barrierValues[i]!.snapshot]));
+        const components = providers.map((provider) => scopedSnapshots.get(provider.id) ?? barrierById.get(provider.id)!);
+        input.onMetrics?.({ attempts: attemptCount, totalMs: performance.now() - startedAt, providerMs });
+        return freezeValidatedStateView({
+          id: JSON.parse(canonicalState(input.id)) as string,
+          scope: JSON.parse(canonicalState(input.scope)) as string,
+          components,
+        });
+      };
+      if (barrierProviders.length === 0) {
+        attemptCount = 1;
+        return finalize([]);
+      }
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        attemptCount = attempt + 1;
+        const before = await readBarrier();
+        const after = await readBarrier();
+        if (before.every((item, i) => item.canonical === after[i]!.canonical)) {
+          return finalize(after);
+        }
+        for (let i = 0; i < before.length; i++) {
+          if (before[i]!.canonical !== after[i]!.canonical) changed.add(before[i]!.snapshot.id);
+        }
+      }
+      throw new Error(`State changed during checkpoint capture: ${[...changed].join(", ")}`);
+    })();
+  };
+
+  return runInsideScopes(0, new Map());
 }

@@ -5,7 +5,8 @@ import type { MemoryGraphSnapshot } from "@sciencediscovery/memory";
 import type { EnvironmentRevision, WorkspaceFileProvenance } from "@sciencediscovery/schema";
 import type { TrajectoryEntry } from "@sciencediscovery/trajectory";
 import { casHashes, versionRefs } from "./research-package-history.js";
-import type { ExportArtifact, ExportSessionRecord } from "./research-snapshots.js";
+import { rejoinTrajectoryMembers, splitTrajectoryMembers, trajectoryMemberPath } from "./research-package-members.js";
+import { IDEA_RESEARCH_ACTIVE_OMISSION, type ExportArtifact, type ExportSessionRecord } from "./research-snapshots.js";
 import { SessionStoreHttpError } from "./store.js";
 
 /** Select evidence by recorded ownership AND time. Current bytes are never an old revision. */
@@ -19,6 +20,13 @@ export async function buildConversationBranch(
     environmentRevisions?: EnvironmentRevision[]; versionObjects?: ReturnType<typeof versionRefs>;
     [key: string]: unknown;
   };
+  // A schema-2 input (C-b) keeps each Session's details in `trajectory/…` members and
+  // leaves `details: []` behind. The pruning below filters `trajectory.details`, so join
+  // them back first; the branch is split again before it is returned, from its own
+  // filtered index, so the members carry exactly what the branch kept (#1539 review).
+  const sourceMembers = new Map((input.trajectoryMembers ?? []).map((member) => [trajectoryMemberPath(member), member]));
+  const hadMembers = sourceMembers.size > 0;
+  if (hadMembers) records.sessions = (rejoinTrajectoryMembers(records, sourceMembers) as typeof records).sessions;
   const source = records.sessions.find((row) => row.session.id === sourceId);
   if (!source) throw new SessionStoreHttpError("Source session not found", 404);
   const index = source.messages.findIndex((row) => row.id === messageId);
@@ -130,6 +138,8 @@ export async function buildConversationBranch(
   source.trajectory.index.agents = source.trajectory.index.agents.filter((agent) => agents.has(agent.id));
   const entryIds = new Set([...source.trajectory.index.entries, ...source.trajectory.index.untimedEntries].map((entry) => entry.id));
   source.trajectory.details = source.trajectory.details.filter((detail) => entryIds.has(detail.entry.id));
+  // The pointers describe the source package's members; the branch names its own below.
+  if (!source.trajectory.details.length) source.trajectory.detailsPaths = undefined;
   source.trajectory.runIds = [...turnIds];
   // Do not inherit an imported package's broader trajectory read authority.
   source.trajectory.access = undefined;
@@ -225,10 +235,13 @@ export async function buildConversationBranch(
   let keptCandidateObjects: string[] = [];
   if (evolve && Array.isArray(evolve.runs)) {
     const keptRuns = evolve.runs.filter((entry) => {
-      const run = (entry as { run?: { createdAt?: unknown; finishedAt?: unknown; sessionId?: unknown } } | undefined)?.run;
+      const run = (entry as { run?: { createdAt?: unknown; finishedAt?: unknown; sessionId?: unknown; status?: unknown } } | undefined)?.run;
       if (!run) return false;
       if (typeof run.sessionId === "string" && run.sessionId !== sourceId) return false;
-      return before(run.finishedAt ?? run.createdAt);
+      // Creation before the reply does not make a still-running search's later
+      // events/candidates historical evidence. Require a completed time at cutoff.
+      if (run.status === "running" || run.status === "pending") return false;
+      return before(run.finishedAt);
     });
     const keptIds = new Set(keptRuns.map((entry) => String((entry as { run?: { id?: unknown } } | undefined)?.run?.id ?? "")));
     const candidates = Array.isArray(evolve.candidates)
@@ -239,6 +252,29 @@ export async function buildConversationBranch(
       return typeof objectPath === "string" && objectPath ? [objectPath] : [];
     });
     records.evolve = { ...evolve, candidates, runs: keptRuns };
+    if (keptRuns.length !== evolve.runs.length) omit("所选回复之后完成或仍在运行的演化搜索及其候选未复制。");
+  }
+  // Idea Tree research is a whole-Session record, not a per-message one, and the
+  // export that fed this branch carries the research as it exists now — including
+  // nodes created after the selected reply. A branch must not leak later research,
+  // and filtering a tree by time would invent a partial tree, so drop the items
+  // and say so. Keep the source Session's present-but-empty entry: it is the
+  // exporter's statement that it read the engine, which stops an Idea Tree run
+  // marker from becoming a false import omission on a branch with no research.
+  if (records.ideaResearch !== undefined) {
+    const section = records.ideaResearch as { sessions?: unknown };
+    const entries = Array.isArray(section.sessions) ? section.sessions : [];
+    const sourceEntry = entries.find((item) => typeof item === "object" && item !== null
+      && (item as { sessionId?: unknown }).sessionId === sourceId) as { items?: unknown } | undefined;
+    // An active research is exported as a present-but-empty entry plus the
+    // "pause it and export again" omission. The branch must still say that it
+    // does not copy research: the empty entry only proves the exporter read the
+    // engine, not that the source had none.
+    const hadResearch = (Array.isArray(sourceEntry?.items) && sourceEntry.items.length > 0)
+      || (input.omissions ?? []).includes(IDEA_RESEARCH_ACTIVE_OMISSION);
+    if (sourceEntry) records.ideaResearch = { ...section, sessions: [{ sessionId: sourceId, items: [] }] };
+    else delete records.ideaResearch;
+    if (hadResearch) omit("会话分支不复制 Idea Tree research（树节点、候选方案、独立评估与分数）；请在原会话查看。");
   }
   source.session.updatedAt = new Date(cutoff).toISOString();
   source.session.conversationBranch = undefined;
@@ -277,6 +313,11 @@ export async function buildConversationBranch(
     omit("来源证据包中已省略的历史内容无法通过会话分叉补回。");
   }
   records.exportProfile = profile;
-  return { ...input, source: { ...input.source, sessionIds: [sourceId] }, records, exportProfile: profile,
+  // The branch is split like its source was: the members carry the branch's pruned
+  // details, not the source's, and a branch that kept nothing carries none.
+  const split = hadMembers ? splitTrajectoryMembers([source]) : undefined;
+  return { ...input, source: { ...input.source, sessionIds: [sourceId] },
+    records: split ? { ...records, sessions: split.records } : records,
+    trajectoryMembers: split ? split.members : input.trajectoryMembers, exportProfile: profile,
     objects: [...objects].filter(([hash]) => needed.has(hash)).map(([, object]) => object), omissions };
 }

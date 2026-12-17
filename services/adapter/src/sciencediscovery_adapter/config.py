@@ -18,11 +18,19 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 
 # The documented SD-owned endpoints, used when no override is opted into.
 DEFAULT_GATEWAY_URL = "ws://127.0.0.1:19001/tui"
 DEFAULT_MGMT_URL = "ws://127.0.0.1:19000/ws"
+
+
+def _stored_auth_token(data_dir: str) -> str:
+    try:
+        return (Path(data_dir) / "secrets" / "auth-token").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 @dataclass(frozen=True)
@@ -60,6 +68,11 @@ class Settings:
         # explicit opt-in may replace the documented defaults with the
         # endpoints SD owns. Without it the jiuwenswarm executor was already
         # refused above, so the defaults are what the native executor uses.
+        api_token = env.get("SCIENCE_AGENT_AUTH_TOKEN", "").strip()
+        if not api_token:
+            data_dir = env.get("SCIENCE_AGENT_DATA_DIR", "").strip()
+            if data_dir:
+                api_token = _stored_auth_token(data_dir)
         return cls(
             host=env.get("SCIENCE_AGENT_HOST", "127.0.0.1"),
             port=port,
@@ -69,6 +82,6 @@ class Settings:
             public_url=env.get("SCIENCE_AGENT_ADAPTER_PUBLIC_URL", f"http://127.0.0.1:{port}").rstrip("/"),
             agent_token=env.get("SCIENCE_AGENT_ADAPTER_TOKEN", ""),
             tool_timeout_s=int(env.get("SCIENCE_AGENT_ADAPTER_TOOL_TIMEOUT_S", "3600")),
-            api_token=env.get("SCIENCE_AGENT_AUTH_TOKEN", "").strip(),
+            api_token=api_token,
             executor=executor,
         )

@@ -15,7 +15,7 @@
 // Shared with apps/web; only the storage namespace differs. The prefix is part
 // of the on-disk format: `sciencediscovery-desktop:feedback-install` etc.
 
-import { createFeedbackStore } from "@sciencediscovery/operational-logging/feedback-client";
+import { buildFeedbackRecord, buildFeedbackStatusPatch, createFeedbackStore } from "@sciencediscovery/operational-logging/feedback-client";
 
 const store = createFeedbackStore("sciencediscovery-desktop:feedback");
 
@@ -28,7 +28,10 @@ export const {
   removeFeedbackRecord,
   saveFeedbackDraft,
   saveFeedbackRecord,
+  updateFeedbackRecord,
 } = store;
+
+export { buildFeedbackRecord, buildFeedbackStatusPatch };
 
 export type {
   FeedbackDraft,

@@ -72,6 +72,14 @@ export class WebApiClient extends EvolveApiClient {
     return this.request("/api/mcp/sources/reload", { method: "POST" });
   }
 
+  getLlmWikiSettings(): Promise<{ url: string; hasToken: boolean }> {
+    return this.request("/api/mcp/llm-wiki/settings");
+  }
+
+  saveLlmWikiSettings(body: { url: string; token: string | null }): Promise<{ url: string; hasToken: boolean }> {
+    return this.request("/api/mcp/llm-wiki/settings", { method: "PUT", body: JSON.stringify(body) });
+  }
+
   searchWorkbench(query = "", offset = 0, limit = 250): Promise<WorkbenchSearchResponse> {
     const parameters = new URLSearchParams({ limit: String(limit), offset: String(offset), q: query });
     return this.request(`/api/search?${parameters.toString()}`);

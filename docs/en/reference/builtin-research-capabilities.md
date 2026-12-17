@@ -64,3 +64,5 @@ Citation and computation review reach one of four conclusions for each claim, an
 - [Connect custom MCP servers](../advanced-setup/configure-custom-mcp.md)
 - [Import and manage Skills](../advanced-setup/configure-skills.md)
 - [Create and use custom Specialists](../advanced-setup/configure-specialists.md)
+
+`assessment-screener` → `assessment-screening` is an intentional role-to-methodology mapping. The stable Specialist ID `builtin-assessment-screener` is retained; `pnpm skills:check` validates this exception and all other bundled mappings.

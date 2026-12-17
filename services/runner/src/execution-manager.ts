@@ -3,12 +3,14 @@
 
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import { ensureWorkspaceBaseline, poisonWorkspace, RefStore, snapshotWorkspace, VersionStore, withWorkspaceLease, withWorkspaceAdmission, type AgentStateRef } from "@sciencediscovery/cas";
-import { assertRecoveryContext, recoveryRelativePath, unknownRecovery } from "@sciencediscovery/schema";
+import { ensureWorkspaceBaseline, poisonWorkspace, RefStore, snapshotWorkspace, VersionStore, withWorkspaceLease, withWorkspaceAdmission, type AgentStateRef, type SnapshotWorkspaceMetrics } from "@sciencediscovery/cas";
+import { assertRecoveryContext, executionOutcome, recoveryRelativePath, unknownRecovery } from "@sciencediscovery/schema";
 import { collectExecutionRecovery, validateExecutionRecovery } from "./execution-recovery.js";
+import { createShimWarningStreamFilter, stripShimCacheWarnings } from "./shell-diagnostics.js";
 import type { ExecutionLogPage, ExecutionOwner, ManagedExecution, ShellExecutionRequest, ShellExecutionResult } from "@sciencediscovery/schema";
 
 export type ExecutionLogSink = (stream: "stdout" | "stderr", chunk: Buffer) => void;
@@ -192,6 +194,9 @@ export class ExecutionManager {
     const owner = { agentId: request.agentId, sessionId: request.permissionEpoch.sessionId };
     const requestDigest = digest(request);
     const key = request.workspaceRoot; // already canonicalized by the authenticated endpoint
+    // External Projects are user folders: their whole tree is never versioned,
+    // and a failed execution must not poison them.
+    const externalWorkspace = Boolean(request.workspaceExternalRoot);
     const npuDevices = request.npuDevices ?? [];
     if (!Array.isArray(npuDevices) || npuDevices.some(device => !Number.isSafeInteger(device) || device < 0)) throw new Error("Invalid NPU device selection");
     const acceptedAt = new Date().toISOString();
@@ -247,11 +252,23 @@ export class ExecutionManager {
         }
       }
       return withWorkspaceAdmission(this.versions, key, () => withWorkspaceLease(key, async () => {
-      if (!request.explicitHandoff) await ensureWorkspaceBaseline(this.versions, key);
+      if (!request.explicitHandoff && !externalWorkspace) await ensureWorkspaceBaseline(this.versions, key);
       let changed = false;
       let cursor = 0;
       let retained = 0;
       const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+      // The streamed log is what `execution_logs` serves, and it used to keep
+      // the shim cache warnings even when the result's stderr had them stripped
+      // (#2058). Filter here, where the bytes are still lines in flight.
+      const shimFilter = createShimWarningStreamFilter();
+      const appendRows = (stream: "stdout" | "stderr", text: string) => {
+        // Small chunks make cursor pagination bounded even for a single very long line.
+        const characters = Array.from(text);
+        for (let offset = 0; offset < characters.length; offset += 4096) {
+          const slice = characters.slice(offset, offset + 4096).join("");
+          this.db.prepare("INSERT INTO logs VALUES (?, ?, ?, ?)").run(execution.id, ++cursor, stream, slice);
+        }
+      };
       const log: ExecutionLogSink = (stream, chunk) => {
         // Bound retained logs independently of process lifetime; observation must not kill a job.
         const budget = request.maxOutputBytes ?? 10_000_000;
@@ -261,12 +278,7 @@ export class ExecutionManager {
         }
         if (budget > 0 && retained >= budget) return;
         const bytes = budget > 0 ? chunk.subarray(0, Math.max(0, budget - retained)) : chunk;
-        // Small chunks make cursor pagination bounded even for a single very long line.
-        const characters = Array.from(decoders[stream].write(bytes));
-        for (let offset = 0; offset < characters.length; offset += 4096) {
-          const text = characters.slice(offset, offset + 4096).join("");
-          this.db.prepare("INSERT INTO logs VALUES (?, ?, ?, ?)").run(execution.id, ++cursor, stream, text);
-        }
+        appendRows(stream, shimFilter.write(stream, decoders[stream].write(bytes)));
         retained += bytes.length;
       };
       try {
@@ -297,7 +309,17 @@ export class ExecutionManager {
         this.save(execution);
         changed = true;
         execution.result = await operation(controller.signal, log, expectedEnvironmentRevisionId);
-        execution.state = controller.signal.aborted ? "cancelled" : execution.result.exitCode === 0 && !execution.result.networkDeniedHosts?.length ? "completed" : "failed";
+        // One exit for every execution kind: the executor paths strip their own
+        // stderr, and this keeps a future one that forgets from leaking the
+        // platform warning into the result the model and provenance read.
+        execution.result.stderr = stripShimCacheWarnings(execution.result.stderr);
+        // Reaching here means the process ran and produced a result. Whether
+        // that result is a success is the command's verdict, not the runner's,
+        // so the lifecycle state stays `completed` and `outcome` below carries
+        // the exit code's meaning (#2058). A `find` that returns 1 because it
+        // could not read one directory is not a broken execution, and calling
+        // it `failed` hid that from the model and from provenance.
+        execution.state = controller.signal.aborted ? "cancelled" : "completed";
       } catch (error) {
         if ((error as { code?: string }).code === "PROCESS_TERMINATION_UNVERIFIED") {
           // The kill did not join, so a writer may still hold the workspace.
@@ -314,7 +336,14 @@ export class ExecutionManager {
         execution.state = controller.signal.aborted ? "cancelled" : "failed";
         execution.error = error instanceof Error ? error.message : "Execution failed";
       }
+      // The process has exited, so no further stderr can arrive: release the
+      // trailing partial line the filter was holding back.
+      appendRows("stderr", shimFilter.flush());
       const endedState = execution.state;
+      // No result means nothing ran to completion — spawn, sandbox setup, a
+      // quota breach or a storage error — which is the only shape that is an
+      // execution failure. A result means the command's own exit code decides.
+      execution.outcome = executionOutcome(endedState, execution.result);
       execution.evidence = { ...this.identity, revision: execution.receipt!.revision, processTerminated: true,
         terminationReason: changed ? controller.signal.aborted ? "cancelled" : execution.result ? "exited" : "operation_rejected_after_join" : "not_started" };
       // Journal process exit before asynchronous result publication. A crash here remains
@@ -323,12 +352,17 @@ export class ExecutionManager {
       // and a record cancelled while queued must not briefly read as running again.
       if (changed) {
         execution.state = "running";
+        delete execution.outcome;
         this.save(execution);
         execution.state = endedState;
+        execution.outcome = executionOutcome(endedState, execution.result);
       }
       try {
         if (changed) {
-          const workspace = request.explicitHandoff ? undefined : await snapshotWorkspace(this.versions, request.workspaceRoot);
+          const publishStarted = performance.now();
+          let snapshotMetrics: SnapshotWorkspaceMetrics | undefined;
+          const workspace = request.explicitHandoff || externalWorkspace ? undefined
+            : await snapshotWorkspace(this.versions, request.workspaceRoot, { onMetrics: (m) => { snapshotMetrics = m; } });
           const readLog = (stream: string) => this.db.prepare("SELECT text FROM logs WHERE execution = ? AND stream = ? ORDER BY cursor")
             .all(execution.id, stream).map((row) => String(row.text)).join("");
           const stdout = await this.versions.put("agent-state", readLog("stdout") || execution.result?.stdout || "");
@@ -339,6 +373,7 @@ export class ExecutionManager {
             executionId: execution.id, ...owner, ...(workspace ? { workspace } : {}), code, stdout, stderr,
             environmentRevisionId: execution.result?.environmentRevisionId ?? null,
             state: execution.state,
+            ...(execution.outcome ? { outcome: execution.outcome } : {}),
             ...(collected.ref ? { recoveryManifest: collected.ref } : {}),
             ...(request.recoveryContext ? { recoveryContext: request.recoveryContext } : {}),
           });
@@ -361,26 +396,47 @@ export class ExecutionManager {
             this.db.prepare("INSERT INTO execution_publications VALUES (?, ?)").run(execution.id, JSON.stringify(journal));
             await refs.commit(this.versions, name, journal.expected, version);
             Object.assign(execution, this.finishPublication(journal));
+            const publishMs = Math.round(performance.now() - publishStarted);
+            if (process.env.SCIENCE_AGENT_TRACE_GATEWAY_PROGRESS === "1" || publishMs >= 1_000) {
+              console.info(`[runner-snapshot-timing] ${JSON.stringify({
+                executionId: execution.id,
+                publishMs,
+                ...(snapshotMetrics ? {
+                  snapshotMs: Math.round(snapshotMetrics.totalMs),
+                  hashMs: Math.round(snapshotMetrics.hashMs),
+                  files: snapshotMetrics.files,
+                  bytesHashed: snapshotMetrics.bytesHashed,
+                  bytesCopied: snapshotMetrics.bytesCopied,
+                  cacheHits: snapshotMetrics.cacheHits,
+                  workerHashedFiles: snapshotMetrics.workerHashedFiles,
+                } : {}),
+              })}`);
+            }
             return;
           } finally { refs.close(); }
         }
       } catch (error) {
-        this.failedWorkspaces.add(key);
+        if (!externalWorkspace) this.failedWorkspaces.add(key);
         if (this.db.prepare("SELECT 1 FROM execution_publications WHERE id = ?").get(execution.id)) {
           execution.state = "unknown";
+          // An unverified outcome has no verdict to report.
+          delete execution.outcome;
           delete execution.finishedAt;
           execution.error = `Execution ended, but result publication is pending recovery: ${error instanceof Error ? error.message : String(error)}`;
           this.quarantine(execution);
           this.save(execution);
           return;
         }
+        // The command's own verdict is no longer what settles this record: the
+        // result could not be published, so the execution failed regardless.
         execution.state = "failed";
-        await poisonWorkspace(key).catch(() => undefined);
+        execution.outcome = "infrastructure-failed";
+        if (!externalWorkspace) await poisonWorkspace(key, this.versions.dataDir).catch(() => undefined);
         execution.error = `Execution ended, but workspace version commit failed: ${error instanceof Error ? error.message : String(error)}`;
       }
       execution.finishedAt = new Date().toISOString();
       this.save(execution); // before releasing this Workspace queue
-    }, controller.signal), controller.signal);
+    }, controller.signal, undefined, this.versions.dataDir), controller.signal);
     }).then(() => {
       // Keep the journal until the Workspace lease (including its active marker)
       // was released. A crash after index commit can still retain a write fence.
@@ -533,7 +589,7 @@ export class ExecutionManager {
         // verified/manual fence recovery before admitting another writer.
         const busy = async (): Promise<void> => { throw new Error("Workspace recovery lease is busy"); };
         await withWorkspaceAdmission(this.versions, completed.workspaceKey,
-          () => withWorkspaceLease(completed.workspaceKey!, async () => {}, undefined, busy), undefined, busy);
+          () => withWorkspaceLease(completed.workspaceKey!, async () => {}, undefined, busy, this.versions.dataDir), undefined, busy);
         this.clearPublication(completed.id);
       } catch (error) {
         if (!previous) { this.storageHealthy = false; continue; }

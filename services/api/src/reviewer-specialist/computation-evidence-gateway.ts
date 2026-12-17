@@ -61,7 +61,7 @@ export class ReviewerComputationEvidenceGateway {
     // Artifact version. Older links remain reviewable only as INCONCLUSIVE.
     if (claim.artifactVersion === undefined) return undefined;
     const artifact = this.store.getArtifact(sessionId, claim.artifactId);
-    if (!artifact || artifact.createdInSessionId !== sessionId) return undefined;
+    if (!artifact) return undefined;
     const candidates = this.store.listArtifactVersions(sessionId, claim.artifactId)
       .filter((version) => version.sessionId === sessionId)
       .filter((version) => version.version === claim.artifactVersion)

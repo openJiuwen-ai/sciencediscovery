@@ -31,8 +31,10 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
+import type { TrajectoryEntry } from "@sciencediscovery/trajectory";
+
 import { SessionStore } from "./store.js";
-import { createResearchSnapshots } from "./research-snapshots.js";
+import { createResearchSnapshots, exportedTrajectoryEntries } from "./research-snapshots.js";
 
 /** A value no real trajectory of an empty session can produce. */
 const FABRICATED_BYTES = 1_000_000;
@@ -52,6 +54,9 @@ async function snapshotsFor(root: string, store: SessionStore) {
     evolveCandidates: {} as never,
     memoryGraphClient: { snapshotRevision: async () => "" } as never,
     memoryGraphEnabled: () => false,
+    // This fixture has no Idea Tree research; the empty list keeps the complete
+    // profiles from adding the #1542 export omission.
+    ideaResearch: { command: async () => ({ items: [] }), restore: async () => undefined, cleanup: async () => undefined } as never,
     provenanceRecorder: { cas: { stream: async function* () {}, read: async () => Buffer.alloc(0) } } as never,
   }, async () => true);
 }
@@ -59,9 +64,10 @@ async function snapshotsFor(root: string, store: SessionStore) {
 /** The preview sizing object the service builds per request (research-snapshots.ts). */
 function sizing(seeded?: Map<string, unknown>) {
   return {
-    objectSizes: new Map<string, number>(), additionalRecordBytes: 0,
+    objectSizes: new Map<string, number>(), trajectoryMemberBytes: [] as number[],
     hashes: new Set<string>(), refs: new Map(),
     jsonSizes: new WeakMap<object, number>(), casVisited: new WeakSet<object>(), refsVisited: new WeakSet<object>(),
+    recordSamples: { bytes: 0, text: [] as string[] },
     ...(seeded ? { trajectorySizing: seeded } : {}),
   } as never;
 }
@@ -84,8 +90,9 @@ test("a seeded full-trajectory sizing entry is what the preview adds, not the re
     const replayed = sizing(seeded);
     await f.snapshots.buildResearchPackageInput(f.project.id, f.session.id, "complete", undefined, undefined,
       replayed, true, false);
-    assert.equal((replayed as { additionalRecordBytes: number }).additionalRecordBytes, FABRICATED_BYTES,
-      "the replay branch adds the number it finds in the map, so the map is the source");
+    const members = (replayed as { trajectoryMemberBytes: number[] }).trajectoryMemberBytes;
+    assert.equal(members.length, 1, "the replay branch books the member it finds in the map, so the map is the source");
+    assert.equal(members[0], FABRICATED_BYTES + 2, "one member, and the only overhead is its bracket pair");
   } finally { await rm(f.root, { recursive: true, force: true }).catch(() => undefined); }
 });
 
@@ -101,7 +108,7 @@ test("a full-trajectory walk writes its measurements, so the next profile can re
     const empty = sizing(cache);
     await f.snapshots.buildResearchPackageInput(f.project.id, f.session.id, "complete", undefined, undefined,
       empty, true, false);
-    assert.equal((empty as { additionalRecordBytes: number }).additionalRecordBytes, 0,
+    assert.equal((empty as { trajectoryMemberBytes: number[] }).trajectoryMemberBytes.length, 0,
       "an empty cache means no recorded trajectory bytes for a session that has none");
     assert.ok(cache.has("full:" + f.session.id),
       "the walk recorded its measurements under the full-trajectory shape");
@@ -187,7 +194,19 @@ test("a summary-shaped entry does not feed a full-trajectory walk", async (t) =>
     const preview = sizing(wrongShape);
     await f.snapshots.buildResearchPackageInput(f.project.id, f.session.id, "complete", undefined, undefined,
       preview, true, false);
-    assert.equal((preview as { additionalRecordBytes: number }).additionalRecordBytes, 0,
+    assert.equal((preview as { trajectoryMemberBytes: number[] }).trajectoryMemberBytes.length, 0,
       "a summarized entry is not replayed into a full-trajectory walk");
   } finally { await rm(f.root, { recursive: true, force: true }).catch(() => undefined); }
+});
+
+test("an index carrying only the historicalEntries alias still walks its entries (#1629 F2)", async () => {
+  // `untimedEntries` is the current field and `historicalEntries` its deprecated
+  // alias. The importer accepts either, and the complete walk used to read only the
+  // current one, so an index with just the alias produced a complete package smaller
+  // than the necessary one. Both profiles now walk the same set.
+  const entry = { id: "historical-entry", agentId: "main:s", kind: "tool", label: "tool", eventType: "tool.completed",
+    timestamp: null, runId: "run-1" } as unknown as TrajectoryEntry;
+  assert.deepEqual(exportedTrajectoryEntries({ entries: [], historicalEntries: [entry] }), [entry]);
+  assert.deepEqual(exportedTrajectoryEntries({ entries: [entry], untimedEntries: [entry], historicalEntries: [] }), [entry, entry],
+    "the current field wins over the alias, so a normalized index is not counted twice");
 });

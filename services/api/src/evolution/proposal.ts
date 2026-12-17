@@ -72,6 +72,7 @@ export interface ProposalDeps {
   readText: (hash: string) => Promise<string>;
   casHas?: (hash: string) => Promise<boolean>;
   model?: (id: string) => unknown;
+  models?: () => Array<{ id: string; name: string; model?: string; hasApiToken?: boolean }>;
   modelId: string;
   orchestrator: EvolveOrchestrator;
   /** Whether the user's own `/evolve-design` command carried `--allow-direct`.
@@ -106,6 +107,9 @@ export interface ProposalDeps {
  *  most, and the floor under it is the highest. The agent is told the reasoning
  *  in the skill; this is the floor under that. */
 const MIN_GATE = 8;
+
+/** A judge shard is a paid repeated grading, not a dataset slice. */
+const MIN_JUDGE_GATE = 4;
 
 /** The rollout drives the search's own trajectory. Four is enough for two
  *  genuinely different candidates to land on different numbers; one is not. */
@@ -386,6 +390,30 @@ export async function startProposedRun(
     if (error instanceof ProposalRefusal) return { refusedBecause: error.message };
     throw error;
   }
+  // Refused here, before the probe spends anything. A judged scorecard is graded
+  // through a run token that names one model, and an id that names none is not
+  // refused anywhere else on the way to the probe: the proxy answers every
+  // grading with "no API token", the judge reads that as silence, and the agent
+  // is told its starting point does not run. One real turn spent eight probes
+  // that way, with a model's name or its display name in the field.
+  for (const criterion of goal.scorecard.criteria ?? []) {
+    if (criterion.measure.kind !== "llm_judge") continue;
+    const judgeModel = deps.model?.(criterion.measure.judgeModelId);
+    if (deps.model && !judgeModel) {
+      return {
+        refusedBecause: `the judge model "${criterion.measure.judgeModelId}" is not a configured model. `
+          + "Give judgeModelId the id of a configured model, or leave it out to grade with this Run's model.",
+      };
+    }
+    if (typeof judgeModel === "object" && judgeModel !== null
+      && "hasApiToken" in judgeModel && !judgeModel.hasApiToken) {
+      return {
+        refusedBecause: `the judge model "${criterion.measure.judgeModelId}" has no API token. `
+          + "Save its API token in the model settings before starting a judged search.",
+      };
+    }
+    break;
+  }
   const issues = await preflight({
     casHas: deps.casHas,
     goal,
@@ -554,7 +582,7 @@ function shapeOf(proposal: EvolveRunProposal): string | undefined {
       return "llm_judge needs a split: gateShards is how many held-out gradings the median "
         + "is taken over";
     }
-    if (proposal.split.gateShards < MIN_GATE) {
+    if (proposal.split.gateShards < MIN_JUDGE_GATE) {
       return `only ${proposal.split.gateShards} held-out gradings cannot show whether the grading `
         + "is wobbling";
     }
@@ -621,7 +649,7 @@ async function assembleGoal(
     : proposal.thinkingEffort ?? deps.thinkingEffort ?? "high";
 
   const startCas = proposal.mode === "test_gate"
-    ? ""
+    ? await storePath(deps, "entrypointPath", proposal.entrypointPath!)
     : proposal.startingPointPath
       ? await storePath(deps, "startingPointPath", proposal.startingPointPath)
       : await deps.store({ content: proposal.startingPointText! });
@@ -754,6 +782,20 @@ function targetOf(proposal: EvolveRunProposal, startCas: string): EvolveGoal["ta
   };
 }
 
+/** Resolve names before freezing the scorecard; the proxy accepts IDs only. */
+function resolveJudgeModel(requested: string | undefined, deps: ProposalDeps): string {
+  const value = requested?.trim() || deps.modelId;
+  const models = deps.models?.();
+  if (!models) return value;
+  const exact = models.find(model => model.id === value);
+  const matches = exact ? [exact] : models.filter(model => model.name === value || model.model === value);
+  if (matches.length !== 1) {
+    throw new ProposalRefusal(`${matches.length ? "Ambiguous" : "Unknown"} judgeModelId: ${value}. Use a registered model ID: ${models.map(model => `${model.id} (${model.name})`).join(", ")}`);
+  }
+  if (!matches[0]!.hasApiToken) throw new ProposalRefusal(`Judge model ${matches[0]!.id} has no API token. Configure its credentials before starting.`);
+  return matches[0]!.id;
+}
+
 async function measureOf(
   proposal: EvolveRunProposal,
   deps: ProposalDeps,
@@ -783,12 +825,13 @@ async function measureOf(
     case "llm_judge":
       return {
         blind: true,
-        judgeModelId: proposal.judgeModelId || deps.modelId,
+        judgeModelId: resolveJudgeModel(proposal.judgeModelId, deps),
         kind: "llm_judge",
         rubricCas: scoringCas,
         samplesPerCandidate: 1,
         scale: { max: proposal.scaleMax ?? 10, min: 0 },
         split: { ...split, shardRows: 1, trainRows: null },
+        dispersion: "stddev",
         varianceThreshold: 0.2,
       };
     case "test_gate":

@@ -16,7 +16,7 @@ import type { AgentTool } from "@sciencediscovery/tools";
 import { CasStore } from "@sciencediscovery/cas";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
 import { routeSpecialistPermissions } from "./permissions.js";
-import { normalizeSpecialistRuntime } from "./config.js";
+import { normalizeSpecialistAllowedTools, normalizeSpecialistRuntime, specialistToolAllowlist } from "./config.js";
 import { CodexSpecialistAdapter, type CodexFactory } from "./codex.js";
 import type { SpecialistRuntimeEvent, SpecialistRuntimeRequest } from "./adapter.js";
 import { codexAgentFactory } from "./agent.js";
@@ -34,6 +34,36 @@ const events = (text: string): ThreadEvent[] => [
   { type: "turn.completed", usage: { input_tokens: 2, output_tokens: 3, cached_input_tokens: 1, cache_write_input_tokens: 0, reasoning_output_tokens: 0 } },
 ];
 const factory = (turns: ThreadEvent[][]): CodexFactory => () => ({ async runStreamed() { return { events: (async function* () { yield* turns.shift()!; })() }; } });
+
+test("Specialist tool ceilings cannot be widened by task tools, null or omitted restrictions", () => {
+  const role = { allowedTools: ["mcp__signoff__check"] };
+  assert.deepEqual(specialistToolAllowlist(role), role.allowedTools);
+  assert.deepEqual(specialistToolAllowlist(role, null), role.allowedTools);
+  assert.deepEqual(specialistToolAllowlist(role, ["run_shell", "mcp__signoff__check"]), role.allowedTools);
+  assert.deepEqual(specialistToolAllowlist(role, []), []);
+  assert.deepEqual(specialistToolAllowlist(role, ["run_shell"]), []);
+  assert.equal(specialistToolAllowlist(undefined), undefined);
+  assert.deepEqual(specialistToolAllowlist(undefined, ["read_file"]), ["read_file"]);
+  assert.deepEqual(normalizeSpecialistAllowedTools(["run_shell", "run_shell"]), ["run_shell"]);
+  for (const value of ["run_shell", [1], ["*"], ["read file"], [""], Array(129).fill("read_file")]) {
+    assert.throws(() => normalizeSpecialistAllowedTools(value), /Specialist allowedTools/);
+  }
+});
+
+test("Specialist tool ceilings survive edits and reload and can be explicitly removed", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-specialist-tools-"));
+  const stores: SessionStore[] = [];
+  context.after(async () => { for (const store of stores) store.close(); await rm(root, { recursive: true, force: true }); });
+  const store = new SessionStore(root); stores.push(store); await store.load();
+  const created = await store.createSpecialist({ name: "Signoff", description: "Check only", instructions: "Use the checker", allowedTools: ["mcp__signoff__check"] });
+  assert.deepEqual((await store.updateSpecialist(created.id, { description: "Updated description" })).allowedTools, created.allowedTools);
+  await assert.rejects(store.updateSpecialist(created.id, { runtime: { kind: "codex" } }), /allowedTools requires native runtime/);
+  await assert.rejects(store.updateSpecialist("builtin-code-engineer", { allowedTools: [] }), /read-only/);
+  const reopened = new SessionStore(root); stores.push(reopened); await reopened.load();
+  assert.deepEqual(reopened.getSpecialist(created.id)?.allowedTools, ["mcp__signoff__check"]);
+  assert.equal((await reopened.updateSpecialist(created.id, { allowedTools: null })).allowedTools, undefined);
+  assert.deepEqual((await reopened.updateSpecialist(created.id, { allowedTools: [] })).allowedTools, []);
+});
 
 test("runtime validation rejects credentials, argv, unsupported adapters and invalid models", () => {
   assert.equal(normalizeSpecialistRuntime(undefined), undefined);
@@ -80,6 +110,9 @@ test("Store create/update/reload preserves metadata and frozen hash; credentials
     assert.equal(persisted.runtimeInput?.id, "card");
     assert.equal("runtimeInput" in persisted.input, false);
     const reopened = new SessionStore(root); await reopened.load();
+    // [W34-①] The fully-lazy key is not resolved during load(); the sync
+    // credential read below plays the http dispatcher's guard role.
+    await reopened.ensureSecretKey();
     assert.deepEqual(reopened.getSpecialist(profile.id)?.runtime, { kind: "codex" });
     assert.equal(reopened.codexApiKey(session.id), "test-secret-unique");
     // Catalog and raw SQLite never hold the plaintext credential.

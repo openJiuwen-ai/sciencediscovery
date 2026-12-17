@@ -9,4 +9,5 @@ export * from "./registry.js";
 export * from "./retired-tools.js";
 export * from "./sanitize.js";
 export * from "./tool-output-store.js";
+export * from "./tool-visibility.js";
 export type { AgentTool, AgentToolResult } from "./types.js";

@@ -14,9 +14,11 @@
 
 import { useState } from "react";
 
+import { commitsOnEnter } from "../app/ime-enter.js";
 import type { ConfirmRequest } from "../app/use-workspace.js";
 import { TEXT } from "../text.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
+import { useRestoreFocus } from "./use-restore-focus.js";
 
 /**
  * The gate in front of everything irreversible.
@@ -28,34 +30,75 @@ import { useTopmostEscape } from "./use-dialog-escape.js";
 export function ConfirmDialog({
   onDismiss,
   request,
+  restoreFocus,
 }: {
   onDismiss: () => void;
+  /** Where the focus goes when what opened this is gone (a deleted row). */
+  restoreFocus?: () => HTMLElement | null | undefined;
   request: ConfirmRequest;
 }) {
   const [replacement, setReplacement] = useState(request.modelReplacement?.models.length === 1 ? request.modelReplacement.models[0]?.id ?? "" : "");
+  // The typed name is compared exactly: no trimming, no case folding, so a
+  // paste of something almost right cannot pass by accident (#1775).
+  const [typedName, setTypedName] = useState("");
+  // One rule decides whether the action may run: a request that names itself
+  // needs exactly that text, anything else is a single press. The button's
+  // disabled state, the Enter key and the click all read it, so they cannot
+  // disagree about whether the reader has confirmed.
+  const confirmed = request.requireTypedName === undefined || typedName === request.requireTypedName;
+  const accept = () => {
+    if (!confirmed) return;
+    // Dismiss first: the work may replace the screen underneath, and a modal
+    // that outlives its own action is a trap.
+    onDismiss();
+    void request.onAccept(replacement || undefined);
+  };
   // The confirmation is the topmost dialog whenever it is up: it is the one
   // the reader opened last, and the surface behind it — settings on `window`,
   // a card on `document` — stays open until the question is answered.
-  useTopmostEscape(onDismiss);
+  // Capture phase: the settings modal behind this one registered its own
+  // document listener first, so bubble order would give it Escape (#1839).
+  useTopmostEscape(onDismiss, true, true, true);
+  // The confirmation takes the focus for its buttons and its field; closing it
+  // has to put the reader back where they were (#1853).
+  useRestoreFocus(restoreFocus);
 
   // A confirmation that names its own context wears an eyebrow chip; one that
-  // passes "" is a plain decision and shows no chip at all.
-  const eyebrow = request.eyebrow ?? TEXT.menu.confirm;
+  // passes "" is a plain decision and shows no chip at all. A chip that repeats
+  // the confirmation's own verb (删除 above 删除) names nothing and is dropped,
+  // so a caller cannot bring the noise back by passing it again.
+  // Only an eyebrow the caller named can be noise; the default 确认 is the
+  // dialog's own label, not a claim about context, and stays as it was.
+  const named = request.eyebrow;
+  const eyebrow = named === undefined
+    ? TEXT.menu.confirm
+    : named === request.accept ? "" : named;
+
+  // "plain" is the design's one-decision drawing (#2427): no chip, no ×, no
+  // rules, 400px wide, over a scrim that only dims. It is a variant rather than
+  // the shared default because this shell is the gate in front of every
+  // irreversible action; only 开放网络 asks for the plainer drawing so far.
+  const plain = request.variant === "plain";
 
   return (
-    <div className="modal-backdrop" onPointerDown={onDismiss}>
+    <div className={plain ? "modal-backdrop confirm-backdrop" : "modal-backdrop"} onPointerDown={onDismiss}>
       <div
         aria-labelledby="confirm-title"
-        className="modal-panel modal-panel-narrow confirm-dialog"
+        aria-modal="true"
+        className={plain
+          ? "modal-panel modal-panel-narrow confirm-dialog confirm-dialog-plain"
+          : "modal-panel modal-panel-narrow confirm-dialog"}
         onPointerDown={(event) => event.stopPropagation()}
         role="dialog"
       >
         <header className="modal-header">
           {eyebrow === "" ? null : <span className="modal-eyebrow">{eyebrow}</span>}
           <h2 id="confirm-title">{request.title}</h2>
-          <button aria-label={TEXT.menu.cancel} className="modal-close" onClick={onDismiss} type="button">
-            ×
-          </button>
+          {plain ? null : (
+            <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onDismiss} type="button">
+              ×
+            </button>
+          )}
         </header>
         <div className="modal-body">
           <p className={request.warning === true ? "modal-body-warning" : undefined}>
@@ -78,6 +121,25 @@ export function ConfirmDialog({
             ) : null}
             {request.body}
           </p>
+          {request.requireTypedName === undefined ? null : (
+            <label className="form-field">
+              <span>{TEXT.errors.typeToConfirm(request.requireTypedName)}</span>
+              <input
+                aria-label={TEXT.errors.typeToConfirm(request.requireTypedName)}
+                autoFocus
+                className="field-input"
+                onChange={(event) => setTypedName(event.target.value)}
+                onKeyDown={(event) => {
+                  // The reader's hands are on the keyboard after typing the
+                  // name; Enter is what they reach for, and it runs the same
+                  // accept path as the button. An IME's confirming Enter is
+                  // not this one, and an incomplete name stays refused.
+                  if (commitsOnEnter(event)) accept();
+                }}
+                value={typedName}
+              />
+            </label>
+          )}
           {request.modelReplacement ? <label className="form-field">
             <span>{request.modelReplacement.label}</span>
             <select value={replacement} onChange={(event) => setReplacement(event.target.value)}>
@@ -88,16 +150,12 @@ export function ConfirmDialog({
         </div>
         <footer className="modal-footer confirm-footer">
           <button className="secondary-button" onClick={onDismiss} type="button">
-            {TEXT.menu.cancel}
+            {request.dismiss ?? TEXT.menu.cancel}
           </button>
           <button
             className="primary-button"
-            onClick={() => {
-              // Dismiss first: the work may replace the screen underneath, and
-              // a modal that outlives its own action is a trap.
-              onDismiss();
-              void request.onAccept(replacement || undefined);
-            }}
+            disabled={!confirmed}
+            onClick={accept}
             type="button"
           >
             {request.accept}

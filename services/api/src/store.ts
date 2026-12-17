@@ -17,21 +17,25 @@ import { INHERITABLE_CONFIGURATION_FIELDS } from "./configuration/inherit-fields
 import { canonical as canonicalConfiguration, ConfigurationError } from "./configuration/validation.js";
 import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import type { ConfigurationLiveActivation, ConfigurationSnapshot } from "./configuration/types.js";
-import { normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
+import { normalizeSpecialistAllowedTools, normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
 import type { ConfigurationScope, ConfigurationValues as ScopedConfigurationValues } from "@sciencediscovery/schema";
 import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, normalizePermissionDescription, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { ExecutionBlocks } from "@sciencediscovery/governance";
+import { AUTO_APPROVAL_GRANT_CANNOT_ANSWER, decideAutoApproval, ExecutionBlocks, type AutoApprovalPlatform } from "@sciencediscovery/governance";
 import { createHash, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { appendFile, mkdir, open, readFile, readdir, realpath, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { createReadStream, realpathSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { mergePluginSettings } from "@sciencediscovery/plugin-sdk";
 import { replaceFile } from "./atomic-file.js";
+import { readJsonArray } from "./transient-read.js";
 import { installedPlugins } from "./plugins/catalog.js";
+import { externalWorkspaceStatus, resolveExternalWorkspaceRoot, type ExternalWorkspaceStatus } from "./store/external-workspace.js";
+import { apiLog } from "./logging.js";
 import { PluginControl } from "./plugins/control.js";
-import { canonicalize, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace } from "@sciencediscovery/cas";
-import { dirname, relative, resolve } from "node:path";
+import { canonicalize, markExternalWorkspaceRoot, resetExternalWorkspaceCoordination, unmarkExternalWorkspaceRoot, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace } from "@sciencediscovery/cas";
+import { dirname, posix, relative, resolve, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AgentNotifications } from "./agent-notifications.js";
 import { ShellExecutions } from "./shell-executions.js";
@@ -89,6 +93,7 @@ import type {
   MemoryGraphSettingsDetails,
   McpInvocation,
   ModelApiProtocol,
+  ModelConnectivityTestRecord,
   ModelFactOverrides,
   ModelUsageAnalyticsFilters,
   ModelUsageAnalyticsSummary,
@@ -134,6 +139,7 @@ import type {
   RuntimeSettingsOverrides,
   RuntimeSettingsSource,
   Session,
+  SessionActiveRun,
   SessionDetail,
   SessionRun,
   SessionThinkingControls,
@@ -240,6 +246,7 @@ import {
   createPermissionEpoch,
   parsePermissionAuthorization,
   permissionMatcherResource,
+  directCommandClass,
 } from "@sciencediscovery/governance";
 import {
   normalizeSandboxNetworkSettings,
@@ -251,8 +258,10 @@ import {
   decryptSecretValue,
   encryptModelApiToken,
   encryptSecretValue,
-  loadOrCreateModelSecretKey,
+  modelSecretKey,
   normalizeApiToken,
+  normalizeModelConnectivityTestRecord,
+  normalizeModelConnectivityTimeoutMs,
   normalizeModelFactOverrides,
   validateLiveModel,
 } from "./store/secrets.js";
@@ -290,6 +299,8 @@ import {
 import {
   normalizePersistedSubagent,
   normalizeSubagentInputPaths,
+  normalizeSubagentInputSources,
+  normalizeSubagentAnalysisFields,
 } from "./store/subagents.js";
 import {
   assertValidStreamId,
@@ -309,6 +320,21 @@ const NEWLINE_BYTE = 0x0a;
  *  Far longer than a write takes, far shorter than a person's patience with a
  *  hung quit. */
 const WRITE_DRAIN_TIMEOUT_MS = 10_000;
+
+/** Said in front of an answer the reader stopped mid-sentence, in the history
+ *  the model reads.
+ *
+ *  Without it the model treats a half-written paragraph as a finished one and
+ *  keeps building on whatever it had guessed at that point. With it, the draft
+ *  is still usable — the model can literally continue the sentence — but the
+ *  guesses in it are marked as guesses.
+ *
+ *  It is deliberately not part of the stored message: the transcript draws
+ *  `ChatMessage.content` verbatim, and the reader would see (and copy, and
+ *  export) an English sentence about the model in front of the answer they
+ *  stopped — including in a Chinese UI. The note is added where the model input
+ *  is assembled instead, so it reaches the model and only the model. */
+export const INTERRUPTED_DRAFT_NOTE = "The user stopped this answer partway through. Below is the part that had been written, kept so you can continue from where it stopped. Treat anything in it as unverified: it was not checked before the answer was cut off.";
 
 const SESSION_DATA_CATEGORIES = [
   "messages",
@@ -440,6 +466,22 @@ function mergePersistedRows<T extends { id: string }>(stored: readonly T[], pref
   const merged = new Map(stored.map((row) => [row.id, row]));
   for (const row of preferred) merged.set(row.id, row);
   return [...merged.values()];
+}
+
+/**
+ * The error an append raises when the run it belongs to is not in the index.
+ *
+ * The message stays `Run not found` because readers and tests match on it; the
+ * `code` is what separates "the run is gone" from "the index could not be read"
+ * in the record of a lost event, and what a caller can branch on without
+ * parsing prose (#2127).
+ */
+function runNotFoundForEvent(sessionId: string, runId: string): Error {
+  return Object.assign(new Error("Run not found"), {
+    code: "RUN_NOT_FOUND_FOR_EVENT",
+    runId,
+    sessionId,
+  });
 }
 
 function savedWorkspaceFileRevision(value: unknown): WorkspaceFileRevision | undefined {
@@ -620,7 +662,8 @@ function normalizeArtifactVersionNumbers(
         seen.add(number);
         continue;
       }
-      while (seen.has(next) || taken.has(next)) next += 1;
+      while (Number.isSafeInteger(next) && (seen.has(next) || taken.has(next))) next += 1;
+      if (!Number.isSafeInteger(next)) throw new Error("Artifact version safe integer range exhausted");
       entry.version = next;
       seen.add(next);
       assigned.add(next);
@@ -635,6 +678,24 @@ function normalizeArtifactVersionNumbers(
   return changed;
 }
 
+/** An unfinished run's priority when a Session has more than one. A parked
+ *  authorization is the most actionable state, so it wins over an executing
+ *  turn, which wins over a message still waiting in the queue. */
+const ACTIVE_SESSION_RUN_PRIORITY = { blocked: 3, running: 2, queued: 1 } as const;
+
+/** The single unfinished run a sidebar row should show, if the Session has one. */
+export function selectSessionActiveRun(runs: readonly SessionRun[]): SessionActiveRun | undefined {
+  let selected: SessionActiveRun | undefined;
+  for (const run of runs) {
+    if (run.status !== "blocked" && run.status !== "running" && run.status !== "queued") continue;
+    if (selected === undefined
+      || ACTIVE_SESSION_RUN_PRIORITY[run.status] > ACTIVE_SESSION_RUN_PRIORITY[selected.status]) {
+      selected = { id: run.id, status: run.status };
+    }
+  }
+  return selected;
+}
+
 export class SessionStoreHttpError extends Error {
   constructor(message: string, readonly statusCode: 400 | 404 | 409 | 503, readonly code?: string) {
     super(message);
@@ -645,6 +706,19 @@ export class SessionStoreHttpError extends Error {
 export class SessionEvidenceLockedError extends SessionStoreHttpError {
   readonly code = "SESSION_EVIDENCE_LOCKED";
   constructor() { super("导入证据快照为只读，请创建新会话继续研究。", 409); }
+}
+
+/**
+ * A decision arrived for a permission request whose wait already ran out
+ * (#1765). Answered with 409 rather than silently ignored: the retained card
+ * makes such a click reachable, so the refusal has to be a stated fact, not a
+ * no-op the client would retry.
+ */
+export class PermissionRequestExpiredError extends SessionStoreHttpError {
+  readonly code = "PERMISSION_REQUEST_EXPIRED";
+  constructor(requestId: string) {
+    super(`Permission request ${requestId} expired before it was answered; the run it belonged to has ended.`, 409);
+  }
 }
 
 /**
@@ -665,8 +739,95 @@ export function artifactNameKey(name: string): string {
   return name.normalize("NFC").toLowerCase().toUpperCase().normalize("NFC");
 }
 
+/**
+ * Whether a run's message has already been handed to the running answer.
+ *
+ * A run the reader pressed ↑ on has three distinct shapes while its status
+ * still reads `queued`, because the press never moved it and the delivery
+ * only writes its message:
+ *
+ * - waiting for a slot: unmarked and no message written yet;
+ * - pressed, not yet handed over: carrying `sendNowRequestedAt`;
+ * - handed over: carrying `userMessageId` — the running answer wrote its
+ *   message, and this run has not started. Its work as a queue row is over;
+ *   what is left is the scheduler answering the sentence once, which it does
+ *   by reading that same status.
+ *
+ * The first two are queue rows and the third is not, so "is this session
+ * busy", "may this be deleted", "is there anything left to reorder" all have
+ * to ask this rather than read the status. The scheduler is the deliberate
+ * exception: it takes every `queued` run, including a delivered one, because
+ * that is what answers a message handed over after the answer it was pressed
+ * on had already finished.
+ *
+ * `status === "queued"` is part of the answer because `userMessageId` is not
+ * the delivery's own mark: every ordinary run is given one when it starts, to
+ * name the question it is answering. Read on its own, that field would call
+ * every running and blocked run delivered, and the callers that ask this in
+ * order to refuse a workspace change, an export or a reviewer audit while work
+ * is in flight would let all three through. A run that has started is not a
+ * queue row in any of its three shapes — it is work in flight.
+ */
+export function isDeliveredRun(run: SessionRun): boolean {
+  return run.status === "queued" && run.userMessageId !== undefined;
+}
+
+/**
+ * Whether a run is still a row in the queue, waiting for its turn.
+ *
+ * `status === "queued"` alone answers a different question — see
+ * `isDeliveredRun` for the three shapes a queued run can have. This is the
+ * one the queue card draws from.
+ */
+export function isAwaitingQueueSlot(run: SessionRun): boolean {
+  return run.status === "queued" && run.sendNowRequestedAt === undefined && run.userMessageId === undefined;
+}
+
+/**
+ * Whether a run whose message was handed over has already had it read.
+ *
+ * A delivered run stays `queued` so the scheduler can answer a message that
+ * nothing else took — a hand-off that arrived after the answer it was pressed
+ * on had already finished, or one this backend's boundary never reached. Once a
+ * running answer's turn boundary has pulled the message, that run owns the
+ * answer to it, and starting this one would ask the model the same sentence
+ * again. This is what the scheduler reads to leave such a run alone.
+ *
+ * It is deliberately not a status: the run never began, so there is no
+ * execution for `completed` or `interrupted` to describe. What ending it does
+ * is close the wire its own queued submit holds open, which is closed on a
+ * terminal event — a run that merely stopped being scheduled would leave that
+ * connection open for as long as the process lives, and every reader that asks
+ * "is this Session still busy" would answer yes for ever. So
+ * `markSessionRunConsumed` moves it to `cancelled` with a `finishedAt`, and
+ * this predicate is what the scheduler reads rather than the status.
+ */
+export function isConsumedRun(run: SessionRun): boolean {
+  return run.consumedByRunId !== undefined;
+}
+
+/**
+ * Whether the scheduler still has a run of this session to execute.
+ *
+ * `status === "queued"` alone also names a delivered run whose message a
+ * running answer has already read; starting that one would answer its sentence
+ * a second time. Everything else the scheduler takes — an untouched queue row,
+ * a pressed row whose boundary never came, a delivered row nothing read — is
+ * still work it owns.
+ */
+export function isSchedulableRun(run: SessionRun): boolean {
+  return run.status === "queued" && !isConsumedRun(run);
+}
+
 export class SessionStore {
   private readonly researchRestoration = new AsyncLocalStorage<string>();
+  /** Every unfinished run per Session, maintained as runs are written. The
+   *  project listing selects one of them without opening a session-runs file per
+   *  row; the map is built once when the store loads and every run mutation
+   *  keeps it current. Several runs per Session are possible: a turn that is
+   *  executing can have more messages queued behind it. */
+  private activeRunIndex = new Map<string, Map<string, SessionActiveRun["status"]>>();
+  private activeRunIndexReady = false;
 
   /** Only the server's restoration service holds this capability. */
   withResearchRestoration<T>(operationId: string, restore: () => Promise<T>): Promise<T> {
@@ -722,6 +883,31 @@ export class SessionStore {
     return withWorkspaceMutation(new VersionStore(this.dataDir), root, operation, { kind }, signal);
   }
   private readonly arrayMutationQueues = new Map<string, Promise<void>>();
+  /** Messages a withdrawal took back, by session and message id.
+   *
+   *  The boundary's pull is synchronous and drains a list the collector has
+   *  already written, so it cannot re-read the run to ask whether the reader
+   *  took the press back in the meantime. This set is what it reads instead,
+   *  and what the collector's own writes re-check: a withdrawal records the id
+   *  in the same mutation that clears the press, and from then on that message
+   *  is not written, not named, and not handed to a boundary.
+   *
+   *  Keyed by the message the press would become rather than by the run, so a
+   *  fresh press on the same row gets a new id and is deliverable while a
+   *  collector still mid-write for the withdrawn one is refused.
+   *
+   *  Never pruned, deliberately: a stale write can land after any prune point,
+   *  and refusing it is worth two short strings per withdrawn press — a
+   *  withdrawal is a deliberate human action, not a loop. */
+  private readonly withdrawnDeliveredMessages = new Set<string>();
+  /** Messages a boundary has already handed to the model.
+   *
+   *  Recorded synchronously by the pull, because the store write that ends the
+   *  run it belongs to is asynchronous: a withdrawal landing between the two
+   *  would otherwise take back a sentence the model has already read. Checking
+   *  and recording in one synchronous call is what makes the boundary the exact
+   *  point after which a press can no longer be withdrawn. */
+  private readonly handedOverDeliveredMessages = new Set<string>();
   private readonly streamAppendQueues = new Map<string, Promise<void>>();
   private readonly streamTailSequences = new Map<string, number>();
   private readonly subagentMutationQueues = new Map<string, Promise<void>>();
@@ -754,6 +940,11 @@ export class SessionStore {
   private workspaceProvenanceCache?: WorkspaceProvenanceIndex;
   private settingsMutationQueue: Promise<void> = Promise.resolve();
   private secretKey?: Buffer;
+  /** [W34-①] Shared in-flight key resolution (telemetry fires once). */
+  private secretKeyResolution?: Promise<Buffer>;
+  /** [W34-①] `Date.now()` when `load()` began — the anchor for the
+   * model_secret_key_resolved telemetry's bootMs field. */
+  private loadStartedAtMs?: number;
   private skillIds = new Set<string>(BUNDLED_SKILL_IDS);
   private connectorIds = knownConnectorIdSet();
   // A shared JiuwenSwarm catalog cannot enforce a Project/Session Skill selection.
@@ -772,6 +963,13 @@ export class SessionStore {
   private readonly initialNeo4jPassword?: string;
   /** Whether a data directory with no memory-graph settings yet starts with the graph on (see ServerConfig). */
   private readonly memoryGraphAvailable: boolean;
+  /**
+   * Base URL of the managed HUAWEI account credits gateway (`.../accounts/v1`).
+   * Its provider credential is the signed-in account's access token, which the
+   * client rotates; a per-model copy shadows that rotation, so managed models
+   * always read the provider's token.
+   */
+  private readonly managedCreditsBaseUrl?: string;
 
   constructor(
     dataDir: string,
@@ -779,12 +977,21 @@ export class SessionStore {
     initialQuotaSettings: SystemQuotaSettings = DEFAULT_SYSTEM_QUOTA_SETTINGS,
     initialNeo4jPassword?: string,
     memoryGraphAvailable = true,
+    accountsBaseUrl?: string,
   ) {
     this.dataDir = resolve(dataDir);
     this.initialTimeoutSettings = initialTimeoutSettings;
     this.initialQuotaSettings = initialQuotaSettings;
     this.initialNeo4jPassword = initialNeo4jPassword?.trim() || undefined;
     this.memoryGraphAvailable = memoryGraphAvailable;
+    const accounts = accountsBaseUrl?.trim().replace(/\/+$/, "");
+    this.managedCreditsBaseUrl = accounts ? `${accounts}/v1` : undefined;
+  }
+
+  /** True for the provider that stands for the signed-in HUAWEI account. */
+  private isManagedCreditsProvider(provider: ModelProvider | undefined): provider is ModelProvider {
+    if (!this.managedCreditsBaseUrl || !provider) return false;
+    return provider.baseUrl.trim().replace(/\/+$/, "") === this.managedCreditsBaseUrl;
   }
 
   get notifications(): AgentNotifications {
@@ -826,7 +1033,60 @@ export class SessionStore {
   }
 
   private async loadOrCreateSecretKey(): Promise<Buffer> {
-    return loadOrCreateModelSecretKey(this.modelSecretKeyPath);
+    // [W31-①] shared process-wide memo: the DPAPI unwrap (a powershell.exe
+    // child on Windows) runs once per data dir per process even when store
+    // and custom-servers both load — CustomMcpServers resolves through the
+    // same `modelSecretKey()` helper in store/secrets.ts.
+    return modelSecretKey(this.modelSecretKeyPath);
+  }
+
+  /**
+   * [W34-①] Resolve the model-secret key on demand instead of during load().
+   *
+   * The DPAPI unwrap spawns a powershell.exe child that costs ~5s inside the
+   * startup CPU-contention window (the 14th package's session_store dark
+   * segment, measured 5371ms on a data dir with one model_secrets row).
+   * W33 already removed the tax for ciphertext-free data dirs; this removes
+   * it for data dirs WITH ciphertext too — the key resolves only when a
+   * caller actually touches a secrets surface (http secret routes call
+   * ensureSecretKey before dispatch; write paths call it before their first
+   * encrypt; the ready+10s background prewarm from W33 keeps the common case
+   * warm). Idempotent: concurrent callers share one in-flight resolution.
+   */
+  async ensureSecretKey(): Promise<void> {
+    if (this.secretKey) return;
+    // [W34-①] Resolution-time telemetry: the 14th package paid this tax
+    // INSIDE session_store during boot (5371ms, every launch for returning
+    // users); W34 moves it to the first secrets-surface touch. The boot-time
+    // mark in startup-diagnostics is what a package acceptance run greps to
+    // prove the tax actually left the startup path — without this line the
+    // session_store component's durationMs is indistinguishable between
+    // "lazy worked" and "lazy silently regressed".
+    // The in-flight promise is shared across concurrent callers (the 15th
+    // package's acceptance run logged one line per waiter); the telemetry
+    // fires inside the memoized promise exactly once, from whichever caller
+    // won the race.
+    if (!this.secretKeyResolution) {
+      const startedAt = Date.now();
+      const bootAnchor = this.loadStartedAtMs ?? startedAt;
+      this.secretKeyResolution = this.loadOrCreateSecretKey().then((key) => {
+        apiLog.info("model_secret_key_resolved", {
+          durationMs: Date.now() - startedAt,
+          trigger: new Error("resolution trigger").stack?.split("\n").slice(2, 5).join(" <- ") ?? "unknown",
+          bootMs: Date.now() - bootAnchor,
+        });
+        return key;
+      });
+      // [F6] A rejected resolution must not stay memoized: the underlying
+      // process-wide memo (modelSecretKey) deliberately does not cache
+      // rejections so a transient failure (a killed powershell child, a
+      // locked key file) retries on the next call — this layer used to
+      // re-cache it anyway, turning one failure into a permanently dead
+      // credential surface until restart. Clear the slot on rejection and
+      // let the next ensureSecretKey() start a fresh resolution.
+      this.secretKeyResolution.catch(() => { this.secretKeyResolution = undefined; });
+    }
+    this.secretKey = await this.secretKeyResolution;
   }
 
   private encryptModelApiToken(modelId: string, apiToken: string): string {
@@ -852,6 +1112,12 @@ export class SessionStore {
 
   async load(): Promise<void> {
     if (this.loaded) return;
+    // [W34-①] Boot-time anchor for the model_secret_key_resolved telemetry:
+    // how long after store-load began the key actually resolved. Negative or
+    // small values = resolved during load (regression, the 14th package's
+    // 5371ms in-session_store shape); large values = lazy resolution working
+    // (http route / write path / ready+10s prewarm).
+    this.loadStartedAtMs = Date.now();
     await mkdir(this.dataDir, { recursive: true });
     this.database = new DatabaseSync(this.catalogDatabasePath);
     this.database.exec(`
@@ -954,8 +1220,33 @@ export class SessionStore {
     });
     this.transferStore = new WorkspaceTransfers(this.database, new VersionStore(this.dataDir));
     this.shellExecutionStore = new ShellExecutions(this.database, new VersionStore(this.dataDir), this.notificationStore);
-    this.secretKey = await this.loadOrCreateSecretKey();
-    this.migrateRemoteHostTokens();
+    // [W34-①] Fully lazy key resolution. W33-1 kept the DPAPI unwrap for
+    // data dirs WITH ciphertext rows (hasAnySecret gate) — measured 5371ms
+    // inside session_store on the 14th package's real-user first start
+    // (data dir with one model_secrets row), i.e. every returning user paid
+    // the tax on every launch. Now the key resolves ONLY when a caller
+    // actually touches a secrets surface:
+    //   - remote-host token migration below (runs when legacy rows exist);
+    //   - the legacy web-proxy import below (runs when a legacy row exists);
+    //   - http secret routes (http/index.ts dispatcher calls
+    //     store.ensureSecretKey() before the secret-route chain);
+    //   - write paths (they await ensureSecretKey() before first encrypt);
+    //   - the ready+10s background prewarm (W33) keeps the common case warm
+    //     so an interactive read usually finds the key already resolved.
+    // The process-wide memo from [W31-①] still dedupes
+    // the powershell spawn across all these callers.
+    if (this.initialNeo4jPassword) {
+      // Rare opt-in env seed: the neo4j row is written during load (see
+      // seedInitialNeo4jPassword below), so the key must exist up front.
+      // This path never happens for normal users.
+      await this.ensureSecretKey();
+    }
+    // Otherwise the key resolves on first use: remote-host token migration
+    // and the legacy web-proxy import below each probe their own row
+    // counts and resolve on demand; http secret routes and write paths call
+    // ensureSecretKey() before touching ciphertext; the ready+10s prewarm
+    // (W33) keeps the common case warm.
+    await this.migrateRemoteHostTokens();
     const modelIdsWithSecrets = new Set((this.database.prepare("SELECT model_id FROM model_secrets").all() as Array<{ model_id: string }>).map((row) => row.model_id));
     const row = this.database.prepare("SELECT json FROM catalog_state WHERE id = 1").get() as { json: string } | undefined;
     let saved: Partial<Catalog> & { delegationTracks?: Subagent[] } = {};
@@ -1024,6 +1315,10 @@ export class SessionStore {
       const legacyProxyRow = this.database.prepare("SELECT encrypted_url FROM web_proxy_secret WHERE id = 1")
         .get() as { encrypted_url: string } | undefined;
       if (legacyWebProxyMode === "custom" && legacyProxyRow) {
+        // [W34-①] A legacy encrypted proxy row only exists on data dirs from
+        // pre-proxy-registry builds — resolve the key on demand for this
+        // one-time import instead of during every load.
+        await this.ensureSecretKey();
         const importedId = randomUUID();
         const legacyUrl = this.decryptModelApiToken("web:proxy", legacyProxyRow.encrypted_url);
         this.database.prepare(
@@ -1078,20 +1373,26 @@ export class SessionStore {
         const legacy = model as ModelProfile & { builtin?: boolean; demoMode?: boolean };
         return legacy.id !== "builtin-demo" && legacy.demoMode !== true && legacy.model !== "deterministic-demo";
       })
-      .map((model) => ({
-        ...validateLiveModel(model),
-        createdAt: model.createdAt,
-        hasApiToken: modelIdsWithSecrets.has(model.id)
-          || (typeof model.providerId === "string" && providerHasToken.get(model.providerId) === true),
-        id: model.id,
-        // A profile whose provider disappeared keeps working standalone: its
-        // connection fields were always stored on the profile itself.
-        ...(typeof model.providerId === "string" && providerIds.has(model.providerId)
-          ? { providerId: model.providerId }
-          : {}),
-        proxyPolicy: normalizeSavedProxyPolicy(model.proxyPolicy),
-        updatedAt: model.updatedAt,
-      }));
+      .map((model) => {
+        const lastConnectivityTest = normalizeModelConnectivityTestRecord(model.lastConnectivityTest);
+        return {
+          ...validateLiveModel(model),
+          createdAt: model.createdAt,
+          hasApiToken: modelIdsWithSecrets.has(model.id)
+            || (typeof model.providerId === "string" && providerHasToken.get(model.providerId) === true),
+          id: model.id,
+          // `validateLiveModel` is the save whitelist, so diagnostic state it
+          // does not own has to be carried over explicitly or a restart loses it.
+          ...(lastConnectivityTest !== undefined ? { lastConnectivityTest } : {}),
+          // A profile whose provider disappeared keeps working standalone: its
+          // connection fields were always stored on the profile itself.
+          ...(typeof model.providerId === "string" && providerIds.has(model.providerId)
+            ? { providerId: model.providerId }
+            : {}),
+          proxyPolicy: normalizeSavedProxyPolicy(model.proxyPolicy),
+          updatedAt: model.updatedAt,
+        };
+      });
 
     // Profiles that predate the provider registry own their connection fields
     // and used to be edited through a separate "standalone" surface. Group
@@ -1155,18 +1456,47 @@ export class SessionStore {
     if (!hadBackendSetting && this.database!.prepare("SELECT 1 FROM memory_graph_secret WHERE id = 1").get()) {
       memoryGraphSettings.backend = "neo4j";
     }
-    const projects = (Array.isArray(saved.projects) ? saved.projects : []).map((project) => ({
-      ...project,
-      remoteRunnerHostIds: Array.isArray(project.remoteRunnerHostIds)
-        ? project.remoteRunnerHostIds.filter((id): id is string => typeof id === "string")
-        : [],
-      settingsOverrides: normalizeRuntimeSettings(project.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds),
-    }));
+    const projects = (Array.isArray(saved.projects) ? saved.projects : []).map((project) => {
+      // Upgrade path: records written before external workspaces existed carry
+      // no `workspaceKind` at all. They are managed Projects and must keep the
+      // exact workspace they had; only a record that actually names an external
+      // root is treated as external. The field is written to the catalog only
+      // for an external Project: absence already means managed, and a research
+      // package embeds this record, so a redundant `"managed"` would change the
+      // package's bytes. Dropping a stored `"managed"` also cleans it up on the
+      // next save.
+      const { externalRoot: savedExternalRoot, workspaceKind: savedWorkspaceKind, ...rest } = project as typeof project & { externalRoot?: unknown };
+      const external = savedWorkspaceKind === "external"
+        && typeof savedExternalRoot === "string" && savedExternalRoot.trim() !== "";
+      return {
+        ...rest,
+        ...(external
+          ? { externalRoot: savedExternalRoot as string, workspaceKind: "external" as const }
+          : {}),
+        remoteRunnerHostIds: Array.isArray(rest.remoteRunnerHostIds)
+          ? rest.remoteRunnerHostIds.filter((id): id is string => typeof id === "string")
+          : [],
+        settingsOverrides: normalizeRuntimeSettings(rest.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds),
+      };
+    });
+    // Keep the cross-process registry in step with the catalog: workspace
+    // versioning and coordination read it without opening the catalog.
+    // A missing, renamed or unmounted folder is a normal user action: it must
+    // not keep the catalog from loading. The registry is a best-effort cache for
+    // versioning/coordination; status and execution re-check the live folder.
+    await Promise.all(projects
+      .filter((project) => project.workspaceKind === "external" && project.externalRoot)
+      .map((project) => markExternalWorkspaceRoot(this.dataDir, project.externalRoot!).catch(() => undefined)));
     const migratedHierarchicalSettings = saved.globalSettings === undefined
       || JSON.stringify(globalSettings) !== JSON.stringify(saved.globalSettings)
       || JSON.stringify(projects) !== JSON.stringify(saved.projects ?? [])
       || !webConnectorMigrated;
     const environments = Array.isArray(saved.environments) ? saved.environments : [];
+    const defaultExternalEnvironmentId = typeof saved.defaultExternalEnvironmentId === "string"
+      && environments.some((environment) => environment.id === saved.defaultExternalEnvironmentId
+        && environment.kind === "external" && environment.status === "ready")
+      ? saved.defaultExternalEnvironmentId
+      : undefined;
     const savedEnvironmentRevisions = Array.isArray(saved.environmentRevisions) && saved.environmentRevisions.length
       ? saved.environmentRevisions
       : [defaultEnvironmentRevision(), defaultShellEnvironmentRevision()];
@@ -1221,6 +1551,7 @@ export class SessionStore {
       ...savedSpecialists.filter((specialist) => !specialist.builtIn).map(specialist => ({
         ...specialist,
         capabilityAccess: specialistCapabilityAccess(specialist),
+        allowedTools: normalizeSpecialistAllowedTools(specialist.allowedTools),
         runtime: normalizeSpecialistRuntime(specialist.runtime),
       })),
       ...BUILTIN_SPECIALISTS.map((builtin) => {
@@ -1330,7 +1661,8 @@ export class SessionStore {
         : [];
       const reviewMode = session.reviewMode === "manual" ? "manual" as const : "auto" as const;
       const settingsOverrides = isRecord(session.settingsOverrides)
-        ? normalizeRuntimeSettings(session.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds)
+        ? normalizeRuntimeSettings(session.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds,
+          { allowExternalEnvironment: true })
         : {
             enabledConnectorIds,
             ...(modelId && modelIds.has(modelId) ? { modelId } : {}),
@@ -1357,8 +1689,11 @@ export class SessionStore {
         approvalMode: savedApproval.approvalMode === "always_allow"
           || savedApproval.approvalMode === "never_ask"
           ? "always_allow" as const
-          : "ask_for_dangerous" as const,
+          : savedApproval.approvalMode === "auto"
+            ? "auto" as const
+            : "ask_for_dangerous" as const,
         autoApplyLowRiskConfiguration: session.autoApplyLowRiskConfiguration === true,
+        ...(session.runnerRecovery === "ask" || session.runnerRecovery === "fail" ? { runnerRecovery: session.runnerRecovery } : {}),
         ...(session.archivedAt ? { archivedAt: session.archivedAt } : {}),
         ...(session.researchSnapshot ? { researchSnapshot: structuredClone(session.researchSnapshot) } : {}),
         ...(session.conversationBranch ? { conversationBranch: structuredClone(session.conversationBranch) } : {}),
@@ -1514,6 +1849,7 @@ export class SessionStore {
       environments,
       environmentRevisions,
       environmentSourceSettings,
+      ...(defaultExternalEnvironmentId ? { defaultExternalEnvironmentId } : {}),
       globalSettings,
       ideaTreeSettings,
       mcpProxyPolicies,
@@ -1612,6 +1948,7 @@ export class SessionStore {
       await this.saveCatalog();
     }
     await this.recoverTrashOperations();
+    await this.rebuildActiveRunIndex();
     this.loaded = true;
   }
 
@@ -1957,44 +2294,46 @@ export class SessionStore {
     }
   }
 
-  private async saveCatalogWithAuthorizations(authorizations: PermissionAuthorization[]): Promise<void> {
-    const records = structuredClone(authorizations);
-    this.saveQueue = this.saveQueue.then(() => {
-      if (!this.database) throw new Error("Catalog database is not initialized");
-      this.database.exec("BEGIN IMMEDIATE");
+  private async saveCatalogWithAuthorizations<T extends { authorizations: PermissionAuthorization[] }>(mutation: () => T): Promise<T> {
+    let result!: T;
+    this.saveQueue = this.saveQueue.catch(() => {}).then(() => {
+      const database = this.database;
+      if (!database) throw new Error("Catalog database is not initialized");
+      // Permission decisions update catalog state and authorization rows as one
+      // synchronous queued operation. Roll back memory too if SQLite refuses it.
+      const previous = this.snapshotCatalogForRollback();
       try {
-        this.database.prepare(
+        result = mutation();
+        const records = structuredClone(result.authorizations);
+        database.exec("BEGIN IMMEDIATE");
+        database.prepare(
           "INSERT INTO catalog_state (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
         ).run(JSON.stringify(this.persistedCatalog()));
-        const insert = this.database.prepare(`
+        const insert = database.prepare(`
           INSERT INTO permission_authorizations
             (id, session_id, project_id, execution_id, created_at, record_json)
           VALUES (?, ?, ?, ?, ?, ?)
         `);
         for (const authorization of records) {
-          insert.run(
-            authorization.id,
-            authorization.sessionId,
-            authorization.projectId,
-            authorization.executionId ?? null,
-            authorization.createdAt,
-            JSON.stringify(authorization),
-          );
+          insert.run(authorization.id, authorization.sessionId, authorization.projectId,
+            authorization.executionId ?? null, authorization.createdAt, JSON.stringify(authorization));
         }
-        this.flushSideTables(this.database);
-        this.database.exec("COMMIT");
+        this.flushSideTables(database);
+        database.exec("COMMIT");
         this.clearPendingSideTables();
       } catch (error) {
-        this.database.exec("ROLLBACK");
+        if (database.isTransaction) database.exec("ROLLBACK");
+        this.restoreCatalog(previous);
         throw error;
       }
     });
     await this.saveQueue;
+    return result;
   }
 
   private async appendPermissionAuthorizations(authorizations: PermissionAuthorization[]): Promise<void> {
     const records = structuredClone(authorizations);
-    this.saveQueue = this.saveQueue.then(() => {
+    this.saveQueue = this.saveQueue.catch(() => {}).then(() => {
       if (!this.database) throw new Error("Catalog database is not initialized");
       const insert = this.database.prepare(`
         INSERT INTO permission_authorizations
@@ -2162,11 +2501,17 @@ export class SessionStore {
   private async deletionWorkspaceRoots(scopes: string[]): Promise<string[]> {
     const roots: string[] = [];
     for (const session of this.catalog.sessions) {
+      // An external Project's workspace is the user's own folder. It is never
+      // staged, checkpointed or reclaimed here, whatever the deletion scope is:
+      // removing a Project removes records, never the files the user chose.
+      // Its subagent workspaces still live in the data directory and must be
+      // retired like any other Session's.
+      const external = this.getProject(session.projectId)?.workspaceKind === "external";
       const root = this.workspacePath(session.id);
-      if (!scopes.some((scope) => root.startsWith(`${scope}/`) || root === scope)) continue;
-      if (await this.pathExists(root)) roots.push(root);
-      const children = resolve(root, "..", "agent-workspaces");
-      if (await this.pathExists(children)) {
+      const inScope = (path: string): boolean => scopes.some((scope) => path.startsWith(`${scope}/`) || path === scope);
+      if (!external && inScope(root) && await this.pathExists(root)) roots.push(root);
+      const children = resolve(this.sessionDataDir(session), "agent-workspaces");
+      if (inScope(children) && await this.pathExists(children)) {
         for (const child of await readdir(children, { withFileTypes: true })) {
           if (child.isDirectory()) roots.push(resolve(children, child.name));
         }
@@ -2352,12 +2697,10 @@ export class SessionStore {
   }
 
   private async readArray<T>(path: string): Promise<T[]> {
-    try {
-      return JSON.parse(await readFile(path, "utf8")) as T[];
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    }
+    // The retry (and the rule that only `ENOENT` means "empty") lives in
+    // `readJsonArray`, next to the reasoning for which errnos are transient
+    // (#2127). Every array this store owns reads through here.
+    return await readJsonArray<T>(path);
   }
 
   /** Every array write in flight, registered where the write happens rather than
@@ -2504,6 +2847,7 @@ export class SessionStore {
         else if (field === "enabledSkillLibraries") effective.enabledSkillLibraries = structuredClone(value) as EffectiveRuntimeSettings["enabledSkillLibraries"];
         else if (field === "enabledSkillIds") effective.enabledSkillIds = [...value as string[]];
         else if (field === "defaultApprovalMode") effective.defaultApprovalMode = value as Session["approvalMode"];
+        else if (field === "externalEnvironmentId") effective.externalEnvironmentId = value as string | null;
         else if (field === "semanticReviewEnabled") effective.semanticReviewEnabled = value as boolean;
         else if (field === "skillSelectionMode") effective.skillSelectionMode = value as SkillSelectionMode;
         else if (field === "ideaTreeOverride") effective.ideaTreeOverride = { ...effective.ideaTreeOverride, ...value as IdeaTreeSettingsOverride };
@@ -2628,6 +2972,13 @@ export class SessionStore {
 
   /** No awaits or network calls inside the SQLite boundary. Domain and audit roll back together. */
   async runConfigurationTransaction<T>(sessionId: string, action: () => T): Promise<T> {
+    // [W34-①] A configuration transaction may write ciphertext
+    // (setModelApiToken / setProviderApiToken run inside the synchronous
+    // action, where an await is forbidden), so the key must be resolved
+    // BEFORE the transaction opens. hasAnySecret-style probing cannot see
+    // the token the request itself is about to store, so resolve
+    // unconditionally — memoized, zero cost after the first call.
+    await this.ensureSecretKey();
     return this.withSettingsMutation(async () => {
       await this.saveQueue;
       const session = this.assertSessionWritable(sessionId);
@@ -2704,9 +3055,12 @@ export class SessionStore {
     const version = (value: unknown) => createHash("sha256").update(canonicalConfiguration(value)).digest("hex");
     // Ciphertext generations, never plaintext token hashes, invalidate old approvals.
     const secretRows = this.getConfigurationDatabase().prepare("SELECT model_id,encrypted_token FROM model_secrets ORDER BY model_id").all();
+    // A probe result is diagnostic state, not a configuration change: recording
+    // one must not invalidate an approval the reader is about to give.
+    const modelsForVersion = this.catalog.models.map(({ lastConnectivityTest: _result, ...profile }) => profile);
     const resourceVersions = {
       settings: version([this.catalog.globalSettings, project.settingsOverrides, session.settingsOverrides]),
-      models: version([this.catalog.models, this.catalog.providers]), credentials: version(secretRows),
+      models: version([modelsForVersion, this.catalog.providers]), credentials: version(secretRows),
       connectors: version([...this.connectorIds].sort()), connectorCatalog: this.configurationConnectorRevisionSource?.() ?? "not_attached",
       policies: version([this.catalog.mcpProxyPolicies, this.catalog.proxyDefaultPolicy, this.catalog.proxyServers, this.catalog.proxyNoProxy]),
       autoConfigurationPolicy: version(session.autoApplyLowRiskConfiguration === true),
@@ -3004,6 +3358,25 @@ export class SessionStore {
     return structuredClone(this.catalog.environmentSourceSettings);
   }
 
+  getDefaultExternalEnvironmentId(): string | undefined {
+    return this.catalog.defaultExternalEnvironmentId;
+  }
+
+  async setDefaultExternalEnvironmentId(environmentId: string | undefined): Promise<string | undefined> {
+    if (environmentId) {
+      const environment = this.catalog.environments.find((candidate) => candidate.id === environmentId);
+      if (!environment || environment.kind !== "external") {
+        throw new Error("Default environment must be an external environment");
+      }
+      if (environment.status !== undefined && environment.status !== "ready") {
+        throw new Error(`Environment ${environmentId} is ${environment.status}`);
+      }
+    }
+    this.catalog.defaultExternalEnvironmentId = environmentId;
+    await this.saveCatalog();
+    return environmentId;
+  }
+
   async updateEnvironmentSourceSettings(
     input: UpdateEnvironmentSourceSettingsRequest,
   ): Promise<EnvironmentSourceSettings> {
@@ -3134,6 +3507,7 @@ export class SessionStore {
   }
 
   async updateWebSettings(input: UpdateWebSettingsRequest): Promise<WebSettingsDetails> {
+    await this.ensureSecretKey(); // [W34-①] applyWebSettingsSync may write provider ciphertext
     this.applyWebSettingsSync(input);
     await this.saveCatalog();
     return this.getWebSettings();
@@ -3167,6 +3541,15 @@ export class SessionStore {
   resolveProxy(policy?: ProxyPolicy): ResolvedProxy {
     const resolved = resolveProxyPolicy(policy, this.proxyRegistryView());
     return this.catalog.proxyNoProxy !== undefined ? { ...resolved, noProxy: this.catalog.proxyNoProxy } : resolved;
+  }
+
+  /** An outbound request can be the first consumer of the saved proxy after startup. */
+  async resolveDefaultProxy(): Promise<ResolvedProxy> {
+    const policy = this.catalog.proxyDefaultPolicy;
+    if (policy.startsWith("proxy:") && this.getProxyServer(policy.slice("proxy:".length))?.kind === "custom_url") {
+      await this.ensureSecretKey();
+    }
+    return this.resolveProxy("inherit");
   }
 
   /**
@@ -3283,6 +3666,7 @@ export class SessionStore {
   }
 
   async createProxyServer(input: CreateProxyServerRequest): Promise<ProxyServer> {
+    await this.ensureSecretKey(); // [W34-①] createProxyServerSync may write proxy ciphertext
     const server = this.createProxyServerSync(input);
     await this.saveCatalog();
     return this.proxyServerSettingsView(server);
@@ -3321,6 +3705,7 @@ export class SessionStore {
   }
 
   async updateProxyServer(serverId: string, input: UpdateProxyServerRequest): Promise<ProxyServer> {
+    await this.ensureSecretKey(); // [W34-①] updateProxyServerSync may write proxy ciphertext
     const server = this.updateProxyServerSync(serverId, input);
     await this.saveCatalog();
     return this.proxyServerSettingsView(server);
@@ -3427,6 +3812,7 @@ export class SessionStore {
   }
 
   async updateMemoryGraphSettings(input: UpdateMemoryGraphSettingsRequest): Promise<Omit<MemoryGraphSettingsDetails, "memoryGraphStatus">> {
+    await this.ensureSecretKey(); // [W34-①] the neo4j password write below encrypts with the key
     const { neo4jPassword, ...settingsInput } = input;
     // 2B: fields are independent — only the keys present in the payload move.
     // Overlay provided fields on the current settings, then normalize. The
@@ -3538,7 +3924,15 @@ export class SessionStore {
 
   /** Serialize inherited settings before reading or mutating the shared catalog. */
   private withSettingsMutation<T>(mutate: () => Promise<T>): Promise<T> {
-    const result = this.settingsMutationQueue.then(mutate);
+    // [W34-①] Every settings-surface mutation may write ciphertext
+    // (setModelApiToken / setProviderApiToken / provider web keys / proxy
+    // URLs run inside the synchronous mutate body, where an await is
+    // forbidden). Resolve the key BEFORE the mutation enters the queue —
+    // memoized, so this is free after the first call. Direct callers that
+    // already await ensureSecretKey() hit the memo here.
+    const result = this.settingsMutationQueue
+      .then(() => this.ensureSecretKey())
+      .then(mutate);
     // A rejected CAS or validation must not prevent subsequent settings writes.
     this.settingsMutationQueue = result.then(() => undefined, () => undefined);
     return result;
@@ -3724,7 +4118,7 @@ export class SessionStore {
     if (!record) return this.ensureConnectorContinuationRun(input); // historical protocol only
     if (!record.view.runId || !configurationDecisionReady(record)) return undefined;
     const runId = record.view.runId;
-    return this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), runs => {
+    const resumed = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), runs => {
       const current = nativeConfigurationChoiceRecord(this, input.sessionId, input.requestId);
       const source = runs.find(run => run.id === runId);
       if (!current || !configurationDecisionReady(current) || current.view.runId !== runId
@@ -3742,6 +4136,10 @@ export class SessionStore {
       source.configurationNoticeMessageId = `configuration:${input.requestId}`;
       return structuredClone(source);
     });
+    // This native path writes the run array directly, so it has to feed the
+    // index itself: blocked → queued is a live status change the sidebar reads.
+    this.indexActiveRun(input.sessionId, resumed);
+    return resumed;
   }
 
   /** The request ID gives the continuation a stable identity across retries and restarts. */
@@ -3784,6 +4182,7 @@ export class SessionStore {
           [...new Set([...source.settingsSnapshot.enabledConnectorIds, proposal.connectorId])];
         return structuredClone(source);
       });
+      this.indexActiveRun(input.sessionId, resumed);
       if (proposal.continuationRunId !== resumed.id && this.database) {
         proposal.continuationRunId = resumed.id;
         proposal.updatedAt = new Date().toISOString();
@@ -3838,6 +4237,7 @@ export class SessionStore {
       runs.push(next);
       return structuredClone(next);
     });
+    this.indexActiveRun(input.sessionId, run);
     if (proposal.continuationRunId !== run.id && this.database) {
       proposal.continuationRunId = run.id;
       proposal.updatedAt = new Date().toISOString();
@@ -3848,9 +4248,22 @@ export class SessionStore {
   }
 
   private replaceRuntimeOverridesSync(scope: ConfigurationScope, value: unknown): void {
-    const normalized = scope.kind === "session"
-      ? this.normalizeSessionOverrides(value, this.assertSessionWritable(scope.id).settingsOverrides)
-      : this.normalizeSettings(value);
+    let normalized: RuntimeSettingsOverrides;
+    if (scope.kind === "session") {
+      // The generic settings route and the plugin bridge are not the
+      // environment switch: preserve the stored pin instead of accepting an
+      // arbitrary id without catalog validation or a kernel teardown.
+      const session = this.assertSessionWritable(scope.id);
+      const incoming = isRecord(value) ? { ...value } : value;
+      if (isRecord(incoming)) {
+        delete incoming.externalEnvironmentId;
+        const pinned = session.settingsOverrides.externalEnvironmentId;
+        if (pinned === null || typeof pinned === "string") incoming.externalEnvironmentId = pinned;
+      }
+      normalized = this.normalizeSessionOverrides(incoming, session.settingsOverrides);
+    } else {
+      normalized = this.normalizeSettings(value);
+    }
     if (scope.kind === "global") {
       this.catalog.globalSettings = withoutIdeaTreeOverride(withoutSkillSelection(normalized));
       this.syncSessionCompatibilityForProject();
@@ -3962,8 +4375,14 @@ export class SessionStore {
   }
 
   /** Keep an existing unavailable choice while validating every new field value. */
+  /** Session settings are the only layer that may carry an environment pin. */
+  private normalizeSessionSettings(value: unknown): RuntimeSettingsOverrides {
+    return normalizeRuntimeSettings(value, new Set(this.catalog.models.map((model) => model.id)),
+      this.skillIds, true, this.connectorIds, { allowExternalEnvironment: true });
+  }
+
   private normalizeSessionOverrides(value: unknown, previous: RuntimeSettingsOverrides): RuntimeSettingsOverrides {
-    if (!isRecord(value)) return this.normalizeSettings(value);
+    if (!isRecord(value)) return this.normalizeSessionSettings(value);
     const input = { ...value };
     const unavailable: RuntimeSettingsOverrides = {};
     for (const field of ["modelId", "reviewModelId"] as const) {
@@ -3973,7 +4392,7 @@ export class SessionStore {
         delete input[field];
       }
     }
-    return { ...this.normalizeSettings(input), ...unavailable };
+    return { ...this.normalizeSessionSettings(input), ...unavailable };
   }
 
   async replaceSessionSettings(sessionId: string, value: unknown, assertCurrent?: () => void): Promise<RuntimeSettingsDetails> {
@@ -3983,6 +4402,31 @@ export class SessionStore {
       this.replaceRuntimeOverridesSync({ kind: "session", id: sessionId }, value);
       await this.saveCatalog();
       this.pluginControl?.changed(session.projectId, sessionId);
+      return this.getSessionSettings(sessionId);
+    });
+  }
+
+  async setSessionEnvironment(
+    sessionId: string,
+    selection: import("@sciencediscovery/schema").SessionEnvironmentSelection,
+  ): Promise<RuntimeSettingsDetails> {
+    return this.withSettingsMutation(async () => {
+      const session = this.assertSessionWritable(sessionId);
+      if (selection.mode === "external") {
+        const environment = this.catalog.environments.find((candidate) => candidate.id === selection.environmentId);
+        if (!environment || environment.kind !== "external") throw new Error("Selected environment is not an external environment");
+        if (environment.status !== undefined && environment.status !== "ready") throw new Error(`Environment ${environment.id} is ${environment.status}`);
+      }
+      const input: RuntimeSettingsOverrides = { ...session.settingsOverrides };
+      if (selection.mode === "inherit") delete input.externalEnvironmentId;
+      else input.externalEnvironmentId = selection.mode === "managed" ? null : selection.environmentId;
+      const normalized = this.normalizeSessionOverrides(input, session.settingsOverrides);
+      if (normalized.externalEnvironmentId === session.settingsOverrides.externalEnvironmentId) {
+        return this.getSessionSettings(sessionId);
+      }
+      session.settingsOverrides = normalized;
+      session.updatedAt = new Date().toISOString();
+      await this.saveCatalog();
       return this.getSessionSettings(sessionId);
     });
   }
@@ -4040,7 +4484,10 @@ export class SessionStore {
         hasApiToken: Boolean(apiToken), proxyPolicy: "inherit", createdAt: now, updatedAt: now };
       const first = this.catalog.models.length === 0;
       if (apiToken) {
-        if (existingProvider) this.setModelApiToken(profile.id, apiToken);
+        // A managed credits provider's credential is the rotating account
+        // token; a model-level copy would stop following the rotation.
+        if (this.isManagedCreditsProvider(existingProvider)) this.applyProviderCredentialSync(provider, apiToken);
+        else if (existingProvider) this.setModelApiToken(profile.id, apiToken);
         else this.setProviderApiToken(provider.id, apiToken);
       }
       if (!existingProvider) this.catalog.providers.push(provider);
@@ -4055,6 +4502,13 @@ export class SessionStore {
     } else if (capabilityId === "model.repair_credential") {
       const profile = this.getModel(String(values.modelId));
       if (!profile || !apiToken) throw new Error("Model and replacement credential are required");
+      const provider = this.getProvider(profile.providerId);
+      if (this.isManagedCreditsProvider(provider)) {
+        // The account token is the provider's credential and is rotated by the
+        // client; writing it on the profile would shadow that rotation.
+        this.applyProviderCredentialSync(provider, apiToken);
+        return { modelId: profile.id };
+      }
       // An isolated profile override avoids modifying a shared provider's other models.
       this.setModelApiToken(profile.id, apiToken);
       profile.hasApiToken = true;
@@ -4078,13 +4532,25 @@ export class SessionStore {
     return this.catalog.models.find((model) => model.id === modelId);
   }
 
+  /** True when this model authenticates with the signed-in account's rotating
+   *  access token, so waiting for the client to write a renewal is worthwhile. */
+  isManagedCreditsModel(modelId?: string): boolean {
+    const providerId = modelId ? this.getModel(modelId)?.providerId : undefined;
+    return this.isManagedCreditsProvider(providerId ? this.getProvider(providerId) : undefined);
+  }
+
   getModelApiToken(modelId?: string): string | undefined {
     if (!modelId || !this.database) return undefined;
+    const providerId = this.getModel(modelId)?.providerId;
+    const provider = providerId ? this.getProvider(providerId) : undefined;
+    // The managed credits provider's token is the account's short-lived
+    // access token. A per-model copy would never follow the client's rotation
+    // and would fail with 401 forever, so the provider is authoritative.
+    if (this.isManagedCreditsProvider(provider)) return this.getProviderApiToken(provider.id);
     const row = this.database.prepare("SELECT encrypted_token FROM model_secrets WHERE model_id = ?").get(modelId) as { encrypted_token: string } | undefined;
     if (row) return this.decryptModelApiToken(modelId, row.encrypted_token);
     // Provider-backed profiles without a token of their own use the
     // provider's shared token.
-    const providerId = this.getModel(modelId)?.providerId;
     return providerId ? this.getProviderApiToken(providerId) : undefined;
   }
 
@@ -4121,6 +4587,7 @@ export class SessionStore {
   }
 
   async createModel(input: CreateModelProfileRequest): Promise<ModelProfile> {
+    await this.ensureSecretKey(); // [W34-①] an apiToken in the payload writes ciphertext
     const normalized = validateLiveModel(input);
     const now = new Date().toISOString();
     const profile: ModelProfile = {
@@ -4182,6 +4649,7 @@ export class SessionStore {
   }
 
   async updateModel(modelId: string, input: UpdateModelProfileRequest): Promise<ModelProfile> {
+    await this.ensureSecretKey(); // [W34-①] an apiToken in the payload writes ciphertext
     const profile = this.getModel(modelId);
     if (!profile) throw new Error("Model not found");
     const normalized = validateLiveModel(input);
@@ -4200,14 +4668,46 @@ export class SessionStore {
       profile.proxyPolicy = proxyPolicy;
     }
     if (input.apiToken === null) {
-      this.setModelApiToken(modelId, undefined);
+      // A managed credits model has no per-model credential to remove; its
+      // provider credential belongs to the signed-in account.
+      if (!this.isManagedCreditsProvider(provider)) this.setModelApiToken(modelId, undefined);
       profile.hasApiToken = provider?.hasApiToken === true;
     } else if (input.apiToken !== undefined) {
-      this.setModelApiToken(modelId, apiToken);
-      profile.hasApiToken = true;
+      if (this.isManagedCreditsProvider(provider)) {
+        // The account token rotates; keep the only writable copy at the
+        // provider so every model of it follows the rotation.
+        this.applyProviderCredentialSync(provider, apiToken);
+      } else {
+        this.setModelApiToken(modelId, apiToken);
+        profile.hasApiToken = true;
+      }
     }
     await this.saveCatalog();
     return profile;
+  }
+
+  /**
+   * Keep the last connectivity probe on the profile.
+   *
+   * Deliberately not an `updateModel` call: that path bumps `updatedAt`, and
+   * the settings page that just ran the probe still holds that revision — the
+   * next click would answer 409 "the destination changed". A probe result is
+   * diagnostic state, not a connection edit, so the revision stays put. The
+   * write still goes through `saveCatalog`, so its rollback snapshot covers it.
+   */
+  async recordModelConnectivityTest(modelId: string, record: ModelConnectivityTestRecord): Promise<void> {
+    await this.saveCatalog(() => {
+      const profile = this.getModel(modelId);
+      if (profile) profile.lastConnectivityTest = structuredClone(record);
+    });
+  }
+
+  /** Forget the last probe without running another one (「忽略这次结果」). */
+  async clearModelConnectivityTest(modelId: string): Promise<void> {
+    await this.saveCatalog(() => {
+      const profile = this.getModel(modelId);
+      if (profile) delete profile.lastConnectivityTest;
+    });
   }
 
   async deleteModel(modelId: string, replacementModelId?: string | null): Promise<void> {
@@ -4317,6 +4817,7 @@ export class SessionStore {
   }
 
   async createProvider(input: CreateModelProviderRequest): Promise<ModelProvider> {
+    await this.ensureSecretKey(); // [W34-①] an apiToken in the payload writes ciphertext
     const normalized = validateLiveProvider(input);
     const preset = input.presetId === undefined ? undefined : getModelProviderPreset(input.presetId);
     const now = new Date().toISOString();
@@ -4379,8 +4880,13 @@ export class SessionStore {
     this.setProviderApiToken(provider.id, apiToken);
     provider.hasApiToken = Boolean(apiToken);
     provider.updatedAt = new Date().toISOString();
+    // A managed credits provider's rotation is the only credential write that
+    // can succeed: a model-level copy would keep the previous account token.
+    // Remove any copy left by an older repair/connect flow.
+    const managed: boolean = this.isManagedCreditsProvider(provider as ModelProvider | undefined);
     for (const profile of this.catalog.models) if (profile.providerId === provider.id) {
-      profile.hasApiToken = this.profileHasOwnToken(profile.id) || provider.hasApiToken;
+      if (managed) this.setModelApiToken(profile.id, undefined);
+      profile.hasApiToken = managed ? provider.hasApiToken : (this.profileHasOwnToken(profile.id) || provider.hasApiToken);
       profile.updatedAt = provider.updatedAt;
     }
   }
@@ -4420,6 +4926,7 @@ export class SessionStore {
   }
 
   async updateProvider(providerId: string, input: UpdateModelProviderRequest): Promise<ModelProvider> {
+    await this.ensureSecretKey(); // [W34-①] an apiToken in the payload writes ciphertext via applyProviderCredentialSync
     const provider = this.applyProviderUpdateSync(providerId, input);
     await this.saveCatalog();
     return provider;
@@ -4452,6 +4959,7 @@ export class SessionStore {
     providerId: string,
     modelId: string,
     options: {
+      connectivityTimeoutMs?: number;
       facts?: ModelFactOverrides;
       label?: string;
       setGlobalDefault?: boolean;
@@ -4494,14 +5002,19 @@ export class SessionStore {
         ? existing.name
         : cleanLabel(`${provider.name} · ${options.label}`, model);
       const vision = options.vision ?? existing.vision;
+      const connectivityTimeoutMs = options.connectivityTimeoutMs === undefined
+        ? existing.connectivityTimeoutMs
+        : normalizeModelConnectivityTimeoutMs(options.connectivityTimeoutMs) ?? existing.connectivityTimeoutMs;
       if (existing.apiVariant !== apiVariant
         || existing.thinkingMode !== constrained.mode
         || existing.thinkingEffort !== constrained.effort
         || existing.name !== name
         || existing.vision !== vision
+        || existing.connectivityTimeoutMs !== connectivityTimeoutMs
         || JSON.stringify(existing.facts) !== JSON.stringify(facts)) {
         Object.assign(existing, {
           apiVariant,
+          ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
           ...(facts ? { facts } : {}),
           name,
           thinkingEffort: constrained.effort,
@@ -4515,10 +5028,12 @@ export class SessionStore {
     }
     const now = new Date().toISOString();
     const facts = requestedFacts;
+    const connectivityTimeoutMs = normalizeModelConnectivityTimeoutMs(options.connectivityTimeoutMs);
     const profile: ModelProfile = {
       apiProtocol: provider.apiProtocol,
       apiVariant,
       baseUrl: provider.baseUrl,
+      ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
       createdAt: now,
       ...(facts ? { facts } : {}),
       hasApiToken: provider.hasApiToken,
@@ -4544,13 +5059,25 @@ export class SessionStore {
     remoteRunnerHostIds?: string[],
     runnerIds?: string[],
     description?: string,
+    externalRoot?: string,
   ): Promise<Project> {
+    // An external folder is validated here, not by the caller: the renderer
+    // only supplies a candidate from the native dialog, and a direct API call
+    // must meet the same rules.
+    const resolvedExternalRoot = externalRoot === undefined
+      ? undefined
+      : await resolveExternalWorkspaceRoot(externalRoot, this.dataDir);
+    if (resolvedExternalRoot && runnerIds?.some((id) => id !== "local")) {
+      throw new SessionStoreHttpError("An external workspace Project can only run on the local Runner", 400);
+    }
+    if (resolvedExternalRoot) await markExternalWorkspaceRoot(this.dataDir, resolvedExternalRoot);
     // Two Projects with one name are two rows the sidebar cannot tell apart,
     // and the user's only handle on a Project is the word they typed. The
     // queue is the same one settings writes use, so two creates racing on the
     // same name cannot both pass the check.
     return this.withSettingsMutation(async () => {
-      const project = this.buildProject(name, input, remoteRunnerHostIds, runnerIds, description);
+      const project = this.buildProject(name, input, remoteRunnerHostIds, runnerIds, description,
+        undefined, resolvedExternalRoot === undefined ? undefined : { externalRoot: resolvedExternalRoot });
       this.assertProjectNameFree(project.name);
       this.catalog.projects.push(project);
       await this.saveCatalog();
@@ -4614,24 +5141,30 @@ export class SessionStore {
     runnerIds?: string[],
     description?: string,
     kind?: Project["kind"],
+    external?: { externalRoot: string },
   ): Project {
     const settingsOverrides = withoutIdeaTreeOverride(this.normalizeSettings(withDefaultProjectSkillSettings(input)));
     const legacyHosts = runnerIds === undefined && remoteRunnerHostIds !== undefined
       ? this.validateProjectRemoteRunnerHosts(remoteRunnerHostIds) : undefined;
     // Omission follows the live catalog; an explicitly supplied empty legacy list keeps local only.
-    const allowedRunners = runnerIds !== undefined ? this.validateRunnerIds(runnerIds)
+    // An external root is a host path of this machine, so such a Project is
+    // pinned to the local Runner instead of inheriting every registered one.
+    const allowedRunners = external ? ["local"]
+      : runnerIds !== undefined ? this.validateRunnerIds(runnerIds)
       : legacyHosts?.length === 0 ? ["local"] : undefined;
-    const allowedHosts = allowedRunners?.filter(id => id !== "local") ?? legacyHosts ?? [];
+    const allowedHosts = external ? [] : allowedRunners?.filter(id => id !== "local") ?? legacyHosts ?? [];
     const trimmedDescription = normalizeProjectDescription(description);
     return {
       createdAt: new Date().toISOString(),
       ...(trimmedDescription ? { description: trimmedDescription } : {}),
+      ...(external ? { externalRoot: external.externalRoot } : {}),
       id: randomUUID(),
       ...(kind ? { kind } : {}),
       name: cleanLabel(name, "Untitled project"),
       remoteRunnerHostIds: allowedHosts,
       ...(allowedRunners ? { runnerIds: allowedRunners } : {}),
       settingsOverrides,
+      ...(external ? { workspaceKind: "external" as const } : {}),
     };
   }
 
@@ -4804,6 +5337,79 @@ export class SessionStore {
     return this.catalog.projects.find((project) => project.id === projectId);
   }
 
+  /** Fail with a sentence a person can act on when an external folder is gone.
+   *  It never recreates the directory: that would hide a moved folder behind a
+   *  fresh empty workspace. */
+  async assertExternalWorkspaceReady(project: Project): Promise<void> {
+    if (project.workspaceKind !== "external") return;
+    const status = await externalWorkspaceStatus(project.externalRoot, this.dataDir);
+    if (status.exists && status.writable) return;
+    const reason = status.reason ?? `The external folder for ${project.name} is unavailable`;
+    throw new SessionStoreHttpError(`${reason}. Choose the folder again for this Project.`, 409, "EXTERNAL_WORKSPACE_MISSING");
+  }
+
+  /** Where the Project's workspace is, and whether it is usable right now. */
+  async projectWorkspaceStatus(projectId: string): Promise<{
+    workspaceKind: "managed" | "external";
+  } & ExternalWorkspaceStatus> {
+    const project = this.getProject(projectId);
+    if (!project) throw new Error("Project not found");
+    if (project.workspaceKind !== "external") {
+      return { exists: true, workspaceKind: "managed", writable: true };
+    }
+    return { workspaceKind: "external", ...(await externalWorkspaceStatus(project.externalRoot, this.dataDir)) };
+  }
+
+  /** A Project may not change its workspace folder while a run is bound to it. */
+  async assertProjectWorkspaceChangeAllowed(projectId: string): Promise<void> {
+    const project = this.getProject(projectId);
+    if (!project) throw new Error("Project not found");
+    for (const session of this.listSessions(projectId, "all")) {
+      const active = (await this.listSessionRuns(session.id))
+        .some((run) => (run.status === "queued" || run.status === "running" || run.status === "blocked")
+          && !isDeliveredRun(run));
+      if (active) {
+        throw new SessionStoreHttpError(
+          `Project ${project.name} is running. Wait for its runs to finish or stop them before choosing another folder.`,
+          409,
+          "PROJECT_BUSY",
+        );
+      }
+    }
+  }
+
+  /** Point an external Project at another folder. The workspace kind is never
+   *  changed here: a managed Project keeps its data-directory workspace. */
+  async updateProjectExternalRoot(projectId: string, externalRoot: unknown): Promise<Project> {
+    const project = this.getProject(projectId);
+    if (!project) throw new Error("Project not found");
+    if (project.kind === INBOX_PROJECT_KIND) {
+      throw new SessionStoreHttpError("The recent-sessions Project cannot be re-pointed", 409);
+    }
+    if (project.workspaceKind !== "external") {
+      throw new SessionStoreHttpError("Only an external Project's folder can be reassigned", 409);
+    }
+    const resolved = await resolveExternalWorkspaceRoot(externalRoot, this.dataDir);
+    const holder = this.catalog.projects.find((candidate) => candidate.id !== projectId
+      && candidate.workspaceKind === "external" && candidate.externalRoot === resolved);
+    if (holder) {
+      throw new SessionStoreHttpError(`The folder is already the workspace of Project ${holder.name}`, 409);
+    }
+    await this.assertProjectWorkspaceChangeAllowed(projectId);
+    const previousRoot = project.externalRoot;
+    await markExternalWorkspaceRoot(this.dataDir, resolved);
+    // A newly assigned folder starts without coordination state from an older
+    // use of the same path; the caller has already checked no other Project
+    // holds it.
+    await resetExternalWorkspaceCoordination(this.dataDir, resolved);
+    return this.withSettingsMutation(async () => {
+      project.externalRoot = resolved;
+      await this.saveCatalog();
+      if (previousRoot && previousRoot !== resolved) await unmarkExternalWorkspaceRoot(this.dataDir, previousRoot).catch(() => undefined);
+      return project;
+    });
+  }
+
   listSessions(projectId: string, state: SessionListState = "active"): Session[] {
     return this.catalog.sessions
       .filter((session) => session.projectId === projectId
@@ -4817,8 +5423,9 @@ export class SessionStore {
     title: string,
     input: RuntimeSettingsOverrides | string = {},
     governance: {
-      approvalMode?: "always_allow" | "ask_for_dangerous";
+      approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
       autoApplyLowRiskConfiguration?: boolean;
+      runnerRecovery?: Session["runnerRecovery"];
       reviewCriteria?: string[];
       reviewMode?: "auto" | "manual";
       remoteRunnerHostIds?: string[];
@@ -4835,6 +5442,13 @@ export class SessionStore {
       restorationSessionId?: string;
     } = {},
   ): Promise<Session> {
+    // [F5] createSession reads getModelApiToken synchronously below (the
+    // "task model must have a saved API token" check) — on a data dir with
+    // ciphertext whose key has not resolved yet (fresh store, no prior
+    // secret-surface touch) that read throws "Model credential storage is
+    // not initialized" instead of answering. POST /api/projects/:id/sessions
+    // matches no secret-surface prefix, so resolve where the read happens.
+    await this.ensureSecretKey();
     const project = this.getProject(projectId);
     if (!project) throw new Error("Project not found");
     const settingsOverrides = this.normalizeSettings(typeof input === "string"
@@ -4874,9 +5488,23 @@ export class SessionStore {
         throw new SessionStoreHttpError("Specialist is disabled", 409, "SPECIALIST_DISABLED");
       }
     }
+    if (governance.runnerRecovery !== undefined && governance.runnerRecovery !== "ask" && governance.runnerRecovery !== "fail") {
+      throw new SessionStoreHttpError("Invalid Runner recovery policy", 400);
+    }
     const runnerIds = governance.runnerIds === undefined ? undefined : this.validateRunnerIds(governance.runnerIds);
     const remoteRunnerHostIds = runnerIds ? runnerIds.filter((id) => id !== "local")
       : governance.remoteRunnerHostIds === undefined ? undefined : this.validateSessionRemoteRunnerHosts(projectId, governance.remoteRunnerHostIds);
+    if (project.workspaceKind === "external") {
+      // A Session cannot leave the local machine for an external Project, and
+      // an explicit remote selection must say so rather than dispatch a run
+      // that would look for the user's folder on another host.
+      if ((runnerIds && runnerIds.some((id) => id !== "local")) || remoteRunnerHostIds?.length) {
+        throw new SessionStoreHttpError("An external workspace Session can only run on the local Runner", 409);
+      }
+      // The folder is the workspace: creating a Session must not look like it
+      // succeeded and then silently rebuild an empty one elsewhere.
+      await this.assertExternalWorkspaceReady(project);
+    }
     if (options.restorationSessionId && !this.researchRestoration.getStore()) throw new Error("Restoration capability required");
     const sessionId = options.restorationSessionId ?? randomUUID();
     if (this.getSession(sessionId)) throw new Error("Duplicate session id");
@@ -4891,6 +5519,7 @@ export class SessionStore {
       ...(options.researchSnapshot ? { researchSnapshot: structuredClone(options.researchSnapshot) } : {}),
       approvalMode: governance.approvalMode ?? resolved.effective.defaultApprovalMode ?? "ask_for_dangerous",
       autoApplyLowRiskConfiguration: governance.autoApplyLowRiskConfiguration === true,
+      ...(governance.runnerRecovery !== undefined ? { runnerRecovery: governance.runnerRecovery } : {}),
       createdAt: now,
       enabledConnectorIds: [...resolved.effective.enabledConnectorIds],
       enabledSkillIds: [...resolved.effective.enabledSkillIds],
@@ -4911,8 +5540,8 @@ export class SessionStore {
       title: cleanLabel(title, UNTITLED_SESSION_TITLE),
       updatedAt: now,
     };
-    return withWorkspaceAdmission(new VersionStore(this.dataDir),
-      resolve(this.dataDir, "projects", projectId, "sessions", session.id, "workspace"), async () => {
+    const sessionDataDir = resolve(this.dataDir, "projects", projectId, "sessions", session.id);
+    return withWorkspaceAdmission(new VersionStore(this.dataDir), sessionDataDir, async () => {
     await mkdir(resolve(this.dataDir, "messages"), { recursive: true });
     await this.writeArray(this.messagesPath(session.id), []);
     await mkdir(resolve(this.dataDir, "session-runs"), { recursive: true });
@@ -4920,7 +5549,12 @@ export class SessionStore {
     // directory has to be visible to whenWritesSettle, and "[]\n" is exactly
     // what writeArray produces for an empty array.
     await this.writeArray(this.sessionRunsPath(session.id), []);
-    await mkdir(resolve(this.dataDir, "projects", projectId, "sessions", session.id, "workspace"), { recursive: true });
+    this.activeRunIndex.delete(session.id);
+    await mkdir(sessionDataDir, { recursive: true });
+    // An external Project's Session workspace is the user's folder, which is
+    // never created, copied or re-pointed here; a managed one keeps its own
+    // directory exactly as before.
+    if (project.workspaceKind !== "external") await mkdir(resolve(sessionDataDir, "workspace"), { recursive: true });
     this.catalog.permissionEpochs.push(permissionEpoch);
     this.catalog.sessions.push(session);
     await this.saveCatalog();
@@ -4994,9 +5628,14 @@ export class SessionStore {
       || examples.some((value) => typeof value !== "string" || value.trim() === "" || value.trim().length > 1000)) {
       throw new Error("Specialist prompt examples must contain at most 10 nonempty strings of 1-1000 characters");
     }
-    return { capabilityAccess, connectorIds, description, enabledSkillIds, instructions, name,
+    const allowedTools = normalizeSpecialistAllowedTools(input.allowedTools);
+    const runtime = normalizeSpecialistRuntime(input.runtime);
+    if (allowedTools !== undefined && runtime && runtime.kind !== "native") {
+      throw new Error("Specialist allowedTools requires native runtime");
+    }
+    return { allowedTools, capabilityAccess, connectorIds, description, enabledSkillIds, instructions, name,
       ...(input.promptExamples === undefined ? {} : { promptExamples: examples.map((value) => value.trim()) }),
-      runtime: normalizeSpecialistRuntime(input.runtime) };
+      runtime };
   }
 
   async createSpecialist(input: CreateSpecialistRequest): Promise<Specialist> {
@@ -5015,7 +5654,7 @@ export class SessionStore {
     const specialist = this.catalog.specialists.find((candidate) => candidate.id === specialistId);
     if (!specialist) throw new Error("Specialist not found");
     const touchedCoreField = "name" in input || "description" in input || "instructions" in input
-      || "connectorIds" in input || "enabledSkillIds" in input || "capabilityAccess" in input || "runtime" in input || "promptExamples" in input;
+      || "connectorIds" in input || "enabledSkillIds" in input || "capabilityAccess" in input || "runtime" in input || "promptExamples" in input || "allowedTools" in input;
     if (specialist.builtIn) {
       // Built-in specialists are read-only except for the on/off `enabled` toggle.
       if (touchedCoreField) {
@@ -5067,6 +5706,32 @@ export class SessionStore {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
     return structuredClone(this.catalog.subagents.filter((subagent) => subagent.sessionId === sessionId))
       .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
+  }
+
+  /** Workflow admission reads lifecycle fields, never copies full trajectories. */
+  listSubagentStates(sessionId: string, parentTurnIds: ReadonlySet<string>) {
+    if (!this.getSession(sessionId)) throw new Error("Session not found");
+    const tasks = this.catalog.subagents.filter(task => task.sessionId === sessionId && parentTurnIds.has(task.parentTurnId));
+    const bundles = new Map(tasks.flatMap(task => task.handoff?.analysisBundle
+      ? [[task.id, task.handoff.analysisBundle] as const] : []));
+    const delivery = (task: Subagent) => {
+      if (task.handoff?.analysisBundle) return { digest: task.handoff.analysisBundle.digest };
+      for (const receipt of task.handoff?.sourceSnapshots ?? []) {
+        const bundle = bundles.get(receipt.subagentId);
+        if (!bundle || receipt.snapshot.digest !== bundle.digest || !bundle.paths.every(path => receipt.paths.includes(path))) continue;
+        const result = task.structuredResult;
+        const disposition = task.resultValidation?.status === "passed" && result && typeof result === "object"
+          && "disposition" in result && typeof result.disposition === "string" ? result.disposition : undefined;
+        return { implementationId: receipt.subagentId, digest: bundle.digest, evaluationId: receipt.snapshotFromTaskId, disposition };
+      }
+      return undefined;
+    };
+    return tasks
+      .map(task => ({ id: task.id, delivery: delivery(task), createdAt: task.createdAt, parentTurnId: task.parentTurnId,
+        specialistId: task.specialistId, input: { specialistId: task.input.specialistId, analysisPhase: task.input.analysisPhase, planTaskId: task.input.planTaskId, planReviewTaskId: task.input.planReviewTaskId },
+        status: task.status, turnCount: task.turnCount,
+        ...(task.resultValidation ? { resultValidation: { status: task.resultValidation.status } } : {}),
+      })).toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
   /** One child of a Session, with its steps.
@@ -5124,17 +5789,22 @@ export class SessionStore {
     const validSpecialistId = specialistId && this.getSpecialist(specialistId) ? specialistId : undefined;
     const brief = normalizeSubagentBrief(input.brief, input.brief ? { version: 1 } : {});
     const inputPaths = normalizeSubagentInputPaths(input.inputPaths);
+    const inputSources = normalizeSubagentInputSources(input.inputSources);
+    const analysisFields = normalizeSubagentAnalysisFields(input);
     const now = new Date().toISOString();
     const normalizedInput = structuredClone(input);
     delete normalizedInput.specialistId;
+    delete normalizedInput.inputSources;
     const subagent: Subagent = {
       createdAt: now,
       id: randomUUID(),
       input: {
         ...normalizedInput,
+        ...analysisFields,
         ...(brief ? { brief } : {}),
         description,
         ...(inputPaths ? { inputPaths } : {}),
+        ...(inputSources?.length ? { inputSources } : {}),
         prompt,
         ...(validSpecialistId ? { specialistId: validSpecialistId } : {}),
         subagentType: input.subagentType?.trim() || "general-purpose",
@@ -5750,11 +6420,11 @@ export class SessionStore {
         .reduce<ScientificArtifactVersion | undefined>((newest, version) =>
           !newest || version.version > newest.version ? version : newest, undefined);
     const continueAdvice = current
-      ? `To continue that Artifact deliberately, pass artifact_id=${JSON.stringify(collision.id)} and base_version_id=${JSON.stringify(current.id)} (the base makes a stale write fail instead of overwriting).`
-      : `To continue that Artifact deliberately, pass its artifact_id=${JSON.stringify(collision.id)}.`;
+      ? `To continue that existing Artifact deliberately (only when this work is a revision of it), pass artifact_id=${JSON.stringify(collision.id)} and base_version_id=${JSON.stringify(current.id)} (the base makes a stale write fail instead of overwriting).`
+      : `To continue that existing Artifact deliberately (only when this work is a revision of it), pass its artifact_id=${JSON.stringify(collision.id)}.`;
     throw new SessionStoreHttpError(
       `ARTIFACT_NAME_COLLISION: ${JSON.stringify(name)} and existing Artifact ${collision.id} (${JSON.stringify(collision.name)}) name the same path on a case-insensitive filesystem. `
-      + `Use the existing spelling ${JSON.stringify(collision.name)} to publish a new version. ${continueAdvice}`,
+      + `Use the existing spelling ${JSON.stringify(collision.name)} to publish a new version, or rename this file so the two names no longer collide. ${continueAdvice}`,
       409,
       "ARTIFACT_NAME_COLLISION",
     );
@@ -5863,17 +6533,27 @@ export class SessionStore {
     return structuredClone(version?.references ?? []);
   }
 
+  /** Mark a steer that no model request carried. It remains in the
+   *  transcript, but the next run's prompt must not replay it: the client
+   *  queues the same words, and both copies would reach the model. */
+  async markSteerRejected(sessionId: string, messageId: string): Promise<void> {
+    await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (message?.kind === "steer" && message.steerStatus === undefined) message.steerStatus = "rejected";
+    });
+  }
+
   /** Back-fill chip references onto an assistant message so the conversation
    * transcript renders [alias] tokens as clickable chips the same way the
    * report Artifact preview does. Persists immediately so chips survive
    * reloads. No-op when the message is gone or already carries references. */
   async updateMessageReferences(sessionId: string, messageId: string, references: ComposerReference[]): Promise<void> {
     if (!references.length) return;
-    const messages = await this.readMessages(sessionId);
-    const message = messages.find((candidate) => candidate.id === messageId);
-    if (!message || message.references?.length) return;
-    message.references = structuredClone(references);
-    await this.writeArray(this.messagesPath(sessionId), messages);
+    await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (!message || message.references?.length) return;
+      message.references = structuredClone(references);
+    });
   }
 
   /**
@@ -6014,15 +6694,16 @@ export class SessionStore {
           .reduce<ScientificArtifactVersion | undefined>((newest, version) =>
             !newest || version.version > newest.version ? version : newest, undefined);
       const continueAdvice = current
-        ? `To continue it deliberately, call declare_artifact with path plus artifact_id=${JSON.stringify(implicit.id)} and base_version_id=${JSON.stringify(current.id)} `
+        ? `If you are deliberately revising that Artifact, call declare_artifact with path plus artifact_id=${JSON.stringify(implicit.id)} and base_version_id=${JSON.stringify(current.id)} `
           + `(the base makes a stale write fail instead of overwriting). `
-        : "";
+        : `If you are deliberately revising that Artifact, call declare_artifact with path plus artifact_id=${JSON.stringify(implicit.id)}. `;
       throw new SessionStoreHttpError(
-        `ARTIFACT_SESSION_CONFLICT: ${JSON.stringify(implicit.name)} resolves to Artifact ${implicit.id}, created in another Session `
+        `ARTIFACT_SESSION_CONFLICT: ${JSON.stringify(implicit.name)} resolves to Artifact ${implicit.id}, created in a different Session `
         + `(${JSON.stringify(implicit.createdInSessionTitle)}, ${implicit.createdInSessionId}), now at v${implicit.currentVersion}. `
-        + `Appending here would silently continue that Session's version chain. `
-        + continueAdvice
-        + `To publish this work as a new Artifact instead, call declare_artifact with path and new_artifact=true.`,
+        + `These documents come from different Sessions and may not be the same work or share the same sources; `
+        + `appending here would silently continue that Session's version chain. `
+        + `To publish this work as a new Artifact, call declare_artifact with path and new_artifact=true. `
+        + continueAdvice,
         409,
         "ARTIFACT_SESSION_CONFLICT",
       );
@@ -6328,6 +7009,7 @@ export class SessionStore {
    * process itself — it is never accepted from a browser.
    */
   async setRemoteHostPrivateKey(hostId: string, privateKey: string | null): Promise<RemoteHostTarget> {
+    await this.ensureSecretKey(); // [W34-①] setRemoteHostSecret encrypts with the key
     const host = this.catalog.remoteHosts.find((candidate) => candidate.id === hostId);
     if (!host) throw new Error("Remote host not found");
     this.setRemoteHostSecret(hostId, "privateKey", privateKey);
@@ -6378,6 +7060,7 @@ export class SessionStore {
     passphrase?: string | null;
     trustHostKey?: { algorithm: string; fingerprint: string };
   }): Promise<RemoteHostTarget> {
+    await this.ensureSecretKey(); // [W34-①] token/password/privateKey fields below write ciphertext
     if (input.id === "local") throw new Error("Runner ID local is reserved for the built-in Runner");
     const alias = input.alias.trim();
     if (!/^[A-Za-z0-9._-]{1,255}$/.test(alias)) {
@@ -6539,20 +7222,36 @@ export class SessionStore {
    * secrets all live in one table under one rule, rather than leaving a row
    * that would fail to decrypt.
    */
-  private migrateRemoteHostTokens(): void {
-    if (!this.database || !this.secretKey) return;
+  /**
+   * [W34-①] Migrate legacy remote_host_secrets rows into
+   * remote_host_credentials. Now async: it resolves the DPAPI key only when
+   * legacy rows actually exist (previously it silently no-op'd when
+   * secretKey was unresolved — a lazy-resolution regression risk), so a
+   * data dir without legacy rows pays zero key-resolution cost during load.
+   */
+  private async migrateRemoteHostTokens(): Promise<void> {
+    if (!this.database) return;
     const rows = this.database.prepare("SELECT host_id, encrypted_token FROM remote_host_secrets")
       .all() as Array<{ encrypted_token: string; host_id: string }>;
+    if (!rows.length) return;
+    // Legacy rows exist — the key is genuinely needed for this migration.
+    await this.ensureSecretKey();
+    if (!this.secretKey) return;
     for (const row of rows) {
+      let token: string;
       try {
-        const token = decryptSecretValue(this.secretKey, `remote-host:${row.host_id}`, row.encrypted_token);
-        this.setRemoteHostSecret(row.host_id, "token", token);
+        token = decryptSecretValue(this.secretKey, `remote-host:${row.host_id}`, row.encrypted_token);
       } catch {
         // An unreadable row cannot be used anyway; dropping it lets the user
         // re-enter the token instead of failing every later host read.
+        this.database.prepare("DELETE FROM remote_host_secrets WHERE host_id = ?").run(row.host_id);
+        continue;
       }
+      // Storage faults must propagate before deleting the recoverable old row.
+      // Retrying an interrupted migration upserts the same new credential.
+      this.setRemoteHostSecret(row.host_id, "token", token);
+      this.database.prepare("DELETE FROM remote_host_secrets WHERE host_id = ?").run(row.host_id);
     }
-    if (rows.length) this.database.exec("DELETE FROM remote_host_secrets");
   }
 
   private setRemoteHostSecret(hostId: string, kind: RemoteHostSecretKind, value: string | null): void {
@@ -6854,6 +7553,7 @@ export class SessionStore {
     this.database?.prepare("DELETE FROM specialist_runtime_secrets WHERE session_id IN (?, ?, ?)").run(session.id, `claude-code:${session.id}`, `acp:${session.id}`);
     this.database?.prepare("DELETE FROM connector_configuration_requests WHERE session_id = ?").run(session.id);
     this.cleanupConfigurationSession(session.id);
+    this.activeRunIndex.delete(session.id);
     this.notifications.deleteSession(session.id);
     this.retireDeletedData(operation, roots);
     });
@@ -6911,6 +7611,7 @@ export class SessionStore {
       this.database?.prepare("DELETE FROM connector_configuration_requests WHERE session_id = ?").run(session.id);
       this.cleanupConfigurationSession(session.id);
       this.notifications.deleteSession(session.id);
+      this.activeRunIndex.delete(session.id);
     }
     this.retireDeletedData(operation, roots);
     }, projectId);
@@ -6922,7 +7623,7 @@ export class SessionStore {
   ): Promise<Session> {
     return this.withSettingsMutation(async () => {
       const session = this.assertSessionWritable(sessionId);
-      const { approvalMode, autoApplyLowRiskConfiguration, remoteRunnerHostIds, runnerIds, reviewCriteria, reviewMode, specialistId, title, ...settingsChanges } = changes;
+      const { approvalMode, autoApplyLowRiskConfiguration, runnerRecovery, remoteRunnerHostIds, runnerIds, reviewCriteria, reviewMode, specialistId, title, ...settingsChanges } = changes;
       const nextTitle = hasOwn(changes, "title") ? requiredLabel(title, "Session title") : session.title;
       const nextSettings = this.normalizeSessionOverrides({ ...session.settingsOverrides, ...settingsChanges }, session.settingsOverrides);
       if (nextSettings.defaultApprovalMode !== undefined) throw new SessionStoreHttpError("Approval defaults are only supported at Global and Project scope", 400);
@@ -6940,6 +7641,9 @@ export class SessionStore {
       if (approvalMode !== undefined) throw new Error("Use setApprovalMode to change approval policy");
       if (autoApplyLowRiskConfiguration !== undefined && typeof autoApplyLowRiskConfiguration !== "boolean") {
         throw new Error("Invalid automatic configuration policy");
+      }
+      if (runnerRecovery !== undefined && runnerRecovery !== "ask" && runnerRecovery !== "fail") {
+        throw new SessionStoreHttpError("Invalid Runner recovery policy", 400);
       }
       if (reviewMode !== undefined && reviewMode !== "auto" && reviewMode !== "manual") throw new Error("Invalid review mode");
       if (specialistId && !this.getSpecialist(specialistId)) throw new Error("Specialist not found");
@@ -6959,6 +7663,7 @@ export class SessionStore {
           }
         }
       }
+      if (runnerRecovery !== undefined) session.runnerRecovery = runnerRecovery;
       if (reviewMode) session.reviewMode = reviewMode;
       if (reviewCriteria !== undefined) session.reviewCriteria = this.normalizeReviewCriteria(reviewCriteria);
       if (specialistId === null) delete session.specialistId;
@@ -7120,6 +7825,7 @@ export class SessionStore {
     permissionEpochId: string;
     permissionGrantId?: string;
     permissionRequestId?: string;
+    reason?: string;
     resource: string;
     session: Session;
     source: PermissionAuthorizationSource;
@@ -7138,11 +7844,64 @@ export class SessionStore {
       ...(input.permissionGrantId ? { permissionGrantId: input.permissionGrantId } : {}),
       ...(input.permissionRequestId ? { permissionRequestId: input.permissionRequestId } : {}),
       projectId: input.session.projectId,
+      ...(input.reason ? { reason: input.reason } : {}),
       resource: input.resource,
       sessionId: input.session.id,
       source: input.source,
       ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
     };
+  }
+
+  /**
+   * The Auto preset's deterministic decision for one action. Remote shell and
+   * Python calls ask without a decision: the policy's platform and workspace
+   * are the API host's, not the remote Runner's.
+   */
+  private autoApprovalDecision(
+    session: Session,
+    action: PermissionAction,
+    resource: string,
+    description: PermissionDescription | undefined,
+  ) {
+    const platform: AutoApprovalPlatform | undefined = process.platform === "linux" ? "linux"
+      : process.platform === "darwin" ? "darwin"
+        : process.platform === "win32" ? "win32"
+          : undefined;
+    if (!platform) return undefined;
+    if ((description?.kind === "shell" || description?.kind === "python") && description.remoteHostAlias) return undefined;
+    const subagentId = description?.kind === "shell" || description?.kind === "python" ? description.subagentId : undefined;
+    const workspaceRoot = subagentId ? this.agentWorkspacePath(session.id, subagentId) : this.workspacePath(session.id);
+    const api = platform === "win32" ? win32 : posix;
+    const rawCwd = description?.kind === "shell" || description?.kind === "python" ? description.cwd : undefined;
+    const cwd = rawCwd
+      ? api.normalize(api.isAbsolute(rawCwd) ? rawCwd : api.resolve(workspaceRoot, rawCwd))
+      : workspaceRoot;
+    return decideAutoApproval({
+      action,
+      ...(description ? { description } : {}),
+      cwd,
+      homeDir: homedir(),
+      isDirectory: (candidate) => {
+        try {
+          // The policy hands over the operand as written; relative names are
+          // relative to the command's cwd, not to the API process.
+          const absolute = api.isAbsolute(candidate) ? candidate : api.resolve(cwd, candidate);
+          return statSync(absolute).isDirectory();
+        } catch {
+          return undefined;
+        }
+      },
+      platform,
+      resolveRealPath: (candidate) => {
+        try {
+          return realpathSync(candidate);
+        } catch {
+          return undefined;
+        }
+      },
+      resource,
+      workspaceRoot,
+    });
   }
 
   /**
@@ -7188,7 +7947,7 @@ export class SessionStore {
     action: PermissionAction,
     resourceValue: string,
     summaryValue: string,
-    context: { description?: PermissionDescription; executionId?: string; toolCallId?: string } = {},
+    context: { description?: PermissionDescription; executionId?: string; toolCallId?: string; waitTimeoutMs?: number } = {},
   ): Promise<
     { allowed: true; authorization: PermissionAuthorization }
     | { allowed: false; request: PermissionRequest }
@@ -7219,7 +7978,9 @@ export class SessionStore {
         }
       }
     }
-    if (session.approvalMode === "always_allow" && action !== "direct_code") {
+    // Always Allow means what it says: a command that runs on the host is
+    // authorized here like any other action instead of asking forever (#2136).
+    if (session.approvalMode === "always_allow") {
       const authorization = this.createPermissionAuthorization({
         action,
         ...context,
@@ -7233,35 +7994,73 @@ export class SessionStore {
       return { allowed: true, authorization: structuredClone(authorization) };
     }
     const matcherResource = permissionMatcherResource(action, resource);
-    const standing = this.catalog.permissionGrants.find((grant) => grant.action === action
-      && (grant.resource === matcherResource || grant.resource === resource)
-      && grant.state === "active"
-      && grant.scope !== "once"
-      && (grant.scope === "global"
-        || (grant.scope === "project" && grant.projectId === session.projectId)
-        || ((grant.scope === "conversation" || grant.scope === "session") && grant.sessionId === session.id)));
-    const grant = standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
-      && (candidate.resource === matcherResource || candidate.resource === resource)
-      && candidate.state === "active"
-      && candidate.scope === "once"
-      && candidate.sessionId === session.id
-      && (candidate.usesRemaining ?? 0) > 0);
-    if (grant) {
-      if (grant.scope === "once") {
-        this.catalog.permissionGrants = this.catalog.permissionGrants.filter((candidate) => candidate.id !== grant.id);
-      }
+    // The Auto preset decides before any grant: a read-only action is allowed
+    // with an audit record, an uncertain one falls through to the usual grant
+    // or card, and a high-risk match forces a card even when a grant exists.
+    const autoDecision = session.approvalMode === "auto"
+      ? this.autoApprovalDecision(session, action, resource, context.description)
+      : undefined;
+    if (autoDecision?.outcome === "allow") {
       const authorization = this.createPermissionAuthorization({
         action,
         ...context,
         outcome: "allowed",
         permissionEpochId: session.permissionEpochId,
-        permissionGrantId: grant.id,
+        reason: autoDecision.reason,
         resource,
         session,
-        source: "existing_grant",
+        source: "auto",
       });
-      if (grant.scope === "once") await this.saveCatalogWithAuthorizations([authorization]);
-      else await this.appendPermissionAuthorizations([authorization]);
+      await this.appendPermissionAuthorizations([authorization]);
+      return { allowed: true, authorization: structuredClone(authorization) };
+    }
+    // A direct-host consent names the command's class, so a grant for
+    // `gh issue` answers a different `gh issue …` line without a second card —
+    // but only on the same Runner, target, account, workspace and cwd the grant was
+    // made for, which the class key carries.
+    const directClass = context.description?.kind === "direct-host"
+      ? directCommandClass(context.description.command, context.description)
+      : undefined;
+    const matchesResource = (candidate: string) => candidate === matcherResource
+      || candidate === resource
+      || (directClass !== undefined && candidate === directClass);
+    const standing = this.catalog.permissionGrants.find((grant) => grant.action === action
+      && matchesResource(grant.resource)
+      && grant.state === "active"
+      && grant.scope !== "once"
+      && (grant.scope === "global"
+        || (grant.scope === "project" && grant.projectId === session.projectId)
+        || ((grant.scope === "conversation" || grant.scope === "session") && grant.sessionId === session.id)));
+    // A grant answers the class of operation the reader approved, not the
+    // concrete target. A high-risk command and every target/path decision Auto
+    // could not prove safe must ask again even when a grant exists.
+    const grant = autoDecision && AUTO_APPROVAL_GRANT_CANNOT_ANSWER.has(autoDecision.rule)
+      ? undefined
+      : standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
+      && matchesResource(candidate.resource)
+      && candidate.state === "active"
+      && candidate.scope === "once"
+      && candidate.sessionId === session.id
+      && (candidate.usesRemaining ?? 0) > 0);
+    if (grant) {
+      const authorize = (currentSession: Session) => this.createPermissionAuthorization({
+        action, ...context, outcome: "allowed", permissionEpochId: currentSession.permissionEpochId,
+        permissionGrantId: grant.id, resource, session: currentSession, source: "existing_grant",
+      });
+      if (grant.scope === "once") {
+        const result = await this.saveCatalogWithAuthorizations(() => {
+          const current = this.catalog.permissionGrants.find((candidate) => candidate.id === grant.id);
+          if (!current || current.state !== "active" || (current.usesRemaining ?? 0) < 1) {
+            throw new SessionStoreHttpError("Permission grant changed; retry authorization", 409);
+          }
+          this.catalog.permissionGrants = this.catalog.permissionGrants.filter((candidate) => candidate.id !== grant.id);
+          const authorization = authorize(this.assertSessionWritable(sessionId));
+          return { authorizations: [authorization], authorization };
+        });
+        return { allowed: true, authorization: structuredClone(result.authorization) };
+      }
+      const authorization = authorize(this.assertSessionWritable(sessionId));
+      await this.appendPermissionAuthorizations([authorization]);
       return { allowed: true, authorization: structuredClone(authorization) };
     }
     const description = normalizePermissionDescription(context.description);
@@ -7277,6 +8076,10 @@ export class SessionStore {
       state: "pending",
       summary,
       ...(context.toolCallId ? { toolCallId: context.toolCallId } : {}),
+      // The limit this run waits under, so the card can state it. Only a
+      // caller that knows the run's snapshot supplies it; an absent value
+      // means "not recorded", not "unlimited".
+      ...(context.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: context.waitTimeoutMs }),
     };
     this.catalog.permissionRequests.push(request);
     await this.saveCatalog();
@@ -7295,87 +8098,98 @@ export class SessionStore {
     request: PermissionRequest;
     resolvedRequests: PermissionRequest[];
   }> {
-    const request = this.catalog.permissionRequests.find((candidate) => candidate.id === requestId);
-    if (!request) throw new Error("Permission request not found");
-    if (request.state !== "pending") throw new Error("Permission request was already decided");
-    if (!new Set<PermissionDecision>(["allow_once", "allow_matching", "deny"]).has(decision)) {
-      throw new Error("Invalid permission decision");
-    }
-    if (!request.sessionId) throw new Error("Permission decisions require a Session");
-    const session = this.assertSessionWritable(request.sessionId);
-    const decidedAt = new Date().toISOString();
-    const allowed = decision !== "deny";
-    let grant: PermissionGrant | undefined;
-    if (decision === "allow_matching") {
-      grant = {
-        action: request.action,
-        createdAt: decidedAt,
-        id: randomUUID(),
-        resource: permissionMatcherResource(request.action, request.resource),
-        scope: "session",
-        sessionId: request.sessionId,
-        state: "active",
-      };
-      this.catalog.permissionGrants.push(grant);
-    }
-    const resolvedRequests = decision === "allow_matching"
-      ? this.catalog.permissionRequests.filter((candidate) =>
-          candidate.state === "pending"
-          && candidate.sessionId === session.id
-          && candidate.action === request.action
-          && permissionMatcherResource(candidate.action, candidate.resource) === grant!.resource)
-      : [request];
-    const permissionEpoch = createPermissionEpoch(
-      session.id,
-      decision === "allow_matching" && resolvedRequests.length > 1
-        ? `${resolvedRequests.length} matching ${request.action} permissions allowed`
-        : `${request.action} permission ${allowed ? "allowed" : "denied"}`,
-      memoryLostReason,
-      grant?.scope,
-      this.currentSandboxNetworkAccess(),
-    );
-    this.catalog.permissionEpochs.push(permissionEpoch);
-    session.permissionEpochId = permissionEpoch.id;
-    session.updatedAt = permissionEpoch.createdAt;
-    const authorizations = resolvedRequests.map((resolvedRequest) => {
-      resolvedRequest.decidedAt = decidedAt;
-      resolvedRequest.decision = allowed ? "allowed" : "denied";
-      resolvedRequest.state = allowed ? "allowed" : "denied";
-      resolvedRequest.decisionEpochId = permissionEpoch.id;
-      if (grant) resolvedRequest.grantId = grant.id;
-      const authorization = this.createPermissionAuthorization({
-        action: resolvedRequest.action,
-        ...(resolvedRequest.description ? { description: resolvedRequest.description } : {}),
-        ...(resolvedRequest.executionId ? { executionId: resolvedRequest.executionId } : {}),
-        outcome: allowed ? "allowed" : "denied",
-        permissionEpochId: permissionEpoch.id,
-        ...(grant ? { permissionGrantId: grant.id } : {}),
-        permissionRequestId: resolvedRequest.id,
-        resource: resolvedRequest.resource,
-        session,
-        source: decision === "deny"
-          ? "user_deny"
-          : decision === "allow_matching" && resolvedRequest.id !== request.id
-            ? "existing_grant"
-            : decision === "allow_matching"
-              ? "user_grant"
-              : "user_once",
-        ...(resolvedRequest.toolCallId ? { toolCallId: resolvedRequest.toolCallId } : {}),
+    return await this.saveCatalogWithAuthorizations(() => {
+      const request = this.catalog.permissionRequests.find((candidate) => candidate.id === requestId);
+      if (!request) throw new Error("Permission request not found");
+      // An expired question stays on screen as evidence, so a decision can still
+      // arrive for it — from a stale window, a retried click, or a client that
+      // rendered before the wait ran out. It must not grant anything: the run it
+      // belonged to is gone, and `allow_matching` would write a session-wide
+      // grant from a card the user only thought they were answering (#1765).
+      if (request.state === "expired") throw new PermissionRequestExpiredError(requestId);
+      if (request.state !== "pending") throw new Error("Permission request was already decided");
+      if (!new Set<PermissionDecision>(["allow_once", "allow_matching", "deny"]).has(decision)) {
+        throw new Error("Invalid permission decision");
+      }
+      if (!request.sessionId) throw new Error("Permission decisions require a Session");
+      const session = this.assertSessionWritable(request.sessionId);
+      const decidedAt = new Date().toISOString();
+      const allowed = decision !== "deny";
+      let grant: PermissionGrant | undefined;
+      if (decision === "allow_matching") {
+        grant = {
+          action: request.action,
+          createdAt: decidedAt,
+          id: randomUUID(),
+          resource: request.description?.kind === "direct-host"
+            ? directCommandClass(request.description.command, request.description)
+            : permissionMatcherResource(request.action, request.resource),
+          scope: "session",
+          sessionId: request.sessionId,
+          state: "active",
+        };
+        this.catalog.permissionGrants.push(grant);
+      }
+      const resolvedRequests = decision === "allow_matching"
+        ? this.catalog.permissionRequests.filter((candidate) =>
+            candidate.state === "pending"
+            && candidate.sessionId === session.id
+            && candidate.action === request.action
+            && (permissionMatcherResource(candidate.action, candidate.resource) === grant!.resource
+              || (candidate.description?.kind === "direct-host"
+                && directCommandClass(candidate.description.command, candidate.description) === grant!.resource)))
+        : [request];
+      const permissionEpoch = createPermissionEpoch(
+        session.id,
+        decision === "allow_matching" && resolvedRequests.length > 1
+          ? `${resolvedRequests.length} matching ${request.action} permissions allowed`
+          : `${request.action} permission ${allowed ? "allowed" : "denied"}`,
+        memoryLostReason,
+        grant?.scope,
+        this.currentSandboxNetworkAccess(),
+      );
+      this.catalog.permissionEpochs.push(permissionEpoch);
+      session.permissionEpochId = permissionEpoch.id;
+      session.updatedAt = permissionEpoch.createdAt;
+      const authorizations = resolvedRequests.map((resolvedRequest) => {
+        resolvedRequest.decidedAt = decidedAt;
+        resolvedRequest.decision = allowed ? "allowed" : "denied";
+        resolvedRequest.state = allowed ? "allowed" : "denied";
+        resolvedRequest.decisionEpochId = permissionEpoch.id;
+        if (grant) resolvedRequest.grantId = grant.id;
+        const authorization = this.createPermissionAuthorization({
+          action: resolvedRequest.action,
+          ...(resolvedRequest.description ? { description: resolvedRequest.description } : {}),
+          ...(resolvedRequest.executionId ? { executionId: resolvedRequest.executionId } : {}),
+          outcome: allowed ? "allowed" : "denied",
+          permissionEpochId: permissionEpoch.id,
+          ...(grant ? { permissionGrantId: grant.id } : {}),
+          permissionRequestId: resolvedRequest.id,
+          resource: resolvedRequest.resource,
+          session,
+          source: decision === "deny"
+            ? "user_deny"
+            : decision === "allow_matching" && resolvedRequest.id !== request.id
+              ? "existing_grant"
+              : decision === "allow_matching"
+                ? "user_grant"
+                : "user_once",
+          ...(resolvedRequest.toolCallId ? { toolCallId: resolvedRequest.toolCallId } : {}),
+        });
+        resolvedRequest.permissionAuthorizationId = authorization.id;
+        return authorization;
       });
-      resolvedRequest.permissionAuthorizationId = authorization.id;
-      return authorization;
+      const authorization = authorizations.find((candidate) => candidate.permissionRequestId === request.id);
+      if (!authorization) throw new Error("Permission decision did not authorize the selected request");
+      return {
+        authorization: structuredClone(authorization),
+        authorizations: structuredClone(authorizations),
+        ...(grant ? { grant: structuredClone(grant) } : {}),
+        permissionEpoch: structuredClone(permissionEpoch),
+        request: structuredClone(request),
+        resolvedRequests: structuredClone(resolvedRequests),
+      };
     });
-    const authorization = authorizations.find((candidate) => candidate.permissionRequestId === request.id);
-    if (!authorization) throw new Error("Permission decision did not authorize the selected request");
-    await this.saveCatalogWithAuthorizations(authorizations);
-    return {
-      authorization: structuredClone(authorization),
-      authorizations: structuredClone(authorizations),
-      ...(grant ? { grant: structuredClone(grant) } : {}),
-      permissionEpoch: structuredClone(permissionEpoch),
-      request: structuredClone(request),
-      resolvedRequests: structuredClone(resolvedRequests),
-    };
   }
 
   async cancelPendingPermissionRequest(requestId: string): Promise<PermissionRequest | undefined> {
@@ -7400,6 +8214,27 @@ export class SessionStore {
     return structuredClone(cancelled);
   }
 
+  /**
+   * Retire one question nobody answered before its wait ran out (#1765).
+   *
+   * Deliberately not `cancelPendingPermissionRequest`: that state says the run
+   * ended underneath the request, and it is what a user's own stop produces.
+   * An expired request must stay distinguishable from both a refusal and a
+   * cancellation, because the card survives the run and the transcript is the
+   * only record that the question was ever asked.
+   *
+   * The request is not answerable afterwards; `decidePermissionRequest`
+   * refuses it, so the retained card is evidence, never a live button.
+   */
+  async expirePendingPermissionRequest(requestId: string): Promise<PermissionRequest | undefined> {
+    const request = this.catalog.permissionRequests.find((candidate) => candidate.id === requestId);
+    if (!request || request.state !== "pending") return undefined;
+    request.state = "expired";
+    request.decidedAt = new Date().toISOString();
+    await this.saveCatalog();
+    return structuredClone(request);
+  }
+
   async setApprovalMode(
     sessionId: string,
     approvalMode: Session["approvalMode"],
@@ -7411,7 +8246,7 @@ export class SessionStore {
     session: Session;
   }> {
     const session = this.assertSessionWritable(sessionId);
-    if (approvalMode !== "always_allow" && approvalMode !== "ask_for_dangerous") {
+    if (approvalMode !== "always_allow" && approvalMode !== "ask_for_dangerous" && approvalMode !== "auto") {
       throw new Error("Invalid approval mode");
     }
     if (session.approvalMode === approvalMode) {
@@ -7424,48 +8259,53 @@ export class SessionStore {
         session: structuredClone(session),
       };
     }
-    const permissionEpoch = createPermissionEpoch(
-      session.id,
-      `Approval mode changed to ${approvalMode}`,
-      memoryLostReason,
-      undefined,
-      this.currentSandboxNetworkAccess(),
-    );
-    session.approvalMode = approvalMode;
-    session.permissionEpochId = permissionEpoch.id;
-    session.updatedAt = permissionEpoch.createdAt;
-    this.catalog.permissionEpochs.push(permissionEpoch);
-    const resolvedPendingRequests = approvalMode === "always_allow"
-      ? this.catalog.permissionRequests.filter((request) =>
-          request.sessionId === session.id && request.state === "pending" && request.action !== "direct_code")
-      : [];
-    const authorizations = resolvedPendingRequests.map((request) => {
-      request.decidedAt = permissionEpoch.createdAt;
-      request.decision = "allowed";
-      request.decisionEpochId = permissionEpoch.id;
-      request.state = "allowed";
-      const authorization = this.createPermissionAuthorization({
-        action: request.action,
-        ...(request.description ? { description: request.description } : {}),
-        ...(request.executionId ? { executionId: request.executionId } : {}),
-        outcome: "allowed",
-        permissionEpochId: permissionEpoch.id,
-        permissionRequestId: request.id,
-        resource: request.resource,
-        session,
-        source: "always_allow",
-        ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+    return await this.saveCatalogWithAuthorizations(() => {
+      const session = this.assertSessionWritable(sessionId);
+      const permissionEpoch = createPermissionEpoch(
+        session.id,
+        `Approval mode changed to ${approvalMode}`,
+        memoryLostReason,
+        undefined,
+        this.currentSandboxNetworkAccess(),
+      );
+      session.approvalMode = approvalMode;
+      session.permissionEpochId = permissionEpoch.id;
+      session.updatedAt = permissionEpoch.createdAt;
+      this.catalog.permissionEpochs.push(permissionEpoch);
+      // Auto does not settle pending cards: whether each one would be allowed
+      // depends on its command and paths, and leaving the question is safer than
+      // guessing on the reader's behalf. Only Always Allow settles them all.
+      const resolvedPendingRequests = approvalMode === "always_allow"
+        ? this.catalog.permissionRequests.filter((request) =>
+            request.sessionId === session.id && request.state === "pending")
+        : [];
+      const authorizations = resolvedPendingRequests.map((request) => {
+        request.decidedAt = permissionEpoch.createdAt;
+        request.decision = "allowed";
+        request.decisionEpochId = permissionEpoch.id;
+        request.state = "allowed";
+        const authorization = this.createPermissionAuthorization({
+          action: request.action,
+          ...(request.description ? { description: request.description } : {}),
+          ...(request.executionId ? { executionId: request.executionId } : {}),
+          outcome: "allowed",
+          permissionEpochId: permissionEpoch.id,
+          permissionRequestId: request.id,
+          resource: request.resource,
+          session,
+          source: "always_allow",
+          ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+        });
+        request.permissionAuthorizationId = authorization.id;
+        return authorization;
       });
-      request.permissionAuthorizationId = authorization.id;
-      return authorization;
+      return {
+        authorizations: structuredClone(authorizations),
+        permissionEpoch: structuredClone(permissionEpoch),
+        resolvedPendingRequests: structuredClone(resolvedPendingRequests),
+        session: structuredClone(session),
+      };
     });
-    await this.saveCatalogWithAuthorizations(authorizations);
-    return {
-      authorizations: structuredClone(authorizations),
-      permissionEpoch: structuredClone(permissionEpoch),
-      resolvedPendingRequests: structuredClone(resolvedPendingRequests),
-      session: structuredClone(session),
-    };
   }
 
   async revokePermissionGrant(grantId: string, memoryLostReason?: string): Promise<PermissionGrant> {
@@ -7499,6 +8339,19 @@ export class SessionStore {
     return [...this.catalog.environments];
   }
 
+  /** Drop Session pins naming environments that left the local catalog. */
+  private clearSessionEnvironmentPins(environmentIds: ReadonlySet<string>): void {
+    for (const session of this.catalog.sessions) {
+      const pinned = session.settingsOverrides?.externalEnvironmentId;
+      if (typeof pinned !== "string" || !environmentIds.has(pinned)) continue;
+      const input: RuntimeSettingsOverrides = { ...session.settingsOverrides };
+      delete input.externalEnvironmentId;
+      const normalized = this.normalizeSessionOverrides(input, session.settingsOverrides);
+      session.settingsOverrides = normalized;
+      session.updatedAt = new Date().toISOString();
+    }
+  }
+
   async replaceScientificEnvironmentCatalog(
     environments: Environment[],
     revisions: EnvironmentRevision[],
@@ -7506,7 +8359,22 @@ export class SessionStore {
   ): Promise<void> {
     // Remote execution imports immutable audit revisions, not the local
     // environment picker. Refreshing either Runner must retain past run refs.
+    const previousExternalIds = new Set(this.catalog.environments
+      .filter((environment) => environment.kind === "external")
+      .map((environment) => environment.id));
     if (runnerId === "local") this.catalog.environments = structuredClone(environments);
+    if (this.catalog.defaultExternalEnvironmentId
+      && !this.catalog.environments.some((environment) => environment.id === this.catalog.defaultExternalEnvironmentId
+        && environment.kind === "external")) {
+      delete this.catalog.defaultExternalEnvironmentId;
+    }
+    if (runnerId === "local") {
+      // A Session pinned to an environment that no longer exists would fail
+      // every execution until someone reset the row by hand.
+      const current = new Set(this.catalog.environments.map((environment) => environment.id));
+      const removed = new Set([...previousExternalIds].filter((id) => !current.has(id)));
+      if (removed.size) this.clearSessionEnvironmentPins(removed);
+    }
     const systemRevisions = this.catalog.environmentRevisions
       .filter((revision) => isSystemEnvironmentRevisionId(revision.id));
     if (!systemRevisions.some((revision) => revision.id === DEFAULT_ENVIRONMENT_REVISION_ID)) {
@@ -7565,6 +8433,74 @@ export class SessionStore {
       .toSorted((left, right) => left.queueOrder - right.queueOrder || left.createdAt.localeCompare(right.createdAt));
   }
 
+  /** Keep the active-run index in step with one run write.
+   *
+   * Each Session keeps every unfinished run, not only the highest-priority one: a
+   * terminal event for that winner must reveal the queued run behind it, not
+   * erase the Session's indicator until the next list read. */
+  private indexActiveRun(sessionId: string, run: Pick<SessionRun, "id" | "status">): void {
+    const runs = this.activeRunIndex.get(sessionId) ?? new Map<string, SessionActiveRun["status"]>();
+    if (run.status !== "blocked" && run.status !== "running" && run.status !== "queued") {
+      runs.delete(run.id);
+      if (runs.size === 0) this.activeRunIndex.delete(sessionId);
+      else this.activeRunIndex.set(sessionId, runs);
+      return;
+    }
+    runs.set(run.id, run.status);
+    this.activeRunIndex.set(sessionId, runs);
+  }
+
+  /** Build the active-run index once, from every Session's runs file.
+   *
+   * Runs are stored one JSON file per Session, so there is no table or single
+   * file to join. Paying that scan once at load keeps the sidebar's listing from
+   * opening N files on every refresh; `indexActiveRun` keeps the result true as
+   * runs are created, change status, or are deleted. */
+  private async rebuildActiveRunIndex(): Promise<void> {
+    const index = new Map<string, Map<string, SessionActiveRun["status"]>>();
+    for (const session of this.catalog.sessions) {
+      // One unreadable run history must not keep the whole service from
+      // starting; that Session simply shows no indicator until it is repaired.
+      const runs = await this.readArray<SessionRun>(this.sessionRunsPath(session.id)).catch(() => [] as SessionRun[]);
+      const active = new Map<string, SessionActiveRun["status"]>();
+      for (const run of runs) {
+        if (run.status === "blocked" || run.status === "running" || run.status === "queued") {
+          active.set(run.id, run.status);
+        }
+      }
+      if (active.size > 0) index.set(session.id, active);
+    }
+    this.activeRunIndex = index;
+    this.activeRunIndexReady = true;
+  }
+
+  /**
+   * Every Session's one unfinished run, for the sidebar's project listing.
+   *
+   * A map lookup per row, not a run read: the index is built once at load and
+   * maintained by every run mutation. A Session can hold a running turn with
+   * more messages queued behind it; the stored runs are reduced here to the
+   * highest-priority one (`blocked > running > queued`), matching the one
+   * indicator its row can draw.
+   */
+  async listActiveSessionRuns(sessionIds: readonly string[]): Promise<Map<string, SessionActiveRun>> {
+    if (!this.activeRunIndexReady) await this.rebuildActiveRunIndex();
+    const active = new Map<string, SessionActiveRun>();
+    for (const sessionId of sessionIds) {
+      const runs = this.activeRunIndex.get(sessionId);
+      if (runs === undefined) continue;
+      let selected: SessionActiveRun | undefined;
+      for (const [runId, status] of runs) {
+        if (selected === undefined
+          || ACTIVE_SESSION_RUN_PRIORITY[status] > ACTIVE_SESSION_RUN_PRIORITY[selected.status]) {
+          selected = { id: runId, status };
+        }
+      }
+      if (selected !== undefined) active.set(sessionId, selected);
+    }
+    return active;
+  }
+
   async getSessionRun(sessionId: string, runId: string): Promise<SessionRun | undefined> {
     return (await this.listSessionRuns(sessionId)).find((run) => run.id === runId);
   }
@@ -7575,13 +8511,15 @@ export class SessionStore {
     if (["queued", "running", "blocked"].includes(imported.status)) {
       throw new Error("Imported runs must have a terminal status");
     }
-    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
       const run = { ...structuredClone(imported), sessionId, notificationDelivery: undefined };
       if (runs.some((item) => item.id === run.id)) throw new Error("Duplicate imported run id");
       if (!this.isResearchRestoring(sessionId)) run.queueOrder = runs.reduce((max, item) => Math.max(max, item.queueOrder), 0) + 1;
       runs.push(run);
       return structuredClone(run);
     });
+    this.indexActiveRun(sessionId, run);
+    return run;
   }
 
   async createSessionRun(input: {
@@ -7590,6 +8528,7 @@ export class SessionStore {
     wakeAfterRunId?: string;
     wakeAttempt?: number;
     annotationIds?: string[];
+    clientOrigin?: SessionRun["clientOrigin"];
     prompt: string;
     references?: ComposerReference[];
     retryOfRunId?: string;
@@ -7605,12 +8544,13 @@ export class SessionStore {
     // writers to the same session-runs file would otherwise overwrite each
     // other with stale snapshots (lost update). queueOrder is derived from the
     // latest array inside the barrier for the same reason.
-    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
       const run: SessionRun = {
         ...(input.notificationDelivery ? { notificationDelivery: structuredClone(input.notificationDelivery) } : {}),
         ...(input.automaticWake ? { automaticWake: true } : {}),
         ...(input.wakeAfterRunId ? { wakeAfterRunId: input.wakeAfterRunId } : {}),
         ...(input.wakeAttempt !== undefined ? { wakeAttempt: input.wakeAttempt } : {}),
+        ...(input.clientOrigin ? { clientOrigin: input.clientOrigin } : {}),
         annotationIds: [...new Set(input.annotationIds ?? [])],
         createdAt: new Date().toISOString(),
         id: randomUUID(),
@@ -7631,6 +8571,323 @@ export class SessionStore {
       runs.push(run);
       return structuredClone(run);
     });
+    this.indexActiveRun(input.sessionId, run);
+    return run;
+  }
+
+  /** Rewrite the queue order of the still-queued runs from the caller's list.
+   *  Only runs still waiting for a slot may be reordered — a run the scheduler
+   *  already took (running/blocked/terminal) keeps its place in history, and so
+   *  does one whose message has already been handed over: the card does not
+   *  draw it, so a list that had to name it would be a refusal the reader could
+   *  do nothing about. The whole read-modify-write sits inside the same barrier
+   *  that assigns queueOrder on insert, so a concurrent enqueue cannot
+   *  interleave and lose either write. The caller passes the complete ordering
+   *  of the waiting runs; ids not in the list and foreign ids are refused
+   *  rather than guessed at. */
+  async reorderSessionRunQueue(sessionId: string, orderedRunIds: string[]): Promise<SessionRun[]> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun[]>(this.sessionRunsPath(sessionId), (runs) => {
+      const queued = runs.filter(isAwaitingQueueSlot);
+      const ordered = new Set(orderedRunIds);
+      if (queued.length !== orderedRunIds.length || queued.some((run) => !ordered.has(run.id))) {
+        // The refusal the queue card's drag expects: the list raced the
+        // scheduler and no longer names the queue. A typed conflict, so the
+        // route's outer handler answers it alone — every other failure an
+        // ENOSPC, a corrupt array read — reaches the outer classification
+        // as it does for the neighbouring runs routes instead of being
+        // laundered into a 409.
+        throw new SessionStoreHttpError("Order list must name every queued run and only queued runs", 409);
+      }
+      // The rewrite redistributes the queue's own order values: the dragged
+      // list says which id takes which slot, and the values themselves stay
+      // the ones the queue already held. `queueOrder` is global — the
+      // scheduler takes the first queued run in list order and the list is
+      // sorted by it — so renumbering from 1 here could collide with a run
+      // the scheduler already took (it keeps its order), and uniqueness is
+      // the invariant the assignment path and the UI both lean on.
+      const values = queued.map((run) => run.queueOrder).toSorted((left, right) => left - right);
+      const nextOrder = new Map(orderedRunIds.map((id, index) => [id, values[index]!]));
+      for (const run of runs) {
+        const order = nextOrder.get(run.id);
+        if (order !== undefined) run.queueOrder = order;
+      }
+      return structuredClone(queued.toSorted((left, right) => left.queueOrder - right.queueOrder));
+    });
+  }
+
+  /** The queue row's ↑ key. Marks a still-queued run as wanted now.
+   *
+   *  Nothing about the run's place changes: `status` stays `queued` and
+   *  `queueOrder` is untouched, because the message has not entered the
+   *  conversation yet — it is only asking to. The running answer reads this at
+   *  its next turn boundary and hands the message over there.
+   *
+   *  Refused for a run the scheduler already took, and for one that is not in
+   *  the queue at all: a press that arrives after delivery has nothing left to
+   *  bring forward. */
+  async requestSessionRunDelivery(sessionId: string, runId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      if (run.status !== "queued") {
+        // Not a conflict the reader can act on by retrying: the message either
+        // already went in or the turn is already running, and either way the
+        // press has been answered. The route turns this into the run as it is.
+        return structuredClone(run);
+      }
+      run.sendNowRequestedAt ??= new Date().toISOString();
+      return structuredClone(run);
+    });
+  }
+
+  /** The waiting line's 撤回 key. Clears the request and leaves the run where
+   *  it was, which is exactly where it stayed all along — the delivery is what
+   *  moves a message, and it never happened.
+   *
+   *  A press is answerable right up to the boundary that would read it, so this
+   *  takes the press back in every shape it can be in when it is still
+   *  `queued`: merely marked, already claimed by a collector whose write has
+   *  not landed, and already written into the transcript but not yet read. The
+   *  collector polls every 250 ms and writes long before the next boundary, so
+   *  refusing the last two would leave a reader who withdrew a sentence
+   *  watching it get answered anyway — and the answer would claim the press was
+   *  unchanged.
+   *
+   *  A written message is therefore removed again, and its id recorded as
+   *  withdrawn: a collector mid-write for that id, or a boundary about to pull
+   *  it, both check that record and leave the sentence alone. The row goes back
+   *  to exactly what it was — `queued`, its own `queueOrder`, nothing written —
+   *  and can be pressed again, which decides a new message id.
+   *
+   *  Refused once the message has been handed over: a run a boundary read is no
+   *  longer `queued`, and there is nothing to take back. */
+  async withdrawSessionRunDelivery(sessionId: string, runId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    const withdrawn = await this.mutateArray<SessionRun, { messageId?: string; run: SessionRun } | undefined>(
+      this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      // A boundary already read this message: the sentence is being answered
+      // and the run has ended. Nothing to take back.
+      if (run.status !== "queued" || run.consumedByRunId !== undefined) return undefined;
+      // Never asked and nothing written: nothing to take back either.
+      if (run.sendNowRequestedAt === undefined && run.deliveryMessageId === undefined
+        && run.userMessageId === undefined) return undefined;
+      const messageId = run.userMessageId ?? run.deliveryMessageId;
+      // A boundary has already handed this message to the model, and the write
+      // that ends the run is still in flight: the sentence is being answered.
+      if (messageId !== undefined && this.handedOverDeliveredMessages.has(`${sessionId}\n${messageId}`)) {
+        return undefined;
+      }
+      delete run.sendNowRequestedAt;
+      delete run.deliveryMessageId;
+      delete run.userMessageId;
+      // Recorded inside this mutation, not after it. The boundary's pull is
+      // synchronous, so it either ran before this point — and the check above
+      // refuses — or runs after it, and finds the id here. A record written
+      // after the mutation returned would leave a window in which the pull
+      // hands the model a sentence the reader has already taken back.
+      if (messageId !== undefined) this.withdrawnDeliveredMessages.add(`${sessionId}\n${messageId}`);
+      return { messageId, run: structuredClone(run) };
+    });
+    if (!withdrawn) return structuredClone((await this.getSessionRun(sessionId, runId))!);
+    if (withdrawn.messageId !== undefined) await this.removeDeliveredMessage(sessionId, withdrawn.messageId);
+    return withdrawn.run;
+  }
+
+  /** Whether a withdrawal took this message back, so nothing may write, name or
+   *  hand it over. Read synchronously by the boundary's pull, which cannot
+   *  wait for a store read. */
+  isDeliveredMessageWithdrawn(sessionId: string, messageId: string): boolean {
+    return this.withdrawnDeliveredMessages.has(`${sessionId}\n${messageId}`);
+  }
+
+  /** Decide, in one synchronous step, whether a boundary may hand this message
+   *  to the model — and record that it did.
+   *
+   *  The boundary is the point after which a press can no longer be withdrawn,
+   *  and it has to be decided here rather than read back from a later store
+   *  write: the pull is synchronous, the write that ends the run is not, and a
+   *  withdrawal landing between the two would otherwise take back a sentence
+   *  the model had already read. A message already handed over is refused
+   *  rather than handed over twice, which also makes a boundary that pulls the
+   *  same delivery twice a no-op instead of a second copy.
+   *
+   *  Returns `false` when the message is withdrawn or was already handed over. */
+  takeDeliveredMessageForBoundary(sessionId: string, messageId: string): boolean {
+    const key = `${sessionId}\n${messageId}`;
+    if (this.withdrawnDeliveredMessages.has(key)) return false;
+    if (this.handedOverDeliveredMessages.has(key)) return false;
+    this.handedOverDeliveredMessages.add(key);
+    return true;
+  }
+
+  /** Take a message a withdrawal took back out of the transcript. */
+  private async removeDeliveredMessage(sessionId: string, messageId: string): Promise<void> {
+    await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), (messages) => {
+      const index = messages.findIndex((message) => message.id === messageId);
+      if (index >= 0) messages.splice(index, 1);
+    });
+  }
+
+  /** Every still-queued run of this session that asked to go in now, oldest
+   *  request first. The runtime hands these over at its next turn boundary, in
+   *  the order they were pressed — a single boundary with two waiting messages
+   *  must keep the order the reader pressed them in.
+   *
+   *  A claimed press whose message was never named is listed too. The claim
+   *  spends the request, so without this the row would never be looked at again
+   *  and the reader's sentence would be lost to a failure between the claim and
+   *  the write. Its id is already decided, so picking it up again writes the
+   *  message under that id rather than appending a second copy. */
+  async listSessionRunsAwaitingDelivery(sessionId: string): Promise<SessionRun[]> {
+    const runs = await this.listSessionRuns(sessionId);
+    return runs
+      .filter((run) => run.status === "queued" && run.userMessageId === undefined
+        && (run.sendNowRequestedAt !== undefined || run.deliveryMessageId !== undefined))
+      .toSorted((left, right) => (left.sendNowRequestedAt ?? "").localeCompare(right.sendNowRequestedAt ?? ""));
+  }
+
+  /** Claim one press for delivery, so a second collector cannot write the same
+   *  sentence a second time.
+   *
+   *  Writing the message and naming it on the run are two store writes, and a
+   *  crash or a failure between them used to leave the press marked and the
+   *  message unnamed — which the next poll reads as a press still waiting, and
+   *  answers by appending a second copy of the same prompt. Claiming first
+   *  closes that: the mark is spent inside the same mutation that checks it,
+   *  so whoever claims the press is the only caller that will write its message.
+   *
+   *  The message's id is decided here too, and written onto the run in this same
+   *  mutation. That is what makes the two writes safe to do in either order, and
+   *  what makes a crash between them recoverable: a message written under this
+   *  id is already this run's question whatever became of the second write, so
+   *  the next reader finds it instead of writing it again. `userMessageId` is
+   *  deliberately left unset — it means "the message is named", and the caller
+   *  says that only once the row is in the transcript.
+   *
+   *  The check and the spend are one mutation on purpose. A `DELETE .../deliver`
+   *  that lands while a message write is in flight has already cleared the mark,
+   *  so this returns `undefined` and the withdrawn press is not delivered; a run
+   *  the scheduler has already started is not `queued` any more and is left
+   *  alone rather than having its `userMessageId` overwritten.
+   *
+   *  Returns `undefined` when the press is gone or the run is no longer a queue
+   *  row; the caller writes no message in that case. */
+  async claimSessionRunDelivery(sessionId: string, runId: string): Promise<SessionRun | undefined> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      // Already delivered: a retry after a successful write, or a second
+      // collector reading the same listing. Nothing left to claim.
+      if (run.userMessageId !== undefined) return undefined;
+      // Withdrawn, or started by the scheduler: this press is no longer ours.
+      if (run.status !== "queued") return undefined;
+      // Already claimed by a collector whose write failed. The press is spent
+      // but the sentence is not delivered, so this is a retry rather than a new
+      // claim — it reuses the id already decided and goes on to write.
+      if (run.deliveryMessageId !== undefined) {
+        // A withdrawal took that press back between the claim and this retry:
+        // the id it decided is withdrawn, so writing it would deliver a
+        // sentence the reader took back.
+        if (this.isDeliveredMessageWithdrawn(sessionId, run.deliveryMessageId)) return undefined;
+        return structuredClone(run);
+      }
+      if (run.sendNowRequestedAt === undefined) return undefined;
+      delete run.sendNowRequestedAt;
+      // Kept across retries: a second claim of the same press is refused by the
+      // conditions above, and a collector that finds a claimed run with no
+      // message yet reuses this id rather than deciding a new one.
+      run.deliveryMessageId ??= randomUUID();
+      return structuredClone(run);
+    });
+  }
+
+  /** Take a delivered run out of the queue: the message it was waiting to
+   *  become already exists (`userMessageId`), so the row's job is done.
+   *
+   *  `queueOrder` is left exactly as it was — the remaining rows keep their
+   *  values, so nothing about the queue's order shifts under the reader. The
+   *  status is left alone too, and it has to be: the run has not started yet,
+   *  so `queued` is still the truth, and the scheduler finds the run it is
+   *  meant to execute by exactly that status. What says the message is no
+   *  longer waiting is `userMessageId`, not a status change — the card draws
+   *  what is waiting, which is neither marked nor written.
+   *
+   *  Naming a message on a run that already has one changes nothing: a second
+   *  write of the same delivery must not be able to move the name.
+   *
+   *  This method spends the press itself rather than leaving that to whoever
+   *  called it, and it does so on the already-named path too.
+   *  `sendNowRequestedAt` is half of the waiting list's condition, so a run that
+   *  is named but still marked would be listed as waiting for ever — nothing
+   *  could clear it, since the claim that would have cleared it refuses a run
+   *  that is already named. Any caller that names a message without going
+   *  through `claimSessionRunDelivery` therefore still leaves the row out of
+   *  the scan. */
+  async markSessionRunDelivered(sessionId: string, runId: string, userMessageId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      // A withdrawal landed between the write and this naming: the row is back
+      // to waiting with nothing written, and naming a message on it would hand
+      // the reader a sentence they took back. Checked before anything is spent,
+      // because the mark this would clear may belong to a *fresh* press the
+      // reader made after withdrawing — a stale naming must not be able to
+      // consume a press it never claimed.
+      if (this.isDeliveredMessageWithdrawn(sessionId, userMessageId)) return structuredClone(run);
+      // Spent either way: the message exists, so the press has nothing left to
+      // ask for and the row must not come back in the next scan.
+      delete run.sendNowRequestedAt;
+      if (run.userMessageId !== undefined) return structuredClone(run);
+      run.userMessageId = userMessageId;
+      return structuredClone(run);
+    });
+  }
+
+  /** End a run whose message a running answer read at its turn boundary.
+   *
+   *  Called from the pull itself, so the record exists by the time that answer
+   *  can finish — the scheduler only looks for its next run after the current
+   *  one has ended, and a mark written later could let it start a run that was
+   *  already answered. Naming the consuming run rather than a bare flag is what
+   *  makes the record readable: it says which answer owns the sentence.
+   *
+   *  The status moves to a terminal one, and that is the point rather than a
+   *  side effect. A run whose sentence is already being answered has nothing
+   *  left to do, and `queued` is a claim that something still does: the SSE a
+   *  queued submit holds open is closed on a terminal event and would never
+   *  close, and everything that asks "is this Session still busy" by reading
+   *  the status — notification delivery, branching, the runtime panel, the
+   *  queue card — would answer yes forever. `cancelled` is the honest terminal
+   *  status: this run never began (`startedAt` stays empty), so there is no
+   *  execution for `completed` or `interrupted` to describe.
+   *
+   *  Writing it twice is a no-op, so a boundary that pulls the same delivery
+   *  twice cannot turn into a refusal. */
+  async markSessionRunConsumed(sessionId: string, runId: string, consumedByRunId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    const consumed = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      if (run.consumedByRunId !== undefined) return structuredClone(run);
+      run.consumedByRunId = consumedByRunId;
+      if (!["cancelled", "completed", "failed", "interrupted"].includes(run.status)) {
+        run.status = "cancelled";
+        run.finishedAt = new Date().toISOString();
+      }
+      return structuredClone(run);
+    });
+    // This writes the run array directly, so it has to feed the index itself:
+    // ending the run is a live status change the sidebar's Session indicator
+    // reads, and a terminal run left in the index shows a busy Session that is
+    // not busy.
+    this.indexActiveRun(sessionId, consumed);
+    return consumed;
   }
 
   async updateSessionRun(
@@ -7639,20 +8896,22 @@ export class SessionStore {
     changes: Partial<Omit<SessionRun, "id" | "queueOrder" | "sessionId">>,
   ): Promise<SessionRun> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
-    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
       const index = runs.findIndex((run) => run.id === runId);
       if (index < 0) throw new Error("Run not found");
       const next = { ...runs[index]!, ...structuredClone(changes) };
       runs[index] = next;
       return structuredClone(next);
     });
+    this.indexActiveRun(sessionId, run);
+    return run;
   }
 
   async updateSessionRunStatus(
     sessionId: string,
     runId: string,
     status: SessionRunStatus,
-    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
+    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "endedOn" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun> {
     return await this.updateSessionRun(sessionId, runId, { ...details, status });
   }
@@ -7662,10 +8921,10 @@ export class SessionStore {
     runId: string,
     expectedStatus: SessionRunStatus,
     status: SessionRunStatus,
-    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
+    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "endedOn" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun | undefined> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
-    return await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
       const index = runs.findIndex((run) => run.id === runId);
       if (index < 0) throw new Error("Run not found");
       if (runs[index]!.status !== expectedStatus) return undefined;
@@ -7673,6 +8932,8 @@ export class SessionStore {
       runs[index] = next;
       return structuredClone(next);
     });
+    if (run !== undefined) this.indexActiveRun(sessionId, run);
+    return run;
   }
 
   async listSessionRunEvents(sessionId: string, runId: string, after = 0): Promise<SessionRunEvent[]> {
@@ -7809,8 +9070,13 @@ export class SessionStore {
     event: SessionRunEvent["event"],
   ): Promise<SessionRunEvent> {
     this.assertSessionWritable(sessionId);
-    const run = await this.getSessionRun(sessionId, runId);
-    if (!run) throw new Error("Run not found");
+    // One more read before failing: an index observed as briefly absent — a
+    // rename in flight on a mount that does not rename atomically — is exactly
+    // the transient the append should survive. A genuinely deleted run fails
+    // the second read too, and then the error says which of the two it was.
+    let run = await this.getSessionRun(sessionId, runId);
+    if (!run) run = await this.getSessionRun(sessionId, runId);
+    if (!run) throw runNotFoundForEvent(sessionId, runId);
     assertValidStreamId(streamId);
     const path = this.runStreamPath(sessionId, runId, streamId);
     const previous = this.streamAppendQueues.get(path) ?? Promise.resolve();
@@ -8350,6 +9616,61 @@ export class SessionStore {
     );
   }
 
+  /** Record the part of an answer that had been written when the reader pressed
+   *  Stop.
+   *
+   *  The text was already on screen (the event stream carries every delta), but
+   *  it was never in `messages` — so the reader could see it and the model could
+   *  not, and the next turn answered as if the stopped one had never happened.
+   *  This writes it into the history the model actually reads, marked
+   *  `interrupted` so the transcript still shows it as unfinished.
+   *
+   *  `content` is the answer text alone. The note that tells the model this
+   *  paragraph is a draft rather than a conclusion is not part of it: the
+   *  transcript draws this field verbatim, so a note stored here would be read,
+   *  copied and exported as though the model had written it. It is added where
+   *  the model input is assembled (`messagePromptContent`), which is the only
+   *  place that needs it.
+   *
+   *  Empty text writes nothing: a run stopped before it produced any answer has
+   *  no draft to keep, and an empty message would only be a row the transcript
+   *  has to explain. */
+  async appendInterruptedDraft(
+    sessionId: string,
+    content: string,
+    model?: Pick<ModelProfile, "id" | "name">,
+    modelContext?: ChatMessage["modelContext"],
+  ): Promise<ChatMessage | undefined> {
+    if (!content.trim()) return undefined;
+    const message = await this.appendMessage(
+      sessionId,
+      "assistant",
+      content,
+      model,
+      undefined,
+      undefined,
+      "message",
+      modelContext,
+    );
+    return await this.updateMessageFlag(sessionId, message.id, { interrupted: true });
+  }
+
+  /** Set or clear one boolean marker on an already-stored message. Kept
+   *  separate from `appendMessage`, whose parameter list is already long enough
+   *  that another positional flag would be unreadable at the call site. */
+  private async updateMessageFlag(
+    sessionId: string,
+    messageId: string,
+    flag: Pick<ChatMessage, "interrupted">,
+  ): Promise<ChatMessage> {
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), (messages) => {
+      const message = messages.find((entry) => entry.id === messageId);
+      if (!message) throw new SessionStoreHttpError("Message not found", 404);
+      Object.assign(message, structuredClone(flag));
+      return structuredClone(message);
+    });
+  }
+
   async appendMessage(
     sessionId: string,
     role: ChatMessage["role"],
@@ -8360,6 +9681,7 @@ export class SessionStore {
     kind: ChatMessage["kind"] = "message",
     modelContext?: ChatMessage["modelContext"],
     runtimeNotice?: ChatMessage["runtimeNotice"],
+    runId?: string,
   ): Promise<ChatMessage> {
     const session = this.assertSessionWritable(sessionId);
     const message: ChatMessage = {
@@ -8372,14 +9694,12 @@ export class SessionStore {
       ...(references?.length ? { references: structuredClone(references) } : {}),
       role,
       ...(runtimeNotice ? { runtimeNotice: structuredClone(runtimeNotice) } : {}),
+      ...(runId ? { runId } : {}),
     };
     if (role === "user" && annotationIds?.length) {
       message.annotations = await this.attachArtifactAnnotations(sessionId, annotationIds, message.id);
     }
-    const messages = await this.readMessages(sessionId);
-    messages.push(message);
-    await mkdir(resolve(this.dataDir, "messages"), { recursive: true });
-    await this.writeArray(this.messagesPath(sessionId), messages);
+    await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => { messages.push(message); });
     // The first message names the Session. A run names it as it is queued, but
     // a message can also arrive without a run — an Idea Tree research started
     // from the composer is one — and an unnamed Session that holds messages is
@@ -8397,31 +9717,95 @@ export class SessionStore {
     return message;
   }
 
+  /** Append the message a claimed press becomes, under the id the claim decided.
+   *
+   *  Idempotent by id: a retry after a partial failure finds the row already
+   *  there and returns it rather than writing the same sentence a second time.
+   *  This is what makes the collector safe to retry — the claim spent the
+   *  request, so nothing else will deliver this press, and without this a
+   *  failure between the claim and the write would drop the reader's sentence
+   *  for good.
+   *
+   *  Returns `undefined` when a withdrawal took this id back: nothing is
+   *  written, and the caller is told there is no message. */
+  async appendDeliveredMessage(
+    sessionId: string,
+    messageId: string,
+    content: string,
+    references?: ComposerReference[],
+  ): Promise<ChatMessage | undefined> {
+    const session = this.assertSessionWritable(sessionId);
+    // A withdrawal took this press back after the claim decided this id: the
+    // collector is mid-write for a sentence the reader no longer wants, so
+    // nothing is written and the caller is told there is no message.
+    if (this.isDeliveredMessageWithdrawn(sessionId, messageId)) return undefined;
+    const message: ChatMessage = {
+      content,
+      createdAt: new Date().toISOString(),
+      id: messageId,
+      kind: "message",
+      ...(references?.length ? { references: structuredClone(references) } : {}),
+      role: "user",
+    };
+    const written = await this.mutateArray<ChatMessage, { appended: boolean; message: ChatMessage } | undefined>(
+      this.messagesPath(sessionId),
+      (messages) => {
+        // The withdrawal is re-checked here, inside the array write, rather
+        // than only at the top. A withdrawal that lands while this write is in
+        // flight records the id in its own mutation and then looks for the row
+        // to remove it; when that removal runs first it finds nothing, and
+        // without this check the row would be pushed afterwards — leaving a
+        // sentence the reader took back in the transcript for the next run to
+        // answer. The array write is the only place that decides what the
+        // transcript ends up holding, so it is the only place worth checking.
+        if (this.isDeliveredMessageWithdrawn(sessionId, messageId)) return undefined;
+        // Idempotent by id: two collectors can reach this point with the same
+        // id, and the array write is the only place that decides which of them
+        // appends.
+        const existing = messages.find((entry) => entry.id === messageId);
+        if (existing) return { appended: false, message: structuredClone(existing) };
+        messages.push(message);
+        return { appended: true, message: structuredClone(message) };
+      },
+    );
+    // Withdrawn: nothing was written, and the caller is told there is no message.
+    if (written === undefined) return undefined;
+    // A retry that found the row already there has nothing new to record, so
+    // the catalog is left as the write that created it left it.
+    if (!written.appended) return written.message;
+    if (content.trim() !== "" && session.title === UNTITLED_SESSION_TITLE) {
+      session.title = createLocalSessionTitle(content, session.createdAt);
+    }
+    session.updatedAt = message.createdAt;
+    await this.saveCatalog();
+    return written.message;
+  }
+
   async appendReviewerCheckpointMessage(
     sessionId: string,
     messageId: string,
     toolCallId: string,
   ): Promise<ChatMessage> {
     const session = this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const existing = messages.find((message) => message.id === messageId);
-    if (existing) {
-      if (existing.kind !== "reviewer_checkpoint" || existing.reviewerCheckpoint?.toolCallId !== toolCallId) {
-        throw new Error("Reviewer checkpoint message id is already in use");
+    const message = await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const existing = messages.find((message) => message.id === messageId);
+      if (existing) {
+        if (existing.kind !== "reviewer_checkpoint" || existing.reviewerCheckpoint?.toolCallId !== toolCallId) {
+          throw new Error("Reviewer checkpoint message id is already in use");
+        }
+        return structuredClone(existing);
       }
-      return structuredClone(existing);
-    }
-    const message: ChatMessage = {
-      content: "Reviewer Specialist review",
-      createdAt: new Date().toISOString(),
-      id: messageId,
-      kind: "reviewer_checkpoint",
-      reviewerCheckpoint: { status: "running", toolCallId },
-      role: "assistant",
-    };
-    messages.push(message);
-    await mkdir(resolve(this.dataDir, "messages"), { recursive: true });
-    await this.writeArray(this.messagesPath(sessionId), messages);
+      const message: ChatMessage = {
+        content: "Reviewer Specialist review",
+        createdAt: new Date().toISOString(),
+        id: messageId,
+        kind: "reviewer_checkpoint",
+        reviewerCheckpoint: { status: "running", toolCallId },
+        role: "assistant",
+      };
+      messages.push(message);
+      return structuredClone(message);
+    });
     session.updatedAt = message.createdAt;
     await this.saveCatalog();
     return structuredClone(message);
@@ -8438,24 +9822,24 @@ export class SessionStore {
     },
   ): Promise<ChatMessage> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const message = messages.find((candidate) => candidate.id === messageId);
-    if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
-      throw new Error("Reviewer checkpoint message not found");
-    }
-    // A cancellation may be persisted by a different API process after this
-    // worker has started. Never let a late progress/completion update revive a
-    // checkpoint that has already reached a terminal state.
-    if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
-    message.reviewerCheckpoint = {
-      ...message.reviewerCheckpoint,
-      status: update.status,
-      ...(update.error ? { error: update.error } : {}),
-      ...(update.skipReason ? { skipReason: update.skipReason } : {}),
-    };
-    message.content = update.content;
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(message);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
+        throw new Error("Reviewer checkpoint message not found");
+      }
+      // A cancellation may be persisted by a different API process after this
+      // worker has started. Never let a late progress/completion update revive a
+      // checkpoint that has already reached a terminal state.
+      if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
+      message.reviewerCheckpoint = {
+        ...message.reviewerCheckpoint,
+        status: update.status,
+        ...(update.error ? { error: update.error } : {}),
+        ...(update.skipReason ? { skipReason: update.skipReason } : {}),
+      };
+      message.content = update.content;
+      return structuredClone(message);
+    });
   }
 
   /** Persist a small reviewer queue snapshot while the checkpoint is running. */
@@ -8465,28 +9849,28 @@ export class SessionStore {
     progress: NonNullable<ChatMessage["reviewerCheckpoint"]>["progress"],
   ): Promise<ChatMessage> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const message = messages.find((candidate) => candidate.id === messageId);
-    if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
-      throw new Error("Reviewer checkpoint message not found");
-    }
-    if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
-    message.reviewerCheckpoint = { ...message.reviewerCheckpoint, ...(progress ? { progress } : {}) };
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(message);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
+        throw new Error("Reviewer checkpoint message not found");
+      }
+      if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
+      message.reviewerCheckpoint = { ...message.reviewerCheckpoint, ...(progress ? { progress } : {}) };
+      return structuredClone(message);
+    });
   }
 
   /** Remove a transient automatic-audit shell before it reaches the lead Agent. */
   async deleteReviewerCheckpointMessage(sessionId: string, messageId: string): Promise<void> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const index = messages.findIndex((message) => message.id === messageId);
-    if (index < 0) return;
-    if (messages[index]!.kind !== "reviewer_checkpoint") {
-      throw new Error("Reviewer checkpoint message id is already in use");
-    }
-    messages.splice(index, 1);
-    await this.writeArray(this.messagesPath(sessionId), messages);
+    return await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => {
+      const index = messages.findIndex((message) => message.id === messageId);
+      if (index < 0) return;
+      if (messages[index]!.kind !== "reviewer_checkpoint") {
+        throw new Error("Reviewer checkpoint message id is already in use");
+      }
+      messages.splice(index, 1);
+    });
   }
 
   async appendTimeoutMessage(
@@ -8504,18 +9888,43 @@ export class SessionStore {
       undefined,
       "timeout_notice",
     );
-    const messages = await this.readMessages(sessionId);
-    const stored = messages.find((candidate) => candidate.id === message.id);
-    if (!stored) throw new Error("Timeout message disappeared before metadata persistence");
-    stored.timeout = structuredClone(timeout);
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(stored);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const stored = messages.find((candidate) => candidate.id === message.id);
+      if (!stored) throw new Error("Timeout message disappeared before metadata persistence");
+      stored.timeout = structuredClone(timeout);
+      return structuredClone(stored);
+    });
+  }
+
+  /** The data-directory half of a Session's storage. Subagent workspaces and
+   *  bookkeeping stay here for every Project kind, including external ones, so
+   *  deleting a Session never reaches into the user's folder through them. */
+  private sessionDataDir(session: Pick<Session, "id" | "projectId">): string {
+    return resolve(this.dataDir, "projects", session.projectId, "sessions", session.id);
   }
 
   workspacePath(sessionId: string): string {
     const session = this.getSession(sessionId);
     if (!session) throw new Error("Session not found");
-    return resolve(this.dataDir, "projects", session.projectId, "sessions", session.id, "workspace");
+    const project = this.getProject(session.projectId);
+    if (project?.workspaceKind === "external") {
+      if (!project.externalRoot) {
+        throw new SessionStoreHttpError("This Project's external folder is missing. Choose the folder again before running.", 409, "EXTERNAL_WORKSPACE_MISSING");
+      }
+      // Stored as the real path at creation, so a renamed or replaced folder is
+      // never silently followed to a different target.
+      return project.externalRoot;
+    }
+    return resolve(this.sessionDataDir(session), "workspace");
+  }
+
+  /** The external root of the Session's Project, or `undefined` for a managed
+   *  Project. The runner needs it to authorize (and exempt from quota) the
+   *  user's own directory. */
+  externalRootForSession(sessionId: string): string | undefined {
+    const session = this.getSession(sessionId);
+    const project = session && this.getProject(session.projectId);
+    return project?.workspaceKind === "external" ? project.externalRoot : undefined;
   }
 
   /** Stable Agent-instance × Runner identity. Paths are never used as an authorization grant. */
@@ -8527,9 +9936,13 @@ export class SessionStore {
   }
 
   agentWorkspacePath(sessionId: string, subagentId: string): string {
-    const main = this.workspacePath(sessionId);
+    const session = this.getSession(sessionId);
+    if (!session) throw new Error("Session not found");
     const identity = this.workspaceIdentity(sessionId, `subagent:${subagentId}`);
-    return resolve(main, "..", "agent-workspaces", identity.id);
+    // Deliberately a sibling of the managed workspace inside the data dir, not
+    // a sibling of workspacePath(): for an external Project that would create
+    // the subagent's private tree next to the user's chosen folder.
+    return resolve(this.sessionDataDir(session), "agent-workspaces", identity.id);
   }
 
   async createAgentWorkspace(sessionId: string, subagentId: string): Promise<void> {

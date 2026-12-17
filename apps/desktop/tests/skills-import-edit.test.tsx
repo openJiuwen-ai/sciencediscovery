@@ -556,7 +556,7 @@ test("notices draw all three kinds, close, and retry where offered", async () =>
     await act(async () => { retry.props.onClick(); });
     assert.deepEqual(calls, ["retry"]);
     const closes = view.root.findAllByType("button")
-      .filter((node) => node.props["aria-label"] === TEXT.settings.skills.toastClose);
+      .filter((node) => node.props["aria-label"] === TEXT.toast.dismiss);
     assert.equal(closes.length, 3);
     await act(async () => { closes[0]!.props.onClick(); });
     assert.deepEqual(calls, ["retry", "close-ok"]);
@@ -611,7 +611,7 @@ test("技能详情 puts the package's tree beside the open file", async () => {
   const stub = new StubClient()
     .reply(rich)
     .reply({
-      content: "# B\n\nBody of B. See [d](./d.md) or [web](https://example.com).",
+      content: "# B\n\nBody of B. See [d](./d.md) or [web](https://example.com). [missing](missing.md) [escape](../../assets/r.md)",
       hash: "h2", path: "references/b.md", revision: 1, skillId: "review", size: 30,
     })
     .reply({
@@ -664,6 +664,15 @@ test("技能详情 puts the package's tree beside the open file", async () => {
       web.props.onClick({ preventDefault() { externalPrevented = true; } });
     });
     assert.equal(externalPrevented, false, "an external link was captured as a package file");
+    for (const label of ["missing", "escape"]) {
+      const link = anchors().find(node => textUnder(node) === label);
+      assert.ok(link);
+      let blocked = false;
+      await act(async () => { link.props.onClick({ preventDefault() { blocked = true; } }); });
+      assert.ok(blocked, "an unavailable package link must not open a browser tab");
+      assert.equal(stub.calls.length, 2);
+      assert.match(JSON.stringify(view.toJSON()), /Body of B/u);
+    }
 
     const dLink = anchors().find((node) => textUnder(node) === "d");
     assert.ok(dLink, "the package link is missing");
@@ -1103,6 +1112,56 @@ test("a save that fails part-way keeps the revision it already wrote", async () 
       assert.equal((json(write) as { expectedRevision: number }).expectedRevision, 3,
         "the retry used a revision from before the writes that landed");
     }
+  } finally { await act(async () => { view.unmount() }); }
+});
+
+test("a second file edited while the first save is in flight stays dirty until saved", async () => {
+  const withResources: SkillDetail = {
+    ...detail,
+    resources: [{ hash: "h1", kind: "reference", path: "references/b.md", size: 3 }],
+  };
+  const afterSkillMd: SkillDetail = { ...withResources, currentRevision: 2 };
+  const afterB: SkillDetail = { ...withResources, currentRevision: 3 };
+  const saveGate = Promise.withResolvers<SkillDetail>();
+  const stub = new StubClient()
+    .reply([skill])
+    .reply({ backend: "jiuwenswarm", skills: [] })
+    .reply(withResources)
+    .reply({ content: "---\nname: review\n---\n\nReview carefully", revision: 1, skillId: "review" })
+    .reply(saveGate.promise)
+    .reply({ content: "# B", hash: "h1", path: "references/b.md", revision: 1, skillId: "review", size: 3 })
+    .reply(afterB);
+  const view = await mount(<SkillsSettings client={stub.asClient()} />);
+  try {
+    await openRowMenu(view, "review");
+    await act(async () => { menuItem(view, TEXT.settings.skills.rowMenu.edit).props.onClick(); });
+    await settle();
+    const editor = () => view.root.findAllByType("textarea")
+      .find((node) => node.props["aria-label"] === TEXT.settings.skills.editor.content);
+
+    await act(async () => { editor()!.props.onChange({ target: { value: "---\nname: review\n---\n\nUpdated SKILL.md" } }); });
+    await act(async () => { void buttonWithText(view, TEXT.settings.skills.editor.save).props.onClick(); });
+    await settle();
+
+    const openResource = (name: string) => view.root.findAllByType("button")
+      .find((node) => textUnder(node) === name);
+    await act(async () => { openResource("b.md")!.props.onClick(); });
+    await settle();
+    await act(async () => { editor()!.props.onChange({ target: { value: "# B while saving" } }); });
+
+    await act(async () => {
+      saveGate.resolve(afterSkillMd);
+      await settle();
+    });
+
+    // The editor remains open because b.md's draft arrived while SKILL.md was saving.
+    assert.equal(editor()!.props.value, "# B while saving");
+    await act(async () => { buttonWithText(view, TEXT.settings.skills.editor.save).props.onClick(); });
+    await settle();
+
+    const bWrites = stub.calls.filter((call) => call.path === "/api/skills/review/files/references%2Fb.md" && call.init.method === "PUT");
+    assert.equal(bWrites.length, 1);
+    assert.deepEqual(json(bWrites[0]!), { content: "# B while saving", expectedRevision: 2 });
   } finally { await act(async () => { view.unmount() }); }
 });
 

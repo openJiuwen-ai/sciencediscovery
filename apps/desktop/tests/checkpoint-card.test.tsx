@@ -245,3 +245,39 @@ test("an answered record folds too, and does not claim a pace", () => {
   assert.doesNotMatch(html, /自动|已回答/);
   assert.doesNotMatch(html, /<button/);
 });
+
+test("the adjust form can be left without sending anything", async () => {
+  // #1702: Escape was the only way out of the form. The visible way back is the
+  // Cancel button, and it must take the same path — reset the card, drop the
+  // draft, and not reply.
+  const sent: string[] = [];
+  let view;
+  await act(async () => {
+    view = create(
+      <CheckpointReplyProvider value={{ busy: false, reply: (text) => sent.push(text) }}>
+        <Markdown>{card({ step: 2 })}</Markdown>
+      </CheckpointReplyProvider>,
+    );
+  });
+  const button = (className: string): any => view.root.find(
+    (node: { type: unknown; props: { className?: string } }) =>
+      node.type === "button" && node.props.className === className,
+  );
+  const present = (className: string): boolean => {
+    try { button(className); return true; } catch { return false; }
+  };
+  try {
+    assert.equal(present("evolve-checkpoint-adjust"), true);
+    assert.equal(present("evolve-checkpoint-cancel"), false, "the cancel button only exists inside the form");
+    await act(async () => { button("evolve-checkpoint-adjust").props.onClick(); });
+    assert.equal(present("evolve-checkpoint-cancel"), true, "the form offers a visible way back");
+    assert.equal(button("evolve-checkpoint-cancel").props.disabled, undefined, "cancel is not disabled: it writes nothing");
+    assert.equal(present("evolve-checkpoint-adjust"), false, "the entrance is gone while the form is open");
+    await act(async () => { button("evolve-checkpoint-cancel").props.onClick(); });
+    assert.equal(present("evolve-checkpoint-cancel"), false);
+    assert.equal(present("evolve-checkpoint-adjust"), true, "the two initial buttons are back");
+    assert.deepEqual(sent, [], "cancelling sends nothing");
+  } finally {
+    view.unmount();
+  }
+});

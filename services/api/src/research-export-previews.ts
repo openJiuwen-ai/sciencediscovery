@@ -21,6 +21,10 @@ export type ResearchExportPreview = {
    * (#1347). Additive, so an older client keeps showing what it always did.
    */
   downloadBytes?: number;
+  /** The serialized `records.json` this selection would write. The importer reads
+   *  that entry whole under its own bound, so an export over it is refused before
+   *  anything is written (#1539). */
+  recordsBytes?: number;
 };
 export type DefaultExportPreviews = {
   revision: string;
@@ -96,7 +100,44 @@ class PreviewRevisionScope {
 /** Scope key the package builder sets when its reconcile actually wrote evidence. */
 export const PREVIEW_EVIDENCE_MUTATED = "previewEvidenceMutated";
 
+/** Scope key set when an Idea Tree research read failed during the build. */
+export const PREVIEW_RESEARCH_UNREADABLE = "previewResearchUnreadable";
+
 const serviceClosed = () => new ApiStatusError(503, "Export preview service is closed", "EXPORT_PREVIEW_SERVICE_CLOSED");
+
+/**
+ * Give the five profiles one comparable download measurement.
+ *
+ * Every complete profile contains the necessary profile, and the two switches only
+ * add content, so their download estimates must never be smaller than the profiles
+ * they contain. The estimate is a gzip ratio sampled from each profile's own records,
+ * though, and a superset whose sample happens to compress better can land below its
+ * subset: the dialog then reported 完整导出 smaller than 必要导出 even when its
+ * archive was larger (#1629). Lift a superset to the largest estimate of a profile
+ * it contains. The lift can be larger than the sample noise (a small package's
+ * graph profile measured 2.1 KiB against the 7.2 KiB necessary estimate), but it is
+ * bounded by that subset's own estimate, which is still the same order as the real
+ * download. This is the dialog's one measurement: the default selection line reads
+ * the same paired answer, so no scope shows two numbers. Uncompressed sizes are
+ * exact and are never touched.
+ */
+function orderedDownloadEstimates(previews: {
+  necessary: ResearchExportPreview; complete: ResearchExportPreview;
+  completeWithTrajectory: ResearchExportPreview; completeWithMemoryGraph: ResearchExportPreview;
+  completeWithTrajectoryAndMemoryGraph: ResearchExportPreview;
+}): Omit<DefaultExportPreviews, "revision"> {
+  const atLeast = (preview: ResearchExportPreview, floor: number | undefined) => {
+    if (preview.downloadBytes === undefined || floor === undefined || preview.downloadBytes >= floor) return preview;
+    return { ...preview, downloadBytes: floor };
+  };
+  const necessary = previews.necessary;
+  const complete = atLeast(previews.complete, necessary.downloadBytes);
+  const completeWithTrajectory = atLeast(previews.completeWithTrajectory, complete.downloadBytes);
+  const completeWithMemoryGraph = atLeast(previews.completeWithMemoryGraph, complete.downloadBytes);
+  const completeWithTrajectoryAndMemoryGraph = atLeast(previews.completeWithTrajectoryAndMemoryGraph,
+    Math.max(completeWithTrajectory.downloadBytes ?? 0, completeWithMemoryGraph.downloadBytes ?? 0));
+  return { necessary, complete, completeWithTrajectory, completeWithMemoryGraph, completeWithTrajectoryAndMemoryGraph };
+}
 
 /** Bounded metadata cache and serial work queue; never retain an export payload. */
 export class ResearchExportPreviews {
@@ -252,6 +293,7 @@ export class ResearchExportPreviews {
           return ready;
         }
         requestScope.delete(PREVIEW_EVIDENCE_MUTATED);
+        requestScope.delete(PREVIEW_RESEARCH_UNREADABLE);
         const result = await this.calculate(options, current, signal, requestScope);
         signal.throwIfAborted();
         await this.assertCanCalculate(options, deferWhileRunning, undefined, request);
@@ -270,6 +312,15 @@ export class ResearchExportPreviews {
           request.adopt(latest);
           await setImmediate();
           continue;
+        }
+        if (requestScope.get(PREVIEW_RESEARCH_UNREADABLE) === true) {
+          // The engine answered `revisions` but `list`/`get` failed, so this
+          // preview declares an omission it may not need. Returning it is honest
+          // for this request, but caching it under the unchanged revision would
+          // keep serving the false omission after a transient recovers.
+          if (this.entries.get(key) === work) this.entries.delete(key);
+          if (this.entries.get(currentKey) === work) this.entries.delete(currentKey);
+          return result;
         }
         // The snapshot and the result agree: no post-build walk is needed. An
         // external change during the build is picked up by the next poll, which
@@ -319,7 +370,7 @@ export class ResearchExportPreviews {
         this.get({ projectId, sessionId, level: "complete", includeFullTrajectory: true, includeFullMemoryGraph: true }, deferWhileRunning, memo, scope, request),
       ]);
       if ([complete, completeWithTrajectory, completeWithMemoryGraph, completeWithTrajectoryAndMemoryGraph].every((preview) => preview.revision === necessary.revision))
-        return { revision: necessary.revision, necessary, complete, completeWithTrajectory, completeWithMemoryGraph, completeWithTrajectoryAndMemoryGraph };
+        return { revision: necessary.revision, ...orderedDownloadEstimates({ necessary, complete, completeWithTrajectory, completeWithMemoryGraph, completeWithTrajectoryAndMemoryGraph }) };
     }
     throw new ApiStatusError(409, "Export preview is pending", "EXPORT_PREVIEW_PENDING");
   }

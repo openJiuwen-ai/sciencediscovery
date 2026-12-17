@@ -12,17 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import type { PanelResize } from "../app/use-panel-width.js";
 import type { PreviewSlot, TabState, WorkspaceActions } from "../app/use-workspace.js";
+import type { WorkspaceMedia } from "../app/workspace-media.js";
 import { artifactGroups, type ArtifactGroup } from "../app/artifact-groups.js";
 import { artifactHints, artifactName, artifactPath, versionsOf } from "../app/artifact-labels.js";
 import { buildFileTree, filterFileTree, type FileTreeNode } from "../app/file-tree.js";
+import { panelDocuments, panelIsCompact, type PanelGroup } from "../app/panel-compact.js";
 import { DOC_MIN_WIDTH, LIST_MIN_WIDTH, LIST_NUDGE_STEP, isListClosed, listWidth } from "../app/panel-split.js";
 import { usePanelSplit } from "../app/use-panel-split.js";
 import { fileFolder, fileName } from "../app/paths.js";
 import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, PANEL_NUDGE_STEP, PANEL_NUDGE_STRIDE } from "../app/panel-width.js";
+import { captureReadingAnchor, restoreReadingAnchor, type ReadingAnchor } from "../app/reading-anchor.js";
+import { documentKind } from "../app/preview-kind.js";
 import { sizeInUnit } from "../app/size-units.js";
 import type { ToolDetail as ToolDetailData } from "../app/tool-io.js";
 import { detectStructureFormat } from "../molecular.js";
@@ -34,12 +38,16 @@ import type {
   WorkspaceFile,
 } from "../api/types.js";
 import { subagentTask } from "../run-stream/subagent.js";
-import { TEXT } from "../text.js";
+import { formatRelativeTime, TEXT } from "../text.js";
+import { tabsProps } from "./use-tabs.js";
 import { DocumentPreview } from "./DocumentPreview.js";
+import { FullscreenIcon } from "./FullscreenIcon.js";
+import { ReaderFontControls, readerFontStyle, useReaderFont } from "./ReaderFontControls.js";
 import { SubagentDetail } from "./SubagentDetail.js";
 import { ToolDetail } from "./ToolDetail.js";
+import { useTopmostEscapeWhileOpen, useTopmostKeys } from "./use-dialog-escape.js";
 
-export type PanelGroup = "artifacts" | "files" | "task";
+export type { PanelGroup } from "../app/panel-compact.js";
 
 interface Props {
   actions: WorkspaceActions;
@@ -49,9 +57,20 @@ interface Props {
    *  way out of the mode `subagent` and `tool` open. */
   onCloseDetail: () => void;
   onCollapse: () => void;
+  /** A surface above the panel that keeps its own Escape listener — the
+   *  settings page, whose forms do not take dialog tokens — sets this while it
+   *  is open, so the reading mode declines the key instead of closing behind
+   *  it. */
+  escapeStandDown?: boolean;
+  /** Reports that the panel's full screen started or ended. The shell uses it
+   *  to keep the keyboard out of the conversation column the panel covers. */
+  onFullscreenChange?: (fullscreen: boolean) => void;
   /** Opens the memory card behind a citation chip in a report. */
   onReferenceClick?: (reference: ComposerReference, sessionId?: string) => void;
   onSelectGroup: (group: PanelGroup) => void;
+  /** Whether the shell shows the panel. A hidden panel is never full screen,
+   *  so reopening it returns to its column. */
+  open?: boolean;
   outputs: SessionArtifactOutput[];
   resize: PanelResize;
   /** The Session whose artifacts head the list, and which a row with no Session
@@ -111,16 +130,6 @@ export function formatWorkspaceSize(bytes: number): string {
   const print = (value: number): number => Number(value.toFixed(1));
   const { unit, value } = sizeInUnit(bytes, print, WORKSPACE_SIZE_UNITS.length);
   return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${WORKSPACE_SIZE_UNITS[unit]}`;
-}
-
-function formatTime(iso: string): string {
-  const time = Date.parse(iso);
-  if (Number.isNaN(time)) return "";
-  const minutes = Math.round((Date.now() - time) / 60000);
-  if (minutes < 1) return TEXT.workspace.justNow;
-  if (minutes < 60) return TEXT.workspace.minutesAgo(minutes);
-  if (minutes < 60 * 24) return TEXT.workspace.hoursAgo(Math.round(minutes / 60));
-  return new Date(time).toLocaleDateString(TEXT.languageTag);
 }
 
 /** Who produced a version, as the version menu states it: the open Session says
@@ -255,6 +264,7 @@ function ArtifactList({
                 <button
                   className={`panel-list-row${isActive ? " is-active" : ""}`}
                   key={output.artifact.id}
+                  data-artifact-id={output.artifact.id}
                   onClick={() => void actions.openArtifact(output)}
                   title={output.artifact.description ?? artifactPath(output)}
                   type="button"
@@ -314,7 +324,7 @@ function TreeLevel({ actions, activePath, node }: {
           className={`panel-list-row${file.path === activePath ? " is-active" : ""}`}
           key={file.path}
           onClick={() => void actions.openFile(file)}
-          title={`${file.path} · ${formatWorkspaceSize(file.size)} · ${formatTime(file.modifiedAt)}`}
+          title={`${file.path} · ${formatWorkspaceSize(file.size)} · ${formatRelativeTime(file.modifiedAt)}`}
           type="button"
         >
           <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="15">
@@ -454,25 +464,22 @@ function VersionPicker({
   const trigger = useRef<HTMLButtonElement>(null);
   const shown = versions.find((output) => output.version.id === current) ?? versions[0];
 
+  // Escape closes the menu and hands focus back to the trigger, since the menu
+  // it was in is gone. The token exists only while the menu is open, so the
+  // reading mode behind it stands back for this key.
+  useTopmostEscapeWhileOpen(() => {
+    setOpen(false);
+    trigger.current?.focus();
+  }, open);
+
   useEffect(() => {
     if (!open) return;
-    // A click anywhere else closes the menu, the way the composer's own menus
-    // do. Escape closes it and hands focus back to the trigger, since the menu
-    // it was in is gone.
+    // A click anywhere else closes the menu, the way the composer's own menus do.
     const dismiss = (event: globalThis.PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setOpen(false);
-      trigger.current?.focus();
-    };
     document.addEventListener("pointerdown", dismiss);
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("pointerdown", dismiss);
-      document.removeEventListener("keydown", key);
-    };
+    return () => document.removeEventListener("pointerdown", dismiss);
   }, [open]);
 
   return (
@@ -530,8 +537,11 @@ export function WorkspacePanel({
   files,
   onCloseDetail,
   onCollapse,
+  escapeStandDown = false,
+  onFullscreenChange,
   onReferenceClick,
   onSelectGroup,
+  open = true,
   outputs,
   resize,
   sessionId,
@@ -544,13 +554,39 @@ export function WorkspacePanel({
   tabs,
 }: Props) {
   const [expanded, setExpanded] = useState(false);
+  /** Whether the panel is stretched over the conversation column. The panel
+   *  keeps its place in the shell's row, so the column keeps its width under
+   *  it and nothing in the document is mounted again. */
+  const [fullscreen, setFullscreen] = useState(false);
+  /** The reader's type size, written down for the next document too. Re-read
+   *  when the mode starts, so a size chosen in the dialog reaches this panel
+   *  without waiting for the app to restart. */
+  const [readerFont, setReaderFont] = useReaderFont(fullscreen);
   const [artifactQuery, setArtifactQuery] = useState("");
   const [fileQuery, setFileQuery] = useState("");
   const body = useRef<HTMLDivElement>(null);
+  const panelNode = useRef<HTMLElement>(null);
   const activeTab = useRef<HTMLDivElement>(null);
+  /** The reader's place in the document when full screen starts or ends, put
+   *  back once the panel has its other width. */
+  const anchor = useRef<ReadingAnchor<Element> | undefined>(undefined);
+  /** Enter or leave full screen. The place is recorded first because the
+   *  document is wrapped again at the other width, and the same scroll offset
+   *  would then name another place — or none, past the new end. */
+  const toggleFullscreen = () => {
+    anchor.current = body.current === null ? undefined : captureReadingAnchor(body.current);
+    setFullscreen((value) => !value);
+  };
 
-  const docs = tabs.tabs.filter((slot) => !slot.home && slot.source === (activeGroup === "files" ? "file" : "artifact"));
+  const docs = panelDocuments(tabs, activeGroup);
   const active = tabs.tabs.find((slot) => slot.id === tabs.activeTabId && docs.includes(slot));
+  // Nothing to read in this group: the panel is one list column, not a list
+  // beside an empty page. The reading width stays remembered — it comes back
+  // with the first document — and the conversation keeps the rest of the row.
+  const compact = !fullscreen && panelIsCompact(tabs, activeGroup, {
+    subagent: subagent !== undefined,
+    tool: tool !== undefined,
+  });
   // The list shows every Session's artifacts, grouped by the Session that made
   // them, with the open Session's group first. The versions of the artifact on
   // screen are the picker's business, and it is the newest version that has a
@@ -572,6 +608,34 @@ export function WorkspacePanel({
   const panel = usePanelSplit(splitBody);
   const listClosed = isListClosed(panel.split);
   const closed = listClosed || panel.split.docClosed;
+  /**
+   * The preview media, with its `open` made a panel gesture.
+   *
+   * A figure or file link inside a 产物 document opens a 文件 tab, so the tab
+   * strip and the column have to switch to 文件 first — otherwise the active
+   * slot is filtered out and the reader sees the empty-state sentence with the
+   * opened document nowhere. The wrapper is cached by the media it wraps, so a
+   * refresh that keeps the same media object does not hand the document a new
+   * one and make it re-read its figures; a new object is still offered when the
+   * provider changes, so a Session whose listing arrives late gets its media.
+   */
+  const wrappedMedia = useRef(new WeakMap<WorkspaceMedia, WorkspaceMedia>());
+  const previewMediaFor = useMemo(() => (sessionId?: string): WorkspaceMedia | undefined => {
+    const media = actions.workspaceMediaFor?.(sessionId);
+    if (media === undefined) return undefined;
+    const cached = wrappedMedia.current.get(media);
+    if (cached !== undefined) return cached;
+    const opened: WorkspaceMedia = {
+      ...media,
+      open: (path) => {
+        onSelectGroup("files");
+        panel.openDoc();
+        media.open(path);
+      },
+    };
+    wrappedMedia.current.set(media, opened);
+    return opened;
+  }, [actions.workspaceMediaFor, onSelectGroup, panel.openDoc]);
   // A click on a row is a request to see the document, and a closed document
   // column would swallow it: opening anything brings the column back.
   const listActions: WorkspaceActions = {
@@ -631,6 +695,53 @@ export function WorkspacePanel({
     setExpanded(false);
   }, [tabs.activeTabId]);
 
+  // Full screen belongs to the document view, which holds its control. It ends
+  // with the view: when the shell hides the panel, and when the panel shows a
+  // page without a document tab bar — a record, a tool's text, the 任务 page or
+  // an empty group — since none of them has the button that leaves it.
+  // The same fact the control is rendered on: full screen must not outlive the
+  // document whose tab bar holds the way out.
+  const documentsShown = tool === undefined && subagent === undefined && activeGroup !== "task" && active !== undefined;
+  useEffect(() => {
+    if (fullscreen && (!open || !documentsShown)) setFullscreen(false);
+  }, [fullscreen, open, documentsShown]);
+
+// Escape leaves full screen the way the button does, and the reader's
+  // shortcut enters or leaves it. Both are claimed only while this panel is the
+  // surface a key press is meant for: a dialog opened over it holds the token,
+// 设置 stands it down for the reason `escapeStandDown` states, and the token
+  // does not block the search shortcut, because the palette is meant to stand
+  // the mode down rather than be refused (#1732 queue review).
+  //
+  // The shortcut also asks where the focus is. With the chat focused, the key
+  // is someone typing rather than reading, and claiming it there would fill the
+  // window with a panel they were not looking at; it is left unclaimed instead.
+  const shortcutReader = (): boolean => {
+    const focused = typeof document === "undefined" ? null : document.activeElement;
+    if (focused !== null && focused !== document.body && !panelNode.current?.contains(focused)) return false;
+    toggleFullscreen();
+    return true;
+  };
+  useTopmostKeys(
+    {
+      onEscape: fullscreen ? toggleFullscreen : undefined,
+      onShortcut: shortcutReader,
+    },
+    open && documentsShown && !expanded && !escapeStandDown,
+    false,
+  );
+
+  // The document has its new width by now, so the reader's place can be put
+  // back before anything is painted.
+  useLayoutEffect(() => {
+    if (body.current !== null) restoreReadingAnchor(body.current, anchor.current);
+    anchor.current = undefined;
+  }, [fullscreen]);
+
+  useEffect(() => {
+    if (onFullscreenChange !== undefined) onFullscreenChange(fullscreen);
+  }, [fullscreen, onFullscreenChange]);
+
   // Opening a document has to show the tab it landed in. In a narrow panel the
   // strip scrolls, and a new tab past the right edge would otherwise look like
   // the document had been swapped into the tab already on screen.
@@ -643,6 +754,11 @@ export function WorkspacePanel({
     active !== undefined
     && !active.loading
     && detectStructureFormat({ content: active.content ?? "", name: activeName }) !== undefined;
+  /** The two kinds the type-size control acts on: Markdown and plain text.
+   *  A table's, a PDF's or a code page's type is the document's own, so the
+   *  control is not offered there. */
+  const activeKind = active === undefined ? undefined : documentKind(activeName, active.mediaType);
+  const textual = activeKind === "markdown" || activeKind === "prose";
   // Two tabs can carry the same label — two artifacts that share a file name,
   // or a file and an artifact with the same name. Only then is there a second
   // fact worth showing; a unique label keeps the whole tab for itself.
@@ -672,20 +788,23 @@ export function WorkspacePanel({
 
   const docArea = (
     <div className="panel-doc">
-      {docs.length === 0 ? (
-        <div className="doc-placeholder">
-          <span aria-hidden="true" className="mark">
-            <GroupIcon group={activeGroup} />
-          </span>
-          <span>{activeGroup === "artifacts" ? TEXT.workspace.unopenedArtifacts : TEXT.workspace.unopenedFiles}</span>
-        </div>
-      ) : (
+      {docs.length === 0 ? null : (
         <>
           {/* The strip and its actions share a row; the strips must not be the
               same element, or the tablist inherits the 46px height rule as a
               width and clips every tab but the first. */}
           <div className="doc-tabbar">
-            <div className="doc-tabs" role="tablist">
+            <div
+              {...tabsProps({
+                idBase: "doc",
+                onChange: actions.selectPanelTab,
+                sharedPanelId: "doc-body-panel",
+                value: tabs.activeTabId,
+                values: docs.map((slot) => slot.id),
+              }).tabListProps}
+              className="doc-tabs"
+              role="tablist"
+            >
               {docs.map((slot) => {
                 const isActive = slot.id === tabs.activeTabId;
                 const hint = tabHint(slot);
@@ -697,10 +816,15 @@ export function WorkspacePanel({
                     role="presentation"
                   >
                     <button
-                      aria-selected={isActive}
+                      {...tabsProps({
+                        idBase: "doc",
+                        onChange: actions.selectPanelTab,
+                        sharedPanelId: "doc-body-panel",
+                        value: tabs.activeTabId,
+                        values: docs.map((entry) => entry.id),
+                      }).tabProps(slot.id)}
                       className="doc-tab-label"
                       onClick={() => actions.selectPanelTab(slot.id)}
-                      role="tab"
                       title={tabTitle(slot)}
                       type="button"
                     >
@@ -742,6 +866,10 @@ export function WorkspacePanel({
                   versions={activeVersions}
                 />
               ) : null}
+              {/* The three sizes are offered only in the wider view: in the
+                  column the document is read at its own size, and the control
+                  would be a setting with nothing to show. */}
+              {fullscreen && textual ? <ReaderFontControls onChange={setReaderFont} size={readerFont} /> : null}
               {active !== undefined ? (
                 <button
                   aria-label={TEXT.workspace.download}
@@ -755,9 +883,34 @@ export function WorkspacePanel({
                   </svg>
                 </button>
               ) : null}
+              {/* The panel's own control, where it stays in both states: the
+                  tab bar is part of what full screen stretches. */}
+              {active !== undefined ? (
+                <button
+                  aria-label={fullscreen ? TEXT.workspace.exitFullscreen : TEXT.workspace.fullscreen}
+                  aria-pressed={fullscreen}
+                  className="panel-icon-button"
+                  onClick={toggleFullscreen}
+                  title={fullscreen ? TEXT.workspace.exitFullscreen : TEXT.workspace.fullscreen}
+                  type="button"
+                >
+                  <FullscreenIcon fullscreen={fullscreen} />
+                </button>
+              ) : null}
             </div>
           </div>
-          <div className="doc-body" ref={body}>
+<div
+            {...tabsProps({
+              idBase: "doc",
+              onChange: actions.selectPanelTab,
+              sharedPanelId: "doc-body-panel",
+              value: tabs.activeTabId,
+              values: docs.map((slot) => slot.id),
+            }).panelProps(tabs.activeTabId)}
+            className="doc-body"
+            ref={body}
+            style={fullscreen && textual ? readerFontStyle(readerFont) : undefined}
+          >
             {active === undefined ? (
               <div className="doc-placeholder">{TEXT.workspace.open}</div>
             ) : structure ? (
@@ -766,6 +919,7 @@ export function WorkspacePanel({
                 onExpand={setExpanded}
                 onReferenceClick={onReferenceClick}
                 slot={active}
+                workspaceMediaFor={previewMediaFor}
               />
             ) : (
               <div className="artifact-canvas">
@@ -774,6 +928,7 @@ export function WorkspacePanel({
                   onExpand={setExpanded}
                   onReferenceClick={onReferenceClick}
                   slot={active}
+                  workspaceMediaFor={previewMediaFor}
                 />
               </div>
             )}
@@ -784,25 +939,31 @@ export function WorkspacePanel({
   );
 
   return (
-    <aside className="workspace-panel" data-guide="panel">
-      <div
-        aria-label={TEXT.workspace.resize}
-        aria-orientation="vertical"
-        aria-valuemax={PANEL_MAX_WIDTH}
-        aria-valuemin={PANEL_MIN_WIDTH}
-        aria-valuenow={resize.width}
-        className="workspace-splitter"
-        onKeyDown={(event) => {
-          const grow = event.key === "ArrowLeft";
-          if (!grow && event.key !== "ArrowRight") return;
-          event.preventDefault();
-          const step = event.shiftKey ? PANEL_NUDGE_STRIDE : PANEL_NUDGE_STEP;
-          resize.nudge(grow ? step : -step);
-        }}
-        onPointerDown={resize.start}
-        role="separator"
-        tabIndex={0}
-      />
+    <aside className={`workspace-panel${compact ? " is-compact" : ""}${fullscreen ? " is-fullscreen" : ""}`} data-guide="panel" ref={panelNode}>
+      {/* Compact means the panel's width is the list's own, not a reading width
+          the reader could drag: the edge has nothing to divide here, and a
+          drag would either fight the content-driven width or bring back the
+          wide empty column this state exists to remove. */}
+      {compact ? null : (
+        <div
+          aria-label={TEXT.workspace.resize}
+          aria-orientation="vertical"
+          aria-valuemax={PANEL_MAX_WIDTH}
+          aria-valuemin={PANEL_MIN_WIDTH}
+          aria-valuenow={resize.width}
+          className="workspace-splitter"
+          onKeyDown={(event) => {
+            const grow = event.key === "ArrowLeft";
+            if (!grow && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            const step = event.shiftKey ? PANEL_NUDGE_STRIDE : PANEL_NUDGE_STEP;
+            resize.nudge(grow ? step : -step);
+          }}
+          onPointerDown={resize.start}
+          role="separator"
+          tabIndex={0}
+        />
+      )}
       <header className={`panel-head${subagent === undefined && tool === undefined ? "" : " is-subagent"}`}>
         {/* A child's record and a tool's text are modes of the panel, not tabs
             beside 产物 and 工作区, so the way back has to be drawn here. The
@@ -827,14 +988,31 @@ export function WorkspacePanel({
             <span className="panel-subagent-text">{tool.name}</span>
           </div>
         ) : subagent === undefined ? (
-          <div className="panel-group-tabs" role="tablist">
+          <div
+            {...tabsProps({
+              idBase: "panel-group",
+              onChange: onSelectGroup,
+              sharedPanelId: "panel-group-body",
+              value: activeGroup,
+              values: groups.map((group) => group.id),
+            }).tabListProps}
+            className="panel-group-tabs"
+            role="tablist"
+          >
             {groups.map((group) => (
               <button
-                aria-selected={activeGroup === group.id}
+                {...tabsProps({
+                  idBase: "panel-group",
+                  onChange: onSelectGroup,
+                  sharedPanelId: "panel-group-body",
+                  value: activeGroup,
+                  values: groups.map((entry) => entry.id),
+                }).tabProps(group.id)}
+                aria-label={group.label}
                 className={`panel-group-tab${activeGroup === group.id ? " is-active" : ""}`}
                 key={group.id}
                 onClick={() => onSelectGroup(group.id)}
-                role="tab"
+                title={group.label}
                 type="button"
               >
                 <GroupIcon group={group.id} />
@@ -869,10 +1047,26 @@ export function WorkspacePanel({
           <ToolDetail detail={tool} />
         </div>
       ) : subagent === undefined && activeGroup === "task" ? (
-        <div className="panel-body is-task">{task}</div>
+        <div
+          {...tabsProps({
+            idBase: "panel-group",
+            onChange: onSelectGroup,
+            sharedPanelId: "panel-group-body",
+            value: activeGroup,
+            values: groups.map((group) => group.id),
+          }).panelProps(activeGroup)}
+          className="panel-body is-task"
+        >{task}</div>
       ) : subagent === undefined ? (
         <div
-          className={`panel-body${panel.split.docClosed ? " is-doc-closed" : ""}${listClosed ? " is-list-closed" : ""}`}
+          {...tabsProps({
+            idBase: "panel-group",
+            onChange: onSelectGroup,
+            sharedPanelId: "panel-group-body",
+            value: activeGroup,
+            values: groups.map((group) => group.id),
+          }).panelProps(activeGroup)}
+          className={`panel-body${compact || panel.split.docClosed ? " is-doc-closed" : ""}${!compact && listClosed ? " is-list-closed" : ""}`}
           ref={splitBody}
           style={{ "--panel-list-width": `${listPx}px` } as CSSProperties}
         >
@@ -894,8 +1088,8 @@ export function WorkspacePanel({
                   query={artifactQuery}
                 />
               </div>
-              {splitter}
-              {docArea}
+              {compact ? null : splitter}
+              {compact ? null : docArea}
             </>
           ) : (
             <>
@@ -915,8 +1109,8 @@ export function WorkspacePanel({
                   <TreeLevel actions={listActions} activePath={active?.path} node={shownTree} />
                 )}
               </div>
-              {splitter}
-              {docArea}
+              {compact ? null : splitter}
+              {compact ? null : docArea}
             </>
           )}
         </div>

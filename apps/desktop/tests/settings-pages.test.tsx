@@ -84,11 +84,31 @@ const loading = "正在读取…";
 
 describe("the settings tree", () => {
   it("includes the desktop groups and migrated Runner, quota, search, proxy and Idea Tree pages", () => {
+    // Four categories are named. The fifth, 关于, is not: its single page
+    // carries the word, so the menu draws that page without a heading above
+    // it (design D4).
     assert.deepEqual(Object.values(TEXT.settings.system.categories), ["系统", "智能", "连接", "工作区"]);
     assert.deepEqual(
       Object.values(TEXT.settings.system.groups).map((group) => group.label),
-      ["通用", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "研究思路树"],
+      ["通用", "关于", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "研究思路树", "Hyperbot 连接"],
     );
+  });
+
+  it("D2 place 9 / D4: 关于 is the last category on its own, holding one page, named once", () => {
+    // 关于 moved out of 系统 to the bottom of the menu as a category of its
+    // own (D2). Design D4 then removed the category's name, which repeated
+    // its page's name: the only 关于 the menu writes is the page's entry.
+    // So the category is known by its place in the dialog's own list (pinned
+    // in about-settings.test.tsx), not by an entry in the dictionary.
+    assert.equal("about" in TEXT.settings.system.categories, false, "the 关于 category has a name again");
+    // The page count is unchanged by the move: the page moved, it was not
+    // added. The one page more than the 17 of before is Hyperbot 连接, which
+    // the main branch added to the menu in the meantime.
+    assert.equal(Object.keys(TEXT.settings.system.groups).length, 18);
+    assert.equal(TEXT.settings.system.groups.about.label, "关于");
+    // D4: the entry carries no sentence any more — the one it had described
+    // build details that are no longer on the page.
+    assert.equal(TEXT.settings.system.groups.about.description, "");
   });
 });
 
@@ -220,6 +240,189 @@ describe("a configured model row", () => {
     assert.ok(markup.includes("deepseek-chat"), "the model id is gone");
     assert.ok(markup.includes(TEXT.settings.model.default), "the primary tag is gone");
   });
+
+  // #1750: a model without a limit of its own runs under the deployment's. The
+  // row has to show that number rather than the product default, and saving or
+  // testing from the row has to follow the number in its box.
+  const inherited = { ...profile, effectiveConnectivityTimeoutMs: 10_000 } as unknown as ModelProfile;
+  const openInheritedRow = async (stub: StubClient) => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        <ModelSettings
+          actions={actions}
+          adding={false}
+          client={stub.asClient()}
+          onAddingChange={noConfirm}
+          signedIn
+          state={{ ...state, models: [inherited] } as unknown as WorkspaceState}
+        />,
+      );
+    });
+    const row = renderer.root.findAll(
+      (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-main"),
+    );
+    assert.equal(row.length, 1, "the row has no expand control");
+    await act(async () => {
+      (row[0]!.props as { onClick: () => void }).onClick();
+    });
+    const limitBox = () => renderer.root.findAll(
+      (node) => node.type === "input" && (node.props as { inputMode?: string })?.inputMode === "numeric",
+    )[0]!;
+    const testControl = () => renderer.root.findAll(
+      (node) => (node.props as { "aria-label"?: string })?.["aria-label"] === TEXT.settings.model.test,
+    )[0]!;
+    const bodies = (method: string) => stub.calls
+      .filter((call) => call.init.method === method)
+      .map((call) => JSON.parse(String(call.init.body)) as Record<string, unknown>);
+    return {
+      renderer,
+      leave: () => act(async () => {
+        (limitBox().props as { onBlur: () => void }).onBlur();
+      }),
+      savedLimits: () => bodies("PUT").map((body) => body.connectivityTimeoutMs),
+      test: () => act(async () => {
+        (testControl().props as { onClick: () => void }).onClick();
+      }),
+      testRequests: () => bodies("POST"),
+      type: (value: string) => act(async () => {
+        (limitBox().props as { onChange: (event: { target: { value: string } }) => void }).onChange({ target: { value } });
+      }),
+      value: () => (limitBox().props as { value?: string }).value,
+    };
+  };
+  const probeAnswer = {
+    category: "ok",
+    latencyMs: 5,
+    message: "Valid basic completion structure",
+    ok: true,
+    providerStatus: 200,
+    testedAt: "2026-01-01T00:00:00.000Z",
+  };
+
+  it("[#1750] shows the limit in effect and saves a typed one for a model that stores none", async () => {
+    const row = await openInheritedRow(new StubClient().reply(inherited));
+    try {
+      assert.equal(row.value(), "10", "the field shows a limit other than the one in effect");
+      await row.type("30");
+      await row.leave();
+      assert.deepEqual(row.savedLimits(), [30_000], "a typed limit was not stored for a model that had none");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
+  });
+
+  it("[#1750] leaves an untouched box alone, and makes the inherited limit the model's own once it is typed", async () => {
+    const row = await openInheritedRow(new StubClient().reply(inherited));
+    try {
+      await row.leave();
+      assert.deepEqual(row.savedLimits(), [], "opening a row and leaving its box stored the inherited limit");
+      await row.type("1");
+      await row.type("10");
+      await row.leave();
+      assert.deepEqual(row.savedLimits(), [10_000],
+        "typing the inherited limit did not make it the model's own, so the model keeps following the deployment");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
+  });
+
+  it("[#1750] tests an edited row under the number in its box", async () => {
+    const row = await openInheritedRow(new StubClient().reply(probeAnswer));
+    try {
+      // The save that follows an edit may not have reached the service yet, so
+      // the test cannot rely on what the profile stores.
+      await row.type("30");
+      await row.test();
+      assert.deepEqual(row.testRequests(), [{ compatibility: false, connectivityTimeoutMs: 30_000, consent: true }],
+        "the test did not run under the number the box shows");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
+  });
+
+  it("[#1750] tests an untouched row without stating a limit, and refuses to test a box that is not one", async () => {
+    const row = await openInheritedRow(new StubClient().reply(probeAnswer));
+    try {
+      await row.test();
+      assert.deepEqual(row.testRequests(), [{ compatibility: false, consent: true }],
+        "an untouched box stated a limit of its own instead of letting the service resolve it");
+      await row.type("abc");
+      await row.test();
+      assert.equal(row.testRequests().length, 1, "a test ran although the box does not hold a valid limit");
+      const shown = row.renderer.root.findAll((node) => node.children.includes(TEXT.settings.model.timeoutInvalid));
+      assert.equal(shown.length, 1, "the refused test does not say why");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
+  });
+
+  // #1750: the stored compatibility matrix is part of the diagnosis, and the
+  // open row is where the reader sees it without copying anything.
+  it("[#1750] shows the stored compatibility matrix in the open row", async () => {
+    const withMatrix = {
+      ...profile,
+      effectiveConnectivityTimeoutMs: 45_000,
+      lastConnectivityTest: {
+        category: "timeout",
+        destination: { apiProtocol: "openai-chat-completions", baseUrl: "https://api.example.com/v1" },
+        latencyMs: 45_000,
+        message: "The endpoint did not answer before the probe limit",
+        ok: false,
+        protocols: [
+          {
+            apiProtocol: "openai-chat-completions",
+            basic: { category: "timeout", message: "basic", ok: false },
+            streaming: { category: "ok", message: "streaming", ok: true },
+            tools: { category: "ok", message: "tools", ok: true },
+            usage: "unknown",
+          },
+          {
+            apiProtocol: "anthropic-messages",
+            basic: { category: "ok", message: "basic", ok: true },
+            streaming: { category: "ok", message: "streaming", ok: true },
+            tools: { category: "ok", message: "tools", ok: true },
+            usage: "available",
+          },
+        ],
+        testedAt: "2026-01-01T00:00:00.000Z",
+        timeoutMs: 45_000,
+      },
+    } as unknown as ModelProfile;
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        <ModelSettings
+          actions={actions}
+          adding={false}
+          client={new StubClient().asClient()}
+          onAddingChange={noConfirm}
+          signedIn
+          state={{ ...state, models: [withMatrix] } as unknown as WorkspaceState}
+        />,
+      );
+    });
+    try {
+      const row = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-main"),
+      );
+      await act(async () => {
+        (row[0]!.props as { onClick: () => void }).onClick();
+      });
+      const matrix = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-test-record-matrix"),
+      );
+      assert.equal(matrix.length, 1, "the open row does not render the stored matrix");
+      const lines = matrix[0]!.findAll((node) => node.type === "li")
+        .map((li) => li.children.filter((child) => typeof child === "string").join(""));
+      assert.deepEqual(lines, [
+        "openai-chat-completions: basic=timeout streaming=ok tools=ok usage=unknown",
+        "anthropic-messages: basic=ok streaming=ok tools=ok usage=available",
+      ]);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
 });
 
 describe("the settings directory", () => {
@@ -241,6 +444,36 @@ describe("the settings directory", () => {
     assert.ok(markup.includes('aria-expanded="true"'), "the fold control does not say the directory is open");
     // The X that closed the whole surface is what this replaced.
     assert.ok(!markup.includes("settings-nav-close"), "the close-X is still in the directory head");
+  });
+
+  it("keeps capability management in the primary rail instead of the settings directory", () => {
+    for (const group of ["skills", "mcp", "specialists"]) {
+      assert.ok(!markup.includes(`id="settings-nav-option-${group}"`));
+    }
+    assert.ok(markup.includes('id="settings-nav-option-models"'));
+    assert.ok(markup.includes('id="settings-nav-option-proxies"'));
+  });
+
+  it("does not list the Hyperbot connection page on a non-Hyperbot backend", () => {
+    assert.ok(!markup.includes('id="settings-nav-option-hyperbot"'), "the dead-end entry is in the directory");
+    assert.ok(markup.includes('id="settings-nav-option-sandbox-network"'));
+    assert.ok(markup.includes('id="settings-nav-option-proxies"'));
+  });
+
+  it("lists the Hyperbot connection page when the backend reports Hyperbot", () => {
+    const hyperbotMarkup = renderToStaticMarkup(
+      <SystemSettingsDialog
+        actions={{} as unknown as WorkspaceActions}
+        client={client}
+        group="general"
+        onClose={noConfirm}
+        onGroupChange={noConfirm}
+        onShowGuide={noConfirm}
+        signedIn
+        state={{ hyperbot: { configured: false, missing: ["url", "token"] } } as unknown as WorkspaceState}
+      />,
+    );
+    assert.ok(hyperbotMarkup.includes('id="settings-nav-option-hyperbot"'));
   });
 
   it("has no footer: every page writes on the press", () => {
@@ -341,6 +574,27 @@ describe("the language picker", () => {
     // The row already says 界面语言; a caption would say it a second time and
     // push the control down a line.
     assert.ok(!markup.includes("list-select-caption"), "the field is named twice");
+  });
+
+  it("#2401 draws the guide action as the row's icon control, keeping its name", () => {
+    // A word beside the icon would be the only text button on a page whose
+    // other control is a dropdown; the action is an icon like every other row
+    // action, and the word it lost is still the accessible name and tooltip.
+    const action = TEXT.settings.general.guide.action;
+    assert.ok(markup.includes("settings-icon-button"), "the guide action is not an icon control");
+    assert.ok(!markup.includes("secondary-button"), "the guide action is still a text button");
+    assert.ok(markup.includes(`aria-label="${action}"`), "the icon control has no accessible name");
+    assert.ok(markup.includes(`title="${action}"`), "the icon control has no tooltip");
+    // The language dropdown's trigger is an `<svg>` too, so a bare "<svg"
+    // anywhere in the markup says nothing about this button. Pin the glyph to
+    // the icon control's own subtree, otherwise an empty icon button passes.
+    assert.match(markup, /<button[^>]*settings-icon-button[^>]*>\s*<svg/u,
+      "the icon control draws no glyph");
+    // #2401: the two lines that make this page one panel per group are the
+    // `is-row-panel` opt-ins. Removing them falls back to a card per row and no
+    // other test notices, so the claim this PR rests on is pinned here.
+    assert.equal((markup.match(/settings-section is-row-panel/gu) ?? []).length, 2,
+      "the page's two groups no longer opt into the shared row panel");
   });
 
   it("[U5c] draws no sandbox status row when the shell never answered", () => {
@@ -857,6 +1111,56 @@ describe("the specialist form", () => {
     assert.ok(!markup.includes("Failed to load"), "the server's English failure text reached the picker");
     assert.equal(markup.match(/checked=""/gu)?.length, 1, "the failed package is still selected");
   });
+
+  it("puts the way back in the action row, and keeps it there while saving", async () => {
+    // #1649: the back affordance left the block above the title and joined the
+    // page's action row, and that page change is what this PR ships - pinning
+    // BackAction on its own stays green if the top link comes back or the
+    // footer button leaves (#1667 review F3).
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    // The page registers an Escape listener; this harness stands in for it.
+    const previous = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { addEventListener() {}, removeEventListener() {} };
+    let cancels = 0;
+    // A save that never answers holds the page in its busy state.
+    const hanging = { request: () => new Promise(() => undefined) } as unknown as ApiClient;
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(
+        <SpecialistForm
+          client={hanging}
+          connectors={[]}
+          onCancel={() => { cancels += 1; }}
+          onSaved={noConfirm}
+          skills={[]}
+          specialist={existing}
+        />,
+      );
+    });
+    const backAction = () => {
+      const footer = view.root.findAllByType("footer")[0];
+      assert.ok(footer, "the editor has no action row");
+      const [button] = footer.findAll((node) => node.props?.className === "back-action");
+      assert.ok(button, "the action row carries no back action");
+      return button;
+    };
+    try {
+      assert.equal(
+        view.root.findAll((node) => node.props?.className === "specialist-back").length,
+        0,
+        "the title block still carries a back link",
+      );
+      await act(async () => { backAction().props.onClick(); });
+      assert.equal(cancels, 1, "the action row's back button does not cancel the page");
+      await act(async () => {
+        view.root.findAllByType("form")[0]!.props.onSubmit({ preventDefault() {} });
+      });
+      assert.equal(backAction().props.disabled, true, "a saving page still offers a live back button");
+    } finally {
+      await act(async () => { view.unmount(); });
+      (globalThis as { document?: unknown }).document = previous;
+    }
+  });
 });
 
 describe("the add-skill form", () => {
@@ -1214,32 +1518,49 @@ describe("the sandbox network disclosure", () => {
           <NetworkSettings client={page.asClient()} onConfirm={noConfirm} toast={() => undefined} />,
         );
       });
+      // #1638: the scope sentences now open from the row's "!" mark. Open
+      // every one of them, so the assertions below still read the same copy.
+      const marks = renderer.root.findAll(
+        (node) => node.type === "button" && String(node.props.className ?? "").includes("row-hint-affordance"),
+      );
+      await act(async () => { for (const mark of marks) mark.props.onClick?.(); });
       return JSON.stringify(renderer.toJSON());
     } finally {
       if (renderer) await act(async () => renderer.unmount());
     }
   }
 
-  it("states the starting policy, the per-execution widening and what a denial does", async () => {
+  // [SB-T2] The disclosure is now the design's two lines; a third line keeps
+  // the facts the shorter wording would drop (host execution is outside this
+  // policy, and No network still widens one execution).
+  it("states the per-execution scope, the open-network behaviour and what a denial does", async () => {
     const previous = getLanguage();
     try {
       setLanguage("zh-CN");
       const chinese = await paint();
-      assert.ok(chinese.includes("起始策略"), `the starting-policy wording is missing: ${chinese.slice(0, 400)}`);
-      assert.ok(chinese.includes("临时加入使用该授权的那一次执行的允许域名"), "the per-execution widening is not stated");
+      assert.ok(chinese.includes("当 Agent 需要访问受限域名时，将根据当前批准方式请求授权"), `the request-per-mode wording is missing: ${chinese.slice(0, 400)}`);
+      assert.ok(chinese.includes("「开放网络」模式下，网络访问请求将自动批准，无需手动确认"), "open network auto-approval is not disclosed");
+      assert.ok(chinese.includes("授权仅对当次执行有效"), "the per-execution scope is not stated");
+      assert.ok(chinese.includes("本次 Agent 运行内持续允许"), "the Agent-run-wide allowance is not stated");
+      assert.ok(chinese.includes("以上授权均不会修改此处的网络设置"), "the no-writeback rule is missing");
+      assert.ok(chinese.includes("本设置只作用于 run_shell 与沙箱内的代码"), "the run_shell scope is missing");
+      assert.ok(chinese.includes("「完全访问」批准方式下，这类请求不会弹出卡片、会被自动批准"), "Full access auto-approval is not disclosed");
       assert.ok(chinese.includes("拒绝不会改动这里的设置"), "a denial still reads as editing the setting");
       assert.ok(chinese.includes("主机直执行不受沙箱网络策略约束"), "host execution is not scoped out of the policy");
-      assert.ok(chinese.includes("「完全访问」批准方式下，这类请求不会弹卡片"), "完全访问 auto-approval is not disclosed");
       assert.ok(chinese.includes("仅含这些主机的允许域名"), "无网络 is still described as absolute");
       assert.ok(!chinese.includes("只放行列出的域名"), "the old absolute-boundary sentence survived");
 
       setLanguage("en");
       const english = await paint();
-      assert.ok(english.includes("starting policy for each execution"), "the starting-policy wording is missing in English");
-      assert.ok(english.includes("adds those exact hosts to the single execution that uses that authorization"));
+      assert.ok(english.includes("When an Agent needs a restricted domain, authorization is requested according to the current approval mode"));
+      assert.ok(english.includes("In Open network mode, network requests are approved automatically without confirmation"));
+      assert.ok(english.includes("An authorization applies to that one execution only"));
+      assert.ok(english.includes("If you keep allowing it for this Agent run"));
+      assert.ok(english.includes("None of these authorizations change the network settings here"));
+      assert.ok(english.includes("This policy applies only to run_shell and code inside the sandbox"));
+      assert.ok(english.includes("Under Full access approval mode these requests are approved without a card"));
       assert.ok(english.includes("Denying leaves this setting unchanged"));
       assert.ok(english.includes("host execution is not subject to the sandbox network policy"));
-      assert.ok(english.includes("Under Full access approval mode these requests are approved without a card"));
       assert.ok(english.includes("temporary allowlist of exactly those hosts"));
     } finally { setLanguage(previous); }
   });
@@ -1365,13 +1686,13 @@ describe("the model row's failed probe", () => {
     providers: [],
   } as unknown as WorkspaceState;
 
-  async function pressedTest(): Promise<ReactTestRenderer> {
-    const client = new StubClient().reply({
-      category: "network",
-      latencyMs: 0,
-      message: "Could not connect to model provider; support is unknown",
-      ok: false,
-    });
+  async function pressedTest(reply: Record<string, unknown> = {
+    category: "network",
+    latencyMs: 0,
+    message: "Could not connect to model provider; support is unknown",
+    ok: false,
+  }): Promise<ReactTestRenderer> {
+    const client = new StubClient().reply(reply);
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(
@@ -1399,7 +1720,7 @@ describe("the model row's failed probe", () => {
     const renderer = await pressedTest();
     try {
       const found = renderer.root.findAll(
-        (node) => (node.props as { className?: string })?.className === "model-row-probe",
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-probe"),
       );
       assert.equal(found.length, 1, "the row printed no probe line");
       const props = found[0]!.props as { title?: string };
@@ -1409,6 +1730,58 @@ describe("the model row's failed probe", () => {
         `the title dropped the category sentence: ${props.title}`);
       assert.ok(props.title!.includes("Could not connect to model provider"),
         `the title dropped the API sentence the row cuts off: ${props.title}`);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+  // #1635: a pass used to print its caveat on the row and share the failure's
+  // grey, so the line read long and said nothing about which state it was.
+  it("[#1535] a passing probe is a short verdict with a muted caveat line", async () => {
+    const renderer = await pressedTest({ latencyMs: 42, ok: true });
+    try {
+      const found = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-probe"),
+      );
+      assert.equal(found.length, 1, "the row printed no probe line");
+      const props = found[0]!.props as { className: string; title?: string };
+      assert.ok(props.className.includes("is-ok"), `a passing probe is not marked as a pass: ${props.className}`);
+      assert.ok(!props.className.includes("is-fail"), `a passing probe is marked as a failure: ${props.className}`);
+      assert.equal(props.title, TEXT.settings.model.testOkNotice,
+        "the full caveat is no longer reachable from the passing row");
+      const verdict = found[0]!.children.filter((child) => typeof child === "string").join("");
+      assert.ok(verdict.includes(TEXT.settings.model.testOk(42)), `the pass line lost its verdict: ${verdict}`);
+      // #1535: the caveat is a muted line of its own, not a clause appended to
+      // the verdict, so the verdict stays the short answer to the button.
+      const caveat = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe-caveat"),
+      );
+      assert.equal(caveat.length, 1, "the pass row lost its visible limit on what the probe proves (#824)");
+      assert.equal((caveat[0]!.children.filter((child) => typeof child === "string").join("")).trim(),
+        TEXT.settings.model.testOkShort,
+        "the visible caveat is not the short sentence");
+      // The caveat may wrap or clip on a narrow row; the full sentence is its
+      // own fallback rather than only the verdict's title.
+      assert.equal((caveat[0]!.props as { title?: string }).title, TEXT.settings.model.testOkNotice,
+        "the caveat carries no title for a clipped line");
+      assert.ok(!verdict.includes(TEXT.settings.model.testOkNotice),
+        `the full sentence is printed on the verdict line again: ${verdict}`);
+      assert.ok(!verdict.includes(TEXT.settings.model.testOkShort),
+        `the caveat is appended to the verdict line again: ${verdict}`);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+
+  it("[#1635] a failed probe is marked as a failure, not as a pass", async () => {
+    const renderer = await pressedTest();
+    try {
+      const found = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-probe"),
+      );
+      assert.equal(found.length, 1, "the row printed no probe line");
+      const props = found[0]!.props as { className: string };
+      assert.ok(props.className.includes("is-fail"), `a failed probe is not marked as a failure: ${props.className}`);
+      assert.ok(!props.className.includes("is-ok"), `a failed probe is marked as a pass: ${props.className}`);
     } finally {
       await act(async () => renderer.unmount());
     }

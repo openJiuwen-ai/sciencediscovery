@@ -45,7 +45,13 @@ let releaseChildReply;
 const redact = (value) => String(value).replaceAll(token, "[redacted]").replaceAll(process.cwd(), "<worktree>");
 const stub = createServer(async (request, response) => {
   try {
-    if (request.url === "/evolve/health") return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok" }));
+    if (request.url === "/evolve/health") {
+      return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "healthy" }));
+    }
+    if (request.method === "POST" && /^\/evolve\/runs\/readiness-[a-f0-9-]+\/stop$/.test(request.url ?? "")) {
+      if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+      return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ stopped: false }));
+    }
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks).toString());
@@ -83,11 +89,11 @@ const stub = createServer(async (request, response) => {
       const text = JSON.stringify(results.at(-1)).replaceAll('\\"', '"');
       const artifactDone = text.includes("Independent child result");
       if (!artifactDone) {
-        const id = JSON.stringify(results[2]).replaceAll('\\"', '"').match(/"id"\s*:\s*"([a-f0-9-]{36})"/)?.[1];
-        assert.ok(id, "Transfer submission must return an ID");
+        const { transferId } = JSON.parse(results[2].content);
+        assert.match(transferId, /^[a-f0-9-]{36}$/, "Transfer submission must return a transfer ID");
         call = /"state"\s*:\s*"completed"/.test(text)
           ? { name: "declare_artifact", arguments: { path: "copied-result.txt", name: "Independent child result" } }
-          : { name: "workspace_transfer", arguments: { operation: "status", transfer_id: id } };
+          : { name: "workspace_transfer", arguments: { operation: "status", transfer_id: transferId } };
       }
     }
     if (legacy && !wake) {
@@ -113,6 +119,8 @@ const stub = createServer(async (request, response) => {
       if (results.length) assert.ok(!JSON.stringify(results).includes("refusedBecause"), JSON.stringify(results));
     }
     const childBackground = input.messages?.some((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("Child background journey"));
+    const childForeground = input.messages?.some((message) => typeof message.content === "string" && message.content.includes("Child foreground journey"));
+    const foregroundConfirmation = childForeground && child && `${latestUser}`.includes("Confirm these foreground execution results");
     const restartActive = input.messages?.some((message) => typeof message.content === "string" && message.content.includes("Restart active child"));
     if (childBackground && !wake) {
       call = !results.length ? (child
@@ -123,25 +131,37 @@ const stub = createServer(async (request, response) => {
         await new Promise((done) => { releaseChildReply = done; });
       }
     }
+    if (childForeground && !wake) {
+      call = !results.length ? (child
+        ? { name: "run_shell", arguments: { command: "sleep 1; printf child-foreground >> child-foreground.txt", wait_ms: 1 } }
+        : { name: "task", arguments: { description: "Foreground child", prompt: "Child foreground journey: run one shell command and summarize its result.", subagent_type: "general-purpose" } }) : undefined;
+      if (results.length && child) assert.match(JSON.parse(results[0].content).state, /^(queued|running)$/);
+      if (results.length && !child) assert.match(JSON.parse(results[0].content).finalText, /Confirmed foreground result/);
+    }
+    if (foregroundConfirmation) {
+      assert.ok(!input.tools?.some((tool) => tool.function?.name === "run_shell"));
+      assert.match(latestUser, /completed; provenance committed/);
+    }
     if (managed && !wake) {
       const data = (index) => JSON.parse(results[index].content);
       const first = results.length ? data(0) : undefined;
       const second = results.length > 3 ? data(3) : undefined;
-      if (first) assert.ok(first.accepted && ["queued", "running"].includes(first.state), "background submission must return before completion");
-      if (second) assert.ok(second.accepted && ["queued", "running"].includes(second.state), "foreground deadline must leave its command alive");
+      if (first) assert.ok(first.executionId && ["queued", "running"].includes(first.state), "background submission must return before completion");
+      if (second) assert.ok(second.executionId && ["queued", "running"].includes(second.state), "foreground deadline must leave its command alive");
       call = [
         { name: "run_shell", arguments: { command: "echo managed-ready; sleep 0.3; printf managed > managed.txt", background: true } },
-        { name: "execution_status", arguments: { execution_id: first?.id, wait_ms: 3000 } },
-        { name: "execution_logs", arguments: { execution_id: first?.id } },
+        { name: "execution_status", arguments: { execution_id: first?.executionId, wait_ms: 3000 } },
+        { name: "execution_logs", arguments: { execution_id: first?.executionId } },
         { name: "run_shell", arguments: { command: "echo waiting-ready; while :; do sleep 1; done", wait_ms: 1 } },
-        { name: "execution_cancel", arguments: { execution_id: second?.id } },
-        { name: "execution_status", arguments: { execution_id: second?.id, wait_ms: 3000 } },
+        { name: "execution_cancel", arguments: { execution_id: second?.executionId } },
+        { name: "execution_status", arguments: { execution_id: second?.executionId, wait_ms: 3000 } },
         { name: "execution_status", arguments: {} },
       ][results.length];
-      if (results.length > 1) { assert.equal(data(1).state, "completed"); assert.equal(data(1).provenance, "committed"); }
+      if (results.length > 1) assert.equal(data(1).state, "completed");
       if (results.length > 2) assert.ok(data(2).chunks.some((chunk) => chunk.text.includes("managed-ready")));
-      if (results.length > 5) { assert.equal(data(5).state, "cancelled"); assert.equal(data(5).provenance, "committed"); }
-      if (results.length > 6) assert.equal(data(6).length, 2);
+      if (results.length > 5) assert.equal(data(5).state, "cancelled");
+      if (results.length > 6) assert.deepEqual(data(6).executions.map((execution) => execution.executionId).sort(),
+        [first.executionId, second.executionId].sort());
     }
     if (latestUser.includes("Wake execution journey") && !wake) call = results.length ? undefined : {
       name: "run_shell", arguments: { command: "sleep 2; printf wake-complete >> wake.txt", background: true },
@@ -156,7 +176,7 @@ const stub = createServer(async (request, response) => {
     response.writeHead(200, { "content-type": "text/event-stream" });
     const delta = call ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${child ? "child" : "main"}-${results.length}`,
       type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }
-      : { role: "assistant", content: wake ? "Received retained notification; no command replay." : child ? "Delivered isolated result." : "Child result is available." };
+      : { role: "assistant", content: foregroundConfirmation ? "Confirmed foreground result." : wake ? "Received retained notification; no command replay." : child ? "Delivered isolated result." : "Child result is available." };
     const frame = (value, finish_reason) => ({ id: "journey", object: "chat.completion.chunk", created: 1, model: "journey",
       choices: [{ index: 0, delta: value, finish_reason }] });
     response.write(`data: ${JSON.stringify(frame(delta, null))}\n\n`);
@@ -228,6 +248,24 @@ try {
     await json(`/api/sessions/${session.id}/files`, { path: "hidden.txt", content: "not delivered" });
     return "Project/Session created; selected.txt and hidden.txt saved through HTTP";
   });
+  await step("前台等待到期后在原委派中确认结果", "主 Agent 收到已确认的结果，前台完成通知不再唤起子 Agent。", async () => {
+    const target = await json(`/api/projects/${session.projectId}/sessions`, { title: "Child foreground completion", modelId: session.modelId, approvalMode: "always_allow" });
+    const initial = await json(`/api/sessions/${target.id}/runs`, { content: "Child foreground journey: delegate one foreground command." });
+    const runPath = `/api/sessions/${target.id}/runs`;
+    await until(async () => {
+      const run = (await json(runPath)).find((item) => item.id === initial.id);
+      if (run?.status === "failed") assert.fail(JSON.stringify(run));
+      return run?.status === "completed";
+    });
+    const [child] = await json(`/api/sessions/${target.id}/subagents`);
+    assert.equal(child.status, "completed");
+    assert.equal(child.steps.filter((entry) => entry.toolName === "run_shell").length, 1);
+    assert.ok(child.steps.some((entry) => entry.kind === "assistant" && entry.content.includes("Confirmed foreground result")));
+    assert.equal(await readFile(resolve(dataDir, "projects", target.projectId, "sessions", target.id, "agent-workspaces", child.handoff.workspaceId, "child-foreground.txt"), "utf8"), "child-foreground");
+    const end = Date.now() + 1200;
+    await until(async () => { assert.equal((await json(runPath)).length, 1); return Date.now() >= end; });
+    return "Foreground execution completed once, its result reached the parent in the task response, and no separate wake was queued";
+  });
   await step("3. 委派子 Agent 执行并声明本地产物", "子 Agent 只能看到选定文件，Shell 完成，产物可查询。", async () => {
     const response = await fetch(`${api}/api/sessions/${session.id}/messages`, { method: "POST", headers: {
       authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ content: "Delegate selected.txt only and deliver the result." }),
@@ -287,6 +325,8 @@ try {
     return "Main Agent pushed/pulled through the legacy tool and inspected durable Transfers; local bytes preserved; no implicit Artifact";
   });
   await step("6. 后台写入期间导出 Evolution 输入", "主 Agent 发起搜索；基线代码和测试目录都来自已提交树，不读取后台任务的半成品。", async () => {
+    const evolveStatus = await json("/api/evolve/status");
+    assert.equal(evolveStatus.state, "ready", "The Evolution fixture must pass readiness before submitting a task");
     const target = await json(`/api/projects/${session.projectId}/sessions`, { title: "Evolution export", modelId: session.modelId, approvalMode: "full-auto" });
     for (const [name, content] of [["solver.py", "committed solver"], ["test.py", "committed tests"]]) {
       const form = new FormData(); form.append("files", new Blob([content]), name);
@@ -307,7 +347,13 @@ try {
       const response = await fetch(`${api}/api/sessions/${target.id}/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ content: "Evolution committed export: improve solver against the committed tests." }), signal: AbortSignal.timeout(30_000) });
       assert.equal(response.status, 200); assert.match(await response.text(), /"type":"run.completed"/);
-      await until(async () => (await json(`/api/evolve/runs?sessionId=${target.id}`)).some((run) => run.status === "succeeded"));
+      await until(async () => {
+        const runs = await json(`/api/evolve/runs?sessionId=${target.id}`);
+        assert.equal(runs.length, 2, "The Evolution tools must submit both searches before the Agent turn ends");
+        const failed = runs.find((run) => ["failed", "stopped", "budget_exhausted"].includes(run.status));
+        if (failed) assert.fail(`Evolution search ended with ${failed.status}: ${failed.error ?? failed.id}`);
+        return runs.every((run) => run.status === "succeeded");
+      });
       assert.equal(evolutionExports.length, 4, "test-gated and scripted searches each probe and run");
       assert.deepEqual(evolutionExports.filter((value) => value.solver), Array.from({ length: 2 }, () => ({ baseline: "", solver: "committed solver", test: "committed tests" })));
       assert.deepEqual(evolutionExports.filter((value) => !value.solver), Array.from({ length: 2 }, () => ({ baseline: "committed solver" })));
@@ -350,7 +396,15 @@ try {
         assert.equal(execution.state, "cancelled"); assert.ok(execution.version, "execution receipt committed before deletion completed");
         const missing = await fetch(`${api}/api/sessions/${target.id}`, { headers: { authorization: `Bearer ${token}` } });
         assert.equal(missing.status, 404);
-        await assert.rejects(readFile(resolve(workspaceRoot, "result.txt")), { code: "ENOENT" });
+        await until(async () => {
+          try {
+            await readFile(resolve(workspaceRoot, "result.txt"));
+            return false;
+          } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+            return true;
+          }
+        });
       } finally {
         await runner.cancelShellExecution(executionId, owner).catch(() => {});
         await deletion?.catch(() => {});
@@ -371,6 +425,9 @@ try {
     assert.equal(file.status, 200); assert.equal(await file.text(), "managed");
     const managedRequests = requests.filter((input) => input.messages?.some((message) => message.role === "user" && message.content?.includes?.("Managed execution journey")));
     assert.ok(managedRequests.some((input) => input.messages.filter((message) => message.role === "tool").length === 7), "Agent must finish all execution management steps");
+    const { executions } = await json(`/api/sessions/${target.id}/agent-activity`);
+    assert.deepEqual(executions.map((execution) => execution.state).sort(), ["cancelled", "completed"]);
+    for (const execution of executions) assert.equal(execution.provenance, "committed");
     return "Main Agent received live IDs from background and timed foreground calls, read retained logs, cancelled explicitly, and queried committed completion/cancellation without a second Shell for management";
   });
   await step("9. 完成通知真正唤醒主 Agent", "前一回合已结束后，后台完成自动创建新回合并调用模型，不重放命令。", async () => {

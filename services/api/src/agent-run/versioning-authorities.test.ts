@@ -62,6 +62,9 @@ test("sibling trajectory growth leaves a child's authority snapshot identical an
 test("each execution captures its own provenance and inbox, including cancellation and timers", async (t) => {
   const f = await fixture(t);
   const blob = await new CasStore(f.root).put("execution output");
+  const localSnapshot = await f.versions.putRecord("WorkspaceTree", { entries: [] });
+  const remoteVersions = new VersionStore(join(f.root, "remote-runner"));
+  const remoteSnapshot = await remoteVersions.putRecord("WorkspaceTree", { entries: [], location: "remote" });
   for (const [agentId, executionId] of [["main", "parent-run"], [`subagent:${f.a.id}`, f.a.id], [`subagent:${f.b.id}`, f.b.id]]) {
     const owner = { sessionId: f.session.id, agentId: agentId! };
     f.store.notifications.complete(owner, executionId!, `result-${executionId}`);
@@ -72,6 +75,9 @@ test("each execution captures its own provenance and inbox, including cancellati
       startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), kernelId: "test",
       kernelMode: null, language: null, networkPolicy: "none", permissionEpochId: "test", runnerVersion: "test",
       sandbox: "bubblewrap", status: "succeeded", tool: "run_shell", toolVersion: "test", workingDirectory: "/workspace",
+      ...(agentId === "main"
+        ? { runnerId: "local", workspaceSnapshot: localSnapshot }
+        : { runnerId: "remote", workspaceSnapshot: remoteSnapshot }),
     } satisfies ExecutionRun);
   }
   f.store.notifications.stopAgent({ sessionId: f.session.id, agentId: `subagent:${f.a.id}` });
@@ -79,6 +85,8 @@ test("each execution captures its own provenance and inbox, including cancellati
   const parent = await f.parent();
   assert.deepEqual(child.executions.map((run) => run.id), [f.a.id]);
   assert.deepEqual(parent.executions.map((run) => run.id), ["parent-run"]);
+  assert.equal(child.executions[0]!.workspaceSnapshot, undefined);
+  assert.deepEqual(parent.executions[0]!.workspaceSnapshot, localSnapshot);
   assert.equal(child.children.length, 0);
   assert.equal(child.task!.id, f.a.id);
   const inbox = child.notifications as { agents: { agent: string; stopped: number }[]; notifications: { agent: string }[]; timers: { state: string }[] };
@@ -86,6 +94,7 @@ test("each execution captures its own provenance and inbox, including cancellati
   assert.deepEqual(inbox.notifications.map((notice) => notice.agent), [`subagent:${f.a.id}`]);
   assert.deepEqual(inbox.timers.map((timer) => timer.state), ["cancelled"]);
   await f.versions.validateClosure(await f.versions.putRecord("AuthorityScopeTest", child));
+  await f.versions.validateClosure(await f.versions.putRecord("AuthorityScopeTest", parent));
 });
 
 test("task revisions retain continuation history across updates and restart, with closure validation intact", async (t) => {

@@ -30,6 +30,15 @@ class GatewayError(RuntimeError):
     """The gateway could not be reached or broke the protocol."""
 
 
+class RunEndedError(GatewayError):
+    """JiuwenSwarm answered `chat.resume` with its completed-task notice: no run is active.
+
+    This is an observed end, not an unknown one: the gateway has just said the run the
+    adapter was following is over. Callers that hold a session for a cancelled run must
+    free it on this error, rather than keeping the session reserved.
+    """
+
+
 _FAILURE_EVENTS = frozenset({"chat.error", "execution.error", "runtime.error", "error"})
 _RETIRED_EVENTS = frozenset({
     "chat.processing_status", "chat.final",
@@ -232,7 +241,7 @@ class ChatRun:
             if self.resumed:
                 if _no_run_to_resume(frame):
                     # The run ended while we were away: what it said in the gap is gone.
-                    raise GatewayError("the run ended while the connection to the gateway was down")
+                    raise RunEndedError("the run ended while the connection to the gateway was down")
                 if _resume_answer(frame):
                     continue
             self._misses = 0

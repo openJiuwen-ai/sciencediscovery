@@ -48,6 +48,7 @@ import type {
   ExecutionOwner,
   ExecutionLogPage,
   ManagedExecution,
+  ExternalEnvironmentValidationResult,
   UninstallEnvironmentRequest,
 } from "@sciencediscovery/schema";
 
@@ -62,6 +63,15 @@ export type RunnerInstallEnvironmentRequest = InstallEnvironmentRequest & { work
  * HTTP status is always preserved and drives retryability in the API.
  */
 const RUNNER_ERROR_CODE_MESSAGES: Readonly<Record<string, string>> = {
+  ENVIRONMENT_READ_ONLY: "Starter environments are read-only. Use environment_create with the starter ID as baseEnvironmentId, then use the returned task environment ID for package changes and execution.",
+  ENVIRONMENT_NOT_AUTHORIZED: "Package installation is not authorized for this external environment; enable it in Settings, Runtime environments.",
+  ENVIRONMENT_PIP_ONLY: "External environments support pip installs only.",
+  ENVIRONMENT_INSTALL_FAILED: "The package installation failed.",
+  ENVIRONMENT_INVENTORY_FAILED: "The packages were installed but the environment inventory could not be read; revalidate the environment in Settings, Runtime environments.",
+  ENVIRONMENT_ALREADY_REGISTERED: "This interpreter is already registered.",
+  ENVIRONMENT_LOCAL_WHEEL: "External environments cannot install workspace wheel files.",
+  ENVIRONMENT_SOCKS_UNSUPPORTED: "External environments need PySocks in the environment before installing through a SOCKS proxy, or an HTTP proxy.",
+  ENVIRONMENT_NAME_TAKEN: "An environment with this name already exists.",
   RESULT_DIGEST_MISMATCH: "Runner execution result digest mismatch",
   EXECUTION_RESULT_CONFLICT: "Runner execution result conflict",
   EXECUTION_ID_CONFLICT: "Runner execution identity conflict",
@@ -428,6 +438,20 @@ export class RunnerClient {
     return await this.request("/environments", { body: JSON.stringify({ ...input, networkProxy: this.environmentProxy?.() }), method: "POST" });
   }
 
+  async setExternalEnvironmentAuthorization(environmentId: string, authorized: boolean): Promise<Environment> {
+    return await this.request(`/environments/${encodeURIComponent(environmentId)}/authorization`, {
+      body: JSON.stringify({ authorized }),
+      method: "PUT",
+    });
+  }
+
+  async validateExternalEnvironment(interpreterPath: string): Promise<ExternalEnvironmentValidationResult> {
+    return await this.request("/environments/validate-external", {
+      body: JSON.stringify({ interpreterPath }),
+      method: "POST",
+    });
+  }
+
   async deleteEnvironment(environmentId: string): Promise<void> {
     await this.request(`/environments/${encodeURIComponent(environmentId)}`, { method: "DELETE" });
   }
@@ -450,10 +474,11 @@ export class RunnerClient {
     return await this.request("/kernels");
   }
 
-  async teardownKernels(sessionId: string, reason: string): Promise<{ count: number; reason: string }> {
+  async teardownKernels(sessionId: string, reason: string, signal?: AbortSignal): Promise<{ count: number; reason: string }> {
     return await this.request("/kernels/teardown", {
       body: JSON.stringify({ reason, sessionId }),
       method: "POST",
+      signal,
     });
   }
 

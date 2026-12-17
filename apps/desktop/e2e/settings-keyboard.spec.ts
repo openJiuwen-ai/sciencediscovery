@@ -226,7 +226,7 @@ test("技能抽屉自己折返：Tab 从抽屉的「确定」不会落到它背�
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "设置" })).toBeVisible();
 
-  await page.locator(".settings-nav-scroll").getByRole("button", { name: "专家", exact: true }).click();
+  await page.locator(".rail").getByRole("button", { name: "专家", exact: true }).click();
   await page.getByRole("button", { name: "新增专家", exact: true }).click();
   await expect(page.locator(".specialist-subpage")).toBeVisible();
 

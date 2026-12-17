@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const scenarios = ["empty-catalog", "sign-in-unconfigured", "last-model", "new-session", "new-project", "sidebar-collapsed"];
+const scenarios = ["empty-catalog", "sign-in-unconfigured", "auth-callback-failed", "last-model", "new-session", "new-project", "evolve-auto-continue", "evolve-auto-retry", "sidebar-collapsed", "credits-refresh-send", "credits-session-switch", "credits-session-switch-typed", "credits-session-switch-typed-same-tick", "sidebar-and-panel", "archived-session", "archived-restore-fails", "specialists-refresh", "search-artifact-hit", "search-artifact-hit-files-group", "search-artifact-hit-cross-session", "search-artifact-hit-no-session"];
 
 for (const language of ["zh-CN", "en"]) {
   for (const scenario of scenarios) {
@@ -16,7 +16,12 @@ for (const language of ["zh-CN", "en"]) {
       // App imports CSS through unrelated artifact views. Keep the CSS loader,
       // classic-JSX React global, and browser globals out of the shared UT process.
       const { stdout } = await run(process.execPath, [
-        "--import", "tsx", fileURLToPath(new URL("./support/app-model-setup-render.ts", import.meta.url)),
+        // The harness mounts App, whose views import their CSS and their
+      // illustrations; without the asset loader the child dies on the first
+      // `.png` import before any scenario renders (#2409 review F8).
+      "--import", "tsx",
+      "--import", fileURLToPath(new URL("./support/css-preload.mjs", import.meta.url)),
+      fileURLToPath(new URL("./support/app-model-setup-render.ts", import.meta.url)),
         language, scenario,
       ], {
         cwd: fileURLToPath(new URL("../../../", import.meta.url)),

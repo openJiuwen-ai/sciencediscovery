@@ -15,10 +15,11 @@
 import { ShieldCheckIcon, ShieldOffIcon } from "../icons.js";
 import { useLocale } from "../i18n/index.js";
 
-export type ApprovalMode = "always_allow" | "ask_for_dangerous";
+export type ApprovalMode = "always_allow" | "ask_for_dangerous" | "auto";
 
 export function nextApprovalMode(mode: ApprovalMode): ApprovalMode {
-  return mode === "ask_for_dangerous" ? "always_allow" : "ask_for_dangerous";
+  // Auto tightens back to Ask, never escalates to full access in one click.
+  return mode === "always_allow" ? "ask_for_dangerous" : mode === "auto" ? "ask_for_dangerous" : "always_allow";
 }
 
 export function ApprovalModeToggle({
@@ -32,19 +33,21 @@ export function ApprovalModeToggle({
 }) {
   const { t } = useLocale();
   const asking = mode === "ask_for_dangerous";
-  const tooltip = asking ? t("composer.approvalAskTooltip") : t("composer.approvalAlwaysTooltip");
-  const modeLabel = asking ? t("composer.askDangerous") : t("composer.alwaysAllow");
+  const auto = mode === "auto";
+  const tooltip = auto ? t("composer.approvalAutoTooltip")
+    : asking ? t("composer.approvalAskTooltip") : t("composer.approvalAlwaysTooltip");
+  const modeLabel = auto ? t("composer.approvalAuto") : asking ? t("composer.askDangerous") : t("composer.alwaysAllow");
   return (
     <button
       aria-label={`${t("composer.approvals")}: ${modeLabel}`}
-      aria-pressed={!asking}
-      className={asking ? "approval-mode-toggle" : "approval-mode-toggle always-allow"}
+      aria-pressed={mode === "always_allow"}
+      className={mode === "always_allow" ? "approval-mode-toggle always-allow" : "approval-mode-toggle"}
       disabled={disabled}
       onClick={() => onChange(nextApprovalMode(mode))}
       title={tooltip}
       type="button"
     >
-      {asking ? <ShieldCheckIcon size={15} /> : <ShieldOffIcon size={15} />}
+      {mode === "always_allow" ? <ShieldOffIcon size={15} /> : <ShieldCheckIcon size={15} />}
       <span className="approval-mode-toggle-state">{modeLabel}</span>
     </button>
   );

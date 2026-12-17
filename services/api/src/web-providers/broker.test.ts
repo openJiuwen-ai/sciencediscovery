@@ -139,6 +139,77 @@ test("search tries paid engines first, then free ones, and caches under the engi
   });
 });
 
+test("the free race adopts the first usable answer and cancels the other engine", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-race-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const calls: string[] = [];
+  const providers = {
+    async invoke(input: { provider: string; signal?: AbortSignal }) {
+      calls.push(input.provider);
+      if (input.provider === "duckduckgo") {
+        await new Promise<void>((resolve) => input.signal?.addEventListener("abort", () => resolve(), { once: true }));
+        return { content: "", durationMs: 2, errorCode: "cancelled", errorMessage: "aborted", isError: true };
+      }
+      return { content: '{"results":[{"url":"https://keenable.test/a"}]}', durationMs: 1, isError: false };
+    },
+  } as unknown as NativeWebProviderClient;
+  const broker = new WebBroker(root, store({
+    freeSearchEngines: { keenable: true, duckduckgo: true, bing: true }, paidSearchProviders: [],
+  }), providers);
+
+  const result = await broker.search("TP53", context, permission([])) as {
+    content: string; invocation: { attempts: Array<{ provider: string; status: string }> };
+  };
+  assert.equal(result.content, '{"results":[{"url":"https://keenable.test/a"}]}');
+  assert.deepEqual(calls.sort(), ["duckduckgo", "keenable"], "both engines start, and Bing is not reached");
+  assert.ok(result.invocation.attempts.some((attempt) => attempt.provider === "keenable" && attempt.status === "succeeded"));
+});
+
+test("the free fallback runs Bing only after both race engines fail, and skips disabled engines", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-fallback-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const calls: string[] = [];
+  const providers = {
+    async invoke(input: { provider: string }) {
+      calls.push(input.provider);
+      if (input.provider === "bing") return { content: '{"results":[{"url":"https://bing.test/a"}]}', durationMs: 1, isError: false };
+      if (input.provider === "keenable") return { content: "", durationMs: 1, errorCode: "timeout", errorMessage: "timed out", isError: true };
+      return { content: "", durationMs: 1, errorCode: "semantic-error", errorMessage: "No results found", isError: true };
+    },
+  } as unknown as NativeWebProviderClient;
+  const broker = new WebBroker(root, store({
+    freeSearchEngines: { keenable: true, duckduckgo: true, bing: true, "brave-html": false }, paidSearchProviders: [],
+  }), providers);
+
+  const result = await broker.search("TP53", context, permission([])) as { content: string };
+  assert.equal(result.content, '{"results":[{"url":"https://bing.test/a"}]}');
+  assert.deepEqual(calls, ["keenable", "duckduckgo", "bing"]);
+});
+
+test("a rate-limited Keenable is skipped by the next search on the same broker", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-cooldown-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const calls: string[] = [];
+  const providers = {
+    async invoke(input: { provider: string }) {
+      calls.push(input.provider);
+      if (input.provider === "bing") return { content: '{"results":[{"url":"https://bing.test/a"}]}', durationMs: 1, isError: false };
+      if (input.provider === "keenable") return { content: "", durationMs: 1, errorCode: "rate-limited", errorMessage: "HTTP 429", isError: true };
+      return { content: "", durationMs: 1, errorCode: "timeout", errorMessage: "timed out", isError: true };
+    },
+  } as unknown as NativeWebProviderClient;
+  const broker = new WebBroker(root, store({
+    freeSearchEngines: { keenable: true, duckduckgo: true, bing: true, "brave-html": false }, paidSearchProviders: [],
+  }), providers);
+
+  await broker.search("TP53", context, permission([]));
+  await broker.search("BRCA1", { ...context, toolCallId: "call-2" }, permission([]));
+  assert.deepEqual(calls, ["keenable", "duckduckgo", "bing", "duckduckgo", "bing"], "the second search leaves Keenable out");
+});
+
 test("unkeyed paid providers and switched-off free engines are never requested", async (contextTest) => {
   const root = resolve(process.cwd(), ".tmp", `web-broker-skip-${Date.now()}-${process.pid}`);
   await mkdir(root, { recursive: true });
@@ -264,6 +335,36 @@ test("provider contract failures remain distinct and non-retryable", async (cont
       && error.invocation.error?.code === "INVALID_INPUT"
       && error.invocation.error.retryable === false,
   );
+});
+
+test("a refused URL keeps its own guidance instead of the generic retry hint", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-ssrf-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const refusal = "local and private network URLs are not allowed: github.com resolved to 198.18.0.42 "
+    + "(blocked by rule: benchmarking 198.18.0.0/15). 198.18.0.0/15 is the benchmarking range many local proxies "
+    + "(for example Clash fake-IP mode) hand out for public hosts; the DNS answer is synthetic, so the domain itself may be public. "
+    + "If this is a public page that the host can reach, use run_shell + curl for this URL instead of retrying web_fetch.";
+  const guardProvider = {
+    async invoke() { throw new WebProviderError(refusal, "invalid-input", false); },
+  } as unknown as NativeWebProviderClient;
+  const broker = new WebBroker(root, store({ fetchProvider: "jina" }), guardProvider);
+  await assert.rejects(broker.fetch("https://github.com/verl-project/verl", context, permission([])), (error: unknown) => {
+    assert.ok(error instanceof WebInvocationError);
+    assert.equal(error.invocation.error?.code, "INVALID_INPUT");
+    assert.equal(error.invocation.error?.message, refusal, "existing guidance is kept verbatim");
+    assert.doesNotMatch(error.invocation.error?.message ?? "", /Correct the tool arguments and retry/);
+    return true;
+  });
+  const genericProvider = {
+    async invoke() { throw new WebProviderError("query must be a non-empty string", "invalid-input", false); },
+  } as unknown as NativeWebProviderClient;
+  const generic = new WebBroker(root, singleEngine(), genericProvider);
+  await assert.rejects(generic.search("TP53", context, permission([])), (error: unknown) => {
+    assert.ok(error instanceof WebInvocationError);
+    assert.match(error.invocation.error?.message ?? "", /query must be a non-empty string Correct the tool arguments and retry\./);
+    return true;
+  });
 });
 
 test("fetch requests host permission and never switch provider", async (contextTest) => {
@@ -485,4 +586,44 @@ test("without a memory graph nothing is recorded and nothing fails", async (cont
   contextTest.after(() => rm(root, { force: true, recursive: true }));
   const broker = new WebBroker(root, singleEngine(), gateway([], {}));
   await broker.recordExternalResult({ kind: "search", toolName: "free_search", rows: [{ url: "https://a.example" }] }, context);
+});
+
+test("an external CAPTCHA result cannot upgrade a search hit to full content", async t => {
+  const root = resolve(process.cwd(), ".tmp/r", `web-challenge-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true }); t.after(() => rm(root, { force: true, recursive: true }));
+  const { sink, emissions } = recordingSink();
+  const broker = new WebBroker(root, singleEngine(), gateway([], {}), { memoryGraphSink: sink });
+  const challenge = "URL: https://example.org/paper\nStatus: 200\nTitle: Just a moment...\nContent:\nThis page maybe requiring CAPTCHA, please make sure you are authorized to access this page.";
+  await broker.recordExternalResult({ kind: "search", toolName: "free_search", rows: [{ url: "https://example.org/paper" }] }, context);
+  await broker.recordExternalResult({ kind: "fetch", toolName: "fetch_webpage", url: "https://example.org/paper", content: challenge }, context);
+  assert.equal(emissions.length, 1, "no successful fetch/body hash is mirrored for the challenge");
+  const provider = gateway([], { jina: { content: challenge, durationMs: 1, isError: false } });
+  const native = new WebBroker(root, store({ fetchProvider: "jina" }), provider, { memoryGraphSink: sink });
+  await assert.rejects(native.fetch("https://example.org/paper", context, permission([])), error => {
+    assert.ok(error instanceof WebInvocationError);
+    assert.equal(error.invocation.error?.upstreamCode, "WEB_CONTENT_BLOCKED"); return true;
+  });
+  assert.equal(emissions.length, 1);
+});
+
+
+test("old cached challenges fail before being mirrored, and rejected re-fetches preserve valid source history", async t => {
+  const root = resolve(process.cwd(), ".tmp/r", `web-cached-challenge-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true }); t.after(() => rm(root, { force: true, recursive: true }));
+  const { WebCache, webCacheKey } = await import("@sciencediscovery/data-source");
+  const { CasStore } = await import("@sciencediscovery/cas");
+  const cache = new WebCache(root); t.after(() => cache.close());
+  const challenge = "URL: https://example.org/paper\nStatus: 200\nTitle: Just a moment...\nContent:\nThis page maybe requiring CAPTCHA, please make sure you are authorized to access this page.";
+  const ref = await new CasStore(root).put(challenge);
+  cache.put(webCacheKey("fetch", "jina", "https://example.org/paper"), challenge, ref, 3600);
+  const { sink, emissions } = recordingSink(); const calls: string[] = [];
+  const broker = new WebBroker(root, store({ fetchProvider: "jina" }), gateway(calls, {}), { memoryGraphSink: sink });
+  await assert.rejects(broker.fetch("https://example.org/paper", context, permission([])), error => {
+    assert.ok(error instanceof WebInvocationError);
+    assert.equal(error.invocation.cacheHit, true); return true;
+  });
+  assert.equal(calls.length, 0); assert.equal(emissions.length, 0);
+  await broker.recordExternalResult({ kind: "fetch", toolName: "fetch_webpage", url: "https://example.org/paper", content: "A valid paper abstract." }, context);
+  await broker.recordExternalResult({ kind: "fetch", toolName: "fetch_webpage", url: "https://example.org/paper", content: challenge }, context);
+  assert.equal(emissions.length, 1, "a later challenge cannot overwrite a valid source body");
 });

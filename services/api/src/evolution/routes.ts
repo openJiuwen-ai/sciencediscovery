@@ -46,12 +46,42 @@ interface CreateRunBody {
 
 
 
+/**
+ * Whether a Session is an imported snapshot — its role, not a marker on the run.
+ *
+ * Exported so the route table and its tests execute the same expression: a copy
+ * restored before `sourceRunId` existed carries no marker, and the Session's role
+ * is the only fact that tells it apart (#1368). A hand-written stand-in on the
+ * test side left this line unexecuted (review F3 on #1572).
+ */
+export function importedSnapshotSessions(
+  store: Pick<SessionStore, "getSession">,
+): (sessionId: string) => boolean {
+  return (sessionId) => store.getSession(sessionId)?.researchSnapshot?.role === "imported_snapshot";
+}
+
+
 export async function handleListRuns(
   response: ServerResponse,
   store: EvolutionStore,
   sessionId: string | null,
+  /** Whether this Session is an imported snapshot. The caller owns Session metadata;
+   *  a route that only sees runs cannot tell. */
+  isImportedSnapshot: (sessionId: string) => boolean = () => false,
 ): Promise<void> {
-  sendJson(response, 200, await store.listRuns(sessionId ?? undefined));
+  const runs = await store.listRuns(sessionId ?? undefined);
+  // A list without a Session is the cross-Session view: one entry per search this
+  // installation ran. A run restored from a package is a record of that snapshot and
+  // stays visible only through its own Session, so importing the same package again
+  // does not add rows here (#1368). The Session-scoped list is untouched: the
+  // snapshot's own page still shows what the package carried.
+  //
+  // Copies restored before `sourceRunId` existed carry no marker. An imported
+  // snapshot is read-only, so every run it holds is necessarily a restored copy; the
+  // legacy rows are excluded by the Session's role. Copies inside an editable
+  // `research_copy` Session are mixed with runs started there and remain an accepted
+  // limitation — there is no fact on those rows that tells them apart.
+  sendJson(response, 200, sessionId ? runs : runs.filter((run) => !run.sourceRunId && !isImportedSnapshot(run.sessionId)));
 }
 
 

@@ -14,7 +14,9 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import type { ApiClient } from "../api/client.js";
 import {
+  FEEDBACK_FOLLOW_UP_MIN_BODY,
   FEEDBACK_KINDS,
   FEEDBACK_MAX_BODY,
   FEEDBACK_MAX_IMAGES,
@@ -27,15 +29,24 @@ import {
   type FeedbackImage,
   type FeedbackKind,
   type FeedbackMeta,
+  type FeedbackStatus,
 } from "@sciencediscovery/operational-logging/feedback";
 import { errorIssueUrl } from "@sciencediscovery/operational-logging/diagnostics";
 
+import { buildVersionLabel } from "../app/build-identity.js";
+import { delegateExternalToShell } from "../app/shell-bridge.js";
+import { useBuildIdentity } from "../app/use-build-identity.js";
 import { useLanguage } from "../app/use-language.js";
 import { TEXT } from "../text.js";
-import { claimsEscape } from "../views/dialog-escape.js";
-import { subscribeFeedbackOpen, type FeedbackSeed } from "./open.js";
+import { useTabs } from "../views/use-tabs.js";
+import { useTopmostEscapeWhileOpen } from "../views/use-dialog-escape.js";
+import { FeedbackHistoryRow } from "./FeedbackHistoryRow.js";
+import { DIALOG_FOCUSABLE, useDialogFocusTrap } from "../views/use-dialog-focus-trap.js";
+import { openFeedback, subscribeFeedbackOpen, type FeedbackSeed } from "./open.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
+  buildFeedbackRecord,
+  buildFeedbackStatusPatch,
   clearFeedbackDraft,
   loadFeedbackDraft,
   loadFeedbackHistory,
@@ -43,20 +54,24 @@ import {
   removeFeedbackRecord,
   saveFeedbackDraft,
   saveFeedbackRecord,
+  updateFeedbackRecord,
   type FeedbackRecord,
   type FeedbackStorage,
 } from "./store.js";
-import { submitFeedback, type FeedbackFailure } from "./submit.js";
+import { fetchFeedbackStatus, submitFeedback, submitFeedbackFollowUp, type FeedbackFailure } from "./submit.js";
 
 const REPRODUCIBILITY_OPTIONS = ["always", "sometimes", "once"];
 const IMPACT_OPTIONS = ["blocker", "major", "minor"];
 
-declare const __SCIENCE_DISCOVERY_BUILD__: string;
-
 type SubmitState =
   | { state: "idle" }
   | { state: "success"; receipt: string }
-  | { state: "failure"; failure: FeedbackFailure };
+  | { state: "failure"; failure: FeedbackFailure; message?: string };
+
+/** On opening the history tab, rows checked within this window are trusted;
+ *  everything else is refreshed, at most five at a time. */
+const STATUS_REFRESH_MS = 5 * 60 * 1000;
+const STATUS_REFRESH_LIMIT = 5;
 
 function storage(): FeedbackStorage {
   return window.localStorage;
@@ -83,12 +98,38 @@ async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function FeedbackDialog() {
+/**
+ * Open a prefilled issue draft. Under the shell it becomes a system-browser
+ * URL and no window is created; in a plain browser it is the existing blank
+ * tab with the referrer meta. Exported so the branch is testable without
+ * rendering the whole dialog.
+ */
+export function openIssueDraft(url: string): void {
+  if (delegateExternalToShell(url)) return;
+  const tabWindow = window.open("about:blank", "_blank");
+  if (!tabWindow) return;
+  tabWindow.opener = null;
+  tabWindow.document.write('<meta name="referrer" content="no-referrer">');
+  tabWindow.location.replace(url);
+}
+
+export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request"> } = {}) {
   // Re-render on a language switch so `TEXT.feedback` resolves afresh.
   const locale = useLanguage();
+  // The same identity the About page shows: the shell's version.json first,
+  // then the authenticated /health build. A plain browser has neither and the
+  // payload says "unknown" rather than the desktop bundle's 0.0.0.
+  const build = useBuildIdentity(client);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"compose" | "history">("compose");
+  const tabs = useTabs({
+    idBase: "feedback",
+    onChange: setTab,
+    value: tab,
+    values: ["compose", "history"] as const,
+  });
   const [seed, setSeed] = useState<FeedbackSeed | undefined>(undefined);
+  const [followUpReceipt, setFollowUpReceipt] = useState<string | undefined>(undefined);
   const [kind, setKind] = useState<FeedbackKind>("bug");
   const [body, setBody] = useState("");
   const [contact, setContact] = useState("");
@@ -100,6 +141,8 @@ export function FeedbackDialog() {
   const [submitting, setSubmitting] = useState(false);
   const [submitState, setSubmitState] = useState<SubmitState>({ state: "idle" });
   const [history, setHistory] = useState<FeedbackRecord[]>([]);
+  const [checking, setChecking] = useState<string[]>([]);
+  const [statusNote, setStatusNote] = useState<Record<string, "failed" | "no-record">>({});
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [images, setImages] = useState<FeedbackImage[]>([]);
   const [imageError, setImageError] = useState<ImagePrepareError | undefined>(undefined);
@@ -140,6 +183,7 @@ export function FeedbackDialog() {
     unavailable: fb.failure.unavailable,
     upstream: fb.failure.unavailable,
     invalid: fb.failure.invalid,
+    missing: fb.followUp.notFound,
     http: fb.failure.network,
   };
 
@@ -150,6 +194,7 @@ export function FeedbackDialog() {
   useEffect(() => subscribeFeedbackOpen((incoming) => {
     const draft = loadFeedbackDraft(storage());
     setSeed(incoming);
+    setFollowUpReceipt(incoming?.followUpReceipt);
     setOpen(true);
     setTab("compose");
     setSubmitState({ state: "idle" });
@@ -161,7 +206,7 @@ export function FeedbackDialog() {
     setSkippedImages(0);
     setPreparingImages(false);
     setKind(incoming?.kind ?? draft.kind);
-    setBody(incoming?.body ?? draft.body);
+    setBody(incoming?.body ?? (incoming?.followUpReceipt ? "" : draft.body));
     setContact(draft.contact);
     setReproducibility(draft.reproducibility);
     setImpact(draft.impact);
@@ -170,28 +215,61 @@ export function FeedbackDialog() {
     setHistory(loadFeedbackHistory(storage()));
   }), []);
 
+  // The dialog is mounted with the app and open only sometimes, so it takes its
+  // Escape token while it is open: a surface behind it — the workspace panel's
+  // full screen — stands back instead of closing underneath this one.
+  useTopmostEscapeWhileOpen(() => {
+    if (!submittingRef.current) setOpen(false);
+  }, open);
+  // Tab stays inside the dialog while it is open (#1745); the dialog is mounted
+  // with the app, so the trap is armed by `open` rather than by mounting.
+  const panel = useRef<HTMLElement>(null);
+  const resultView = useRef<HTMLDivElement>(null);
+  const historyView = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(panel, { active: open });
+
+  // The result, failure and follow-up views replace the form, so the control that
+  // had focus is unmounted and `document.activeElement` falls back to <body>; a
+  // keydown there never reaches the trap on the panel. Whenever the panel's view
+  // changes, put focus back where the change happened — the result or the history
+  // list — rather than on the header's ×, which is the first control in DOM order
+  // (review F3/F5). Focus that is still inside the panel is left alone, so typing
+  // and autoFocus keep working.
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (!claimsEscape(event)) return;
-      if (submittingRef.current) return;
-      event.preventDefault();
-      setOpen(false);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open]);
+    const node = panel.current;
+    if (!node) return;
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active instanceof Node && node.contains(active)) return;
+      const firstInside = (root: ParentNode): HTMLElement | undefined =>
+        [...root.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE)]
+          .find((candidate) => candidate.getClientRects().length > 0);
+      const changed = [resultView.current, historyView.current]
+        .find((candidate) => candidate !== null && candidate.getClientRects().length > 0);
+      if (changed) {
+        // A changed view with no focusable descendant — the emptied history list —
+        // cannot hold the keyboard itself: Tab would leave the panel from a
+        // tabIndex=-1 container. Fall back to the panel, whose node branch in the
+        // trap cycles to the first or last control (#1745 review).
+        (firstInside(changed) ?? node).focus();
+        return;
+      }
+      (firstInside(node) ?? node).focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, tab, submitState, followUpReceipt, history]);
 
   useEffect(() => {
-    if (!open || submitState.state !== "idle") return;
+    if (!open || followUpReceipt || submitState.state !== "idle") return;
     saveFeedbackDraft(storage(), { kind, body, contact, reproducibility, impact, includeDiagnostics });
-  }, [open, submitState, kind, body, contact, reproducibility, impact, includeDiagnostics]);
+  }, [open, followUpReceipt, submitState, kind, body, contact, reproducibility, impact, includeDiagnostics]);
 
   const trimmedBody = useMemo(() => body.trim(), [body]);
   const piiHints = useMemo(() => detectFeedbackPii(body), [body]);
   const contactType = useMemo(() => classifyContact(contact), [contact]);
 
-  const bodyTooShort = trimmedBody.length < FEEDBACK_MIN_BODY;
+  const bodyTooShort = trimmedBody.length < (followUpReceipt ? FEEDBACK_FOLLOW_UP_MIN_BODY : FEEDBACK_MIN_BODY);
   /** Only complain once there is something to complain about: an untouched
    *  field shows the placeholder's range, not a red error on open. */
   const showBodyTooShort = body.length > 0 && bodyTooShort;
@@ -199,9 +277,11 @@ export function FeedbackDialog() {
   const piiBlocking = piiHints.length > 0 && !piiConfirmed;
   // Frequency and impact only make sense for a defect report; an idea or an
   // open-ended note has nothing to reproduce, so those fields stay hidden.
-  const showTriage = kind === "bug";
+  const showTriage = !followUpReceipt && kind === "bug";
   const detailsMissing = showTriage && (reproducibility === "" || impact === "");
-  const canSubmit = !submitting && !preparingImages && !bodyTooShort && !contactInvalid && !piiBlocking && !detailsMissing;
+  const canSubmit = !submitting && !preparingImages && !bodyTooShort
+    && (followUpReceipt ? true : !contactInvalid)
+    && !piiBlocking && !detailsMissing;
 
   /** The triage lines are appended after the description, so the description
    *  must leave room for them; measuring the suffix lets the counter state the
@@ -233,19 +313,23 @@ export function FeedbackDialog() {
   }
 
   function titleForPayload(): string {
+    if (followUpReceipt) return `${fb.followUp.title} ${followUpReceipt}`;
     return seed?.title ?? deriveFeedbackTitle(body);
   }
 
   function fullText(): string {
     const lines: string[] = [];
-    lines.push(`${fb.kind.label}: ${KIND_LABELS[kind]}`);
-    if (showTriage && reproducibility) lines.push(`${fb.reproducibility.label}: ${optionLabel(REPRODUCIBILITY_LABELS, reproducibility)}`);
-    if (showTriage && impact) lines.push(`${fb.impact.label}: ${optionLabel(IMPACT_LABELS, impact)}`);
-    // The GitHub issue URL is capped; keep the diagnostics header and request
-    // id ahead of a long pasted error so they cannot be truncated away.
-    if (includeDiagnostics && diagnostics) lines.push("", `${fb.diagnostics.label}:`, diagnostics);
+    // A failed follow-up still has to name the report it belongs to; the
+    // compose-only fields stay hidden.
+    if (followUpReceipt) lines.push(`${fb.followUp.receiptLabel}: ${followUpReceipt}`);
+    if (!followUpReceipt) {
+      lines.push(`${fb.kind.label}: ${KIND_LABELS[kind]}`);
+      if (showTriage && reproducibility) lines.push(`${fb.reproducibility.label}: ${optionLabel(REPRODUCIBILITY_LABELS, reproducibility)}`);
+      if (showTriage && impact) lines.push(`${fb.impact.label}: ${optionLabel(IMPACT_LABELS, impact)}`);
+      if (includeDiagnostics && diagnostics) lines.push("", `${fb.diagnostics.label}:`, diagnostics);
+    }
     lines.push("", body);
-    if (contact.trim()) lines.push("", `${fb.contact.label}: ${contact.trim()}`);
+    if (!followUpReceipt && contact.trim()) lines.push("", `${fb.contact.label}: ${contact.trim()}`);
     return lines.join("\n");
   }
 
@@ -255,15 +339,63 @@ export function FeedbackDialog() {
     // Reserve on the *redacted* text: redaction runs before the payload's
     // length cap and lengthens paths and key assignments, so measuring the raw
     // description would let the cap slice off the mandatory triage lines.
-    const finalBody = `${redactFeedbackText(trimmedBody).slice(0, Math.max(0, FEEDBACK_MAX_BODY - triageSuffix.length))}${triageSuffix}`;
+    const redactedBody = redactFeedbackText(trimmedBody);
+    const finalBody = `${redactedBody.slice(0, Math.max(0, FEEDBACK_MAX_BODY - triageSuffix.length))}${triageSuffix}`;
 
     const meta: FeedbackMeta = {
-      version: typeof __SCIENCE_DISCOVERY_BUILD__ === "string" ? __SCIENCE_DISCOVERY_BUILD__ : "unknown",
+      version: buildVersionLabel(build.identity),
       os: typeof navigator === "undefined" ? "unavailable" : navigator.platform || navigator.userAgent,
       locale,
       installId: readFeedbackInstallId(storage()),
       ...seed?.meta,
     };
+
+    if (followUpReceipt) {
+      try {
+        const outcome = await submitFeedbackFollowUp({
+          v: 1,
+          receipt: followUpReceipt,
+          installId: meta.installId ?? readFeedbackInstallId(storage()),
+          body: redactedBody.slice(0, FEEDBACK_MAX_BODY),
+          meta,
+          images: images.length > 0 ? images : undefined,
+          clientTs: new Date().toISOString(),
+        });
+        if (outcome.ok) {
+          setHistory(updateFeedbackRecord(storage(), followUpReceipt, { lastReplyAt: outcome.createdAt }));
+          setBody("");
+          setImages([]);
+          setImageError(undefined);
+          setSkippedImages(0);
+          setSubmitState({ state: "success", receipt: followUpReceipt });
+        } else {
+          const message = outcome.failure === "processing"
+            ? fb.followUp.processing
+            : outcome.failure === "unverified"
+              ? fb.followUp.unverified
+              : undefined;
+          const failure: FeedbackFailure = outcome.failure === "not_found"
+            ? { code: "missing" }
+            : outcome.failure === "invalid"
+              ? { code: "invalid" }
+              : outcome.failure === "duplicate"
+                ? { code: "duplicate" }
+                : outcome.failure === "too_large"
+                  ? { code: "too_large" }
+                  : outcome.failure === "rate_limited"
+                    ? { code: "rate_limited" }
+                    : outcome.failure === "upstream"
+                      ? { code: "upstream" }
+                      : outcome.failure === "http"
+                        ? { code: "http", status: 0 }
+                        : { code: "unavailable" };
+          setSubmitState({ state: "failure", failure, ...(message ? { message } : {}) });
+        }
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     try {
       const payload = buildFeedbackPayload({
@@ -277,13 +409,13 @@ export function FeedbackDialog() {
       });
       const outcome = await submitFeedback(payload);
       if (outcome.ok) {
-        saveFeedbackRecord(storage(), {
+        saveFeedbackRecord(storage(), buildFeedbackRecord({
           receipt: outcome.receipt,
           kind,
           title: payload.title,
+          body: redactedBody,
           submittedAt: outcome.createdAt,
-          status: "submitted",
-        });
+        }));
         clearFeedbackDraft(storage());
         setHistory(loadFeedbackHistory(storage()));
         setImages([]);
@@ -298,9 +430,81 @@ export function FeedbackDialog() {
     }
   }
 
+  function leaveFollowUp(): void {
+    const draft = loadFeedbackDraft(storage());
+    setKind(draft.kind);
+    setBody(draft.body);
+    setContact(draft.contact);
+    setReproducibility(draft.reproducibility);
+    setImpact(draft.impact);
+    setIncludeDiagnostics(draft.includeDiagnostics);
+    setFollowUpReceipt(undefined);
+    setSubmitState({ state: "idle" });
+    setTab("history");
+  }
+
   function deleteRecord(receipt: string): void {
     setHistory(removeFeedbackRecord(storage(), receipt));
+    setChecking((current) => current.filter((item) => item !== receipt));
+    setStatusNote((current) => {
+      const next = { ...current };
+      delete next[receipt];
+      return next;
+    });
   }
+
+  function statusLabelFor(record: FeedbackRecord): string {
+    const note = statusNote[record.receipt];
+    if (checking.includes(record.receipt)) return fb.history.status.checking;
+    if (note === "failed") return fb.history.status.failed;
+    if (note === "no-record") return fb.history.status.noRecord;
+    return fb.history.status[record.status] ?? fb.history.status.submitted;
+  }
+
+  async function checkStatus(receipt: string): Promise<void> {
+    if (checking.includes(receipt)) return;
+    setChecking((current) => [...current, receipt]);
+    setStatusNote((current) => {
+      const next = { ...current };
+      delete next[receipt];
+      return next;
+    });
+    try {
+      const result = await fetchFeedbackStatus(receipt, readFeedbackInstallId(storage()));
+      if (result.ok) {
+        setHistory(updateFeedbackRecord(
+          storage(),
+          receipt,
+          buildFeedbackStatusPatch(result.status, new Date().toISOString()),
+        ));
+      } else {
+        setStatusNote((current) => ({
+          ...current,
+          [receipt]: result.failure === "no_record" ? "no-record" : "failed",
+        }));
+        // Throttle a failing or unknown receipt instead of retrying it on
+        // every visit; the row's refresh control still asks on demand.
+        setHistory(updateFeedbackRecord(storage(), receipt, {
+          statusCheckedAt: new Date().toISOString(),
+        }));
+      }
+    } finally {
+      setChecking((current) => current.filter((item) => item !== receipt));
+    }
+  }
+
+  useEffect(() => {
+    if (!open || tab !== "history") return;
+    const records = loadFeedbackHistory(storage());
+    const stale = records.filter((record) => (
+      !record.statusCheckedAt
+      || Date.now() - Date.parse(record.statusCheckedAt) > STATUS_REFRESH_MS
+    )).slice(0, STATUS_REFRESH_LIMIT);
+    for (const record of stale) void checkStatus(record.receipt);
+    // Only when the tab opens: a status read is a GitHub round trip, not
+    // something to repeat on every history write.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tab]);
 
   async function addImages(files: FileList | null): Promise<void> {
     if (!files || files.length === 0 || preparingImages) return;
@@ -332,11 +536,7 @@ export function FeedbackDialog() {
   }
 
   function openIssueFromFailure(): void {
-    const tabWindow = window.open("about:blank", "_blank");
-    if (!tabWindow) return;
-    tabWindow.opener = null;
-    tabWindow.document.write('<meta name="referrer" content="no-referrer">');
-    tabWindow.location.replace(errorIssueUrl(titleForPayload(), fullText()));
+    openIssueDraft(errorIssueUrl(titleForPayload(), fullText()));
   }
 
   if (!open) return null;
@@ -348,48 +548,74 @@ export function FeedbackDialog() {
         aria-modal="true"
         className="modal-panel feedback-dialog"
         onPointerDown={(event) => event.stopPropagation()}
+        ref={panel}
         role="dialog"
+        tabIndex={-1}
       >
         <header className="modal-header">
-          <span className="modal-eyebrow">{fb.entry}</span>
-          <h2 id="feedback-title">{fb.dialogTitle}</h2>
-          <button aria-label={fb.close} className="modal-close" onClick={close} title={fb.close} type="button">
+          {/* No chip: the title already says what this dialog is (#1712). */}
+          <h2 id="feedback-title">{followUpReceipt ? fb.followUp.title : fb.dialogTitle}</h2>
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={close} title={TEXT.dialog.close} type="button">
             ×
           </button>
         </header>
 
-        <div className="feedback-tabs" role="tablist">
-          <button role="tab" aria-selected={tab === "compose"} className={tab === "compose" ? "active" : undefined} type="button" onClick={() => setTab("compose")}>{fb.tab.compose}</button>
-          <button role="tab" aria-selected={tab === "history"} className={tab === "history" ? "active" : undefined} type="button" onClick={() => setTab("history")}>{fb.tab.history}</button>
-        </div>
+        {followUpReceipt ? (
+          <p className="feedback-followup-banner">{fb.followUp.banner(followUpReceipt)}</p>
+        ) : (
+          <div {...tabs.tabListProps} className="feedback-tabs" role="tablist">
+            <button {...tabs.tabProps("compose")} className={tab === "compose" ? "active" : undefined} type="button" onClick={() => setTab("compose")}>{fb.tab.compose}</button>
+            <button {...tabs.tabProps("history")} className={tab === "history" ? "active" : undefined} type="button" onClick={() => setTab("history")}>{fb.tab.history}</button>
+          </div>
+        )}
 
-        {tab === "history" ? (
-          <div className="feedback-history modal-body">
+        {!followUpReceipt && tab === "history" ? (
+          <div {...tabs.panelProps("history")} className="feedback-history modal-body" ref={historyView} tabIndex={-1}>
             {history.length === 0 ? <p className="muted">{fb.history.empty}</p> : history.map((record) => (
-              <div className="feedback-history-item" key={record.receipt}>
-                <div className="feedback-history-copy">
-                  <strong className="feedback-receipt">{record.receipt}</strong>
-                  <small>{KIND_LABELS[record.kind]} · {fb.history.status.submitted} · {record.submittedAt}</small>
-                </div>
-                <button className="feedback-delete" onClick={() => deleteRecord(record.receipt)} aria-label={fb.history.delete} title={fb.history.delete} type="button">🗑</button>
-              </div>
+              <FeedbackHistoryRow
+                key={record.receipt}
+                record={record}
+                kindLabel={KIND_LABELS[record.kind]}
+                statusLabel={statusLabelFor(record)}
+                deleteLabel={fb.history.delete}
+                refreshLabel={fb.history.refresh}
+                resultLabel={fb.history.result}
+                progressLabels={{
+                  notes: fb.history.notes,
+                  expand: fb.history.notesExpand,
+                  collapse: fb.history.notesCollapse,
+                  issue: fb.history.issue,
+                  truncated: fb.history.notesTruncated,
+                }}
+                showResult={!statusNote[record.receipt]}
+                checking={checking.includes(record.receipt)}
+                followUpLabel={fb.history.followUp}
+                onDelete={deleteRecord}
+                onRefresh={checkStatus}
+                onFollowUp={(receipt) => openFeedback({ followUpReceipt: receipt })}
+              />
             ))}
           </div>
         ) : submitState.state === "success" ? (
-          <div className="feedback-result modal-body">
-            <h3>{fb.success.title}</h3>
-            <p>{fb.success.note}</p>
+          <div {...tabs.panelProps("compose")} className="feedback-result modal-body" ref={resultView} tabIndex={-1}>
+            <h3>{followUpReceipt ? fb.followUp.successTitle : fb.success.title}</h3>
+            <p>{followUpReceipt ? fb.followUp.successNote : fb.success.note}</p>
             <div className="feedback-receipt-banner">{submitState.receipt}</div>
             <div className="feedback-actions">
-              <button className="primary-button" type="button" onClick={() => void copyReceipt(submitState.receipt)}>
-                {copyState === "copied" ? fb.success.copied : fb.success.copyReceipt}
-              </button>
-              <button className="secondary-button" type="button" onClick={close}>{fb.success.done}</button>
+              {followUpReceipt ? null : (
+                <button className="primary-button" type="button" onClick={() => void copyReceipt(submitState.receipt)}>
+                  {copyState === "copied" ? fb.success.copied : fb.success.copyReceipt}
+                </button>
+              )}
+              <button className="secondary-button" type="button" onClick={() => {
+                if (followUpReceipt) leaveFollowUp();
+                else close();
+              }}>{followUpReceipt ? fb.followUp.done : fb.success.done}</button>
             </div>
           </div>
         ) : submitState.state === "failure" ? (
-          <div className="feedback-result feedback-failure modal-body">
-            <h3>{FAILURE_MESSAGES[submitState.failure.code]}</h3>
+          <div {...tabs.panelProps("compose")} className="feedback-result feedback-failure modal-body" ref={resultView} tabIndex={-1}>
+            <h3>{submitState.message ?? FAILURE_MESSAGES[submitState.failure.code]}</h3>
             {submitState.failure.code === "duplicate" && submitState.failure.receipt ? (
               <div className="feedback-receipt-banner">{submitState.failure.receipt}</div>
             ) : null}
@@ -413,29 +639,31 @@ export function FeedbackDialog() {
             </div>
           </div>
         ) : (
-          <div className="feedback-form modal-body">
-            <div className="feedback-kind" role="radiogroup" aria-label={fb.kind.label}>
-              {FEEDBACK_KINDS.map((option) => (
-                <button className={kind === option ? "active" : undefined} key={option} role="radio" aria-checked={kind === option} type="button" onClick={() => setKind(option)}>
-                  {KIND_LABELS[option]}
-                </button>
-              ))}
-            </div>
+          <div {...tabs.panelProps("compose")} className="feedback-form modal-body">
+            {followUpReceipt ? null : (
+              <div className="feedback-kind" role="radiogroup" aria-label={fb.kind.label}>
+                {FEEDBACK_KINDS.map((option) => (
+                  <button className={kind === option ? "active" : undefined} key={option} role="radio" aria-checked={kind === option} type="button" onClick={() => setKind(option)}>
+                    {KIND_LABELS[option]}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <label className="feedback-field">
-              <span>{fb.body.label}</span>
+              <span>{followUpReceipt ? fb.followUp.label : fb.body.label}</span>
               <textarea
                 autoFocus
                 className="feedback-body"
                 maxLength={bodyBudget}
                 onChange={(event) => { setBody(event.target.value); setPiiConfirmed(false); }}
-                placeholder={fb.body.placeholder}
+                placeholder={followUpReceipt ? fb.followUp.placeholder : fb.body.placeholder}
                 rows={6}
                 value={body}
               />
               <span className="feedback-counter">{fb.body.counter(trimmedBody.length, bodyBudget)}</span>
             </label>
-            {showBodyTooShort ? <p className="feedback-inline-error" role="status">{fb.body.tooShort(FEEDBACK_MIN_BODY)}</p> : null}
+            {showBodyTooShort ? <p className="feedback-inline-error" role="status">{fb.body.tooShort(followUpReceipt ? FEEDBACK_FOLLOW_UP_MIN_BODY : FEEDBACK_MIN_BODY)}</p> : null}
 
             {/* Attachments belong to the description, so they sit right under it
                 instead of trailing the submit button across the dialog. */}
@@ -493,7 +721,7 @@ export function FeedbackDialog() {
             </div>
 
             {/* One row while there is room, fewer columns as the window narrows. */}
-            <div className="feedback-meta-grid">
+            {followUpReceipt ? null : <div className="feedback-meta-grid">
               <label className="feedback-field">
                 <span>{fb.contact.label}</span>
                 <input
@@ -521,11 +749,11 @@ export function FeedbackDialog() {
                   </label>
                 </>
               ) : null}
-            </div>
-            {contactInvalid ? <p className="feedback-inline-error" role="status">{fb.contact.invalid}</p> : null}
+            </div>}
+            {!followUpReceipt && contactInvalid ? <p className="feedback-inline-error" role="status">{fb.contact.invalid}</p> : null}
             {detailsMissing ? <p className="feedback-hint">{fb.requiredHint}</p> : null}
 
-            <div className="feedback-diagnostics">
+            {followUpReceipt ? null : <div className="feedback-diagnostics">
               <label className="feedback-checkbox">
                 <input checked={includeDiagnostics} disabled={!diagnostics} type="checkbox" onChange={(event) => setIncludeDiagnostics(event.target.checked)} />
                 <span>{fb.diagnostics.label}</span>
@@ -536,7 +764,7 @@ export function FeedbackDialog() {
                   <pre>{diagnostics}</pre>
                 </details>
               ) : <p className="feedback-hint">{fb.diagnostics.none}</p>}
-            </div>
+            </div>}
 
             {piiBlocking ? (
               <div className="feedback-pii">
@@ -550,7 +778,9 @@ export function FeedbackDialog() {
 
             <div className="feedback-actions">
               <button className="primary-button" disabled={!canSubmit} type="button" onClick={() => void submit()}>
-                {submitting ? fb.submitting : fb.submit}
+                {submitting
+                  ? (followUpReceipt ? fb.followUp.submitting : fb.submitting)
+                  : (followUpReceipt ? fb.followUp.submit : fb.submit)}
               </button>
             </div>
           </div>

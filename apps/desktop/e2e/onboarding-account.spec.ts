@@ -123,7 +123,7 @@ async function installMockAccount(page: Page, options: AccountMockOptions = {}) 
         json: {
           user: userView(state.displayName),
           credit: creditView(state.balance, state.totalEarned),
-          checkins: { total: 0, lastDate: null },
+          checkins: { total: 0, lastDate: null, streak: 0 },
           onlineSessions: 1,
           activeSessions: 1,
           currentSessionId: "session-1",

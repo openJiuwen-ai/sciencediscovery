@@ -82,6 +82,30 @@ test("active work at the deadline is a cleanup failure", async () => {
 });
 
 
+test("a nearly spent shutdown budget still gives every request a full second", async () => {
+  let time = 0;
+  const budget = 6;
+  const requests: Array<{ operation: string; remaining: number; timeoutMs: number }> = [];
+  const record = (operation: string, timeoutMs: number) => { requests.push({ operation, remaining: budget - time, timeoutMs }); };
+  const result = await stopAndVerifySession({
+    stop: async (timeoutMs) => { record("stop", timeoutMs); },
+    snapshot: async (timeoutMs) => {
+      record("snapshot", timeoutMs);
+      return snap([{ id: "root", status: "running" }], [{ id: "shell", state: "running" }], [{ id: "timer", state: "pending" }]);
+    },
+    cancelRun: async (_id, timeoutMs) => { record("cancel run", timeoutMs); },
+    cancelExecution: async (_id, timeoutMs) => { record("cancel execution", timeoutMs); },
+    cancelTimer: async (_id, timeoutMs) => { record("cancel timer", timeoutMs); },
+  }, { now: () => time, sleep: async (ms) => { time += ms; }, quietMs: 2, pollMs: 1, timeoutMs: budget });
+  assert.equal(result.status, "cleanup_failed");
+  assert.deepEqual([...new Set(requests.map(({ operation }) => operation))].sort(),
+    ["cancel execution", "cancel run", "cancel timer", "snapshot", "stop"]);
+  assert.ok(requests.some(({ remaining }) => remaining < 1_000), "the case really reaches a sub-second remainder");
+  for (const { operation, remaining, timeoutMs } of requests) {
+    assert.ok(timeoutMs >= 1_000, `${operation} with ${remaining} ms of budget left got ${timeoutMs} ms`);
+  }
+});
+
 test("a cancel endpoint failure is retried, never treated as stopped while the execution remains active", async () => {
   let time = 0;
   let attempts = 0;

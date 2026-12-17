@@ -373,6 +373,8 @@ test("every rejection the Specialist store raises is still a client error", () =
     "Specialist description must be 1-500 characters",
     "Specialist instructions must be 1-20000 characters",
     "Specialist prompt examples must contain at most 10 nonempty strings of 1-1000 characters",
+    "Specialist allowedTools must contain at most 128 exact tool names",
+    "Specialist allowedTools requires native runtime",
     "Specialist name already exists",
     "Specialist skills are unavailable: nope",
     "Specialist connectors are unavailable: nope",

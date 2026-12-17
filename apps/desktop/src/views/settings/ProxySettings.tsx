@@ -168,7 +168,9 @@ function ProxyForm({ server, disabled, write, onSave, onClose }: {
   const common = TEXT.settings.system.migrated.common;
   const [name, setName] = useState(server?.name ?? "");
   const [kind, setKind] = useState<ProxyServer["kind"]>(server?.kind ?? "custom_url");
-  const [url, setUrl] = useState(server?.url ?? "");
+  // Existing URLs may contain credentials. An empty edit preserves the saved
+  // URL; only an explicitly entered replacement should appear in this field.
+  const [url, setUrl] = useState("");
   const kinds: ProxyServer["kind"][] = ["custom_url", "environment", "system"];
   const requiresUrl = kind === "custom_url" && (!server || server.kind !== "custom_url");
   return <SettingsModal label={server ? `${common.edit} · ${server.name}` : text.add} onClose={onClose}>
@@ -204,7 +206,7 @@ function ProxyModules({ client, settings }: { client: ApiClient; settings: Proxy
   const write = useSettingsWrite();
   const text = TEXT.settings.system.migrated.proxy;
   return <LoadGate loaded={loaded}>{page => <Group heading={text.modules}>
-    {page.web.backend === "jiuwenswarm" ? <p className="settings-note">{text.swarmNote}</p> : <Row title={text.web}>
+    {(page.web.webBackend ?? page.web.backend) === "jiuwenswarm" ? <p className="settings-note">{text.swarmNote}</p> : <Row title={text.web}>
       <PolicySelect label={text.web} settings={settings} disabled={write.busy || loaded.loading} value={page.web.proxyPolicy}
         onChange={proxyPolicy => void write.run(async () => { await updateWebSettings(client, { proxyPolicy }); loaded.reload(); })} />
     </Row>}

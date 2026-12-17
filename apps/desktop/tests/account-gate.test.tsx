@@ -60,3 +60,12 @@ test("with no account the same button reads as a guest", () => {
   assert.match(markup, /rail-user-avatar is-guest/u);
   assert.ok(markup.includes(TEXT.login.accountTab));
 });
+
+
+test("capability entries sit between conversations and settings with one active destination", () => {
+  const markup = renderToStaticMarkup(<Rail settingsOpen activeCapability="skills" onOpenSettings={() => {}} onSelectTask={() => {}} onOpenCapability={() => {}} />);
+  const labels = [...markup.matchAll(/<span>([^<]*)<\/span>/g)].map(match => match[1]);
+  assert.deepEqual(labels, [TEXT.rail.task, TEXT.settings.system.groups.skills.label, "MCP", TEXT.settings.system.groups.specialists.label, TEXT.rail.settings]);
+  assert.equal((markup.match(/aria-current="page"/g) ?? []).length, 1);
+  assert.match(markup, /aria-current="page"[^>]*>[\s\S]*?Skills|aria-current="page"[^>]*>[\s\S]*?技能/);
+});

@@ -21,8 +21,12 @@
  * `--clearenv` into subsequent sandbox launches under a controlled policy.
  */
 
+import { isAbsolute } from "node:path";
+
 export interface SessionEnvProfile {
-  /** Sandbox-internal cwd captured from the shell (e.g. `/workspace/subdir`). */
+  /** Sandbox-internal cwd captured from the shell: `/workspace/subdir` where the
+   *  sandbox mounts the workspace there, and the real host path under Seatbelt,
+   *  which mounts nothing (#2071). */
   cwd: string;
   updatedAt: string;
   variables: Record<string, string>;
@@ -100,9 +104,17 @@ export function sedimentableVariables(dump: Record<string, string>): Record<stri
   return variables;
 }
 
-/** Only sandbox workspace paths may carry over as a launch cwd. */
+/**
+ * Only an absolute cwd may carry over as a launch cwd.
+ *
+ * Both spellings reach here: `/workspace/...` from a mount-based sandbox, and
+ * the real host path from Seatbelt, which has no mount to name (#2071). Which
+ * one is valid for the next launch is decided by the caller, against the
+ * workspace root it is about to use — a relative path would resolve against
+ * whatever directory the Runner happens to start in.
+ */
 export function sedimentableCwd(cwd: string): string | undefined {
-  return cwd === "/workspace" || cwd.startsWith("/workspace/") ? cwd : undefined;
+  return isAbsolute(cwd) ? cwd : undefined;
 }
 
 /**

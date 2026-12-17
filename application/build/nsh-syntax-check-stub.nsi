@@ -77,11 +77,40 @@ InstallDir "$LOCALAPPDATA\Programs"
 !define MENU_FILENAME "ScienceDiscovery"
 !define APP_ID "cn.sciencediscovery.desktop"
 !define PROJECT_DIR "."
-!define BUILD_RESOURCES_DIR "build"
+; BUILD_RESOURCES_DIR: the real run passes an ABSOLUTE path (out/targets/nsis/
+; NsisTarget.js:170). A relative "build" is wrong twice over for the stub:
+; File instructions resolve relative paths against the SCRIPT's own dir
+; (application\build\), so "build\extra\..." would look for
+; application\build\build\extra\... — the first stub version's
+; "no files found" compile error proved that. "./" makes NSIS resolve
+; against CWD instead, which scripts/nsh-syntax-check.mjs sets to
+; application/ — where build/extra/install_prewarm_sentinel.ps1 lives.
+!define BUILD_RESOURCES_DIR "./"
 ; electron-builder sets this for nsis.allowToChangeInstallationDirectory:true,
 ; which is what makes assistedInstaller.nsh:23 include StrContains.nsh and :42
 ; expand customPageAfterChangeDir — the two things installer.nsh depends on.
 !define allowToChangeInstallationDirectory
+
+; The two things installer.nsi provides BEFORE it includes assistedInstaller.nsh,
+; and that installer.nsh's customFinishPage now needs. Both are absent from this
+; stub, so the macro under test would not compile the way the real build does:
+;
+;   Var launchLink — installer.nsi:34, declared under `!ifndef BUILD_UNINSTALLER`,
+;                    i.e. before the assistedInstaller.nsh include at :37-40.
+;                    installer.nsh's customFinishPage re-creates the finish page's
+;                    run-after-finish branch, and that branch reads $launchLink.
+;   ${isUpdated}  — NOT a template define: NsisTarget.js:581 asks
+;                    scriptGenerator.flags([... "updated" ...]) to GENERATE it
+;                    into the shared header (nsisScriptGenerator.js:29-38). The
+;                    shape is reproduced verbatim below; a hand-rolled variant
+;                    would compile while proving nothing about the real one.
+Var launchLink
+
+!macro _isUpdated _a _b _t _f
+  ${StdUtils.TestParameter} $R9 "updated"
+  StrCmp "$R9" "true" `${_t}` `${_f}`
+!macroend
+!define isUpdated `"" isUpdated ""`
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
@@ -89,14 +118,53 @@ InstallDir "$LOCALAPPDATA\Programs"
 !include "${SD_NSI_TEMPLATES}\include\StdUtils.nsh"
 !include "${SD_NSI_TEMPLATES}\include\StrContains.nsh"
 
-!insertmacro MUI_LANGUAGE "SimpChinese"
+; The second flag the patched templates test: electron-builder's NsisTarget.js
+; emits it via scriptGenerator.flags([...]) for every real build, before the
+; templates are included. The stub has no generator, so it mirrors the shape
+; here — otherwise ${isForceRun} references an undefined symbol in the stub
+; only (a false syntax failure).
+; Keep in sync with NsisTarget.js: `scriptGenerator.flags([...])`.
+!macro _isForceRun _a _b _t _f
+  ${StdUtils.TestParameter} $R9 "force-run"
+  StrCmp "$R9" "true" `${_t}` `${_f}`
+!macroend
+!define isForceRun `"" isForceRun ""`
+
+; common.nsh (app-builder-lib templates, included by installer.nsi BEFORE
+; assistedInstaller.nsh) defines skipPageIfUpdated. installer.nsh's
+; customFinishPage expands it, so the stub mirrors its shape here; the stub
+; does not include common.nsh (it pulls in the whole stock script header).
+; Keep in sync with app-builder-lib templates/nsis/common.nsh: skipPageIfUpdated.
+!macro skipPageIfUpdated
+  !define UniqueID ${__LINE__}
+
+  Function skipPageIfUpdated_${UniqueID}
+    ${if} ${isUpdated}
+      Abort
+    ${endif}
+  FunctionEnd
+
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE skipPageIfUpdated_${UniqueID}
+  !undef UniqueID
+!macroend
 
 ; The file under test — next to this stub, so the script-dir lookup finds it.
 !include "installer.nsh"
 
-; Page directives must precede any Section, so expand the page macro here (it
-; also defines its callback Function).
+; Page directives must precede any Section, so expand the page macros here (they
+; also define their callback Functions).
 !insertmacro customPageAfterChangeDir
+!insertmacro customFinishPage
+
+; MUI_LANGUAGE goes AFTER the page macros, which is where the real script puts it
+; (installer.nsi:43, `!insertmacro addLangs`, after the assistedInstaller.nsh
+; include at :37-40). It used to sit above them here, and that only escaped
+; notice because every page this stub expanded was a NATIVE `Page custom`, which
+; does not run MUI_PAGE_INIT. customFinishPage expands MUI_PAGE_FINISH, which
+; does — and MUI_PAGE_INIT warns "MUI_PAGE_* inserted after MUI_LANGUAGE" when
+; the language macro came first. Moving the line models the real build instead
+; of whitelisting a deviation from it.
+!insertmacro MUI_LANGUAGE "SimpChinese"
 
 Function .onInit
   !insertmacro customInit
@@ -104,6 +172,13 @@ FunctionEnd
 
 Section "install"
   SetOutPath $INSTDIR
+  ; installSection.nsh:166-170 assigns $launchLink before customInstall runs. The
+  ; stub has to do the same or makensis reports it as "not referenced or never
+  ; set" (6001) — installer.nsh's customFinishPage now reads it through
+  ; SdStartApp, so the stub must carry the real build's assignment rather than
+  ; have the warning whitelisted away. A whitelisted 6001 would also hide a
+  ; genuine "this macro stopped using launchLink" regression.
+  StrCpy $launchLink "$INSTDIR\ScienceDiscovery.exe"
   !insertmacro customInstall
 SectionEnd
 

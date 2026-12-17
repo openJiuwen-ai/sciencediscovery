@@ -19,7 +19,7 @@
 import assert from "node:assert/strict";
 
 import { expect, test } from "@playwright/test";
-import { DEFAULT_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
+import { DEFAULT_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, makeSessionWithTranscript } from "./fixtures.js";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [TOKEN_STORAGE_KEY, TOKEN] as const);
@@ -27,10 +27,11 @@ test.beforeEach(async ({ page }) => {
 
 test.describe("@ui-st continuous UI state transitions", () => {
   test("GJ-02 session rename survives a reload", async ({ page }) => {
-    const mock = await installMockApi(page, { sessions: [makeSession()] });
+    const session = makeSessionWithTranscript();
+    const mock = await installMockApi(page, { sessions: [session] });
     await page.goto("/");
     await expect(page.locator(".app-shell")).toBeVisible();
-    await page.locator(".task-head-title").dblclick();
+    await page.getByRole("button", { name: session.title, exact: true }).dblclick();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("会话名称").fill("恢复后的研究");
     await dialog.getByLabel("会话名称").press("Enter");
@@ -41,7 +42,7 @@ test.describe("@ui-st continuous UI state transitions", () => {
   });
 
   test("GJ-03 memory setting writes through and remains visible after refresh", async ({ page }) => {
-    const mock = await installMockApi(page, { sessions: [makeSession()], memorySettings: { enabled: false } });
+    const mock = await installMockApi(page, { sessions: [makeSessionWithTranscript()], memorySettings: { enabled: false } });
     await page.goto("/");
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "设置" });
@@ -71,7 +72,7 @@ test.describe("@ui-st continuous UI state transitions", () => {
     await page.getByPlaceholder("请输入 API key").fill("sk-ui-st");
     await page.getByPlaceholder("例如 deepseek-chat").fill("ui-st-model");
     await page.getByRole("button", { name: "测试并继续" }).click();
-    await expect(page.getByText("✓ 基础检查通过", { exact: false })).toBeVisible();
+    await expect(page.getByText("✓ 连接成功", { exact: false })).toBeVisible();
     await page.getByRole("button", { name: "保存并进入工作台" }).click();
 
     await expect(page.locator(".app-shell")).toBeVisible();
@@ -113,7 +114,7 @@ test.describe("@ui-st continuous UI state transitions", () => {
   });
 
   test("GJ-05 parallel Session outputs stay separated when the panel is refreshed", async ({ page }) => {
-    const sessionTwo = makeSession({ id: "session-2", title: "并行分析" });
+    const sessionTwo = makeSessionWithTranscript({ id: "session-2", title: "并行分析" });
     const output = (sessionId: string, title: string) => ({
       artifact: {
         createdAt: "2026-10-01T08:00:00.000Z", createdInSessionTitle: title, id: `${sessionId}-artifact`,
@@ -129,7 +130,7 @@ test.describe("@ui-st continuous UI state transitions", () => {
     await installMockApi(page, {
       artifactContents: { "session-1-version": "主会话结果", "session-2-version": "并行会话结果" },
       artifactsBySession: { "session-1": [output("session-1", "主分析")], "session-2": [output("session-2", "并行分析")] },
-      sessions: [makeSession(), sessionTwo],
+      sessions: [makeSessionWithTranscript(), sessionTwo],
     });
     await page.goto("/");
     await page.getByRole("button", { name: "工作区面板" }).click();
@@ -144,7 +145,7 @@ test.describe("@ui-st continuous UI state transitions", () => {
   });
 
   test("GJ-06 two Sessions keep their titles and selected conversation separate after reload", async ({ page }) => {
-    await installMockApi(page, { sessions: [makeSession(), makeSession({ id: "session-2", title: "另一条研究" })] });
+    await installMockApi(page, { sessions: [makeSessionWithTranscript(), makeSessionWithTranscript({ id: "session-2", title: "另一条研究" })] });
     await page.goto("/");
     await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
     await expect(page.locator(".side-session-name", { hasText: "另一条研究" })).toBeVisible();
@@ -207,7 +208,7 @@ test("GJ-03 report artifact opens memory evidence and provenance in one continuo
       hits: [evidence],
       chains: { "evidence-1|viewSourcePaper": { edges: [], nodes: [evidence, { id: "paper-1", label: "Paper", extra: { title: "Fixture paper", abstract: "Source abstract" } }], total: 2, truncated: false } },
     },
-    sessions: [makeSession({ id: sessionId })],
+    sessions: [makeSessionWithTranscript({ id: sessionId })],
   });
   await page.goto("/");
   await page.getByRole("button", { name: "工作区面板" }).click();

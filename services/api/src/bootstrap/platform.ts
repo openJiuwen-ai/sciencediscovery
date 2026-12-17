@@ -16,7 +16,7 @@ import { ExecutionRouter } from "@sciencediscovery/execution-router";
 import { createIdeaResearchClient } from "../idea-tree/research.js";
 import { resolve } from "node:path";
 
-import { McpSourceCatalog, type McpTransportClient } from "@sciencediscovery/data-source";
+import { McpSourceCatalog, type McpTransportClient, type SourceReadinessOverride } from "@sciencediscovery/data-source";
 import { SourceOutages } from "@sciencediscovery/data-source";
 import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { isLoopback } from "@sciencediscovery/network";
@@ -51,7 +51,7 @@ import { EvolveAvailability } from "../evolution/availability.js";
 import { EvolveSidecarClient } from "../evolution/sidecar.js";
 import { EvolutionStore } from "../evolution/store.js";
 import { probeEvolveSandbox } from "../evolution/sandbox.js";
-import { describeEvolveBudget } from "../evolution/call-budget.js";
+import { describeEvolveBudget, resolveEvolveThinking } from "../evolution/call-budget.js";
 import { endpointCanDisableThinking } from "../evolution/model-thinking.js";
 import { startProposedRun, summariseRun } from "../evolution/proposal.js";
 import { stopEvolveRunForSession } from "../evolution/stop-run.js";
@@ -60,10 +60,9 @@ import { evolveSummaryMarkdown, publishMeasuredDesign, registerEvolveSummary, re
 import { isEvolveCommand, evolveCommandApprovesUnisolated } from "@sciencediscovery/evolve";
 import type { EvolveRuntimeFactory } from "../runs/index.js";
 import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, scheduleSessionRuns } from "../runs/index.js";
-import { seedSampleSession } from "../sample-session/index.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
-import { SessionStore } from "../store.js";
+import { isSchedulableRun, SessionStore } from "../store.js";
 import { NativeWebProviderClient, WebBroker } from "@sciencediscovery/data-source";
 import { nativeConfigurationChoiceRecord } from "../configuration/native-choices.js";
 import type { ServerConfig } from "./config.js";
@@ -91,6 +90,14 @@ export interface ApiServerDependencies {
    *  A case can also swap it to prove which routes charge disk and which only write
    *  the response. */
   measureResearchPackageCapacity?: (dataDir: string) => Promise<PackageCapacity>;
+  /** Test seam: shorten the boot companions' settle delays (production: 10 s for the
+   *  model-secret-key warm, 2 s for the first MCP catalog refresh) so a case can close
+   *  the server while one is in flight without waiting seconds for it. */
+  bootModelSecretKeyWarmDelayMs?: number;
+  bootCatalogRefreshDelayMs?: number;
+  /** Test seam: replace the boot model-secret-key resolution (default `modelSecretKey`)
+   *  so a case can hold it in flight across a close and observe its key-file write. */
+  bootModelSecretKey?: (path: string) => Promise<unknown>;
 }
 
 async function initializeComponent<T>(component: string, operation: () => Promise<T>): Promise<T> {
@@ -165,7 +172,7 @@ export function createPlatformServices(
     runnerMaxWorkspaceBytes: config.runnerMaxWorkspaceBytes,
     uploadMaxFileBytes: config.workspaceUpload.maxFileBytes,
     uploadMaxRequestBytes: config.workspaceUpload.maxRequestBytes,
-  }, config.memoryGraph.neo4jPassword, config.memoryGraph.available !== false);
+  }, config.memoryGraph.neo4jPassword, config.memoryGraph.available !== false, config.accountsBaseUrl);
   const skillCatalog = new SkillCatalog(config.dataDir, repositoryRoot);
   const runnerClient = new RunnerClient(config.runnerUrl, config.runnerToken, () => store.resolveProxy());
   // Execution router: registry + capability probing (reuses the runner's
@@ -184,7 +191,8 @@ export function createPlatformServices(
       let forced = 0;
       for (const project of store.listProjects()) {
         for (const session of store.listSessions(project.id, "all")) {
-          if (session.approvalMode !== "always_allow") continue;
+          if (session.approvalMode !== "always_allow" && session.approvalMode !== "auto") continue;
+          const previousApprovalMode = session.approvalMode;
           const modeChange = await store.setApprovalMode(
             session.id,
             "ask_for_dangerous",
@@ -193,7 +201,7 @@ export function createPlatformServices(
           await publishApprovalModeChange(store, session.id, {
             approvalMode: modeChange.session.approvalMode,
             permissionEpochId: modeChange.permissionEpoch.id,
-            previousApprovalMode: "always_allow",
+            previousApprovalMode,
           });
           forced += 1;
         }
@@ -264,9 +272,43 @@ export function createPlatformServices(
     // One instance for both sides: the broker records an outage and the catalog
   // reports it in `getStatus`, so they must not fall back to two defaults.
   const mcpSourceOutages = new SourceOutages();
+  // LLM Wiki's readiness is a property of this deployment (its origin and the
+  // upstream service), so its check lives here rather than in the shared catalog
+  // (review F3). The probe never touches the governance broker: it runs for the
+  // whole instance, before any Session exists, and reports a status only.
+  const wikiReadiness = async (sourceId: string): Promise<SourceReadinessOverride | undefined> => {
+    if (sourceId !== "llm-wiki") return undefined;
+    if (!process.env.SCIENCE_AGENT_LLM_WIKI_URL?.trim()) {
+      return { error: "LLM Wiki origin is not configured", status: "misconfigured" };
+    }
+    try {
+      const source = mcpRegistry.get("llm-wiki");
+      const tool = source.manifest.tools.search!;
+      const proxy = mcpProxyMap()["llm-wiki"];
+      const response = await mcpGateway.invoke({
+        arguments: { query: "health", limit: 1 },
+        context: { projectId: "", sessionId: "", toolCallId: "readiness", turnId: "readiness" },
+        execution: { maxResponseBytes: 2_000_000, retryPolicy: { ...tool.retryPolicy, maxAttempts: 1 }, timeoutMs: 5000 },
+        ...(proxy ? { proxy } : {}),
+        requestId: "llm-wiki-readiness", serverId: "llm-wiki", toolName: "search",
+      });
+      if (response.isError) throw new Error("upstream request failed");
+      await source.normalizeResult({ source: source.manifest, tool, retrievedAt: new Date().toISOString() }, {
+        content: response.content, isError: response.isError,
+        ...(response.structuredContent !== undefined ? { structuredContent: response.structuredContent } : {}),
+      });
+      return undefined;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const reason = /\b(401|403)\b/.test(message) ? "authentication failed"
+        : /timeout|timed out|deadline/i.test(message) ? "timed out"
+          : /Invalid LLM Wiki|must contain pages|JSON/i.test(message) ? "invalid search response" : "request failed";
+      return { error: `LLM Wiki upstream check failed: ${reason}`, status: "unavailable" };
+    }
+  };
   const mcpCatalog = new McpSourceCatalog(mcpRegistry, mcpGateway, mcpProxyMap,
     (catalog) => customMcpServers.applyCatalog(catalog), mcpSourceOutages,
-    () => customMcpServers.discoveryRevision());
+    () => customMcpServers.discoveryRevision(), wikiReadiness);
   // WebBroker mirrors successful web_search / web_fetch to the graph (WebPage
   // nodes by URL); the registry's ``toolGraphType(...)`` gates the emit. The
   // sink is the same instance used by the MCP broker — fire-and-forget in
@@ -280,7 +322,7 @@ export function createPlatformServices(
     mcpGateway,
     { memoryGraphSink, outages: mcpSourceOutages },
   );
-  const paperService = new PaperService(store, config.paperPythonPath, config.paperWorkerPath);
+  const paperService = new PaperService(store, config.paperPythonPath, config.paperWorkerPath, undefined, config.paperFrozenCommand);
   const artifactManager = new GovernedDownloadManager(
     store,
     mcpRegistry,
@@ -516,9 +558,10 @@ export function createPlatformServices(
     // Read before the spend checkpoint. The same function that prices the run
     // answers here, so the number the agent shows the user is the number the
     // run gets — including the thinking setting an endpoint cannot honor.
-    getEvolveBudget: async ({ thinking, thinkingEffort }) => describeEvolveBudget(
-      store.getModel(turn.modelId), thinking ?? turn.thinkingMode ?? "auto", thinkingEffort ?? turn.thinkingEffort,
-    ),
+    getEvolveBudget: async (input) => {
+      const policy = resolveEvolveThinking(input, turn, process.env.SCIENCE_AGENT_EVOLVE_INHERIT_THINKING === "1");
+      return describeEvolveBudget(store.getModel(turn.modelId), policy.thinking, policy.thinkingEffort);
+    },
     createEvolveRun: async (input: EvolveRunProposal) => {
       await evolveAvailability.connection();
       store.assertSessionWritable(turn.sessionId);
@@ -534,6 +577,8 @@ export function createPlatformServices(
       if (direction && input.mode === "test_gate") {
         return { refusedBecause: "The user selected a JSON baseline. Choose a scoring mode that evaluates it as the candidate." };
       }
+      const policy = resolveEvolveThinking(input, turn, process.env.SCIENCE_AGENT_EVOLVE_INHERIT_THINKING === "1");
+      input = { ...input, ...policy };
       const proposal = direction ? {
         ...input, startingPointPath: undefined, startingPointText: direction.baseline, editableFields: direction.editable,
       } : input;
@@ -560,6 +605,7 @@ export function createPlatformServices(
             .map((run) => ({ id: run.id, status: run.status })),
           casHas: casHasEvolve,
           model: (id: string) => store.getModel(id),
+          models: () => store.listModels(),
           modelId: turn.modelId,
           orchestrator: evolveOrchestrator,
           // The same store, read back: an evaluator handed in as a path is
@@ -600,9 +646,9 @@ export function createPlatformServices(
       const wanted = runId?.trim().replace(/^subtask:evolve:/, "");
       const runs = await evolutionStore.listRuns(turn.sessionId);
       const run = wanted
-        ? await evolutionStore.readRun(wanted)
+        ? runs.find((candidate) => candidate.id === wanted)
         : runs.sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
-      if (!run) {
+      if (!run || run.sessionId !== turn.sessionId) {
         // The reader is a model deciding what to call next; a bare "not found"
         // leaves it guessing again. The real ids are right here.
         const known = runs.slice(0, 8)
@@ -701,6 +747,7 @@ export async function initializePlatformServices(
     store,
     webBroker,
   } = services;
+  await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
   const connectorPlugins = await services.connectorPlugins;
   await connectorPlugins.start(new AbortController().signal);
   for (const contribution of connectorPlugins.contributions) {
@@ -716,7 +763,6 @@ export async function initializePlatformServices(
     });
   }
   store.setAvailableSkillIds(skillCatalog.ids());
-  await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
   await initializeComponent("session_store", () => store.load());
   // A search can finish before its structure files are pulled. Register any
   // design the workspace already holds so the panel is not empty after a restart.
@@ -728,16 +774,30 @@ export async function initializePlatformServices(
     apiLog.warn("design_artifact_register_failed", { errorMessage: shortErrorMessage(error) });
   });
   // A first install opens on one real Session rather than an empty sidebar.
-  // It goes in before run recovery so the sample's own runs are read from
-  // disk like any other; both are finished, so recovery leaves them alone.
-  // A sample that cannot be written costs the user a convenience, not the
-  // service, so it never propagates out of the boot. A config built by hand —
-  // every test's — leaves the flag off and gets an empty catalog.
-  if (config.sampleSession) {
-    await seedSampleSession(store).catch((error: unknown) => {
-      apiLog.warn("sample_session_failed", { reason: shortErrorMessage(error) });
-    });
-  }
+  // Its own runs are finished, so run recovery leaves them alone. A sample
+  // that cannot be written costs the user a convenience, not the service,
+  // so it never propagates out of the boot. A config built by hand — every
+  // test's — leaves the flag off and gets an empty catalog.
+  // [W37-①] Fire-and-forget, off the ready path. The 18th package measured
+  // the seed's store.createProject → withSettingsMutation → ensureSecretKey
+  // chain parking the DPAPI key resolution (a powershell.exe child,
+  // durationMs=5426, bootMs=5701) squarely inside initialize_platform_services
+  // — 5.4s of the 6.3s ready_step. The seed writes no ciphertext (a fresh
+  // data dir has no secrets rows; the memoized key resolution only exists to
+  // guard settings-mutation bodies that MIGHT write ciphertext), so it does
+  // not need the key before it starts; the first secret-surface touch
+  // (http guard / write path / ready+10s prewarm) still resolves it.
+  // [W37-②] Moved off the boot window entirely: E1's three-arm attribution
+  // (lab, r19 tree) measured that even fire-and-forget the seed still
+  // competed inside the boot window — arm B (mcp off, seed on) kept a 4.27s
+  // hole exactly matching the seed's DPAPI chain (durationMs=4614), while
+  // arm C (seed off) collapsed initialize_platform_services to 104ms. The
+  // seed now waits for `ready` plus a settle delay in http/index.ts
+  // ([W37-②] ready.then hook), so first-install boots no longer share their
+  // IO window with either the DPAPI spawn or the seed's store writes. The
+  // seed's store calls remain serialized on the settingsMutationQueue, and
+  // a mid-seed failure still rolls the Project back so the next start
+  // retries — both semantics unchanged.
   store.shellExecutions.describeRunnerConnections((runnerId) =>
     runnerId === "local" ? "local" : remoteCompute.runnerStatus(runnerId).state);
   // Wire after load: shell execution storage exists only once the session store
@@ -764,10 +824,24 @@ export async function initializePlatformServices(
       apiLog.warn("shell_execution_outcome_not_recorded", { executionId: execution.id, errorMessage: shortErrorMessage(error) });
     }
   });
-  await mcpCatalog.refresh().catch((error) => {
-    apiLog.warn("mcp_catalog_startup_failed", { errorMessage: shortErrorMessage(error) });
-    console.warn("MCP catalog was unavailable during API startup:", error);
-  });
+  // [W31-②] The initial MCP catalog refresh connects every stdio server
+  // (three sd-services.exe children, ~1.3s spawn+handshake). It used to be
+  // awaited here, which serialized it into the /api/health gate — every
+  // launch paid it before health could answer 200. The catalog is not a
+  // health input (getStatus() honestly reports "unavailable" until the first
+  // refresh lands), and the API's other routes stay reachable: the shell's
+  // first-chat warmup and the UI's tool listing both arrive seconds later,
+  // after this background refresh has settled. Failure semantics are
+  // unchanged — the same warn lines fire, the stack keeps booting.
+  // [W37-②] Moved off the boot window entirely: E1's three-arm attribution
+  // (lab, r19 tree) measured that the void refresh still spawned three
+  // sd-services.exe children INSIDE initialize_platform_services' IO window
+  // — on the 19th package's first launch they cold-started (Defender's first
+  // scan of each DLL) while artifact_recovery queued 6.0s behind them (arm A:
+  // initialize_platform_services 10795ms; arm B with the spawn neutered:
+  // 4546ms; arm C: 104ms). The refresh now waits for `ready` in http/index.ts
+  // ([W37-②] ready.then hook), so the spawn leaves the boot window without
+  // changing any failure semantics.
   store.shellExecutions.configureRecovery({
     runner: (execution) => {
       try {
@@ -823,26 +897,48 @@ export async function initializePlatformServices(
         );
       });
   }
-  const storedNeo4jPassword = store.getMemoryGraphNeo4jPassword();
-  if (startupSettings.backend === "neo4j" && storedNeo4jPassword) {
-    mgLog.info("startup: pushing stored Neo4j credential to memory-graph");
-    const connection = store.getMemoryGraphSettings();
-    await memoryGraphClient
-      .pushNeo4jPassword(storedNeo4jPassword, { httpUri: connection.neo4jHttp, user: connection.neo4jUser })
-      .then(() => mgLog.info("startup: credential push complete"))
-      .catch((error) => {
-        mgLog.warn(
-          "startup: credential push failed (non-fatal): %s",
-          error instanceof Error ? error.message : String(error),
-        );
-      });
+  // [W34-① blind spot → PR #1806 F9] getMemoryGraphNeo4jPassword is a
+  // synchronous ciphertext read; under the fully-lazy key design the key
+  // is not resolved yet at this point in the boot chain. The first guard
+  // here (142239b0) resolved the key unconditionally, which reintroduced
+  // the DPAPI spawn into initialize_platform_services — the exact tax
+  // W33/W34/W37 removed, serialized into the very step this PR measures
+  // (r23's 109ms field reading predates that guard). Only the Neo4j
+  // push below consumes the password, so the whole read — key resolution
+  // included — gates on the backend choice. The lazy key design stays
+  // intact: the http dispatcher's secretSurfaceRoute guard resolves the
+  // key for /api/memory/* on first interactive use, and the ready+10s
+  // background prewarm wins the race in practice.
+  if (startupSettings.backend === "neo4j") {
+    const storedNeo4jPassword = await store
+      .ensureSecretKey()
+      .then(() => store.getMemoryGraphNeo4jPassword())
+      .catch(() => undefined);
+    if (storedNeo4jPassword) {
+      mgLog.info("startup: pushing stored Neo4j credential to memory-graph");
+      const connection = store.getMemoryGraphSettings();
+      await memoryGraphClient
+        .pushNeo4jPassword(storedNeo4jPassword, { httpUri: connection.neo4jHttp, user: connection.neo4jUser })
+        .then(() => mgLog.info("startup: credential push complete"))
+        .catch((error) => {
+          mgLog.warn(
+            "startup: credential push failed (non-fatal): %s",
+            error instanceof Error ? error.message : String(error),
+          );
+        });
+    } else {
+      mgLog.info("startup: neo4j backend with no stored password, nothing to push");
+    }
   } else {
     mgLog.info("startup: memory graph backend is %s, no Neo4j credential to push", startupSettings.backend);
   }
 
   for (const project of store.listProjects()) {
     for (const session of store.listSessions(project.id, "all")) {
-      if (!(await store.listSessionRuns(session.id)).some((run) => run.status === "queued")) continue;
+      // Only work the scheduler would actually start wakes it. A delivered run
+      // whose message a running answer already read is not that: starting it
+      // after a restart would ask the model the same sentence again.
+      if (!(await store.listSessionRuns(session.id)).some(isSchedulableRun)) continue;
       scheduleSessionRuns(
         store,
         runnerClient,

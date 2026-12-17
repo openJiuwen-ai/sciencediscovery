@@ -1,6 +1,6 @@
 ---
 name: evolve-design
-description: Use when the user wants to improve something by repeated search rather than one edit — a program, a prompt, a document, a pipeline, a configuration, an experimental protocol. Triggers on `/evolve-design`, "把这个做得更好", "搜索一个更好的方案", or any request to optimise against a measurable target. Runs a short checkpointed design conversation, verifies the scoring can rank candidates, then calls `create_evolve_run`. Not for a single fix, a refactor, or a question about existing code.
+description: Design iterative searches over programs, prompts, documents or other candidates against a measurable target. Use for /evolve-design or requested repeated optimization; not one-off fixes, refactors or code questions.
 metadata:
   version: 1.4.0
 ---
@@ -287,11 +287,40 @@ to reproduce here and two of them cost a live run real measurements:
 framework stages it beside the evaluator, so `import evaluator_support` works there with nothing to
 install. Your `run_shell` workspace is a different place and has no such staging, so a copy that
 imports it fails there with `ModuleNotFoundError` — the local check doing its job, not a reason to
-go back to a thread watchdog. Stage the file yourself before the local run, from the installed
-package (`python -c "import shutil, sciencediscovery_evolve.evaluator_support as s; shutil.copy(s.__file__,
-'.')"`). If that package is not importable in the `run_shell` environment either, skip the local
-rehearsal of the deadline and rely on the probe — it runs the real thing in the real sandbox — but
-write the evaluator against the facility, never against a wait timeout.
+go back to a thread watchdog. Rehearsing the deadline locally is **optional**: it never blocks the
+run, and skipping it is the normal state in the packaged app. Probe first, in one call that is
+allowed to fail:
+
+```console
+python -c "import importlib.util; print(importlib.util.find_spec('sciencediscovery_evolve') is not None)"
+```
+
+- **It prints `True`** (source/dev install, the package is importable): stage the file from the
+  package as before — `python -c "import shutil, sciencediscovery_evolve.evaluator_support as s;
+  shutil.copy(s.__file__, '.')"`.
+- **It prints `False`, packaged app**: the frozen services launcher carries the readable file as
+  data. Its path is fixed by the installer payload, so look in these places and use the first one
+  that exists:
+  - Windows: `<install>\resources\envs-template\frozen\sd-services\sd-services\sd-services.exe`,
+    where the install root is the folder holding `ScienceDiscovery.exe`;
+  - macOS: `<install>/ScienceDiscovery.app/Contents/Resources/envs-template/frozen/sd-services/sd-services/sd-services`
+    (bare launcher, no `.exe`);
+  - the dev rail, `<dataDir>/frozen/sd-services/sd-services/sd-services(.exe)`, or
+    `<repo>/.tmp-freeze-dist/sd-services/sd-services.exe` in the freeze sandbox.
+
+  This is the `envs-template` onedir the shell hands the backend as
+  `SCIENCE_AGENT_SD_SERVICES_EXE`. With a reachable launcher, run
+  `<services-exe> evaluator-support --copy-to .` — it writes a byte-identical
+  `./evaluator_support.py`, replacing any older copy. `<services-exe> evaluator-support
+  --print-path` prints the source path without writing anything.
+- **Neither is reachable** (the usual packaged `run_shell`: a different interpreter with no access
+  to the install tree): skip the local rehearsal of the deadline and rely on the probe. That is the
+  **expected** outcome there, not "evolve is not initialised" — do not retry it, do not report it
+  as a failure, and do not spend turns hunting for another way in.
+
+Whichever way the probe goes, write the evaluator against the facility, never against a wait
+timeout: it must use `call_with_deadline`, `pristine` and `candidate_copy` even when the local
+rehearsal was skipped, because the probe runs the real thing in the real sandbox.
 
 What it gives you (details in
 [references/custom-script.md](references/custom-script.md)): `call_with_deadline` for the per-call
@@ -358,14 +387,17 @@ spends the search space. A starting point no obvious variation beats is a *good*
 3. **How many in the gate — and make it the biggest of the three.** Every candidate's score, the
    one the tree ranks and selects on, is measured on the **gate**. Too few and the tree ranks on
    noise for the whole run, and the reported improvement does not survive a re-run. Deterministic
-   scoring 8–12 units; anything with randomness 16–24. **Rollout** drives the search's own
+   scoring over data or test cases: 8–12 units, or 16–24 when measurements are random.
+   **For `llm_judge`, use 4–6 gate gradings instead**: each repeats the same paid reading;
+   use the dispersion check and probe below to assess stability. **Rollout** drives the search's own
    trajectory: four or more, never one (five candidates all scoring exactly 0.6000 was one), and
    no more than the gate. **Test** never takes part and is read once at the end: 4–8.
 4. **Does the candidate learn from data?** If it fits before it produces, the fitting volume must
    match the evaluation volume. Skip when nothing is fitted.
 
-If the total will not fit, shrink each unit — do not cut the gate, which is the only number the
-search steers by.
+For data and test cases, if the total will not fit, shrink each unit — do not cut the gate,
+which is the only number the search steers by. A judge has one artifact per grading;
+keep its initial repetition count small rather than multiplying paid calls.
 
 `expansions` must be at least `4 × workers`, or the first sweep forks only the root and the tree
 is flat. By search space: a known defect 4–6; swapping approach or restructuring 12–20; writing
@@ -386,6 +418,8 @@ does. Set one only for a reason you can give in a line:
 > **Checkpoint 3** (`step: 3`). Show the shape in the card: what one unit is, how much is held
 > out, how many expansions with how many workers, and roughly what that costs in time and model
 > calls.
+> Keep the parent Run's thinking mode and effort unless the user asked to change them. Omit those
+> fields from both tools when inheriting, so the budget preview and the search use the same settings.
 > Call `get_evolve_budget` first and read the money line off it — the per-call token ceiling you
 > will actually get, times the expansion count, against the run's total token cap. Call it rather
 > than guessing: the ceiling depends on whether this endpoint can turn thinking off at all, and
@@ -471,6 +505,15 @@ the candidate as a Python module when the user confirmed a JSON baseline.
 - **Only another model can judge it** → `llm_judge`. For prose and explanations, anything whose
   quality is a reading. The most gameable and the only non-deterministic mode; ask once whether it
   could be a `custom_script` instead.
+  Start with `gateShards: 4` and `rolloutShards: 4`; each shard is another paid
+  grading, not a dataset partition. `create_evolve_run` supplies
+  `samplesPerCandidate: 1`, `dispersion: "stddev"`, and `varianceThreshold: 0.2`
+  (population standard deviation on normalized 0-1 scores) automatically — do
+  not pass those three as tool arguments. The probe must still show that the
+  rubric distinguishes the baseline from damaged text. If a probe is unstable,
+  inspect the individual grades in the refusal and make the rubric's anchors
+  more mechanical (or use a coarser `scaleMax`); do not repeatedly increase
+  `gateShards` just to pass, as adding gradings does not fix an ambiguous rubric.
 
 **Score on a gradient, not a cliff.** For hard limits prefer "stop and score what you have" over
 "violation scores zero": zeroing lands every failure on the same 0 and leaves nothing to climb.

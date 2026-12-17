@@ -17,8 +17,9 @@ import { TEXT } from "../text.js";
 import {
   type AssistantResponse,
   type AssistantTurn,
-  type AutoAuthorizedNetwork,
+  type AutoAuthorizedAction,
   type RunStreamState,
+  type UnknownEventKind,
   isTerminalRunStatus,
   mergeText,
   turnFor,
@@ -49,6 +50,16 @@ const DEFERRED_EVENT_TYPES: ReadonlySet<string> = new Set([
   // recomputed from its stream (#1109). The transcript shows tokens through the
   // turn summary, not through this record, and nothing in the fold consumes it.
   "model.usage",
+  // Stream diagnostics with no dedicated transcript card yet; the matching
+  // tool / fallback path already surfaces the useful fact when it matters.
+  "mcp.readiness",
+  "skill.fallback",
+  // A deferred tool's schema was handed to the model inside a rejection
+  // (#2538). It is a capability observation kept for audit, not a transcript
+  // surface: `model.input` already reports the disclosure through
+  // `disclosedToolCount`, and the rejected call keeps its own card, so counting
+  // the record would only leave a permanent "1 event this build cannot draw".
+  "tool.schema_disclosed",
   "plan.updated",
   "remote_job.proposed",
   "reviewer_checkpoint.updated",
@@ -76,6 +87,50 @@ const DEFERRED_EVENT_TYPES: ReadonlySet<string> = new Set([
  */
 const STREAMED_ELSEWHERE: ReadonlySet<string> = new Set(["tool.output"]);
 
+/** Keep the per-type summary bounded; older clients can at most send a few
+ *  unknown types, but a malformed or version-skewed stream must not grow the
+ *  transcript's state without limit. */
+const MAX_UNKNOWN_EVENT_KINDS = 32;
+const MAX_UNKNOWN_EVENT_TYPE_LENGTH = 80;
+
+function unknownEventType(event: RunStreamEvent): string {
+  const raw = (event as { type?: unknown }).type;
+  const text = typeof raw === "string" ? raw.trim() : "";
+  // Keep the placeholder language-neutral in state; the transcript maps an
+  // empty type to its localized "unnamed event" label.
+  return text ? text.slice(0, MAX_UNKNOWN_EVENT_TYPE_LENGTH) : "";
+}
+
+function recordUnknownEvent(state: RunStreamState, type: string, sequence?: number): RunStreamState {
+  const kinds = state.unknownEventKinds ?? [];
+  const index = kinds.findIndex((kind) => kind.type === type);
+  if (index >= 0) {
+    const current = kinds[index]!;
+    const updated: UnknownEventKind = {
+      ...current,
+      count: current.count + 1,
+      ...(sequence === undefined ? {} : {
+        firstSequence: current.firstSequence ?? sequence,
+        lastSequence: sequence,
+      }),
+    };
+    const nextKinds = kinds.slice();
+    nextKinds[index] = updated;
+    return { ...state, unknownEvents: state.unknownEvents + 1, unknownEventKinds: nextKinds };
+  }
+  if (kinds.length >= MAX_UNKNOWN_EVENT_KINDS) {
+    // The UI derives how many events beyond the cap exist from the total, so
+    // the state stays bounded without losing the count.
+    return { ...state, unknownEvents: state.unknownEvents + 1 };
+  }
+  const added: UnknownEventKind = {
+    type,
+    count: 1,
+    ...(sequence === undefined ? {} : { firstSequence: sequence, lastSequence: sequence }),
+  };
+  return { ...state, unknownEvents: state.unknownEvents + 1, unknownEventKinds: [...kinds, added] };
+}
+
 /**
  * Fold one stream event into the live transcript.
  *
@@ -101,8 +156,19 @@ export function reduceRunStream(
   switch (event.type) {
     case "run.queued":
       // The earliest place a run id is visible at all: the POST that starts
-      // the run does not return one.
-      return { ...advanced, blockedReason: undefined, runId: event.run.id, ...runTimes(advanced, event.run), status: event.run.status };
+      // the run does not return one. The snapshot also carries the run's own
+      // question and the message it becomes, which is what the transcript's
+      // leading user row is drawn from and later handed over by (W4).
+      return {
+        ...advanced,
+        blockedReason: undefined,
+        clientOrigin: event.run.clientOrigin,
+        prompt: event.run.prompt,
+        runId: event.run.id,
+        userMessageId: event.run.userMessageId ?? advanced.userMessageId,
+        ...runTimes(advanced, event.run),
+        status: event.run.status,
+      };
 
     case "run.started":
       return { ...advanced, modelName: event.model.name, runId: event.runId, status: "running" };
@@ -209,24 +275,28 @@ export function reduceRunStream(
       return { ...advanced, permissions: mergePermission(advanced.permissions, event.request) };
 
     case "permission.auto_authorized": {
-      // Full access answered this without a card. Keyed by the authorization so
-      // a redelivered event (or its replay) updates the line rather than adding
-      // a second account of the same grant.
-      const entry: AutoAuthorizedNetwork = {
+      // An approval mode answered this without a card. Keyed by the
+      // authorization so a redelivered event (or its replay) updates the line
+      // rather than adding a second account of the same grant.
+      const entry: AutoAuthorizedAction = {
+        ...(event.action ? { action: event.action } : {}),
         agentId: event.agentId,
         authorizationId: event.authorizationId,
+        ...(event.command ? { command: event.command } : {}),
         executionId: event.executionId,
-        hosts: event.hosts,
-        purpose: event.purpose,
-        runnerId: event.runnerId,
+        ...(event.hosts ? { hosts: event.hosts } : {}),
+        ...(event.purpose ? { purpose: event.purpose } : {}),
+        ...(event.reason ? { reason: event.reason } : {}),
+        ...(event.resource ? { resource: event.resource } : {}),
+        ...(event.runnerId ? { runnerId: event.runnerId } : {}),
       };
-      const index = advanced.autoAuthorizedNetworks.findIndex((candidate) =>
+      const index = advanced.autoAuthorizedActions.findIndex((candidate) =>
         candidate.authorizationId === entry.authorizationId);
       return {
         ...advanced,
-        autoAuthorizedNetworks: index < 0
-          ? [...advanced.autoAuthorizedNetworks, entry]
-          : advanced.autoAuthorizedNetworks.map((candidate, position) => position === index ? entry : candidate),
+        autoAuthorizedActions: index < 0
+          ? [...advanced.autoAuthorizedActions, entry]
+          : advanced.autoAuthorizedActions.map((candidate, position) => position === index ? entry : candidate),
       };
     }
 
@@ -234,9 +304,23 @@ export function reduceRunStream(
       return {
         ...advanced,
         ...runTimes(advanced, event.run),
+        clientOrigin: event.run?.clientOrigin ?? advanced.clientOrigin,
+        // The snapshot the scheduler's takeover carries names the question
+        // and its persisted message the same way the queue's own confirmation
+        // did — the hand-off replays both events from cursor 0, and either
+        // one must be enough to draw the leading user row and to hand it
+        // over to the server's own record (W4).
+        prompt: event.run?.prompt ?? advanced.prompt,
+        userMessageId: event.run?.userMessageId ?? advanced.userMessageId,
         // A terminal or running status has no wait to name. Only a blocked run
         // carries one, and the value is cleared as soon as it moves on.
         blockedReason: event.status === "blocked" ? event.run?.blockedReason : undefined,
+        // The opposite of the line above: the wait that ended the run survives
+        // it. Read from the snapshot every time rather than latched. The server
+        // writes it only at the terminal transition, so an in-flight snapshot
+        // that carries none means this run has nothing to report — keeping an
+        // earlier value would outlive the run it described (#1765).
+        endedOn: event.run?.endedOn,
         status: event.status,
         terminal: advanced.terminal || isTerminalRunStatus(event.status),
       };
@@ -289,6 +373,19 @@ export function reduceRunStream(
     case "mcp.readiness":
       if (advanced.mcpReadiness.includes(event.summary)) return advanced;
       return { ...advanced, mcpReadiness: [...advanced.mcpReadiness, event.summary] };
+    case "model.input": {
+      // Capability observation at the model-client boundary (#1808 / Hyperbot).
+      // Fold it into the run so the transcript can show schema/prompt/tool
+      // counts instead of counting the record as an unrecognised event.
+      return {
+        ...advanced,
+        modelInputs: [
+          ...advanced.modelInputs,
+          { agentId: event.agentId, metrics: event.metrics },
+        ],
+      };
+    }
+
     case "turn.continued": {
       // The first event is the continuation itself; a later one carrying
       // `stalled` only records that its one extra invocation also stopped on a
@@ -313,7 +410,7 @@ export function reduceRunStream(
 
     default:
       if (DEFERRED_EVENT_TYPES.has(event.type) || STREAMED_ELSEWHERE.has(event.type)) return advanced;
-      return { ...advanced, unknownEvents: advanced.unknownEvents + 1 };
+      return recordUnknownEvent(advanced, unknownEventType(event), sequence);
   }
 }
 
@@ -332,6 +429,18 @@ function newestTurn(state: RunStreamState): number {
  * that happens not to carry `finishedAt` is not news that the run is unfinished
  * again — and a run that was cancelled before it ever started reports the wait,
  * which is the only span it had.
+ *
+ * `startedAt` is the one exception to stickiness. A queued run's first
+ * snapshot has no `startedAt` — the run has not started — so the span
+ * anchors on `createdAt` to give a cancelled-before-start run its wait.
+ * But a run that later *does* start carries the real `startedAt` on its
+ * next snapshot (the scheduler writes it on the queued→running takeover),
+ * and keeping the queue-time anchor there would report the run's wait
+ * behind the previous turn as part of the turn's own work — the answer
+ * of the follow-up message measured from when it was pressed, not when
+ * the model began. So a snapshot that names its own `startedAt` always
+ * wins over the anchor, and only the anchor is sticky between snapshots
+ * that do not.
  */
 function runTimes(
   state: RunStreamState,
@@ -339,7 +448,9 @@ function runTimes(
 ): { finishedAt?: number; startedAt?: number } {
   const times: { finishedAt?: number; startedAt?: number } = {};
   if (run === undefined) return times;
-  const started = state.startedAt ?? timestampOf(run.startedAt ?? run.createdAt);
+  // The snapshot's own word beats the anchor: a run that started names when.
+  const snapshotStarted = timestampOf(run.startedAt);
+  const started = snapshotStarted ?? state.startedAt ?? timestampOf(run.createdAt);
   const finished = state.finishedAt ?? timestampOf(run.finishedAt);
   if (started !== undefined) times.startedAt = started;
   if (finished !== undefined) times.finishedAt = finished;

@@ -230,6 +230,13 @@ export function reconcileSessionTimelinePermissions(
  * Rebuild the timeline of every finished run so a refreshed Session shows the
  * same step cards in the same places. Runs whose replay is already up to date
  * keep their entry objects, preserving manual disclosure state.
+ *
+ * A run a running answer read at its turn boundary holds no timeline. It never
+ * began, so it produced no steps; what its log does hold is the queue's own
+ * bookkeeping (`run.queued`, then the terminal frame that ended it), and
+ * replaying that would draw an empty run block under a sentence another answer
+ * already answered. The record's own field is what names the case — the log
+ * alone cannot, since a real cancelled run looks the same from here.
  */
 export function hydrateTerminalRunTimelines(
   current: Readonly<Record<string, SessionRunTimeline>>,
@@ -239,6 +246,7 @@ export function hydrateTerminalRunTimelines(
 ): Record<string, SessionRunTimeline> {
   const next: Record<string, SessionRunTimeline> = {};
   for (const run of terminalRuns) {
+    if (run.consumedByRunId !== undefined) continue;
     const records = eventsByRun[run.id];
     if (!records?.length) continue; // recorded before event persistence existed
     const ordered = records.toSorted((left, right) => left.sequence - right.sequence);

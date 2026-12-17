@@ -103,8 +103,16 @@ export function hasReplayContent(state: RunStreamState): boolean {
  * answer's place is `hasVisibleAnswer`: only an answer can stand in for an
  * answer, so a run that failed before saying anything keeps its status line
  * *after* the stored message rather than hiding it.
+ *
+ * A run a running answer read at its turn boundary is the one record that holds
+ * nothing at all. It never began, so it has no event log and no status line to
+ * show; its sentence was answered inside the answer above it, and the only
+ * thing a replay could draw is a terminal status reporting a run that never
+ * happened. `hasReplayContent` cannot see that — a terminal status is exactly
+ * what it asks for — so the record's own field is what rules it out.
  */
 export function replayRun(run: SessionRun, state: RunStreamState): RunReplay | undefined {
+  if (run.consumedByRunId !== undefined) return undefined;
   if (!hasReplayContent(state)) return undefined;
   return {
     messageId: hasVisibleAnswer(state) ? run.assistantMessageId : undefined,

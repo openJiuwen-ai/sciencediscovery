@@ -863,7 +863,7 @@ test("a run past its clock budget marks the row rather than clipping the bar", (
   assert.match(html, /class="is-over"/);
 });
 
-test("a legacy failed record is translated in the panel, with its detail only in English", () => {
+test("a legacy failed record is translated in the panel, with its detail in either language", () => {
   const legacy = run({ error: "sidecar exited", status: "failed" });
   const zh = renderToStaticMarkup(
     <EvolveDetail
@@ -875,7 +875,9 @@ test("a legacy failed record is translated in the panel, with its detail only in
   );
   assert.match(zh, /evolve-notice is-error/);
   assert.match(zh, /搜索或评估失败/);
-  assert.doesNotMatch(zh, /sidecar exited/);
+  // The producer's sentence is diagnostic evidence, not UI copy: it is shown in
+  // either language so a Chinese panel is not blind to why the run died.
+  assert.match(zh, /sidecar exited/);
 
   const previous = getLanguage();
   try {
@@ -909,7 +911,7 @@ test("a structured failure is translated in the panel too", () => {
     />,
   );
   assert.match(html, /服务已重启，搜索被中断/);
-  assert.doesNotMatch(html, /the control plane restarted/);
+  assert.match(html, /the control plane restarted/);
 });
 
 test("the chart draws a rising line and says what its axes mean", () => {
@@ -1273,6 +1275,33 @@ test("the tree draws the four node tones in a draggable viewport", () => {
   assert.doesNotMatch(html, /evolve-tree-zoom/);
 });
 
+test("a cancelled node has its own tone in the tree and the list, not the failure tone", () => {
+  // A cancelled candidate is `valid: false` too. Before this, both views drew
+  // it exactly like a program that ran and failed, so 未评估 and 评估失败 were
+  // indistinguishable at a glance.
+  const candidates = [
+    candidate({ depth: 0, nodeIndex: 0, parentIndex: null, score: 0.4 }),
+    candidate({ gateScore: 0.5, nodeIndex: 1 }),
+    candidate({ category: "cancelled", nodeIndex: 2, parentIndex: 1, score: null, valid: false }),
+    candidate({ category: "candidate-failed", nodeIndex: 3, parentIndex: 1, score: null, valid: false }),
+  ];
+
+  const tree = renderToStaticMarkup(
+    <EvolveTree bestIndex={1} candidates={candidates} onSelect={() => {}} />,
+  );
+  assert.match(tree, /evolve-tree-node is-cancelled/);
+  assert.match(tree, /evolve-tree-node is-failed/);
+  assert.match(tree, /aria-label="Node #2 未评估（被停止）"/);
+  assert.match(tree, />未评估</);
+
+  const list = renderToStaticMarkup(
+    <EvolveNodeList bestIndex={1} candidates={candidates} onSelect={() => {}} />,
+  );
+  assert.match(list, /evolve-node-row is-cancelled/);
+  assert.match(list, /evolve-node-row is-failed/);
+  assert.match(list, />未评估</);
+});
+
 test("a tree with no nodes says so instead of drawing an empty frame", () => {
   const html = renderToStaticMarkup(
     <EvolveTree candidates={[]} onSelect={() => {}} />,
@@ -1332,6 +1361,113 @@ test("the node drawer shows the score, the parent and one way to expand the diff
   assert.equal(html.includes("aria-modal"), false);
 });
 
+test("a cancelled candidate is not presented as an evaluated failure in the drawer", () => {
+  // Reproduces the reported run: both `error` and `reason` carry the engine's
+  // English sentence because the user pressed 停止 before this node was
+  // measured. The structured `category` is what must decide the copy.
+  const cancelled = candidate({
+    category: "cancelled",
+    error: "not evaluated: cancelled by a user stop",
+    nodeIndex: 2,
+    reason: "not evaluated: cancelled by a user stop",
+    score: null,
+    valid: false,
+  });
+  const html = renderToStaticMarkup(
+    <CandidateInspector candidate={cancelled} client={client} onClose={() => {}} runId="run-1" />,
+  );
+
+  assert.match(html, /未评估（被停止）/);
+  assert.match(html, /还没有参与评估/);
+  // The 失败原因 row belongs to a candidate that was actually evaluated.
+  assert.doesNotMatch(html, /<h3>失败原因<\/h3>|<h3>评估失败<\/h3>/);
+
+  // The engine's sentence survives only inside the labelled raw detail.
+  const raw = html.match(/<details class="evolve-drawer-raw">([\s\S]*?)<\/details>/)?.[1] ?? "";
+  assert.match(raw, /原始信息/);
+  assert.match(raw, /not evaluated: cancelled by a user stop/);
+  assert.equal((html.match(/not evaluated: cancelled by a user stop/g) ?? []).length, 1);
+
+  const previous = getLanguage();
+  try {
+    setLanguage("en");
+    const english = renderToStaticMarkup(
+      <CandidateInspector candidate={cancelled} client={client} onClose={() => {}} runId="run-1" />,
+    );
+    assert.match(english, /Not evaluated \(search stopped\)/);
+    assert.match(english, /Raw message/);
+    assert.doesNotMatch(english, />Evaluation failed</);
+  } finally {
+    setLanguage(previous);
+  }
+});
+
+test("an evaluated failure still fills the failure section", () => {
+  const failed = candidate({
+    category: "candidate-failed",
+    error: "Traceback (most recent call last): boom",
+    score: null,
+    valid: false,
+  });
+  const html = renderToStaticMarkup(
+    <CandidateInspector candidate={failed} client={client} onClose={() => {}} runId="run-1" />,
+  );
+  assert.match(html, /评估失败/);
+  assert.match(html, /Traceback \(most recent call last\): boom/);
+  assert.doesNotMatch(html, /未评估/);
+  assert.doesNotMatch(html, /原始信息/);
+});
+
+test("a cancelled candidate reads as not evaluated in the node list", () => {
+  const list = renderToStaticMarkup(
+    <EvolveNodeList
+      candidates={[candidate({ category: "cancelled", nodeIndex: 2, score: null, valid: false })]}
+      onSelect={() => {}}
+    />,
+  );
+  assert.match(list, /未评估/);
+  assert.doesNotMatch(list, /<h3>失败原因<\/h3>|<h3>评估失败<\/h3>/);
+});
+
+test("the create dialog leaves the tree while the unisolated gate is up", async () => {
+  // Both dialogs stay mounted, so two 关闭 controls with different actions used
+  // to be reachable at once; the covered panel is now inert and hidden from the
+  // accessibility tree instead (#1792).
+  let dialog: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    dialog = create(
+      <EvolveCreateDialog
+        archived={false}
+        initialGoal="让压缩比更高"
+        initializing={false}
+        onClose={() => {}}
+        onInitialize={() => {}}
+        onSend={() => {}}
+        running={false}
+        status={{ canInitialize: true, sandbox: "direct", state: "ready" }}
+      />,
+    );
+  });
+  try {
+    const byClass = (name: string) => dialog!.root.findAll(
+      (node) => typeof node.props.className === "string" && node.props.className === name,
+    )[0]!;
+    const form = byClass("evolve-create-body");
+    assert.equal(byClass("modal-panel evolve-create").props["aria-hidden"], undefined,
+      "alone, the dialog is in the tree");
+
+    await act(async () => { form.props.onSubmit({ preventDefault: () => {} }); });
+
+    assert.equal(byClass("modal-panel evolve-unisolated-confirm").props.role, "alertdialog");
+    assert.equal(byClass("modal-panel evolve-create").props["aria-hidden"], true,
+      "the covered dialog is out of the tree");
+    assert.equal(byClass("modal-panel evolve-create").props.inert, true,
+      "and out of the tab order and pointer reach");
+  } finally {
+    await act(async () => { dialog!.unmount(); });
+  }
+});
+
 test("the create dialog collects the task, the search and the pace on one form", () => {
   const status: EvolveStatus = { canInitialize: true, state: "ready" };
   const html = renderToStaticMarkup(
@@ -1374,7 +1510,10 @@ test("the create dialog collects the task, the search and the pace on one form",
   assert.match(html, /自定义演进参数/);
   // The starting values and the editable set stay folded away until asked for.
   assert.match(html, /class="evolve-create-direction" hidden=""/);
-  assert.match(html, /开始设计/);
+  // The submit names the action it actually performs: it fills the composer,
+  // and the send button starts the design.
+  assert.match(html, /<button[^>]*class="evolve-create-submit"[^>]*>填入输入框<\/button>/);
+  assert.equal(html.includes("开始设计"), false);
 });
 
 test("the create dialog starts from the task the composer already held", () => {
@@ -1514,7 +1653,7 @@ test("a host with no sandbox warns that candidates run unconfined", () => {
   assert.match(direct, /没有沙箱的情况下运行候选代码/);
   assert.match(direct, /这台机器没有可用的沙箱/);
   assert.match(direct, /可以读写你的文件、访问网络/);
-  assert.match(direct, /会再确认一次/);
+  assert.match(direct, /点击“填入输入框”时会再确认一次/);
   // The warning sits above the search cards, where a title-adjacent banner is
   // read before anything is chosen.
   assert.equal(direct.indexOf("evolve-create-notice") < direct.indexOf("选择搜索算法"), true);
@@ -1601,7 +1740,7 @@ test("an unusable runtime keeps the form and greys out the start", () => {
   // The choice the user made is not replaced by a setup pane: only the button
   // that cannot work is disabled.
   assert.match(html, /选择搜索算法/);
-  assert.match(html, /<button[^>]*disabled=""[^>]*>开始设计<\/button>/);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>填入输入框<\/button>/);
   // The install lives behind 查看详情, not in the form.
   assert.equal(html.includes("准备运行时"), false);
 });

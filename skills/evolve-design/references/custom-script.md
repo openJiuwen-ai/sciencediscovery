@@ -68,12 +68,26 @@ except evaluator_support.CallFailed as error:
   started it is gone and, on Linux, takes its own process group with it, whereas on Windows only that
   child ends — a candidate that started grandchildren leaves them there.
 
-**Locally, stage the file once.** The sandbox does this for you; `run_shell` does not, and a local
-run that imports `evaluator_support` without it fails with `ModuleNotFoundError`. Copy it from the
-installed package before the rehearsal:
+**Locally, stage the file once — or skip it.** The sandbox does this for you; `run_shell` does not,
+and a local run that imports `evaluator_support` without it fails with `ModuleNotFoundError`. The
+local rehearsal is optional and never blocks the run, so do not treat a skipped one as a failure.
+Probe first, in one call that is allowed to fail:
+`python -c "import importlib.util; print(importlib.util.find_spec('sciencediscovery_evolve') is not None)"`.
+If it prints `True`, copy the file from the installed package:
 `python -c "import shutil, sciencediscovery_evolve.evaluator_support as s; shutil.copy(s.__file__, '.')"`.
-If the package is not importable there either, run the local check without the deadline and let the
-probe exercise it.
+In the packaged app the package is not importable, so use the frozen services launcher instead. On
+Windows it is `<install>\resources\envs-template\frozen\sd-services\sd-services\sd-services.exe`
+(install root = the folder holding `ScienceDiscovery.exe`); on macOS
+`<install>/ScienceDiscovery.app/Contents/Resources/envs-template/frozen/sd-services/sd-services/sd-services`
+(bare launcher, no `.exe`). The dev rail keeps it at
+`<dataDir>/frozen/sd-services/sd-services/sd-services(.exe)` or
+`<repo>/.tmp-freeze-dist/sd-services/sd-services.exe`. With a reachable launcher,
+`<services-exe> evaluator-support --copy-to .` writes a byte-identical `./evaluator_support.py`, and
+`<services-exe> evaluator-support --print-path` prints the source path without writing. When
+neither is reachable — the usual packaged `run_shell`, a different interpreter with no access to
+the install tree — run the local check without the deadline and let the probe exercise it; that is
+the expected outcome there, not "evolve is not initialised". Step 2 of the skill has the same
+three cases.
 
 **Inputs the candidate may damage but not change the score.** `call_with_deadline` already sends the
 arguments over a process boundary, so the candidate owns only a copy. Where data stays in your own

@@ -36,3 +36,12 @@ export function formatPermissionRequest(
   if (Object.hasOwn(actions, request.action)) return actions[request.action as keyof typeof actions];
   return request.summary;
 }
+
+/** Whole seconds, rounded up.
+ *
+ * A limit of 1 500 ms is a limit of 2 s: rounding down would promise the reader
+ * less time than the server actually granted. Zero is not a duration — it is
+ * the stored meaning of 不限 — so callers test for it before dividing. */
+export function waitSeconds(milliseconds: number): number {
+  return Math.ceil(milliseconds / 1000);
+}

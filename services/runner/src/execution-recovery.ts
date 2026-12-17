@@ -6,12 +6,30 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { RefStore, VersionStore, workspaceHeadName, type AgentStateRef, type ObjectRef } from "@sciencediscovery/cas";
-import { parseRecoveryMetadata, recoveryRelativePath, unknownRecovery, RECOVERY_METADATA_MAX_BYTES,
+import { executionOutcome, parseRecoveryMetadata, recoveryRelativePath, unknownRecovery, RECOVERY_METADATA_MAX_BYTES,
   RECOVERY_TOTAL_MAX_BYTES,
   type ExecutionRecovery, type ManagedExecution, type RecoveryManifest, type RecoveryObjectReference,
   type ShellExecutionRequest } from "@sciencediscovery/schema";
 
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+/**
+ * The only outcome worth resuming from: the command ran and exited non-zero.
+ * A sandbox that never started leaves nothing to resume from a checkpoint.
+ *
+ * Records written before `outcome` existed recorded the same fact as
+ * `state: "failed"` with a non-zero exit code, so the derivation in
+ * `executionOutcome` reads both shapes the same way.
+ *
+ * The terminal state is checked first because an explicit `outcome` is only
+ * authoritative for a record that reached one. A `cancelled`, `queued` or
+ * `unknown` record whose stored `outcome` says `command-failed` is an
+ * inconsistent row — nothing resumed from it can prove the original process
+ * failed, so it is rejected rather than trusted.
+ */
+const commandFailed = (execution: Pick<ManagedExecution, "outcome" | "result" | "state">): boolean =>
+  (execution.state === "completed" || execution.state === "failed")
+  && (execution.outcome ?? executionOutcome(execution.state, execution.result)) === "command-failed";
 export const recoveryWorkspaceKey = (root: string) => hash(resolve(root));
 const scoped = (storeId: string, { digest, ...ref }: ObjectRef): RecoveryObjectReference => ({ ...ref, storeId, objectId: digest });
 const local = ({ objectId, storeId: _, ...ref }: RecoveryObjectReference): ObjectRef => ({ ...ref, digest: objectId });
@@ -55,7 +73,7 @@ export async function collectExecutionRecovery(versions: VersionStore, storeId: 
   if (!request.recoveryMetadataPath) return { recovery: unknownRecovery() };
   if (request.directAuthorization || request.explicitHandoff) return { recovery: unknownRecovery("EXECUTION_MODE_UNSUPPORTED") };
   // A thrown transport/admission/storage error is NOT evidence that a process failed.
-  if (execution.state !== "failed" || !execution.result || !Number.isInteger(execution.result.exitCode)
+  if (!commandFailed(execution) || !execution.result || !Number.isInteger(execution.result.exitCode)
     || execution.result.exitCode === 0) return { recovery: unknownRecovery("ORIGINAL_NOT_CONFIRMED_FAILED") };
   try {
     const candidate = parseRecoveryMetadata(JSON.parse((await readRecoveryFile(request.workspaceRoot,
@@ -97,7 +115,7 @@ export async function validateExecutionRecovery(versions: VersionStore, storeId:
   request: ShellExecutionRequest, parent: ManagedExecution): Promise<string> {
   const context = request.recoveryContext!;
   if (request.directAuthorization || request.explicitHandoff) throw new Error("RECOVERY_EXECUTION_MODE_UNSUPPORTED");
-  if (parent.state !== "failed" || !parent.version || !parent.result || parent.result.exitCode === 0
+  if (!commandFailed(parent) || !parent.version || !parent.result || parent.result.exitCode === 0
     || !Number.isInteger(parent.result.exitCode)) throw new Error("ORIGINAL_NOT_CONFIRMED_FAILED");
   const refs = await RefStore.open(versions);
   try {
@@ -106,10 +124,14 @@ export async function validateExecutionRecovery(versions: VersionStore, storeId:
     }
   } finally { refs.close(); }
   const parentRecord = await versions.readRecord<{ executionId: string; sessionId: string; agentId: string; state: string;
-    recoveryManifest?: AgentStateRef }>(parent.version, "WorkspaceExecution");
+    outcome?: string; recoveryManifest?: AgentStateRef }>(parent.version, "WorkspaceExecution");
   const ref = parentRecord.value.recoveryManifest;
+  // The committed record settles the same question as the live one: a command
+  // that ran and failed. `state: "failed"` is how records written before
+  // `outcome` existed said it.
+  const recordedCommandFailure = (parentRecord.value.outcome ?? (parentRecord.value.state === "failed" ? "command-failed" : undefined)) === "command-failed";
   if (parentRecord.value.executionId !== parent.id || parentRecord.value.sessionId !== request.permissionEpoch.sessionId
-    || parentRecord.value.agentId !== request.agentId || parentRecord.value.state !== "failed" || !ref
+    || parentRecord.value.agentId !== request.agentId || !recordedCommandFailure || !ref
     || ref.digest !== context.manifestDigest) throw new Error("RECOVERY_EVIDENCE_MISMATCH");
   await versions.validateClosure(parent.version);
   const manifest = (await versions.readRecord<RecoveryManifest>(ref, "ExecutionRecovery")).value;

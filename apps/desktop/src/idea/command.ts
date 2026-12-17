@@ -65,6 +65,18 @@ export function ideaTaskOf(text: string): string {
   return trimmed.slice(command.length).trim();
 }
 
+/** True when the draft is an Idea Tree command with no task under it.
+ *
+ *  A bare command is not a message this box can send: the agent would have to
+ *  ask for the objective the reader could have written after the command, and
+ *  the composer's send button would be offering an action that cannot start a
+ *  research (issue #1631). The composer and its seeded token both ask this
+ *  before enabling the send — and say what is missing when it answers true — so
+ *  an Idea Tree message always carries the question the reader typed. */
+export function ideaTaskMissing(text: string): boolean {
+  return isIdeaTreeCommand(text) && ideaTaskOf(text) === "";
+}
+
 /** The message a seeded token sends: the command, then the task the reader wrote
  *  under it.
  *

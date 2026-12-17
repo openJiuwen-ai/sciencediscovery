@@ -16,8 +16,9 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -99,6 +100,9 @@ test("imports a Git package with the commit inspection saw and its provenance", 
     assert.equal(versions[0]?.provenance?.source, "git");
     assert.equal(versions[0]?.provenance?.git?.commit, commit);
     assert.equal(versions[0]?.provenance?.git?.subdirectory, "skills/git-skill");
+    // This checkout only looks like a clone. It is not a repository of its own,
+    // so the repository around it must not be taken as the source of its tree.
+    assert.equal(versions[0]?.provenance?.git?.tree, undefined);
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }
@@ -265,10 +269,236 @@ test("a partial checkout keeps resources on the server until a package needs the
     });
     assert.deepEqual(detail.resources.map((resource) => resource.path), ["references/guide.md"]);
 
-    // An installed Skill can only be called unchanged after its whole package
-    // is compared, so the scan fetches the resources of that one package.
+    // The import recorded the tree the package came from, so the scan tells it
+    // is unchanged from that tree and leaves the resources on the server.
     const again = await catalog.inspectGitRepository({ repositoryUrl: "https://example.com/skills.git" });
     assert.deepEqual(again.candidates.map((row) => [row.name, row.status]), [["git-skill", "unchanged"]]);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+/** A repository whose packages each carry a file beyond `SKILL.md`, so that
+ *  reading one in a partial checkout means fetching that file. */
+async function packageRepository(count: number) {
+  const source = resolve(await temporaryDataDir(), "source");
+  const packages: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const name = `package-${index}`;
+    packages.push(name);
+    await mkdir(resolve(source, "skills", name, "references"), { recursive: true });
+    await writeFile(resolve(source, "skills", name, "SKILL.md"), markdown(name));
+    await writeFile(resolve(source, "skills", name, "references", "guide.md"), `guide ${index}`);
+  }
+  await git(source, ["init", "-b", "main"]);
+  await git(source, ["-c", "protocol.file.allow=always", "add", "."]);
+  await git(source, [
+    "-c", "user.email=test@example.com", "-c", "user.name=Test",
+    "commit", "-m", "initial", "--no-gpg-sign",
+  ]);
+  return {
+    source,
+    packages,
+    commit: async () => (await git(source, ["rev-parse", "HEAD"])).trim().toLowerCase(),
+  };
+}
+
+/** A checkout handed back the way the real transport leaves a partial one:
+ *  every tree and `SKILL.md`, with each package's other files still in the source. */
+function partialCheckout(source: string): GitSkillCheckout {
+  return async (importRoot, input) => {
+    await mkdir(importRoot, { recursive: true });
+    const target = resolve(importRoot, `partial-${Math.random().toString(36).slice(2)}`);
+    await git(importRoot, [
+      "-c", "protocol.file.allow=always",
+      "clone", "--depth=1", "--filter=blob:none", "--no-checkout", "--no-tags", "--single-branch",
+      "--", `file://${source}`, target,
+    ]);
+    await git(target, ["sparse-checkout", "set", "--no-cone", "**/SKILL.md"]);
+    await git(target, ["checkout"]);
+    const commit = (await git(target, ["rev-parse", "HEAD"])).trim().toLowerCase();
+    return { checkout: target, commit, normalized: validateGitSkillImportRequest(input), partial: true };
+  };
+}
+
+/** The real `git`, asked through a script that records every command. Each
+ *  pattern Git is asked to add costs a round trip to the repository, and how
+ *  many the catalog asked for cannot be read from the files a checkout leaves. */
+async function recordingGit() {
+  const directory = await mkdtemp(resolve(tmpdir(), "skill-git-recorder-"));
+  const log = resolve(directory, "commands.log");
+  const { stdout } = await exec("sh", ["-c", "command -v git"]);
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  await writeFile(resolve(directory, "git"), `#!/bin/sh
+printf '%s\\n' "$*" >> ${quote(log)}
+exec ${quote(stdout.trim())} "$@"
+`, { mode: 0o755 });
+  const previous = process.env.PATH;
+  process.env.PATH = `${directory}${delimiter}${previous ?? ""}`;
+  return {
+    /** Every command run since the recorder was installed, one line each. */
+    commands: async () => (await readFile(log, "utf8").catch((): string => "")).split("\n").filter(Boolean),
+    restore: async () => {
+      process.env.PATH = previous;
+      await rm(directory, { force: true, recursive: true });
+    },
+  };
+}
+
+test("an inspection fetches the files of every installed package in one expansion", async () => {
+  const recorder = await recordingGit();
+  const dataDir = await temporaryDataDir();
+  const repositoryUrl = "https://example.com/skills.git";
+  try {
+    const { commit, packages, source } = await packageRepository(4);
+    const installed = new SkillCatalog(dataDir, repositoryRoot, { checkoutGit: partialCheckout(source) });
+    await installed.load();
+    await installed.inspectGitRepository({ repositoryUrl });
+    for (const name of packages) {
+      await installed.importFromGit({ commit: await commit(), repositoryUrl, subdirectory: `skills/${name}` });
+    }
+    // Versions installed before trees were recorded. Nothing names their bytes
+    // but the bytes, so an inspection has to read each package before calling
+    // it unchanged.
+    for (const name of packages) {
+      const path = resolve(dataDir, "skills", name, "revisions", "1", "revision.json");
+      const record = JSON.parse(await readFile(path, "utf8")) as { provenance: { git: { tree?: string } } };
+      delete record.provenance.git.tree;
+      await writeFile(path, JSON.stringify(record));
+    }
+    const catalog = new SkillCatalog(dataDir, repositoryRoot, { checkoutGit: partialCheckout(source) });
+    await catalog.load();
+
+    const before = (await recorder.commands()).length;
+    const inspection = await catalog.inspectGitRepository({ repositoryUrl });
+    // The clone's own pattern, for `SKILL.md` alone, and one for the four packages.
+    const sets = (await recorder.commands()).slice(before).filter((line) => line.includes("sparse-checkout set"));
+    assert.equal(sets.length, 2);
+    assert.deepEqual(inspection.candidates.map((row) => row.status), packages.map(() => "unchanged"));
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+    await recorder.restore();
+  }
+});
+
+test("a package installed from the tree still at HEAD is unchanged without a fetch", async () => {
+  const recorder = await recordingGit();
+  const dataDir = await temporaryDataDir();
+  const repositoryUrl = "https://example.com/skills.git";
+  try {
+    const { commit, packages, source } = await packageRepository(4);
+    const catalog = new SkillCatalog(dataDir, repositoryRoot, { checkoutGit: partialCheckout(source) });
+    await catalog.load();
+    const first = await catalog.inspectGitRepository({ repositoryUrl });
+    assert.deepEqual(first.candidates.map((row) => row.status), packages.map(() => "new"));
+    for (const name of packages) {
+      await catalog.importFromGit({ commit: first.commit, repositoryUrl, subdirectory: `skills/${name}` });
+    }
+    for (const name of packages) {
+      const [version] = await catalog.listSkillVersions(name);
+      assert.equal(version?.provenance?.git?.tree, (await git(source, ["rev-parse", `HEAD:skills/${name}`])).trim());
+    }
+
+    const before = (await recorder.commands()).length;
+    const same = await catalog.inspectGitRepository({ repositoryUrl });
+    const sets = (await recorder.commands()).slice(before).filter((line) => line.includes("sparse-checkout set"));
+    assert.equal(sets.length, 1, "the clone sets a pattern for SKILL.md alone");
+    assert.deepEqual(same.candidates.map((row) => row.status), packages.map(() => "unchanged"));
+
+    // Upstream moves one package. That one is fetched and offered as an update;
+    // the other three are recognised from their trees and stay on the server.
+    await writeFile(resolve(source, "skills", packages[2]!, "references", "guide.md"), "guide, revised");
+    await git(source, [
+      "-c", "user.email=test@example.com", "-c", "user.name=Test",
+      "commit", "-am", "revise one package", "--no-gpg-sign",
+    ]);
+    const fromMoved = (await recorder.commands()).length;
+    const revised = await catalog.inspectGitRepository({ repositoryUrl });
+    assert.equal(revised.commit, await commit());
+    const moved = (await recorder.commands()).slice(fromMoved).filter((line) => line.includes("sparse-checkout set"));
+    assert.equal(moved.length, 2, "the clone's pattern and one expansion");
+    assert.deepEqual(
+      Object.fromEntries(revised.candidates.map((row) => [row.name, row.status])),
+      { "package-0": "unchanged", "package-1": "unchanged", "package-2": "update", "package-3": "unchanged" },
+    );
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+    await recorder.restore();
+  }
+});
+
+test("a prepared import asks Git for the trees once and nothing for each package", async () => {
+  const recorder = await recordingGit();
+  const dataDir = await temporaryDataDir();
+  const repositoryUrl = "https://example.com/skills.git";
+  try {
+    const { packages, source } = await packageRepository(4);
+    const catalog = new SkillCatalog(dataDir, repositoryRoot, { checkoutGit: partialCheckout(source) });
+    await catalog.load();
+    const first = await catalog.inspectGitRepository({ repositoryUrl });
+    const items = packages.map((name) => ({ subdirectory: `skills/${name}` }));
+
+    const before = (await recorder.commands()).length;
+    await catalog.prepareGitImport({ commit: first.commit, items, repositoryUrl });
+    const prepared = (await recorder.commands()).length;
+    // The patterns held, one expansion, and one command naming all four trees.
+    assert.equal(prepared - before, 4);
+    for (const item of items) {
+      await catalog.importFromGit({ commit: first.commit, repositoryUrl, subdirectory: item.subdirectory });
+    }
+    assert.equal((await recorder.commands()).length, prepared, "every package was already on disk and its tree already named");
+    assert.deepEqual(packages.map((name) => catalog.get(name)?.currentRevision), [1, 1, 1, 1]);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+    await recorder.restore();
+  }
+});
+
+test("an inspection a reader cancels stops before cloning", async () => {
+  const dataDir = await temporaryDataDir();
+  const repositoryUrl = "https://example.com/skills.git";
+  let cloned = false;
+  const checkout: GitSkillCheckout = async (importRoot, input) => {
+    cloned = true;
+    return await fakeGitCheckout({ commit: "a".repeat(40) })(importRoot, input);
+  };
+  try {
+    const catalog = new SkillCatalog(dataDir, repositoryRoot, { checkoutGit: checkout });
+    await catalog.load();
+    const stop = new AbortController();
+    stop.abort();
+    await assert.rejects(
+      catalog.inspectGitRepository({ repositoryUrl }, { signal: stop.signal }),
+      (error: unknown) => (error as { name?: string }).name === "AbortError",
+    );
+    assert.equal(cloned, false, "nothing is cloned for a reader who has already left");
+    assert.deepEqual(await readdir(resolve(dataDir, "skills", ".imports")).catch(() => []), []);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("an inspection cancelled after its clone removes the checkout", async () => {
+  const dataDir = await temporaryDataDir();
+  const repositoryUrl = "https://example.com/skills.git";
+  const stop = new AbortController();
+  let checkout: string | undefined;
+  const fetch: GitSkillCheckout = async (importRoot, input) => {
+    const result = await fakeGitCheckout({ commit: "b".repeat(40) })(importRoot, input);
+    checkout = result.checkout;
+    // The reader closes the dialog while the inspection is still reading.
+    stop.abort();
+    return { ...result, partial: true };
+  };
+  try {
+    const catalog = new SkillCatalog(dataDir, repositoryRoot, { checkoutGit: fetch });
+    await catalog.load();
+    await assert.rejects(
+      catalog.inspectGitRepository({ repositoryUrl }, { signal: stop.signal }),
+      (error: unknown) => (error as { name?: string }).name === "AbortError",
+    );
+    assert.ok(checkout !== undefined);
+    await assert.rejects(lstat(checkout!), "the abandoned checkout is removed");
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }

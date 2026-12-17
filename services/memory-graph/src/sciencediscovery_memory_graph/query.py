@@ -27,6 +27,7 @@ import datetime
 import re
 from typing import Any
 
+from ._cypher import CypherBudgetExceeded
 from .logging_config import get_logger
 from .backend import handle
 
@@ -275,7 +276,7 @@ def get_subgraph(session_id: str) -> dict[str, Any]:
 
 def get_web_page_content_hash(
     session_id: str, web_page_id: str,
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, bool | None, str | None]:
     """Look up one WebPage's CAS content_hash by its node id (O(1) index hit).
 
     Mirrors the id encoding ``_node_identity`` uses for WebPage:
@@ -283,16 +284,14 @@ def get_web_page_content_hash(
         on ``url`` (the prefix is stripped before the lookup);
       - anything else → the node is an llm-wiki result, keyed on ``identifier``.
 
-    Returns ``(content_hash, reason)``. ``content_hash`` is None when the node
-    does not exist (or is soft-deleted) or carries no hash; ``reason`` is
-    ``"memory_graph_unreachable"`` when the driver is down — the caller maps the
-    two absences onto distinct HTTP codes (404 vs 502) instead of collapsing an
-    outage into a "page not found". This is the O(1) replacement for the old
-    pattern that pulled the whole ``get_subgraph`` just to read one node's hash.
+    Returns ``(content_hash, found, reason)``. A missing or soft-deleted node
+    has ``found=False``; a node without a body has ``found=True`` and a null
+    hash. If the driver is down, ``found`` is unknown and ``reason`` is
+    ``"memory_graph_unreachable"``.
     """
     driver = handle()
     if not driver.is_reachable():
-        return None, "memory_graph_unreachable"
+        return None, None, "memory_graph_unreachable"
     if web_page_id.startswith("url:"):
         key = web_page_id[4:]
         cypher = (
@@ -308,7 +307,7 @@ def get_web_page_content_hash(
             "RETURN w.content_hash AS hash"
         )
     rec = driver.session().run(cypher, sid=session_id, key=key).single()
-    return (rec["hash"] if rec else None), None
+    return (rec["hash"] if rec is not None else None), rec is not None, None
 
 
 # --- Cross-session read helpers -------------------------------------------
@@ -1696,28 +1695,47 @@ def get_trace(
 
     target = target_label or "ResearchGoal"
     with driver.session() as session:
-        # Step 1: locate the start node's elementId + label — same all-fields
-        # OR match as get_chain (task_id/code_id/artifact_id/link/goal_id/
-        # evidence_id/claim_id), with the session/Paper exception so
-        # a session-scoped read still finds cross-session Papers.
-        src_result = session.run(
-            """
-            MATCH (n)
-            WHERE (n.task_id       = $id
-               OR n.code_id       = $id
-               OR n.artifact_id   = $id
-               OR n.link          = $id
-               OR n.goal_id       = $id
-               OR n.evidence_id   = $id
-               OR n.claim_id      = $id)
-              AND ($sid IS NULL OR n.session_id = $sid OR n:Paper)
-            RETURN elementId(n) AS src_eid, labels(n)[0] AS src_label,
-                   n AS node LIMIT 1
-            """,
-            id=node_id,
-            sid=session_id,
-        )
-        src_rec = src_result.single()
+        # Step 1: locate the start node's elementId + label — the same
+        # task_id/code_id/artifact_id/link/goal_id/evidence_id/claim_id
+        # identifiers as get_chain, with the session/Paper exception so a
+        # session-scoped read still finds cross-session Papers.
+        #
+        # Query each identifier as an inline node property instead of one
+        # `MATCH (n) WHERE n.a = $id OR n.b = $id ...` scan. The local graph
+        # indexes inline equality (`_candidates` reads ``g.pidx``); an OR over
+        # WHERE predicates falls back to every node in the database, which is
+        # what pushed a 7k-node trace past the 250k work budget before these
+        # queries were split.
+        try:
+            src_rec = None
+            for identifier in ("task_id", "code_id", "artifact_id", "link",
+                               "goal_id", "evidence_id", "claim_id"):
+                src_result = session.run(
+                    f"""
+                    MATCH (n {{{identifier}: $id}})
+                    WHERE ($sid IS NULL OR n.session_id = $sid OR n:Paper)
+                    RETURN elementId(n) AS src_eid, labels(n)[0] AS src_label,
+                           n AS node LIMIT 1
+                    """,
+                    id=node_id,
+                    sid=session_id,
+                )
+                src_rec = src_result.single()
+                if src_rec is not None:
+                    break
+        except CypherBudgetExceeded:
+            # A large session can exceed the local interpreter's work budget
+            # before the start node resolves. A reviewer gets a truncated trace
+            # instead of an HTTP 503 for a healthy graph.
+            log.warning("get_trace stopped at the query budget: node_id=%s session=%s",
+                        node_id, session_id or "-")
+            return {
+                "start_node": None,
+                "chain": [],
+                "broken": False,
+                "truncated": True,
+                "reason": "truncated at query budget",
+            }
         if src_rec is None:
             return {
                 "start_node": None,
@@ -1775,24 +1793,37 @@ def get_trace(
                 # in ``_walk_hops``. Without the split the local interpreter
                 # expands ``*1..`` from every node in the graph and exhausts
                 # the work budget (issue #1023).
-                step = session.run(
-                    f"""
-                    MATCH (src)
-                    WHERE elementId(src) IN $eids
-                    MATCH (src){pattern}(next)
-                    WHERE ($sid IS NULL OR next.session_id = $sid OR next:Paper)
-                    WITH DISTINCT next
-                    RETURN collect(next) AS reached,
-                           collect(elementId(next)) AS reached_eids,
-                           collect(labels(next)[0]) AS reached_labels
-                    """,
-                    eids=current_eids,
-                    sid=session_id,
-                )
-                rec = step.single()
-                reached = rec["reached"] if rec else []
-                reached_eids = rec["reached_eids"] if rec else []
-                reached_labels = rec["reached_labels"] if rec else []
+                try:
+                    step = session.run(
+                        f"""
+                        MATCH (src)
+                        WHERE elementId(src) IN $eids
+                        MATCH (src){pattern}(next)
+                        WHERE ($sid IS NULL OR next.session_id = $sid OR next:Paper)
+                        WITH DISTINCT next
+                        RETURN collect(next) AS reached,
+                               collect(elementId(next)) AS reached_eids,
+                               collect(labels(next)[0]) AS reached_labels
+                        """,
+                        eids=current_eids,
+                        sid=session_id,
+                    )
+                    rec = step.single()
+                    reached = rec["reached"] if rec else []
+                    reached_eids = rec["reached_eids"] if rec else []
+                    reached_labels = rec["reached_labels"] if rec else []
+                except CypherBudgetExceeded:
+                    # Keep the part of the chain already verified; the local
+                    # interpreter cannot finish this hop inside its budget.
+                    log.warning("get_trace stopped at the query budget: node_id=%s session=%s hop=%d",
+                                node_id, session_id or "-", hop)
+                    return {
+                        "start_node": start_node,
+                        "chain": chain,
+                        "broken": False,
+                        "truncated": True,
+                        "reason": f"truncated at query budget after hop {hop}",
+                    }
                 for node, eid, label in zip(reached, reached_eids, reached_labels):
                     if label is None:
                         continue

@@ -47,6 +47,9 @@ test("a new conversation is created in the mode remembered from the last run", (
   rememberApprovalMode("ask_for_dangerous", storage);
   assert.deepEqual(newSessionRequest(undefined, storage), { approvalMode: "ask_for_dangerous" },
     "the later choice wins");
+  rememberApprovalMode("auto", storage);
+  assert.equal(inheritedApprovalMode(storage), "auto");
+  assert.deepEqual(newSessionRequest(undefined, storage), { approvalMode: "auto" });
 });
 
 test("a stored value that is not a mode is ignored", () => {

@@ -39,3 +39,12 @@ def test_standalone_endpoints_require_explicit_opt_in_and_no_port_guessing():
 def test_the_apis_access_token_is_read_for_the_info_route():
     assert Settings.from_env({"SCIENCE_AGENT_AUTH_TOKEN": " abc "}).api_token == "abc"
     assert Settings.from_env({}).api_token == ""
+
+def test_the_api_token_falls_back_to_the_stored_auth_token(tmp_path):
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "auth-token").write_text("stored-token\n", encoding="utf-8")
+    assert Settings.from_env({"SCIENCE_AGENT_DATA_DIR": str(tmp_path)}).api_token == "stored-token"
+    assert Settings.from_env({
+        "SCIENCE_AGENT_DATA_DIR": str(tmp_path),
+        "SCIENCE_AGENT_AUTH_TOKEN": " env-token ",
+    }).api_token == "env-token"

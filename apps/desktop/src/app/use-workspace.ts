@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopConfigurationRequest } from "../api/configuration.js";
 
 import { artifactName } from "./artifact-labels.js";
+import { mergeArtifactOutputs, retainedArtifactOutputs } from "./artifact-groups.js";
 import {
   MAX_ATTACHMENTS,
   failUpload,
@@ -29,6 +30,7 @@ import { changedFiles } from "./file-changes.js";
 import { changesPanel, createPanelRefresh, type PanelRefresh } from "./panel-refresh.js";
 import { fileName } from "./paths.js";
 import { byRecency, reusableDraft, resumeOnBoot, withConversation } from "./session-order.js";
+import { moveDraft, removeDraft } from "./draft-store.js";
 import { searchWorkbench } from "../api/workbench.js";
 import { forgetProject, membershipAfterRead } from "./session-filter.js";
 import {
@@ -36,6 +38,7 @@ import {
 } from "./session-search.js";
 
 import { sessionTitle } from "./session-title.js";
+import { pushToast } from "./toast-stack.js";
 import { formatByteLimit, splitBySize } from "./upload.js";
 import {
   closeTab as closeTabIn,
@@ -50,27 +53,36 @@ import { ApiClient, isAbortError, isAuthFailure } from "../api/client.js";
 import { getHealth, getSettings, listModels, listProviders, setGlobalModel } from "../api/models.js";
 import {
   cancelCurrentRun,
+  cancelRun,
   createProject as createProjectRequest,
   createSession,
   deleteProject as deleteProjectRequest,
   archiveSession as archiveSessionRequest,
   deleteSession,
   ensureInbox,
+  getProjectWorkspace,
   getSession,
   getWorkspaceUploadLimit,
   listArtifactOutputs,
+  listExecutionRuns,
   listProjects,
+  listSessionArtifactDirectory,
   listRuns,
   listSessions,
   listWorkspaceFiles,
   publishWorkspaceArtifact as publishWorkspaceArtifactRequest,
+  reorderSessionRunQueue,
   readArtifactVersion,
+  readRunFileDiff,
   readWorkspaceFile,
   restoreSession as restoreSessionRequest,
   type DocumentBytes,
   renameProject as renameProjectRequest,
+  updateProjectWorkspace,
   updateSession,
   uploadWorkspaceFiles,
+  deliverQueuedRun,
+  isAwaitingQueueSlot,
 } from "../api/sessions.js";
 import { decidePermissionRequest, listPermissionRequests } from "../api/permissions.js";
 import {
@@ -87,6 +99,8 @@ import type {
   ApprovalMode,
   ArtifactReviewRun,
   ChatMessage,
+  ClientTurnOrigin,
+  ExecutionRun,
   ModelProfile,
   ModelProvider,
   ModelProviderPreset,
@@ -96,6 +110,7 @@ import type {
   PermissionDecision,
   Project,
   Session,
+  SessionActiveRun,
   SessionArtifactOutput,
   SessionDetail,
   SessionRun,
@@ -108,11 +123,20 @@ import type {
 import { closeRunStream, reduceRunStream } from "../run-stream/reducer.js";
 import { emptyRunStream, isTerminalRunStatus, type RunStreamState } from "../run-stream/model.js";
 import { modelForNewConversation, readRememberedModel, writeRememberedModel } from "./session-model-memory.js";
+import { readRememberedProject, resolveRememberedProject, writeRememberedProject } from "./last-project-memory.js";
 import type { ReadableStorage } from "../state/storage.js";
 import { pendingPermissions, reconcilePermissions } from "../run-stream/permission.js";
 import { foldRunRecords, replayRun, type RunReplay } from "../run-stream/replay.js";
 import { TEXT } from "../text.js";
+import {
+  MAX_WORKSPACE_IMAGE_BYTES,
+  settleWorkspaceRead,
+  workspaceFileFingerprint,
+  type WorkspaceMedia,
+} from "./workspace-media.js";
+import { projectFolderBridge } from "./shell-bridge.js";
 import { inheritForSession, newSessionRequest } from "./approval-mode-preference.js";
+import { mergeListedRuns, mergeRunSnapshot } from "./session-runs.js";
 
 /** A run in one of these states has not finished. `blocked` counts: the model
  *  is waiting on a permission decision, so the turn is still open. */
@@ -125,25 +149,74 @@ export interface Toast {
   id: number;
   message: string;
   tone: "error" | "info";
+  /** One command the notice can run — 打开所在位置 after a save. It lives on
+   *  the notice itself, so it is gone when the row is. */
+  action?: { label: string; onSelect: () => void };
+  /** How many identical consecutive messages this row stands for (#1828). */
+  count: number;
 }
 
 /** Names the consequence rather than asking "are you sure?". */
 export interface ConfirmRequest {
   accept: string;
   body: string;
+  /** The button that keeps things as they are. Defaults to 取消; a question
+   *  whose "no" is *not* abandoning work names it (继续编辑). */
+  dismiss?: string;
   /** Pass "" to omit the context chip above the title. */
   eyebrow?: string;
   modelReplacement?: { label: string; emptyLabel: string; models: ModelProfile[] };
   onAccept: (replacementModelId?: string) => void | Promise<void>;
+  /** When set, the accept button stays disabled until the reader types exactly
+   *  this text. For an action that destroys a whole Project in one press, the
+   *  reader has to name what they are destroying (#1775). */
+  requireTypedName?: string;
   title: string;
   /** Leads the body with a warning triangle instead of a bare sentence. */
   warning?: boolean;
+  /** "plain" draws the confirmation as one decision — title, consequence, two
+   *  answers, no chip, no ×, no rules, a 400px panel over a scrim that only
+   *  dims. It is opt-in because the shared shell serves every irreversible
+   *  action, and only the 开放网络 question is drawn that way (#2427). */
+  variant?: "plain";
 }
 
 /** The composer's optimistic echo of the message being sent. It is replaced by
  *  the server's persisted copy at the post-run refresh, so the timeline shows
- *  the question while it is still streaming. */
+ *  the question while it is still streaming.
+ *
+ *  `kind` is set only for a turn the client sent on its own: the echo is then
+ *  drawn the way the server will store it (a client notice, not the reader's
+ *  bubble). Without it the live transcript would still impersonate the reader
+ *  for the length of the turn, even though the stored row is marked. */
 export interface PendingMessage {
+  content: string;
+  kind?: ChatMessage["kind"];
+}
+
+/** A queued row the reader pressed "send now" on, echoed until the running
+ *  answer takes it in.
+ *
+ *  These are kept apart from `PendingMessage` and they are a list, because the
+ *  two kinds of echo live by different rules. An ordinary send is one message
+ *  whose own turn will persist it, so its echo belongs to that turn's settle
+ *  and dies with it. A press belongs to a *different* run — the one already
+ *  streaming — and is resolved by that run's delivery frame, not by any settle;
+ *  and several presses can be waiting at once, since each is made while the
+ *  answer above it is still going. Putting them in one slot meant a press
+ *  deleted the question being answered; one list for both meant a settle could
+ *  not tell which entry was its own.
+ *
+ *  The echo is a plain user bubble with nothing under it. It exists so the
+ *  sentence never leaves the screen between the press and the moment the
+ *  server's own row reaches the transcript, and it leaves the instant that row
+ *  arrives — there is no state to draw in between, so there is no field for
+ *  one. */
+export interface PendingDelivery {
+  /** The queued run this echo stands for: what tells its row apart from a
+   *  message the server has already written. */
+  runId: string;
+  /** The reader's words, as the queued row showed them. */
   content: string;
 }
 
@@ -182,8 +255,15 @@ export interface WorkspaceState {
   loadingSession: boolean;
   models: ModelProfile[];
   outputs: SessionArtifactOutput[];
+  /** The open session's recorded executions. Each one says which workspace
+   *  files it created or modified, which is how a turn lists what it wrote
+   *  when the model declared no artifact for it. */
+  executionRuns: ExecutionRun[];
   panelFiles: WorkspaceFile[];
   pendingMessage?: PendingMessage;
+  /** Every row pressed ↑ whose message has not reached the model yet, in the
+   *  order the presses were made. A list because several can wait at once. */
+  pendingDeliveries: PendingDelivery[];
   /** What the model form needs to build a provider: the server's presets
    *  (which carry the protocol and variant) and the saved providers (which it
    *  updates instead of duplicating). */
@@ -209,6 +289,18 @@ export interface WorkspaceState {
    *  `replays`, which is what puts each of them back in its own place. */
   run: RunStreamState;
   running: boolean;
+  /** The open session's queued runs, in `queueOrder`. A message sent while a
+   *  run is going is one of these: the server queues it rather than refusing,
+   *  and executes it when the active run ends. Terminal entries leave the list
+   *  — the run that took the queue slot is followed as the new active run. */
+  queuedRuns: SessionRun[];
+  /** Every run of the open session, as the server lists them. The transcript
+   *  reads the records to place a sentence a running answer took in at its
+   *  turn boundary: `consumedByRunId` says which answer owns it, and stored
+   *  order cannot. Kept whole rather than filtered to what the queue needs,
+   *  because the listing is one read either way and a finished run's record is
+   *  exactly the one the placement asks for. */
+  runRecords: SessionRun[];
   selectedModelId?: string;
   sessionId?: string;
   /** The query the search field holds, and what `GET /api/search` answered. */
@@ -219,11 +311,19 @@ export interface WorkspaceState {
    *  The sidebar reads a Project's list from here; `recent` is the inbox's
    *  slice of it. */
   sessionsByProject: Record<string, Session[]>;
+  /** The one unfinished run each Session shows on its own sidebar row, keyed
+   *  by Session id. Populated from the list route and kept current by the run
+   *  event stream, so a background turn keeps its indicator when another
+   *  conversation is open. */
+  sessionRuns: Record<string, SessionActiveRun | undefined>;
   tabs: TabState;
   toasts: Toast[];
   /** The per-file upload ceiling `/api/health` reported, in bytes. `undefined`
    *  while it is unknown, which is not the same as no limit. */
   uploadLimit?: number;
+  /** The Hyperbot connection state `/api/health` reported. Present only on the
+   *  Hyperbot backend: `configured === false` is what opens the setup guide. */
+  hyperbot?: { configured: boolean; error?: string; missing: string[] };
   /** True while a batch of files is being sent, so the composer can say so and
    *  a second drop cannot start a second upload. */
   uploading: boolean;
@@ -245,10 +345,16 @@ export interface WorkspaceActions {
   /** `onSettled` runs after the delete and the list refresh it causes, so a
    *  pane that opened its own listing can redraw without guessing when. */
   deleteSession: (session: Session, onSettled?: () => void) => void;
-  /** The inverse; nothing is destroyed, so it does not ask. */
-  restoreSession: (session: Session) => Promise<void>;
+  /** The inverse; nothing is destroyed, so it does not ask. The Session an
+   *  archived page holds is the detail, which carries the id the request needs,
+   *  so the action asks for nothing more than that. */
+  restoreSession: (session: Pick<Session, "id">) => Promise<void>;
   /** The sidebar's search field: debounced `GET /api/search`. */
   search: (query: string) => void;
+  /** Ask the route for the page after the hits already on screen. */
+  searchMore: () => void;
+  /** That page is in flight. */
+  searchMoreBusy: boolean;
   /** Open what a result names. */
   openSearchResult: (result: WorkbenchSearchResult) => void;
   /** The same gate for a Project: accepting removes it with every Session it
@@ -258,8 +364,17 @@ export interface WorkspaceActions {
   dismissToast: (id: number) => void;
   finishSetup: () => void;
   /** Make a Project from a name alone and open the Session the server creates
-   *  with it — the sidebar's 新建项目. */
-  createProject: (name: string) => Promise<void>;
+   *  with it — the sidebar's 新建项目. `externalRoot` makes the new Project's
+   *  workspace the chosen local folder. */
+  createProject: (name: string, externalRoot?: string) => Promise<void>;
+  /** Reveal an external Project's folder; when it is gone, say so and offer to
+   *  point the Project at another folder instead of opening nothing. */
+  openProjectFolder: (project: Project) => Promise<void>;
+  /** Choose another folder for an external Project. */
+  reassignProjectFolder: (project: Project) => Promise<void>;
+  /** Whether an external Project's folder is usable right now; `undefined`
+   *  when the status cannot be read. */
+  projectWorkspaceStatus: (project: Project) => Promise<{ exists: boolean; writable: boolean } | undefined>;
   /** Start a Session in `projectId`, or in the inbox when it is omitted. The
    *  Session is written at click time, as the button has always done. */
   newSession: (projectId?: string) => void;
@@ -268,7 +383,16 @@ export interface WorkspaceActions {
    *  is created by the first message, as it would be from an untouched draft. */
   selectProject: (projectId?: string) => void;
   openArtifact: (output: SessionArtifactOutput) => Promise<void>;
-  openFile: (file: WorkspaceFile) => Promise<void>;
+  /** The authenticated media a preview's own Session can read. The panel's
+   *  artifact list reaches every Session's output, so a document opened from
+   *  another Session must read its images with that Session's listing and
+   *  client. `undefined` until that listing has been read. */
+  workspaceMediaFor: (sessionId?: string) => WorkspaceMedia | undefined;
+  /** Open a workspace file by path. The listing's other fields are not needed:
+   *  a turn's file list names a path and nothing else. */
+  openFile: (file: Pick<WorkspaceFile, "path">) => Promise<void>;
+  /** Open what one run did to a file, as a line comparison. */
+  openFileDiff: (runId: string, file: Pick<WorkspaceFile, "path">) => Promise<void>;
   /** Put another version of the artifact an open tab is showing on screen. The
    *  tab itself stays where it is — see `selectArtifactVersion`. */
   selectArtifactVersion: (tabId: string, output: SessionArtifactOutput) => Promise<void>;
@@ -315,7 +439,30 @@ export interface WorkspaceActions {
   /** Ask the coordinator to stop whatever it is running for this session. */
   stopReview: () => Promise<void>;
   selectModel: (modelId: string) => Promise<void>;
-  send: (content: string) => Promise<void>;
+  send: (content: string, clientOrigin?: ClientTurnOrigin) => Promise<void>;
+  /** Cancel one queued run of the open session. The server refuses it once
+   *  the run has started, so the answer's status decides the notice: a
+   *  cancelled queue slot is quiet, anything else tells the reader to use
+   *  停止 instead. */
+  /** The recall's own answer: `cancelled` is the only status that took the
+   *  run back (the pencil seeds the composer only then), `running`/`blocked`
+   *  or a terminal status means the scheduler won the race, and `undefined`
+   *  means the request never reached an answer. */
+  cancelQueuedRun: (runId: string, options?: { silent?: boolean }) => Promise<SessionRunStatus | undefined>;
+  /** Put a recalled queue sentence back through the send path — but only
+   *  while a live run still exists to queue behind. `false` means no live
+   *  run is left and nothing was sent; the caller keeps the sentence (F36). */
+  recallQueuedMessage: (content: string) => boolean;
+  /** Rewrite the queue order from the queue card's drag. The server refuses a
+   *  list that no longer matches the still-queued runs (the drag raced the
+   *  scheduler); on refusal the queue is re-read so the card snaps back to the
+   *  server's truth instead of keeping an order that was never written. */
+  reorderQueue: (orderedRunIds: string[]) => Promise<void>;
+  /** The queue row's ↑ key: put this message into the conversation now. The
+   *  reader's words go up as an ordinary bubble in the same frame, the row
+   *  leaves the queue, and the system picks the moment to hand it over. A
+   *  refused press takes the bubble back and restores the row. */
+  sendQueuedRunNow: (runId: string) => Promise<void>;
   /** Set how the open session handles approvals. The server accepts this on its
    *  own, so the composer's permission picker does not have to resend anything
    *  else about the session. */
@@ -329,7 +476,7 @@ export interface WorkspaceActions {
    *  that future sessions inherit. */
   setDefaultModel: (modelId: string) => Promise<void>;
   stop: () => Promise<void>;
-  toast: (message: string, tone?: Toast["tone"]) => void;
+  toast: (message: string, tone?: Toast["tone"], action?: Toast["action"]) => void;
   /** Put files in the open session's workspace, opening a session first if the
    *  app has none. Resolves true when at least one file was written — the
    *  caller uses that to show where it went rather than opening the workspace
@@ -395,10 +542,28 @@ function modelStorage(): ReadableStorage | undefined {
  *    a run, which is why leaving a session mid-run is refused rather than
  *    silently abandoned.
  */
+/** Append a page of hits, keeping the first occurrence of an id: the route
+ *  pages over a list that is re-sorted per request, so a row updated between
+ *  two calls can arrive twice. */
+function mergeSearchHits(
+  existing: WorkbenchSearchResult[],
+  incoming: WorkbenchSearchResult[],
+): WorkbenchSearchResult[] {
+  const seen = new Set(existing.map((hit) => hit.id));
+  const merged = [...existing];
+  for (const hit of incoming) {
+    if (seen.has(hit.id)) continue;
+    seen.add(hit.id);
+    merged.push(hit);
+  }
+  return merged;
+}
+
 export function useWorkspace(client: ApiClient, onAuthRejected: () => void): WorkspaceHandle {
   const [boot, setBoot] = useState<BootState>("loading");
   const [attempt, setAttempt] = useState(0);
   const [connection, setConnection] = useState<Connection>("online");
+  const [hyperbot, setHyperbot] = useState<WorkspaceState["hyperbot"]>();
   const [activeProjectId, setActiveProjectId] = useState<string>();
   const [projects, setProjects] = useState<Project[]>([]);
   const [inboxProject, setInboxProject] = useState<Project>();
@@ -411,14 +576,23 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [searchQuery, setSearchQuery] = useState("");
   const [searchAnswer, setSearchResults] = useState<WorkbenchSearchResponse>();
   const [searchError, setSearchError] = useState<string>();
+  /** The next page of the same query is on its way. */
+  const [searchMoreBusy, setSearchMoreBusy] = useState(false);
   /** Ids of the Sessions the last listing read as archived, for the search
    *  rules. Kept as state rather than a ref: a listing that lands after the
    *  answer has to re-run the filter, not leave archived hits on screen. */
   const [archivedIds, setArchivedIds] = useState<ReadonlySet<string>>(new Set());
   const searchTicket = useRef(0);
+  /** The query `searchAnswer` belongs to, so an append cannot mix two answers. */
+  const searchAnswerQuery = useRef("");
+  /** The route's own cursor: offset + rows it returned, which a dedupe does not move. */
+  const searchCursor = useRef(0);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** A search hit for an artifact, waiting for the panel to list it. */
   const pendingArtifact = useRef<PendingArtifact | undefined>(undefined);
+  /** The Session the reader was on when that hit was clicked. The wait ends if
+   *  they leave it; it does not require them to enter the hit's Session. */
+  const pendingArtifactSession = useRef<string | undefined>(undefined);
   /**
    * Bumped by every artifact hit.
    *
@@ -439,6 +613,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   // A draft has no Session to be named by, and the welcome page has to be able
   // to tell one draft from the next — see `landingKey`.
   const [draftEpoch, setDraftEpoch] = useState(0);
+  /** The same number the callbacks read synchronously. `startDraft` moves the
+   *  epoch and the Session it creates has to know which draft page it left in
+   *  the same tick, before React has rendered the next one. */
+  const draftEpochRef = useRef(0);
+  const draftKey = (): string => `draft-${draftEpochRef.current}`;
   const [detail, setDetail] = useState<SessionDetail>();
   const [loadingSession, setLoadingSession] = useState(false);
   const [models, setModels] = useState<ModelProfile[]>([]);
@@ -462,9 +641,70 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const configurationRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const followedConfigurationRuns = useRef(new Set<string>());
   const [pendingMessage, setPendingMessage] = useState<PendingMessage>();
+  /** The pressed rows on screen, in press order. Not part of `pendingMessage`:
+   *  see `PendingDelivery` for why the two cannot share a slot, and why this is
+   *  a list where that is one message. */
+  const [pendingDeliveries, setPendingDeliveries] = useState<PendingDelivery[]>([]);
+  const pendingDeliveriesRef = useRef<PendingDelivery[]>([]);
+  /** One funnel for the presses, like `commitQueuedRuns`: several async paths
+   *  arrive from outside a render, and the ref is what a callback reads. */
+  const commitPendingDeliveries = useCallback((next: (current: PendingDelivery[]) => PendingDelivery[]) => {
+    pendingDeliveriesRef.current = next(pendingDeliveriesRef.current);
+    setPendingDeliveries(pendingDeliveriesRef.current);
+  }, []);
+  /**
+   * Retire the press bubbles the server's own rows have replaced.
+   *
+   * A press draws its sentence immediately, before the server has written
+   * anything, so the reader never sees the message leave the screen. The
+   * server's row is what ends that stand-in, and only once it is actually in
+   * the transcript: a bubble dropped while its row was still being written
+   * would take the sentence off screen and leave the reader looking at an
+   * answer to a question they can no longer see.
+   *
+   * So this is called wherever a fresh transcript and run list land together,
+   * and it drops a bubble only for a run whose `userMessageId` names a message
+   * that transcript holds. The sentence moves from below the answer to above
+   * it in one frame, which is the visible cost of never showing a blank.
+   */
+  const releaseDeliveredBubbles = useCallback((
+    runs: readonly SessionRun[], messages: readonly ChatMessage[],
+  ) => {
+    const written = new Set(messages.map((message) => message.id));
+    const replaced = new Set(runs
+      .filter((run) => run.userMessageId !== undefined && written.has(run.userMessageId))
+      .map((run) => run.id));
+    if (replaced.size === 0) return;
+    commitPendingDeliveries((current) => current.some((entry) => replaced.has(entry.runId))
+      ? current.filter((entry) => !replaced.has(entry.runId))
+      : current);
+  }, [commitPendingDeliveries]);
   const [replays, setReplays] = useState<RunReplay[]>([]);
   const [outputs, setOutputs] = useState<SessionArtifactOutput[]>([]);
   const [panelFiles, setPanelFiles] = useState<WorkspaceFile[]>([]);
+  /** The workspace listing each Session's previews read images from. The open
+   *  Session is refreshed with the panel; another Session's is read when a
+   *  document from its artifacts is opened. */
+  const [mediaListings, setMediaListings] = useState<Record<string, WorkspaceFile[]>>({});
+  /** Bytes already read for a Session's preview images, keyed by path and
+   *  fingerprint, so a panel refresh that leaves a figure alone does not fetch
+   *  it again. Bounded by decoded bytes, like the transcript's reader. The
+   *  cache is dropped when the ApiClient changes: a new token must not be served
+   *  the old client's read. */
+  const mediaReads = useRef(new Map<string, {
+    bytes: number;
+    reads: Map<string, Promise<DocumentBytes>>;
+    sizes: Map<string, number>;
+  }>());
+  /** The media object each Session's previews use. It keeps its identity until
+   *  a listed file's fingerprint or the ApiClient changes, so a refresh or a tab
+   *  change does not re-render the document or re-read its figures. */
+  const mediaCache = useRef(new Map<string, {
+    client: ApiClient;
+    fingerprint: string;
+    media: WorkspaceMedia;
+  }>());
+  const [executionRuns, setExecutionRuns] = useState<ExecutionRun[]>([]);
   const [reviews, setReviews] = useState<ArtifactReviewRun[]>([]);
   const [reviewerTasks, setReviewerTasks] = useState<ReviewerAuditTask[]>([]);
   const [reviewerSettings, setReviewerSettings] = useState<SessionReviewerSpecialistSettings>();
@@ -523,6 +763,25 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const catalogSeq = useRef(0);
   const modelSelectionQueue = useRef(Promise.resolve());
   const runningRef = useRef(false);
+  /** The open session's queued runs, in `queueOrder`. Written through one
+   *  funnel — several async paths arrive from outside a render — and cleared
+   *  with the rest of the per-session state when the view moves on. */
+  const [queuedRuns, setQueuedRuns] = useState<SessionRun[]>([]);
+  const queuedRunsRef = useRef<SessionRun[]>([]);
+  const commitQueuedRuns = useCallback((next: (current: SessionRun[]) => SessionRun[]) => {
+    queuedRunsRef.current = next(queuedRunsRef.current);
+    setQueuedRuns(queuedRunsRef.current);
+  }, []);
+  /** The open session's whole run listing, for the transcript's placement of a
+   *  sentence a running answer took in. Written wherever a listing is read
+   *  alongside the transcript — the placement is only as good as the listing
+   *  that carried the same messages — and cleared with the rest of the
+   *  per-session state when the view moves on.
+   *
+   *  Named apart from the `runs` each read names its own local by, so a write
+   *  inside one of them cannot be mistaken for a read of this. */
+  const [runRecords, setRunRecords] = useState<SessionRun[]>([]);
+  const commitRunRecords = useCallback((next: SessionRun[]) => { setRunRecords(next); }, []);
   /** Checkpoint messages this window drew for a manual review, until the
    *  coordinator's own copy of one has been read back. */
   const optimisticCheckpoints = useRef(new Set<string>());
@@ -540,6 +799,29 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   /** The workspace listing each Session last showed, so the panel is populated
    *  from the moment the Session opens rather than when `/files` answers. */
   const panelFilesBySession = useRef(new Map<string, WorkspaceFile[]>());
+  /** Sessions whose workspace listing is being read for a preview, so a tab
+   *  that is open while its Session is not does not ask again on every render. */
+  const mediaListingReads = useRef(new Set<string>());
+  useEffect(() => {
+    for (const tab of tabs.tabs) {
+      const target = tab.sessionId;
+      if (tab.home || target === undefined || target === sessionId) continue;
+      if (mediaListings[target] !== undefined || mediaListingReads.current.has(target)) continue;
+      mediaListingReads.current.add(target);
+      void listWorkspaceFiles(client, target).then(
+        (files) => {
+          mediaListingReads.current.delete(target);
+          rememberBounded(panelFilesBySession.current, target, files);
+          setMediaListings((current) => (current[target] === undefined ? { ...current, [target]: files } : current));
+        },
+        () => {
+          // A failed read leaves the document on its alt text; the next tab
+          // change asks again.
+          mediaListingReads.current.delete(target);
+        },
+      );
+    }
+  }, [client, mediaListings, sessionId, tabs.tabs]);
   /** Bumped every time the open session goes away. Reading a session's runs is
    *  a batch of requests, and one can still be in flight when another session
    *  is opened; only the batch belonging to the current epoch may be committed. */
@@ -578,19 +860,51 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  and writing them last would put the older turn back on screen and replace
    *  the session's replay list with an older, shorter one. */
   const settleEpoch = useRef(0);
+  /** The newest `settle`, for the queue hand-off to re-enter. A settle is
+   *  declared with `useCallback` and cannot name itself, and the hand-off is
+   *  called one await later than the definition anyway — the latest ref is
+   *  what keeps the chain on the current settle even as the component
+   *  re-renders. */
+  const settleRef = useRef<((target: string, noHandoff?: boolean, settledRunId?: string, cardEpoch?: { stale: () => boolean }) => Promise<void>) | undefined>(undefined);
+  /** The wires queued submits left open. Each holds a `closeOnTerminal`
+   *  stream the server keeps until its run ends, and none of them owns the
+   *  live-run abort slot — so leaving the Session (or closing the window)
+   *  has to cut them here, or one SSE connection per queued message outlives
+   *  the view that opened it. The runs themselves are untouched: a queued
+   *  run survives a client disconnect, and cancellation is `cancelRun`'s to
+   *  call. */
+  const queueWiresRef = useRef(new Set<AbortController>());
+  /** The light event wires that follow a background Session's run, keyed by
+   *  `${sessionId}:${runId}`. They reuse the existing run-events route: a
+   *  Session the reader switched away from still has to lose its sidebar
+   *  indicator when its turn ends, without a page refresh. */
+  const backgroundRunWires = useRef(new Map<string, AbortController>());
+  /** Keys whose list reconciliation is already in flight after a broken
+   *  background stream, so one failure does not fan out duplicate reads. */
+  const backgroundRunReconciles = useRef(new Set<string>());
+  /** Every Session's own unfinished run, for the sidebar rows. */
+  const [sessionRuns, setSessionRuns] = useState<Record<string, SessionActiveRun | undefined>>({});
+  /** Run ids a terminal event has already settled. A list read that raced that
+   *  event can still carry the run as active; it must not resurrect the row. */
+  const settledRunIds = useRef(new Set<string>());
+  /** Bumped by every event that changes `sessionRuns`. A list read captures it
+   *  before its first await; if it moved, the answer predates an event and may
+   *  not erase the run that event just added. */
+  const sessionRunsVersion = useRef(0);
 
   sessionRef.current = sessionId;
   projectRef.current = activeProjectId;
   inboxRef.current = inboxProject;
   sessionsByProjectRef.current = sessionsByProject;
 
-  const toast = useCallback((message: string, tone: Toast["tone"] = "error") => {
+  const toast = useCallback((message: string, tone: Toast["tone"] = "error", action?: Toast["action"]) => {
     const id = (toastSeq.current += 1);
-    setToasts((current) => [...current, { id, message, tone }]);
-    window.setTimeout(
-      () => setToasts((current) => current.filter((entry) => entry.id !== id)),
-      tone === "error" ? 8000 : 4000,
-    );
+    // The row owns the countdown: it is the part that knows whether a pointer
+    // or the focus ring is holding the message open, which a timer started
+    // here could not (#1803). How long it waits, an action's longer life
+    // included, travels with the row too. A repeat of the row above only raises
+    // its count, so a burst of identical failures is one readable row (#1828).
+    setToasts((current) => pushToast(current, { id, message, tone, count: 1, ...(action ? { action } : {}) }));
   }, []);
 
   const dismissToast = useCallback((id: number) => {
@@ -616,6 +930,25 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   }, []);
 
   const resetRun = useCallback(() => updateRun(() => emptyRunStream()), [updateRun]);
+
+  /** Fold one run snapshot into the sidebar's per-Session indicators.
+   *
+   * Same-Session updates are authoritative: a queued message that starts
+   * executing must replace its own "queued" mark. Across different runs the
+   * priority decides, so a still-running turn is not hidden by a newly queued
+   * message behind it. A terminal run clears only its own mark, leaving a
+   * different active run — and its own indicator — alone. */
+  const noteSessionRun = useCallback((sessionId: string, run: Pick<SessionRun, "id" | "status">) => {
+    if (isTerminalRunStatus(run.status)) {
+      settledRunIds.current.add(run.id);
+      if (settledRunIds.current.size > 200) {
+        const oldest = settledRunIds.current.values().next().value;
+        if (oldest !== undefined) settledRunIds.current.delete(oldest);
+      }
+    }
+    sessionRunsVersion.current += 1;
+    setSessionRuns((current) => mergeRunSnapshot(current, sessionId, run));
+  }, []);
 
   /**
    * Rebuild every finished run of the open session, in the order the server
@@ -704,6 +1037,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       try {
         const health = await getHealth(client);
         if (cancelled) return;
+        // Only the Hyperbot backend includes this field; another backend leaves
+        // the guide closed rather than guessing from an absent setting.
+        setHyperbot(health.hyperbotConfigured === undefined ? undefined : {
+          configured: health.hyperbotConfigured,
+          missing: health.hyperbotMissing ?? [],
+          ...(health.hyperbotError ? { error: health.hyperbotError } : {}),
+        });
         setConnection(resolveConnection(health));
       } catch (reason) {
         if (cancelled) return;
@@ -838,28 +1178,88 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    */
   const artifactsBySession = useRef<Record<string, SessionArtifactOutput[]>>({});
   const artifactsReading = useRef(new Set<string>());
+  /** Sessions whose cache is incomplete — a rejected listing, or one Artifact's
+   *  versions request failed — so the next listing reads them again instead of
+   *  trusting the cache guard. Cleared only by a complete read. */
+  const artifactsPartial = useRef(new Set<string>());
 
   const publishArtifacts = useCallback(() => {
-    setOutputs(Object.values(artifactsBySession.current).flat());
+    // An Artifact can be listed under more than one Session — it was created in
+    // one and rewritten in another — and each cache now reads the directory,
+    // which returns the same versions. A version is one row: dedupe by its id
+    // rather than drawing it once per cache that happened to see it.
+    setOutputs(mergeArtifactOutputs([], Object.values(artifactsBySession.current).flat()));
   }, []);
 
   const readSessionArtifacts = useCallback(
-    (target: string) => {
-      if (artifactsBySession.current[target] !== undefined) return;
+    (target: string, options: { fresh?: boolean } = {}) => {
+      // A cached list is final only when it was read completely: a background
+      // Session whose read lost one Artifact keeps being retried, because
+      // nothing else would ever read it again (only the open Session has
+      // `refreshPanel`). A search hit asks for a document by name, which says
+      // the cached list may be older than that document — a background run can
+      // add one after the read — so it passes `fresh` to skip only this guard.
+      // The in-flight dedupe still applies: a second request for the same
+      // Session joins the read already under way.
+      if (!options.fresh
+        && artifactsBySession.current[target] !== undefined
+        && !artifactsPartial.current.has(target)) return;
       if (artifactsReading.current.has(target)) return;
       artifactsReading.current.add(target);
-      void listArtifactOutputs(client, target)
-        .then((list) => {
-          artifactsBySession.current[target] = list;
-          publishArtifacts();
+      void Promise.allSettled([
+        listArtifactOutputs(client, target),
+        listSessionArtifactDirectory(client, target),
+      ])
+        .then(([attributed, directory]) => {
+          const cached = artifactsBySession.current[target] ?? [];
+          const directoryRead = directory.status === "fulfilled" ? directory.value : undefined;
+          // The directory is only an extra way into 产物. A failed read there
+          // must not throw away the turn-attributed outputs that did arrive,
+          // and a partial directory read keeps the rows it failed to re-read.
+          if (attributed.status === "fulfilled" || directoryRead !== undefined) {
+            artifactsBySession.current[target] = mergeArtifactOutputs(
+              attributed.status === "fulfilled" ? attributed.value : cached,
+              directoryRead?.outputs ?? cached,
+              directoryRead === undefined
+                ? []
+                : retainedArtifactOutputs(cached, directoryRead.failedArtifactIds),
+            );
+            publishArtifacts();
+          }
+          // Only a read that answered both sides, with every versions request
+          // fulfilled, is the Session's list; anything else is retried by the
+          // next `refreshSessionLists`.
+          const complete = attributed.status === "fulfilled"
+            && directoryRead !== undefined
+            && directoryRead.failedArtifactIds.length === 0;
+          if (complete) artifactsPartial.current.delete(target);
+          else artifactsPartial.current.add(target);
         })
         .catch(() => {
           // The panel is secondary. The next listing — a run, an upload, a
           // session action — tries this one again.
+          artifactsPartial.current.add(target);
         })
         .finally(() => artifactsReading.current.delete(target));
     },
     [client, publishArtifacts],
+  );
+
+  /** The open session's executions, read when the session opens and again by
+   *  `refreshPanel` once a run has ended. Only the open session is read: the
+   *  transcript shows that one, and a failed read leaves its turns without a
+   *  file list until the next one. */
+  const readExecutionRuns = useCallback(
+    (target: string) => {
+      void listExecutionRuns(client, target)
+        .then((list) => {
+          if (sessionRef.current === target) setExecutionRuns(list);
+        })
+        .catch(() => {
+          // Nothing here reports it; the next listing tries again.
+        });
+    },
+    [client],
   );
 
   /** Forget what a Session that is gone had listed. An artifact another Session
@@ -872,6 +1272,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       for (const id of Object.keys(artifactsBySession.current)) {
         if (live.has(id)) continue;
         delete artifactsBySession.current[id];
+        artifactsPartial.current.delete(id);
         dropped = true;
       }
       if (dropped) publishArtifacts();
@@ -893,6 +1294,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // paint the list under the newer pill, so every read takes a ticket and only
     // the newest one is allowed to write.
     const ticket = ++refreshTicket.current;
+    // Captured before the first await: `sessionRuns` is shared by every
+    // Project's read, so an event that lands after this point must survive the
+    // answer, even though the answer was computed before it.
+    const runsVersion = sessionRunsVersion.current;
     try {
       const inbox = inboxRef.current ?? (await ensureInbox(client));
       if (inboxRef.current === undefined) {
@@ -921,6 +1326,14 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       setSessionsByProject(Object.fromEntries(
         entries.map(([id, list]) => [id, list.filter((session) => session.archivedAt === undefined)]),
       ));
+      // The list route joins each Session's own unfinished run in one read. A
+      // terminal run that a racing event already cleared stays cleared even if
+      // this older snapshot still names it; a run the event added while this
+      // read was in flight stays visible even though the snapshot predates it.
+      setSessionRuns((current) => mergeListedRuns(current, sessions, {
+        eventsSinceRead: sessionRunsVersion.current !== runsVersion,
+        settledRunIds: settledRunIds.current,
+      }));
       // The artifact list spans Sessions, so it can only be pruned against whole
       // membership — which is exactly what the read above is.
       const membership = membershipAfterRead(
@@ -941,6 +1354,66 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     }
   }, [client, pruneArtifacts, readSessionArtifacts, report]);
 
+  // ── background run indicators ────────────────────────────────────────────
+  // The open Session's own wire already carries its snapshots. A Session the
+  // reader switched away from has no wire, so its sidebar row would keep saying
+  // "running" until something else refreshed the list. Follow each such run on
+  // the existing run-events route — one light subscription per active
+  // background run, not a new channel — and stop as soon as that run ends or
+  // the Session is opened again (its normal follow takes over).
+  useEffect(() => {
+    const desired = new Set<string>();
+    for (const [target, run] of Object.entries(sessionRuns)) {
+      if (run === undefined || target === sessionId) continue;
+      const key = `${target}:${run.id}`;
+      desired.add(key);
+      if (backgroundRunWires.current.has(key)) continue;
+      const controller = new AbortController();
+      backgroundRunWires.current.set(key, controller);
+      let sawTerminal = false;
+      void subscribeRunEvents(client, target, run.id, 0, (event) => {
+        if ((event?.type !== "run.status" && event?.type !== "run.queued") || event.run === undefined) return;
+        noteSessionRun(target, event.run);
+        if (isTerminalRunStatus(event.run.status)) {
+          sawTerminal = true;
+          // The Session may already have handed its slot to a queued message,
+          // and a deleted/archived Session must leave the list: one shared read
+          // reconciles every row after a background run ends.
+          void refreshSessionLists();
+        }
+      }, controller.signal, { onSkippedFrames: () => {}, statusOnly: true })
+        .catch(() => {})
+        .finally(() => {
+          if (backgroundRunWires.current.get(key) === controller) backgroundRunWires.current.delete(key);
+          // The effect's own abort (the Session was opened, the run left the
+          // list, the window closed) needs no reconciliation. A stream that
+          // ended or failed without a terminal frame does: otherwise the row
+          // keeps a spinner and its archive entry stays inert until some
+          // unrelated refresh happens. One read re-checks the server; if the
+          // run is gone it clears the row, and if it is still active the effect
+          // opens a fresh wire.
+          if (controller.signal.aborted || sawTerminal) return;
+          if (backgroundRunReconciles.current.has(key)) return;
+          backgroundRunReconciles.current.add(key);
+          void refreshSessionLists().finally(() => backgroundRunReconciles.current.delete(key));
+        });
+    }
+    for (const [key, controller] of backgroundRunWires.current) {
+      if (desired.has(key)) continue;
+      controller.abort();
+      backgroundRunWires.current.delete(key);
+      backgroundRunReconciles.current.delete(key);
+    }
+  }, [client, noteSessionRun, refreshSessionLists, sessionId, sessionRuns]);
+
+  // Unmounting closes every background wire; the runs themselves stay on the
+  // server, exactly as a foreground follow does.
+  useEffect(() => () => {
+    for (const controller of backgroundRunWires.current.values()) controller.abort();
+    backgroundRunWires.current.clear();
+    backgroundRunReconciles.current.clear();
+  }, []);
+
   /** Ask the route for a query, once it settles.
    *
    *  The route matches names, titles and — for a non-empty query — message
@@ -950,6 +1423,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const search = useCallback((query: string) => {
     setSearchQuery(query);
     setSearchError(undefined);
+    // A new query supersedes any page in flight; its own flag must not stay on.
+    setSearchMoreBusy(false);
     searchTicket.current += 1;
     const ticket = searchTicket.current;
     if (searchTimer.current !== undefined) clearTimeout(searchTimer.current);
@@ -962,6 +1437,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         .then((response) => {
           if (ticket !== searchTicket.current) return;
           setSearchResults(response);
+          searchAnswerQuery.current = query.trim();
+          searchCursor.current = response.offset + response.results.length;
         })
         .catch((reason: unknown) => {
           if (ticket !== searchTicket.current) return;
@@ -970,6 +1447,42 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         });
     }, SEARCH_DEBOUNCE_MS);
   }, [client]);
+
+  /**
+   * The next page of the query on screen.
+   *
+   * The route already counts the whole match set (`total`) and says whether it
+   * sent everything (`hasMore`); this adds one page after what is already
+   * listed, keeping the total the route reported. The ticket is shared with
+   * `search`, so a keystroke during an append wins and the append is dropped.
+   */
+  const searchMore = useCallback(() => {
+    const current = searchAnswer;
+    if (current === undefined || !current.hasMore || searchMoreBusy) return;
+    const query = searchQuery.trim();
+    // The answer on screen must belong to the query still in the field: during
+    // the debounce the offset would be the old answer's and its first page lost.
+    if (!isSearchable(query) || searchAnswerQuery.current !== query) return;
+    // Not a ticket bump: a pending search has to stay able to win.
+    const ticket = searchTicket.current;
+    setSearchMoreBusy(true);
+    void searchWorkbench(client, query, { offset: searchCursor.current })
+      .then((response) => {
+        if (ticket !== searchTicket.current) return;
+        searchCursor.current = response.offset + response.results.length;
+        setSearchResults({
+          ...response,
+          results: mergeSearchHits(current.results, response.results),
+        });
+      })
+      .catch((reason: unknown) => {
+        if (ticket !== searchTicket.current) return;
+        setSearchError(reason instanceof Error ? reason.message : TEXT.sidebar.searchFailed);
+      })
+      .finally(() => {
+        if (ticket === searchTicket.current) setSearchMoreBusy(false);
+      });
+  }, [client, searchAnswer, searchMoreBusy, searchQuery]);
 
 
   /**
@@ -986,7 +1499,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    * Returns `undefined` when no session could be had, having already reported
    * why; the caller has nothing useful left to do.
    */
-  const createOpenSession = useCallback((): Promise<string | undefined> => {
+  const createOpenSession = useCallback((carryDraft = true): Promise<string | undefined> => {
     const projectId = projectRef.current;
     if (!projectId) {
       // The inbox is created at boot, so this is only reachable if that write
@@ -998,6 +1511,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     const inFlight = sessionCreation.current;
     if (inFlight !== undefined && inFlight.projectId === projectId) return inFlight.promise;
     const epoch = viewEpoch.current;
+    /** The draft page this creation is leaving. A click on 新增会话 or a send
+     *  from that page abandons it; an upload does not — the sentence is still
+     *  the reader's, and the created Session is where it belongs now. */
+    const leaving = draftKey();
     // The pick the user made for the previous conversation is the default for this one,
     // as long as this instance still has that model (#1205).
     const explicitModelId = draftModelOverride.current ?? modelForNewConversation(rememberedModelId.current, models);
@@ -1012,6 +1529,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           ...(explicitModelId ? { settingsOverrides: { modelId: explicitModelId } } : {}),
         });
         if (viewEpoch.current === epoch) {
+          // Before the id lands, so the composer that mounts for the Session
+          // reads the draft that belongs to it (or reads nothing, when the
+          // gesture that made the Session consumed the sentence).
+          if (carryDraft) moveDraft(leaving, created.id);
+          else removeDraft(leaving);
           setSessionId(created.id);
           sessionRef.current = created.id;
           const fresh = { ...created, messages: [] };
@@ -1038,10 +1560,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   /**
    * The session a write should land in, created if the app has none open.
    */
-  const ensureSession = useCallback(async (): Promise<string | undefined> => {
+  const ensureSession = useCallback(async (carryDraft = true): Promise<string | undefined> => {
     const open = sessionRef.current;
     if (open !== undefined) return open;
-    return createOpenSession();
+    return createOpenSession(carryDraft);
   }, [createOpenSession]);
 
   const settleTab = useCallback((id: string, patch: Partial<PreviewSlot>) => {
@@ -1070,8 +1592,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       const changed = new Set(files.map((file) => file.path));
       for (const tab of tabsRef.current.tabs) {
         // `loading` means the reader's own click is still fetching this one;
-        // its answer is newer than this listing is.
+        // its answer is newer than this listing is. A tab opened from another
+        // Session's workspace belongs to that Session, not to this listing.
         if (tab.source !== "file" || tab.loading || !changed.has(tab.path)) continue;
+        if (tab.sessionId !== undefined && tab.sessionId !== target) continue;
         void readWorkspaceFile(client, target, tab.path)
           .then((document) => settleTab(tab.id, {
             ...documentPayload(document.bytes, tab.path, document.mediaType),
@@ -1088,24 +1612,48 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   const refreshPanel = useCallback(
     async (target: string) => {
-      // The two halves are independent: an artifact listing that fails must not
-      // leave the workspace tree on the files it had before the run.
-      const [listed, files] = await Promise.allSettled([
+      // The four reads are independent: an artifact listing that fails must not
+      // leave the workspace tree on the files it had before the run, and the
+      // directory is a second way into 产物 because uploads have no turn for
+      // `artifact-outputs` to list.
+      const [listed, directory, files, executions] = await Promise.allSettled([
         listArtifactOutputs(client, target),
+        listSessionArtifactDirectory(client, target),
         listWorkspaceFiles(client, target),
+        listExecutionRuns(client, target),
       ]);
       // The panel belongs to the Session it was read for; a read that lands
       // after the user has left it must not fill another Session's panel.
       if (sessionRef.current !== target) return;
-      if (listed.status === "fulfilled") {
-        artifactsBySession.current[target] = listed.value;
+      if (listed.status === "fulfilled" || directory.status === "fulfilled") {
+        const cached = artifactsBySession.current[target] ?? [];
+        const directoryRead = directory.status === "fulfilled" ? directory.value : undefined;
+        // A directory read that succeeded for the Session but failed for one
+        // Artifact must keep that Artifact's cached rows: otherwise one failed
+        // versions request removes an upload from 产物 until a later refresh.
+        artifactsBySession.current[target] = mergeArtifactOutputs(
+          listed.status === "fulfilled" ? listed.value : cached,
+          directoryRead?.outputs ?? cached,
+          directoryRead === undefined
+            ? []
+            : retainedArtifactOutputs(cached, directoryRead.failedArtifactIds),
+        );
         publishArtifacts();
       }
+      // A read that did not answer both sides completely leaves the Session's
+      // cache open to a retry by the next background listing.
+      const complete = listed.status === "fulfilled"
+        && directory.status === "fulfilled"
+        && directory.value.failedArtifactIds.length === 0;
+      if (complete) artifactsPartial.current.delete(target);
+      else artifactsPartial.current.add(target);
+      if (executions.status === "fulfilled") setExecutionRuns(executions.value);
       if (files.status === "rejected") return;
       const previous = panelListing.current?.sessionId === target ? panelListing.current.files : [];
       panelListing.current = { files: files.value, sessionId: target };
       rememberBounded(panelFilesBySession.current, target, files.value);
       setPanelFiles(files.value);
+      setMediaListings((current) => (current[target] === files.value ? current : { ...current, [target]: files.value }));
       reloadOpenFiles(target, changedFiles(previous, files.value));
     },
     [client, publishArtifacts, reloadOpenFiles],
@@ -1210,39 +1758,50 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (sent: readonly Attachment[]): Promise<boolean> => {
       if (sent.length === 0) return false;
       const ids = sent.map((item) => item.id);
+      const view = viewEpoch.current;
       setUploading(true);
       let target: string | undefined;
+      let result: Awaited<ReturnType<typeof uploadWorkspaceFiles>>;
       try {
         // Only now, after the local checks: a drop that is going to be refused
         // must not leave an empty session behind.
         target = await ensureSession();
+        if (viewEpoch.current !== view) return false;
         if (target === undefined) {
           commitAttachments((current) => failUpload(current, ids, TEXT.errors.generic));
           return false;
         }
-        const result = await uploadWorkspaceFiles(client, target, sent.map((item) => item.file));
+        result = await uploadWorkspaceFiles(client, target, sent.map((item) => item.file));
+        // The server still owns the upload after navigation; its completion
+        // must not change another view's cards, busy state, or open panel.
+        if (viewEpoch.current !== view || sessionRef.current !== target) return false;
         commitAttachments((current) => mergeUpload(current, ids, result));
-        await refreshPanel(target);
-        // The card carries the outcome, so the toast is only for what the card
-        // cannot say: the reason. A name already reported by its own entry is
-        // not repeated from `errors`, which lists the same failures.
-        const reported = new Set<string>();
-        for (const item of result.uploaded) {
-          if (item.status !== "failed") continue;
-          reported.add(item.originalName);
-          toast(TEXT.upload.failed(item.originalName, item.error ?? TEXT.errors.generic));
-        }
-        for (const entry of result.errors) {
-          if (!reported.has(entry.name)) toast(TEXT.upload.failed(entry.name, entry.error));
-        }
-        return result.uploaded.some((item) => item.status !== "failed");
       } catch (reason) {
+        if (viewEpoch.current !== view) return false;
         commitAttachments((current) => failUpload(current, ids, errorMessage(reason)));
         report(reason);
         return false;
       } finally {
-        setUploading(false);
+        // Clear `uploading` alongside the attachment card state transition so a
+        // follow-up upload after `is-uploaded` cannot be rejected by the async
+        // side-panel refresh (and that refresh cannot clobber a newer upload).
+        if (viewEpoch.current === view) setUploading(false);
       }
+      await refreshPanel(target);
+      if (viewEpoch.current !== view || sessionRef.current !== target) return false;
+      // The card carries the outcome, so the toast is only for what the card
+      // cannot say: the reason. A name already reported by its own entry is
+      // not repeated from `errors`, which lists the same failures.
+      const reported = new Set<string>();
+      for (const item of result.uploaded) {
+        if (item.status !== "failed") continue;
+        reported.add(item.originalName);
+        toast(TEXT.upload.failed(item.originalName, item.error ?? TEXT.errors.generic));
+      }
+      for (const entry of result.errors) {
+        if (!reported.has(entry.name)) toast(TEXT.upload.failed(entry.name, entry.error));
+      }
+      return result.uploaded.some((item) => item.status !== "failed");
     },
     [client, commitAttachments, ensureSession, refreshPanel, report, toast],
   );
@@ -1312,9 +1871,43 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  decoded can still arrive; they belong to a run that is no longer on
    *  screen and must not be folded into the one that is. */
   const applyEvent = useCallback(
-    (target: string): RunEventHandler =>
+    (target: string, queuedWire = false): RunEventHandler =>
       (event, sequence) => {
         if (sessionRef.current !== target) return;
+        // A queued run's snapshots travel on this stream as ordinary events,
+        // and folding one into the live run state would stamp its runId and
+        // "queued" status over the answer the reader is watching. The
+        // queue-branch wire says so up front (`queuedWire`): every run
+        // snapshot on it belongs to a run queued behind the live one. Any
+        // other wire only ever carries the run it follows — a send's own run
+        // from its first `run.queued` frame, or a followed run's own replay —
+        // so there its snapshots fold, and the guard below is only the
+        // defence against a snapshot of some third run arriving anyway.
+        if ((event?.type === "run.queued" || event?.type === "run.status") && event.run !== undefined) {
+          const incoming = event.run;
+          // The sidebar's own row follows every snapshot on this wire, including
+          // a queued run behind the live one: the row's priority rule keeps the
+          // executing turn's indicator while remembering the queue state.
+          noteSessionRun(target, incoming);
+          const followed = runRef.current.runId;
+          if (queuedWire || (followed !== undefined && incoming.id !== followed)) {
+            // Not the run this state follows. Terminal or running snapshots
+            // remove it from the queue (the scheduler took the slot, or it was
+            // cancelled); a queued snapshot puts it there.
+            commitQueuedRuns((current) => current.filter((entry) => entry.id !== incoming.id)
+              .concat(isAwaitingQueueSlot(incoming) ? [incoming] : [])
+              .sort((left, right) => left.queueOrder - right.queueOrder));
+            return;
+          }
+        }
+        // The queue-branch wire stays open until its run reaches a terminal
+        // state — that is the server's contract for a queued submit — so the
+        // run's execution events arrive here too. Rendering belongs to the
+        // follow the settle hands the slot to: folding them here as well
+        // would write every delta twice over the same live state. This wire
+        // carries only the session-scoped notices (the rename below) and the
+        // queue signalling above.
+        if (queuedWire && event !== null && event.type !== "session.updated") return;
         updateRun((current) => reduceRunStream(current, event, sequence));
         // The first message names its Session, and the name is what puts the
         // row in the sidebar. The service publishes that rename on this stream,
@@ -1377,68 +1970,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           void refreshReviewer(target);
         }
       },
-    [refreshReviewer, refreshSessionLists, updateRun],
-  );
-
-  /**
-   * Re-read everything a finished run could have changed: the persisted
-   * messages (including the server-generated title) and the run list — the
-   * only place an assistant message id can be found after the fact.
-   *
-   * The rebuilt batch and the transcript land in one commit, with the live run
-   * cleared alongside them: the run that just ended is in both, and splitting
-   * the three would print it twice or leave the answer blinking through its
-   * persisted form.
-   */
-  const settle = useCallback(
-    async (target: string) => {
-      const settleId = ++settleEpoch.current;
-      // Asked at each write rather than captured once: a newer settle may start
-      // while this one is still reading, and whether this one is still the last
-      // word has to be decided at the moment of writing.
-      const newest = () => settleEpoch.current === settleId;
-      const epoch = sendEpoch.current;
-      try {
-        const [fresh, runs] = await Promise.all([getSession(client, target), listRuns(client, target)]);
-        const batch = await buildReplays(target, runs);
-        // A settle started after this one has read — or is reading — the turn
-        // that came after this snapshot. Both the transcript and the rebuilt
-        // replay list belong to the older turn: landing them now would hide the
-        // newer message and answer, drop the newer run from the replay cache, and
-        // leave the design anchor counting against the previous design.
-        if (newest()) {
-          // `commitReplays` drops a batch read for a Session that is no longer
-          // open; the transcript and the live run need the same gate. The reads
-          // belong to the Session the run was in — the run keeps going on the
-          // server, and coming back resumes it — so writing here would put that
-          // Session over the one now on screen. The list below is shared and
-          // stays worth refreshing either way.
-          commitReplays(target, batch);
-          rememberBounded(detailsBySession.current, target, fresh);
-          if (sessionRef.current === target) {
-            setDetail(fresh);
-            setSelectedModelId(fresh.modelId);
-            // A send that started while these reads were in flight has already
-            // closed the finished run and opened its own; resetting here would
-            // erase the stream it is writing.
-            if (sendEpoch.current === epoch) resetRun();
-          }
-        }
-      } catch (reason) {
-        if (!isAuthFailure(reason) && sessionRef.current === target) report(reason);
-      }
-      // Only the pending message this settle was started for may be cleared.
-      // One sent since then is not in `fresh` — that read predates its
-      // persistence — so clearing it would drop a message the user can see is
-      // already on its way. A newer settle clears its own.
-      if (newest() && sessionRef.current === target && sendEpoch.current === epoch) setPendingMessage(undefined);
-      // The list and the panel are shared by every Session; a stale settle's
-      // refresh is still a refresh, so it stays unconditional. The Reviewer is
-      // read here too: a checkpoint is written by the run that just ended, and
-      // the queue it leaves behind is what tells the poll below to keep going.
-      await Promise.all([refreshSessionLists(), refreshPanel(target), refreshReviewer(target)]);
-    },
-    [buildReplays, client, commitReplays, refreshPanel, refreshReviewer, refreshSessionLists, report, resetRun],
+    [commitQueuedRuns, noteSessionRun, refreshReviewer, refreshSessionLists, updateRun],
   );
 
   /** Follow an already-existing run. `live` marks it as unfinished, which is
@@ -1447,6 +1979,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (target: string, runId: string, live: boolean, quiet = false) => {
       const controller = new AbortController();
       const view = viewEpoch.current;
+      // Whether the wire observed the run's terminal event. `settle` chains
+      // another queue drain only on a completed run — an interrupted wire
+      // leaves the queue for a later settle — and the flag survives the
+      // narrowing `outcome` goes through below, where the type checker cannot
+      // see the callback assigning "completed".
+      let sawTerminal = false;
       let outcome: "completed" | "interrupted" | "cancelled" | "denied" = "interrupted";
       abortRef.current = controller;
       if (live) {
@@ -1457,7 +1995,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         const receive = applyEvent(target);
         await subscribeRunEvents(client, target, runId, 0, (event, sequence) => {
           if (view !== viewEpoch.current || controller.signal.aborted) return;
-          if (event?.type === "run.status" && isTerminalRunStatus(event.status)) outcome = "completed";
+          if (event?.type === "run.status" && isTerminalRunStatus(event.status)) {
+            sawTerminal = true;
+            outcome = "completed";
+          }
           receive(event, sequence);
         }, controller.signal, {
           // One low-key notice for the whole stream, and only when something
@@ -1485,10 +2026,356 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           updateRun(closeRunStream);
         }
       }
-      return controller.signal.aborted ? "cancelled" : outcome;
+      if (controller.signal.aborted) return "cancelled";
+      // A wire that ended with a terminal event — through the catch or the
+      // happy path alike — completed the run; the interruption outcomes are
+      // only for a wire that never saw one.
+      if (sawTerminal) return "completed";
+      return outcome;
     },
     [applyEvent, client, onAuthRejected, toast, updateRun],
   );
+  // Settle after the wire ends, for every kind of follow — a send's own run,
+  // the hand-off's adopted run, or one opened mid-run from the sidebar. The
+  // drain chain belongs here rather than in `settle`'s own hand-off: `follow`
+  // is the one thing all those paths share, and the send path below is the
+  // only one that already settles for itself.
+  const followAndSettle = useCallback(
+    async (target: string, runId: string, live: boolean, quiet = false, cardEpoch?: { stale: () => boolean }) => {
+      const view = viewEpoch.current;
+      const outcome = await follow(target, runId, live, quiet);
+      // Not this view's run any more — the stream was cut by `clearSession`
+      // and the Session it belonged to is not the one on screen. Settling it
+      // would paste the old Session's transcript over the new one's.
+      if (view !== viewEpoch.current || sessionRef.current !== target) return outcome;
+      // An auth failure has already sent the view to the sign-in page; a wire
+      // this view aborted (Stop, a leave) has no turn left to settle.
+      if (outcome === "denied" || outcome === "cancelled") return outcome;
+      // A configuration card's continuation is settled under that card's own
+      // epoch: a newer card — the receipt that replaced this one — has since
+      // rebuilt the view, and this settle's reads would paste the older turn's
+      // transcript over the new card's. The send and hand-off paths pass no
+      // epoch: their settles own the view outright.
+      if (cardEpoch !== undefined && cardEpoch.stale()) return outcome;
+      // A completed run settles the ordinary way — the settle's hand-off
+      // adopts the next queue entry, and its own `followAndSettle` repeats
+      // until the queue is empty. An interrupted wire settles once without
+      // the hand-off: its reads land whatever the run persisted and put the
+      // panel back in step, but no follow is opened for a stream this view
+      // has already lost — re-adopting through a failing wire is a loop, and
+      // the queue behind a lost wire is the re-open's to render.
+      //
+      // `runId` rides along as the settled run: the follow's own `finally`
+      // closes the live state before this runs, so `runRef` no longer names
+      // the run this settle is closing — and the hand-off below must not
+      // re-follow a run the server still lists as running because the list
+      // read races the run going terminal. The explicit id is the one thing
+      // that keeps the exclusion exact for every caller, not just the send.
+      await settleRef.current?.(target, outcome !== "completed", runId, cardEpoch);
+      return outcome;
+    },
+    [follow],
+  );
+
+  /** Bring the queue back in step after a queued submit, without touching the
+   *  transcript or the replays: those belong to the active run's own settle.
+   *  The queue-branch wire stays open until its run reaches a terminal state
+   *  (the server's contract for a queued submit), so this read is both the
+   *  first record of the queue slot and the honest one if the wire was cut
+   *  before the confirmation event arrived. */
+  const settleQueued = useCallback(
+    async (target: string) => {
+      try {
+        const runs = await listRuns(client, target);
+        if (sessionRef.current !== target) return;
+        commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+      } catch (reason) {
+        if (!isAuthFailure(reason) && sessionRef.current === target) report(reason);
+      }
+    },
+    [client, commitQueuedRuns, report],
+  );
+
+  /** Take one queued run out of the queue. The server is the arbiter: it
+   *  refuses once the scheduler has taken the run, and the answer it returns
+   *  says which of the three endings happened — cancelled here, already
+   *  running (Stop is the way to cancel it now), or already finished. The
+   *  queue is reconciled from the returned snapshot either way, so the row
+   *  does not linger for a cancel the server never accepted. */
+  /** The answer tells the caller which way it went: `cancelled` is the only
+   *  status that took the run back. The pencil path seeds the composer only
+   *  then, so a refused recall leaves both the row and the reader's trust
+   *  intact instead of dropping the prompt into a send that would duplicate
+   *  a run the scheduler already started. */
+  const cancelQueuedRun = useCallback(
+    async (runId: string, options?: { silent?: boolean }): Promise<SessionRunStatus | undefined> => {
+      const target = sessionRef.current;
+      if (!target) return undefined;
+      const run = queuedRunsRef.current.find((entry) => entry.id === runId);
+      if (!run || run.status !== "queued") return undefined;
+      try {
+        const cancelled = await cancelRun(client, target, runId);
+        if (sessionRef.current !== target) return cancelled.status;
+        commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
+        // The answer is the truth about why the run left the queue; the toast
+        // says it in one line instead of leaving the row to explain itself.
+        // `silent` is the edit path: the row's prompt is already back in the
+        // composer, so the row leaving the queue is not news — only a
+        // refusal (the scheduler already took the slot, or the run has
+        // finished) still needs a line, because sending the edit would queue
+        // the same question twice and the reader must hear why the recall
+        // did not take.
+        if (cancelled.status === "cancelled" && options?.silent !== true) {
+          toast(TEXT.conversation.queuedCancelToastCancelled, "info");
+        } else if (cancelled.status === "running" || cancelled.status === "blocked") {
+          toast(TEXT.conversation.queuedCancelToastStarted, "info");
+        } else if (isTerminalRunStatus(cancelled.status)) {
+          toast(TEXT.conversation.queuedCancelToastFinished, "info");
+        }
+        return cancelled.status;
+      } catch (reason) {
+        report(reason);
+        return undefined;
+      }
+    },
+    [client, commitQueuedRuns, report, toast],
+  );
+
+  /**
+   * The queue row's ↑ key: put this message into the conversation right now.
+   *
+   * The press is the whole instruction. The reader's words go up as an ordinary
+   * bubble in the same frame — waiting for the server would leave the click
+   * unanswered for as long as the round trip takes, and the one thing the press
+   * promises is that the message exists in the conversation now. The row leaves
+   * the queue at the same time, because a message that is both in the queue and
+   * in the conversation reads as two.
+   *
+   * The bubble stands alone. There is nothing under it: no line saying the
+   * moment has not come yet, and no key to take the press back. The design is
+   * that the press is a decision and the bubble appearing is the confirmation,
+   * so a surface that explained the wait would be telling the reader their own
+   * decision was provisional. When the server reports the run delivered the
+   * bubble does not change — it was always the promise.
+   *
+   * A refused press (the scheduler started the run between the read and the
+   * click) puts the row back and says so: the alternative is a bubble that
+   * stands for nothing.
+   */
+  const sendQueuedRunNow = useCallback(
+    async (runId: string) => {
+      const target = sessionRef.current;
+      if (!target) return;
+      const run = queuedRunsRef.current.find((entry) => entry.id === runId);
+      if (!run || run.status !== "queued") return;
+      // The bubble is drawn from this, and the row leaves the queue with it:
+      // the two writes are one fact — this message moved from the queue into
+      // the conversation — and splitting them would show it in both places.
+      // Appended, not set: an ordinary send already on screen is still a
+      // message waiting to exist, and a press on a different row must not
+      // delete the question its answer is still working on.
+      commitPendingDeliveries((current) => current.some((entry) => entry.runId === runId)
+        ? current
+        : [...current, { content: run.prompt, runId }]);
+      commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
+      try {
+        const sent = await deliverQueuedRun(client, target, runId);
+        if (sessionRef.current !== target) return;
+        // Anything but `queued` means the scheduler owns it now: the message is
+        // in the conversation for real, drawn by the run's own stream, so the
+        // bubble that stood in for it goes rather than lingering beside it as a
+        // duplicate.
+        if (sent.status !== "queued") {
+          commitPendingDeliveries((current) => current.filter((entry) => entry.runId !== runId));
+        }
+      } catch (reason) {
+        report(reason);
+        if (sessionRef.current !== target) return;
+        // The press did not land: the bubble was standing for a message the
+        // server never took, so it goes, and the row comes back where it was.
+        commitPendingDeliveries((current) => current.filter((entry) => entry.runId !== runId));
+        try {
+          const runs = await listRuns(client, target);
+          if (sessionRef.current === target) {
+            commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+          }
+        } catch (refreshReason) {
+          report(refreshReason);
+        }
+      }
+    },
+    [client, commitPendingDeliveries, commitQueuedRuns, report],
+  );
+
+  /** The queue card's drag handoff: write the new order, take the server's
+   *  queued list back as the answer, and let a refusal put the rows back —
+   *  the drag raced the scheduler, and the queue list is the truth. */
+  const reorderQueue = useCallback(
+    async (orderedRunIds: string[]) => {
+      const target = sessionRef.current;
+      if (!target) return;
+      try {
+        const queued = await reorderSessionRunQueue(client, target, orderedRunIds);
+        if (sessionRef.current !== target) return;
+        commitQueuedRuns(() => queued.filter(isAwaitingQueueSlot));
+      } catch (reason) {
+        report(reason);
+        // Snap the card back to the server's queue before the user drags on a
+        // list the scheduler already changed under them.
+        try {
+          const runs = await listRuns(client, target);
+          if (sessionRef.current === target) {
+            commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+          }
+        } catch (refreshReason) {
+          report(refreshReason);
+        }
+      }
+    },
+    [client, commitQueuedRuns, report],
+  );
+
+  /**
+   * Re-read everything a finished run could have changed: the persisted
+   * messages (including the server-generated title) and the run list — the
+   * only place an assistant message id can be found after the fact.
+   *
+   * The rebuilt batch and the transcript land in one commit, with the live run
+   * cleared alongside them: the run that just ended is in both, and splitting
+   * the three would print it twice or leave the answer blinking through its
+   * persisted form.
+   */
+  const settle = useCallback(
+    async (target: string, noHandoff = false, settledRunId?: string, cardEpoch?: { stale: () => boolean }) => {
+      const settleId = ++settleEpoch.current;
+      // Asked at each write rather than captured once: a newer settle may start
+      // while this one is still reading, and whether this one is still the last
+      // word has to be decided at the moment of writing.
+      const newest = () => settleEpoch.current === settleId;
+      const epoch = sendEpoch.current;
+      // The view this settle belongs to. A user who leaves the Session and
+      // comes back to it re-opens the same id, so the session id alone cannot
+      // tell that view from the one the settle started in — the view epoch can.
+      const view = viewEpoch.current;
+      // The run this settle is closing — its id is what tells the hand-off
+      // below apart from a run that is merely waiting in the queue: the just-
+      // finished run may still be listed (the list read below races the run
+      // going terminal), and re-following it would reopen a finished turn.
+      // `settledRunId` names the run a `followAndSettle` wire closed — the
+      // follow's own `finally` has already cleared `runRef` by then, so the
+      // ref alone cannot exclude it; the send path's settle still reads the
+      // ref, which is exact for a run the view was watching when it ended.
+      const finishedRunId = settledRunId ?? runRef.current.runId;
+      let queuedNext: SessionRun | undefined;
+      try {
+        const [fresh, runs] = await Promise.all([getSession(client, target), listRuns(client, target)]);
+        const batch = await buildReplays(target, runs);
+        // A settle started after this one has read — or is reading — the turn
+        // that came after this snapshot. Both the transcript and the rebuilt
+        // replay list belong to the older turn: landing them now would hide the
+        // newer message and answer, drop the newer run from the replay cache, and
+        // leave the design anchor counting against the previous design. A
+        // configuration card's settle is also stale when a newer card has since
+        // replaced it: that card's own refresh is rebuilding the view, and this
+        // settle's writes would paste the older turn's transcript over it.
+        if (newest() && cardEpoch?.stale() !== true) {
+          // `commitReplays` drops a batch read for a Session that is no longer
+          // open; the transcript and the live run need the same gate. The reads
+          // belong to the Session the run was in — the run keeps going on the
+          // server, and coming back resumes it — so writing here would put that
+          // Session over the one now on screen. The list below is shared and
+          // stays worth refreshing either way.
+          commitReplays(target, batch);
+          rememberBounded(detailsBySession.current, target, fresh);
+          if (sessionRef.current === target) {
+            setDetail(fresh);
+            setSelectedModelId(fresh.modelId);
+            // A send that started while these reads were in flight has already
+            // closed the finished run and opened its own; resetting here would
+            // erase the stream it is writing.
+            if (sendEpoch.current === epoch) resetRun();
+            // The queue as the server has it. This is also where a queued run
+            // leaves the list: the turn that ended is the one that was holding
+            // it back, and the scheduler picks the next slot the moment this
+            // status lands.
+            commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+            // The whole listing, for the transcript's placement of a sentence a
+            //  running answer took in. Written beside the transcript rather than
+            //  on its own: the placement joins this list to these messages, and
+            //  a listing from another read would place a sentence against an
+            //  answer that is not on screen.
+            commitRunRecords(runs);
+            // In the same frame the transcript lands: a press's bubble stands
+            // for a message this read may now hold, and the two must not be
+            // on screen together.
+            releaseDeliveredBubbles(runs, fresh.messages);
+          }
+        }
+        // The hand-off: with the active run terminal, the next queued run (by
+        // queueOrder, which is the order the scheduler drains in) is about to
+        // be started by the server. Following it here is what keeps the
+        // transcript streaming through the whole queue without a press — but
+        // only for the Session still on screen: another view's queue is not
+        // ours to follow. The candidate may already have left the "queued"
+        // status: the scheduler picks the slot the moment the active run's
+        // terminal event lands, which can be before this settle's list read —
+        // a running or blocked run is still the queue's turn and is followed
+        // the same way. Whether this settle is still the newest one — and
+        // whether a send has since taken the wire — is decided at the follow
+        // below, one read later, not captured here.
+        queuedNext = runs
+          .filter((run) => (run.status === "queued" || run.status === "running" || run.status === "blocked")
+            && run.id !== finishedRunId)
+          .sort((left, right) => left.queueOrder - right.queueOrder)
+          .at(0);
+      } catch (reason) {
+        if (!isAuthFailure(reason) && sessionRef.current === target) report(reason);
+      }
+      // Only the echo this settle was started for may be cleared — the ordinary
+      // send whose own answer has now been persisted. One sent since then is not
+      // in `fresh` (that read predates its persistence), so clearing it would
+      // drop a message the user can see is already on its way; a newer settle
+      // clears its own. The pressed rows are never this settle's to clear: their
+      // message belongs to the answer that took it in, and they leave on their
+      // own run's delivery frame.
+      if (newest() && sessionRef.current === target && sendEpoch.current === epoch) {
+        setPendingMessage(undefined);
+      }
+      // The list and the panel are shared by every Session; a stale settle's
+      // refresh is still a refresh, so it stays unconditional. The Reviewer is
+      // read here too: a checkpoint is written by the run that just ended, and
+      // the queue it leaves behind is what tells the poll below to keep going.
+      await Promise.all([refreshSessionLists(), refreshPanel(target), refreshReviewer(target)]);
+      // After the shared refreshes: the follow itself. `follow` re-reads the
+      // run from cursor 0, so the queued run's own `run.queued` and start
+      // events replay into the live state under the same run id — the reducer
+      // and the run-scoped gate above both recognise them as the run being
+      // followed — and the transcript picks the turn up where the queue put it.
+      // The gates are asked here, at the follow, rather than during the read
+      // above: a newer settle, a send that took the wire, or a view that moved
+      // on since the read are all better refused late than followed anyway.
+      // The view epoch covers the leave-and-return case the session id cannot:
+      // coming back to the same Session re-opens the same id under a new view,
+      // and this settle belongs to the one that ended, not the one on screen.
+      if (queuedNext !== undefined && !noHandoff && newest() && cardEpoch?.stale() !== true
+        && sessionRef.current === target && viewEpoch.current === view && !runningRef.current) {
+        // The queue entry leaves the list as this follow takes it: the run is
+        // no longer waiting behind another one, it is the one being watched.
+        commitQueuedRuns((current) => current.filter((entry) => entry.id !== queuedNext!.id));
+        // `followAndSettle` re-reads the run from cursor 0, so the queued
+        // run's own `run.queued` and start events replay into the live state
+        // under the same run id — the reducer and the run-scoped gate above
+        // both recognise them as the run being followed — and the transcript
+        // picks the turn up where the queue put it. When that run ends, the
+        // settle inside `followAndSettle` runs this same hand-off again: the
+        // queue drains run after run, one follow at a time, and an
+        // interrupted wire is re-adopted rather than followed twice.
+        await followAndSettle(target, queuedNext.id, true);
+      }
+    },
+    [buildReplays, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshPanel, refreshReviewer, refreshSessionLists, report, resetRun],
+  );
+  settleRef.current = settle;
 
   /** Saving a card does not send the prompt again. The server owns continuation;
    * this client only reads its run and follows it, once the previous wire ends. */
@@ -1526,10 +2413,19 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         setDetail(fresh);
         commitReplays(target, batch);
         resetRun();
-        const live = runs.filter(entry => isActiveRun(entry.status)).at(-1);
+        // A queued run is not followed here — it is not live yet, and the
+        // queue is what the composer draws for it until the scheduler takes it.
+        commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+        commitRunRecords(runs);
+        releaseDeliveredBubbles(runs, fresh.messages);
+        const live = runs.filter(entry => entry.status === "running" || entry.status === "blocked").at(-1);
         if (live && !followedConfigurationRuns.current.has(live.id)) {
           followedConfigurationRuns.current.add(live.id);
-          void follow(target, live.id, true, retry).then(outcome => {
+          // `followAndSettle`: a run watched from a configuration card ends
+          // like any other — the settle after it lands the turn's transcript
+          // and hands the queue its next slot instead of leaving both to a
+          // card that may have long been dismissed.
+          void followAndSettle(target, live.id, true, retry, { stale: () => epoch !== configurationRefreshEpoch.current }).then(outcome => {
             if (target !== sessionRef.current || view !== viewEpoch.current || sent !== sendEpoch.current) return;
             // Deduplicate completed runs, not broken subscriptions. EOF without
             // a terminal event is also a disconnect, even if fetch succeeded.
@@ -1556,7 +2452,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         scheduleRetry();
       }
     })();
-  }, [buildReplays, client, commitReplays, follow, refreshModels, refreshPanel, refreshSessionLists, report, resetRun]);
+  }, [buildReplays, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshModels, refreshPanel, refreshSessionLists, report, resetRun]);
 
   useEffect(() => {
     const pending = pendingConfigurationRefresh.current;
@@ -1565,23 +2461,39 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   // ── sending ──────────────────────────────────────────────────────────────
   const send = useCallback(
-    async (content: string) => {
+    async (content: string, clientOrigin?: ClientTurnOrigin) => {
       const text = content.trim();
-      if (text === "" || runningRef.current) return;
-      // Any settle still reading belongs to the turn before this message; it
-      // must not write its snapshot — or clear this pending message — over it.
-      sendEpoch.current += 1;
-      clearTimeout(configurationRetryTimer.current);
-      configurationRetryTimer.current = undefined;
-      pendingConfigurationRefresh.current = undefined;
-      configurationRefreshEpoch.current += 1;
-      // Shown from the press, before the Session exists: the composer clears
-      // its box on submit, and a message that disappears for the length of a
-      // create request reads as a press that was dropped.
-      setPendingMessage({ content: text });
-      const session = await ensureSession();
+      if (text === "") return;
+      // A run in flight does not swallow this message: the server queues it
+      // behind the active run and executes it when the turn ends. The queue
+      // branch sends the same request but owns none of the live-run state —
+      // no pending echo (the question is not in the transcript until the
+      // queued run executes and the server persists it), no running flag, no
+      // stream abort ownership.
+      const queuedBehindActiveRun = runningRef.current;
+      if (!queuedBehindActiveRun) {
+        // Any settle still reading belongs to the turn before this message; it
+        // must not write its snapshot — or clear this pending message — over it.
+        sendEpoch.current += 1;
+        clearTimeout(configurationRetryTimer.current);
+        configurationRetryTimer.current = undefined;
+        pendingConfigurationRefresh.current = undefined;
+        configurationRefreshEpoch.current += 1;
+        // Shown from the press, before the Session exists: the composer clears
+        // its box on submit, and a message that disappears for the length of a
+        // create request reads as a press that was dropped. A client-sent turn
+        // carries the note the server will store it with, so the live echo is
+        // already drawn as the client's own rather than as the reader's.
+        setPendingMessage(clientOrigin === undefined
+          ? { content: text }
+          : { content: text, kind: "auto_continue_notice" });
+      }
+      // A Session created for this message starts empty: the sentence is on its
+      // way to the transcript, so carrying it as the new Session's draft would
+      // put the message back in the composer when the page changes.
+      const session = await ensureSession(false);
       if (session === undefined) {
-        setPendingMessage(undefined);
+        if (!queuedBehindActiveRun) setPendingMessage(undefined);
         return;
       }
       // Creating the Session takes a request, and the view can move on while
@@ -1589,21 +2501,36 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // sending it into a different one — or drawing its run there — would be
       // a write the user did not ask for.
       if (sessionRef.current !== session) {
-        setPendingMessage(undefined);
+        if (!queuedBehindActiveRun) setPendingMessage(undefined);
         return;
       }
-      resetRun();
-      // The tray was what this message carried. The files it managed to send
-      // are in the session's workspace now, and the card has done its job; a
-      // failed one stays, because the only way to put it right is to retry it
-      // and a card that vanished would take that away.
-      commitAttachments((current) => current.filter((item) => item.status !== "uploaded"));
-      runningRef.current = true;
-      setRunning(true);
+      // Automatic turns leave the composer's pending files for the next user message.
+      const sentAttachments = clientOrigin !== undefined ? [] : attachmentsRef.current.flatMap((card) => card.status === "uploaded" && card.path
+        ? [{ cardId: card.id, reference: { id: card.path, kind: "workspace_file" as const, label: card.name } }]
+        : []);
+      if (sentAttachments.length) {
+        const sentIds = new Set(sentAttachments.map(({ cardId }) => cardId));
+        commitAttachments((current) => current.filter((card) => !sentIds.has(card.id)));
+      }
+      if (!queuedBehindActiveRun) {
+        resetRun();
+        runningRef.current = true;
+        setRunning(true);
+      }
       const controller = new AbortController();
-      abortRef.current = controller;
+      if (!queuedBehindActiveRun) abortRef.current = controller;
+      // The queue-branch wire registers here so leaving the view can cut it:
+      // the server holds it open to the run's terminal state, and without an
+      // owner it would outlive the Session switch that forgot it. The run
+      // itself is not cancelled — the backend keeps queued work past a
+      // client disconnect — so this only reclaims the connection.
+      if (queuedBehindActiveRun) queueWiresRef.current.add(controller);
       try {
-        await streamMessage(client, session, { content: text }, applyEvent(session), controller.signal, {
+        await streamMessage(client, session, {
+          content: text,
+          ...(clientOrigin === undefined ? {} : { clientOrigin }),
+          ...(sentAttachments.length ? { references: sentAttachments.map(({ reference }) => reference) } : {}),
+        }, applyEvent(session, queuedBehindActiveRun), controller.signal, {
           // One low-key notice for the whole stream, and only when something
           // was actually missing: the run went on, so this is not an error.
           onSkippedFrames: (count) => toast(TEXT.conversation.malformedFrames(count), "info"),
@@ -1617,6 +2544,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         }
       } finally {
         if (abortRef.current === controller) abortRef.current = undefined;
+        if (queuedBehindActiveRun) {
+          queueWiresRef.current.delete(controller);
+          // The queued run is recorded now — either the `run.queued` snapshot
+          // arrived and `applyEvent` put it in the queue, or the request
+          // failed and `report` has said so. The server keeps a queued run
+          // that lost its wire, so a read of the run list is the honest way
+          // to bring the queue back in step either way.
+          if (sessionRef.current === session) await settleQueued(session);
+          return;
+        }
         // A send that was left mid-flight has already had its view cleared by
         // `clearSession`; settling it now would write the old Session's
         // transcript over the one the user has since opened.
@@ -1628,7 +2565,26 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         }
       }
     },
-    [applyEvent, client, commitAttachments, ensureSession, onAuthRejected, report, resetRun, settle, toast, updateRun],
+    [applyEvent, client, commitAttachments, ensureSession, onAuthRejected, report, resetRun, settle, settleQueued, toast, updateRun],
+  );
+
+  /** Put a recalled queue sentence back the way it came — behind the live
+   *  run. The answer and the send are decided in one synchronous read of the
+   *  same ref the send itself checks, so the window cannot close between
+   *  them (F36). `false` means no live run is left — the sentence may not be
+   *  sent then (a send with no live run is an execution the reader never
+   *  asked for), and the caller owns the sentence still. The send itself is
+   *  not awaited: its wire is held open by the server until the queued run
+   *  reaches a terminal state, so the answer it carries (where the sentence
+   *  went) is reported the moment the entry is taken, not when the wire
+   *  ends. */
+  const recallQueuedMessage = useCallback(
+    (content: string): boolean => {
+      if (!runningRef.current) return false;
+      void send(content);
+      return true;
+    },
+    [send],
   );
 
   /**
@@ -1662,11 +2618,21 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const stop = useCallback(async () => {
     const target = sessionRef.current;
     if (!target) return;
+    const view = viewEpoch.current;
+    const epoch = sendEpoch.current;
     try {
       const result = await cancelCurrentRun(client, target);
       // Nothing was running any more, so no terminal event is coming and the
       // stream will simply not close the turn for us.
-      if (!result.cancelled) await settle(target);
+      if (!result.cancelled && sessionRef.current === target
+        && viewEpoch.current === view && sendEpoch.current === epoch) {
+        const wire = abortRef.current;
+        wire?.abort();
+        if (abortRef.current === wire) abortRef.current = undefined;
+        runningRef.current = false;
+        setRunning(false);
+        await settle(target);
+      }
     } catch (reason) {
       report(reason);
     }
@@ -1681,6 +2647,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     configurationRefreshEpoch.current += 1;
     abortRef.current?.abort();
     abortRef.current = undefined;
+    // The queue-branch wires the Session being left holds: cutting them
+    // reclaims the connections (each is held to its run's terminal state by
+    // the server's contract) without touching the runs — a queued run
+    // survives a disconnect, and the re-open rebuilds the queue from the
+    // listing rather than the lost wire.
+    for (const controller of queueWiresRef.current) controller.abort();
+    queueWiresRef.current.clear();
     // The stream whose wire was just cut will not clear these itself — it
     // only writes while its own Session is still the open one — so leaving a
     // run stops the composer here, and the next Session starts from idle.
@@ -1688,6 +2661,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     setRunning(false);
     setDetail(undefined);
     setPendingMessage(undefined);
+    // Leaving a Session takes its pressed-row echoes too: they stand for
+    // messages that only exist as drawings here, and none of them belongs to
+    // whatever opens next.
+    commitPendingDeliveries(() => []);
     // Any batch still being read belongs to the session being left behind. What
     // it rebuilt stays in `replaysBySession`, so coming back needs no re-read.
     replayEpoch.current += 1;
@@ -1704,15 +2681,27 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // that Session's group — the others keep their rows without a re-read.
     publishArtifacts();
     setPanelFiles([]);
+    // The executions belong to the session being left as well.
+    setExecutionRuns([]);
     // Reviews and the queue belong to the Session being left; its checkpoints
     // are in its own transcript, so nothing here can be drawn for the next one.
     setReviews([]);
     setReviewerTasks([]);
     setReviewerSettings(undefined);
+    // The queued-run list is per-session state too: leaving it behind would
+    // paint the next Session with runs it never held and point cancels at the
+    // wrong session. The same funnel as every other queue write, so the ref
+    // and the state cannot drift.
+    commitQueuedRuns(() => []);
+    // The run listing is per-session state for the same reason, and it is what
+    // the transcript joins to its messages: a listing left behind would place
+    // the next Session's sentences against answers it never held.
+    commitRunRecords([]);
     // Attachments belong to the Session that received them; the next one has
     // its own workspace, and a card for a file that is not in it would be a
     // receipt for something the user cannot find.
     commitAttachments(() => []);
+    setUploading(false);
     // The listing belonged to the Session being left, so the next one starts
     // with nothing to compare against rather than reading its documents as
     // rewritten because the paths happen to collide.
@@ -1723,17 +2712,20 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     panelRefresh.current?.cancel();
     panelRefreshTarget.current = undefined;
     resetRun();
-  }, [commitAttachments, publishArtifacts, resetRun]);
+  }, [commitAttachments, commitQueuedRuns, commitRunRecords, publishArtifacts, resetRun]);
 
   /** Clear the view back to an empty draft, writing nothing. Used by 新增会话
    *  before it creates, and by a deletion that removed the open Session (there
    *  is nothing to show, and making a replacement session is not this app's
    *  call — the next message will, if the user writes one). */
-  const startDraft = useCallback(() => {
+  /** Leave the open Session and show a draft, without moving the draft epoch.
+   *  The project picker enters the draft page it was already on; the epoch is
+   *  what names *that page*, so moving it would unmount the composer and take
+   *  the sentence with it. */
+  const resetToDraft = useCallback(() => {
     viewEpoch.current += 1;
     clearSession();
     setSessionId(undefined);
-    setDraftEpoch((epoch) => epoch + 1);
     sessionRef.current = undefined;
     draftModelOverride.current = undefined;
     modelSelectionEpoch.current += 1;
@@ -1744,6 +2736,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     setLoadingSession(false);
   }, [clearSession, refreshModels]);
 
+  const startDraft = useCallback(() => {
+    // The page being left is a draft the reader is abandoning — 新增会话 asks
+    // for a new one. Its saved sentence goes with it; a Session's draft is kept
+    // under that Session id and is not this key.
+    removeDraft(draftKey());
+    resetToDraft();
+    draftEpochRef.current += 1;
+    setDraftEpoch(draftEpochRef.current);
+  }, [resetToDraft]);
+
   /**
    * The welcome page's project picker: point the *next* conversation
    * somewhere, without writing a Session.
@@ -1751,24 +2753,63 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    * Unlike 新建会话 this deliberately creates nothing. The picker is offered
    * on a page that may already hold a Session — 新增会话 creates one and lands
    * on an empty transcript — and choosing a Project there is a correction of
-   * where the message is going, not a second Session. So the draft starts
-   * over and the first send creates the Session in the chosen Project.
+   * where the message is going, not a second Session. A page with no Session
+   * therefore stays exactly where it is; a page holding one is left behind,
+   * and its sentence moves to the draft page now entered. Either way the first
+   * send creates the Session in the chosen Project.
    */
   const selectProject = useCallback(
     (projectId?: string) => {
       const target = projectId ?? inboxRef.current?.id;
-      if (target === undefined || target === projectRef.current) return;
+      if (target === undefined) return;
+      // A choice is remembered even when it names the Project already in effect:
+      // 无项目 is a real answer, not the absence of one (#2267).
+      writeRememberedProject(modelStorage(), target);
+      if (target === projectRef.current) return;
+      // An external Project whose folder moved is reported when it is opened,
+      // with the fix named: the row's menu offers 重新指定文件夹. Sending still
+      // asks the server, so this check is advisory, never the only guard.
+      const selected = projects.find((project) => project.id === target);
+      if (selected?.workspaceKind === "external" && selected.externalRoot) {
+        void getProjectWorkspace(client, selected.id).then((status) => {
+          if (status.workspaceKind === "external" && (!status.exists || !status.writable)) {
+            toast(TEXT.projectFolders.missing(selected.name));
+          }
+        }).catch(() => { /* the server reports the real refusal when the user sends */ });
+      }
       // Refs before state, for the same reason as `newSession`: the next send
       // reads `projectRef`, and state would only land on the next render.
       projectRef.current = target;
       setActiveProjectId(target);
-      // Whatever was on screen was started in the Project the user just left.
-      // Leaving it behind empty is the cost of a Session this app creates at
-      // click time; sending into it would be the wrong Project, and moving the
-      // conversation is not something this release does.
-      startDraft();
+
+      // A draft is already the next conversation's blank page. Pointing it at
+      // another Project is all this gesture was asked to do; resetting the page
+      // would remount the composer and take the reader's sentence with it.
+      if (sessionRef.current === undefined) {
+        // A Session an earlier click is still creating belongs to the Project
+        // just left; it must not land as the open one after this switch.
+        if (sessionCreation.current !== undefined) {
+          viewEpoch.current += 1;
+          commitAttachments(() => []);
+          setUploading(false);
+        }
+        // The page stays, but the Project's defaults (model, approval mode)
+        // are what the next Session inherits, so they have to be read again.
+        // Bumping the epoch discards a catalog read still in flight for the
+        // Project just left, which would otherwise land as the newer answer.
+        modelSelectionEpoch.current += 1;
+        void refreshModels();
+        return;
+      }
+
+      // An open Session was started in the Project the user just left. Keeping
+      // it open would send the next message into the wrong Project, and moving
+      // the conversation is not something this release does. The draft page is
+      // re-entered, and the sentence it was holding moves with it.
+      moveDraft(sessionRef.current, draftKey());
+      resetToDraft();
     },
-    [startDraft],
+    [client, projects, commitAttachments, refreshModels, resetToDraft, toast],
   );
 
   const openSession = useCallback(
@@ -1779,12 +2820,19 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (projectId !== undefined) {
         projectRef.current = projectId;
         setActiveProjectId(projectId);
+        // The row names the Project before the Session read answers, so it is a
+        // real adoption and the next start may begin there.
+        writeRememberedProject(modelStorage(), projectId);
       }
       if (id === sessionRef.current) return;
+      // Leaving a draft page for a Session: that page is not in the column and
+      // no gesture returns to it, so its saved sentence goes with it.
+      if (sessionRef.current === undefined) removeDraft(draftKey());
       viewEpoch.current += 1;
       clearSession();
       setSessionId(id);
       sessionRef.current = id;
+      readExecutionRuns(id);
       // A Session this window has already shown paints at once; the read below
       // replaces it as soon as the server answers. The cached copy is only a
       // head start, never the last word — `settle` writes back a coarse one.
@@ -1798,6 +2846,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // reloads documents whose file actually moved.
         panelListing.current = { files: cachedFiles, sessionId: id };
         setPanelFiles(cachedFiles);
+        setMediaListings((current) => (current[id] === cachedFiles ? current : { ...current, [id]: cachedFiles }));
       }
       setLoadingSession(true);
       try {
@@ -1818,10 +2867,18 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (sessionRef.current !== id) return;
         rememberBounded(detailsBySession.current, id, fresh);
         setDetail(fresh);
+        // Search may discover a Session created after the sidebar's last read.
+        // Reconcile membership from the server, rather than relying on a run
+        // event (an empty Session has none). Starting a new ticket also prevents
+        // an older in-flight listing from replacing the refreshed sidebar.
+        void refreshSessionLists();
         // The listing the row came from is not proof: the Session's own record
         // is what says which Project it is in.
         projectRef.current = fresh.projectId;
         setActiveProjectId(fresh.projectId);
+        // The Session's own record is what says which Project it is in; a Session
+        // outside every Project stores the inbox id, the explicit 无项目 answer.
+        writeRememberedProject(modelStorage(), fresh.projectId);
         draftModelOverride.current = undefined;
         setSelectedModelId(fresh.modelId);
         setReviewerSettings(reviewer);
@@ -1832,14 +2889,27 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // Replaying a run is the only way its thinking block comes back — the
         // persisted transcript has no thinking field at all — so every finished
         // run is rebuilt, and the one still going (if any) streams into `run`.
-        // Both start together: `follow` does not return until the run it is
+        // Both start together: the follow does not return until the run it is
         // watching ends, and awaiting it first would hold the whole transcript
         // back for as long as that run takes. A session may be left mid-run —
         // the run keeps going on the server, and coming back to it resumes the
         // follow below.
-        const live = runs.filter((entry) => isActiveRun(entry.status)).at(-1);
+        // A queued run is not that run: it has no events to follow, and
+        // treating its wait as a live turn would put the composer into 停止
+        // for a run that has not begun. The queue is drawn from the listing
+        // instead, and the run is followed when the active one ends and the
+        // scheduler takes the slot — the settle inside `followAndSettle` is
+        // what hands it the slot from a re-open, the same way a send's own
+        // settle does for the run it started.
+        commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+        // The whole listing, in the same read the transcript came from: this is
+        // the case P2 is about — a Session opened cold has no optimistic bubble
+        // to say where a delivered sentence belongs, so the records are what
+        // puts it under the answer that read it.
+        commitRunRecords(runs);
+        const live = runs.filter((entry) => entry.status === "running" || entry.status === "blocked").at(-1);
         const rebuilt = buildReplays(id, runs).then((batch) => commitReplays(id, batch));
-        if (live !== undefined) await follow(id, live.id, true);
+        if (live !== undefined) await followAndSettle(id, live.id, true);
         await rebuilt;
       } catch (reason) {
         // A failure for a Session the user has already left is not theirs to
@@ -1849,7 +2919,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         report(reason);
       }
     },
-    [buildReplays, clearSession, client, commitReplays, follow, refreshPanel, refreshReviewer, report],
+    [buildReplays, clearSession, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshPanel, refreshReviewer, refreshSessionLists, report],
   );
 
   /**
@@ -1868,11 +2938,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    */
   const newSession = useCallback(
     (projectId?: string) => {
-      const target = projectId ?? inboxRef.current?.id;
+      const target = projectId ?? projectRef.current ?? inboxRef.current?.id;
       if (target === undefined) {
         toast(TEXT.errors.sessionCreate);
         return;
       }
+      writeRememberedProject(modelStorage(), target);
       // A creation already in flight for the same Project — a double click, or
       // a send that had to make the session first — will open its session when
       // it lands. Starting a draft now would only make that creation's epoch
@@ -1900,9 +2971,69 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       projectRef.current = target;
       setActiveProjectId(target);
       startDraft();
-      void createOpenSession();
+      // 新增会话 is an explicit request for a clean page: the draft the reader
+      // was on does not move to the Session this creates.
+      void createOpenSession(false);
     },
     [createOpenSession, openSession, startDraft, toast],
+  );
+
+  /**
+   * External Project folders. The renderer can only ask the shell for a folder
+   * it picked itself; the server validates it and owns the workspace decision.
+   */
+  const reassignProjectFolder = useCallback(
+    async (project: Project) => {
+      const bridge = projectFolderBridge();
+      if (!bridge) {
+        toast(TEXT.projectFolders.noShell);
+        return;
+      }
+      const picked = await bridge.pick();
+      if (!picked) return;
+      try {
+        const updated = await updateProjectWorkspace(client, project.id, picked.path);
+        setProjects((current) => current.map((item) => (item.id === project.id ? updated : item)));
+        toast(TEXT.projectFolders.reassigned(project.name), "info");
+      } catch (reason) {
+        report(reason);
+      }
+    },
+    [client, report, toast],
+  );
+
+  const projectWorkspaceStatus = useCallback(
+    async (project: Project) => {
+      try {
+        return await getProjectWorkspace(client, project.id);
+      } catch {
+        return undefined;
+      }
+    },
+    [client],
+  );
+
+  const openProjectFolder = useCallback(
+    async (project: Project) => {
+      const bridge = projectFolderBridge();
+      if (!bridge) {
+        toast(TEXT.projectFolders.noShell);
+        return;
+      }
+      if (!project.externalRoot) {
+        toast(TEXT.projectFolders.noFolder(project.name));
+        return;
+      }
+      const opened = await bridge.open(project.externalRoot);
+      if (opened.ok) return;
+      if (opened.reason === "missing" || opened.reason === "not-authorized") {
+        toast(opened.reason === "missing" ? TEXT.projectFolders.missing(project.name) : TEXT.projectFolders.notAuthorized);
+        await reassignProjectFolder(project);
+        return;
+      }
+      toast(opened.message ?? TEXT.projectFolders.unopenable);
+    },
+    [reassignProjectFolder, toast],
   );
 
   /**
@@ -1911,9 +3042,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    * carrying an untitled Session nobody asked for.
    */
   const createProjectAndOpen = useCallback(
-    async (name: string) => {
+    async (name: string, externalRoot?: string) => {
       try {
-        const created = await createProjectRequest(client, name);
+        const created = await createProjectRequest(client, name, externalRoot);
         // The service creates a project's first conversation with its own default; a
         // new conversation inherits the remembered mode here too, or this supported
         // path would be the one place the rule does not hold.
@@ -1990,8 +3121,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (mode: ApprovalMode) => {
       const target = sessionRef.current;
       if (!target) return;
+      const view = viewEpoch.current;
       try {
         const updated = await updateSession(client, target, { approvalMode: mode });
+        if (sessionRef.current !== target || viewEpoch.current !== view) return;
         setDetail((current) => {
           if (!current) return current;
           const next = { ...current, approvalMode: updated.approvalMode };
@@ -2018,6 +3151,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (patch: Partial<SessionReviewerSpecialistSettings>) => {
       const target = sessionRef.current;
       if (!target) return;
+      const view = viewEpoch.current;
       const previous = reviewerSettingsRef.current;
       const next: SessionReviewerSpecialistSettings = {
         automaticReviewEnabled: patch.automaticReviewEnabled ?? previous?.automaticReviewEnabled ?? true,
@@ -2025,9 +3159,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       };
       setReviewerSettings(next);
       try {
-        setReviewerSettings(await updateSessionReviewerSettings(client, target, next));
+        const updated = await updateSessionReviewerSettings(client, target, next);
+        if (sessionRef.current === target && viewEpoch.current === view) setReviewerSettings(updated);
       } catch (reason) {
-        if (sessionRef.current === target) setReviewerSettings(previous);
+        if (sessionRef.current === target && viewEpoch.current === view) setReviewerSettings(previous);
         report(reason);
       }
     },
@@ -2221,8 +3356,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (specialistId?: string) => {
       const target = sessionRef.current;
       if (!target) return;
+      const view = viewEpoch.current;
       try {
         const updated = await updateSession(client, target, { specialistId: specialistId ?? null });
+        if (sessionRef.current !== target || viewEpoch.current !== view) return;
         setDetail((current) => {
           if (!current) return current;
           const next = { ...current, specialistId: updated.specialistId };
@@ -2296,7 +3433,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   }, [publishArtifacts]);
 
   const mutate = useCallback(
-    async (options: { after?: () => void; dropIfCurrent?: boolean; forgetArtifacts?: boolean; id: string; operation: () => Promise<unknown> }) => {
+    async (options: { after?: () => void; dropIfCurrent?: boolean; forgetArtifacts?: boolean; forgetDraft?: boolean; id: string; operation: () => Promise<unknown> }) => {
       try {
         await options.operation();
       } catch (reason) {
@@ -2307,6 +3444,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         forgetSessionArtifacts(options.id);
         membershipRef.current?.delete(options.id);
       }
+      // The Session no longer exists; its saved sentence must not outlive it.
+      if (options.forgetDraft) removeDraft(options.id);
       if (options.dropIfCurrent && sessionRef.current === options.id) startDraft();
       await refreshSessionLists();
       // After the refresh, never before: the settings page redraws the listing
@@ -2364,12 +3503,135 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   );
 
   const openFile = useCallback(
-    (file: WorkspaceFile) =>
+    (file: Pick<WorkspaceFile, "path">) =>
       openPreview(
         { label: fileName(file.path), path: file.path, source: "file" },
         (target) => readWorkspaceFile(client, target, file.path),
       ),
     [client, openPreview],
+  );
+
+  /** Open a file in the workspace of the Session a document belongs to, which
+   *  is not necessarily the Session open beside the panel. */
+  const openFileIn = useCallback(
+    (session: string, file: Pick<WorkspaceFile, "path">) =>
+      session === sessionRef.current
+        // The open Session's own files keep their existing tab identity.
+        ? openFile(file)
+        : openPreview(
+          { label: fileName(file.path), path: file.path, sessionId: session, source: "file" },
+          (target) => readWorkspaceFile(client, target, file.path),
+        ),
+    [client, openFile, openPreview],
+  );
+
+  /** The latest file opener, for the media objects that outlive the render
+   *  that made them. */
+  const openFileRef = useRef(openFileIn);
+  openFileRef.current = openFileIn;
+
+  /**
+   * The media each Session's previews read their images from, keyed by Session.
+   *
+   * The listing belongs to the Session that wrote the document, not the one in
+   * the conversation column: the artifact list reaches every Session's output.
+   * A media object keeps its identity until one of its files' fingerprints
+   * changes, so a panel refresh or a tab change does not make `WorkspaceImage`
+   * read the same bytes again and flash its loading state. `undefined` while
+   * the listing has not been read, so the renderer keeps its alt text instead
+   * of claiming a file is missing.
+   */
+  const workspaceMediaBySession = useMemo(() => {
+    const bySession = new Map<string, WorkspaceMedia>();
+    for (const [session, files] of Object.entries(mediaListings)) {
+      const fingerprints = new Map<string, string>();
+      const parts: string[] = [];
+      for (const file of files) {
+        const fingerprint = workspaceFileFingerprint(file);
+        fingerprints.set(file.path, fingerprint);
+        parts.push(`${file.path}\u0000${fingerprint}`);
+      }
+      const fingerprint = parts.join("\u0001");
+      const cached = mediaCache.current.get(session);
+      if (cached !== undefined && cached.client === client && cached.fingerprint === fingerprint) {
+        bySession.set(session, cached.media);
+        continue;
+      }
+      // A new client may carry a new bearer token. Its reads must not be served
+      // from the old client's cache, even when the listing is unchanged.
+      const clientChanged = cached !== undefined && cached.client !== client;
+      let reads = mediaReads.current.get(session);
+      if (reads === undefined || clientChanged) {
+        reads = { bytes: 0, reads: new Map(), sizes: new Map() };
+        mediaReads.current.set(session, reads);
+      }
+      const cache = reads;
+      const media: WorkspaceMedia = {
+        has: (path) => fingerprints.has(path),
+        open: (path) => { void openFileRef.current(session, { path }); },
+        read: (path) => {
+          const key = `${path}\u0000${fingerprints.get(path) ?? ""}`;
+          const hit = cache.reads.get(key);
+          if (hit !== undefined) {
+            // Touch: a read still in use is the last to be dropped.
+            cache.reads.delete(key);
+            cache.reads.set(key, hit);
+            return hit;
+          }
+          const read = readWorkspaceFile(client, session, path, MAX_WORKSPACE_IMAGE_BYTES);
+          cache.reads.set(key, read);
+          void read.then(
+            (document) => settleWorkspaceRead(cache, key, read, document.bytes.byteLength),
+            () => settleWorkspaceRead(cache, key, read, undefined),
+          );
+          return read;
+        },
+      };
+      mediaCache.current.set(session, { client, fingerprint, media });
+      bySession.set(session, media);
+    }
+    return bySession;
+  }, [client, mediaListings]);
+
+  const workspaceMediaFor = useCallback((target?: string): WorkspaceMedia | undefined => {
+    const session = target ?? sessionId;
+    return session === undefined ? undefined : workspaceMediaBySession.get(session);
+  }, [sessionId, workspaceMediaBySession]);
+
+  /**
+   * Open what one run did to a file: its lines before the run's first write
+   * against its lines after the last.
+   *
+   * The tab is placed and read the way a document is, but the answer is a
+   * comparison rather than bytes, so `openPreview`'s read does not fit. The
+   * tab is keyed by the path and its diff marker, which keeps it apart from the
+   * file's own tab: asking for the file after the comparison opens the file.
+   */
+  const openFileDiff = useCallback(
+    async (runId: string, file: Pick<WorkspaceFile, "path">) => {
+      const target = sessionRef.current;
+      if (!target) return;
+      const placed = placeDocument(tabs.tabs, tabs.activeTabId, {
+        diff: true,
+        label: `${TEXT.turnFiles.diffTab} · ${fileName(file.path)}`,
+        path: file.path,
+        runId,
+        source: "file",
+      });
+      if (placed.reused) {
+        setTabs(placed);
+        return;
+      }
+      const openedId = placed.activeTabId;
+      setTabs(placed);
+      try {
+        const diff = await readRunFileDiff(client, target, runId, file.path);
+        settleTab(openedId, { diff, loading: false });
+      } catch (reason) {
+        settleTab(openedId, { error: errorMessage(reason), loading: false });
+      }
+    },
+    [client, settleTab, tabs.activeTabId, tabs.tabs],
   );
 
   // A row is an artifact, not a version: it opens on the version it shows (the
@@ -2397,21 +3659,28 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   /**
    * Finish an artifact search hit: the panel lists a Session's artifacts after
-   * `openSession` reads it, so the document opens when its output turns up.
+   * `readSessionArtifacts` reads the Session the hit names, so the document
+   * opens when its output turns up. The reader stays where they were — a hit
+   * in another Session is read beside the open conversation, not by switching
+   * to it.
    *
-   * The wait is dropped as soon as the reader is on another Session — opening a
-   * document they have already left would put it over the wrong conversation.
+   * The wait is dropped as soon as the reader leaves the Session they clicked
+   * from — opening a document they have already left would put it over the
+   * wrong conversation. The hit's own Session is not the gate: that is the
+   * Session whose list is still arriving.
    */
   useEffect(() => {
     const pending = pendingArtifact.current;
     if (pending === undefined) return;
-    if (sessionId !== pending.sessionId) {
+    if (sessionId !== pendingArtifactSession.current) {
       pendingArtifact.current = undefined;
+      pendingArtifactSession.current = undefined;
       return;
     }
     const hit = pendingArtifactHit(outputs, pending);
     if (hit === undefined) return;
     pendingArtifact.current = undefined;
+    pendingArtifactSession.current = undefined;
     void openArtifact(hit);
   }, [artifactTicket, openArtifact, outputs, sessionId]);
 
@@ -2504,10 +3773,29 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         const inbox = await ensureInbox(client);
         inboxRef.current = inbox;
         setInboxProject(inbox);
-        setProjects(await listProjects(client));
-        setActiveProjectId((current) => current ?? inbox.id);
-        projectRef.current = projectRef.current ?? inbox.id;
+        const listedProjects = await listProjects(client);
+        setProjects(listedProjects);
+        // A restart begins where the last conversation was. The remembered id is
+        // only a candidate: a Project the list no longer holds (deleted, or a data
+        // directory replaced under the same storage) falls back to the inbox, and
+        // the dead value is dropped so it cannot fail the next start too.
+        const remembered = readRememberedProject(modelStorage());
+        const startProject = resolveRememberedProject(remembered, listedProjects, inbox.id);
+        setActiveProjectId((current) => current ?? startProject);
+        projectRef.current = projectRef.current ?? startProject;
+        if (remembered !== undefined && remembered !== startProject) {
+          writeRememberedProject(modelStorage(), undefined);
+        }
         const listed = await refreshSessionLists();
+        // An explicit 无项目 is a manual choice, so a Project Session must not
+        // pull the landing page (and the stored value) back into its Project on
+        // the next start. Resuming an inbox Session still works, and a real
+        // remembered Project or an absent key keeps the normal resume. A pick
+        // made while this boot was in flight wins over the stored value too.
+        const resumeInboxOnly = remembered === inbox.id && projectRef.current === inbox.id;
+        const resumable = resumeInboxOnly && listed !== undefined
+          ? listed.filter((session) => session.projectId === inbox.id)
+          : listed;
         // The sidebar now shows Sessions while the composer is still a draft
         // with none behind it. Sending from there would create a second
         // Session beside the one on screen, so the listing opens the most
@@ -2519,8 +3807,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           adoptProject: (projectId) => {
             setActiveProjectId(projectId);
             projectRef.current = projectId;
+            // The resumed conversation is where the user last was, so the next
+            // start may begin in its Project even when no Session is resumed then.
+            writeRememberedProject(modelStorage(), projectId);
           },
-          listed,
+          listed: resumable,
           open: sessionRef.current,
           opened: resumed,
           openSession: (id) => void openSession(id),
@@ -2572,6 +3863,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       followedConfigurationRuns.current.clear();
       configurationRefreshEpoch.current += 1;
       abortRef.current?.abort();
+      // The queue-branch wires go with the window: the server would hold each
+      // one open until its run ended, long past the mount that opened it.
+      for (const controller of queueWiresRef.current) controller.abort();
+      queueWiresRef.current.clear();
     },
     [client],
   );
@@ -2623,11 +3918,15 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       ? TEXT.sidebar.recent
       : activeProject.name;
 
-  /** Open what a result names: a Session, a Project, or an artifact's Session —
-   *  and, for an artifact, the document itself once the panel lists it. */
+  /** Open what a result names: a Session, a Project, or an artifact — and, for
+   *  an artifact, the document itself once its Session's list arrives. */
   const openSearchResult = useCallback((result: WorkbenchSearchResult) => {
     setSearchQuery("");
     setSearchResults(undefined);
+    // A new hit supersedes a wait the previous one left behind: the reader is
+    // asking for this document, not the one they clicked before.
+    pendingArtifact.current = undefined;
+    pendingArtifactSession.current = undefined;
     if (result.kind === "project") {
       // `result.id` is `project:<id>`; the Project actions take the bare id the
       // rest of the API uses, which is why the hit carries `projectId`.
@@ -2637,33 +3936,51 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     if (result.sessionId === undefined) return;
     if (result.kind === "artifact") {
       // The id has to be the bare one — the route composes `artifact:<id>`, and
-      // `pendingArtifactHit` compares it with `output.artifact.id`. A hit for the
-      // Session already open has its outputs in hand, so it opens at once; any
-      // other is held until the read `openSession` starts lists them — which is
-      // why that read is started below, not assumed.
+      // `pendingArtifactHit` compares it with `output.artifact.id`. A hit whose
+      // output is already listed opens at once; any other waits for the read
+      // below. That read is the hit Session's artifact list, not `openSession`:
+      // the panel already lists every Session's output, so the hit opens
+      // beside the conversation the reader is in rather than switching to it.
       const plan = artifactHitPlan(outputs, { id: result.id, sessionId: result.sessionId }, sessionId);
       if ("open" in plan) {
         void openArtifact(plan.open);
         return;
       }
       pendingArtifact.current = plan.pending;
+      // The gate is the Session the reader clicked from: leaving it drops the
+      // wait, while the hit's own Session is only where the list comes from.
+      pendingArtifactSession.current = sessionId;
       setArtifactTicket((ticket) => ticket + 1);
-      void openSession(result.sessionId);
+      // A document already listed opens from `outputs` without another read.
+      // Anything else may be newer than a cached complete list — a background
+      // run can add it after that read — so that one read has to skip the
+      // cache instead of trusting it.
+      readSessionArtifacts(result.sessionId, {
+        fresh: pendingArtifactHit(outputs, plan.pending) === undefined,
+      });
       return;
     }
-    pendingArtifact.current = undefined;
     void openSession(result.sessionId);
-  }, [openArtifact, openSession, outputs, selectProject, sessionId]);
+  }, [openArtifact, openSession, outputs, readSessionArtifacts, selectProject, sessionId]);
 
 
   const actions: WorkspaceActions = useMemo(
     () => ({
       clearAttachments,
+      cancelQueuedRun,
+      recallQueuedMessage,
+      reorderQueue,
+      sendQueuedRunNow,
       closeTab,
       confirmAction,
       search,
+      searchMore,
+      searchMoreBusy,
       openSearchResult,
       createProject: createProjectAndOpen,
+      openProjectFolder,
+      reassignProjectFolder,
+      projectWorkspaceStatus,
       deleteProject: (project) =>
         confirmAction({
           accept: TEXT.menu.delete,
@@ -2671,7 +3988,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           // named it — unlike a Session, whose title the service may have
           // chosen from the first message.
           body: TEXT.errors.deleteProjectWarning(project.name),
-          eyebrow: TEXT.menu.delete,
+          // No chip: it said 删除 above a button that already says 删除. An empty
+          // eyebrow is the dialog's "plain decision" form.
+          eyebrow: "",
+          // #1775: one press used to take every Session, workspace and artifact
+          // with it, and nothing in the dialog asked the reader to name it.
+          requireTypedName: project.name,
           onAccept: async () => {
             try {
               await deleteProjectRequest(client, project.id);
@@ -2687,10 +4009,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
             // gone.
             // Its Sessions went with it, and under a filter the listing cannot
             // name them; the cached outputs can.
+            for (const session of sessionsByProjectRef.current[project.id] ?? []) removeDraft(session.id);
             forgetProjectArtifacts(project.id);
             if (projectRef.current === project.id) {
               projectRef.current = inboxRef.current?.id;
               setActiveProjectId(inboxRef.current?.id);
+              // The Project is gone; the next start must not look for it again.
+              writeRememberedProject(modelStorage(), inboxRef.current?.id);
               startDraft();
             }
             await refreshSessionLists();
@@ -2707,6 +4032,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           operation: async () => {
             const updated = await archiveSessionRequest(client, session.id);
             adoptSessionReply(updated);
+            // A read-only Session cannot use a draft, and the row is leaving the
+            // active column with it.
+            removeDraft(updated.id);
             // The sidebar holds active Sessions only, so archiving the open one
             // closes the conversation. The archive did that, not a filter.
             if (sessionRef.current === updated.id) startDraft();
@@ -2725,11 +4053,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           // an unnamed Session is filed under an English sentinel, and the
           // dialog asking to delete it is interface text.
           body: TEXT.errors.deleteWarning(sessionTitle(session.title)),
-          eyebrow: TEXT.menu.delete,
+          // No chip, for the same reason as the Project: the button says it.
+          eyebrow: "",
           onAccept: () =>
             mutate({
               dropIfCurrent: true,
               forgetArtifacts: true,
+              forgetDraft: true,
               id: session.id,
               operation: () => deleteSession(client, session.id),
               ...(onSettled ? { after: onSettled } : {}),
@@ -2743,7 +4073,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       newSession,
       openArtifact,
       openFile,
+      openFileDiff,
       openSession,
+      workspaceMediaFor,
       publishWorkspaceArtifact,
       renameProject: async (project, name) => {
         try {
@@ -2800,10 +4132,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       uploadFiles,
     }),
     [
+      cancelQueuedRun,
+      recallQueuedMessage,
+      reorderQueue,
+      sendQueuedRunNow,
       clearAttachments,
       closeTab,
       confirmAction,
       createProjectAndOpen,
+      openProjectFolder,
+      reassignProjectFolder,
+      projectWorkspaceStatus,
       decidePermission,
       dismissConfirm,
       dismissToast,
@@ -2812,7 +4151,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       newSession,
       openArtifact,
       openFile,
+      openFileDiff,
       openSession,
+      workspaceMediaFor,
       publishWorkspaceArtifact,
       refreshCatalog,
       refreshConfiguration,
@@ -2823,6 +4164,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       runReview,
       retryAttachment,
       retryBoot,
+      // The search handlers read their own state; without these the object
+      // the view holds keeps the closure from the render that built it, and
+      // 加载更多 returns at its first guard (F1 on #1729).
+      search,
+      searchMore,
+      searchMoreBusy,
       selectArtifactVersion,
       selectModel,
       selectPanelTab,
@@ -2848,6 +4195,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     attachments,
     connection,
     confirm,
+    hyperbot,
     defaultModelId,
     defaultApprovalMode,
     detail,
@@ -2856,11 +4204,15 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     loadingSession,
     models,
     outputs,
+    executionRuns,
     panelFiles,
+    pendingDeliveries,
     pendingMessage,
     presets,
     projects,
     providers,
+    queuedRuns,
+    runRecords,
     recent,
     replays,
     reviews,
@@ -2875,6 +4227,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     searchError,
     sessionId,
     sessionsByProject: listedByProject,
+    sessionRuns,
     tabs,
     toasts,
     uploadLimit,

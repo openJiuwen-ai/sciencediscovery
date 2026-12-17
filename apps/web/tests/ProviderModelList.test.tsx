@@ -22,7 +22,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
+import { ApiRequestError } from "../src/api.js";
 import type { SettingsApiClient } from "../src/api/settings.js";
+import { PROVIDER_CREDENTIAL_REJECTED } from "../src/auth/rejected-credential.js";
 import { LocaleProvider } from "../src/i18n/index.js";
 import {
   compactTokenCount,
@@ -934,4 +936,108 @@ test("ProviderModelSettings reconciles a mixed add success and failure", async (
   assert.match(extractText(renderer!.root.findByType("dialog")), /Added 1 of 2/);
   assert.equal(renderer!.root.findAllByProps({ "aria-label": "listed-a" }).length, 0, "the succeeded listing row now carries its profile id");
   assert.equal(renderer!.root.findByProps({ "aria-label": "listed-b" }).props.checked, true);
+});
+
+test("a rejected credits token is refreshed once and the model list retried once", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const calls: Array<{ providerId: string; refresh: boolean }> = [];
+  const client = {
+    listProviderModels: async (providerId: string, refresh = false) => {
+      calls.push({ providerId, refresh });
+      if (calls.length === 1) {
+        throw new ApiRequestError(
+          "The provider model list request failed with status 401: invalid_token",
+          502,
+          PROVIDER_CREDENTIAL_REJECTED,
+        );
+      }
+      return {
+        fetchedAt: "2026-12-04T00:00:00.000Z",
+        models: [],
+        providerId,
+        source: "remote" as const,
+      };
+    },
+  } as unknown as SettingsApiClient;
+  let recoveries = 0;
+  let renderer!: ReactTestRenderer;
+  await act(async () => {
+    renderer = create(
+      createElement(
+        LocaleProvider,
+        { initialLocale: "en" },
+        createElement(ProviderModelSettings, {
+          client,
+          models: [profile("m1", "credits-1")],
+          onError: () => undefined,
+          onModelsChange: () => undefined,
+          onNotice: () => undefined,
+          onProvidersChange: () => undefined,
+          onRejectedCredential: async () => {
+            recoveries += 1;
+            return "refreshed";
+          },
+          presets: PRESETS,
+          providers: [provider("credits-1", "华为账号积分")],
+        }),
+      ),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+  try {
+    assert.equal(recoveries, 1, "the rejected credits token was not refreshed");
+    assert.deepEqual(calls, [
+      { providerId: "credits-1", refresh: false },
+      { providerId: "credits-1", refresh: false },
+    ], "the listing was retried exactly once after the refresh");
+  } finally {
+    await act(async () => { renderer.unmount(); });
+  }
+});
+
+test("a custom provider's rejected key neither refreshes the account nor retries", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  let calls = 0;
+  const client = {
+    listProviderModels: async (providerId: string) => {
+      calls += 1;
+      throw new ApiRequestError(
+        "The provider model list request failed with status 401: invalid_token",
+        502,
+        PROVIDER_CREDENTIAL_REJECTED,
+      );
+      return { fetchedAt: "", models: [], providerId, source: "remote" as const };
+    },
+  } as unknown as SettingsApiClient;
+  let recoveries = 0;
+  let renderer!: ReactTestRenderer;
+  await act(async () => {
+    renderer = create(
+      createElement(
+        LocaleProvider,
+        { initialLocale: "en" },
+        createElement(ProviderModelSettings, {
+          client,
+          models: [],
+          onError: () => undefined,
+          onModelsChange: () => undefined,
+          onNotice: () => undefined,
+          onProvidersChange: () => undefined,
+          onRejectedCredential: async () => {
+            recoveries += 1;
+            return "refreshed";
+          },
+          presets: PRESETS,
+          providers: [provider("custom-1", "自定义网关")],
+        }),
+      ),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+  try {
+    assert.equal(recoveries, 0, "a custom provider's bad key must never rotate the account session");
+    assert.equal(calls, 1, "a non-credits failure is not retried");
+  } finally {
+    await act(async () => { renderer.unmount(); });
+  }
 });

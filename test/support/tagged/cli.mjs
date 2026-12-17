@@ -19,7 +19,7 @@ import { resolve, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { schema } from './tags.mjs';
 import { createPlan, validatePlan } from './plan.mjs';
-import { preflight } from './environment.mjs';
+import { preflightPlan } from './probes.mjs';
 import { profiles } from './profiles.mjs';
 import { discoverFiles, collect, execute } from './coordinator.mjs';
 
@@ -29,7 +29,7 @@ export function parse(args) {
   if (!['list', 'run', 'doctor', 'tags'].includes(action)) throw new Error(`Unknown action: ${action}`);
   const options = { action, paths: [], nodeImports: [] };
   const fields = { '--root': 'root', '--path': 'paths', '--select': 'selector', '--os': 'os', '--arch': 'arch',
-    '--profile': 'profile', '--plan': 'plan', '--output': 'output', '--python': 'python',
+    '--profile': 'profile', '--target-arch': 'targetArch', '--plan': 'plan', '--output': 'output', '--python': 'python',
     '--revision': 'revision', '--import': 'nodeImports' };
   const seen = new Set();
   for (let i = 0; i < rest.length; i++) {
@@ -44,11 +44,14 @@ export function parse(args) {
       seen.add(key); options[key] = value;
     }
   }
-  if (options.plan && (options.paths.length || options.selector || options.profile || options.os || options.arch)) {
+  if (options.plan && (options.paths.length || options.selector || options.profile || options.os || options.arch || options.targetArch)) {
     throw new Error('--plan cannot be combined with a new selection or target');
   }
   if (options.profile && (options.selector || options.os || options.arch)) {
     throw new Error('A fixed profile cannot be overridden; use an explicit selector/target instead');
+  }
+  if (options.targetArch && (!options.profile || !['amd64', 'arm64'].includes(options.targetArch))) {
+    throw new Error('--target-arch requires --profile and amd64 or arm64');
   }
   return options;
 }
@@ -65,16 +68,19 @@ export async function main(args = process.argv.slice(2)) {
     const profile = options.profile ? profiles[options.profile] : null;
     if (options.profile && !profile) throw new Error(`Unknown profile: ${options.profile}`);
     if (!profile && !(options.os && options.arch)) throw new Error('Specify --os and --arch; target selection never uses the host environment');
+    const arch = options.targetArch ?? (process.arch === 'arm64' ? 'arm64' : 'amd64');
+    const targets = profile ? profile.targets.filter(target => target.arch === arch) : [{ os: options.os, arch: options.arch }];
+    if (!targets.length) throw new Error(`Profile ${options.profile} has no ${arch} target`);
     const files = discoverFiles(root, options.paths);
     const catalog = collect({ root, files, outputDir, python: options.python, nodeImports: options.nodeImports });
     const revision = options.revision ?? spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout?.trim();
     plan = createPlan(catalog, { revision, selector: profile?.selector ?? options.selector,
-      targets: profile?.targets ?? [{ os: options.os, arch: options.arch }], ...(profile ? { profile: options.profile } : {}) });
+      targets, ...(profile ? { profile: options.profile } : {}) });
   }
   writeFileSync(join(outputDir, 'plan.json'), JSON.stringify(plan, null, 2) + '\n');
   if (options.action === 'list') { console.log(JSON.stringify(plan, null, 2)); return 0; }
   if (options.action === 'doctor') {
-    const result = await preflight(plan);
+    const result = await preflightPlan(plan);
     console.log(JSON.stringify(result, null, 2));
     return result.ok ? 0 : 1;
   }

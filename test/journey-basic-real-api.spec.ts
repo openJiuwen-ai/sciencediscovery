@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { expect, type Page } from '@playwright/test';
 import { requireRealEnv, requireRealStack, test } from './helpers/e2e.ts';
 import { writeCaseMetrics } from './helpers/case-measurements.ts';
-import { cleanupJourney, createProjectAndSession, openProjectSession, sendUserMessage, waitForRunTerminal } from './helpers/journeys.ts';
+import { cleanupJourney, createProjectAndSession, openProjectSession, sendUserMessage, waitForRunTerminal, withRunFailureContext } from './helpers/journeys.ts';
 import { drbApi } from './helpers/deepresearchbench.ts';
 import { collectFinalDelivery } from './helpers/real-delivery.ts';
 import { finalAnswer } from './helpers/real-delivery.mjs';
@@ -68,7 +68,7 @@ for (const [id,title] of scenarios) {
  * Credentials: E2E_API_TOKEN, E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
  * CostSideEffects: Billable model calls with no suite request/token cap; reported usage and unreported calls are recorded. Temporary records removed in finally.
  */
-  test(`L3-${id}: ${title}`, { tag: ['@real','@category:e2e','@os:linux','@arch:amd64','@model:real','@tier:l3','@sandbox:bubblewrap'] }, async ({page,journey}, info) => {
+  test(`L3-${id}: ${title}`, { tag: ['@real','@category:e2e','@os:linux','@arch:amd64','@arch:arm64','@model:real','@tier:l3','@sandbox:bubblewrap'] }, async ({page,journey}, info) => {
     test.setTimeout(180_000);
     journey.scenario({ goal: title, preconditions: ['Isolated selected backend', 'Real OpenAI-compatible model', 'Shared basic API usage ledger'] });
     const real = requireRealEnv(info,'E2E_LLM_BASE_URL','E2E_LLM_MODEL','E2E_LLM_TOKEN');
@@ -132,7 +132,7 @@ for (const [id,title] of scenarios) {
           expect(await readFile(page, fixture!.session.id, 'note.txt')).toBe(original.replace('status=draft', 'status=final'));
           expect(await readFile(page, fixture!.session.id, 'untouched.txt')).toBe(untouched);
         } else if (id === 'memory') {
-          await submit(`Remember the code ${marker}. Just acknowledge it.`);
+          await submit(`The code for this conversation is ${marker}. Acknowledge it in plain text without using tools or saving it to Bot memory.`);
           // Reopen through the product and verify stored history before the
           // next model request. This covers client reconnection, not a server restart.
           await page.goto('about:blank');
@@ -172,7 +172,10 @@ for (const [id,title] of scenarios) {
           const firstRequest = proxy.requests.length;
           const run=await sendUserMessage(page,fixture!.session.id,'Write a long numbered list of 500 distinct scientific terms. Do not use tools.');
           // Exclude auxiliary title requests: only the agent request carries tools.
-          await expect.poll(()=>proxy.requests.slice(firstRequest).some((r:any)=>r.tools?.length && r.stream && r.contentDeltas>0),{timeout:60_000}).toBe(true);
+          await withRunFailureContext(page, run, () => expect.poll(
+            () => proxy.requests.slice(firstRequest).some((request) => request.tools?.length && request.stream && request.contentDeltas > 0),
+            { timeout: 60_000 },
+          ).toBe(true));
           await api(page,`${prefix}/runs/${run.id}/cancel`,'POST',{});
           expect((await waitForRunTerminal(page,fixture!.session.id,run.id,30_000)).status).toBe('cancelled');
           expect((await submit('Reply with the word READY.')).delivery.answer).toContain('READY');

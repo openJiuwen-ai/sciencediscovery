@@ -17,7 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 
-import { DEFAULT_IDEA_TREE_SETTINGS, DEFAULT_WEB_SETTINGS, DEFAULT_SYSTEM_QUOTA_SETTINGS } from "@sciencediscovery/schema";
+import { DEFAULT_IDEA_TREE_SETTINGS, DEFAULT_WEB_SETTINGS, DEFAULT_SYSTEM_QUOTA_SETTINGS, IDEA_TREE_PROMPT_MAX_LENGTH } from "@sciencediscovery/schema";
 
 import { normalizeIdeaTreeOverride, normalizeIdeaTreeSettings, resolveIdeaTreeSettings, normalizeWebSettings, normalizeQuotaSettings, resolveQuotaSettings } from "./settings.js";
 
@@ -50,7 +50,7 @@ test("a stored paid route migrates to that paid provider alone, free tier off", 
   });
 
   assert.deepEqual(migrated.paidSearchProviders, ["tavily"]);
-  assert.deepEqual(migrated.freeSearchEngines, { bing: false, "brave-html": false, duckduckgo: false });
+  assert.deepEqual(migrated.freeSearchEngines, { bing: false, "brave-html": false, duckduckgo: false, keenable: false });
 });
 
 test("a stored free route migrates to the free tier without enabling paid providers", () => {
@@ -171,4 +171,37 @@ test("Idea Tree has no per-stage thinking effort: the retired field is ignored, 
   // A catalog row written before the removal drops the map when it loads.
   const restored = resolveIdeaTreeSettings({ ...DEFAULT_IDEA_TREE_SETTINGS, roleThinkingEfforts: { design: "max" } });
   assert.deepEqual(restored, DEFAULT_IDEA_TREE_SETTINGS);
+});
+
+test("Idea Tree prompts accept the shared limit and reject one character more", () => {
+  const limit = "x".repeat(IDEA_TREE_PROMPT_MAX_LENGTH);
+  const over = `${limit}x`;
+  for (const field of ["designSystemPrompt", "aggregatorSystemPrompt", "propagateInsightSystemPrompt"] as const) {
+    const accepted = normalizeIdeaTreeSettings({ [field]: limit } as never, DEFAULT_IDEA_TREE_SETTINGS);
+    assert.equal(accepted[field], limit, `${field} accepts exactly ${IDEA_TREE_PROMPT_MAX_LENGTH} characters`);
+    assert.throws(
+      () => normalizeIdeaTreeSettings({ [field]: over } as never, DEFAULT_IDEA_TREE_SETTINGS),
+      (error: unknown) => {
+        assert.equal((error as Error).message, `${field} must be at most ${IDEA_TREE_PROMPT_MAX_LENGTH} characters`);
+        assert.equal((error as { code?: string }).code, "INVALID_IDEA_TREE_SETTINGS");
+        return true;
+      },
+      `${field} rejects ${IDEA_TREE_PROMPT_MAX_LENGTH + 1} characters`,
+    );
+  }
+  // Counted before trimming, matching the UI's character counter: surrounding
+  // whitespace must not let an over-limit prompt slip through a write.
+  assert.throws(() => normalizeIdeaTreeSettings({ designSystemPrompt: ` ${limit} ` }, DEFAULT_IDEA_TREE_SETTINGS), /at most 1000/u);
+});
+
+test("a stored Idea Tree prompt over the limit stays readable and survives unrelated writes", () => {
+  // The cap applies to new writes only. A deployment upgraded with an older,
+  // over-limit prompt keeps running it until its owner edits that prompt.
+  const legacy = "x".repeat(IDEA_TREE_PROMPT_MAX_LENGTH + 1);
+  const stored = { ...DEFAULT_IDEA_TREE_SETTINGS, designSystemPrompt: legacy, maxDepth: 4 };
+  const resolved = resolveIdeaTreeSettings(stored);
+  assert.equal(resolved.designSystemPrompt, legacy, "reading does not truncate or drop the legacy prompt");
+  const updated = normalizeIdeaTreeSettings({ maxDepth: 7 }, resolved);
+  assert.equal(updated.designSystemPrompt, legacy, "saving an unrelated field keeps the legacy prompt");
+  assert.equal(updated.maxDepth, 7);
 });

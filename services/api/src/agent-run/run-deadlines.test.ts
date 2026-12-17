@@ -63,3 +63,87 @@ test("the turn deadline counts only the time the run was not waiting", async () 
   assert.match(deadlines.error().message, /timeout: gateway turn exceeded 100 ms/);
   deadlines.stop();
 });
+
+/** Runs one case on a controlled clock: a timer that fires with the clock
+ *  jumped forward stands for a machine that slept until it resumed. */
+async function withFakeClock(run: (sleep: (ms: number) => void) => Promise<void>): Promise<void> {
+  const realNow = Date.now;
+  let fakeNow = realNow.call(Date);
+  Date.now = () => fakeNow;
+  try {
+    await run((ms) => { fakeNow += ms; });
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+test("a suspended machine does not spend the run's idle budget", async () => {
+  await withFakeClock(async (sleep) => {
+    let expired = 0;
+    const deadlines = new RunDeadlines(0, 60, () => { expired += 1; });
+    deadlines.start();
+    // Two hours asleep: the idle timer fires the moment the machine resumes.
+    sleep(2 * 3600_000);
+    await pause(80);
+    assert.equal(expired, 0, "the frozen stretch is not the run stalling");
+    // Once awake, the ordinary idle deadline still ends the run.
+    sleep(61);
+    await pause(80);
+    assert.equal(expired, 1);
+    assert.equal(deadlines.expired, "idle");
+    deadlines.stop();
+  });
+});
+
+test("a suspended machine does not spend the run's turn budget", async () => {
+  await withFakeClock(async (sleep) => {
+    const deadlines = new RunDeadlines(80, 0, () => undefined);
+    deadlines.start();
+    sleep(2 * 3600_000);
+    await pause(100);
+    assert.equal(deadlines.expired, undefined, "the frozen stretch is not the run timing out");
+    sleep(81);
+    await pause(100);
+    assert.equal(deadlines.expired, "turn");
+    deadlines.stop();
+  });
+});
+
+test("a deadline partly spent before the sleep restarts from the resume", async () => {
+  // The class cannot observe when the freeze began, so the awake time already
+  // spent is not subtracted: waking gives the run the whole budget again. This
+  // pins that policy (a deadline that kept its 80 ms of remainder would expire
+  // about 80 ms after the wake instead of 200 ms).
+  await withFakeClock(async (sleep) => {
+    const deadlines = new RunDeadlines(200, 0, () => undefined);
+    deadlines.start();
+    await pause(120);
+    sleep(2 * 3600_000);
+    await pause(100);
+    assert.equal(deadlines.expired, undefined);
+    await pause(120);
+    assert.equal(deadlines.expired, undefined, "the restarted budget, not the old remainder");
+    sleep(201);
+    await pause(100);
+    assert.equal(deadlines.expired, "turn");
+    deadlines.stop();
+  });
+});
+
+test("a partly spent idle deadline also restarts from the resume", async () => {
+  await withFakeClock(async (sleep) => {
+    let expired = 0;
+    const deadlines = new RunDeadlines(0, 200, () => { expired += 1; });
+    deadlines.start();
+    await pause(120);
+    sleep(2 * 3600_000);
+    await pause(100);
+    assert.equal(expired, 0);
+    await pause(120);
+    assert.equal(expired, 0, "the restarted budget, not the old remainder");
+    sleep(201);
+    await pause(100);
+    assert.equal(expired, 1);
+    deadlines.stop();
+  });
+});

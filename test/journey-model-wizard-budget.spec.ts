@@ -39,7 +39,7 @@ for (const [kind, locale] of [['responses-min16', 'en'], ['reasoning-limit', 'en
    * Credentials: synthetic local token only.
    * CostSideEffects: own provider/model records, removed after each case.
    */
-  test(`(${locale}) ${kind} wizard preserves honest setup and rollback`, { tag: ['@mocked', '@isolation:global', '@category:e2e', '@os:linux', '@arch:amd64', '@model:mock', '@sandbox:none'] }, async ({ page, journey }) => {
+  test(`(${locale}) ${kind} wizard preserves honest setup and rollback`, { tag: ['@mocked', '@isolation:global', '@category:e2e', '@os:linux', '@arch:amd64', '@arch:arm64', '@model:mock', '@sandbox:none'] }, async ({ page, journey }) => {
     journey.scenario({ goal: 'Configure a native model with a bounded check and honest outcome', preconditions: ['Owned API/Web; loopback synthetic fixture only'] });
     await page.addInitScript(value => localStorage.setItem('science-agent-locale', value), locale);
     const name = `Budget fixture ${randomUUID()}`, requests: Record<string, any>[] = [];

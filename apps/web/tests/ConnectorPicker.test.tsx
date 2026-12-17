@@ -305,3 +305,13 @@ test("a recorded provider outage is shown beside a ready connector", async () =>
     else Reflect.deleteProperty(globalThis, "document");
   }
 });
+test("shows an unavailable Wiki reason and prevents enabling it", () => {
+  const markup = renderToStaticMarkup(createElement(ConnectorPicker, {
+    connectors: [{ id: "llm-wiki", displayName: "LLM Wiki", publisher: "Local knowledge base owner", termsUrl: "http://127.0.0.1:8100" } as ConnectorManifest],
+    sourceStatuses: { "llm-wiki": { sourceId: "llm-wiki", status: "misconfigured", error: "Set Wiki URL", availableTools: [], missingTools: ["search"], lastCheckedAt: "2026-01-01T00:00:00Z" } },
+    defaultOpen: true, enabledIds: [], onToggle: () => undefined,
+  }));
+  assert.match(markup, /Not configured: Set Wiki URL/);
+  assert.match(markup, /disabled/);
+  assert.doesNotMatch(markup, /href="http:\/\/127\.0\.0\.1:8100"/);
+});

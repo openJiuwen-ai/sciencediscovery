@@ -22,7 +22,7 @@
  * Each test declares its first tier. Higher profiles include every lower row.
  * Category, cost and execution backend are separate concerns.
  */
-const hermetic = { category: ['ut', 'st', 'e2e'], os: 'linux', arch: 'amd64', npu: 'none', model: ['none', 'mock'], judge: 'none', status: 'reviewed' };
+const hermetic = { category: ['ut', 'st', 'e2e'], os: 'linux', arch: ['amd64', 'arm64'], npu: 'none', model: ['none', 'mock'], judge: 'none', status: 'reviewed' };
 const L1 = [{ ...hermetic, tier: 'l1' }];
 const L2 = [...L1, { ...hermetic, tier: 'l2' }];
 const real = { category: 'e2e', os: 'linux', arch: ['amd64', 'arm64'], npu: 'none', model: 'real', judge: ['none', 'llm'], status: ['reviewed', 'external'] };
@@ -30,9 +30,15 @@ const L3 = [...L2, { ...real, tier: 'l3', judge: 'none' }];
 const L4 = [...L3, { ...real, tier: 'l4' }];
 // L5 adds the full public BiomniBench-DA corpus and its metrics gate.
 const L5 = [...L4, { ...real, tier: 'l5' }];
+// The hardware policy: the ST cases that declare an Ascend NPU, selected by the
+// opt-in `st-npu` layer. It is deliberately not cumulative (an NPU host does
+// not run UT or E2E) and no other profile names `npu:required`, so the tag
+// cannot leak into a PR, merge-queue or nightly plan.
+const npu = [{ category: 'st', os: 'linux', arch: 'amd64', npu: 'required', model: ['none', 'mock'], judge: 'none', status: 'reviewed', tier: 'l2' }];
 
 const policies = {
   l1: L1, l2: L2, l3: L3, l4: L4, l5: L5,
+  npu,
   pr: L2, merge: L3, daily: L4, release: L5,
 };
 
@@ -58,9 +64,9 @@ export const profiles = Object.freeze(Object.fromEntries(entries.map(([name, rul
   definedAs: entries.find(([, other]) => other === rules)[0],
   rules: Object.freeze(rules.map(Object.freeze)),
   selector: policySelector(rules),
-  // Every rule in a profile names the same execution target today; a profile
-  // that ever spans two would list both here.
-  targets: [...new Map(rules.map(r => [`${[r.os].flat()[0]}/${[r.arch].flat()[0]}`, { os: [r.os].flat()[0], arch: [r.arch].flat()[0] }])).values()],
+  // Profiles may span architectures: plans include every declared target while
+  // each gate execution narrows to the actual runner architecture.
+  targets: [...new Map(rules.flatMap(r => [r.os].flat().flatMap(os => [r.arch].flat().map(arch => [`${os}/${arch}`, { os, arch }])))).values()],
 })])));
 
 /** What a command runs when no profile is named. */
@@ -89,6 +95,7 @@ export const slices = Object.freeze({
  */
 export const nodeSources = Object.freeze([
   '.ci/*.test.mjs',
+  'application/test/*.st.test.ts',
   'apps/desktop/tests/**/*.test.*',
   'apps/web/tests/**/*.test.*',
   'config/test/*.test.mjs',

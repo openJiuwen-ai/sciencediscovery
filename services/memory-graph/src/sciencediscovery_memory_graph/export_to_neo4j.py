@@ -17,9 +17,9 @@
     python -m sciencediscovery_memory_graph.export_to_neo4j \\
         --http http://127.0.0.1:7474 --user neo4j --password-env NEO4J_PASSWORD
 
-Nodes are MERGEd on a temporary ``_local_id`` property (removed at the end), so
-re-running the import is idempotent and never duplicates a node it already
-copied. Relationships are MERGEd between the copied endpoints. Run the sidecar
+Nodes are MERGEd on their persistent business keys. Temporary ``_local_id``
+properties locate relationship endpoints and are removed at the end, so
+re-running the import is idempotent. Relationships are MERGEd between the copied endpoints. Run the sidecar
 against Neo4j once first so its constraints exist.
 """
 
@@ -53,14 +53,33 @@ def _batches(rows: list[dict[str, Any]]):
 
 def export_graph(graph: Graph, session: Any) -> tuple[int, int]:
     """Copy ``graph`` through an open Neo4j ``session``; returns (nodes, rels)."""
-    by_labels: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
+    identities = {
+        "ResearchGoal": ("goal_id",), "Task": ("task_id",), "ToolCall": ("task_id",),
+        "SubTask": ("task_id",), "Code": ("code_id",), "SourceFile": ("file_id",),
+        "Artifact": ("artifact_id", "version"), "Paper": ("session_id", "link"),
+        "Evidence": ("evidence_id",), "Claim": ("claim_id",), "SearchRun": ("search_id",),
+        "SearchNode": ("search_id", "node_index"),
+        "SearchCell": ("search_id", "island", "complexity_bin", "diversity_bin"),
+        "WebPage": ("session_id", "url"), "DbRecord": ("session_id", "source", "identifier"),
+    }
+    by_labels: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = defaultdict(list)
     for node in graph.nodes.values():
-        by_labels[tuple(node.labels)].append({"id": node.id, "props": node.props})
-    for labels, rows in by_labels.items():
+        labels = tuple(node.labels)
+        keys = next((identities[label] for label in labels if label in identities), ("_export_id",))
+        props = dict(node.props)
+        if keys == ("_export_id",):
+            # Preserve migration identity for extension labels without a known business key.
+            props["_export_id"] = node.id
+        elif any(props.get(key) is None for key in keys):
+            raise ValueError(f"local node {node.id} is missing its {labels} business key {keys}")
+        by_labels[(labels, keys)].append({"id": node.id, "props": props})
+    for (labels, keys), rows in by_labels.items():
         label_expr = "".join(f":{_quote(lb)}" for lb in labels)
+        identity_expr = ", ".join(f"{_quote(key)}: r.props.{_quote(key)}" for key in keys)
         for chunk in _batches(rows):
             session.run(
-                f"UNWIND $rows AS r MERGE (n{label_expr} {{_local_id: r.id}}) SET n += r.props",
+                f"UNWIND $rows AS r MERGE (n{label_expr} {{{identity_expr}}}) "
+                "SET n += r.props, n._local_id = r.id",
                 rows=chunk,
             ).consume()
     by_type: dict[str, list[dict[str, Any]]] = defaultdict(list)

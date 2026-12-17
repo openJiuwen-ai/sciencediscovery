@@ -22,25 +22,35 @@ import type {
   ModelProvider,
   Project,
   ReviewerSpecialistLevel,
+  SessionEnvironmentSelection,
   SkillDescriptor,
   Specialist,
 } from "../api/types.js";
+import { getSessionSettings, listExternalEnvironments, updateSessionEnvironment } from "../api/sessions.js";
 import { REVIEWER_LEVELS } from "../api/reviewer.js";
-import type { Attachment } from "../app/attachments.js";
+import { clipboardImageFiles, type Attachment } from "../app/attachments.js";
+import type { ComposerDraft } from "../app/draft-store.js";
 import { commitsOnEnter } from "../app/ime-enter.js";
 import type { LandingCategory, LandingSeed } from "../app/landing.js";
 import { skillChoices, skillDraft, skillMark, slashQuery } from "../app/slash.js";
 import { useLoaded } from "../app/use-loaded.js";
-import { isIdeaTreeCommand } from "../idea/command.js";
+import { isCreditsModel } from "../auth/credits-model.js";
+import { ideaTaskMissing, isIdeaTreeCommand } from "../idea/command.js";
+import type { EffectiveThinking } from "../app/model-thinking.js";
 import { TEXT } from "../text.js";
 import type { EvolveDirectionInput } from "@sciencediscovery/schema";
 import { AttachmentTray } from "./AttachmentTray.js";
 import { EvolveGlyph, EvolveTreeGlyph } from "./evolve/glyphs.js";
+import { IdeaTreeGlyph } from "./idea/glyphs.js";
 import { filterExperts } from "./expert-catalog.js";
 import { modelBrand } from "./model-brand.js";
-import { modelLabel, providerName } from "./provider-name.js";
+import { modelDisplayName, modelProviderOf } from "./provider-name.js";
 import { ProjectPicker } from "./ProjectPicker.js";
+import { SessionEnvironmentRow } from "./SessionEnvironmentRow.js";
+import { useFlyoutPlacement } from "./use-flyout-placement.js";
 import { Switch } from "./settings/rows.js";
+
+const stopIcon = new URL("../assets/icons/send-inactive.svg", import.meta.url).href;
 
 /** The category chip the welcome page puts in front of the input. */
 export interface ComposerTag {
@@ -76,6 +86,27 @@ export interface SeededCommand {
   /** What the dialog collected, written after the token for the user to
    *  finish or replace. */
   text: string;
+  /** Adopt the sentence only while the field is still empty.
+   *
+   *  A dropped draft is restored for the reader, never over them: the send
+   *  that was skipped decided that from a report the field publishes in an
+   *  effect, which a refresh resolving in the same tick can outrun. Checking
+   *  the field where the seed lands makes the guard atomic. Deliberate seeds
+   *  (a starter prompt, a design command) keep replacing, as they always have. */
+  onlyIfEmpty?: boolean;
+  /** Join the sentence to whatever the field already holds, instead of
+   *  replacing it. The queue's restore takes this road when no live run is
+   *  left to re-enter (F36): the sentence may not be sent — a send with no
+   *  live run is an execution the reader never asked for — so it is appended
+   *  to the draft, and nothing runs until the reader presses send. */
+  appendToDraft?: boolean;
+  /** Where the seed came from. `"queue-recall"` is the pencil's own recall
+   *  path: its refusal is the one the shell restores through the queue (F36),
+   *  because the sentence came from there and the row is already gone. Every
+   *  other refused seed keeps its pre-queue behavior (F41): the send it was
+   *  back-filling already decided where the sentence belongs, and the new
+   *  session's composer is not it. */
+  origin?: "queue-recall";
 }
 
 interface Props {
@@ -104,9 +135,14 @@ interface Props {
   /** Why uploading is not on offer, or `undefined` when it is. A reason rather
    *  than a flag because the button's tooltip has to say what is missing. */
   attachBlocked?: string;
+  /** #2139: the effective thinking value of the open Session, for the model
+   *  menu. Absent where nothing has been resolved yet. */
+  thinking?: EffectiveThinking;
   /** Reads the expert catalog for 专家's flyout. Absent in a static render,
    *  where the flyout is never opened and there is nothing to fetch. */
   client?: ApiClient;
+  /** The open Session, for settings rows that read the session record. */
+  sessionId?: string;
   /** The per-file ceiling to state in that tooltip, already formatted. */
   attachLimit?: string;
   /** The files this turn already holds, shown above the input. */
@@ -124,7 +160,7 @@ interface Props {
   models: ModelProfile[];
   onApprovalMode: (mode: ApprovalMode) => void;
   /** 新建项目 from the landing strip: a Project needs nothing but a name. */
-  onCreateProject: (name: string) => void;
+  onCreateProject: (name: string, externalRoot?: string) => void;
   /** Starts a new experiment. It is a row in 会话设置 rather than a control of
    *  its own: the header no longer carries a second entry point. Existing
    *  searches keep their cards in the transcript. The composer's draft rides
@@ -154,7 +190,22 @@ interface Props {
   /** `command` is the seeded token when the draft started from a setup
    *  dialog; the two are one message, but only the caller knows how to join
    *  them. */
-  onSend: (content: string, command?: string, direction?: EvolveDirectionInput) => boolean | void;
+  /** Returning a promise keeps the draft visible (and the input disabled)
+   *  while a send prepares an account session; `false` means the send was
+   *  dropped and the draft stays. */
+  onSend: (content: string, command?: string, direction?: EvolveDirectionInput) => boolean | void | Promise<boolean | void>;
+  /** Reports the whole draft, not only whether the field has text: the shell
+   *  keeps it under this surface's key, so leaving the page and coming back
+   *  restores the sentence (and the command token) the reader was holding.
+   *  `hasText` is still derived by the shell from `text`. */
+  onDraftChange?: (draft: ComposerDraft) => void;
+  /** A seed the composer refused (an `onlyIfEmpty` seed that found the field
+   *  holding text) never landed — the shell that sent it owns the sentence it
+   *  carried, so it is told, and the restore path (not a silent drop) is the
+   *  shell's to run (F35). The seed travels whole — `origin` included — so
+   *  the shell can tell a queue recall from a skipped send's back-fill and
+   *  restore only the ones that are its to restore (F41). */
+  onSeedRefused?: (seed: { command?: string; origin?: "queue-recall"; text: string }) => void;
   onStop: () => void;
   onUpload: (files: File[]) => void;
   /** Shown in the landing strip, beside the folder. Absent when the next
@@ -172,6 +223,12 @@ interface Props {
   /** A design command a setup dialog placed here, drawn as a token before the
    *  input. Distinct from `seed`: the token is sent with the draft. */
   seededCommand?: SeededCommand;
+  /** What this page was holding when it was last left. Read only when the
+   *  composer mounts: the surface is keyed the same way, so a switch from one
+   *  Session (or draft page) to another mounts a composer that starts from the
+   *  sentence saved there. Later edits are reported through `onDraftChange`,
+   *  not fed back into this prop. */
+  initialDraft?: ComposerDraft;
   /** The surface this composer draws, named the way the shell names the page it
    *  is on. A seed whose `owner` is another surface belongs to the composer
    *  that surface draws, not to this one (#1434). Required rather than derived
@@ -185,6 +242,10 @@ interface Props {
   /** Bumped by the shell when the skill catalog may have changed under this
    *  composer — 设置 was just closed. See the palette's read below. */
   skillsEpoch?: number;
+  /** Bumped by the shell when the expert catalog may have changed under this
+   *  composer — the rail's 专家 was just closed. Without it a role disabled there
+   *  would still be drawn as enabled, and a renamed one with its old name. */
+  specialistsEpoch?: number;
   unavailableModel?: boolean;
   /** Why the selection is unusable, when the shell knows better than the
    *  default "the model was deleted" copy — a signed-out credits model, say. */
@@ -323,13 +384,19 @@ function NoneGlyph() {
  * horizontal overflow: opening 专家 scrolled the shell sideways and dragged the
  * whole composer with it, so the flyout was measured against a position the
  * page no longer had. Nothing outside the list may move.
+ *
+ * The menu lists mark their current row with `aria-current`; the `/` palette
+ * marks one with `aria-selected`, a listbox option's own state, so its row is
+ * handed in instead of found by that attribute.
  */
-function scrollRowIntoList(list: HTMLDivElement | null) {
+function scrollRowIntoList(list: HTMLDivElement | null, row?: HTMLElement | null) {
   if (list === null) return;
-  const row = list.querySelector<HTMLElement>('[aria-current="true"]');
-  if (row === null) return;
+  const current = row === undefined
+    ? list.querySelector<HTMLElement>('[aria-current="true"]')
+    : row;
+  if (current === null) return;
   const listRect = list.getBoundingClientRect();
-  const rowRect = row.getBoundingClientRect();
+  const rowRect = current.getBoundingClientRect();
   if (rowRect.top < listRect.top) list.scrollTop += rowRect.top - listRect.top;
   else if (rowRect.bottom > listRect.bottom) list.scrollTop += rowRect.bottom - listRect.bottom;
 }
@@ -347,37 +414,6 @@ function scrollRowIntoList(list: HTMLDivElement | null) {
  * `style` stays `undefined` while the stylesheet's own `left: calc(100% + 4px)`
  * fits, so the ordinary window carries no inline geometry at all.
  */
-function useFlyoutPlacement() {
-  const [node, setNode] = useState<HTMLDivElement | null>(null);
-  const [left, setLeft] = useState<number>();
-
-  useLayoutEffect(() => {
-    if (node === null) return;
-    const place = () => {
-      const host = node.offsetParent as HTMLElement | null;
-      if (host === null) return;
-      const margin = 8;
-      const hostRect = host.getBoundingClientRect();
-      // An absolutely positioned box is laid out from its containing block's
-      // padding box, which is where the stylesheet's percentage starts too.
-      const hostLeft = hostRect.left + host.clientLeft;
-      const width = node.getBoundingClientRect().width;
-      const room = window.innerWidth - margin;
-      setLeft(hostLeft + host.clientWidth + 4 + width <= room
-        ? undefined
-        : Math.max(0, room - width - hostLeft));
-    };
-    place();
-    window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }, [node]);
-
-  return {
-    ref: setNode,
-    style: left === undefined ? undefined : { left: `${left}px` },
-  };
-}
-
 /**
  * 权限模式's choices, beside the row that opened them.
  *
@@ -427,6 +463,31 @@ export function PermissionFlyout({
           </span>
         </span>
         {mode === "ask_for_dangerous" ? (
+          <span className="session-flyout-check">
+            <CheckGlyph />
+          </span>
+        ) : null}
+      </button>
+      <button
+        aria-describedby="session-permission-auto-desc"
+        aria-label={TEXT.composer.permissionAuto}
+        className={`session-flyout-row${mode === "auto" ? " is-selected" : ""}`}
+        onClick={() => {
+          onApprovalMode("auto");
+          onClose();
+        }}
+        type="button"
+      >
+        <span className="session-flyout-icon">
+          <ShieldGlyph />
+        </span>
+        <span className="session-flyout-text">
+          <span className="session-flyout-label">{TEXT.composer.permissionAuto}</span>
+          <span className="session-flyout-desc" id="session-permission-auto-desc">
+            {TEXT.composer.permissionAutoDesc}
+          </span>
+        </span>
+        {mode === "auto" ? (
           <span className="session-flyout-check">
             <CheckGlyph />
           </span>
@@ -500,6 +561,8 @@ export function SessionSettingsMenu({
   reviewLevel,
   running,
   selectedSpecialistId,
+  sessionId,
+  client,
 }: {
   approvalMode?: ApprovalMode;
   /** Absent until the session's Reviewer record has been read. */
@@ -528,11 +591,32 @@ export function SessionSettingsMenu({
   onIdeaTree?: () => void;
   onSelectSpecialist?: (specialistId?: string) => void;
   selectedSpecialistId?: string;
+  sessionId?: string;
+  client?: ApiClient;
 }) {
   const [panel, setPanel] = useState<SettingsPanel>();
   const reviewerFlyout = useFlyoutPlacement();
   const expertsFlyout = useFlyoutPlacement();
-  const selectedExpert = (experts ?? []).find((row) => row.id === selectedSpecialistId);
+  // Three states, not two. "Unbound" is only when the Session holds no id at
+  // all: a bound id whose row the catalog cannot show yet (still loading, the
+  // row was just disabled and the read is in flight, or the catalog on screen
+  // predates the binding) must never be drawn as 无. Doing that told the reader
+  // the binding was gone while the server still had it (#binding-visibility).
+  const selectedExpert = selectedSpecialistId === undefined
+    ? undefined
+    : (experts ?? []).find((row) => row.id === selectedSpecialistId);
+  const expertLabel = selectedSpecialistId === undefined
+    ? TEXT.composer.expertsNone
+    : selectedExpert === undefined
+      ? TEXT.composer.expertsBoundUnavailable
+      : `${selectedExpert.name}${selectedExpert.enabled === false ? ` · ${TEXT.composer.expertsDisabled}` : ""}`;
+  const expertHint = selectedSpecialistId === undefined
+    ? TEXT.composer.expertsHint
+    : selectedExpert === undefined
+      ? TEXT.composer.boundExpertUnavailableHint
+      : selectedExpert.enabled === false
+        ? TEXT.composer.boundExpertDisabledHint
+        : TEXT.composer.expertsHint;
   const toggle = (next: SettingsPanel) => setPanel((current) => (current === next ? undefined : next));
 
   return (
@@ -573,7 +657,7 @@ export function SessionSettingsMenu({
                 type="button"
               >
                 <span className="session-menu-icon">
-                  <EvolveTreeGlyph size={18} />
+                  <IdeaTreeGlyph size={18} />
                 </span>
                 <span className="session-menu-label">{TEXT.composer.ideaTree}</span>
               </button>
@@ -662,23 +746,19 @@ export function SessionSettingsMenu({
             </span>
             <span className="session-menu-label">{TEXT.composer.experts}</span>
             <span className="session-menu-value">
-              <span className="session-menu-value-text">
-                {selectedExpert === undefined ? TEXT.composer.expertsNone
-                  : `${selectedExpert.name}${selectedExpert.enabled === false ? ` · ${TEXT.composer.expertsDisabled}` : ""}`}
-              </span>
+              <span className="session-menu-value-text">{expertLabel}</span>
               <ChevronRightGlyph />
             </span>
             {/* The row's explanation, shown over it on hover. It is aria-hidden
                 because a tooltip inside the button would otherwise be read as
                 part of the row's name; the hidden sentence below carries the
                 same words to assistive technology. */}
-            <span aria-hidden="true" className="session-menu-tip">
-              {selectedExpert?.enabled === false ? TEXT.composer.boundExpertDisabledHint : TEXT.composer.expertsHint}
-            </span>
+            <span aria-hidden="true" className="session-menu-tip">{expertHint}</span>
           </button>
-          <span className="sr-only" id="session-experts-hint">
-            {selectedExpert?.enabled === false ? TEXT.composer.boundExpertDisabledHint : TEXT.composer.expertsHint}
-          </span>
+          <span className="sr-only" id="session-experts-hint">{expertHint}</span>
+          {sessionId !== undefined && client !== undefined
+            ? <SessionEnvironmentRow client={client} disabled={running || reviewerRunning} sessionId={sessionId} />
+            : null}
         </div>
 
         {panel === "reviewer" ? (
@@ -894,9 +974,14 @@ function Chevron({ down = true }: { down?: boolean }) {
 /**
  * The model menu's contents: the models, a hairline, and the way to add one.
  *
- * One row per model, each row a single line — the provider is its icon, so the
- * words only have to say which model. Exported because the menu only exists
- * while it is open, and the rows are the part worth testing.
+ * One row per model, each row a single line. The line names the provider too —
+ * `provider · model` — because the brand mark alone cannot tell two providers
+ * with the same brand apart (#2368); the same string is the row's accessible
+ * name. The composer pill uses the same derivation, so the two agree.
+ *
+ * A model the signed-in account's credits pay for carries a quiet outline badge
+ * beside its name (#2474), so the one row that spends credits is visible before
+ * the run starts rather than after the balance moves.
  */
 export function ModelMenu({
   models,
@@ -904,12 +989,16 @@ export function ModelMenu({
   onSelect,
   providers = [],
   selectedId,
+  thinking,
 }: {
   models: ModelProfile[];
   onAdd: () => void;
   onSelect: (modelId: string) => void;
   providers?: ModelProvider[];
   selectedId?: string;
+  /** #2139: what the next run will send, and which layer chose it. Absent on a
+   *  page with no open Session yet: there is nothing to resolve it against. */
+  thinking?: EffectiveThinking;
 }) {
   const list = useRef<HTMLDivElement>(null);
 
@@ -921,13 +1010,31 @@ export function ModelMenu({
 
   return (
     <>
+      {thinking === undefined ? null : (
+        <p className="model-menu-thinking" title={TEXT.composer.thinkingHint}>
+          {thinking.source === "endpoint"
+            // This endpoint has no field for thinking, so no pair is on the
+            // wire at all. Showing `provider default · high` here would name a
+            // value the request never carries.
+            ? TEXT.composer.thinkingUnsent
+            : TEXT.composer.thinkingEffective(
+              TEXT.settings.model.thinking.modes[thinking.mode] ?? thinking.mode,
+              thinking.effort,
+              TEXT.settings.model.thinking.source[thinking.source],
+            )}
+        </p>
+      )}
       <div className="model-menu-list" ref={list}>
         {models.map((model) => {
-          const name = providerName(model.name);
+          const name = modelDisplayName(model, providers);
           const current = model.id === selectedId;
+          // The badge follows the model, not the selection: the credits price
+          // is the same whether this row is the one in use or not.
+          const credits = isCreditsModel(model, modelProviderOf(model, providers));
           return (
             <button
               aria-current={current ? "true" : undefined}
+              aria-label={credits ? TEXT.composer.creditsModelRow(name) : name}
               className="model-option"
               key={model.id}
               onClick={() => onSelect(model.id)}
@@ -939,7 +1046,18 @@ export function ModelMenu({
                 className="model-option-icon"
                 data-brand={modelBrand(model, providers)}
               />
-              <span className="model-option-label">{modelLabel(name)}</span>
+              <span className="model-option-text">
+                <span className="model-option-label">{name}</span>
+                {credits ? (
+                  <span
+                    aria-hidden="true"
+                    className="model-option-badge"
+                    title={TEXT.composer.creditsModelHint}
+                  >
+                    {TEXT.composer.creditsModel}
+                  </span>
+                ) : null}
+              </span>
               {current ? (
                 <span className="model-option-check">
                   <CheckGlyph />
@@ -971,6 +1089,7 @@ export function ModelMenu({
  */
 export function Composer({
   activeProjectId,
+  thinking,
   approvalMode,
   automaticReviewEnabled,
   reviewerEnabled,
@@ -983,6 +1102,8 @@ export function Composer({
   jwBlocked,
   readOnlyReason,
   client,
+  sessionId,
+  initialDraft,
   landing = false,
   models,
   onApprovalMode,
@@ -1001,6 +1122,8 @@ export function Composer({
   onSelectProject,
   onSelectSpecialist,
   onSend,
+  onDraftChange,
+  onSeedRefused,
   onStop,
   onUpload,
   projectName,
@@ -1012,6 +1135,7 @@ export function Composer({
   seededCommand,
   selectedModelId,
   skillsEpoch = 0,
+  specialistsEpoch = 0,
   surfaceKey,
   unavailableModel = false,
   unavailableModelText,
@@ -1024,6 +1148,7 @@ export function Composer({
   // there is no third "follow settings" state (#1204 owner decision).
   const mode = approvalMode ?? "ask_for_dangerous";
   const fullAccess = mode === "always_allow";
+  const autoMode = mode === "auto";
   /** The seed this surface may draw: only the one it created itself.
    *
    *  The shell drops a seed when the session changes, but as an effect, so the
@@ -1034,14 +1159,53 @@ export function Composer({
   const ownSeed = seededCommand !== undefined && seededCommand.owner === surfaceKey
     ? seededCommand
     : undefined;
-  const [text, setText] = useState(ownSeed?.text ?? "");
+  // A restored draft comes first: the page was holding a sentence before this
+  // mount, and a seed that only fills empty fields must see that sentence and
+  // refuse rather than replace it with its own. A deliberate seed still wins
+  // through the effect below, which runs after the first frame.
+  const [text, setText] = useState(initialDraft?.text ?? ownSeed?.text ?? "");
   /** The dialog's flags, kept apart from the sentence so the token cannot be
    *  edited into something the agent no longer understands. Seeded in the
    *  initial state as well as in the effect below, so a composer mounted with
    *  a token already in hand draws it on the first frame. */
-  const [command, setCommand] = useState<string | undefined>(ownSeed?.command);
+  const [command, setCommand] = useState<string | undefined>(initialDraft?.command ?? ownSeed?.command);
+  /** The parameters the token carries. Kept beside it rather than read from
+   *  `ownSeed` at submit time: a restored draft has flags that belong to the
+   *  sentence, and the seed that put them there may already be gone. */
+  const [direction, setDirection] = useState<EvolveDirectionInput | undefined>(
+    initialDraft?.direction ?? ownSeed?.direction,
+  );
+  /** The command the last applied seed owned. When the shell drops that seed,
+   *  the token goes with it — but a token restored from `initialDraft` has no
+   *  seed to drop, so the first mount must not clear it. */
+  const seedCommand = useRef<string | undefined>(ownSeed?.command);
+  /** True while a send awaits the account session. The draft stays in the
+   *  field, so a slow refresh cannot look like a press that was dropped. */
+  const [sending, setSending] = useState(false);
+  /** The field text as of the latest commit. The seed effect below cannot list
+   *  `text` as a dependency without reapplying itself on every keystroke, and a
+   *  report published from a passive effect can lag a refresh that resolves in
+   *  the same tick. This effect runs before the seed effect on a commit that
+   *  carries both, so the ref is the atomic answer to "is the field empty". */
+  const latestText = useRef(text);
+  useEffect(() => {
+    latestText.current = text;
+    onDraftChange?.({
+      text,
+      ...(command === undefined ? {} : { command }),
+      ...(command === undefined || direction === undefined ? {} : { direction }),
+    });
+  }, [command, direction, onDraftChange, text]);
   const [menu, setMenu] = useState<Menu>();
   const area = useRef<HTMLTextAreaElement>(null);
+  // A restored sentence should read as "where I left off": the caret goes to
+  // its end, without pulling focus back from the project picker the reader used
+  // to come here.
+  useEffect(() => {
+    const node = area.current;
+    if (node === null || node.value === "") return;
+    node.setSelectionRange(node.value.length, node.value.length);
+  }, []);
   const picker = useRef<HTMLInputElement>(null);
   /** The input row and the command token inside it, measured together: the
    *  token sits on the first line only and the field is indented by its width,
@@ -1050,10 +1214,20 @@ export function Composer({
   const token = useRef<HTMLSpanElement>(null);
 
   // Keep the bound expert's name visible while refreshing after a settings change.
+  // The epoch is in the cache key, not just a dependency: `useLoaded` re-reads
+  // when the remembered key changes, and a disable in 设置 must reach this
+  // composer without a window reload (#binding-visibility).
   const experts = useLoaded(
     () => client === undefined ? Promise.resolve([]) : listSpecialists(client),
-    client === undefined ? undefined : { client, key: "composer-specialists" },
+    client === undefined ? undefined : { client, key: `composer-specialists:${specialistsEpoch}` },
   );
+  // The last catalog actually read. A new epoch starts the cache empty, so for
+  // one frame `experts.value` is undefined; painting the bound expert's name
+  // from this keeps 会话设置 from flashing "unavailable" whenever 设置 closes.
+  // A fresh answer always replaces it, so a deleted role still disappears.
+  const lastExperts = useRef<Specialist[]>([]);
+  if (experts.value !== undefined) lastExperts.current = experts.value;
+  const expertCatalog = experts.value ?? lastExperts.current;
 
   /** The skills `/` can offer. Read once with the experts: both are small
    *  catalogs, and the palette has to have something to draw the moment the
@@ -1087,6 +1261,16 @@ export function Composer({
   useEffect(() => setDismissed(false), [query]);
   const open = choices.length > 0 && !dismissed;
   const active = Math.min(highlight, Math.max(choices.length - 1, 0));
+  // The list scrolls under the highlight rather than growing past its fold: a
+  // catalog is not bounded by the palette's height, so the row the arrows land
+  // on has to be brought into view. Only the list moves (see
+  // `scrollRowIntoList`) — the composer stays where the reader put it.
+  const palette = useRef<HTMLDivElement>(null);
+  const paletteRows = useRef<Array<HTMLButtonElement | null>>([]);
+  useEffect(() => {
+    if (!open) return;
+    scrollRowIntoList(palette.current, paletteRows.current[active] ?? null);
+  }, [active, open, query]);
 
   const pickSkill = (skill: SkillDescriptor) => {
     // A skill with a setup surface of its own takes the pick: its command
@@ -1109,11 +1293,37 @@ export function Composer({
   };
 
   const selected = models.find((model) => model.id === selectedModelId);
-  /** The stored name is the server's; the pill shows it in the interface's
-   *  language. */
-  const selectedName = selected ? providerName(selected.name) : undefined;
-  const canSend = text.trim() !== "" && !running && jwBlocked === undefined
+  /** The pill and the menu rows use one naming rule: the provider from its
+   *  current record, then the model half of the stored name. */
+  const selectedName = selected ? modelDisplayName(selected, providers) : undefined;
+  // A run in flight does not block sending: the message joins the queue
+  // behind it (the server owns the ordering), so the composer stays usable
+  // and the key just changes its meaning — see the button row below. The
+  // account-session refresh is a different wait: nothing was handed to the
+  // server yet, so the same draft keeps its turn and a second press must
+  // not start a second send.
+  /** This draft is an Idea Tree command with no task under it — typed bare, or
+   *  seeded as a token with an empty box. Such a draft cannot start a research,
+   *  so the send is disabled and a hint asks for the task instead of letting the
+   *  press look available and do nothing (#1631). A seeded token keeps its
+   *  command apart from the sentence, so the task is the box's own text. */
+  const missingIdeaTask = command === undefined
+    ? ideaTaskMissing(text)
+    : isIdeaTreeCommand(command) && text.trim() === "";
+  const ideaTaskHint = missingIdeaTask && readOnlyReason === undefined && jwBlocked === undefined;
+  const canSend = text.trim() !== "" && !missingIdeaTask && !sending && jwBlocked === undefined
     && readOnlyReason === undefined && selected !== undefined;
+  /** Why the send button cannot be pressed, in the order the reader can act on
+   *  it: a read-only session first, then a connection that is not ready, then a
+   *  model that has not been chosen, then a send already in flight. An empty
+   *  draft is not a problem to explain — the button simply says 发送. The reason
+   *  is a title only: nothing about `canSend` or what a press does changes
+   *  (#1840). While a run is going the button is not drawn at all: Enter still
+   *  queues the message, but the surface offers no send key to explain. */
+  const sendBlockedReason = readOnlyReason
+    ?? jwBlocked
+    ?? (selected === undefined ? TEXT.composer.sendNoModel : undefined)
+    ?? (sending ? TEXT.composer.sendBusy : undefined);
 
   // Grow with the content up to the CSS max-height, then scroll. Done by hand
   // because a textarea cannot size to its content.
@@ -1189,12 +1399,45 @@ export function Composer({
   // ignored above: nothing was drawn for it here and nothing is taken away.
   useEffect(() => {
     if (ownSeed === undefined) {
-      setCommand(undefined);
+      // Only a token this seed put there is this effect's to take away. A
+      // command restored with the page's draft has no seed behind it, and the
+      // first mount (where nothing was seeded) must leave it alone.
+      if (seedCommand.current !== undefined) {
+        seedCommand.current = undefined;
+        setCommand(undefined);
+        setDirection(undefined);
+      }
       return;
     }
-    setCommand(ownSeed.command);
-    setText(ownSeed.text);
     const node = area.current;
+    // A seed that joins rather than replaces (F36): the sentence came back
+    // with no live run left to re-enter, so sending it would be an
+    // execution the reader never asked for. It is appended to whatever the
+    // field holds — the reader's own words first, the sentence after — and
+    // nothing runs until the reader presses send. A token is not taken
+    // away: the seed concerns only the sentence.
+    if (ownSeed.appendToDraft === true) {
+      setText(latestText.current === "" ? ownSeed.text : `${latestText.current}\n${ownSeed.text}`);
+      if (!node) return;
+      return focusAtEnd(node);
+    }
+    // A seed that may only fill an empty field is dropped rather than
+    // replacing text already typed: the shell decided this from a report that
+    // a same-tick keystroke can outrun, so the field as drawn now decides.
+    // The refusal is not silent (F35): the seed's sentence exists nowhere
+    // else once dropped — the shell is told and owns the restore. The whole
+    // seed travels (F41): `origin` is how the shell tells the pencil's
+    // recall, whose sentence the queue is still holding a place for, from a
+    // skipped send's back-fill, whose sentence belongs to the surface it
+    // was written for and must not re-enter anywhere else.
+    if (ownSeed.onlyIfEmpty === true && latestText.current !== "") {
+      onSeedRefused?.({ command: ownSeed.command, origin: ownSeed.origin, text: ownSeed.text });
+      return;
+    }
+    seedCommand.current = ownSeed.command;
+    setCommand(ownSeed.command);
+    setDirection(ownSeed.direction);
+    setText(ownSeed.text);
     if (!node) return;
     return focusAtEnd(node);
   }, [ownSeed]);
@@ -1206,14 +1449,23 @@ export function Composer({
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [menu]);
 
-  const sendDraft = (content: string, selectedCommand?: string, direction?: EvolveDirectionInput) => {
+  const sendDraft = async (content: string, selectedCommand?: string, direction?: EvolveDirectionInput) => {
     // `false` means the shell took the draft somewhere else — the Idea Tree card
     // asks for parameters before the command leaves (#1277). The draft stays,
     // because nothing was sent.
     const sent = direction ? onSend(content, selectedCommand, direction) : onSend(content, selectedCommand);
     if (sent === false) return;
+    if (sent instanceof Promise) {
+      setSending(true);
+      try {
+        if (await sent === false) return;
+      } finally {
+        setSending(false);
+      }
+    }
     setText("");
     setCommand(undefined);
+    setDirection(undefined);
   };
 
   const submit = () => {
@@ -1221,13 +1473,14 @@ export function Composer({
     // The token and the sentence are one message; the parameters the dialog
     // confirmed belong to that token, so they leave with it and with nothing
     // else.
-    sendDraft(text, command, command === undefined ? undefined : ownSeed?.direction);
+    void sendDraft(text, command, command === undefined ? undefined : direction);
   };
 
   /** Drop the dialog's flags and keep the sentence: the reader changed their
    *  mind about the search, not about what they were going to say. */
   const clearCommand = () => {
     setCommand(undefined);
+    setDirection(undefined);
     onClearCommand?.();
   };
 
@@ -1245,12 +1498,13 @@ export function Composer({
       data-guide="composer"
     >
       {open ? (
-        <div aria-label={TEXT.composer.skillsPalette} className="composer-skills" role="listbox">
+        <div aria-label={TEXT.composer.skillsPalette} className="composer-skills" ref={palette} role="listbox">
           {choices.map((skill, index) => (
             <button
               aria-selected={index === active}
               className={`expert-row${index === active ? " is-selected" : ""}`}
               key={skill.id}
+              ref={(node) => { paletteRows.current[index] = node; }}
               onMouseDown={(event) => {
                 // The press would otherwise move the caret out of the draft
                 // before the click lands, and choosing a skill is a write to
@@ -1311,7 +1565,8 @@ export function Composer({
           </button>
         </span>}
         <textarea
-          disabled={running || jwBlocked !== undefined || readOnlyReason !== undefined}
+          aria-describedby={ideaTaskHint ? "composer-idea-task-hint" : undefined}
+          disabled={sending || jwBlocked !== undefined || readOnlyReason !== undefined}
           id="composer-textarea"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
@@ -1346,6 +1601,20 @@ export function Composer({
               submit();
             }
           }}
+          onPaste={(event) => {
+            // A pasted screenshot is a file item, not text: Chrome inserts
+            // nothing for it, so without this the paste looks ignored. The
+            // files take the same route as the plus and a drop.
+            const files = clipboardImageFiles(
+              Array.from(event.clipboardData?.items ?? []),
+            );
+            if (files.length === 0) return;
+            // A clipboard that also carries text keeps the browser's paste:
+            // the sentence must land at the caret. Only an image alone (no
+            // plain text) loses its default, which would insert nothing.
+            if ((event.clipboardData?.getData("text/plain") ?? "") === "") event.preventDefault();
+            onUpload(files);
+          }}
           onScroll={(event) => {
             // The token is out of flow, so it does not scroll with the text on
             // its own; past the max-height it would sit over the lines that
@@ -1358,14 +1627,26 @@ export function Composer({
           // The token decides what the box is asking for: a design token wants an
           // optimization target and its scoring, an Idea Tree token wants a
           // research task, and no token falls back to the ordinary invitation.
+          // That invitation is the same sentence on the welcome page and inside
+          // a session — the design draws one wording for both, so a session
+          // starting does not silently change what the box is asking.
           placeholder={readOnlyReason ?? jwBlocked ?? (command === undefined
-            ? landing ? TEXT.landing.placeholder : TEXT.composer.placeholder
+            ? TEXT.landing.placeholder
             : isIdeaTreeCommand(command) ? TEXT.composer.ideaTreePlaceholder : TEXT.composer.evolvePlaceholder)}
           ref={area}
           rows={1}
           value={text}
         />
       </div>
+      {/* Why the send is disabled: a bare Idea Tree command cannot start a
+          research, and the disabled button alone would say nothing. A line of
+          its own rather than a toast, because it has to stay while the draft
+          does (#1631). */}
+      {ideaTaskHint ? (
+        <p className="composer-hint" id="composer-idea-task-hint" role="status">
+          {TEXT.composer.ideaTreeTaskMissing}
+        </p>
+      ) : null}
       <div className="composer-footer">
         <button
           aria-label={TEXT.composer.uploadFile}
@@ -1398,17 +1679,20 @@ export function Composer({
           </button>
           {menu === "settings" ? (
             <SessionSettingsMenu
+              sessionId={sessionId}
+              client={client}
               approvalMode={approvalMode}
               automaticReviewEnabled={automaticReviewEnabled}
               reviewerEnabled={reviewerEnabled}
               reviewerRunning={reviewerRunning}
-              experts={experts.value?.filter((expert) => expert.enabled !== false || expert.id === selectedSpecialistId) ?? []}
+              experts={expertCatalog.filter((expert) => expert.enabled !== false || expert.id === selectedSpecialistId)}
               expertsLoading={experts.loading}
               onAutomaticReview={onAutomaticReview}
               onReviewLevel={onReviewLevel}
               onRunReview={onRunReview}
               onStopReview={onStopReview}
               reviewLevel={reviewLevel}
+              running={running}
               onApprovalMode={onApprovalMode}
               onClose={() => setMenu(undefined)}
               // The draft is carried into the setup dialog: a sentence already
@@ -1427,7 +1711,7 @@ export function Composer({
         <span className="composer-menu-anchor is-permission">
           <button
             aria-expanded={menu === "permission"}
-            aria-label={fullAccess ? TEXT.composer.permissionFull : TEXT.composer.permission}
+            aria-label={fullAccess ? TEXT.composer.permissionFull : autoMode ? TEXT.composer.permissionAuto : TEXT.composer.permission}
             className={`composer-permission${fullAccess ? " is-danger" : ""}`}
             onClick={(event) => {
               event.stopPropagation();
@@ -1438,7 +1722,7 @@ export function Composer({
           >
             <ShieldGlyph alert={fullAccess} />
             <span className="composer-permission-label">
-              {fullAccess ? TEXT.composer.permissionFull : TEXT.composer.permission}
+              {fullAccess ? TEXT.composer.permissionFull : autoMode ? TEXT.composer.permissionAuto : TEXT.composer.permission}
             </span>
           </button>
           {menu === "permission" ? (
@@ -1492,6 +1776,7 @@ export function Composer({
             <div className="composer-dropdown is-models" onPointerDown={stop}>
               <ModelMenu
                 models={models}
+                thinking={thinking}
                 onAdd={() => {
                   setMenu(undefined);
                   onOpenSettings();
@@ -1507,17 +1792,18 @@ export function Composer({
           ) : null}
         </span>
 
+        {/* While a run is going the footer holds one key: Stop. The design draws
+            no send key beside it — a draft typed mid-run still joins the queue
+            behind the run, but by Enter, the way the composer already sends. */}
         {running ? (
           <button
             aria-label={TEXT.composer.stop}
-            className="send-button-icon"
+            className="send-button-icon send-stop-button"
             onClick={onStop}
             title={TEXT.composer.stopHint}
             type="button"
           >
-            <svg fill="none" height="16" viewBox="0 0 24 24" width="16">
-              <rect fill="currentColor" height="10" rx="2" width="10" x="7" y="7" />
-            </svg>
+            <img alt="" aria-hidden="true" className="send-stop-icon" src={stopIcon} />
           </button>
         ) : (
           <button
@@ -1525,7 +1811,7 @@ export function Composer({
             className="send-button-icon"
             disabled={!canSend}
             onClick={submit}
-            title={TEXT.composer.send}
+            title={sendBlockedReason ?? TEXT.composer.send}
             type="button"
           >
             <span aria-hidden="true" className="send-glyph" />

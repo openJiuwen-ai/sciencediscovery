@@ -25,6 +25,7 @@ export * from "./workspace-lease.js";
 export * from "./workspace-lifecycle.js";
 export * from "./workspace-snapshot.js";
 export * from "./workspace-copy.js";
+export * from "./external-workspaces.js";
 
 export interface ContentStore {
   hash(content: string | Buffer): string;

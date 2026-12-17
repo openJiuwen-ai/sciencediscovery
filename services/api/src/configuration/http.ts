@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import type { ConfigurationSettingsConfirmationInput, ConfigurationCredentialInput, ConfigurationDecisionInput, ConfigurationPreviewInput, ConfigurationRequestView } from "@sciencediscovery/schema";
 import type { SessionStore } from "../store.js";
 import { readJson } from "../http/body.js";
@@ -23,7 +24,7 @@ export async function handleConfigurationHttp(input: {
   const operation = match[4];
   const project = (view: ConfigurationRequestView): ConfigurationRequestView => {
     const projected = { ...view }; delete projected.liveWait;
-    return { ...projected, ...(framework.options.jiuwenLiveWait && view.runId
+    return { ...projected, ...(framework.options.liveToolWait && view.runId
       ? { liveWait: framework.liveWaitRunId(sessionId, view.id) === view.runId } : {}) };
   };
   try {
@@ -34,13 +35,17 @@ export async function handleConfigurationHttp(input: {
       throw new ConfigurationError("CONFIGURATION_REQUEST_NOT_FOUND", "Configuration request not found", 404);
     }
     if (request.method === "GET" && match[2] === "configuration/capabilities") {
-      sendJson(response, 200, { items: framework.service.registry.list(), executor: framework.options.nativeExecutor ? "native" : "jiuwenswarm",
-        sameRunCapabilities: framework.options.nativeExecutor || framework.options.jiuwenLiveWait ? ["connector.enable"] : [],
-        interaction: framework.options.jiuwenLiveWait ? "live_tool_wait" : "checkpoint",
-        unavailableReasons: framework.options.nativeExecutor || framework.options.jiuwenLiveWait ? [] : ["No live configuration wait adapter is installed."] });
+      sendJson(response, 200, { items: framework.service.registry.list(), executor: framework.executor,
+        sameRunCapabilities: framework.options.nativeExecutor || framework.options.liveToolWait ? ["connector.enable"] : [],
+        interaction: framework.options.liveToolWait ? "live_tool_wait" : "checkpoint",
+        unavailableReasons: framework.options.nativeExecutor || framework.options.liveToolWait ? [] : ["No live configuration wait adapter is installed."] });
       return true;
     }
     if (request.method === "GET" && !requestId) {
+      // Restore reopens writes, but never revives a pre-archive proposal.
+      // Archived receipts remain read-only; reconcile once the owner is writable.
+      const session = store.getSession(sessionId);
+      if (session && !session.archivedAt && !isEvidenceSessionReadOnly(session)) await framework.reconcileLifecycle(sessionId);
       const generic = framework.service.list(sessionId).map(project);
       const genericIds = new Set(generic.map(item => item.id));
       const ready = async (proposal: { runId?: string; id: string; state: string }) => {

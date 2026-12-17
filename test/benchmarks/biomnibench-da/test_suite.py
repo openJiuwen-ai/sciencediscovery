@@ -117,6 +117,27 @@ class SuiteTests(unittest.TestCase):
             self.assertFalse(report['all_evaluations_usage_complete'])
             self.assertFalse(allows_unknown_judge_usage(report['all_evaluations_usage']))
 
+    def test_first_grade_of_a_verified_delivery_has_no_prior_judge_attempt(self):
+        with tempfile.TemporaryDirectory() as root:
+            evidence = Path(root) / 'delivery'; evidence.mkdir()
+            (evidence / 'benchmark-metrics.json').write_text(json.dumps({
+                'case_id': 'da-12-2', 'integration_status': 'passed', 'evaluation': {'status': 'not_run'},
+                'measurements': {'generation_tokens': 100}}))
+            (evidence / 'research-evidence.json').write_text('{"delivery":{"status":"passed"}}')
+            (evidence / 'trace.md').write_text('trace')
+            (evidence / 'answer.txt').write_text('answer')
+            output = Path(root) / 'first-grade'
+            def judge(*args, **kwargs):
+                (output / 'quality-scorecard.json').write_text('{"status":"scored","score":75}')
+                attempts = output / 'quality-scorecard.attempts'; attempts.mkdir()
+                (attempts / 'attempts.json').write_text('[{"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}]')
+                return SimpleNamespace(returncode=0)
+            with patch.object(rescore, 'require_official'), patch.object(rescore.subprocess, 'run', side_effect=judge):
+                report = rescore.rescore(evidence, Path(root) / 'rubric', output)
+            self.assertTrue(report['all_evaluations_usage_complete'])
+            self.assertEqual(report['previous_evaluation_usage']['unknown_attempts'], 0)
+            self.assertEqual(report['all_evaluations_usage']['total'], 12)
+
     def test_rescore_counts_known_prior_attempts_and_warns_only_for_transport_unknowns(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)

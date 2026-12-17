@@ -28,7 +28,7 @@ export function batchLaunchEnvironment({ fixture = 'standard', checks, scientifi
 // file in the `<batch>-retry` directory is exactly what .ci/mocked-report.mjs
 // reports as UNEXPECTED_SWARM_CHECKS. Retries therefore always switch checks
 // off, for every slice, instead of inheriting the batch's `checks: 'run'`.
-// Only a journey that asserts a ready managed base needs it: J3
+// Scientific analyses need the managed base, as do readiness journeys J3
 // (test/journey-prepare-environment.spec.ts) and J5
 // (test/journey-real-request.spec.ts) report BLOCKED without one. Every other
 // stack would download micromamba and roughly 330 MB of conda packages it
@@ -36,6 +36,8 @@ export function batchLaunchEnvironment({ fixture = 'standard', checks, scientifi
 // under CI_E2E_LOCAL_CONCURRENCY > 1: that split can put J3 in
 // mocked-standard-config-global or any of its -2, -3, -4 siblings.
 const MANAGED_ENVIRONMENT_SOURCES = new Set([
+  'test/biomnibench-da-swarm.spec.ts',
+  'test/science-research-team-real.spec.ts',
   'test/journey-prepare-environment.spec.ts',
   'test/journey-real-request.spec.ts',
 ]);

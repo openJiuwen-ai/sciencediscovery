@@ -28,7 +28,10 @@ async function harness(context: Context) {
   const other = await store.createSession(project.id, "Other", {}, {}, { allowUnconfiguredModel: true });
   const framework = new ConversationalConfigurationFramework(store, { nativeExecutor: true,
     connector: (_sessionId, id) => ["pubmed", "uniprot"].includes(id) ? { name: id, ready: true } : undefined });
-  return { root, store, project, session, other, framework, async reopen() { const reopened = new SessionStore(root); stores.push(reopened); await reopened.load(); return reopened; } };
+  // [W34-①] Reopen plays the http dispatcher's role: the fully-lazy key is
+  // not resolved during load(), but the reopened store is immediately read
+  // through sync credential readers below.
+  return { root, store, project, session, other, framework, async reopen() { const reopened = new SessionStore(root); stores.push(reopened); await reopened.load(); await reopened.ensureSecretKey(); return reopened; } };
 }
 async function approve(framework: ConversationalConfigurationFramework, view: ConfigurationRequestView) {
   if (view.endpointAuthorization?.status === "required") await framework.confirmEndpoint(view.sessionId, view.id, { revision: view.revision, endpointTarget: view.endpointAuthorization.endpointTarget });

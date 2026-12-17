@@ -15,12 +15,16 @@
 import { memo } from "react";
 
 import type { ComposerReference } from "./api/types.js";
+import type { WorkspaceMedia } from "./app/workspace-media.js";
 import { splitEvolveCheckpoints } from "./evolve/checkpoint.js";
 import { MarkdownProse } from "./MarkdownProse.js";
 import { CheckpointCard } from "./views/CheckpointCard.js";
 
 interface Props {
   children: string;
+  /** The document the prose belongs to, so a relative image is read from the
+   *  document's own directory. Absent in the transcript. */
+  documentPath?: string;
   /** Opens the memory card for a chip in a final report. Without one the
    *  citation still renders as a chip, but it cannot be pressed: a report
    *  shown somewhere with no card surface would otherwise look interactive
@@ -34,6 +38,8 @@ interface Props {
    * in the app renders without this and is unchanged.
    */
   references?: ComposerReference[];
+  /** The Session workspace the prose can read and open files from. */
+  workspaceMedia?: WorkspaceMedia;
 }
 
 /**
@@ -50,13 +56,13 @@ interface Props {
  * card built from a transient tool call would be gone after a reload. See
  * `evolve/checkpoint.ts` for the fence and its parsing rules.
  */
-export const Markdown = memo(function Markdown({ children, onReferenceClick, references }: Props) {
+export const Markdown = memo(function Markdown({ children, documentPath, onReferenceClick, references, workspaceMedia }: Props) {
   const segments = splitEvolveCheckpoints(children);
   // The common answer has no fence at all, and then this is exactly the plain
   // renderer — no extra wrapper, no keys the transcript has to carry.
   if (segments.length === 1 && segments[0]!.kind === "markdown") {
     return (
-      <MarkdownProse onReferenceClick={onReferenceClick} references={references}>
+      <MarkdownProse documentPath={documentPath} onReferenceClick={onReferenceClick} references={references} workspaceMedia={workspaceMedia}>
         {segments[0]!.text}
       </MarkdownProse>
     );
@@ -75,7 +81,7 @@ export const Markdown = memo(function Markdown({ children, onReferenceClick, ref
             />
           )
           : (
-            <MarkdownProse key={`prose-${index}`} onReferenceClick={onReferenceClick} references={references}>
+            <MarkdownProse documentPath={documentPath} key={`prose-${index}`} onReferenceClick={onReferenceClick} references={references} workspaceMedia={workspaceMedia}>
               {segment.text}
             </MarkdownProse>
           )

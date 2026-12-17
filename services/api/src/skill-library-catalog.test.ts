@@ -20,7 +20,7 @@ import { dirname, resolve } from "node:path";
 
 import { fileURLToPath } from "node:url";
 
-import { BUNDLED_SKILL_IDS, SkillCatalog } from "@sciencediscovery/specialist";
+import { BUNDLED_SKILL_IDS, SkillCatalog, validateSkillPackage } from "@sciencediscovery/specialist";
 import { BUILT_IN_SKILL_LIBRARY_ID } from "@sciencediscovery/schema";
 import { ideaTreeRepositoryForSession } from "./idea-tree/python-client.js";
 import { createIdeaTreeAuthorityRegistry } from "@sciencediscovery/idea-tree";
@@ -45,6 +45,46 @@ function skillPackage(name: string, description = "A test skill for library comm
     }],
   };
 }
+
+test("reviewed Skill publication reuses a stored receipt after restart and an unrelated commit", async (context) => {
+  const dataDir = await temporaryDataDir();
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const catalog = new SkillLibraryCatalog(dataDir);
+  await catalog.load();
+  const libraryId = "reviewed-library";
+  const draftId = "existing-reviewed-draft";
+  const pkg = skillPackage("reviewed-skill");
+  await catalog.create({ id: libraryId });
+  const { version: published } = await catalog.commitVersion(libraryId, {
+    author: { kind: "user", name: "Reviewed Skill draft" },
+    evaluation: { review: { draftId, source: "agent" } },
+    operations: [{ package: pkg, type: "upsert" }],
+  });
+  const { version: unrelated } = await catalog.commitVersion(libraryId, {
+    author: { kind: "user" },
+    baseVersionId: published!.id,
+    operations: [{ package: skillPackage("unrelated-skill"), type: "upsert" }],
+  });
+  const reopened = new SkillLibraryCatalog(dataDir);
+  await reopened.load();
+
+  const files = new Map(pkg.files.map(({ path, content }) => [path, Buffer.from(content)]));
+  const { detail } = validateSkillPackage(files);
+  const prepared = { detail, files, provenance: { source: "agent" as const } };
+  const receipt = await reopened.publishReviewedDraft(libraryId, draftId, prepared);
+  assert.equal(receipt.versionId, published!.id);
+  assert.equal(receipt.contentHash, published!.contentHash);
+  assert.equal(reopened.get(libraryId)?.headVersionId, unrelated!.id);
+  assert.equal((await reopened.listVersions(libraryId)).length, 2);
+
+  const [first, retry] = await Promise.all([
+    reopened.publishReviewedDraft(libraryId, "another-draft", prepared),
+    reopened.publishReviewedDraft(libraryId, "another-draft", prepared),
+  ]);
+  assert.notEqual(first.versionId, published!.id);
+  assert.deepEqual(retry, first);
+  assert.equal((await reopened.listVersions(libraryId)).length, 3);
+});
 
 test("skill libraries commit batches atomically, diff versions, and rollback by creating a new version", async () => {
   const dataDir = await temporaryDataDir();
@@ -136,6 +176,90 @@ test("skill library commits report stale base conflicts without moving head", as
     });
     assert.equal(stale.conflicts[0]?.code, "STALE_BASE_VERSION");
     assert.equal(catalog.get("conflict-library")?.headVersionId, first.version?.id);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a retried reviewed publication reuses its durable receipt and keeps an unrelated head", async () => {
+  const dataDir = await temporaryDataDir();
+  try {
+    const catalog = new SkillLibraryCatalog(dataDir);
+    await catalog.load();
+    await catalog.create({ id: "reviewed-receipt-library" });
+    const reviewedEvaluation = { draftId: "draft-reviewed", source: "agent", sessionId: "session-reviewed", sourceVersionId: "draft:draft-reviewed" };
+    const first = await catalog.commitVersion("reviewed-receipt-library", {
+      author: { kind: "user" },
+      evaluation: { review: reviewedEvaluation },
+      operations: [{ package: skillPackage("reviewed-skill"), type: "upsert" }],
+    });
+    assert.equal(first.conflicts.length, 0);
+    const unrelated = await catalog.commitVersion("reviewed-receipt-library", {
+      author: { kind: "user" },
+      baseVersionId: first.version?.id,
+      operations: [{ package: skillPackage("unrelated-skill"), type: "upsert" }],
+    });
+    assert.equal(unrelated.conflicts.length, 0);
+    assert.equal(unrelated.version?.skills.length, 2);
+
+    // The install that follows the first publication failed; retrying the same
+    // single-upsert reviewed draft must return the existing version, not add a
+    // third one. The receipt is found through the unrelated head's ancestry.
+    const retry = await catalog.commitVersion("reviewed-receipt-library", {
+      author: { kind: "user" },
+      baseVersionId: unrelated.version?.id,
+      evaluation: { review: reviewedEvaluation },
+      operations: [{ package: skillPackage("reviewed-skill"), type: "upsert" }],
+    });
+    assert.deepEqual(retry.conflicts, []);
+    assert.equal(retry.version?.id, first.version?.id);
+    assert.equal((await catalog.listVersions("reviewed-receipt-library")).length, 2);
+    assert.equal(catalog.get("reviewed-receipt-library")?.headVersionId, unrelated.version?.id);
+
+    // Different reviewed bytes under the same identity are a new publication.
+    const changed = await catalog.commitVersion("reviewed-receipt-library", {
+      author: { kind: "user" },
+      baseVersionId: unrelated.version?.id,
+      evaluation: { review: reviewedEvaluation },
+      operations: [{ package: skillPackage("reviewed-skill", "A test skill for library commits.", "Changed reviewed bytes."), type: "upsert" }],
+    });
+    assert.notEqual(changed.version?.id, first.version?.id);
+    assert.equal((await catalog.listVersions("reviewed-receipt-library")).length, 3);
+
+    // A different draft identity publishes even when the reviewed bytes match.
+    const otherDraft = await catalog.commitVersion("reviewed-receipt-library", {
+      author: { kind: "user" },
+      baseVersionId: changed.version?.id,
+      evaluation: { review: { ...reviewedEvaluation, draftId: "draft-other" } },
+      operations: [{ package: skillPackage("reviewed-skill", "A test skill for library commits.", "Changed reviewed bytes."), type: "upsert" }],
+    });
+    assert.notEqual(otherDraft.version?.id, changed.version?.id);
+    assert.equal((await catalog.listVersions("reviewed-receipt-library")).length, 4);
+
+    // The public confirmation records the selected proposal, so the same draft
+    // from a different source version is not the same publication.
+    const otherSource = await catalog.commitVersion("reviewed-receipt-library", {
+      author: { kind: "user" },
+      baseVersionId: otherDraft.version?.id,
+      evaluation: { review: { ...reviewedEvaluation, sourceVersionId: "proposal:selected" } },
+      operations: [{ package: skillPackage("reviewed-skill"), type: "upsert" }],
+    });
+    assert.notEqual(otherSource.version?.id, first.version?.id);
+    assert.equal((await catalog.listVersions("reviewed-receipt-library")).length, 5);
+
+    // Receipt reuse is defined for the confirmation route's single upsert; a
+    // batch that happens to contain the reviewed skill still publishes.
+    const batch = await catalog.commitVersion("reviewed-receipt-library", {
+      author: { kind: "user" },
+      baseVersionId: otherSource.version?.id,
+      evaluation: { review: reviewedEvaluation },
+      operations: [
+        { package: skillPackage("reviewed-skill"), type: "upsert" },
+        { package: skillPackage("batched-skill"), type: "upsert" },
+      ],
+    });
+    assert.notEqual(batch.version?.id, first.version?.id);
+    assert.equal((await catalog.listVersions("reviewed-receipt-library")).length, 6);
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }

@@ -5,7 +5,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 import { createElement } from "react";
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { AgentActivityPanel } from "../src/AgentActivityPanel.js";
 import { ApiClient } from "../src/api/client.js";
 
@@ -200,4 +200,30 @@ test("a directory transfer counts the files it expands to, not the mappings", as
     progress: [progressed("a.csv", "completed"), progressed("b.csv", "completed"), progressed("c.csv", "pending")],
   }));
   assert.match(partial, /2\/3 files committed/);
+});
+
+test("an execution whose command exited non-zero is marked as failed, not as done", async () => {
+  // #2058: the Runner completed the execution, so `state` alone reads as
+  // finished work. The panel is the record of what was asked and whether it got done.
+  const activity = { executions: [
+    { id: "ok", agentId: "main", runnerId: "local", workspaceId: "ws_a", state: "completed", outcome: "succeeded", provenance: "committed" },
+    { id: "exit-1", agentId: "main", runnerId: "local", workspaceId: "ws_a", state: "completed", outcome: "command-failed", provenance: "committed" },
+  ], transfers: [], timers: [], agents: [] };
+  const client = { getAgentActivity: async () => activity } as unknown as ApiClient;
+  let view: ReactTestRenderer;
+  await act(async () => { view = create(createElement(AgentActivityPanel, { client, sessionId: "session" })); });
+  try {
+    const records = () => view.root.findAll((node) => node.type === "details" && String(node.props.className).includes("process-record"));
+    // The list is newest first, so the failed command is rendered before the successful one.
+    const [failed, done] = records();
+    const label = (record: ReactTestInstance) => record.findAllByProps({ className: "record-label" })[0]?.children.join("");
+    const badge = (record: ReactTestInstance, className: string) =>
+      record.findAllByProps({ className })[0]?.children.join("");
+    assert.match(String(failed!.props.className), /\bfailed\b/);
+    assert.equal(label(failed!), "local · main · completed · command-failed");
+    assert.equal(badge(failed!, "activity-badge failed"), "completed · command-failed");
+    assert.doesNotMatch(String(done!.props.className), /\bfailed\b/);
+    assert.equal(label(done!), "local · main · completed");
+    assert.equal(badge(done!, "activity-badge completed"), "completed");
+  } finally { await act(async () => view!.unmount()); }
 });

@@ -18,9 +18,11 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { isEmptyTranscript, landingKey } from "../src/app/landing.js";
+import { isEmptyTranscript, isLandingPage, landingKey, showsSessionHeader } from "../src/app/landing.js";
 import { emptyRunStream, type RunStreamState } from "../src/run-stream/model.js";
 import type { ChatMessage, SessionDetail } from "../src/api/types.js";
+import { EN } from "../src/text/en.js";
+import { ZH } from "../src/text/zh.js";
 import { Landing } from "../src/views/Landing.js";
 
 function detail(messages: ChatMessage[]): SessionDetail {
@@ -70,6 +72,18 @@ test("the welcome page leads with the wordmark and the three ways in", () => {
   assert.match(markup, /文献调研/u);
   assert.match(markup, /实验设计/u);
   assert.match(markup, /数据分析/u);
+});
+
+test("the zh tagline is one tracked run, not a space plus the tracking", () => {
+  // A space between the two words is a glyph of its own in a `letter-spacing`
+  // run: it takes the 1.7em gap on both sides and reads as twice the tracking,
+  // and the extra glyph also pushes the run off the wordmark's centre. The
+  // seven CJK glyphs are the whole line.
+  assert.equal(ZH.landing.tagline, "科学探索更高效");
+  assert.equal([...ZH.landing.tagline].length, 7);
+  assert.doesNotMatch(ZH.landing.tagline, /\s/u);
+  // English keeps its word space; only the zh run is re-centred in the sheet.
+  assert.equal(EN.landing.tagline, "SCIENCE, EXPLORED");
 });
 
 test("the welcome page's composer is the landing arrangement, with its strip", () => {
@@ -128,4 +142,57 @@ test("an answer streaming with no turn yet still keeps the transcript", () => {
   // blank page: leaving the welcome page up would hide what it is saying.
   const run: RunStreamState = { ...emptyRunStream(), finalContent: "ANSWER" };
   assert.equal(isEmptyTranscript({ detail: detail([]), replays: [], run }), false);
+});
+
+/** A configuration queue with nothing in it: what the desktop reads on open. */
+const noRequests = { error: false, legacyRequests: [], loading: false, requests: [] };
+
+test("an empty Session draws no task header, and its first content draws it", () => {
+  const empty = { replays: [], run: emptyRunStream() };
+  const landing = isLandingPage({ configuration: noRequests, loadingSession: false, running: false, transcript: empty });
+  assert.equal(landing, true);
+  // A draft has nothing to name and no switch it could offer, so there is no
+  // header at all — not an empty row where one used to be (#2217).
+  assert.equal(showsSessionHeader({ detail: undefined, landing, readOnly: false, sessionId: undefined, view: "conversation" }), false);
+  // A Session whose own record arrived empty is the same page.
+  assert.equal(showsSessionHeader({ detail: detail([]), landing, readOnly: false, sessionId: "session-1", view: "conversation" }), false);
+  // A Session whose record is still in flight is not known to be empty: hiding
+  // the header for that frame would make it blink on every ordinary open.
+  assert.equal(showsSessionHeader({ detail: undefined, landing, readOnly: false, sessionId: "session-1", view: "conversation" }), true);
+  // The trajectory view is not the welcome page, and the header holds the switch
+  // that leaves it.
+  assert.equal(showsSessionHeader({ detail: detail([]), landing, readOnly: false, sessionId: "session-1", view: "trajectory" }), true);
+  // A draft has no board, so the trajectory frame on the way out of 新建会话 must
+  // not draw the bar over the welcome page (#2217 review).
+  assert.equal(showsSessionHeader({ detail: undefined, landing, readOnly: false, sessionId: undefined, view: "trajectory" }), false);
+  // A read-only Session keeps its bar even when its transcript is empty: that is
+  // where an archived Session and an evidence snapshot say why they refuse
+  // writes, and #2217 leaves them unchanged.
+  assert.equal(showsSessionHeader({ detail: detail([]), landing, readOnly: true, sessionId: "session-1", view: "conversation" }), true);
+  assert.equal(showsSessionHeader({ detail: undefined, landing, readOnly: true, sessionId: "session-1", view: "conversation" }), true);
+
+  // The first message is what the header starts describing.
+  const transcript = { ...empty, detail: detail([message("m1", "user", "HI")]) };
+  const afterFirstMessage = isLandingPage({ configuration: noRequests, loadingSession: false, running: false, transcript });
+  assert.equal(afterFirstMessage, false);
+  assert.equal(showsSessionHeader({ detail: detail([]), landing: afterFirstMessage, readOnly: false, sessionId: "session-1", view: "conversation" }), true);
+  // A turn still running keeps the header too, even before its first event lands.
+  assert.equal(isLandingPage({ configuration: noRequests, loadingSession: false, running: true, transcript: empty }), false);
+  // So does a Session that is still being opened.
+  assert.equal(isLandingPage({ configuration: noRequests, loadingSession: true, running: false, transcript: empty }), false);
+});
+
+test("a configuration request keeps an empty Session's header", () => {
+  const empty = { replays: [], run: emptyRunStream() };
+  const waiting = { ...noRequests, requests: [{ id: "request" }] };
+  const landing = isLandingPage({ configuration: waiting, loadingSession: false, running: false, transcript: empty });
+  // The card needs the header's context, so this page is not the welcome page.
+  assert.equal(landing, false);
+  assert.equal(showsSessionHeader({ detail: detail([]), landing, readOnly: false, sessionId: "session-1", view: "conversation" }), true);
+  // The legacy shape counts the same way, and so does a failed read — it has an
+  // error to show rather than nothing.
+  const legacy = { ...noRequests, legacyRequests: [{ id: "legacy" }] };
+  assert.equal(isLandingPage({ configuration: legacy, loadingSession: false, running: false, transcript: empty }), false);
+  const failed = { ...noRequests, error: true };
+  assert.equal(isLandingPage({ configuration: failed, loadingSession: false, running: false, transcript: empty }), false);
 });

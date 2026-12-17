@@ -61,6 +61,7 @@ describe("payload tar extraction", () => {
     // pnpm hard-links duplicate package files, so tar records the repeats as
     // link entries rather than second copies.
     await link(join(source, "manifest.json"), join(source, "links", "manifest-hardlink"));
+    await link(join(deepDirectory, "nested.txt"), join(source, "links", "long-target-hardlink"));
 
     const archive = join(workspace, `${name}.tar`);
     await execFileAsync("tar", [
@@ -92,6 +93,7 @@ describe("payload tar extraction", () => {
       const hardLink = join(destination, "links", "manifest-hardlink");
       assert.equal(await readFile(hardLink, "utf8"), '{"formatVersion":1}\n');
       assert.equal((await stat(hardLink)).ino, (await stat(join(destination, "manifest.json"))).ino);
+      assert.equal((await stat(join(destination, "links", "long-target-hardlink"))).ino, (await stat(nested)).ino);
     });
   }
 
@@ -110,6 +112,27 @@ describe("payload tar extraction", () => {
       extractTar(Readable.from([bytes.subarray(0, 512 + 100)]), destination),
       /Truncated payload/,
     );
+  });
+
+  test("extracts fragmented large entries across write and padding boundaries", async () => {
+    const source = join(workspace, "fragmented-source");
+    await mkdir(source);
+    const bytes = Buffer.alloc(4 * 1024 * 1024 + 777, "payload-bytes");
+    await writeFile(join(source, "large.bin"), bytes);
+    await writeFile(join(source, "tail.txt"), "next entry\n");
+    const archive = join(workspace, "fragmented.tar");
+    await execFileAsync("tar", ["--create", "--format=gnu", "--file", archive,
+      "--directory", source, "large.bin", "tail.txt"]);
+
+    const destination = join(workspace, "fragmented-out");
+    await extractTar(createReadStream(archive, { highWaterMark: 4093 }), destination);
+    assert.deepEqual(await readFile(join(destination, "large.bin")), bytes);
+    assert.equal(await readFile(join(destination, "tail.txt"), "utf8"), "next entry\n");
+
+    await assert.rejects(extractTar(createReadStream(archive, {
+      highWaterMark: 4093,
+      end: 512 + bytes.length - 19,
+    }), join(workspace, "fragmented-truncated-out")), /Truncated payload/);
   });
 
   test("rejects an unsupported entry type", async () => {

@@ -48,18 +48,54 @@ reuse it through `workflow_call` with the profiles below.
 | L1 / `l1` | Every CI run, including draft PRs; required before L2 | Lightweight architecture, docs, catalog and E2E metadata checks, without starting services or browsers; required before L2 |
 | L2 / `pr` | Non-draft PR opened, synchronized, reopened or marked ready for review; default manual dispatch | L1 + hermetic UT/ST, x86_64/aarch64 binary smoke and Docker deployment checks; no model credentials |
 | L3 / `merge` | `merge_group: checks_requested`, after maintainer review and enqueue | Rerun L1/UT/ST on the group SHA plus mocked browser E2E and basic real API journeys; distribution jobs are skipped; required before automatic merge |
-| L4 / `daily` | `nightly.yml`, 16:00 UTC daily or manual | L3 + all eligible nightly research journeys and their declared judging, Linux binary smoke, Windows installer, macOS ARM64 DMG/ZIP, and Docker deployment checks |
-| L5 / `release` | Version tag push or manual **Release** dispatch, or manual **CI** dispatch with `profile=release` | L4 gates plus the active public BiomniBench-DA cases. A successful version tag run creates a draft Release for a maintainer to publish |
+| L4 / `daily` | `nightly.yml`, 00:00 UTC+8 daily or manual | L3 + all eligible nightly research journeys and their declared judging, Linux binary smoke, Windows installer, macOS ARM64 DMG/ZIP (signed and notarized on the scheduled night, ad-hoc on a dispatch that does not set `sign-macos`), and Docker deployment checks |
+| L5 / `release` | Version tag push or manual **Release** dispatch | L4 gates plus the active public BiomniBench-DA cases and all three Linux external ST groups. A successful version tag run creates a draft Release for a maintainer to publish |
 | `package` | Actions → Package → Run workflow | L1 and builds for `linux-windows`, `macos`, or `all`; `package-gate` covers the selected builds; Actions retains their artifacts for seven days |
 
-`ci.yml` accepts `pr`, `merge`, `daily`, and `release` for direct dispatch.
+`ci.yml` accepts `pr`, `merge`, and `release` for direct dispatch.
 Reusable callers can also select `package`, which selects workflow jobs
 without defining a new local test profile. [.ci/tier-policy.mjs](../../../.ci/tier-policy.mjs)
 forces PR events to `pr` and merge-group events to `merge`, including a queue
 with one PR. Post-merge pushes to `main` do not trigger `ci.yml`; Nightly and
-Release invoke it via `workflow_call`. UT and ST record coverage for both
-manual L5 entries. Version tag pushes skip recording and reporting. The
-Coverage job merges recorded data and runs no tests.
+Release invoke it via `workflow_call`. Direct **CI** dispatch with
+`profile=release` runs the reusable L5 jobs. The separate Linux external ST
+groups run through **Release**. Both manual dispatches record UT/ST coverage
+from the reusable workflow. Version tag pushes skip recording and reporting.
+The Coverage job merges recorded data and runs no tests.
+
+Package and Nightly are the only workflows that write to gitcode.com. Both call
+`publish-gitcode.yml`, which downloads the packaged artifacts, verifies the
+checksums the gate wrote beside them, renames them for the target release and
+uploads them. Package runs it when a dispatch names `gitcode-repo` and
+`gitcode-tag`. Nightly runs it on every scheduled night, and on a dispatch that
+sets `push-to-gitcode` (default false) — either way only after both the gate and
+the external ST passed, and always into the `daily` release, because a nightly
+build has no version of its own to release. `nightly.yml`'s `stamp` job derives
+both switches from the event, so the 00:00 UTC+8 schedule needs no input to get
+them and a dispatch starts from off.
+
+Both callers can write one date's `daily` release, and the upload deletes a
+same-name asset before its PUT. Both write the plain
+`ScienceDiscovery-<date>-<platform>` names — the release's names, not the
+caller's — so the release of a date holds whichever of the two published last.
+That is deliberate: the nightly is the unattended daily build, and a Package
+dispatch is the hand-run that replaces it when the night's build turns out bad.
+A nightly's DMG is signed when the run signed it (every scheduled night does; a
+dispatch only when it sets `sign-macos`), and only an ad-hoc signed one passes
+`macos-dmg-unsigned`, so an unsigned build can never take the signed name:
+`ScienceDiscovery-<date>-mac-arm64-unsigned.dmg` and
+`ScienceDiscovery-<date>-mac-arm64.dmg` are two assets and two download-table
+rows.
+
+The signed macOS chain is the one build that needs repo credentials. Package
+selects it with `package-platform: macos-signed` (or `all`). Nightly and any
+other reusable caller ask for it with the `macos-signed` input, which Nightly's
+turns on for the 00:00 UTC+8 schedule and exposes to a dispatch as `sign-macos`
+(default false). `route()` in
+[.ci/tier-policy.mjs](../../../.ci/tier-policy.mjs) clamps it to the profiles that
+build a desktop installer (`daily`, `release`), so a `pull_request` or
+`merge_group` run cannot switch the Developer ID and notary chain on by passing
+the input, and the `SD_MAC_*` secrets stay unread there.
 
 The binary, desktop and Docker jobs are distribution gates and sit outside the plan. The
 four-entry smoke that proves a built binary boots is a job's exit code, not a
@@ -146,8 +182,8 @@ UT/ST/L2 fails therefore still spends its L3 model calls. L4/L5 start after
 policy selection independently of L1/L2. The real matrix has one serialized
 basic worker and one worker per research case, with at most two concurrent
 workers by default. Both manual **CI** and **Release** dispatch accept
-`max-parallel` choices of 1, 2 or 4. Select `profile=release` when using
-**CI** for L5. Merge queue, scheduled nightly and release-tag runs use two
+`max-parallel` choices of 1, 2 or 4. Select `profile=release` in **CI** for
+the reusable L5 jobs. Merge queue, scheduled nightly and release-tag runs use two
 workers. Invalid reusable-workflow inputs fail planning before workers start.
 `real-report` (displayed as **Account for real cases**)
 reconciles their identities and results; it does not run another journey or

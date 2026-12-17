@@ -23,6 +23,7 @@ import {
   type GuideStep,
 } from "../app/guide.js";
 import { TEXT } from "../text.js";
+import { useTopmostEscape } from "./use-dialog-escape.js";
 
 interface Props {
   /** Ends the tour. 跳过 on the first card and 开始使用 on the last one are the
@@ -135,13 +136,13 @@ export function Guide({ onClose, onStep }: Props) {
     setIndex((current) => Math.min(current + 1, GUIDE_STEPS.length - 1));
   }, [last, onClose]);
 
+  // Escape is the dialog stack's, so a surface this guide sits above — the
+  // workspace panel's full screen — stands back for it instead of closing
+  // behind the guide; the arrows stay this layer's own.
+  useTopmostEscape(onClose);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-        return;
-      }
       if (event.key === "ArrowRight") {
         event.preventDefault();
         goNext();
@@ -154,7 +155,7 @@ export function Guide({ onClose, onStep }: Props) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [goBack, goNext, onClose]);
+  }, [goBack, goNext]);
 
   return (
     <div className={`tour-overlay${spot === undefined ? " is-bare" : ""}`}>

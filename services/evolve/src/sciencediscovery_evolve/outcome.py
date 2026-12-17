@@ -95,6 +95,9 @@ RESERVED_KEYS = frozenset({
     GRADINGS_KEY,
     SPREAD_KEY,
     UNDECIDABLE_KEY,
+    "gradingValues",
+    "gradingStddev",
+    "gradingDispersion",
 })
 
 

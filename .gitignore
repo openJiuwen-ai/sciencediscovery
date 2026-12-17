@@ -28,6 +28,20 @@ coverage/
 .env.*
 !.env.example
 !.env.docker.example
+# Production build defaults are not secrets: the accounts origin is public and
+# MUST ship with the repo — a missing value silently compiles "same origin"
+# into the bundle (W27: the HUAWEI sign-in loop of 2026-11-27).
+# [F13] Scope the exemption to the known app packages: a bare
+# `!.env.production` also un-ignores real-secret files of the same name
+# anywhere else in the tree.
+!apps/*/.env.production
+# Local real-model config for perf-real-first-chat.sh. The tracked
+# application/scripts/model.config ships with blank secrets; a `.local` sibling
+# carries the live key instead, so the tracked file can never pick one up.
+application/scripts/model.config.local
+# Pre-rename location of the same file, still ignored in case one is left behind.
+/env.txt
+application/scripts/env.txt
 
 # Temporary files and logs
 .ci-retry/
@@ -103,3 +117,23 @@ data-*/
 
 # one-click packaging stamps/logs (scripts/package-sd-windows.sh)
 /.package-stamps/
+
+# CI checks out the pinned ThinkFlowLab/hyperbot backend into the workspace root
+# (actions/checkout path: hyperbot) and provisions its deployment under
+# .ci-runtime-e2e/ (L2 mocked) and .ci-runtime-full*-e2e/. Generated, never
+# committed; must not make the isolated-retry clean-checkout gate report BLOCKED.
+/hyperbot/
+/.ci-runtime-e2e/
+/.ci-runtime-full-e2e/
+/.ci-runtime-full-real-e2e/
+.tmp-freeze-dist/
+.tmp-freeze-work/
+# [W39] assemble's PyInstaller workdir (moved to application/build by the
+# W39 freeze contract; L820/L904) — the dir itself is not cleaned between
+# runs, so without this rule every post-failure re-run trips the clean-tree
+# gate on the leftover untracked dir.
+application/build/freeze-work/
+
+# Audit reports and ledgers are working notes for the person who produced them;
+# they stay on that machine and are not part of the delivered test suite.
+/reports/

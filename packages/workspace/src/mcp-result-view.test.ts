@@ -121,6 +121,7 @@ test("literature searches shed duplicated provider payload before abstract text"
   const { response, store } = await dispatch(canonical, false, "europe-pmc", "search");
   const view = JSON.parse(response.content);
   assert.ok(Buffer.byteLength(response.content) <= 48 * 1024);
+  assert.ok(Array.isArray(view.records), response.content);
   assert.equal(view.records.length, 8);
   for (const record of view.records) {
     assert.equal(record.abstract, abstract);
@@ -148,6 +149,7 @@ test("structured sources keep provider payload while reducing abstract text", as
   const { response } = await dispatch(canonical, false, "pdb", "lookup_structure");
   const view = JSON.parse(response.content);
   assert.ok(Buffer.byteLength(response.content) <= 48 * 1024);
+  assert.ok(Array.isArray(view.records), response.content);
   assert.equal(view.records.length, 8);
   for (const [index, record] of view.records.entries()) {
     assert.equal(record.id, `4HHB${index}`);
@@ -332,4 +334,159 @@ test("the retention size estimate never refuses a result that fits the bound", a
   assert.ok(Buffer.byteLength(JSON.stringify(holey), "utf8") < 2 * 1024 * 1024);
   const keptHoles = await dispatch(holey);
   assert.equal(typeof JSON.parse(keptHoles.response.content)._retainedOutput.ref, "string");
+});
+
+
+test("field-level reduction says so instead of advising a smaller query (#1891)", async () => {
+  // Eight results whose long abstracts alone overshoot the budget: the reducer
+  // shortens fields inside records and never drops one. That is the shape that
+  // used to answer "Refine the query or lower the result limit.", which cannot
+  // bring back a shortened abstract.
+  const canonical = { records: Array.from({ length: 8 }, (_, index) => ({
+    abstract: `${index}:${"A".repeat(6_000)}`,
+    contentScope: "abstract",
+    identifier: `W${100 + index}`,
+    primaryCitation: { identifier: `W${100 + index}`, source: "openalex",
+      markdown: `[OpenAlex:W${100 + index}](https://openalex.org/W${100 + index})` },
+    title: `Result ${index}`,
+  })) };
+  const { response } = await dispatch(canonical, false, "openalex", "search");
+  const view = JSON.parse(response.content);
+
+  assert.equal(view.truncated, true);
+  assert.ok(Array.isArray(view.records), response.content);
+  assert.equal(view.records.length, 8);
+  assert.equal(view.recordsOmitted, undefined);
+  assert.ok(view.records.some((record: { abstractTruncated?: boolean }) => record.abstractTruncated === true));
+  assert.match(view.instruction, /No record was omitted/u);
+  assert.doesNotMatch(view.instruction, /Refine the query|lower the result limit/u);
+  assert.match(view.instruction, /_retainedOutput/u);
+  assert.match(view.instruction, /read_tool_output/u);
+});
+test("the three loss shapes name different recoveries (#2091 M08)", async () => {
+  // One assertion set per shape: fields shortened, records dropped, and the
+  // provider holding more pages. The instruction has to name the loss that
+  // actually happened and one recovery that would work, so the three must not
+  // collapse into the same sentence.
+  // (a) only fields were shortened — no record left the page.
+  const fieldOnly = await dispatch({ records: Array.from({ length: 8 }, (_, index) => ({
+    abstract: `${index}:${"A".repeat(6_000)}`, contentScope: "abstract", identifier: `W${100 + index}`, title: `Result ${index}`,
+  })) }, false, "openalex", "search");
+  const fields = JSON.parse(fieldOnly.response.content);
+  assert.equal(fields.truncated, true);
+  assert.equal(fields.records.length, 8);
+  assert.equal(fields.recordsOmitted, undefined);
+  assert.match(fields.instruction, /No record was omitted/u);
+  assert.match(fields.instruction, /_retainedOutput/u);
+  assert.match(fields.instruction, /read_tool_output/u);
+
+  // (b) whole records had to go: the count, the remainder and the recovery agree.
+  const total = 400;
+  const dropped = await dispatch({
+    hasMore: false,
+    records: Array.from({ length: total }, (_, index) => ({ identifier: `R${String(index).padStart(4, "0")}`, title: `${"t".repeat(2_000)}-${index}` })),
+  });
+  const records = JSON.parse(dropped.response.content);
+  assert.equal(records.truncated, true);
+  assert.ok(records.recordsOmitted > 0, `records omitted: ${records.recordsOmitted}`);
+  assert.equal(records.records.length + records.recordsOmitted, total);
+  assert.doesNotMatch(records.instruction, /No record was omitted/u);
+  assert.match(records.instruction, /Refine the query|lower the result limit/u);
+  assert.equal(typeof records._retainedOutput.ref, "string");
+  const tail = await dropped.store.search(records._retainedOutput.ref, `-${total - 1}`);
+  assert.ok(tail.matches.length > 0, "a dropped record is still readable from the retained copy");
+
+  // (c) nothing was lost here: the provider has more pages.
+  const more = await dispatch({ data: { hasMore: true, nextOffset: 25, returned: 5, total: 500 },
+    records: Array.from({ length: 5 }, (_, index) => ({ identifier: `P${index}`, title: `Page one ${index}` })) });
+  const paged = JSON.parse(more.response.content);
+  assert.equal(paged.records.length, 5);
+  assert.equal(paged.recordsOmitted, undefined);
+  assert.notEqual(paged.truncated, true);
+  // Nothing was lost, so the recovery is the provider's own cursor, not a
+  // retention notice or a "refine the query" instruction.
+  assert.equal(paged.hasMore, true);
+  assert.equal(paged.nextOffset, 25);
+  assert.equal(paged._retainedOutput, undefined);
+});
+
+test("literature searches stay within the tighter 28 KiB search budget", async () => {
+  const canonical = { records: Array.from({ length: 8 }, (_, index) => ({
+    abstract: "B".repeat(1_200),
+    identifier: `3347197${index}`,
+    primaryCitation: { identifier: `3347197${index}`, source: "pubmed",
+      markdown: `[PubMed:3347197${index}](https://pubmed.ncbi.nlm.nih.gov/3347197${index}/)` },
+    structuredData: { rawBlob: "R".repeat(3_500) },
+    title: `PubMed study ${index}`,
+  })) };
+  const { response } = await dispatch(canonical, false, "pubmed", "search");
+  const view = JSON.parse(response.content);
+  assert.ok(Buffer.byteLength(response.content, "utf8") <= 28 * 1024);
+  assert.ok(Array.isArray(view.records), response.content);
+  assert.equal(view.records.length, 8);
+  assert.ok(view.records.every((record: { abstract?: string }) => record.abstract === "B".repeat(1_200)));
+  assert.ok(view.records.some((record: { structuredData?: { truncated?: boolean } }) => record.structuredData?.truncated === true));
+});
+
+test("literature view compaction sheds heavy supplier metadata while keeping identifiers and retention", async () => {
+  const pubmed = await dispatch({
+    records: [{
+      abstract: "Study abstract.",
+      authors: ["Hu C"],
+      identifier: "33471974",
+      title: "BRCA1 risk",
+      structuredData: {
+        uid: "33471974",
+        title: "BRCA1 risk",
+        authors: [{ name: "Hu C" }],
+        fulljournalname: "N Engl J Med",
+        articleids: [
+          { idtype: "doi", value: "10.1056/NEJMoa2005936" },
+          { idtype: "pmc", value: "PMC7890123" },
+        ],
+        history: [{ pubstatus: "pubmed", date: "2021/01/20" }],
+        references: ["PM-REF-MARKER"],
+      },
+    }],
+  }, false, "pubmed", "search");
+  const pmView = JSON.parse(pubmed.response.content);
+  assert.equal(pmView.records[0].structuredData.doi, "10.1056/NEJMoa2005936");
+  assert.equal(pmView.records[0].structuredData.pmcid, "PMC7890123");
+  assert.equal(pmView.records[0].structuredData.fulljournalname, "N Engl J Med");
+  assert.equal(pmView.records[0].structuredData.history, undefined);
+  assert.equal(pmView.records[0].structuredData.references, undefined);
+  assert.equal(pmView.records[0].structuredData.title, undefined);
+  assert.ok((await pubmed.store.search(pmView._retainedOutput.ref, "PM-REF-MARKER")).matches.length > 0);
+
+  const epmc = await dispatch({
+    records: [{
+      abstract: "Detailed abstract text.",
+      authors: ["Allen I"],
+      identifier: "PMC11834567",
+      title: "Second primary cancer risks",
+      structuredData: {
+        id: "39475295",
+        pmid: "39475295",
+        pmcid: "PMC11834567",
+        doi: "10.1200/JCO.24.01146",
+        citedByCount: 12,
+        journalInfo: { journal: { title: "J Clin Oncol" }, volume: "43", issue: "2" },
+        pubTypeList: { pubType: ["Journal Article"] },
+        abstractText: "Detailed abstract text.",
+        authorList: { author: [{ fullName: "Allen I" }] },
+        meshHeadingList: { meshHeading: [{ descriptorName: "BRCA1" }] },
+        fullTextUrlList: { fullTextUrl: [{ url: "https://example.test/EPMC-URL-MARKER.pdf" }] },
+      },
+    }],
+  }, false, "europe-pmc", "search");
+  const epmcView = JSON.parse(epmc.response.content);
+  assert.equal(epmcView.records[0].structuredData.doi, "10.1200/JCO.24.01146");
+  assert.equal(epmcView.records[0].structuredData.journalTitle, "J Clin Oncol");
+  assert.equal(epmcView.records[0].structuredData.volume, "43");
+  assert.equal(epmcView.records[0].structuredData.issue, "2");
+  assert.deepEqual(epmcView.records[0].structuredData.pubType, ["Journal Article"]);
+  assert.equal(epmcView.records[0].structuredData.citedByCount, 12);
+  assert.equal(epmcView.records[0].structuredData.meshHeadingList, undefined);
+  assert.equal(epmcView.records[0].structuredData.fullTextUrlList, undefined);
+  assert.ok((await epmc.store.search(epmcView._retainedOutput.ref, "EPMC-URL-MARKER")).matches.length > 0);
 });

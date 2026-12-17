@@ -18,7 +18,7 @@ import { test } from "./helpers/e2e.ts";
 import { HANG_MODEL_ID, installStubModels, type StubModels } from "./support/stub-models.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("session-run-queue-stop.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("session-run-queue-stop.spec", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@status:reviewed", "@model:mock", "@sandbox:bubblewrap"] }, () => {
 
 async function createProject(page: Page, name: string) {
   await page.getByRole("button", { name: "Add project" }).click();

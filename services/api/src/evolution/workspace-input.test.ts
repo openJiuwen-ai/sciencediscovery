@@ -7,7 +7,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CasStore, VersionStore, committedWorkspaceSnapshot, withWorkspaceMutation } from "@sciencediscovery/cas";
+import { CasStore, VersionStore, committedWorkspaceSnapshot, markExternalWorkspaceRoot, withWorkspaceMutation } from "@sciencediscovery/cas";
 import { storeEvolutionInput } from "./workspace-input.js";
 
 test("Evolution file input uses committed bytes during a write and remains readable by the legacy CAS facade", async (t) => {
@@ -36,4 +36,19 @@ test("Evolution file input uses committed bytes during a write and remains reada
   }
   const inline = await storeEvolutionInput(versions, workspace, { content: "explicit text" });
   assert.equal((await new CasStore(root).read(inline.slice(7))).toString(), "explicit text");
+});
+
+test("Evolution file input from an external workspace is refused, while inline content remains valid", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "evolve-external-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = join(root, "workspace"); await mkdir(workspace);
+  await writeFile(join(workspace, "code.py"), "user data");
+  const versions = new VersionStore(join(root, "data"));
+  await markExternalWorkspaceRoot(versions.dataDir, workspace);
+  await assert.rejects(
+    storeEvolutionInput(versions, workspace, { path: "code.py" }),
+    /Evolution file input is not available.*local folder.*not versioned/i,
+  );
+  const inline = await storeEvolutionInput(versions, workspace, { content: "explicit text" });
+  assert.equal((await new CasStore(versions.dataDir).read(inline.slice(7))).toString(), "explicit text");
 });

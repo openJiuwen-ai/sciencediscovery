@@ -39,9 +39,13 @@ earlier under a token budget; it is never displayed as billed usage or cost.
 
 ## Bounds and interpretation
 
-Each basic and streaming attempt has a 10-second ceiling. The two tool turns
-share another 10-second ceiling. The entire sequential matrix therefore has a
-90-second ceiling, excluding local scheduling overhead. Basic output is limited
+Each basic and streaming attempt gets one probe limit, and the two tool turns
+share another. The limit is the model's resolved probe limit: its own
+`connectivityTimeoutMs` when it has one, otherwise
+`SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS`, otherwise the 30-second default,
+always between 1 and 60 seconds. The entire sequential matrix can therefore
+take up to nine times that limit (270 seconds at the default), excluding local
+scheduling overhead. Basic output is limited
 to 8 tokens for Chat/Messages and 16 for Responses; stream and tool outputs to 64 tokens per request, and response
 bodies to 64 KiB per request. Providers can ignore output limits; the byte and
 time ceilings still apply. A slow reasoning model may exhaust these small
@@ -110,7 +114,24 @@ Omit `compatibility` for only the selected protocol's basic check. Missing
 explicit consent returns HTTP 400 without contacting a provider. The result's
 `protocols` array contains `apiProtocol`, `basic`, `streaming`, `tools` and
 `usage`; the top-level outcome describes the saved selection's basic check.
-Results are ephemeral. Saving credentials alone never invokes these requests.
+
+The result is kept as the profile's `lastConnectivityTest`, success or failure:
+`category`, `message`, `latencyMs`, `providerStatus`, `testedAt`, the tested
+`destination` and the `timeoutMs` the probe ran under, plus `protocols` in
+compatibility mode. `message` is fixed copy written by the probe, never
+provider text. The next test replaces it, editing another profile field does
+not clear it, and the profile revision does not move, so the same page may
+test again without a new confirmation. `GET /api/models` returns it with each
+profile. `DELETE /api/models/:id/test-result` clears it and answers 404 for an
+unknown model. Saving credentials alone never invokes these requests.
+
+`POST /api/providers/test-connection` runs the same basic check for a
+configuration the user has typed but not saved. Its body carries the provider
+fields a save would send plus `model`, and `consent: true` is required exactly
+as above. It builds the candidate profile in memory, returns the same result
+shape, and neither writes nor caches a provider or a profile, so closing the
+add-model form or the first-run wizard after a test leaves the catalog
+unchanged.
 
 ## Stream and research failure semantics
 
@@ -147,6 +168,10 @@ remain deterministic 422 failures. IdeaTree gives an empty or truncated stage th
 same single correction a malformed answer gets: the model is asked again, and that
 call's reported usage is accounted like any other. A second empty or truncated
 answer still fails the stage, with the role named in the reason.
+
+The evolve sidecar follows the same one-correction rule for its own stream calls:
+a `model_stream_truncated` 422 is retried once, and if the retry is truncated too
+the call fails with the second response's own body.
 
 ## Basic limits and setup
 

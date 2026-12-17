@@ -93,16 +93,21 @@ class FakeRun:
     def __init__(self, url, params, **kwargs):
         self.url, self.params, self.cancelled = url, params, False
         FakeRun.instances.append(self)
+        # What JiuwenSwarm does on `chat.interrupt`: the run stops and ends. Drain tests wait on it.
+        self.interrupted = asyncio.Event()
+        self.closed = False
         self.frames = recorded(FakeRun.fixture)
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *exc):
+        self.closed = True
         return False
 
     async def cancel(self):
         self.cancelled = True
+        self.interrupted.set()
 
     def __aiter__(self):
         async def frames():
@@ -536,7 +541,8 @@ async def test_closing_the_stream_cancels_the_gateway_run(harness):
         def __aiter__(self):
             async def frames():
                 yield recorded("jw_chat_plain.raw")[2]  # processing_status: the run has started
-                await asyncio.Event().wait()            # ...and never ends by itself
+                await self.interrupted.wait()           # ...and never ends by itself
+                yield recorded("jw_chat_plain.raw")[-1]  # the interrupt ends it, as JiuwenSwarm does
             return frames()
 
     runner.chat_run = Endless
@@ -545,6 +551,351 @@ async def test_closing_the_stream_cancels_the_gateway_run(harness):
     assert json.loads(first)["event"]["type"] == "agent.phase"
     await stream.aclose()  # what the HTTP layer does when the client disconnects
     assert FakeRun.instances[0].cancelled is True
+    # The cancelled run's teardown waits for JiuwenSwarm's end of run before the socket closes.
+    assert FakeRun.instances[0].closed is True
+
+
+class SwarmSession:
+    """JiuwenSwarm's side of one session, as 0006-run-model-binding.patch sees it: binding a
+    different `run_model` while the session is still active is refused, so the adapter must not
+    open the next run before the cancelled one has ended."""
+
+    def __init__(self):
+        self.active = False
+
+    def bind(self):
+        if self.active:
+            raise ValueError("Cannot replace model binding of an active session")
+        self.active = True
+
+
+async def test_a_follow_up_run_waits_for_the_cancelled_runs_session_teardown(harness):
+    """Cancel a live run, then immediately ask again on the same session (L3-cancel, issue #2485).
+
+    JiuwenSwarm keeps the session marked active until the cancelled execution has unwound, and its
+    0006 patch refuses the next run's per-run `run_model` in that window. The adapter therefore reads
+    the cancelled run to its terminal frame before the next run on that session may open.
+    """
+    from sciencediscovery_adapter.agent_runs import AgentRunRequest
+
+    _, runner, _ = harness
+    swarm = SwarmSession()
+    model = {"model": "fixture", "baseUrl": "http://llm/v1"}
+    start, terminal = recorded("jw_chat_plain.raw")[2], recorded("jw_chat_plain.raw")[-1]
+
+    class BindingRun(FakeRun):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.first = len(FakeRun.instances) == 1
+
+        async def __aenter__(self):
+            swarm.bind()  # exactly what the patch refuses in the race window
+            return self
+
+        def __aiter__(self):
+            async def frames():
+                yield start
+                if self.first:
+                    await self.interrupted.wait()      # chat.interrupt ends this run...
+                    await asyncio.sleep(0.05)          # ...after JiuwenSwarm has unwound it
+                    swarm.active = False
+                yield terminal
+            return frames()
+
+    runner.chat_run = BindingRun
+    first = runner.stream(AgentRunRequest(sessionId="s1", prompt="go", model=model))
+    assert json.loads(await anext(first))["event"]["type"] == "agent.phase"
+    first_route = FakeRun.instances[0].params["run_model"]["api_key"]
+    assert swarm.active and runner.routes.get(first_route) is not None
+    # What the API does on cancel: abort run 1's fetch, then submit run 2 on the same session.
+    closing = asyncio.create_task(first.aclose())
+    second = runner.stream(AgentRunRequest(sessionId="s1", prompt="again", model=model))
+    lines = [json.loads(line) async for line in second]
+    await asyncio.wait_for(closing, 5)
+    events = [line["event"] for line in lines if "event" in line]
+    assert [event["type"] for event in events].count("run.failed") == 0, events
+    assert lines[-1]["done"]["status"] == "completed"
+    second_route = FakeRun.instances[1].params["run_model"]["api_key"]
+    assert second_route != first_route, "each run binds its own ephemeral route"
+    assert not runner.routes._routes, "both runs' routes are released"
+
+
+async def test_a_cancelled_run_keeps_its_resources_until_jiuwenswarm_ends_it(harness):
+    """The drain owns the run's cleanup: the cancelled generator must not strip the model route
+    (or the tool server) while JiuwenSwarm is still executing that run."""
+    from sciencediscovery_adapter.agent_runs import AgentRunRequest
+
+    _, runner, _ = harness
+    seen = {}
+    start, terminal = recorded("jw_chat_plain.raw")[2], recorded("jw_chat_plain.raw")[-1]
+
+    class Watchful(FakeRun):
+        def __aiter__(self):
+            async def frames():
+                yield start
+                await self.interrupted.wait()
+                seen["route"] = runner.routes.get(self.params["run_model"]["api_key"])
+                yield terminal
+            return frames()
+
+    runner.chat_run = Watchful
+    stream = runner.stream(AgentRunRequest(sessionId="s1", prompt="go",
+                                           model={"model": "fixture", "baseUrl": "http://llm/v1"}))
+    assert json.loads(await anext(stream))["event"]["type"] == "agent.phase"
+    await asyncio.wait_for(stream.aclose(), 5)
+    assert seen["route"] is not None, "the route was still there while the run was still unwinding"
+    assert not runner.routes._routes
+
+
+async def _interrupted_within(run, seconds=0.2):
+    """Whether this fake run was cancelled; a run that was not cancelled just carries on."""
+    try:
+        await asyncio.wait_for(run.interrupted.wait(), seconds)
+        return True
+    except TimeoutError:
+        return False
+
+
+async def _collect(stream):
+    return [json.loads(line) async for line in stream]
+
+
+async def _wait_session_free(runner, session="s1", attempts=200):
+    for _ in range(attempts):
+        if session not in runner._session_slots:
+            return True
+        await asyncio.sleep(0.01)
+    return session not in runner._session_slots
+
+
+async def test_a_cancelled_run_that_outlasts_the_drain_ceiling_keeps_its_session_reserved(harness):
+    """JiuwenSwarm is still unwinding past the ceiling: the follow-up run is refused, not raced.
+
+    Freeing the session here would let run 2 bind its own `run_model` while JiuwenSwarm still has
+    run 1 active, which is the #2485 error. The cancelled run is read on in the background, so the
+    session becomes usable as soon as JiuwenSwarm really ends it.
+    """
+    from sciencediscovery_adapter.agent_runs import AgentRunRequest
+
+    _, runner, _ = harness
+    runner.cancel_drain_timeout_s = 0.05
+    swarm = SwarmSession()
+    start, terminal = recorded("jw_chat_plain.raw")[2], recorded("jw_chat_plain.raw")[-1]
+    finish = asyncio.Event()
+    reads = []
+
+    class SlowToEnd(FakeRun):
+        async def __aenter__(self):
+            swarm.bind()
+            return self
+
+        def __aiter__(self):
+            reads.append(1)
+
+            async def frames():
+                yield start
+                if not await _interrupted_within(self):
+                    yield terminal       # not cancelled: a plain run (what a raced follow-up would be)
+                    return
+                await finish.wait()      # JiuwenSwarm keeps unwinding past the adapter's ceiling
+                swarm.active = False
+                yield terminal
+            return frames()
+
+    runner.chat_run = SlowToEnd
+    first = runner.stream(AgentRunRequest(sessionId="s1", prompt="go",
+                                         model={"model": "fixture", "baseUrl": "http://llm/v1"}))
+    assert json.loads(await anext(first))["event"]["type"] == "agent.phase"
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    await asyncio.wait_for(first.aclose(), 2)
+    assert loop.time() - started < 1, "the caller was not blocked past the drain ceiling"
+    assert "s1" in runner._session_slots, "the session is not freed while JiuwenSwarm may still run it"
+    assert runner._session_slots["s1"].stuck is not None
+    # The follow-up run is refused with a diagnostic instead of binding into the active session.
+    lines = [json.loads(line) async for line in runner.stream(AgentRunRequest(sessionId="s1", prompt="again",
+                                                                             model={"model": "fixture", "baseUrl": "http://llm/v1"}))]
+    failure = next(line["event"] for line in lines if line.get("event", {}).get("type") == "run.failed")
+    assert "s1" in failure["error"] and "still finishing run" in failure["error"], failure["error"]
+    assert "teardown took longer than" in failure["error"], failure["error"]
+    assert lines[-1]["done"]["status"] == "failed"
+    assert len(FakeRun.instances) == 1, "the refused run opened no gateway connection"
+    assert runner.routes.get(FakeRun.instances[0].params["run_model"]["api_key"]) is not None, \
+        "the cancelled run keeps its model route while Swarm may still execute it"
+    # JiuwenSwarm finally ends the cancelled run: the session frees and a later run succeeds.
+    finish.set()
+    assert await _wait_session_free(runner), "the session was freed once the run ended"
+    runner.chat_run = FakeRun
+    lines = [json.loads(line) async for line in runner.stream(AgentRunRequest(sessionId="s1", prompt="third"))]
+    assert lines[-1]["done"]["status"] == "completed"
+    assert not runner.routes._routes
+
+
+@pytest.mark.parametrize("when", ["bounded", "late"])
+async def test_a_run_the_gateway_reports_as_ended_frees_its_session(harness, when):
+    """`chat.resume` answering "no run to take up" is an observed end, not an unknown one.
+
+    The adapter must free the session and drop the run's model route, toolset and connection on it,
+    instead of reserving the session for the rest of the process (review on #2486). `bounded` takes
+    that answer inside the drain ceiling, `late` from the reader that outlives it.
+    """
+    from sciencediscovery_adapter.agent_runs import AgentRunRequest
+    from sciencediscovery_adapter.gateway import RunEndedError
+
+    app, runner, _ = harness
+    runner.cancel_drain_timeout_s = 0.05
+    start, terminal = recorded("jw_chat_plain.raw")[2], recorded("jw_chat_plain.raw")[-1]
+    reads = []
+
+    class EndedElsewhere(FakeRun):
+        def __aiter__(self):
+            reads.append(1)
+
+            async def frames():
+                yield start
+                if not await _interrupted_within(self):
+                    yield terminal       # not cancelled: a plain run (what a raced follow-up would be)
+                    return
+                if when == "late" and len(reads) == 2:
+                    await asyncio.Event().wait()  # still unwinding past the adapter's ceiling
+                raise RunEndedError("the run ended while the connection to the gateway was down")
+            return frames()
+
+    runner.chat_run = EndedElsewhere
+    async with app.router.lifespan_context(app):  # the run's toolset bridge needs the app's HTTP client
+        first = runner.stream(AgentRunRequest(sessionId="s1", prompt="go", tools=[{"name": "run_shell"}],
+                                             bridge={"url": "http://legacy.test/bridge"},
+                                             model={"model": "fixture", "baseUrl": "http://llm/v1"}))
+        assert json.loads(await anext(first))["event"]["type"] == "agent.phase"
+        route = FakeRun.instances[0].params["run_model"]["api_key"]
+        assert runner.routes.get(route) is not None and runner.registry._sets
+        await asyncio.wait_for(first.aclose(), 2)
+        assert await _wait_session_free(runner), "an observed end must free the session"
+        assert FakeRun.instances[0].closed is True, "the cancelled run's connection is closed"
+        assert runner.routes.get(route) is None and not runner.registry._sets, "its resources are released"
+        # The session is usable again: the next run on it succeeds.
+        runner.chat_run = FakeRun
+        lines = [json.loads(line) async for line in runner.stream(AgentRunRequest(sessionId="s1", prompt="again"))]
+        assert lines[-1]["done"]["status"] == "completed"
+
+
+async def test_a_cancelled_run_whose_end_is_never_observed_keeps_its_session_refused(harness):
+    """No terminal frame and no connection: the run's end cannot be observed, so the session stays
+    refused rather than letting the next run bind a new `run_model` into a possibly-active one."""
+    from sciencediscovery_adapter.agent_runs import AgentRunRequest
+    from sciencediscovery_adapter.gateway import GatewayError
+
+    _, runner, _ = harness
+    runner.cancel_drain_timeout_s = 0.05
+    start, terminal = recorded("jw_chat_plain.raw")[2], recorded("jw_chat_plain.raw")[-1]
+
+    class Lost(FakeRun):
+        def __aiter__(self):
+            async def frames():
+                yield start
+                if not await _interrupted_within(self):
+                    yield terminal
+                    return
+                raise GatewayError("gateway closed the connection mid-run")
+            return frames()
+
+    runner.chat_run = Lost
+    first = runner.stream(AgentRunRequest(sessionId="s1", prompt="go",
+                                         model={"model": "fixture", "baseUrl": "http://llm/v1"}))
+    assert json.loads(await anext(first))["event"]["type"] == "agent.phase"
+    await asyncio.wait_for(first.aclose(), 2)
+    for _ in range(100):
+        if runner._session_slots.get("s1") is not None and "observed" in (runner._session_slots["s1"].stuck or ""):
+            break
+        await asyncio.sleep(0.01)
+    lines = [json.loads(line) async for line in runner.stream(AgentRunRequest(sessionId="s1", prompt="again"))]
+    failure = next(line["event"] for line in lines if line.get("event", {}).get("type") == "run.failed")
+    assert "s1" in failure["error"] and "could not be observed" in failure["error"], failure["error"]
+    assert len(FakeRun.instances) == 1, "the refused run opened no gateway connection"
+    assert "s1" in runner._session_slots
+    assert runner.routes.get(FakeRun.instances[0].params["run_model"]["api_key"]) is not None
+
+
+async def test_a_waiting_run_ends_at_one_deadline_while_other_runs_keep_claiming(harness):
+    """The 15 s wait is one deadline for the whole wait, not one per retry."""
+    from sciencediscovery_adapter.agent_runs import AgentRunRequest, _SessionSlot
+
+    _, runner, _ = harness
+    runner.session_wait_timeout_s = 0.05
+    runner._session_slots["s1"] = _SessionSlot("s1", "holder")
+    stop = asyncio.Event()
+
+    async def churn():
+        while not stop.is_set():
+            current = runner._session_slots.get("s1")
+            if current is not None:
+                runner.free_session(current)          # wakes the waiter on the old slot...
+            runner._session_slots["s1"] = _SessionSlot("s1", "churn")  # ...then hands it to a new one
+            await asyncio.sleep(0.001)
+
+    churner = asyncio.create_task(churn())
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    try:
+        lines = await asyncio.wait_for(
+            _collect(runner.stream(AgentRunRequest(sessionId="s1", prompt="go"))), 1)
+    finally:
+        stop.set()
+        await churner
+        runner._session_slots.pop("s1", None)
+    assert loop.time() - started < 0.5, "the wait was re-armed by every new claimant"
+    failure = next(line["event"] for line in lines if line.get("event", {}).get("type") == "run.failed")
+    assert "still finishing run" in failure["error"] and "waited" in failure["error"], failure["error"]
+    assert not FakeRun.instances
+
+
+async def test_a_second_run_on_a_live_session_is_refused_with_the_diagnostic(harness):
+    """One run per session, also without a cancel: a run that arrives while the previous one is
+    still executing waits its bound and then gets the same diagnostic, touching no gateway."""
+    from sciencediscovery_adapter.agent_runs import AgentRunRequest
+
+    _, runner, _ = harness
+    runner.session_wait_timeout_s = 0.05
+    start, terminal = recorded("jw_chat_plain.raw")[2], recorded("jw_chat_plain.raw")[-1]
+    finish = asyncio.Event()
+
+    class Live(FakeRun):
+        def __aiter__(self):
+            async def frames():
+                yield start
+                await finish.wait()
+                yield terminal
+            return frames()
+
+    runner.chat_run = Live
+    first = runner.stream(AgentRunRequest(sessionId="s1", prompt="go"))
+    assert json.loads(await anext(first))["event"]["type"] == "agent.phase"
+    try:
+        lines = [json.loads(line) async for line in runner.stream(AgentRunRequest(sessionId="s1", prompt="second"))]
+        failure = next(line["event"] for line in lines if line.get("event", {}).get("type") == "run.failed")
+        assert "still finishing run" in failure["error"] and "waited 0.05s" in failure["error"], failure["error"]
+        assert lines[-1]["done"]["status"] == "failed"
+        assert len(FakeRun.instances) == 1, "the refused run opened no gateway connection"
+    finally:
+        finish.set()
+        await asyncio.wait_for(first.aclose(), 2)
+
+
+async def test_a_run_that_cannot_wait_says_which_session_and_run_block_it(harness):
+    """The wait is bounded too, and its failure names the session instead of hanging."""
+    from sciencediscovery_adapter.agent_runs import AgentRunRequest, _SessionSlot
+
+    _, runner, _ = harness
+    runner.session_wait_timeout_s = 0.05
+    runner._session_slots["s1"] = _SessionSlot("s1", "run-1")  # a teardown that never reports its end
+    try:
+        lines = [json.loads(line) async for line in runner.stream(AgentRunRequest(sessionId="s1", prompt="go"))]
+    finally:
+        runner._session_slots.pop("s1", None)
+    failure = next(line["event"] for line in lines if line.get("event", {}).get("type") == "run.failed")
+    assert "s1" in failure["error"] and "still finishing run run-1" in failure["error"], failure["error"]
+    assert lines[-1]["done"]["status"] == "failed"
+    assert not FakeRun.instances, "a refused run opens no gateway connection"
 
 
 async def test_the_run_binds_a_private_route_without_registering_a_model_alias(harness):
@@ -628,6 +979,11 @@ async def test_a_protocol_other_than_openai_chat_is_refused_clearly(harness):
                                 "model": {"model": "claude-x", "baseUrl": "http://a/v1", "provider": "Anthropic"}})
     failed = next(line["event"] for line in lines if line.get("event", {}).get("type") == "run.failed")
     assert "Anthropic protocol is not supported" in failed["error"]
+    # The run's own failure handler used to stamp every exception type it catches as
+    # `transport-error`. Now that the TS side reads this field, a configuration fault
+    # reported as a connection failure would send the reader to check a network that is
+    # fine, so the class has to come from the message like every other `run.failed`.
+    assert failed["errorCode"] == "semantic-error"
 
 
 async def test_no_model_leaves_the_gateways_default_in_charge(harness):
@@ -648,7 +1004,15 @@ async def test_start_up_removes_stale_aliases_left_by_an_earlier_process():
     app = create_app(SETTINGS)
     app.state.agent_runner.models._rpc = rpc
     async with app.router.lifespan_context(app):
-        pass
+        # [W39-L1'①] The cleanup runs as a background task now (it used to
+        # block uvicorn's lifespan ~2.1s on a dead-gateway connect); it still
+        # STARTS inside the lifespan, so the assertion needs the context to
+        # stay open until the task settles. The mock RPC returns instantly,
+        # so a short poll is plenty.
+        for _ in range(200):  # <=10s, 50ms ticks
+            if len(calls) >= 4:
+                break
+            await asyncio.sleep(0.05)
     assert calls == ["models.list", "models.replace_all", "models.list", "models.replace_all"], "the default model, then prune"
 
 
@@ -1032,7 +1396,8 @@ async def test_boundary_cancel_one_run_keeps_sibling_routes_and_approval(harness
         def __aiter__(self):
             async def frames():
                 yield recorded("jw_chat_plain.raw")[2]
-                await asyncio.Event().wait()
+                await self.interrupted.wait()
+                yield recorded("jw_chat_plain.raw")[-1]
             return frames()
 
     runner.chat_run = Endless

@@ -6,7 +6,8 @@ import { importResearchPackage, sha256, type ExportInput } from "@sciencediscove
 import type { MemoryGraphSnapshot } from "@sciencediscovery/memory";
 import { researchTrajectoryFixture } from "../../../test/support/research-package.fixture.js";
 import { buildConversationBranch } from "./conversation-branches.js";
-import { countExport, type ExportArtifact, type ExportSessionRecord } from "./research-snapshots.js";
+import { rejoinTrajectoryMembers, splitTrajectoryMembers, trajectoryMemberPath } from "./research-package-members.js";
+import { countExport, IDEA_RESEARCH_ACTIVE_OMISSION, type ExportArtifact, type ExportSessionRecord } from "./research-snapshots.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 type Records = { sessions: ExportSessionRecord[]; artifacts: ExportArtifact[]; memoryGraph: MemoryGraphSnapshot };
@@ -47,6 +48,11 @@ function branchFixture() {
       { hash: "sha256:after", objectPath: droppedCandidateHash, runId: "evolve-after" },
     ],
   };
+  (records as Records & { ideaResearch?: unknown }).ideaResearch = { sessions: [{
+    sessionId: source.session.id,
+    items: [{ research: { id: "research-future", status: "completed", objective: "Later research", createdAt: later },
+      graph: { treeId: "research-future", nodes: [], edges: [] } }],
+  }] };
   const detail = structuredClone(source.trajectory.details[0]!);
   detail.entry = { ...detail.entry, id: "later-input", runId: "later-run", timestamp: later };
   source.trajectory.index.entries.push(detail.entry);
@@ -97,6 +103,36 @@ test("fork selects the message prefix, exact old file bytes and matching evidenc
   assert.deepEqual(branch.memoryGraph.edges.map((edge) => [edge.source, edge.target]), [["code", "artifact"]]);
   assert.ok(!output.objects?.some((object) => object.path.replace(/^objects\//, "") === futureHash));
   assert.deepEqual(input, original);
+});
+
+test("a branch drops the Session's research items and keeps the empty read marker", async () => {
+  // #1542 review F3: the complete export that feeds a branch carries research as
+  // it exists now, including nodes created after the selected reply. A branch must
+  // not leak them; the empty entry still tells the import that the exporter read
+  // the engine, so an ideaTreeEnabled run is not mistaken for a pre-fix loss.
+  const { input, source } = branchFixture();
+  const output = await buildConversationBranch(input, source.session.id, "fixture-answer", async () => { throw new Error("missing"); }, countExport);
+  const section = (output.records as { ideaResearch?: { sessions: Array<{ sessionId: string; items: unknown[] }> } }).ideaResearch!;
+  assert.equal(section.sessions.length, 1);
+  assert.equal(section.sessions[0]!.sessionId, source.session.id);
+  assert.deepEqual(section.sessions[0]!.items, [], "later research does not cross the branch boundary");
+  assert.ok(output.omissions?.some((item) => item.includes("Idea Tree research") && item.includes("原会话")),
+    "the branch says it did not copy the research");
+});
+
+test("a branch from a running-research export still declares that it dropped research", async () => {
+  // The source complete export of an active research has a present-but-empty
+  // entry plus the "pause it and export again" omission. That entry is not proof
+  // that the source had no research, so the branch must add its own drop line.
+  const { input, source } = branchFixture();
+  const records = input.records as { ideaResearch?: { sessions: Array<{ sessionId: string; items: unknown[] }> } };
+  records.ideaResearch = { sessions: [{ sessionId: source.session.id, items: [] }] };
+  input.omissions = [IDEA_RESEARCH_ACTIVE_OMISSION];
+  const output = await buildConversationBranch(input, source.session.id, "fixture-answer", async () => { throw new Error("missing"); }, countExport);
+  const section = (output.records as { ideaResearch?: { sessions: Array<{ sessionId: string; items: unknown[] }> } }).ideaResearch!;
+  assert.deepEqual(section.sessions[0]!.items, [], "the active research is not copied into the branch");
+  assert.ok(output.omissions?.some((item) => item.includes("会话分支不复制 Idea Tree research")),
+    "the branch adds its own drop line instead of relying only on the source's pause message");
 });
 
 test("a branch carries only the searches that finished at or before its reply", async () => {
@@ -188,4 +224,31 @@ test("trajectory ownership resolves request IDs and exact contexts instead of tr
   assert.deepEqual(copy.trajectory.details.find((row) => row.entry.id === "old-input")!.context, template.context);
   assert.ok(output.omissions?.some((item) => item.includes("轨迹") && item.includes("请求归属")));
   assert.deepEqual(input, original);
+});
+test("a branch of a split package carries its own details, not the source's members", async () => {
+  // #1539 F1: `buildResearchPackageInput` returns split records (details: [], pointers)
+  // plus the members. The branch prunes `trajectory.details`, so on a split input that
+  // filter was a no-op and the package shipped the source's full members against a
+  // pruned index — a package the import then refuses.
+  const { input, source } = branchFixture();
+  const records = input.records as Records;
+  const split = splitTrajectoryMembers(records.sessions);
+  const sourceDetails = split.records[0]!.trajectory.details.length;
+  assert.equal(sourceDetails, 0, "the split layout leaves the pruning filter nothing to read");
+  const splitInput: ExportInput = { ...input, records: { ...(input.records as object), sessions: split.records }, trajectoryMembers: split.members };
+
+  const output = await buildConversationBranch(splitInput, source.session.id, "fixture-answer", async () => { throw new Error("missing"); }, countExport);
+  const branch = output.records as Records;
+  const copy = branch.sessions[0]!;
+  const ids = new Set([...copy.trajectory.index.entries, ...(copy.trajectory.index.untimedEntries ?? [])].map((entry) => entry.id));
+  assert.ok(ids.size > 0, "the branch keeps the selected prefix");
+  assert.equal(copy.trajectory.details.length, 0, "the branch returns the split layout too");
+
+  const members = output.trajectoryMembers ?? [];
+  const rejoined = rejoinTrajectoryMembers(output.records, new Map(members.map((member) => [trajectoryMemberPath(member), member]))) as Records;
+  const kept = rejoined.sessions[0]!.trajectory;
+  assert.deepEqual(kept.details.map((detail) => detail.entry.id), ["input-source", "thinking-source"],
+    "the members carry the branch's details, not the source's");
+  assert.equal(kept.details.length, ids.size, "index and details agree, so the import validates");
+  assert.ok(kept.details.every((detail) => ids.has(detail.entry.id)));
 });

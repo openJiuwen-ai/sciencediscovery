@@ -12,14 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { randomUUID } from "node:crypto";
-import { hostname, userInfo } from "node:os";
+import { createHash, randomUUID } from "node:crypto";
+import { homedir, hostname, userInfo } from "node:os";
 import { constants } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import type { Readable } from "node:stream";
-import { access, mkdir, mkdtemp, open, readdir, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
-import { dirname, delimiter, isAbsolute, relative, resolve, sep } from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import { access, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { dirname, delimiter, isAbsolute, parse, relative, resolve, sep } from "node:path";
 
 import {
   detectSandboxCapability,
@@ -59,13 +62,13 @@ import { resolveExecutionNpu, type SandboxNpu } from "./npu-devices.js";
 import { ensureSeccompFilter, type SeccompVariant } from "./seccomp.js";
 import { profileKeyAllowed, sedimentableCwd, type SessionEnvProfile } from "./session-env-profile.js";
 import type { EnvironmentStore } from "./environment-store.js";
-import { buildSeatbeltProfile, canonicalPath, seatbeltPwdShim, seatbeltWorkspaceMapping } from "./seatbelt.js";
+import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, shimsCacheFromHost } from "./seatbelt.js";
 // [windows-desktop] Windows has no SIGKILL/process-group semantics; child
 // termination goes through the platform facade (posix: child.kill passthrough,
 // win32: taskkill /T /F). See #482.
 import { condaActivationPaths, environmentShellPath, terminateTree } from "./platform/index.js";
 import { RunnerSkillPackages } from "./skill-packages.js";
-import { shellFailureDiagnostic } from "./shell-diagnostics.js";
+import { shellFailureDiagnostic, stripShimCacheWarnings } from "./shell-diagnostics.js";
 
 import { RUNNER_VERSION } from "./version.js";
 export { RUNNER_VERSION } from "./version.js";
@@ -91,6 +94,13 @@ export async function sandboxLaunchProfile(
 
 /** Default workspace total quota: 10 GiB. 0 disables the quota. */
 export const DEFAULT_MAX_WORKSPACE_BYTES = 10_737_418_240;
+/**
+ * Backstop for an external Project folder. The user's repository is not the
+ * application's managed workspace, so the 10 GiB workspace quota does not
+ * describe it; the runner still refuses to keep writing past a very large
+ * finite ceiling instead of running with the quota switched off.
+ */
+export const EXTERNAL_WORKSPACE_QUOTA_BYTES = 107_374_182_400; // 100 GiB
 /** Default retained stdout+stderr budget. 0 disables truncation. */
 export const DEFAULT_MAX_OUTPUT_BYTES = 1_073_741_824;
 /** @deprecated Per-file execution quota was removed. Kept as 0 for /health. */
@@ -162,6 +172,56 @@ export interface ExecutorConfig extends SandboxRuntimeConfig {
   closeSeccompFilter?: (handle: FileHandle) => Promise<void>;
 }
 
+/**
+ * Roots this execution may use beyond the Runner's own projects tree. An
+ * external Project root is supplied by the authenticated control API after it
+ * validated the folder (realpath, not a sensitive root, outside its data dir);
+ * it is an authorization grant for this one execution, not a Runner setting.
+ */
+export function authorizedWorkspaceRoots(
+  config: Pick<ExecutorConfig, "extraWorkspaceRoots">,
+  request: { workspaceExternalRoot?: string },
+): string[] {
+  const roots = config.extraWorkspaceRoots ?? [];
+  return request.workspaceExternalRoot ? [...roots, request.workspaceExternalRoot] : roots;
+}
+
+/**
+ * The quota that applies to this execution. An external root is the user's
+ * existing repository or dataset, so the product's workspace quota does not
+ * describe it and must not refuse the run; the directory is still counted in
+ * its own file listing and provenance.
+ */
+export function effectiveWorkspaceQuota(maxWorkspaceBytes: number, request: { workspaceExternalRoot?: string }): number {
+  return request.workspaceExternalRoot ? Math.max(maxWorkspaceBytes, EXTERNAL_WORKSPACE_QUOTA_BYTES) : maxWorkspaceBytes;
+}
+
+/** Roots an external grant must never name, checked again on the Runner side. */
+const RUNNER_SENSITIVE_ROOTS = ["/etc", "/proc", "/sys", "/dev", "/boot", "/private", "/System", "/Library", "/usr", "/bin", "/sbin"];
+
+/**
+ * Defence in depth for `workspaceExternalRoot`: the API validated the folder,
+ * but the Runner re-checks the path it is about to mount and make writable.
+ * Throws with a readable reason instead of trusting the request.
+ */
+export async function assertExternalWorkspaceGrant(dataDir: string, root: string): Promise<void> {
+  if (!isAbsolute(root)) throw new Error("External workspace must be an absolute path");
+  const canonical = await realpath(root);
+  if (canonical !== resolve(root)) throw new Error("External workspace must be a real path without symbolic-link rewriting");
+  if (!(await stat(canonical)).isDirectory()) throw new Error("External workspace must be a directory");
+  const dataRoot = await realpath(dataDir).catch(() => resolve(dataDir));
+  const inside = (child: string, parent: string) => child === parent || child.startsWith(`${parent}${sep}`);
+  if (inside(canonical, dataRoot) || inside(dataRoot, canonical)) {
+    throw new Error("External workspace must not overlap the Runner data directory");
+  }
+  if (parse(root).root === canonical) throw new Error("External workspace must not be a filesystem root");
+  if (canonical === homedir()) throw new Error("External workspace must not be the home directory itself");
+  for (const sensitive of RUNNER_SENSITIVE_ROOTS) {
+    if (inside(canonical, sensitive)) throw new Error(`External workspace must not be inside ${sensitive}`);
+  }
+  await access(canonical, constants.W_OK);
+}
+
 export function executorSandboxKind(config: SandboxRuntimeConfig): SandboxKind {
   // Programmatic callers that predate multi-platform support keep the Linux
   // contract. The process entrypoint always resolves and sets the provider.
@@ -204,9 +264,36 @@ export function workspaceQuotaExceededMessage(limit: number): string {
     + `(current limit from system quota settings / SCIENCE_AGENT_MAX_WORKSPACE_BYTES; set to 0 for unlimited)`;
 }
 
-export function workspaceQuotaPrecheckMessage(limit: number): string {
+/** Said when an execution leaves its workspace over the quota. */
+export function workspaceOverQuotaMessage(limit: number): string {
   return `Workspace exceeds the ${limit} byte execution quota `
     + `(current limit from system quota settings / SCIENCE_AGENT_MAX_WORKSPACE_BYTES; set to 0 for unlimited)`;
+}
+
+/**
+ * Said when an execution in a workspace that is over its quota leaves it larger
+ * than the execution was allowed to. `removed` counts the files the execution
+ * created, which the Runner has removed again. `unrepaid` says that the
+ * workspace is still above the limit, so that no execution can start in it.
+ */
+export function workspaceRecoveryLimitMessage(limit: number, removed: number, unrepaid: boolean): string {
+  return `Workspace is above the ${limit} bytes an execution may leave in a workspace that is over its quota, `
+    + "so an execution there may remove content but not add to it"
+    + (removed > 0 ? `. The Runner removed the ${removed} file${removed === 1 ? "" : "s"} this execution created` : "")
+    + (unrepaid
+      ? ". Files that already existed are larger than before, so no execution can start in this workspace"
+        + " until content is removed outside an execution or the quota is raised"
+      : `. Remove content until the workspace is at or below ${limit} bytes, or raise the quota`)
+    + ` (current limit from system quota settings / SCIENCE_AGENT_MAX_WORKSPACE_BYTES; set to 0 for unlimited)`;
+}
+
+/**
+ * Said when no execution can start in a workspace that is over its quota,
+ * because an earlier execution left the workspace larger than allowed.
+ */
+export function workspaceUnrepaidMessage(quota: number, allowed: number): string {
+  return `${workspaceOverQuotaMessage(quota)} An earlier execution left the workspace larger than the ${allowed} bytes allowed there, `
+    + "so no execution can start in it until content is removed outside an execution or the quota is raised";
 }
 
 export async function workspaceSnapshot(workspaceRoot: string): Promise<Map<string, string>> {
@@ -223,18 +310,37 @@ export async function workspaceSnapshot(workspaceRoot: string): Promise<Map<stri
     });
     for (const entry of entries) {
       const fullPath = resolve(directory, entry.name);
-      if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         await visit(fullPath);
         continue;
       }
-      if (!entry.isFile()) continue;
-      const metadata = await stat(fullPath).catch((error: NodeJS.ErrnoException) => {
+      const metadata = await lstat(fullPath).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return undefined;
         throw error;
       });
       if (!metadata) continue;
-      snapshot.set(relative(workspaceRoot, fullPath).split(sep).join("/"), `${metadata.size}:${metadata.mtimeMs}`);
+      const path = relative(workspaceRoot, fullPath).split(sep).join("/");
+      if (metadata.isSymbolicLink()) {
+        // A link is part of the committed workspace version, but its bytes are
+        // not workspace bytes. Record the target without dereferencing it and
+        // keep the numeric size prefix at 0 so quota accounting cannot count
+        // the target twice (or at all through the link).
+        const target = await readlink(fullPath, { encoding: "buffer" }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" || error.code === "EINVAL") return undefined;
+          throw error;
+        });
+        if (!target) continue;
+        snapshot.set(path, `0:${metadata.ctimeMs}:link:${target.toString("base64url")}`);
+        continue;
+      }
+      if (!metadata.isFile()) continue;
+      // ctime catches a same-size rewrite whose mtime was restored (`touch -r`,
+      // `cp -p`, `rsync -t`). It can over-report a metadata-only change such as
+      // chmod, which is preferable to silently missing changed content. On
+      // Windows, Node >=0.12 maps ctime to the NTFS change time (libuv maps
+      // ChangeTime to st_ctim; birthtime is creation time), so this also covers
+      // the Windows direct-execution Runner.
+      snapshot.set(path, `${metadata.size}:${metadata.ctimeMs}`);
     }
   }
 
@@ -255,7 +361,39 @@ export async function workspaceUsageBytes(workspaceRoot: string): Promise<number
   return total;
 }
 
-/** Keep the head and tail of oversized text; never throws. */
+/** Length in bytes of the UTF-8 sequence that starts with `lead`. */
+function utf8SequenceLength(lead: number | undefined): number {
+  if (lead === undefined || lead < 0x80) return 1;
+  if (lead < 0xE0) return 2;
+  if (lead < 0xF0) return 3;
+  return 4;
+}
+
+/**
+ * The latest cut at or before `end` that leaves every UTF-8 sequence whole. A
+ * cut inside a multi-byte sequence moves back to where that sequence starts:
+ * decoding its leading bytes would produce U+FFFD, which is longer than the
+ * bytes it replaces and so pushed the result past its budget (#2215).
+ */
+function utf8CutBefore(buffer: Buffer, end: number): number {
+  const limit = Math.min(Math.max(end, 0), buffer.length);
+  let start = limit;
+  while (start > 0 && (buffer[start]! & 0xC0) === 0x80) start -= 1;
+  return start + utf8SequenceLength(buffer[start]) <= limit ? limit : start;
+}
+
+/** The earliest cut at or after `start` that begins a UTF-8 sequence. */
+function utf8CutAfter(buffer: Buffer, start: number): number {
+  let cut = Math.max(start, 0);
+  while (cut < buffer.length && (buffer[cut]! & 0xC0) === 0x80) cut += 1;
+  return cut;
+}
+
+/**
+ * Keep the head and tail of oversized text; never throws.
+ * Each cut falls on a code-point boundary, so neither half gains U+FFFD and
+ * the result never exceeds `maxBytes`.
+ */
 export function truncateHeadTail(text: string, maxBytes: number): string {
   if (maxBytes === 0 || Buffer.byteLength(text) <= maxBytes) return text;
   const marker = OUTPUT_TRUNCATION_MARKER(maxBytes);
@@ -266,9 +404,9 @@ export function truncateHeadTail(text: string, maxBytes: number): string {
   const tailBudget = budget - headBudget;
   const buffer = Buffer.from(text);
   return Buffer.concat([
-    buffer.subarray(0, headBudget),
+    buffer.subarray(0, utf8CutBefore(buffer, headBudget)),
     Buffer.from(marker),
-    buffer.subarray(buffer.length - tailBudget),
+    buffer.subarray(utf8CutAfter(buffer, buffer.length - tailBudget)),
   ]).toString();
 }
 
@@ -281,18 +419,32 @@ export function truncateToBudget(text: string, roomBytes: number): string {
   return truncateHeadTail(text, roomBytes);
 }
 
+/** Said on a stream that had nothing to show because the other one already
+ *  spent the shared budget. Returning "" there left an empty stderr next to a
+ *  non-zero exit, which reads like an execution that never produced any — the
+ *  shape #2058 spent a whole issue on. */
+const OUTPUT_BUDGET_STARVED_MARKER =
+  "\n...[output dropped: the stdout+stderr budget was spent]...\n";
+
 /**
  * Append to a stream under a shared stdout+stderr byte budget.
  * When the budget is exceeded, truncate with a head/tail marker instead of failing.
  * Config `maxBytes === 0` means unlimited; a computed remaining room of `0` does not.
+ *
+ * A starved stream keeps whatever it already captured — erasing a real error to
+ * honour the last few bytes would be the worse trade — and, if it captured
+ * nothing, carries a bounded notice rather than an empty string (#2058).
+ *
+ * `addition` is text the caller has already decoded with one `StringDecoder`
+ * per stream. A pipe can end a chunk inside a multi-byte code point, and
+ * decoding chunks one at a time turns both halves into U+FFFD (#2215).
  */
 export function appendBounded(
   current: string,
-  chunk: Buffer,
+  addition: string,
   maxBytes: number,
   otherStreamBytes: number,
 ): { text: string; truncated: boolean } {
-  const addition = chunk.toString();
   if (maxBytes === 0) {
     return { text: current + addition, truncated: false };
   }
@@ -300,6 +452,10 @@ export function appendBounded(
   const combined = current + addition;
   if (Buffer.byteLength(combined) <= room) {
     return { text: combined, truncated: false };
+  }
+  if (room <= 0) {
+    const notice = OUTPUT_BUDGET_STARVED_MARKER.slice(0, maxBytes);
+    return { text: current.length > 0 ? current : notice, truncated: true };
   }
   return { text: truncateToBudget(combined, room), truncated: true };
 }
@@ -402,28 +558,9 @@ export async function resolveSandboxSkillRoots(
   return { extensionsRoot, packagesRoot };
 }
 
-export async function hostInterpreterMaskArguments(binDirectory = "/usr/bin"): Promise<string[]> {
-  const entries = await readdir(binDirectory);
-  const names = entries.filter((name) => /^(?:python(?:3(?:\.\d+)?)?|R|Rscript)$/.test(name));
-  // Mask the *resolved* target, not the name. On Debian-family hosts these are
-  // real files and the two are the same; on RHEL-family hosts they are symlinks
-  // through /etc/alternatives, and binding onto a symlink makes bwrap follow it
-  // and try to create the mountpoint at the far end — inside the read-only
-  // /usr bind, which fails the whole launch with
-  //   bwrap: Can't create file at /usr/bin/python: No such file or directory
-  // and takes every run_python with it. Masking the shared target instead
-  // leaves each symlink pointing at /dev/null, which is what the mask is for.
-  const targets = new Set<string>();
-  for (const name of names) {
-    try {
-      targets.add(await realpath(`${binDirectory}/${name}`));
-    } catch {
-      // A dangling alternatives link has nothing to mask; skip it rather than
-      // failing every sandbox launch on this host.
-    }
-  }
-  return [...targets].sort().flatMap((target) => ["--ro-bind", "/dev/null", target]);
-}
+export { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
+import { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
+import { externalRuntimeRoots } from "./external-environment.js";
 
 /**
  * Optional host resources the sandbox may use. Every one of them is absent on
@@ -546,20 +683,184 @@ export async function resolveHostRuntimeSupport(dataDir?: string): Promise<HostR
   return { bindArgs, env };
 }
 
-export function environmentPrefixBindArguments(prefixPath: string): string[] {
+export function environmentPrefixBindArguments(prefixPath: string, writable = false, runtimeRoots: readonly string[] = []): string[] {
   // Conda packages may embed their installation prefix. Bind only this revision at
   // both the stable tool path and its original absolute path; no parent is exposed.
+  const flag = writable ? "--bind" : "--ro-bind";
   return [
-    "--ro-bind", prefixPath, "/opt/science-env",
-    "--ro-bind", prefixPath, prefixPath,
+    // A venv only stores bin/python as a link; the base interpreter tree has to
+    // be reachable too or execve cannot follow it (#2252). Bind ancestors
+    // before the prefix so a nested pyenv-virtualenv prefix is not shadowed.
+    ...runtimeRoots.flatMap((root) => ["--ro-bind", root, root]),
+    flag, prefixPath, "/opt/science-env",
+    flag, prefixPath, prefixPath,
   ];
 }
 
-async function assertWorkspaceWithinQuota(workspaceRoot: string, maxWorkspaceBytes: number): Promise<void> {
-  if (maxWorkspaceBytes === 0) return;
-  if (await workspaceUsageBytes(workspaceRoot) > maxWorkspaceBytes) {
-    throw new Error(workspaceQuotaPrecheckMessage(maxWorkspaceBytes));
+/** The largest workspace an execution may leave behind. A ceiling of `0` means no limit. */
+export interface WorkspaceLimit {
+  /** The size the workspace must not exceed once the execution has ended. */
+  ceiling: number;
+  /**
+   * The workspace was already over its quota when the execution started. Such
+   * an execution may remove content, but it may not leave the workspace larger
+   * than `ceiling`.
+   */
+  recovery: boolean;
+  /** The size the workspace must not exceed while the execution runs. */
+  whileRunning: number;
+  /** Every path in the workspace when the execution started. Empty when nothing is limited. */
+  paths: ReadonlySet<string>;
+}
+
+/** The bytes in a workspace snapshot. Symlinks are recorded with a size of 0. */
+function snapshotUsage(snapshot: Map<string, string>): number {
+  let total = 0;
+  for (const fingerprint of snapshot.values()) total += Number(fingerprint.slice(0, fingerprint.indexOf(":")));
+  return total;
+}
+
+/**
+ * Where the Runner remembers, per workspace, the size at which the workspace
+ * first went over its quota. The file lives with the Runner's other
+ * per-workspace state and not in the workspace: a command must not read or
+ * change it, and an external folder must not receive files beside it. The key
+ * is a digest for the same reason as in `persistentPythonUserBase`.
+ */
+async function recoveryCeilingFile(dataDir: string, workspaceRoot: string): Promise<string> {
+  // The real path, so that two spellings of one workspace share one remembered size.
+  const key = createHash("sha256").update(await realpath(workspaceRoot)).digest("hex");
+  return resolve(dataDir, "runner-runtime", "workspace-quota", `${key}.json`);
+}
+
+/** The remembered size for a workspace, or `undefined` when it has none. */
+async function rememberedCeiling(dataDir: string, workspaceRoot: string): Promise<number | undefined> {
+  const text = await readFile(await recoveryCeilingFile(dataDir, workspaceRoot), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  // A file that cannot be read as a size is treated as none. The cost of that
+  // is one admission without a remembered size, not a workspace that cannot run.
+  // That includes a file which is empty or cut short, which is what a write
+  // leaves behind when it does not finish.
+  let ceiling: unknown;
+  try {
+    ceiling = text === undefined ? undefined : (JSON.parse(text) as { ceiling?: unknown }).ceiling;
+  } catch {
+    ceiling = undefined;
   }
+  return typeof ceiling === "number" && Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : undefined;
+}
+
+/**
+ * Remembers the size for a workspace, or forgets it when `ceiling` is
+ * `undefined`.
+ *
+ * The size is written in place, so a write that does not finish leaves a file
+ * which is empty or cut short. `rememberedCeiling` reads that as no remembered
+ * size, and the next execution writes the size whole again. Writing beside the
+ * file and renaming it over the earlier one would keep the earlier size, but
+ * Windows refuses that rename while the file is being read, as another
+ * execution of the same workspace reads it.
+ */
+async function rememberCeiling(dataDir: string, workspaceRoot: string, ceiling: number | undefined): Promise<void> {
+  const file = await recoveryCeilingFile(dataDir, workspaceRoot);
+  if (ceiling === undefined) {
+    await rm(file, { force: true });
+    return;
+  }
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, `${JSON.stringify({ ceiling })}\n`);
+}
+
+/**
+ * The limit an execution works under, taken from the workspace as it is when
+ * the execution starts. A workspace within its quota gets the quota as its
+ * limit.
+ *
+ * A workspace that is already over its quota used to be refused before its
+ * command ran. That also refused the command that would have removed the
+ * oversized content, so nothing could run there until a person raised the
+ * quota or switched it off (#2279). It is now admitted as a recovery
+ * execution, which may remove content but may not leave the workspace larger.
+ *
+ * The size a recovery execution may leave behind is remembered per workspace:
+ * it is the size the workspace had when it first went over its quota, and it
+ * only goes down. Without that, every refused attempt to add content would
+ * raise the size the next attempt starts from. A workspace that is larger than
+ * its remembered size has been left so by an earlier execution, and no
+ * execution starts in it until the excess is gone.
+ */
+export async function workspaceLimitFor(dataDir: string, workspaceRoot: string, maxWorkspaceBytes: number): Promise<WorkspaceLimit> {
+  if (maxWorkspaceBytes === 0) return { ceiling: 0, recovery: false, whileRunning: 0, paths: new Set() };
+  const snapshot = await workspaceSnapshot(workspaceRoot);
+  const admitted = snapshotUsage(snapshot);
+  if (admitted <= maxWorkspaceBytes) {
+    // Back within its quota, so there is no size left to recover to.
+    await rememberCeiling(dataDir, workspaceRoot, undefined);
+    return { ceiling: maxWorkspaceBytes, recovery: false, whileRunning: maxWorkspaceBytes, paths: new Set() };
+  }
+  const remembered = await rememberedCeiling(dataDir, workspaceRoot);
+  if (remembered !== undefined && admitted > remembered) throw new Error(workspaceUnrepaidMessage(maxWorkspaceBytes, remembered));
+  const ceiling = remembered ?? admitted;
+  await rememberCeiling(dataDir, workspaceRoot, ceiling);
+  return { ceiling, recovery: true, whileRunning: admitted, paths: new Set(snapshot.keys()) };
+}
+
+/**
+ * Applies an execution's limit once its process has ended. It is also called
+ * when the run itself failed, so that a stopped recovery execution keeps
+ * nothing it created either.
+ *
+ * A workspace within its limit is accepted. A recovery execution that left the
+ * workspace smaller than its remembered size lowers that size.
+ *
+ * One that left the workspace above its limit fails. In a recovery execution
+ * the files it created are then removed, so a refused attempt to add content
+ * cannot make the workspace larger. What it changed in files that already
+ * existed stays, because the Runner has no copy of their earlier content: the
+ * workspace is then above its remembered size, and `workspaceLimitFor` admits
+ * no further execution in it until the excess is removed.
+ */
+export async function settleWorkspace(dataDir: string, workspaceRoot: string, limit: WorkspaceLimit): Promise<void> {
+  if (limit.ceiling === 0) return;
+  const after = await workspaceSnapshot(workspaceRoot);
+  const remaining = snapshotUsage(after);
+  if (remaining <= limit.ceiling) {
+    if (limit.recovery) await rememberCeiling(dataDir, workspaceRoot, Math.min(limit.ceiling, remaining));
+    return;
+  }
+  if (!limit.recovery) throw new Error(workspaceOverQuotaMessage(limit.ceiling));
+  const created = [...after.keys()].filter((path) => !limit.paths.has(path));
+  for (const path of created) {
+    const target = resolve(workspaceRoot, ...path.split("/"));
+    // A snapshot path is relative to the workspace, so this holds for each of them.
+    if (!relative(workspaceRoot, target).startsWith("..")) await rm(target, { force: true });
+  }
+  const unrepaid = created.length === 0 || snapshotUsage(await workspaceSnapshot(workspaceRoot)) > limit.ceiling;
+  throw new Error(workspaceRecoveryLimitMessage(limit.ceiling, created.length, unrepaid));
+}
+
+/**
+ * Runs an execution's process under its workspace limit. The limit is applied
+ * when the process has ended, and also when the run fails, so that nothing a
+ * recovery execution created is kept because the run was stopped.
+ */
+async function runWithinWorkspaceLimit<T>(
+  dataDir: string,
+  workspaceRoot: string,
+  limit: WorkspaceLimit,
+  run: () => Promise<T>,
+): Promise<T> {
+  let result: T;
+  try {
+    result = await run();
+  } catch (error) {
+    await settleWorkspace(dataDir, workspaceRoot, limit).catch(() => undefined);
+    throw error;
+  }
+  await settleWorkspace(dataDir, workspaceRoot, limit);
+  return result;
 }
 
 const LOCAL_PYTHON_PACKAGES_MOUNT = "/opt/sciencediscovery-python-packages";
@@ -601,6 +902,15 @@ async function localPythonPackagePath(config: ExecutorConfig): Promise<string | 
   return undefined;
 }
 
+/**
+ * The interpreter a `run_shell` command gets when no managed environment is
+ * selected. `/usr/bin/python3` on macOS is an Xcode shim that asks `xcrun` for
+ * the developer directory, caching the answer under the per-user temp
+ * directory; inside the sandbox that write is refused and the shim prints the
+ * refusal on every invocation (#1799). Command Line Tools ship the same
+ * interpreter as a real binary, so preferring it keeps the sandbox quiet while
+ * `PATH` still falls back to `/usr/bin` for everything else.
+ */
 async function nativePythonPath(config: ExecutorConfig, sandbox: SandboxKind): Promise<string> {
   if (config.pythonPath) return config.pythonPath;
   if (sandbox === "none") {
@@ -611,7 +921,7 @@ async function nativePythonPath(config: ExecutorConfig, sandbox: SandboxKind): P
   if (sandbox === "seatbelt") {
     const commandLineToolsPython = "/Library/Developer/CommandLineTools/usr/bin/python3";
     try {
-      await access(commandLineToolsPython);
+      await access(commandLineToolsPython, constants.X_OK);
       return commandLineToolsPython;
     } catch {
       // A packaged release supplies pythonPath; source installs may fall back
@@ -620,6 +930,67 @@ async function nativePythonPath(config: ExecutorConfig, sandbox: SandboxKind): P
   }
   return "/usr/bin/python3";
 }
+
+/**
+ * The directory to put first on `PATH` so `python3` resolves to a real binary
+ * rather than an Xcode shim, or `undefined` when the resolved interpreter is
+ * the shim itself — prefixing the directory that holds `/usr/bin/python3` would
+ * only put `/usr/bin` first again.
+ */
+export function shimFreePythonDirectory(python: string): string | undefined {
+  // A bare `python3` would resolve against the runner's own cwd and put that
+  // directory first on the sandbox's PATH — a relative entry is worse than no
+  // entry at all. Only an absolute interpreter path is usable here.
+  if (!isAbsolute(python)) return undefined;
+  const binary = resolve(python);
+  if (binary === "/usr/bin/python3" || binary === "/usr/bin/python") return undefined;
+  return dirname(binary);
+}
+
+/**
+ * The `PATH` entry that lets `run_shell` find a real `python3`. Only macOS
+ * Seatbelt has the shim problem; every other provider resolves the interpreter
+ * through the paths it already had.
+ */
+async function shellPythonDirectory(
+  config: ExecutorConfig,
+  sandbox: SandboxKind,
+): Promise<string | undefined> {
+  if (sandbox !== "seatbelt") return undefined;
+  return shimFreePythonDirectory(await nativePythonPath(config, sandbox));
+}
+
+/**
+ * The system entries every sandboxed `PATH` ends with, in resolution order.
+ *
+ * macOS keeps `md5` and the other BSD checksum tools in `/sbin`, and the
+ * Seatbelt profile already allows reading and executing that subtree
+ * (`seatbelt.ts`), so leaving it off `PATH` protected nothing: it turned a
+ * working binary into `command not found` (#2072). Only resolution changes:
+ * a tool there that needs what the sandbox withholds still fails, as `ping`
+ * does without network access. `/usr/sbin`, where `sysctl` lives, stays off
+ * `PATH`. The Linux sandbox keeps the two-entry set, because `/sbin` there
+ * holds almost nothing the workspace needs and the documented contract stays
+ * as it was. The asymmetry is deliberate and asserted in
+ * `shell-python-path.test.ts`.
+ */
+export function sandboxPathEntries(sandbox: SandboxKind): readonly string[] {
+  return sandbox === "seatbelt" ? ["/usr/bin", "/bin", "/sbin"] : ["/usr/bin", "/bin"];
+}
+
+/**
+ * The `PATH` a shell execution gets when no managed runtime owns the
+ * interpreter. Exported because the failure it guards is not in
+ * `shimFreePythonDirectory` but in the assembly: interpolating an absent
+ * directory into a template literal produces the truthy string "undefined",
+ * which `filter(Boolean)` then keeps as a relative entry ahead of `/usr/bin`.
+ */
+export function shellPathEnv(directory: string | undefined, sandbox: SandboxKind): string {
+  return [directory, ...sandboxPathEntries(sandbox)]
+    .filter((entry): entry is string => Boolean(entry))
+    .join(":");
+}
+
 
 function localPythonPackageBindArguments(packagePath: string | undefined): string[] {
   return packagePath ? ["--ro-bind", packagePath, LOCAL_PYTHON_PACKAGES_MOUNT] : [];
@@ -648,7 +1019,7 @@ async function runSandboxed(
   workspaceRoot: string,
   signal: AbortSignal | undefined,
   timeoutLabel: string,
-  maxWorkspaceBytes: number,
+  limit: WorkspaceLimit,
   maxOutputBytes: number,
   seccompVariant: SeccompVariant = "baseline",
   onOutput?: (stream: "stdout" | "stderr", chunk: Buffer) => void,
@@ -659,6 +1030,10 @@ async function runSandboxed(
       let child: ChildProcessWithoutNullStreams | undefined;
       let stdout = "";
       let stderr = "";
+      // One decoder per stream keeps the unfinished tail of a code point until
+      // the next chunk completes it (#2215).
+      const stdoutDecoder = new StringDecoder("utf8");
+      const stderrDecoder = new StringDecoder("utf8");
       let settled = false;
       let checkingQuota = false;
       let stopError: Error | undefined;
@@ -669,6 +1044,15 @@ async function runSandboxed(
       const finish = (error?: Error, exitCode = 1) => {
         if (settled) return;
         settled = true;
+        // A stream that ends inside a code point leaves one replacement character
+        // behind, which is what the process wrote. An empty tail changes nothing,
+        // so it cannot re-truncate text that already fits.
+        const tail = (decoder: StringDecoder, text: string, other: string): string => {
+          const rest = decoder.end();
+          return rest ? appendBounded(text, rest, maxOutputBytes, Buffer.byteLength(other)).text : text;
+        };
+        stdout = tail(stdoutDecoder, stdout, stderr);
+        stderr = tail(stderrDecoder, stderr, stdout);
         clearTimeout(timeout);
         clearTimeout(exitTimer);
         clearTimeout(killTimer);
@@ -681,13 +1065,21 @@ async function runSandboxed(
       // descendant that inherited stdout/stderr keeps them open. Its own exit
       // is the outcome; whatever output already arrived stays, and a paused
       // stream still holds its buffered bytes.
+      // A process that died by a signal has no exit code. Unless something asked
+      // for the stop, which keeps its own reason (a cancel, a timeout or the
+      // quota), the signal is the outcome and is reported as a termination. It
+      // must not be dressed up as an ordinary exit 1 (#2278).
+      const termination = (): Error | undefined =>
+        child?.exitCode === null && child.signalCode !== null && stopError === undefined
+          ? new Error(`${timeoutLabel} was terminated by signal ${child.signalCode}`)
+          : undefined;
       const settleExited = () => {
         if (settled || !child) return;
-        stdout += drainPaused(child.stdout);
-        stderr += drainPaused(child.stderr);
+        stdout += stdoutDecoder.write(drainPaused(child.stdout));
+        stderr += stderrDecoder.write(drainPaused(child.stderr));
         // A normal exit is the outcome, including exit 0. A signal leaves
         // exitCode null, so the abort, quota, or timeout reason still wins.
-        finish(child.exitCode !== null ? undefined : stopError, child.exitCode ?? 1);
+        finish(termination() ?? (child.exitCode !== null ? undefined : stopError), child.exitCode ?? 1);
       };
       const stop = (error: Error) => {
         stopError ??= error;
@@ -721,14 +1113,16 @@ async function runSandboxed(
             }
           }, timeoutMs)
         : undefined;
-      const quotaTimer = maxWorkspaceBytes > 0
+      const quotaTimer = limit.whileRunning > 0
         ? setInterval(() => {
             if (checkingQuota || settled) return;
             checkingQuota = true;
             void workspaceUsageBytes(workspaceRoot)
               .then((bytes) => {
-                if (bytes > maxWorkspaceBytes && !settled) {
-                  stop(new Error(workspaceQuotaExceededMessage(maxWorkspaceBytes)));
+                if (bytes > limit.whileRunning && !settled) {
+                  stop(new Error(limit.recovery
+                    ? workspaceRecoveryLimitMessage(limit.ceiling, 0, false)
+                    : workspaceQuotaExceededMessage(limit.ceiling)));
                 }
               })
               .catch((error: Error) => {
@@ -752,29 +1146,43 @@ async function runSandboxed(
           // bubblewrap can fail before this listener exists: a missing device
           // node makes it exit while the seccomp fd is still being closed.
           // Leave the streams paused so the buffered bytes are still readable.
-          stdout += drainPaused(child.stdout);
-          stderr += drainPaused(child.stderr);
-          finish(stopError, child.exitCode ?? 1);
+          stdout += stdoutDecoder.write(drainPaused(child.stdout));
+          stderr += stderrDecoder.write(drainPaused(child.stderr));
+          finish(termination() ?? stopError, child.exitCode ?? 1);
           return;
         }
         child.stdout.on("data", (chunk: Buffer) => {
           try { onOutput?.("stdout", chunk); } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
-          const next = appendBounded(stdout, chunk, maxOutputBytes, Buffer.byteLength(stderr));
+          const next = appendBounded(stdout, stdoutDecoder.write(chunk), maxOutputBytes, Buffer.byteLength(stderr));
           stdout = next.text;
         });
         child.stderr.on("data", (chunk: Buffer) => {
           try { onOutput?.("stderr", chunk); } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
-          const next = appendBounded(stderr, chunk, maxOutputBytes, Buffer.byteLength(stdout));
+          const next = appendBounded(stderr, stderrDecoder.write(chunk), maxOutputBytes, Buffer.byteLength(stdout));
           stderr = next.text;
         });
         child.once("exit", () => {
-          // Normally `close` follows within a tick. A descendant holding the
-          // inherited stdio pipes can delay it indefinitely, so treat the
-          // observed exit as the terminal event after a bounded grace period.
+          // Nothing a sandboxed execution starts may outlive it. A background
+          // process used to keep the output pipes open and to go on writing the
+          // workspace after its version was committed (#2278). Bubblewrap ended
+          // it with the PID namespace; Seatbelt and "none" had nothing. With the
+          // command gone, the rest of its process group is killed, and what it
+          // already wrote to the pipes is still read to the end. The authorized
+          // direct shell carries no `sandbox` marker and keeps its own contract.
+          if (launch.sandbox !== undefined && sandboxProcessGroups.has(started)) {
+            try {
+              killSandboxProcess(started);
+            } catch {
+              // The group could not be signalled; the timer below still bounds the wait.
+            }
+          }
+          // Normally `close` follows within a tick. A descendant that escaped the
+          // group by starting its own session can delay it indefinitely, so treat
+          // the observed exit as the terminal event after a bounded grace period.
           exitTimer ??= setTimeout(settleExited, graceMs);
         });
         child.once("error", (error) => finish(error));
-        child.once("close", (code) => finish(stopError, code ?? 1));
+        child.once("close", (code) => finish(termination() ?? stopError, code ?? 1));
         // The sandbox can already be gone by the time its payload is written —
         // that is what an aborted or crashed execution looks like from here.
         // A stream error with no listener becomes an uncaught exception, so a
@@ -808,10 +1216,8 @@ export interface SandboxLaunch {
   commandPrefix: string[];
   env: Record<string, string>;
   sandbox?: SandboxKind;
-  /** Bash text run before user code so `pwd` reports `/workspace` under a native sandbox. */
-  shellPrelude?: string;
-  /** Translate a host cwd observed by a native sandbox back to `/workspace`. */
-  toLogicalPath?: (hostPath: string) => string;
+  /** Paths inside this launch that are writable, as the command sees them. */
+  writableRoots?: string[];
   /** Release per-launch resources such as a private temp directory. */
   cleanup?: () => Promise<void>;
 }
@@ -892,17 +1298,27 @@ export async function resolveProfileChdir(
 ): Promise<string> {
   const requested = envProfile ? sedimentableCwd(envProfile.cwd) : undefined;
   if (!requested || requested === workspaceBinds.chdir) return workspaceBinds.chdir;
-  const relativePart = requested === "/workspace" ? "" : requested.slice("/workspace/".length);
-  const segments = relativePart ? relativePart.split("/") : [];
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    return workspaceBinds.chdir;
-  }
   // In the nested subagent layout the sandbox /workspace root is the read-only parent.
   const hostWorkspace = readOnlyWorkspaceRoot && workspaceBinds.chdir !== "/workspace"
     ? readOnlyWorkspaceRoot
     : workspaceRoot;
+  const logical = requested === "/workspace" || requested.startsWith("/workspace/");
+  const relativePart = logical
+    ? (requested === "/workspace" ? "" : requested.slice("/workspace/".length))
+    : undefined;
+  const segments = relativePart ? relativePart.split("/") : [];
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    return workspaceBinds.chdir;
+  }
+  // A Seatbelt shell reports the real host path, so that carry-over is validated
+  // as a host path rather than rewritten from a logical one (#2071). The prefix
+  // check keeps it from naming a directory outside the workspace, which the
+  // sandbox does not grant.
+  const hostCwd = logical ? resolve(hostWorkspace, ...segments) : resolve(requested);
+  const hostRoot = resolve(hostWorkspace);
+  if (hostCwd !== hostRoot && !hostCwd.startsWith(`${hostRoot}${sep}`)) return workspaceBinds.chdir;
   try {
-    if ((await stat(resolve(hostWorkspace, ...segments))).isDirectory()) return requested;
+    if ((await stat(hostCwd)).isDirectory()) return requested;
   } catch {
     // The captured cwd no longer exists; use the mount default.
   }
@@ -957,6 +1373,8 @@ export function buildSandboxLaunch(options: {
   pythonPathEnv?: string;
   skillRoots?: SandboxSkillRoots;
   workspaceBindArgs: string[];
+  /** Where the writable workspace is mounted; defaults to `chdir`. */
+  workspaceMount?: string;
 }): SandboxLaunch {
   // Runner-owned baseline first; profile variables never override it
   // (profileKeyAllowed re-checks the reserved/blocked policy defensively).
@@ -965,6 +1383,7 @@ export function buildSandboxLaunch(options: {
   // the launch carries NPUs so non-NPU sandboxes stay byte-for-byte unchanged.
   const env: Record<string, string> = {
     HOME: "/tmp",
+    LANG: "C.UTF-8",
     PATH: options.npu ? `/usr/local/bin:${options.pathEnv}` : options.pathEnv,
     PYTHONUNBUFFERED: "1",
   };
@@ -1028,6 +1447,7 @@ export function buildSandboxLaunch(options: {
     commandPrefix: options.egress?.commandPrefix ?? [],
     env,
     sandbox: "bubblewrap",
+    writableRoots: [options.workspaceMount ?? options.chdir, "/tmp"],
   };
 }
 
@@ -1041,27 +1461,44 @@ interface NativeSandboxLaunchOptions {
   readOnlyWorkspaceRoot?: string;
   readPaths: string[];
   skillRoots?: SandboxSkillRoots;
+  /** External environment prefixes an authorized install may write. */
+  writableEnvironmentPaths?: string[];
   workspaceRoot: string;
 }
 
-function launchEnvironment(options: {
+export function launchEnvironment(options: {
   egress?: SandboxEgress;
   envProfile?: SessionEnvProfile;
   home: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
   pythonPathEnv?: string;
+  /** Directory that `pip install --user` and `site --user-site` must share across runs. */
+  pythonUserBase?: string;
   skillRoots?: SandboxSkillRoots;
   temp?: string;
 }): Record<string, string> {
-  const env: Record<string, string> = { HOME: options.home, PATH: options.pathEnv, PYTHONUNBUFFERED: "1" };
+  const env: Record<string, string> = { HOME: options.home, LANG: "C.UTF-8", PATH: options.pathEnv, PYTHONUNBUFFERED: "1" };
   if (options.temp) {
     env.TMPDIR = options.temp;
     env.TMP = options.temp;
     env.TEMP = options.temp;
   }
+  // HOME is a fresh directory every run, so the user site it implies is fresh
+  // too — a package installed by one `run_shell` would be gone by the next
+  // (#1799 follow-up). Pinning PYTHONUSERBASE to a runner-owned directory makes
+  // `pip install --user` and `site --user-site` agree across executions without
+  // giving the sandbox a persistent HOME.
+  if (options.pythonUserBase) env.PYTHONUSERBASE = options.pythonUserBase;
   if (options.pythonPathEnv) env.PYTHONPATH = options.pythonPathEnv;
-  if (options.language === "python" || options.pythonPathEnv) env.PYTHONNOUSERSITE = "1";
+  // A managed PYTHONPATH normally comes with the user site switched off, so the
+  // two cannot disagree about what is importable. With a pinned user base the
+  // user site is the thing doing the work: disabling it leaves the packages
+  // installed but unreachable, which is the defect this pins down rather than
+  // the fix.
+  const userSiteDisabled = options.language === "python"
+    || (options.pythonPathEnv !== undefined && options.pythonUserBase === undefined);
+  if (userSiteDisabled) env.PYTHONNOUSERSITE = "1";
   if (options.language === "r") env.R_ENVIRON_USER = "/dev/null";
   if (options.skillRoots) {
     env[SKILL_PACKAGES_ENVIRONMENT_VARIABLE] = options.skillRoots.packagesRoot;
@@ -1074,6 +1511,63 @@ function launchEnvironment(options: {
   return env;
 }
 
+/** Directory name length for a hashed workspace key. */
+const PYUSER_KEY_LENGTH = 16;
+
+/**
+ * Where a sandboxed `pip install --user` lands, per runner data directory **and
+ * per workspace**. Outside the workspace so it never enters a snapshot, and
+ * under `runner-runtime` so removing the runner removes it.
+ *
+ * Per workspace, not per runner: one runner serves several workspaces
+ * (`validatedWorkspace` authorises both `projects/` and every
+ * `remote-workspaces/<key>/` under one data directory), and Python's `site`
+ * processes `.pth` files from the user site at interpreter start-up. A base
+ * shared between workspaces therefore lets a command in one workspace leave a
+ * file that executes inside another workspace's sandbox before that workspace's
+ * command runs. Scoping it keeps the cross-execution persistence #1799 needs
+ * without sharing it across workspaces.
+ *
+ * The key is a digest rather than the workspace path: the path would otherwise
+ * be reproduced inside `runner-runtime/`, and workspace roots can be nested or
+ * contain components that do not survive being a single directory name. A
+ * digest is also stable across restarts, which is what makes a package installed
+ * by one `run_shell` importable by the next.
+ */
+export function persistentPythonUserBase(dataDir: string, workspaceRoot: string): string {
+  const key = createHash("sha256")
+    .update(resolve(workspaceRoot))
+    .digest("hex")
+    .slice(0, PYUSER_KEY_LENGTH);
+  return resolve(dataDir, "runner-runtime", "pyuser", key);
+}
+
+/** One `getconf` per process: the value cannot change while the runner lives. */
+let darwinShimsCacheProbe: Promise<Awaited<ReturnType<typeof shimsCacheFromHost>>> | undefined;
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * The per-user temp directory the Xcode shims cache into. `confstr` is only
+ * reachable through `getconf` (`os.tmpdir()` follows `TMPDIR`, which the shims
+ * ignore), so a host without `getconf` simply gets no grant.
+ */
+async function darwinShimsCache(): Promise<Awaited<ReturnType<typeof shimsCacheFromHost>>> {
+  if (process.platform !== "darwin") return undefined;
+  darwinShimsCacheProbe ??= (async () => {
+    try {
+      const { stdout } = await execFileAsync("getconf", ["DARWIN_USER_TEMP_DIR"], {
+        encoding: "utf8",
+        timeout: 5_000,
+      });
+      return await shimsCacheFromHost(stdout);
+    } catch {
+      return undefined;
+    }
+  })();
+  return darwinShimsCacheProbe;
+}
+
 async function buildSeatbeltLaunch(
   config: SandboxRuntimeConfig,
   options: NativeSandboxLaunchOptions,
@@ -1081,14 +1575,19 @@ async function buildSeatbeltLaunch(
   const tempRoot = resolve(config.dataDir, "runner-runtime", "tmp");
   await mkdir(tempRoot, { recursive: true });
   const privateTemp = await mkdtemp(resolve(tempRoot, "seatbelt-"));
-  const mapping = seatbeltWorkspaceMapping(
-    options.workspaceRoot,
-    options.readOnlyWorkspaceRoot,
-    options.chdir,
-  );
+  // Shell commands get a user site that survives the run, so a package
+  // installed by one command is importable by the next (#1799). Python and R
+  // executions keep their environment managed, so they do not need it. The base
+  // is scoped to this workspace: one runner serves several, and a shared base
+  // would let one workspace's `pip install` execute inside another's sandbox.
+  const pythonUserBase = options.language === "shell"
+    ? persistentPythonUserBase(config.dataDir, options.workspaceRoot)
+    : undefined;
+  if (pythonUserBase) await mkdir(pythonUserBase, { recursive: true });
   const env = launchEnvironment({
     ...options,
     home: privateTemp,
+    pythonUserBase,
     temp: privateTemp,
   });
   const profile = await buildSeatbeltProfile({
@@ -1099,7 +1598,17 @@ async function buildSeatbeltLaunch(
       ...(options.skillRoots ? [options.skillRoots.packagesRoot] : []),
       ...options.readPaths,
     ],
-    writePaths: [options.workspaceRoot, privateTemp],
+    // The Xcode shims keep a developer-directory cache that is only an
+    // optimisation, but they report its refusal on stderr and a model reads
+    // that line as the reason its command failed (#1799). It is granted by file
+    // so the rest of the per-user temp directory stays out of reach.
+    shimsCache: await darwinShimsCache(),
+    writePaths: [
+      options.workspaceRoot,
+      privateTemp,
+      ...(pythonUserBase ? [pythonUserBase] : []),
+      ...(options.writableEnvironmentPaths ?? []),
+    ],
   });
   return {
     args: ["-p", profile],
@@ -1108,10 +1617,15 @@ async function buildSeatbeltLaunch(
     commandPrefix: [],
     env,
     executable: config.seatbeltPath ?? "/usr/bin/sandbox-exec",
-    hostCwd: mapping.hostCwd,
+    // Seatbelt mounts nothing, so the process really runs in the host directory
+    // and every path it reports or resolves is a host path (#2071).
+    hostCwd: seatbeltHostCwd(options.workspaceRoot, options.readOnlyWorkspaceRoot, options.chdir),
     sandbox: "seatbelt",
-    shellPrelude: seatbeltPwdShim(await canonicalPath(mapping.toHostPath("/workspace"))),
-    toLogicalPath: mapping.toLogicalPath,
+    // The private temp directory is created per execution and removed by
+    // cleanup() before the result is returned, so reporting it as a writable
+    // root would hand the model a path that is already gone on its next call
+    // (review F4). Only the workspace root stays valid between executions.
+    writableRoots: [options.workspaceRoot],
   };
 }
 
@@ -1133,14 +1647,16 @@ export interface PreparedSandboxOptions {
   skillRoots?: SandboxSkillRoots;
   workspaceBindArgs: string[];
   workspaceRoot: string;
+  /** Where the writable workspace is mounted under Bubblewrap. */
+  workspaceMount?: string;
+  /** External environment prefixes an authorized install may write. */
+  writableEnvironmentPaths?: string[];
 }
 
 /**
- * [windows-desktop] direct (unsandboxed) launch. The child inherits the
- * host environment — Windows processes need SystemRoot & co. — with the conda
- * activation paths prepended to PATH (: win-64 interpreters
- * delay-load DLLs from Library\bin) and the operator's own Python overrides
- * stripped so they cannot leak into the managed environment.
+ * A direct launch carries the OS variables required by Windows processes and
+ * the Conda activation paths. Runner credentials and other host variables
+ * stay out of both the child and its persisted environment snapshot.
  */
 function buildDirectLaunch(options: {
   chdir: string;
@@ -1153,27 +1669,13 @@ function buildDirectLaunch(options: {
 }): SandboxLaunch {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) {
-    if (value !== undefined) env[name] = value;
-  }
-  // Windows environment variables are case-insensitive ("Path" vs "PATH").
-  const strip = (target: string) => {
-    for (const name of Object.keys(env)) {
-      if (name.toUpperCase() === target) delete env[name];
+    const system = /^(?:SYSTEMROOT|WINDIR|SYSTEMDRIVE|COMSPEC|PATHEXT|TEMP|TMP|TMPDIR|LANG|LC_[A-Z_]+|TZ)$/i.test(name);
+    const windowsProfile = process.platform === "win32"
+      && /^(?:USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES(?:\(X86\))?|PROGRAMW6432)$/i.test(name);
+    if (value !== undefined && (system || windowsProfile)) {
+      env[name] = value;
     }
-  };
-  strip("PATH");
-  strip("PYTHONHOME");
-  strip("PYTHONPATH");
-  strip("PYTHONUSERBASE");
-  // [windows-desktop] the host's proxy slots must never leak into a
-  // direct launch. A host NO_PROXY="*" (or an inherited corporate proxy)
-  // would silently bypass the egress gateway the policy selected, so every
-  // proxy slot is stripped and, when a policy is in force, rebuilt from the
-  // egress environment alone. Loopback stays direct for local services.
-  strip("HTTP_PROXY");
-  strip("HTTPS_PROXY");
-  strip("ALL_PROXY");
-  strip("NO_PROXY");
+  }
   env.PATH = options.pathEnv;
   env.HOME = options.workspaceRoot;
   if (options.language === "python") env.PYTHONNOUSERSITE = "1";
@@ -1198,6 +1700,23 @@ export async function prepareSandboxLaunch(
   config: SandboxRuntimeConfig,
   options: PreparedSandboxOptions,
 ): Promise<SandboxLaunch> {
+  // Re-establish the workspace directories right before the launch is built.
+  // Every upstream creator (session creation, workspace listing) mkdirs its
+  // own copy, but an external cleaner can remove the tree between those
+  // calls and the spawn below; spawn then fails with a misleading
+  // "spawn <sandbox executable> ENOENT" that names the executable while the
+  // real missing path is the cwd. Recreating here — idempotent, and the
+  // validatedWorkspace guard upstream already proved the caller expected
+  // these directories to exist — shrinks that window to milliseconds.
+  // A recreation is a loss signal, not a non-event: stat first and warn with
+  // the recreated path, so an externally deleted tree stays observable from
+  // the runner log instead of silently becoming an empty workspace. A real
+  // mkdir failure still propagates — swallowing it would trade a diagnosable
+  // error for an opaque spawn failure.
+  await ensureWorkspaceRootExists(options.workspaceRoot);
+  if (options.readOnlyWorkspaceRoot) {
+    await ensureWorkspaceRootExists(options.readOnlyWorkspaceRoot);
+  }
   if (executorSandboxKind(config) === "seatbelt") {
     return await buildSeatbeltLaunch(config, { ...options, readPaths: options.environmentPaths });
   }
@@ -1207,6 +1726,19 @@ export async function prepareSandboxLaunch(
   });
   launch.executable = config.bwrapPath;
   return launch;
+}
+
+/** Recreate a vanished workspace root once, naming the loss on the runner log. */
+async function ensureWorkspaceRootExists(workspaceRoot: string): Promise<void> {
+  let present = true;
+  try {
+    present = (await stat(workspaceRoot)).isDirectory();
+  } catch {
+    present = false;
+  }
+  if (present) return;
+  console.warn(`Sandbox workspace directory vanished and was recreated empty: ${workspaceRoot}`);
+  await mkdir(workspaceRoot, { recursive: true });
 }
 
 /** Check link targets in the execution namespace, never by dereferencing host data. */
@@ -1245,12 +1777,13 @@ export async function assertSandboxWorkspaceLinks(
   const child = await spawnSandboxProcess(config, { ...launch, commandPrefix: [] },
     [sandboxCommandPath(launch, "/usr/bin/bash", "/bin/bash"), "--noprofile", "--norc", "-c", script], "baseline");
   if (child.exitCode !== null || child.signalCode !== null) {
-    const early = drainPaused(child.stderr).trim();
+    const early = drainPaused(child.stderr).toString().trim();
     if ((child.exitCode ?? 1) !== 0) throw new Error(early || "Sandbox workspace symlink validation did not complete");
     return;
   }
+  const stderrDecoder = new StringDecoder("utf8");
   let stderr = "";
-  child.stderr.on("data", (chunk: Buffer) => { stderr = truncateToBudget(stderr + chunk.toString(), 8192); });
+  child.stderr.on("data", (chunk: Buffer) => { stderr = truncateToBudget(stderr + stderrDecoder.write(chunk), 8192); });
   child.stdout.resume();
   child.stdin.on("error", () => { /* An early rejection can close stdin before all links are sent. */ });
   const abort = () => { killSandboxProcess(child); };
@@ -1265,7 +1798,7 @@ export async function assertSandboxWorkspaceLinks(
     child.stdin.end(Buffer.concat(links.flatMap((path) => [path, Buffer.from([0])])));
     const code = await closed;
     signal?.throwIfAborted();
-    if (code !== 0) throw new Error(stderr.trim() || "Sandbox workspace symlink validation did not complete");
+    if (code !== 0) throw new Error((stderr + stderrDecoder.end()).trim() || "Sandbox workspace symlink validation did not complete");
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
@@ -1280,16 +1813,26 @@ export function sandboxCommandPath(launch: SandboxLaunch, linuxPath: string, hos
 
 const sandboxProcessGroups = new WeakSet<ChildProcessWithoutNullStreams>();
 
+/**
+ * Give a child the process group Node created for it (`detached: true`), so that
+ * a kill reaches everything the child starts and not only the child. POSIX only:
+ * Windows has no process groups, and its terminateTree walks the process tree.
+ */
+function ownProcessGroup(child: ChildProcessWithoutNullStreams): void {
+  sandboxProcessGroups.add(child);
+  child.once("close", () => sandboxProcessGroups.delete(child));
+}
+
 /** Bytes still sitting in a paused stream after the process has already exited. */
-function drainPaused(stream: Readable): string {
-  if (stream.readableFlowing) return "";
+function drainPaused(stream: Readable): Buffer {
+  if (stream.readableFlowing) return Buffer.alloc(0);
   const chunks: Buffer[] = [];
   let chunk = stream.read() as Buffer | null;
   while (chunk) {
     chunks.push(chunk);
     chunk = stream.read() as Buffer | null;
   }
-  return Buffer.concat(chunks).toString();
+  return Buffer.concat(chunks);
 }
 
 /** Kill the namespace init as well as the monitor, including during bwrap setup. */
@@ -1306,6 +1849,45 @@ export function killSandboxProcess(child: ChildProcessWithoutNullStreams): boole
   }
 }
 
+/**
+ * Distinguish the two ENOENT sources an absolute-path spawn can hit. libuv's
+ * message always names the executable, so a missing cwd reads as "the sandbox
+ * binary is gone" — the exact misdirection of a support case where the
+ * workspace directory had been removed by an external cleaner and twelve
+ * consecutive shells failed with `spawn /usr/bin/sandbox-exec ENOENT` while
+ * the binary was present and the seatbelt probe passed. Failing closed here,
+ * with the path that is actually missing in the message, keeps that failure
+ * diagnosable from the execution record alone.
+ *
+ * The executable precheck applies to absolute paths only. `access()` resolves
+ * a bare command name against the runner's own CWD, while the spawn itself
+ * resolves it against the child environment's PATH — two different lookup
+ * semantics, so a bare name can be resolvable at spawn time while the
+ * precheck reports it missing (Linux bubblewrap configurations use the bare
+ * `bwrap` command). A bare name is left to the spawn's own ENOENT, which
+ * names the executable and is therefore already unambiguous.
+ */
+async function assertLaunchPaths(launch: SandboxLaunch, executable: string): Promise<void> {
+  if (isAbsolute(executable)) {
+    try {
+      await access(executable, constants.X_OK);
+    } catch {
+      throw new Error(`Sandbox executable is missing or not executable: ${executable}`);
+    }
+  }
+  if (launch.hostCwd !== undefined) {
+    let exists = true;
+    try {
+      exists = (await stat(launch.hostCwd)).isDirectory();
+    } catch {
+      exists = false;
+    }
+    if (!exists) {
+      throw new Error(`Sandbox workspace directory does not exist: ${launch.hostCwd}`);
+    }
+  }
+}
+
 /** Spawn through the selected sandbox and attach Linux seccomp when applicable. */
 export async function spawnSandboxProcess(
   config: SandboxRuntimeConfig,
@@ -1315,17 +1897,26 @@ export async function spawnSandboxProcess(
   closeFilter: (handle: FileHandle) => Promise<void> = (handle) => handle.close(),
 ): Promise<ChildProcessWithoutNullStreams> {
   const kind = launch.sandbox ?? executorSandboxKind(config);
+  // On POSIX every execution leads its own process group. Seatbelt and "none"
+  // have no namespace that ends with the command, so without the group a cancel,
+  // a timeout or a stop killed the command and left what it had started running
+  // (#2278). Bubblewrap is started in the same group below.
+  const ownGroup = process.platform !== "win32";
   if (kind === "none") {
     // [windows-desktop] no namespace init, no seccomp — spawn the
     // interpreter directly. killSandboxProcess routes this through
     // terminateTree (taskkill /T on win32), so timeout/abort still work.
     try {
-      return spawn(launch.executable!, [...launch.commandPrefix, ...commandArguments], {
+      await assertLaunchPaths(launch, launch.executable!);
+      const child = spawn(launch.executable!, [...launch.commandPrefix, ...commandArguments], {
         cwd: launch.hostCwd,
         env: launch.env,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+        ...(ownGroup ? { detached: true } : {}),
       }) as ChildProcessWithoutNullStreams;
+      if (ownGroup) ownProcessGroup(child);
+      return child;
     } catch (error) {
       await launch.cleanup?.().catch(() => undefined);
       throw error;
@@ -1336,7 +1927,8 @@ export async function spawnSandboxProcess(
     if (kind === "bubblewrap") {
       filter = await open(await ensureSeccompFilter(config.dataDir, seccompVariant), "r");
     }
-    const processGroup = kind === "bubblewrap";
+    await assertLaunchPaths(launch, launch.executable ?? config.bwrapPath);
+    const processGroup = ownGroup;
     const child = spawn(launch.executable ?? config.bwrapPath, [
       // Node establishes a new session before exec. Keep bwrap's namespace init
       // in that group: --new-session would move it out of reach of group kill.
@@ -1349,10 +1941,7 @@ export async function spawnSandboxProcess(
       env: launch.sandbox === "seatbelt" ? launch.env : undefined,
       stdio: filter ? ["pipe", "pipe", "pipe", filter.fd] : ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
-    if (processGroup) {
-      sandboxProcessGroups.add(child);
-      child.once("close", () => sandboxProcessGroups.delete(child));
-    }
+    if (processGroup) ownProcessGroup(child);
     // Do not await this close. A missing device node makes bwrap exit in the
     // same turn, and that close event is delivered while the fd close is in
     // flight. Waiting here returns the child only after the caller can no
@@ -1377,12 +1966,13 @@ export async function executePython(
 ): Promise<PythonExecutionResult> {
   const language: ScientificLanguage = request.language ?? "python";
   const kernelMode = request.kernelMode ?? "ephemeral";
+  if (request.workspaceExternalRoot) await assertExternalWorkspaceGrant(config.dataDir, request.workspaceExternalRoot);
   if (!request.code.trim()) throw new Error(`${language === "python" ? "Python" : "R"} code is required`);
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
   if (kernelMode !== "ephemeral") throw new Error("Persistent execution requires the kernel manager");
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" ? baseNetworkAccess : {
+  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
     ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
@@ -1392,18 +1982,22 @@ export async function executePython(
     throw new Error("M1 runner accepts exactly one read-write workspace mount");
   }
 
-  const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
+  const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
-  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, config.extraWorkspaceRoots);
-  await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
+  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
+  const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
-    ? await validatedWorkspace(config.dataDir, request.readOnlyWorkspaceRoot, config.extraWorkspaceRoots)
+    ? await validatedWorkspace(config.dataDir, request.readOnlyWorkspaceRoot, authorizedWorkspaceRoots(config, request))
     : undefined;
   const skillRoots = await resolveSandboxSkillRoots(config.dataDir, workspaceRoot, request.skillPackagesRoot);
   const before = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();
-  const runtime = environmentStore?.capability.available
-    ? environmentStore.resolveRuntime(request.environmentRevisionId, language)
+  const runtime = environmentStore
+    ? typeof environmentStore.resolveRuntimeForRequest === "function"
+      ? environmentStore.resolveRuntimeForRequest(request.environmentRevisionId, language)
+      : environmentStore.capability.available
+        ? environmentStore.resolveRuntime(request.environmentRevisionId, language)
+        : undefined
     : undefined;
   if (!runtime && language !== "python") {
     throw new Error("R execution requires the scientific environment capability");
@@ -1424,7 +2018,9 @@ export async function executePython(
   }
   // Host interpreter masks are bwrap bind arguments; Seatbelt and direct
   // execution never consume them, and /usr/bin does not exist on Windows.
-  const hostInterpreterMasks = runtime && sandbox === "bubblewrap" ? await hostInterpreterMaskArguments() : [];
+  const hostInterpreterMasks = runtime && sandbox === "bubblewrap"
+    ? await hostInterpreterMaskArguments("/usr/bin", new Set([await realpath(runtime.interpreterPath)]))
+    : [];
   const hostRuntimeSupport = await resolveHostRuntimeSupport(config.dataDir);
   const localPythonPackages = !runtime && language === "python"
     ? await localPythonPackagePath(config)
@@ -1434,6 +2030,9 @@ export async function executePython(
   const npu = await resolveExecutionNpu(config, request.npuDevices,
     async () => await sandboxLaunchProfile(config.bwrapPath));
   const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy);
+  const externalRoots = runtime?.revision.provisioner === "external"
+    ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
+    : [];
   const launch = sandbox === "none"
     ? buildDirectLaunch({
         chdir: workspaceRoot,
@@ -1452,26 +2051,31 @@ export async function executePython(
     chdir: await resolveProfileChdir(envProfile, workspaceBinds, workspaceRoot, readOnlyWorkspaceRoot),
     egress,
     environmentBinds: runtime
-      ? environmentPrefixBindArguments(runtime.prefixPath)
+      ? environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true, externalRoots)
       : localPythonPackageBindArguments(localPythonPackages),
     environmentPaths: [
       ...(runtime ? [runtime.prefixPath] : []),
+      ...externalRoots,
       ...(localPythonPackages ? [localPythonPackages] : []),
       ...(hostPython ? [dirname(dirname(hostPython))] : []),
     ],
+    writableEnvironmentPaths: runtime?.writable === true ? [runtime.prefixPath] : [],
     envProfile,
     hostInterpreterMasks,
     hostRuntimeSupport,
     language,
     pathEnv: runtime
-      ? (sandbox === "seatbelt" ? `${resolve(runtime.prefixPath, "bin")}:/usr/bin:/bin` : "/opt/science-env/bin:/usr/bin")
-      : "/usr/bin:/bin",
+      ? (sandbox === "seatbelt"
+        ? [resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+        : "/opt/science-env/bin:/usr/bin")
+      : sandboxPathEntries(sandbox).join(":"),
     pythonPathEnv: localPythonPackages
       ? (sandbox === "seatbelt" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
       : undefined,
     readOnlyWorkspaceRoot,
     skillRoots,
     workspaceBindArgs: workspaceBinds.args,
+    workspaceMount: workspaceBinds.chdir,
     workspaceRoot,
   });
   await assertSandboxWorkspaceLinks(config, launch, workspaceRoot, readOnlyWorkspaceRoot, signal);
@@ -1495,7 +2099,7 @@ export async function executePython(
     ] : ["--vanilla", "--slave"]),
   ];
 
-  const processResult = await runSandboxed(
+  const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,
     commandArguments,
@@ -1504,11 +2108,10 @@ export async function executePython(
     workspaceRoot,
     signal,
     language === "python" ? "Python execution" : "R execution",
-    maxWorkspaceBytes,
+    workspaceLimit,
     maxOutputBytes,
     seccompVariantFor(networkAccess, Boolean(npu)),
-  );
-  await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
+  ));
 
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
@@ -1519,6 +2122,10 @@ export async function executePython(
 
   return {
     ...processResult,
+    // `run_python` and `run_r` go through the Xcode shim on macOS just as
+    // `run_shell` does, so they emit the same cache warnings (#2058). Stripping
+    // only the shell path left the noise in the stderr the model reads.
+    stderr: stripShimCacheWarnings(processResult.stderr),
     cgroupMode: RESOURCE_LIMIT_MODE,
     createdFiles,
     environmentRevisionId,
@@ -1535,10 +2142,10 @@ export async function executePython(
     runnerVersion: RUNNER_VERSION,
     sandbox,
     startedAt,
-    workingDirectory: launch.chdir,
+    workingDirectory: launch.hostCwd ?? launch.chdir,
   };
   } finally {
-    if (networkAccess.mode !== "none") await gateways?.release(networkAccess.revision);
+    if (networkAccess !== baseNetworkAccess) await gateways?.release(networkAccess.revision);
   }
 }
 
@@ -1553,11 +2160,12 @@ export async function executeShell(
   environmentStore?: Pick<EnvironmentStore, "capability" | "resolveRuntime">,
   expectedEnvironmentRevisionId?: string,
 ): Promise<ShellExecutionResult> {
+  if (request.workspaceExternalRoot) await assertExternalWorkspaceGrant(config.dataDir, request.workspaceExternalRoot);
   if (!request.code.trim()) throw new Error("Shell code is required");
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" ? baseNetworkAccess : {
+  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
     ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
@@ -1569,15 +2177,22 @@ export async function executeShell(
   if (executorSandboxKind(config) === "none") {
     // [windows-desktop] Provider A runs the agent's shell code through
     // m2-bash inside the managed conda environment (see executeEnvironmentShell).
-    return await executeEnvironmentShell(config, request, signal, envProfile, gateways, runtime, onOutput, environmentStore);
+    // POSIX/darwin Provider A has no managed shell contract: it uses the host
+    // /bin/bash, exactly as the Seatbelt path does, and only borrows a managed
+    // environment's activation paths so its interpreter resolves.
+    const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, "none", request.sandboxEgressProxy);
+    const result = await (process.platform === "win32"
+      ? executeEnvironmentShell(config, request, signal, envProfile, egress, runtime, onOutput, environmentStore)
+      : executeHostShell(config, request, signal, envProfile, egress, runtime, onOutput));
+    return { ...result, networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision) };
   }
 
-  const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
+  const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
-  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, config.extraWorkspaceRoots);
-  await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
+  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
+  const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
-    ? await validatedWorkspace(config.dataDir, request.readOnlyWorkspaceRoot, config.extraWorkspaceRoots)
+    ? await validatedWorkspace(config.dataDir, request.readOnlyWorkspaceRoot, authorizedWorkspaceRoots(config, request))
     : undefined;
   const skillRoots = await resolveSandboxSkillRoots(config.dataDir, workspaceRoot, request.skillPackagesRoot);
   const before = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
@@ -1607,25 +2222,55 @@ export async function executeShell(
   }
   const npu = await resolveExecutionNpu(config, request.npuDevices,
     async () => await sandboxLaunchProfile(config.bwrapPath));
+  // Resolved once so the value can be filtered and reused: as a template
+  // literal, `${undefined}` is the truthy string "undefined", which would put a
+  // cwd-relative entry first on PATH for every non-Sitebelt shell.
+  const shellPythonDirectoryPath = await shellPythonDirectory(config, sandbox);
+  // The interpreter the shell is about to prefer has to be readable inside the
+  // sandbox, or `execve` fails and the entry makes things worse than the noisy
+  // shim it replaced. `executePython` grants the same prefix for the same
+  // reason; `python3` inside that directory needs its `lib/` too, hence two
+  // levels rather than the directory itself.
+  const shellPythonPrefix = shellPythonDirectoryPath === undefined
+    ? undefined
+    : dirname(shellPythonDirectoryPath);
+  const externalRoots = runtime?.revision.provisioner === "external"
+    ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
+    : [];
   const launch = await prepareSandboxLaunch(config, {
     npu,
     chdir,
     egress: await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy),
-    environmentBinds: runtime ? environmentPrefixBindArguments(runtime.prefixPath) : localPythonPackageBindArguments(localPythonPackages),
-    environmentPaths: runtime ? [runtime.prefixPath] : localPythonPackages ? [localPythonPackages] : [],
+    environmentBinds: runtime ? environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true, externalRoots) : localPythonPackageBindArguments(localPythonPackages),
+    environmentPaths: [
+      ...(runtime ? [runtime.prefixPath] : []),
+      ...externalRoots,
+      ...(runtime ? [] : localPythonPackages ? [localPythonPackages] : []),
+      ...(shellPythonPrefix === undefined ? [] : [shellPythonPrefix]),
+    ],
+    writableEnvironmentPaths: runtime?.writable === true ? [runtime.prefixPath] : [],
     envProfile,
     hostInterpreterMasks: [],
     hostRuntimeSupport,
     language: "shell",
     pathEnv: runtime
-      ? `${sandbox === "seatbelt" ? resolve(runtime.prefixPath, "bin") : "/opt/science-env/bin"}:/usr/bin:/bin`
-      : "/usr/bin:/bin",
+      ? (sandbox === "seatbelt"
+        ? [resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+        : "/opt/science-env/bin:/usr/bin:/bin")
+      // A managed environment owns the interpreter; without one the shell gets
+      // the host's, and on macOS that must not be the Xcode shim (#1799). The
+      // directory is only prepended when it holds a real binary, so a host
+      // without Command Line Tools keeps the previous single-entry PATH.
+      // Filter the value, not its string form: `${undefined}` is "undefined",
+      // which is truthy and would survive the filter as a relative entry.
+      : shellPathEnv(shellPythonDirectoryPath, sandbox),
     pythonPathEnv: !runtime && localPythonPackages
       ? (sandbox === "seatbelt" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
       : undefined,
     readOnlyWorkspaceRoot,
     skillRoots,
     workspaceBindArgs: workspaceBinds.args,
+    workspaceMount: workspaceBinds.chdir,
     workspaceRoot,
   });
   await assertSandboxWorkspaceLinks(config, launch, workspaceRoot, readOnlyWorkspaceRoot, signal);
@@ -1638,21 +2283,29 @@ export async function executeShell(
     "-s",
   ];
 
-  const processResult = await runSandboxed(
+  const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,
     commandArguments,
-    `${launch.shellPrelude ?? ""}${request.recoveryMetadataPath ? `export SCIENCEDISCOVERY_EXECUTION_ID='${request.executionId.replaceAll("'", "'\"'\"'")}'\n` : ""}${request.code}`,
+    `${request.recoveryMetadataPath ? `export SCIENCEDISCOVERY_EXECUTION_ID='${request.executionId.replaceAll("'", "'\"'\"'")}'\n` : ""}${request.code}`,
     executionTimeoutMs(request.executionTimeoutMs, config.execTimeoutMs),
     workspaceRoot,
     signal,
     "Shell execution",
-    maxWorkspaceBytes,
+    workspaceLimit,
     maxOutputBytes,
     seccompVariantFor(networkAccess, Boolean(npu)),
     onOutput,
-  );
-  await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
+  ));
+  // Every shim invocation prints the same Xcode cache warnings (#1799). They
+  // never change the exit code, so they are removed before the model reads
+  // stderr and reported once through the diagnostic instead.
+  const strippedStderr = stripShimCacheWarnings(processResult.stderr);
+  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, sandbox, {
+    command: request.code,
+    cwd: launch.hostCwd ?? launch.chdir,
+    ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
+  });
 
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const shellCreatedFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
@@ -1661,6 +2314,7 @@ export async function executeShell(
     .map(([path]) => path);
   return {
     ...processResult,
+    ...(diagnostic ? { diagnostic } : {}),
     cgroupMode: RESOURCE_LIMIT_MODE,
     createdFiles: shellCreatedFiles,
     environmentRevisionId: runtime?.revision.id ?? (sandbox === "seatbelt"
@@ -1679,10 +2333,12 @@ export async function executeShell(
     runnerVersion: RUNNER_VERSION,
     sandbox,
     startedAt,
-    workingDirectory: launch.chdir,
+    stderr: strippedStderr,
+    ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
+    workingDirectory: launch.hostCwd ?? launch.chdir,
   };
   } finally {
-    if (networkAccess.mode !== "none") await gateways?.release(networkAccess.revision);
+    if (networkAccess !== baseNetworkAccess) await gateways?.release(networkAccess.revision);
   }
 }
 
@@ -1702,7 +2358,10 @@ export async function directExecutionWorkspace(config: Pick<ExecutorConfig, "dat
   const workspaceRoot = await validatedWorkspace(config.dataDir, root);
   if (isAbsolute(cwdValue)) throw new Error("Direct cwd must be workspace-relative");
   const directory = await realpath(resolve(workspaceRoot, cwdValue));
-  const cwd = relative(workspaceRoot, directory);
+  // "." is the one canonical form of the workspace root. An empty string is the
+  // same directory, and rendering it as "." on the approval card while
+  // authorizing "" made the displayed value unsubmittable (#1696).
+  const cwd = relative(workspaceRoot, directory) || ".";
   if (cwd === ".." || cwd.startsWith(`..${sep}`) || isAbsolute(cwd) || !(await stat(directory)).isDirectory()) {
     throw new Error("Direct cwd must be inside the approved workspace");
   }
@@ -1720,7 +2379,8 @@ export async function executeDirectShell(
   const authorization = request.directAuthorization;
   if (!capability.available || !authorization?.authorizationId || !authorization.runId
     || authorization.target !== capability.target || authorization.account !== capability.account
-    || authorization.agentId !== request.agentId || (request.cwd ?? "") !== authorization.cwd || request.runnerWorkspaceKey !== authorization.runnerWorkspaceKey
+    // An absent request cwd means the workspace root, whose canonical form is ".".
+    || authorization.agentId !== request.agentId || (request.cwd ?? ".") !== authorization.cwd || request.runnerWorkspaceKey !== authorization.runnerWorkspaceKey
     || request.environmentId || request.kernelMode === "persistent") {
     throw new Error("Direct execution requires current target/account authorization and an ephemeral shell");
   }
@@ -1729,27 +2389,29 @@ export async function executeDirectShell(
   const cwd = resolve(workspaceRoot, canonicalCwd);
   const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
-  await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
+  const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const before = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();
   // Do not inject Runner service credentials into the process environment. Host
   // filesystem/network access is still unrestricted and is disclosed at consent.
   const env = { PATH: "/usr/bin:/bin", HOME: userInfo().homedir, LANG: "C.UTF-8", PYTHONUNBUFFERED: "1" };
   const launch: SandboxLaunch = { args: [], chdir: cwd, commandPrefix: [], env };
-  const result = await runSandboxed(config, launch, [], request.code,
+  const result = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(config, launch, [], request.code,
     executionTimeoutMs(request.executionTimeoutMs, config.execTimeoutMs), workspaceRoot, signal,
-    "Direct shell execution", maxWorkspaceBytes, maxOutputBytes, "baseline", onOutput, async () => {
+    "Direct shell execution", workspaceLimit, maxOutputBytes, "baseline", onOutput, async () => {
       signal.throwIfAborted();
       const child = spawn("/bin/bash", ["--noprofile", "--norc", "-euo", "pipefail", "-s"],
         { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
       sandboxProcessGroups.add(child);
       child.once("close", () => sandboxProcessGroups.delete(child));
       return child;
-    });
-  const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr);
-  await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
+    }));
+  const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none");
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
-  return { ...result, ...(diagnostic ? { diagnostic } : {}), cgroupMode: "none", createdFiles: [...after.keys()].filter(path => !before.has(path)).sort(),
+  // The direct host shell reaches the same shims as `runDirectShell`; this
+  // exit builds its own result, so it strips on its own too (#2058).
+  return { ...result, ...(diagnostic ? { diagnostic } : {}), stderr: stripShimCacheWarnings(result.stderr),
+    cgroupMode: "none", createdFiles: [...after.keys()].filter(path => !before.has(path)).sort(),
     modifiedFiles: [...after.keys()].filter(path => before.has(path) && before.get(path) !== after.get(path)).sort(),
     environmentRevisionId: "system-shell-direct-v1", environmentVariables: env, executionId: request.executionId,
     finishedAt: new Date().toISOString(), kernelId: `ephemeral:${request.executionId}`, kernelMode: "ephemeral",
@@ -1768,12 +2430,25 @@ export async function executeDirectShell(
  * 的 resolveRuntime(undefined, "python") 默认一致）；环境内没有 m2-bash
  * 时报错并给出修复指引（重建/更新 starter 环境）。
  */
+/**
+ * The prefix a Windows shell starts from: the external environment keeps its
+ * own m2-bash when it has one, otherwise the managed base lends its shell while
+ * the external paths stay first in PATH. `undefined` means neither has one.
+ */
+export function externalShellPrefix(
+  externalPrefix: string,
+  managedPrefix: string | undefined,
+  hasExternalShell: boolean,
+): string | undefined {
+  return hasExternalShell ? externalPrefix : managedPrefix;
+}
+
 async function executeEnvironmentShell(
   config: ExecutorConfig,
   request: ShellExecutionRequest,
   signal: AbortSignal | undefined,
   envProfile: SessionEnvProfile | undefined,
-  gateways: EgressGatewayRegistry | undefined,
+  egress: SandboxEgress | undefined,
   runtime: import("./environment-store.js").EnvironmentRuntime | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
   environmentStore: Pick<EnvironmentStore, "capability" | "resolveRuntime"> | undefined,
@@ -1785,7 +2460,28 @@ async function executeEnvironmentShell(
     }
     resolved = environmentStore.resolveRuntime(undefined, "python");
   }
-  const shellPath = environmentShellPath(resolved.prefixPath);
+  // An external environment is the user's own venv or conda prefix and usually
+  // has no m2-bash. The shell still has to start somewhere: borrow the managed
+  // environment's m2-bash and put the external environment's paths first, so
+  // `python` resolves to the user's interpreter while the session keeps a shell.
+  let shellPrefix = resolved.prefixPath;
+  if (resolved.environment?.kind === "external") {
+    const externalShell = environmentShellPath(resolved.prefixPath);
+    const available = await access(externalShell).then(() => true, () => false);
+    const managedPrefix = environmentStore?.capability.available
+      ? environmentStore.resolveRuntime(undefined, "python").prefixPath
+      : undefined;
+    const chosen = externalShellPrefix(resolved.prefixPath, managedPrefix, available);
+    if (!chosen) {
+      throw new Error(
+        "Shell execution with an external environment on Windows requires m2-bash. "
+        + `This environment does not contain one (expected at ${externalShell}), `
+        + "and the managed Python base is not installed; install it in System Settings or use Python execution.",
+      );
+    }
+    shellPrefix = chosen;
+  }
+  const shellPath = environmentShellPath(shellPrefix);
   try {
     await access(shellPath);
   } catch {
@@ -1794,11 +2490,77 @@ async function executeEnvironmentShell(
       + `(expected at ${shellPath}). Recreate or update the starter environment to add it.`,
     );
   }
+  return await runDirectShell(config, request, signal, envProfile, egress, onOutput, {
+    environmentRevisionId: resolved.revision.id,
+    executable: shellPath,
+    pathEnv: [
+      ...condaActivationPaths(resolved.prefixPath),
+      ...(shellPrefix === resolved.prefixPath ? [] : condaActivationPaths(shellPrefix)),
+      process.env.PATH ?? "",
+    ].filter(Boolean).join(delimiter),
+  });
+}
 
-  const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
+/**
+ * POSIX/darwin Provider A（直跑）的 shell 路径。宿主有 /bin/bash，与 Seatbelt
+ * 分支用的是同一契约（`--noprofile --norc -euo pipefail -s` 从 stdin 进入），
+ * 只是没有命名空间隔离。受管环境不参与选择 shell：它只在存在时把 conda 的
+ * 激活目录放到 PATH 前部，让 `python` 解析到受管解释器（executePython 直跑
+ * 分支的同样约定）。因此这里不再要求受管环境内包含 m2-bash。
+ */
+async function executeHostShell(
+  config: ExecutorConfig,
+  request: ShellExecutionRequest,
+  signal: AbortSignal | undefined,
+  envProfile: SessionEnvProfile | undefined,
+  egress: SandboxEgress | undefined,
+  runtime: import("./environment-store.js").EnvironmentRuntime | undefined,
+  onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
+): Promise<ShellExecutionResult> {
+  const executable = "/bin/bash";
+  try {
+    await access(executable, constants.X_OK);
+  } catch {
+    throw new Error(
+      `Shell execution on the direct-execution provider requires an executable ${executable} on this host`,
+    );
+  }
+  return await runDirectShell(config, request, signal, envProfile, egress, onOutput, {
+    environmentRevisionId: runtime?.revision.id ?? SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
+    executable,
+    pathEnv: [
+      ...(runtime ? condaActivationPaths(runtime.prefixPath) : []),
+      process.env.PATH ?? "",
+    ].filter(Boolean).join(delimiter),
+  });
+}
+
+/** What a direct (unsandboxed) Shell run launches, and what provenance it reports. */
+interface DirectShellSource {
+  environmentRevisionId: string;
+  executable: string;
+  pathEnv: string;
+}
+
+/**
+ * One unsandboxed Shell run. Windows and POSIX differ only in the executable,
+ * PATH and environment revision, so the launch contract, egress handling,
+ * cwd resolution, quotas and result shape stay in one place.
+ */
+async function runDirectShell(
+  config: ExecutorConfig,
+  request: ShellExecutionRequest,
+  signal: AbortSignal | undefined,
+  envProfile: SessionEnvProfile | undefined,
+  egress: SandboxEgress | undefined,
+  onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
+  source: DirectShellSource,
+): Promise<ShellExecutionResult> {
+  if (request.workspaceExternalRoot) await assertExternalWorkspaceGrant(config.dataDir, request.workspaceExternalRoot);
+  const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
-  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, config.extraWorkspaceRoots);
-  await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
+  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
+  const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const before = await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();
   const networkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
@@ -1813,20 +2575,16 @@ async function executeEnvironmentShell(
     if (!(await stat(directory)).isDirectory()) throw new Error("cwd must be a directory");
     chdir = directory;
   }
-  const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, "none", request.sandboxEgressProxy);
   const launch = buildDirectLaunch({
     chdir,
     egress,
     envProfile,
-    executable: shellPath,
+    executable: source.executable,
     language: "shell",
-    pathEnv: [
-      ...condaActivationPaths(resolved.prefixPath),
-      process.env.PATH ?? "",
-    ].filter(Boolean).join(delimiter),
+    pathEnv: source.pathEnv,
     workspaceRoot,
   });
-  const processResult = await runSandboxed(
+  const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,
     ["--noprofile", "--norc", "-euo", "pipefail", "-s"],
@@ -1835,13 +2593,12 @@ async function executeEnvironmentShell(
     workspaceRoot,
     signal,
     "Shell execution",
-    maxWorkspaceBytes,
+    workspaceLimit,
     maxOutputBytes,
     "baseline",
     onOutput,
-  );
-  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr);
-  await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
+  ));
+  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none");
 
   const after = await workspaceSnapshot(workspaceRoot);
   const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
@@ -1852,9 +2609,12 @@ async function executeEnvironmentShell(
   return {
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
+    // The direct host shell hits the same shims; it was the third path left
+    // unstripped (#2058).
+    stderr: stripShimCacheWarnings(processResult.stderr),
     cgroupMode: RESOURCE_LIMIT_MODE,
     createdFiles,
-    environmentRevisionId: resolved.revision.id,
+    environmentRevisionId: source.environmentRevisionId,
     environmentVariables: launch.env,
     executionId: request.executionId,
     finishedAt: new Date().toISOString(),
@@ -1867,6 +2627,6 @@ async function executeEnvironmentShell(
     runnerVersion: RUNNER_VERSION,
     sandbox: "none",
     startedAt,
-    workingDirectory: launch.chdir,
+    workingDirectory: launch.hostCwd ?? launch.chdir,
   };
 }

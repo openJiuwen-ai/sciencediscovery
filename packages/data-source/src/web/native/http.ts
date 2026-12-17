@@ -47,7 +47,7 @@ export interface ProviderResponse {
 }
 
 export class ProviderRequestError extends Error {
-  constructor(message: string, readonly code: ProviderErrorCode) {
+  constructor(message: string, readonly code: ProviderErrorCode, readonly statusCode?: number) {
     super(message);
     this.name = "ProviderRequestError";
   }

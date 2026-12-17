@@ -30,8 +30,9 @@ import { ModelForm } from "./ModelForm.js";
 
 type Step = "idle" | "redirecting" | "verifying" | "done" | "error";
 /** Which way in the entry gate is showing. The account page is step one and
- *  can be skipped; the model page it leads to cannot. */
-type Entry = "account" | "model";
+ *  can be skipped; the model page it leads to cannot. The token page is the
+ *  documented escape hatch for a browser that holds no local credential. */
+type Entry = "account" | "model" | "token";
 
 interface Props {
   /** Called once the account is signed in and its local service credential is issued. */
@@ -39,6 +40,13 @@ interface Props {
   /** The entry gate also offers the bring-your-own-model path; signed-in users
    *  who open this page again (to sign in later) keep only the HUAWEI option. */
   offerModelSetup?: boolean;
+  /** Also offer the documented escape hatch: paste the local access token from
+   *  `<data-dir>/secrets/auth-token`. The Linux binary serves this UI without an
+   *  Electron shell to hand that token over, so a remote browser needs it. */
+  offerLocalToken?: boolean;
+  onLocalToken?: (token: string) => void;
+  /** The API refused the last token this page handed over. */
+  tokenRejected?: boolean;
   client?: ApiClient;
   /** The model exists and was tested: the workspace can open without an account. */
   onModelConfigured?: () => void;
@@ -94,6 +102,9 @@ export async function settleAuthCallback(
 export function LoginPage({
   onAuthenticated,
   offerModelSetup = false,
+  offerLocalToken = false,
+  onLocalToken,
+  tokenRejected = false,
   client,
   onModelConfigured,
   onProvidersChanged,
@@ -102,8 +113,12 @@ export function LoginPage({
 }: Props) {
   const [session, setSession] = useState<UserSession | undefined>(() => readSession());
   const [step, setStep] = useState<Step>(() => (readSession() ? "verifying" : "idle"));
-  const [entry, setEntry] = useState<Entry>("account");
+  // A refused token comes back as a fresh mount: the gate unmounted while the
+  // API checked it. Landing on the token form is what shows the refusal where
+  // the reader already is, instead of behind a link they have no reason to open.
+  const [entry, setEntry] = useState<Entry>(() => (tokenRejected ? "token" : "account"));
   const [localToken, setLocalToken] = useState("");
+  const [tokenDraft, setTokenDraft] = useState("");
   /** True when this mount settled a real sign-in (not a cached-session restore):
    *  the success panel then waits for the reader to enter the workspace. */
   const [freshSignIn, setFreshSignIn] = useState(false);
@@ -289,6 +304,11 @@ export function LoginPage({
     setStep("idle");
   }
 
+  /** The failure panel keeps every alternative that this page offers: the
+   *  entry gate can have two or three ways in, and a refused sign-in must not
+   *  hide the local-token path that would still work. */
+  const offersAlternatives = Boolean(offerModelSetup || (offerLocalToken && onLocalToken));
+
   return (
     <div className="login-page">
       <main className="login-pane">
@@ -299,7 +319,45 @@ export function LoginPage({
 
         <div className="login-scroll">
           <div className="login-content">
-            {entry === "model" && offerModelSetup ? (
+            {entry === "token" && offerLocalToken && onLocalToken ? (
+              <section>
+                <h1>{TEXT.login.localTokenTitle}</h1>
+                <p className="login-lead">{TEXT.login.localTokenBody}</p>
+                {tokenRejected ? (
+                  <p className="login-lead login-token-rejected" role="alert">{TEXT.login.localTokenRejected}</p>
+                ) : null}
+                <form
+                  className="login-model-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const token = tokenDraft.trim();
+                    if (token !== "") onLocalToken(token);
+                  }}
+                >
+                  <label className="field">
+                    <span className="field-label">{TEXT.boot.tokenLabel}</span>
+                    <input
+                      autoComplete="off"
+                      autoFocus
+                      className="field-input"
+                      onChange={(event) => setTokenDraft(event.target.value)}
+                      placeholder={TEXT.boot.tokenPlaceholder}
+                      spellCheck={false}
+                      type="password"
+                      value={tokenDraft}
+                    />
+                  </label>
+                  <div className="form-actions">
+                    <button className="primary-button login-fit" disabled={tokenDraft.trim() === ""} type="submit">
+                      {TEXT.boot.tokenSubmit}
+                    </button>
+                    <button className="secondary-button login-fit" onClick={() => setEntry("account")} type="button">
+                      {TEXT.wizard.back}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            ) : entry === "model" && offerModelSetup ? (
               <section>
                 <h1>{TEXT.login.modelTitle}</h1>
                 {client ? (
@@ -392,22 +450,36 @@ export function LoginPage({
                 <p className="login-lead">
                   {failure === "timeout" ? TEXT.login.timeoutBody : TEXT.login.errorBody}
                 </p>
-                <div className={offerModelSetup ? "login-actions login-actions-inline" : "login-actions"}>
-                  {offerModelSetup ? (
+                <div className={offersAlternatives ? "login-actions login-actions-inline" : "login-actions"}>
+                  {offersAlternatives ? (
                     <>
                       <button className="secondary-button login-fit" onClick={() => setStep("idle")} type="button">
                         {TEXT.login.retry}
                       </button>
-                      <button
-                        className="primary-button login-fit"
-                        onClick={() => {
-                          setStep("idle");
-                          setEntry("model");
-                        }}
-                        type="button"
-                      >
-                        {TEXT.login.continueToModel}
-                      </button>
+                      {offerLocalToken && onLocalToken ? (
+                        <button
+                          className="secondary-button login-fit"
+                          onClick={() => {
+                            setStep("idle");
+                            setEntry("token");
+                          }}
+                          type="button"
+                        >
+                          {TEXT.login.localTokenLink}
+                        </button>
+                      ) : null}
+                      {offerModelSetup ? (
+                        <button
+                          className="primary-button login-fit"
+                          onClick={() => {
+                            setStep("idle");
+                            setEntry("model");
+                          }}
+                          type="button"
+                        >
+                          {TEXT.login.continueToModel}
+                        </button>
+                      ) : null}
                     </>
                   ) : (
                     <button className="primary-button login-wide" onClick={() => setStep("idle")} type="button">
@@ -432,6 +504,11 @@ export function LoginPage({
                   {offerModelSetup ? (
                     <button className="login-skip-button" onClick={() => setEntry("model")} type="button">
                       {TEXT.login.skipToModel}
+                    </button>
+                  ) : null}
+                  {offerLocalToken && onLocalToken ? (
+                    <button className="login-skip-button" onClick={() => setEntry("token")} type="button">
+                      {TEXT.login.localTokenLink}
                     </button>
                   ) : null}
                 </div>

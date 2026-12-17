@@ -29,12 +29,14 @@ export function ToolIoBlock({
   content,
   label,
   onOpen,
+  sectionId,
 }: {
   content: string;
   label: string;
   /** Absent where there is nowhere bigger to read the text. The tile is then
    *  a plain block rather than a door. */
   onOpen?: () => void;
+  sectionId?: string;
 }) {
   const code = useRef<HTMLDivElement>(null);
   const [clipped, setClipped] = useState(false);
@@ -54,7 +56,7 @@ export function ToolIoBlock({
 
   const text = <pre className="tool-io-code-text">{content}</pre>;
   return (
-    <div className="tool-io-block">
+    <div className="tool-io-block" data-section-id={sectionId}>
       <div className="tool-io-block-head">
         <span className="tool-io-label">{label}</span>
         {onOpen === undefined ? null : <span className="tool-io-hint">{TEXT.conversation.openInPanel}</span>}

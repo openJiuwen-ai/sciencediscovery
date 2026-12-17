@@ -263,6 +263,95 @@ async def test_the_default_route_needs_its_own_key_and_a_run_in_progress():
         assert no_run.status_code == 503 and "no run in progress" in no_run.json()["error"]["message"]
 
 
+async def test_the_default_route_serves_the_platform_default_with_no_run():
+    """A cron job firing after its creating run ended has no `latest()` to borrow.
+
+    The application configures a stable API-owned gateway at startup. It must
+    serve JiuwenSwarm's own `chat.send` without borrowing an active run.
+    """
+    routes = LlmRoutes()
+    routes.set_platform_default(base_url="http://llm.test/v1/", api_key="sk-platform", model="platform-model")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "scheduled ok"}}]})
+
+    async with _client(routes, handler) as client:
+        response = await client.post(
+            "/llm/default/v1/chat/completions",
+            json={"model": "sciencediscovery-default", "messages": [{"role": "user", "content": "remind me"}]},
+            headers={"authorization": f"Bearer {routes.default_key}"},
+        )
+    assert response.status_code == 200
+    assert seen["url"] == "http://llm.test/v1/chat/completions", "the trailing slash is trimmed"
+    assert seen["auth"] == "Bearer sk-platform"
+    assert seen["body"]["model"] == "platform-model", "the real model id, not the alias"
+
+
+async def test_the_platform_default_refreshes_an_empty_key_from_the_stored_token(tmp_path, monkeypatch):
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "auth-token").write_text("stored-key\n", encoding="utf-8")
+    monkeypatch.setenv("SCIENCE_AGENT_DATA_DIR", str(tmp_path))
+    routes = LlmRoutes()
+    routes.set_platform_default(base_url="http://llm.test/v1", api_key="", model="platform-model")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(200, json={"choices": []})
+
+    async with _client(routes, handler) as client:
+        response = await client.post(
+            "/llm/default/v1/chat/completions",
+            json={"messages": []},
+            headers={"authorization": f"Bearer {routes.default_key}"},
+        )
+    assert response.status_code == 200
+    assert seen["auth"] == "Bearer stored-key"
+
+
+async def test_an_unrelated_live_run_cannot_replace_the_platform_default():
+    routes = LlmRoutes()
+    token = routes.add(replace(ROUTE, model="run-model"))
+    routes.set_platform_default(base_url="http://llm.test/v1", api_key="sk-platform", model="platform-model")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    async with _client(routes, handler) as client:
+        await client.post(
+            "/llm/default/v1/chat/completions", json={"messages": []},
+            headers={"authorization": f"Bearer {routes.default_key}"},
+        )
+    assert token in routes._routes
+    assert seen["body"]["model"] == "platform-model"
+
+
+def test_setting_a_platform_default_requires_every_field():
+    routes = LlmRoutes()
+    for incomplete in (
+        {"base_url": "", "api_key": "k", "model": "m"},
+        {"base_url": "http://x/v1", "api_key": "k", "model": ""},
+    ):
+        with pytest.raises(ValueError):
+            routes.set_platform_default(**incomplete)
+    assert routes.platform_default() is None
+    routes.set_platform_default(base_url="http://api.test/v1", api_key="", model="m")
+    assert routes.platform_default().api_key == ""
+
+
+def test_clearing_the_platform_default_restores_the_no_run_refusal():
+    routes = LlmRoutes()
+    routes.set_platform_default(base_url="http://x/v1", api_key="k", model="m")
+    routes.remove_platform_default()
+    assert routes.default_route() is None
+
+
 async def test_the_default_route_is_not_mistaken_for_a_runs_token():
     routes = LlmRoutes()
     async with _client(routes, lambda request: httpx.Response(200, json={})) as client:
@@ -372,6 +461,68 @@ def test_hidden_host_tools_are_not_offered_and_ours_of_the_same_name_take_their_
     chunk = {"choices": [{"delta": {"tool_calls": [{"function": {"name": n}} for n in ("read_file", "bash", "write_file", "subagent_spawn")]}}]}
     calls = rewrite_response(chunk, route)["choices"][0]["delta"]["tool_calls"]
     assert [c["function"]["name"] for c in calls] == ["mcp_sci_read_file", "unavailable__bash", "unavailable__write_file", "subagent_spawn"]
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("visible", [True, False])
+def test_hidden_tool_feedback_only_suggests_currently_visible_platform_alternatives(streamed, visible):
+    import copy
+    route = LlmRoute(**{**ROUTE.__dict__, "hidden_native_tools": frozenset({"write_file"}),
+                        "recent_calls": [], "shadowed": set()})
+    payload = {"choices": [{"delta" if streamed else "message": {"tool_calls": [
+        {"id": "hidden-write", "index": 0, "function": {"name": "write_file", "arguments": "{}"}},
+    ]}, "finish_reason": "tool_calls"}]}
+    result = StreamingToolRewriter(route).rewrite(payload) if streamed else rewrite_response(payload, route)
+    calls = result["choices"][0]["delta" if streamed else "message"]["tool_calls"]
+    assert calls[0]["function"]["name"] == "unavailable__write_file", "host execution stays blocked"
+    body = {"tools": [tool("mcp_sci_run_shell")] if visible else [], "messages": [
+        {"role": "assistant", "tool_calls": calls},
+        {"role": "tool", "tool_call_id": "hidden-write", "content": repr({
+            "result": "Ability not found in resource_mgr: unavailable__write_file"})},
+    ]}
+    original = copy.deepcopy(body)
+    out = rewrite_request(body, route)
+    error = json.loads(out["messages"][-1]["content"])["error"]
+    assert error["code"] == "TOOL_UNAVAILABLE" and error["retryable"] is False
+    assert error["availableAlternatives"] == (["run_shell"] if visible else [])
+    assert ("run_shell" in error["guidance"]) is visible
+    assert "not executed" in error["message"]
+    assert body == original, "model feedback must not mutate recorded history"
+
+
+@pytest.mark.parametrize("wrap", ["plain", "repr", "json", "text_parts"])
+def test_native_fetch_wrappers_are_decoded_for_the_shared_gateway_quality_gate(wrap):
+    text = "URL: https://example.test/article\nStatus: 200\nContent:\nTitle: Just a moment...\nWarning: This page maybe requiring CAPTCHA."
+    content = {
+        "plain": text,
+        "repr": repr({"result": text}),
+        "json": json.dumps({"result": text}),
+        "text_parts": [{"type": "text", "text": text}],
+    }[wrap]
+    body = {"messages": [
+        {"role": "assistant", "tool_calls": [{"id": "fetch", "function": {"name": "fetch_webpage", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "fetch", "content": content},
+    ]}
+    assert rewrite_request(body, ROUTE)["messages"][-1]["content"] == text
+
+
+def test_native_feedback_preserves_unrelated_results_and_non_matching_errors():
+    import copy
+    route = LlmRoute(**{**ROUTE.__dict__, "hidden_native_tools": frozenset({"write_file"})})
+    error = "Ability not found in resource_mgr: unavailable__write_file"
+    messages = [
+        {"role": "user", "content": error},
+        {"role": "tool", "tool_call_id": "orphan", "content": error},
+        {"role": "assistant", "tool_calls": [{"id": "x", "function": {"name": "mcp_sci_run_shell", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "x", "content": error},
+        {"role": "assistant", "tool_calls": [{"id": "hidden", "function": {"name": "unavailable__write_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "hidden", "content": "Permission denied"},
+    ]
+    original = copy.deepcopy(messages)
+    out = rewrite_request({"messages": messages}, route)["messages"]
+    assert [m["content"] for m in out if "content" in m and m["role"] != "system"] == [
+        m["content"] for m in original if "content" in m]
+    assert messages == original
 
 
 def test_native_ask_user_is_hidden_from_the_outgoing_model_tool_list():

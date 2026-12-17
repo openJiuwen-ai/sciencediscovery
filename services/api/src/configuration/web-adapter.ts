@@ -1,6 +1,6 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import { FREE_SEARCH_ORDER, PAID_SEARCH_ORDER, type ConfigurationFieldView, type ConfigurationValues, type UpdateWebSettingsRequest, type WebBackend, type WebSettingsDetails } from "@sciencediscovery/schema";
+import { FREE_SEARCH_ORDER, JIUWENSWARM_FREE_ENGINES, PAID_SEARCH_ORDER, type ConfigurationFieldView, type ConfigurationValues, type FreeSearchEngine, type UpdateWebSettingsRequest, type WebBackend, type WebSettingsDetails } from "@sciencediscovery/schema";
 import type { SessionStore } from "../store.js";
 import { normalizeWebSettings } from "../store/settings.js";
 import { CONFIGURATION_AGENT_DESCRIPTORS } from "./agent-metadata.js";
@@ -9,12 +9,15 @@ import { canonical, ConfigurationError, invalid, object } from "./validation.js"
 
 const common = ["deepseekEnabled", "fetchProvider", "freeSearchEngines", "paidSearchProviders"];
 const nativeOnly = ["searchCacheTtlSeconds", "fetchCacheTtlSeconds", "proxyPolicy"];
+/** The free engines a backend can actually run: JiuwenSwarm has no Keenable or Brave page reader. */
+const freeEngineChoices = (backend: WebBackend): readonly FreeSearchEngine[] =>
+  backend === "native" ? FREE_SEARCH_ORDER : JIUWENSWARM_FREE_ENGINES;
 
 export function webConfigurationCurrent(settings: WebSettingsDetails, backend: WebBackend): ConfigurationValues {
   return {
     deepseekEnabled: settings.deepseekEnabled,
     fetchProvider: backend === "jiuwenswarm" && settings.fetchProvider !== "deepseek" ? "jina" : settings.fetchProvider,
-    freeSearchEngines: FREE_SEARCH_ORDER.filter(id => settings.freeSearchEngines[id] && (backend === "native" || id !== "brave-html")),
+    freeSearchEngines: freeEngineChoices(backend).filter(id => settings.freeSearchEngines[id]),
     paidSearchProviders: PAID_SEARCH_ORDER.filter(id => settings.paidSearchProviders.includes(id) && (backend === "native" || id === "deepseek")),
     ...(backend === "native" ? { searchCacheTtlSeconds: settings.searchCacheTtlSeconds, fetchCacheTtlSeconds: settings.fetchCacheTtlSeconds, proxyPolicy: settings.proxyPolicy } : {}),
   };
@@ -32,8 +35,9 @@ export function webConfigurationPatch(values: ConfigurationValues, current: WebS
   for (const name of ["searchCacheTtlSeconds", "fetchCacheTtlSeconds"] as const) if (values[name] !== undefined) patch[name] = values[name] as number;
   if (values.freeSearchEngines !== undefined) {
     const selected = values.freeSearchEngines as string[];
-    patch.freeSearchEngines = { ...current.freeSearchEngines, duckduckgo: selected.includes("duckduckgo"), bing: selected.includes("bing"),
-      ...(backend === "native" ? { "brave-html": selected.includes("brave-html") } : {}) };
+    const engines = { ...current.freeSearchEngines };
+    for (const engine of freeEngineChoices(backend)) engines[engine] = selected.includes(engine);
+    patch.freeSearchEngines = engines;
   }
   if (values.paidSearchProviders !== undefined) {
     const selected = values.paidSearchProviders as string[];
@@ -53,7 +57,7 @@ export function createWebConfigurationAdapter(store: SessionStore, backend: () =
         if (typeof value !== "boolean") invalid("Expected a boolean", name);
         output[name] = value;
       } else if (name === "freeSearchEngines" || name === "paidSearchProviders") {
-        const choices = name === "freeSearchEngines" ? FREE_SEARCH_ORDER.filter(id => !swarm || id !== "brave-html") : PAID_SEARCH_ORDER.filter(id => !swarm || id === "deepseek");
+        const choices = name === "freeSearchEngines" ? freeEngineChoices(swarm ? "jiuwenswarm" : "native") : PAID_SEARCH_ORDER.filter(id => !swarm || id === "deepseek");
         if (!Array.isArray(value) || value.some(id => typeof id !== "string" || !(choices as readonly string[]).includes(id)) || new Set(value).size !== value.length) invalid("Expected unique supported provider IDs", name);
         output[name] = choices.filter(id => value.includes(id));
       } else if (name === "fetchProvider") {
@@ -84,7 +88,7 @@ export function createWebConfigurationAdapter(store: SessionStore, backend: () =
       const fields: ConfigurationFieldView[] = Object.entries(values).map(([id, value]) => {
         const label = id === "fetchProvider" && mode === "jiuwenswarm" ? "Fetch provider saved for JiuwenSwarm" : id;
         if (Array.isArray(value)) {
-          const choices = id === "freeSearchEngines" ? FREE_SEARCH_ORDER.filter(id => mode === "native" || id !== "brave-html") : PAID_SEARCH_ORDER.filter(id => mode === "native" || id === "deepseek");
+          const choices = id === "freeSearchEngines" ? freeEngineChoices(mode) : PAID_SEARCH_ORDER.filter(id => mode === "native" || id === "deepseek");
           return { id, label, kind: "multiselect", required: false, value, choices: choices.map(id => ({ id, label: id })) };
         }
         if (id === "fetchProvider" || id === "proxyPolicy") {
@@ -116,7 +120,7 @@ export function createWebConfigurationAdapter(store: SessionStore, backend: () =
 export function webConfigurationFields(backend: WebBackend) {
   const fields = CONFIGURATION_AGENT_DESCRIPTORS["web.configure"].fields;
   return Object.fromEntries(Object.entries(fields).filter(([name]) => backend === "native" || !nativeOnly.includes(name)).map(([name, field]) => [name,
-    name === "freeSearchEngines" ? { ...field, choices: FREE_SEARCH_ORDER.filter(id => backend === "native" || id !== "brave-html") }
+    name === "freeSearchEngines" ? { ...field, choices: freeEngineChoices(backend) }
       : name === "paidSearchProviders" ? { ...field, choices: PAID_SEARCH_ORDER.filter(id => backend === "native" || id === "deepseek") }
       : backend === "jiuwenswarm" && name === "fetchProvider" ? { ...field, choices: ["jina", "deepseek"] } : field]));
 }

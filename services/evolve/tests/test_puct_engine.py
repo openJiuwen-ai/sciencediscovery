@@ -92,13 +92,13 @@ def spec(**overrides: Any) -> RunSpec:
 def test_default_completion_inherits_low_effort_and_judge_remains_independent(monkeypatch):
     captured = {}
     monkeypatch.setattr(puct_engine, "completion_for", lambda *_args, **kwargs: captured.update(kwargs))
-    frozen = spec(thinking="enabled", thinking_effort="low", judge_url="http://judge", judge_token="judge")
+    frozen = spec(thinking="disabled", thinking_effort="", judge_url="http://judge", judge_token="judge")
     puct_engine._default_completion(frozen, None, lambda: False)
-    assert captured["thinking"] == "enabled" and captured["thinking_effort"] == "low"
+    assert captured["thinking"] == "disabled" and captured["thinking_effort"] is None
     judge = puct_engine._judge_spec(frozen)
     assert judge.llm_token == "judge"
-    assert judge.thinking == "" and judge.thinking_effort == ""
-    assert frozen.thinking_effort == "low"
+    assert judge.thinking == "enabled" and judge.thinking_effort == "low"
+    assert frozen.thinking == "disabled" and frozen.thinking_effort == ""
 
 
 class Harness:
@@ -1648,3 +1648,47 @@ def test_an_unclosed_fence_still_yields_importable_code() -> None:
     assert code2 == "z = 3"
     code3, _ = extract_program("```\nw = 4")
     assert code3 == "w = 4"
+
+
+def test_unstable_baseline_is_reported_as_a_judge_failure() -> None:
+    harness = JudgeHarness(marks=[0, 9, 0, 9])
+    harness.run(judged_spec(expansions=1))
+    assert harness.of("search_finished")[0]["status"] == "failed"
+    messages = " ".join(event.get("message", "") for event in harness.of("log"))
+    assert "baseline judge is unstable" in messages
+    assert "normalized grades" in messages
+    assert "initial program failed to run" not in messages
+    assert harness.of("expanded") == []
+
+
+def test_stddev_judged_search_can_expand_after_one_baseline_outlier() -> None:
+    card = json.loads(json.dumps(JUDGED_CARD))
+    measure = card["criteria"][0]["measure"]
+    measure.update(dispersion="stddev", varianceThreshold=0.2)
+    measure["split"]["gateShards"] = 20
+    harness = JudgeHarness(marks=[0.063] + [6.3] * 19 + [7] * 60)
+    harness.run(judged_spec(expansions=1, scorecard=card))
+    assert harness.of("search_finished")[0]["status"] == "succeeded"
+    assert len(harness.of("expanded")) == 1
+    assert harness.of("expanded")[0]["valid"]
+
+
+def test_stddev_judged_search_regrades_a_noisy_baseline_once_before_failing() -> None:
+    card = json.loads(json.dumps(JUDGED_CARD))
+    card["criteria"][0]["measure"].update(dispersion="stddev", varianceThreshold=0.2)
+
+    # First 4-grading seed sample has pstdev ~0.44 (> 0.2), second settles at 6,
+    # and the expansion grades at 7.
+    recovered = JudgeHarness(marks=[1, 9, 1, 9, 6, 6, 6, 6] + [7] * 16)
+    recovered.run(judged_spec(expansions=1, scorecard=card))
+    assert recovered.of("search_finished")[0]["status"] == "succeeded"
+    assert len(recovered.of("expanded")) == 1
+    assert recovered.of("expanded")[0]["valid"]
+
+    # Two consecutive undecidable seed samples still abort as an unstable judge.
+    still_unstable = JudgeHarness(marks=[1, 9, 1, 9, 1, 9, 1, 9])
+    still_unstable.run(judged_spec(expansions=1, scorecard=card))
+    assert still_unstable.of("search_finished")[0]["status"] == "failed"
+    messages = " ".join(event.get("message", "") for event in still_unstable.of("log"))
+    assert "baseline judge is unstable" in messages
+    assert still_unstable.of("expanded") == []

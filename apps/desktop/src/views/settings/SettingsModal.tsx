@@ -15,6 +15,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { TEXT } from "../../text.js";
+import { useDialogFocusTrap } from "../use-dialog-focus-trap.js";
 import { claimsEscape } from "../dialog-escape.js";
 
 /**
@@ -55,30 +56,9 @@ interface Props {
  */
 export function SettingsModal({ children, closeDisabled = false, hint, label, onClose, wide = false, side = false }: Props) {
   const surface = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!side) return;
-    const previous = document.activeElement;
-    const controls = () => Array.from(surface.current?.querySelectorAll<HTMLElement>("button, input, select, textarea, [tabindex='0']") ?? [])
-      .filter(node => !node.hasAttribute("disabled") && node.getClientRects().length > 0);
-    controls()[0]?.focus();
-    const trap = (event: KeyboardEvent) => {
-      if (event.key !== "Tab") return;
-      const nodes = controls(), first = nodes[0], last = nodes.at(-1);
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    };
-    // Listening on `document` put this trap behind the settings panel's own
-    // trap, which listens on the panel element: the panel saw Tab first and its
-    // wrap won, so from the drawer's 确定 — also the panel's last control — Tab
-    // landed on the form behind the drawer instead of coming back to the drawer's
-    // first one. On the drawer itself this trap runs first, and the
-    // `preventDefault()` below is what the panel reads through
-    // `event.defaultPrevented` before it decides anything.
-    const node = surface.current;
-    if (!node) return;
-    node.addEventListener("keydown", trap);
-    return () => { node.removeEventListener("keydown", trap); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
-  }, [side]);
+  // The drawer is a dialog stacked on the settings panel; the shared trap keeps
+  // the keyboard here and hands it back when the drawer closes (#1745).
+  useDialogFocusTrap(surface, { active: side, selector: "button, input, select, textarea, [tabindex='0']" });
   // Re-registering on every new callback would move this dialog back on top of
   // a picker that opened after it, so the listener reads the current callback
   // through a ref and registers once.
@@ -129,7 +109,7 @@ export function SettingsModal({ children, closeDisabled = false, hint, label, on
             {hint ? <p className="settings-modal-hint">{hint}</p> : null}
           </div>
           <button
-            aria-label={TEXT.settings.close}
+            aria-label={TEXT.dialog.close}
             className="settings-modal-close"
             disabled={closeDisabled}
             onClick={onClose}

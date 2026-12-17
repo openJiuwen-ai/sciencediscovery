@@ -25,7 +25,7 @@
  */
 
 import type { EvolveCandidateView } from "../../evolve/model.js";
-import { candidateScore, formatScore, gatePassed, nodeTone } from "../../evolve/model.js";
+import { candidateScore, formatScore, gatePassed, nodeTone, verdictOf } from "../../evolve/model.js";
 import { TEXT } from "../../text.js";
 import { CrownGlyph } from "./glyphs.js";
 
@@ -63,9 +63,21 @@ export function EvolveNodeList({ bestIndex, candidates, cdr = false, onSelect, p
           }
           const passed = gatePassed(candidate, cdr);
           const member = population?.has(candidate.nodeIndex) === true;
-          const best = candidate.nodeIndex === bestIndex && passed === true && candidate.valid;
-          const score = candidateScore(candidate);
-          const tone = nodeTone(candidate, { bestIndex, cdr });
+          const cancelled = !cdr && verdictOf(candidate) === "cancelled";
+          const score = cdr ? candidateScore(candidate) : candidate.gateScore ?? candidate.score;
+          const best = cdr
+            ? candidate.nodeIndex === bestIndex && passed === true && candidate.valid
+            : candidate.nodeIndex === bestIndex && candidate.valid;
+          // 未评估 is not 失败. A CDR row still follows the gate verdict.
+          const tone = cdr
+            ? nodeTone(candidate, { bestIndex, cdr })
+            : cancelled
+              ? "cancelled"
+              : !candidate.valid
+                ? "failed"
+                : best
+                  ? "best"
+                  : candidate.gateScore === undefined ? "quiet" : "significant";
           return <li key={candidate.nodeIndex}>
             <button
               aria-pressed={candidate.nodeIndex === selectedIndex}
@@ -101,7 +113,9 @@ export function EvolveNodeList({ bestIndex, candidates, cdr = false, onSelect, p
                     : passed === false ? TEXT.evolve.detail.gateFailed : "-"}
               </span> : null}
               <span className="evolve-node-score">
-                {candidate.valid ? formatScore(score) : "-"}
+                {cancelled
+                  ? TEXT.evolve.inspector.notEvaluatedShort
+                  : candidate.valid ? formatScore(score) : "-"}
               </span>
             </button>
           </li>;

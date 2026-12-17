@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { after, test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { execFile } from "node:child_process";
 import { access, mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -87,7 +87,11 @@ test("a sandbox without network access keeps the current launch shape", () => {
   assert.equal(launch.args.includes("--share-net"), false);
   assert.deepEqual(launch.commandPrefix, []);
   assert.equal(launch.args.join(" ").includes(EGRESS_SOCKET_PATH), false);
-  assert.deepEqual(Object.keys(launch.env).toSorted(), ["HOME", "PATH", "PYTHONUNBUFFERED"]);
+  assert.deepEqual(Object.keys(launch.env).toSorted(), ["HOME", "LANG", "PATH", "PYTHONUNBUFFERED"]);
+  assert.equal(launch.env.LANG, "C.UTF-8");
+  const unicodeCount = spawnSync("/usr/bin/wc", ["-m"], { env: launch.env, input: "中文计数", encoding: "utf8" });
+  assert.equal(unicodeCount.status, 0, unicodeCount.stderr);
+  assert.equal(unicodeCount.stdout.trim(), "4", "the default environment counts Unicode characters rather than UTF-8 bytes");
   assert.equal(launch.env.PYTHONUNBUFFERED, "1");
   assert.equal(seccompVariantFor(NO_SANDBOX_NETWORK_ACCESS), "baseline");
 });

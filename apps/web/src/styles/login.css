@@ -137,6 +137,16 @@
   color: var(--muted);
 }
 
+.login-expired {
+  margin: -10px 0 20px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-s);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 13px;
+}
+
 .login-wide { width: 100%; }
 
 .login-huawei-button {

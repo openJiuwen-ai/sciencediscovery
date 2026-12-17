@@ -14,6 +14,7 @@
 
 import React from "react";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { ApiClient } from "../src/api/client.js";
@@ -53,13 +54,38 @@ function invoke(node: ReactTestInstance, name: string, ...args: unknown[]) {
   const fn = node.props[name]; assert.ok(typeof fn === "function"); return fn(...args);
 }
 function button(view: ReactTestRenderer, label: string) {
-  const node = view.root.findAllByType("button").find(item => item.children.includes(label)); assert.ok(node, label); return node;
+  // #2401: the refresh control is an icon button, so its visible child is a
+  // glyph rather than the word. The word is still the control's accessible
+  // name, and that is what identifies it now — matching on the child text would
+  // only pass for a text button.
+  const node = view.root.findAllByType("button")
+    .find(item => item.props["aria-label"] === label || item.children.includes(label));
+  assert.ok(node, label); return node;
 }
 async function mount(client: ApiClient) {
   let view: ReactTestRenderer | undefined;
   await act(async () => { view = create(<ModelUsageSettings client={client} />); }); assert.ok(view); return view;
 }
 const text = (view: ReactTestRenderer) => JSON.stringify(view.toJSON());
+
+// #2401: the panel work is the part of this page increment that no rendered
+// assertion covers — the totals and table draw their surface in the stylesheet,
+// and the no-data path renders no rows at all. These read the stylesheet the way
+// the foundation's own test does, and each line fails if the panel is reverted.
+test("#2401 the totals, the table and the empty state each draw the shared panel", () => {
+  const css = readFileSync(new URL("../src/styles/system-settings.css", import.meta.url), "utf8");
+  const metricsRule = css.slice(css.indexOf(".usage-settings-metrics {"), css.indexOf(".usage-settings-metrics {") + 400);
+  assert.match(metricsRule, /background: var\(--surface-subtle\)/u, "the totals lost the panel surface");
+  assert.match(metricsRule, /border-radius: 6px/u, "the totals lost the panel corner");
+  assert.match(metricsRule, /gap: 0/u, "the totals went back to separate cards");
+  assert.match(css, /\.usage-settings-metric \+ \.usage-settings-metric \{ border-left: 1px solid #ededed; \}/u,
+    "the totals lost the divider between cells");
+  const tableRule = css.slice(css.indexOf(".usage-settings-table-scroll {"), css.indexOf(".usage-settings-table-scroll {") + 300);
+  assert.match(tableRule, /background: var\(--surface-subtle\)/u, "the table lost the panel surface");
+  assert.match(tableRule, /border: 0/u, "the table went back to its own bordered box");
+  assert.match(css, /\.usage-settings-table-scroll \.settings-empty\.is-flat \{[^}]*border: 0/u,
+    "the empty state went back to the old dashed box inside the panel");
+});
 const close = (view: ReactTestRenderer) => act(async () => view.unmount());
 
 test("usage date ranges use local calendar days across time zones, DST and month boundaries", () => {
@@ -167,7 +193,13 @@ test("a range with a remembered summary paints it before the refresh answers", a
   const markup = renderToStaticMarkup(<ModelUsageSettings client={client} />);
 
   assert.ok(markup.includes("Model A"), "the remembered summary is not on screen");
-  assert.ok(!markup.includes('aria-busy="true"'), "the skeleton is still drawn over a remembered summary");
+  // #2401: `aria-busy="true"` in the markup no longer proves the skeleton was
+  // drawn — the refresh control carries that attribute while its request is in
+  // flight, which is exactly right for a pane showing a remembered summary and
+  // fetching behind it. Assert the skeleton's own element, and keep the busy
+  // claim by pinning it to the refresh control.
+  assert.ok(!markup.includes('class="settings-skeleton"'), "the skeleton is still drawn over a remembered summary");
+  assert.ok(markup.includes('aria-busy="true"'), "the refresh control does not say the refresh is running");
   assert.ok(!markup.includes(TEXT.settings.system.usage.skeleton), "the usage pane fell back to its first-paint skeleton");
   assert.ok(!markup.includes(TEXT.settings.loading), "the single loading line is back");
 });

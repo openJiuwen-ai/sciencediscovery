@@ -37,37 +37,70 @@ export interface RequestExecutionRunInput {
 export interface MainRequestExecutionScope {
   beginExternalWait(): () => void;
   executeAgentRun(input: RequestExecutionRunInput): Promise<AgentRunResult>;
+  /** The transcript the run in flight had built when it stopped. Read after
+   *  `executeAgentRun` rejects, which is the only moment a caller has a reason
+   *  to ask: a stop throws away the result that would have carried it. Empty
+   *  between runs. */
+  partialHistory(): AgentHistoryMessage[];
+  /** Whether the agent currently in flight will pull pressed messages at a turn
+   *  boundary. False between runs: nothing is wired until a run starts. */
+  deliversPendingUserMessages(): boolean;
 }
 
 export function runMainRequestExecution(options: {
   bindings: AgentRunBindings;
   profile: MainAgentProfile;
   requestExecutionId: string;
+  completionCheck?: () => string | undefined | Promise<string | undefined>;
+  onCompletionRejected?: (feedback: string) => void | Promise<void>;
 }): MainRequestExecutionScope {
   let activeRun: AgentRunHandle | undefined;
+  let lastRun: AgentRunHandle | undefined;
   let originalUserPrompt: string | undefined;
+  let executing = false;
   return {
     beginExternalWait() {
       if (!activeRun) throw new Error("No AgentRun is active");
       return activeRun.beginExternalWait();
     },
     async executeAgentRun(input) {
-      if (activeRun) throw new Error("An AgentRun is already active");
+      if (executing) throw new Error("An AgentRun is already active");
+      executing = true;
       if (input.purpose === "initial" && originalUserPrompt === undefined) {
         originalUserPrompt = input.prompt;
       }
-      activeRun = createAgentRun(options.profile, options.bindings, {
-        ...input,
-        agentRunId: randomUUID(),
-        requestExecutionId: options.requestExecutionId,
-        ...(originalUserPrompt ? { runContract: originalUserPrompt } : {}),
-      });
       try {
-        return await activeRun.execute();
+        let next = input;
+        for (let correction = 0; ; correction += 1) {
+          options.bindings.abortSignal?.throwIfAborted();
+          activeRun = createAgentRun(options.profile, options.bindings, {
+            ...next, agentRunId: randomUUID(), requestExecutionId: options.requestExecutionId,
+            ...(originalUserPrompt ? { runContract: originalUserPrompt } : {}),
+          });
+          let result: AgentRunResult;
+          try { result = await activeRun.execute(); }
+          finally { activeRun = undefined; }
+          if (result.suspended) return result;
+          const feedback = await options.completionCheck?.();
+          if (!feedback) return result;
+          if (correction >= 2) throw new Error(`Workflow completion requirements remain unmet after 2 corrections: ${feedback}`);
+          await options.onCompletionRejected?.(feedback);
+          next = { history: result.finalMessages, prompt: feedback, purpose: "reviewer_correction" };
+        }
       } finally {
+        // Not cleared: `execute` has already rejected by the time the caller
+        // asks, and this finally block runs before that rejection reaches it.
+        lastRun = activeRun;
         activeRun = undefined;
+        executing = false;
       }
     },
+    partialHistory: () => lastRun?.partialHistory() ?? [],
+    // The run in flight, not the last one: a press collected for an agent that
+    // has already settled would be written into a transcript no loop reads.
+    // False before `executeAgentRun` starts and after it ends, which is the
+    // honest answer — nothing is wired outside a run.
+    deliversPendingUserMessages: () => activeRun?.deliversPendingUserMessages() ?? false,
   };
 }
 

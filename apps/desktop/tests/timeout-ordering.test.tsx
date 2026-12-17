@@ -105,11 +105,21 @@ describe("超时 ordering rule", () => {
   it("states the rule on 一轮对话, and says unlimited lifts it", async () => {
     const view = await mount(new StubClient().reply(LIMITED).asClient());
     try {
-      const hints = view.root.findAllByType("small")
-        .map((node) => node.props.children)
-        .filter((children): children is string => typeof children === "string");
-      const hint = hints.find((text) => text.includes("一轮对话允许的最长时间"));
-      assert.ok(hint, "the turn hint is gone");
+      // #1638: the rule is the row's explanation, so it opens from the "!"
+      // mark instead of being painted on the page. Open it and read the same
+      // sentence from the tooltip.
+      // The mark names the action now ("显示“单轮超时”的说明"), so it is found by
+      // that name rather than by the row label it used to repeat.
+      const mark = view.root.findAll(
+        (node) => node.type === "button" && String(node.props.className ?? "").includes("row-hint-affordance")
+          && node.props["aria-label"] === TEXT.settings.hintAffordance(TURN),
+      )[0];
+      assert.ok(mark, "the turn hint is gone");
+      await act(async () => { mark.props.onClick?.(); });
+      const tooltip = view.root.findAll((node) => node.props.role === "tooltip")[0];
+      assert.ok(tooltip, "the turn hint is gone");
+      const hint = String(tooltip.props.children);
+      assert.ok(hint.includes("一轮对话允许的最长时间"), "the turn hint is gone");
       assert.match(hint, /不短于/u);
       assert.match(hint, /网关空闲/u);
       assert.match(hint, /不限/u);
@@ -117,6 +127,12 @@ describe("超时 ordering rule", () => {
       setLanguage("en");
       const english = await mount(new StubClient().reply(LIMITED).asClient());
       try {
+        // Same reason as the zh-CN branch: the rule is the row's explanation and
+        // opens from the "!" mark, so open it before reading the markup.
+        const englishMarks = english.root.findAll(
+          (node) => node.type === "button" && String(node.props.className ?? "").includes("row-hint-affordance"),
+        );
+        await act(async () => { for (const mark of englishMarks) mark.props.onClick?.(); });
         const markup = JSON.stringify(english.toJSON());
         // The wording the service catalogue already uses for this field.
         assert.ok(markup.includes("When both are set, the turn limit is at least the idle limit"),
@@ -159,8 +175,9 @@ describe("超时 ordering rule", () => {
   });
 
   it("keeps 不限 on either side valid, and seeds a value the pair accepts", async () => {
-    // The shipped defaults: idle 240 s, turn unlimited. Turning 不限 off used
-    // to seed 60 s, so the very first press on this page was refused.
+    // The shipped shape: a finite idle limit and an unlimited turn limit.
+    // Turning 不限 off used to seed 60 s, so the very first press on this page
+    // was refused.
     const stub = new StubClient().reply({ ...LIMITED, gatewayTurnTimeoutMs: 0 });
     const view = await mount(stub.asClient());
     try {

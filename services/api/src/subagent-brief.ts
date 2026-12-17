@@ -52,7 +52,9 @@ function maxJsonDepth(value: unknown, seen = new WeakSet<object>()): number {
   if (seen.has(value)) throw new Error("Subagent output JSON schema must be serializable JSON");
   seen.add(value);
   const children = Array.isArray(value) ? value : Object.values(value);
-  return 1 + Math.max(0, ...children.map((child) => maxJsonDepth(child, seen)));
+  const depth = 1 + Math.max(0, ...children.map((child) => maxJsonDepth(child, seen)));
+  seen.delete(value);
+  return depth;
 }
 
 export function assertValidSubagentOutputSchema(value: unknown): asserts value is JsonSchema {
@@ -91,10 +93,26 @@ export function normalizeSubagentBrief(value: unknown, options: { version?: numb
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value)) throw new Error("Subagent brief must be an object");
   if (value.outputJsonSchema !== undefined) assertValidSubagentOutputSchema(value.outputJsonSchema);
+  let inputRequirements: string[] | undefined;
+  if (value.inputRequirements !== undefined) {
+    if (!Array.isArray(value.inputRequirements) || !value.inputRequirements.length || value.inputRequirements.length > 50) {
+      throw new Error("Subagent input requirements must contain 1 to 50 file paths");
+    }
+    inputRequirements = [...new Set(value.inputRequirements.map((item: unknown) => {
+      if (typeof item !== "string") throw new Error("Subagent input requirements must be file paths");
+      const path = item.trim().replace(/^\/workspace\/+/, "").replace(/^\.\//, "");
+      if (!path || path.length > 2_000 || /^[a-z]:/i.test(path) || /[\\\x00-\x1f]/.test(path)
+        || path.split("/").some(part => !part || part === "." || part === "..")) {
+        throw new Error("Subagent input requirement must be a relative workspace file path");
+      }
+      return path;
+    }))];
+  }
   return {
     collaborationRules: normalizedTextList(value.collaborationRules, "Subagent collaboration rules", 12),
     constraints: normalizedTextList(value.constraints, "Subagent constraints", 20),
     goal: normalizedText(value.goal, "Subagent goal", BRIEF_GOAL_LIMIT),
+    ...(inputRequirements ? { inputRequirements } : {}),
     ...(value.outputJsonSchema ? { outputJsonSchema: structuredClone(value.outputJsonSchema) } : {}),
     outputRequirements: normalizedTextList(value.outputRequirements, "Subagent output requirements", 20),
     ...(options.version === undefined ? {} : { version: options.version }),

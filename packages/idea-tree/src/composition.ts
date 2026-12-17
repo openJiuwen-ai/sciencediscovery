@@ -55,6 +55,7 @@ export function ideaTreeFingerprint(value: unknown): string {
 /** Hash only executable Specialist configuration; updatedAt is frozen separately. */
 export function specialistConfigHash(specialist: Specialist): string {
   return ideaTreeFingerprint({
+    ...(specialist.allowedTools !== undefined ? { allowedTools: [...specialist.allowedTools].toSorted() } : {}),
     ...(specialist.runtime && specialist.runtime.kind !== "native" ? { runtime: specialist.runtime } : {}),
     // The resolved mode decides replace-vs-inherit, so it belongs to the
     // executable configuration this hash claims to identify. Resolving it also

@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { ApiClient } from "../src/api/client.js";
 import { runnerEnvironmentApi } from "../src/api/settings.js";
-import type { Environment, ProxySettingsDetails, ScientificEnvironmentSetup, SystemQuotaSettings, RunnerTarget, UpdateWebSettingsRequest, WebSettingsDetails } from "../src/api/types.js";
+import type { Environment, ProxySettingsDetails, ScientificEnvironmentSetup, SystemQuotaSettings, RunnerTarget, UpdateWebSettingsRequest, WebKeyProvider, WebSettingsDetails } from "../src/api/types.js";
 import type { ConfirmRequest } from "../src/app/use-workspace.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { QuotaSettings } from "../src/views/settings/QuotaSettings.js";
@@ -39,6 +39,9 @@ class Client extends ApiClient {
   override async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const call = { path, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) as unknown : undefined };
     this.calls.push(call);
+    // The environment pane reads the global external default alongside the
+    // Runner catalog; no existing case is about that value.
+    if (path === "/api/environments/default") return { environmentId: null } as T;
     return await this.handle(call) as T;
   }
 }
@@ -53,6 +56,14 @@ function button(view: ReactTestRenderer, label: string) {
     || item.children.some(child => typeof child !== "string" && child.type === "strong" && child.children.includes(label)));
   assert.ok(node, `Missing button: ${label}`); return node;
 }
+function cardLabel(view: ReactTestRenderer, name: string): string {
+  const card = view.root.findAllByType("button").find(node => node.findAllByType("strong").some(strong => strong.children.includes(name)));
+  assert.ok(card, `Missing card: ${name}`);
+  const small = card.findAllByType("small")[0];
+  assert.ok(small, `Missing card label: ${name}`);
+  return small.children.map(child => typeof child === "string" ? child : "").join("");
+}
+
 async function mount(element: React.ReactElement): Promise<ReactTestRenderer> {
   let view: ReactTestRenderer | undefined;
   await act(async () => { view = create(element); }); assert.ok(view); return view;
@@ -68,8 +79,17 @@ function rowTitles(view: ReactTestRenderer) {
 const quotas: SystemQuotaSettings = { maxConcurrentSubagents: 4, runnerMaxOutputBytes: 1024 ** 3, runnerMaxWorkspaceBytes: 10 * 1024 ** 3, uploadMaxFileBytes: 1024 ** 3, uploadMaxRequestBytes: 10 * 1024 ** 3 };
 function web(): WebSettingsDetails { return {
   backend: "jiuwenswarm", deepseekEnabled: false, fetchProvider: "jina", searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
-  freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": false }, paidSearchProviders: ["exa", "deepseek"],
+  freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": false, keenable: false }, paidSearchProviders: ["exa", "deepseek"],
   proxyPolicy: "inherit", providers: [{ provider: "jina", hasApiKey: true }],
+}; }
+/** The product Web matrix under JiuwenSwarm: `webBackend` is native while the executor stays JiuwenSwarm. */
+function nativeWeb(overrides: Partial<WebSettingsDetails> = {}): WebSettingsDetails { return {
+  backend: "jiuwenswarm", webBackend: "native", deepseekEnabled: false, fetchProvider: "jina",
+  searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
+  freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true, keenable: true },
+  paidSearchProviders: ["tavily", "deepseek"], proxyPolicy: "inherit",
+  providers: [{ provider: "jina", hasApiKey: true }, { provider: "tavily", hasApiKey: true }, { provider: "exa", hasApiKey: true }, { provider: "deepseek", hasApiKey: true }],
+  ...overrides,
 }; }
 const setup: ScientificEnvironmentSetup = {
   state: "ready", phase: "complete", allowedChannels: [], completedAt: null, components: {
@@ -138,6 +158,34 @@ test("quota edits keep empty input local, preserve other fields and notify uploa
   } finally { await close(view); }
 });
 
+test("#2401 keeps each quota and its unlimited toggle in one opted-in panel row", async () => {
+  // The page's change is the three `is-row-panel` opt-ins plus keeping the
+  // unlimited toggle inside the quota's own control slot with the wrapper kept
+  // as a `<label>`. Counting classes cannot see a toggle that moved to a
+  // sibling of the slot, so this walks from the toggle to its ancestors instead
+  // — the previous attempt failed because `control.parent` was the `Switch`
+  // component, not because walking the tree is unusable.
+  const client = new Client(() => ({ ...quotas }));
+  const view = await mount(<QuotaSettings client={client} onSaved={() => {}} />);
+  try {
+    const rendered = markup(view);
+    assert.equal((rendered.match(/is-row-panel/gu) ?? []).length, 3,
+      "a quota group stopped opting into the shared row panel");
+    const byClass = (needle: string) => (node: ReactTestInstance) =>
+      typeof node.props?.className === "string" && node.props.className.includes(needle);
+    const toggles = view.root.findAll(byClass("settings-toggle-line"));
+    assert.equal(toggles.length, 4, "a quota lost its unlimited toggle wrapper");
+    for (const toggle of toggles) {
+      assert.equal(toggle.type, "label",
+        "the unlimited text is no longer a label, so clicking it stops toggling the switch");
+      assert.equal(toggle.findAll((node) => node.props?.role === "switch").length, 1,
+        "the switch left the unlimited label");
+      const slot = toggle.parent;
+      assert.ok(slot !== null && byClass("row-inline-control")(slot),
+        "the unlimited toggle left the quota row's control slot");
+    }
+  } finally { await close(view); }
+});
 test("quota GB values use two decimals without rounding stored bytes on an untouched blur", async () => {
   let current = { ...quotas };
   const client = new Client(call => { if (call.method === "PUT") current = call.body as SystemQuotaSettings; return current; });
@@ -183,7 +231,331 @@ test("Swarm search hides native fields and patches only the selected engine", as
     assert.doesNotMatch(markup(view), /Tavily|Brave|Exa|789|456/);
     assert.equal(view.root.findAllByProps({ role: "switch" }).length, 2, "paid services have no enable switches");
     await act(async () => { handler(view.root.findByProps({ "aria-label": "Bing", role: "switch" }), "onClick"); });
-    assert.deepEqual(writes(client)[0]?.body, { freeSearchEngines: { bing: false, duckduckgo: true, "brave-html": false } });
+    assert.deepEqual(writes(client)[0]?.body, { freeSearchEngines: { bing: false, duckduckgo: true, "brave-html": false, keenable: false } });
+  } finally { await close(view); }
+});
+
+test("Hyperbot settings save and remove DeepSeek and Jina keys and configure free engines", async () => {
+  const settings: WebSettingsDetails = { ...web(), backend: "hyperbot", webBackend: "hyperbot", hyperbotSearchGateway: true, providers: [] };
+  const client = editableWebClient(settings); let confirmation: ConfirmRequest | undefined;
+  const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+  const text = TEXT.settings.system.migrated.web;
+  const common = TEXT.settings.system.migrated.common;
+  try {
+    assert.ok(markup(view).includes(text.hyperbotHeading));
+    assert.ok(markup(view).includes("Jina"));
+    assert.ok(!markup(view).includes(text.fetchHeading));
+    const configureButtons = () => view.root.findAllByType("button").filter(node => node.children.includes(text.configure));
+    assert.equal(configureButtons().length, 2, "Hyperbot offers DeepSeek and Jina key rows");
+    await act(async () => { handler(configureButtons()[0]!, "onClick"); });
+    const deepseekKey = randomUUID();
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: deepseekKey } }); });
+    await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    assert.deepEqual(writes(client)[0]?.body, { providerApiKeys: { deepseek: deepseekKey } });
+    assert.ok(!markup(view).includes(deepseekKey));
+    await act(async () => { handler(configureButtons()[1]!, "onClick"); });
+    const jinaKey = randomUUID();
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: jinaKey } }); });
+    await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    assert.deepEqual(writes(client)[1]?.body, { providerApiKeys: { jina: jinaKey } });
+    assert.ok(!markup(view).includes(jinaKey));
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `DeepSeek · ${common.remove}` }), "onClick"); });
+    const pendingDeepseek = confirmation; assert.ok(pendingDeepseek);
+    await act(async () => { await pendingDeepseek.onAccept(); });
+    assert.deepEqual(writes(client)[2]?.body, { providerApiKeys: { deepseek: null } });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `Jina · ${common.remove}` }), "onClick"); });
+    const pendingJina = confirmation; assert.ok(pendingJina);
+    await act(async () => { await pendingJina.onAccept(); });
+    assert.deepEqual(writes(client)[3]?.body, { providerApiKeys: { jina: null } });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "Bing", role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client)[4]?.body, { freeSearchEngines: { ...settings.freeSearchEngines, bing: false } });
+  } finally { await close(view); }
+});
+
+test("the native matrix renders every configurable Web field", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web;
+  try {
+    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 9,
+      "four free engines, four paid opt-ins and the DeepSeek master switch");
+    for (const label of ["Keenable", "DuckDuckGo", "Bing", "Brave HTML", "Tavily", "Exa", "Brave", "DeepSeek", text.deepseekEnable]) {
+      assert.ok(view.root.findByProps({ "aria-label": label, role: "switch" }), `Missing switch: ${label}`);
+    }
+    for (const provider of ["Jina", "Tavily", "Exa", "Brave", "DeepSeek"]) {
+      assert.ok(view.root.findByProps({ "aria-label": `${provider} · ${text.configure}` }), `Missing key control: ${provider}`);
+    }
+    const fetch = view.root.findByProps({ "aria-label": text.fetchProvider });
+    assert.equal(fetch.props.value, "jina");
+    assert.deepEqual(fetch.findAllByType("option").map(node => node.props.value), ["jina", "tavily", "exa", "deepseek"]);
+    assert.equal(view.root.findByProps({ "aria-label": text.searchCache }).props.value, "789");
+    assert.equal(view.root.findByProps({ "aria-label": text.fetchCache }).props.value, "456");
+    assert.ok(markup(view).includes(text.paidNativeHint));
+    assert.ok(markup(view).includes(text.proxyMoved));
+    assert.ok(markup(view).includes(text.nativeActivation));
+    assert.ok(!markup(view).includes(text.unsupported), "the native matrix is supported");
+  } finally { await close(view); }
+});
+
+test("the effective Web backend selects the matrix, and no mode renders the unsupported notice", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  for (const [label, settings, switches, visible, hidden] of [
+    ["executor native", nativeWeb({ backend: "native", webBackend: undefined }), 9, "Keenable", "Bocha"],
+    ["swarm with product tools", nativeWeb(), 9, "Keenable", "Bocha"],
+    ["swarm with its own tools", nativeWeb({ webBackend: "jiuwenswarm" }), 2, "Bocha", "Keenable"],
+  ] as const) {
+    const view = await mount(<WebSearchSettings client={nativeClient(settings)} onConfirm={noConfirm} />);
+    try {
+      assert.equal(view.root.findAllByProps({ role: "switch" }).length, switches, label);
+      assert.ok(markup(view).includes(visible), `${label} must show ${visible}`);
+      assert.ok(!markup(view).includes(hidden), `${label} must not show ${hidden}`);
+      assert.ok(!markup(view).includes(text.unsupported), `${label} must not render the unsupported notice`);
+    } finally { await close(view); }
+  }
+});
+
+test("every native free engine switch writes the complete map", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  try {
+    for (const [label, engine] of [["Keenable", "keenable"], ["DuckDuckGo", "duckduckgo"], ["Bing", "bing"], ["Brave HTML", "brave-html"]] as const) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": label, role: "switch" }), "onClick"); });
+      const body = writes(client).at(-1)?.body as { freeSearchEngines: Record<string, boolean> };
+      assert.deepEqual(body, { freeSearchEngines: { ...settings.freeSearchEngines } });
+      assert.equal(body.freeSearchEngines[engine], false, `${label} is off after one press`);
+    }
+  } finally { await close(view); }
+});
+
+test("paid opt-ins keep the fixed order and never touch the free engines", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  try {
+    for (const [label, expected] of [
+      ["Exa", ["tavily", "exa", "deepseek"]],
+      ["Brave", ["tavily", "exa", "brave", "deepseek"]],
+      ["Tavily", ["exa", "brave", "deepseek"]],
+      ["DeepSeek", ["exa", "brave"]],
+    ] as const) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": label, role: "switch" }), "onClick"); });
+      assert.deepEqual(writes(client).at(-1)?.body, { paidSearchProviders: expected }, label);
+    }
+  } finally { await close(view); }
+});
+
+test("the DeepSeek master switch and every fetch choice are separate writes", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web;
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client).at(-1)?.body, { deepseekEnabled: true });
+    for (const value of ["tavily", "exa", "deepseek", "jina"]) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchProvider }), "onChange", { target: { value } }); });
+      assert.deepEqual(writes(client).at(-1)?.body, { fetchProvider: value });
+    }
+  } finally { await close(view); }
+});
+
+test("the fetch reader choices stay disabled until a key (and the DeepSeek switch) allows them", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const settings = nativeWeb({
+    deepseekEnabled: false,
+    providers: [{ provider: "jina", hasApiKey: true }, { provider: "tavily", hasApiKey: true }],
+  });
+  const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const readerOptions = () => Object.fromEntries(view.root.findByProps({ "aria-label": text.fetchProvider })
+    .findAllByType("option").map(option => [option.props.value, option.props.disabled === true]));
+  try {
+    assert.deepEqual(readerOptions(), { jina: false, tavily: false, exa: true, deepseek: true },
+      "a keyless paid reader cannot be chosen");
+    for (const provider of ["Exa", "DeepSeek"]) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": `${provider} · ${text.configure}` }), "onClick"); });
+      await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: `key-${provider}` } }); });
+      await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    }
+    assert.deepEqual(readerOptions(), { jina: false, tavily: false, exa: false, deepseek: true },
+      "a saved DeepSeek key does not make the reader legal while the switch is off");
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    assert.deepEqual(readerOptions(), { jina: false, tavily: false, exa: false, deepseek: false });
+  } finally { await close(view); }
+});
+
+test("a stored reader that lost its key or switch is shown as unavailable", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  for (const settings of [
+    nativeWeb({ fetchProvider: "exa", providers: [{ provider: "jina", hasApiKey: true }] }),
+    nativeWeb({ fetchProvider: "deepseek", deepseekEnabled: false }),
+  ]) {
+    const view = await mount(<WebSearchSettings client={nativeClient(settings)} onConfirm={noConfirm} />);
+    try {
+      assert.ok(markup(view).includes(text.fetchUnavailable), "the page must explain why the saved reader cannot run");
+      assert.equal(view.root.findByProps({ "aria-label": text.fetchProvider }).props.value, settings.fetchProvider);
+    } finally { await close(view); }
+  }
+});
+
+test("turning the DeepSeek switch off releases a DeepSeek reader in the same write", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const settings = nativeWeb({ deepseekEnabled: true, fetchProvider: "deepseek" });
+  const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client).at(-1)?.body, { deepseekEnabled: false, fetchProvider: "jina" });
+  } finally { await close(view); }
+});
+
+test("removing the active paid reader's key falls back to Jina", async () => {
+  const common = TEXT.settings.system.migrated.common;
+  for (const [provider, name] of [["tavily", "Tavily"], ["exa", "Exa"]] as const) {
+    const settings = nativeWeb({ fetchProvider: provider });
+    const client = nativeClient(settings); let confirmation: ConfirmRequest | undefined;
+    const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+    try {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": `${name} · ${common.remove}` }), "onClick"); });
+      await act(async () => { await confirmation?.onAccept(); });
+      assert.deepEqual(writes(client).at(-1)?.body, { providerApiKeys: { [provider]: null }, fetchProvider: "jina" }, provider);
+      assert.equal(settings.fetchProvider, "jina");
+    } finally { await close(view); }
+  }
+});
+
+test("a run through every group leaves the fields independent and the reader legal", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const settings = nativeWeb({ paidSearchProviders: ["tavily", "deepseek"] });
+  const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const commitCache = async (label: string, value: string) => {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": label }), "onChange", { target: { value } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": label }), "onBlur"); });
+  };
+  try {
+    for (const engine of ["Keenable", "Bing"]) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": engine, role: "switch" }), "onClick"); });
+    }
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "Exa", role: "switch" }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchProvider }), "onChange", { target: { value: "exa" } }); });
+    await commitCache(text.searchCache, "120");
+    await commitCache(text.fetchCache, "240");
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchProvider }), "onChange", { target: { value: "deepseek" } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+
+    assert.deepEqual(settings.freeSearchEngines, { bing: false, duckduckgo: true, "brave-html": true, keenable: false });
+    assert.deepEqual(settings.paidSearchProviders, ["tavily", "exa", "deepseek"]);
+    assert.equal(settings.deepseekEnabled, false, "the switch is off after the last press");
+    assert.equal(settings.fetchProvider, "jina", "turning DeepSeek off released its reader");
+    assert.equal(settings.searchCacheTtlSeconds, 120);
+    assert.equal(settings.fetchCacheTtlSeconds, 240);
+    assert.equal(writes(client).length, 9, "each control wrote exactly once");
+  } finally { await close(view); }
+});
+
+test("cache fields commit valid values and reject out-of-range input", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web;
+  const commit = async (label: string, value: string) => {
+    const input = view.root.findByProps({ "aria-label": label });
+    await act(async () => { handler(input, "onChange", { target: { value } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": label }), "onBlur"); });
+  };
+  try {
+    await commit(text.searchCache, "120");
+    assert.deepEqual(writes(client).at(-1)?.body, { searchCacheTtlSeconds: 120 });
+    await commit(text.searchCache, "2592001");
+    assert.equal(view.root.findByProps({ "aria-label": text.searchCache }).props["aria-invalid"], true);
+    assert.equal(writes(client).length, 1, "an out-of-range value writes nothing");
+    await commit(text.searchCache, "0");
+    assert.deepEqual(writes(client).at(-1)?.body, { searchCacheTtlSeconds: 0 });
+    await commit(text.fetchCache, "3600");
+    assert.deepEqual(writes(client).at(-1)?.body, { fetchCacheTtlSeconds: 3600 });
+    await commit(text.fetchCache, "3600");
+    assert.equal(writes(client).length, 3, "committing the stored value writes nothing");
+  } finally { await close(view); }
+});
+
+test("every native provider key can be saved and then removed without being rendered", async () => {
+  const text = TEXT.settings.system.migrated.web; const common = TEXT.settings.system.migrated.common;
+  const names = { jina: "Jina", tavily: "Tavily", exa: "Exa", brave: "Brave", deepseek: "DeepSeek" } as const;
+  for (const provider of ["jina", "tavily", "exa", "brave", "deepseek"] as const) {
+    const settings = nativeWeb(); const client = nativeClient(settings); let confirmation: ConfirmRequest | undefined;
+    const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+    try {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": `${names[provider]} · ${text.configure}` }), "onClick"); });
+      const credential = randomUUID();
+      await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: ` ${credential} ` } }); });
+      await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+      assert.deepEqual(writes(client).at(-1)?.body, { providerApiKeys: { [provider]: credential } }, provider);
+      assert.equal(view.root.findAllByType("form").length, 0, "the dialog closes on success");
+      assert.ok(!markup(view).includes(credential), "the key never reaches the rendered page");
+      await act(async () => { handler(view.root.findByProps({ "aria-label": `${names[provider]} · ${common.remove}` }), "onClick"); });
+      assert.ok(confirmation, `removal asks for confirmation: ${provider}`);
+      await act(async () => { await confirmation?.onAccept(); });
+      assert.equal((writes(client).at(-1)?.body as UpdateWebSettingsRequest).providerApiKeys?.[provider], null, provider);
+    } finally { await close(view); }
+  }
+});
+
+test("the native key dialog can be cancelled or submitted empty without writing", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web; const common = TEXT.settings.system.migrated.common;
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `Tavily · ${text.configure}` }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: "typed-but-cancelled" } }); });
+    await act(async () => { handler(button(view, common.cancel), "onClick"); });
+    assert.equal(view.root.findAllByType("form").length, 0);
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `Tavily · ${text.configure}` }), "onClick"); });
+    await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    assert.equal(view.root.findAllByType("form").length, 0);
+    assert.equal(writes(client).length, 0, "neither cancel nor an empty submit writes");
+  } finally { await close(view); }
+});
+
+test("removing the DeepSeek key releases the master switch and the DeepSeek fetcher", async () => {
+  const settings = nativeWeb({ deepseekEnabled: true, fetchProvider: "deepseek", paidSearchProviders: ["tavily", "deepseek"] });
+  const client = nativeClient(settings); let confirmation: ConfirmRequest | undefined;
+  const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+  const common = TEXT.settings.system.migrated.common;
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `DeepSeek · ${common.remove}` }), "onClick"); });
+    await act(async () => { await confirmation?.onAccept(); });
+    assert.deepEqual(writes(client).at(-1)?.body, {
+      providerApiKeys: { deepseek: null }, deepseekEnabled: false, paidSearchProviders: ["tavily"], fetchProvider: "jina",
+    });
+  } finally { await close(view); }
+});
+
+test("a failed native Web write reports the error, keeps the dialog open and does not reload", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings, () => true);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web;
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `Tavily · ${text.configure}` }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: "will-fail" } }); });
+    await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    assert.match(markup(view), /Synthetic write failure/);
+    assert.equal(view.root.findAllByType("form").length, 1, "the dialog stays open");
+    assert.equal(view.root.findByProps({ "aria-label": text.key }).props.value, "will-fail");
+    assert.equal(client.calls.filter(call => call.method === "GET").length, 1, "a failed write does not reload");
+  } finally { await close(view); }
+});
+
+test("every engine can be switched off together, leaving the aggregation without a free or paid source", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  try {
+    for (const label of ["Keenable", "DuckDuckGo", "Bing", "Brave HTML"]) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": label, role: "switch" }), "onClick"); });
+    }
+    assert.deepEqual((writes(client).at(-1)?.body as { freeSearchEngines: Record<string, boolean> }).freeSearchEngines,
+      { bing: false, duckduckgo: false, "brave-html": false, keenable: false });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "Tavily", role: "switch" }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "DeepSeek", role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client).at(-1)?.body, { paidSearchProviders: [] });
   } finally { await close(view); }
 });
 
@@ -206,11 +578,15 @@ test("Swarm credentials support keep, replace and explicit removal without expos
   } finally { await close(view); }
 });
 
-test("a native backend does not offer Swarm-only controls", async () => {
+test("a native backend renders the native matrix instead of Swarm-only controls", async () => {
   const client = new Client(() => ({ ...web(), backend: "native" }));
   const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
-  try { assert.equal(view.root.findAllByProps({ role: "switch" }).length, 0); assert.ok(markup(view).includes(TEXT.settings.system.migrated.web.unsupported)); }
-  finally { await close(view); }
+  try {
+    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 9);
+    assert.ok(markup(view).includes("Keenable"));
+    assert.ok(!markup(view).includes("Bocha"));
+    assert.ok(!markup(view).includes(TEXT.settings.system.migrated.web.unsupported));
+  } finally { await close(view); }
 });
 
 test("Runner changes discard late local answers and keep source preferences global", async () => {
@@ -254,6 +630,8 @@ test("initialization exposes failure and retries only the selected Runner", asyn
     if (call.path === "/api/runners") return [];
     if (call.path === "/api/environment-source-settings") return { condaSource: "upstream", pipSource: "upstream" };
     if (call.path.endsWith("environment-setup")) return { ...setup, state: "failed", error: "download failed" };
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [];
     throw new Error(`Unexpected ${call.path}`);
   });
   const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
@@ -284,7 +662,7 @@ test("proxy defaults preserve bypass settings and Swarm has no misleading Web pr
   } finally { await close(view); }
 });
 
-test("proxy editing shows the saved URL, preserves unchanged credentials and displays deletion failures", async () => {
+test("proxy editing keeps saved credentials out of the draft, preserves them unchanged and displays deletion failures", async () => {
   const settings = proxy(); let confirmation: ConfirmRequest | undefined;
   const client = new Client(call => {
     if (call.method === "DELETE") throw new Error("PROXY_RESOURCE_IN_USE");
@@ -299,7 +677,8 @@ test("proxy editing shows the saved URL, preserves unchanged credentials and dis
     assert.ok(settings.servers[1]?.url); assert.ok(!markup(view).includes(settings.servers[1].url));
     await act(async () => { const edits = view.root.findAllByType("button").filter(node => node.children.includes(TEXT.settings.system.migrated.common.edit)); assert.ok(edits[1]); handler(edits[1], "onClick"); });
     const urlInput = view.root.findByProps({ "aria-label": TEXT.settings.system.proxies.url });
-    assert.equal(urlInput.props.value, settings.servers[1].url);
+    assert.equal(urlInput.props.value, "");
+    assert.ok(!markup(view).includes(settings.servers[1].url));
     assert.equal(urlInput.props.type, "text");
     await act(async () => { const form = view.root.findAllByType("form").at(-1); assert.ok(form); handler(form, "onSubmit", { preventDefault() {} }); });
     assert.deepEqual(writes(client)[0]?.body, { name: "Custom", kind: "custom_url" });
@@ -369,6 +748,224 @@ test("custom environments create, install and delete on one Runner; base environ
     assert.ok(confirmation); await act(async () => { await confirmation?.onAccept(); });
     assert.deepEqual(writes(client)[2], { path: "/api/runners/local/environments/analysis", method: "DELETE", body: undefined });
     assert.equal(view.root.findAllByProps({ role: "dialog" }).length, 0);
+  } finally { await close(view); }
+});
+
+test("an external environment names its authorization and installs only after confirmation", async () => {
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "x86_64",
+      inputPath: "/venvs/venv",
+      installAudit: [{
+        after: [],
+        at: "2026-01-01T00:00:00Z",
+        before: [{ name: "numpy", version: "2.0.0" }],
+        error: "ERROR: Could not find a version that satisfies the requirement missing==9.9.9 (from versions: none) https://user:secret@example/simple",
+        packages: ["missing==9.9.9"],
+      }],
+      installAuthorized: false,
+      interpreterPath: "/venvs/venv/bin/python",
+      platform: "linux",
+      prefixPath: "/venvs/venv",
+      provenanceId: "provenance",
+      pythonVersion: "3.12.1",
+      validation: { checkedAt: "", packages: [{ name: "numpy", version: "2.0.0" }], status: "valid" },
+    },
+    kind: "external",
+  };
+  let authorized = false;
+  let confirmation: ConfirmRequest | undefined;
+  const current = (): Environment => ({ ...external, external: { ...external.external!, installAuthorized: authorized } });
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return setup;
+    if (call.path.endsWith("environment-revisions")) return [{
+      channels: [], createdAt: "", environmentId: "venv", id: "external-rev-1", language: "python", languageVersion: "3.12",
+      packages: ["numpy 2.0.0"], packageSpecHash: "hash", platform: "linux", provisioner: "external", runnerVersion: "test",
+      snapshot: { hash: "hash", id: "hash" },
+    }];
+    if (call.method === "PUT" && call.path.endsWith("/authorization")) {
+      authorized = (call.body as { authorized: boolean }).authorized;
+      return current();
+    }
+    if (call.path.endsWith("/install")) return { status: "succeeded" };
+    if (call.path.endsWith("/environments")) return [current()];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local"
+    onConfirm={request => { confirmation = request; }} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    assert.ok(markup(view).includes(text.externalReadOnly));
+    await act(async () => { handler(button(view, "venv"), "onClick"); });
+    const toggle = view.root.findByProps({ "aria-label": text.externalAuthorize });
+    assert.equal(toggle.props["aria-checked"], false);
+    await act(async () => { handler(toggle, "onClick"); });
+    assert.ok(confirmation);
+    assert.equal(confirmation?.title, text.externalAuthorizeTitle);
+    await act(async () => { await confirmation?.onAccept(); });
+    assert.deepEqual(writes(client)[0],
+      { path: "/api/runners/local/environments/venv/authorization", method: "PUT", body: { authorized: true } });
+    assert.ok(markup(view).includes(text.externalAuthorized));
+    assert.equal(view.root.findByProps({ "aria-label": text.externalAuthorize }).props["aria-checked"], true);
+    await act(async () => {
+      handler(view.root.findByProps({ "aria-label": `venv · ${text.packages}` }), "onChange", { target: { value: "pandas" } });
+    });
+    await act(async () => {
+      const form = view.root.findAllByType("form").at(-1); assert.ok(form);
+      await handler(form, "onSubmit", { preventDefault() {} });
+    });
+    assert.deepEqual(writes(client)[1]?.body, { manager: "pip", packages: ["pandas"] });
+  } finally { await close(view); }
+});
+
+test("a failed external install shows the package manager reason in the red error", async () => {
+  const failure = "ERROR: Could not find a version that satisfies the requirement missing==9.9.9 (from versions: none)\n"
+    + "ERROR: No matching distribution found for missing==9.9.9 https://user:secret@example/simple";
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "arm64", inputPath: "/tmp/sd-ext-venv", installAuthorized: true,
+      installAudit: [{ after: [], at: "2026-01-01T00:00:00Z", before: [{ name: "numpy", version: "2.0.0" }], error: "ERROR: No matching distribution found for previous==1.0.0", packages: ["previous==1.0.0"] }],
+      interpreterPath: "/tmp/sd-ext-venv/bin/python", platform: "macos", prefixPath: "/tmp/sd-ext-venv",
+      provenanceId: "provenance", pythonVersion: "3.12.15",
+      validation: { checkedAt: "", packages: [{ name: "numpy", version: "2.0.0" }], status: "valid" },
+    },
+    kind: "external",
+  };
+  let attempted = false;
+  const current = (): Environment => attempted ? {
+    ...external,
+    external: {
+      ...external.external!,
+      installAudit: [...external.external!.installAudit!, {
+        after: [], at: "2026-01-01T00:00:05Z", before: [{ name: "numpy", version: "2.0.0" }], error: failure, packages: ["missing==9.9.9"],
+      }],
+    },
+  } : external;
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return setup;
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("/install")) { attempted = true; throw new Error("The package installation failed."); }
+    if (call.path.endsWith("/environments")) return [current()];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    await act(async () => { handler(button(view, "venv"), "onClick"); });
+    await act(async () => {
+      handler(view.root.findByProps({ "aria-label": `venv · ${text.packages}` }), "onChange", { target: { value: "missing==9.9.9" } });
+    });
+    await act(async () => {
+      const form = view.root.findAllByType("form").at(-1); assert.ok(form);
+      await handler(form, "onSubmit", { preventDefault() {} });
+    });
+    const card = markup(view);
+    assert.ok(card.includes("The package installation failed."));
+    assert.ok(card.includes("ERROR: No matching distribution found for missing==9.9.9"));
+    assert.ok(!card.includes("ERROR: Could not find a version"));
+    assert.ok(card.includes("[url]"));
+    assert.ok(!card.includes("user:secret"));
+  } finally { await close(view); }
+});
+
+test("a failed install does not append a previous attempt's audit reason", async () => {
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "arm64", inputPath: "/tmp/sd-ext-venv", installAuthorized: true,
+      installAudit: [{
+        after: [], at: "2020-01-01T00:00:00Z", before: [{ name: "numpy", version: "2.0.0" }],
+        error: "ERROR: No matching distribution found for previous==1.0.0", packages: ["previous==1.0.0"],
+      }],
+      interpreterPath: "/tmp/sd-ext-venv/bin/python", platform: "macos", prefixPath: "/tmp/sd-ext-venv",
+      provenanceId: "provenance", pythonVersion: "3.12.15",
+      validation: { checkedAt: "", packages: [{ name: "numpy", version: "2.0.0" }], status: "valid" },
+    },
+    kind: "external",
+  };
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return setup;
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("/install")) throw new Error("Local wheel paths require an Agent Session workspace");
+    if (call.path.endsWith("/environments")) return [external];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    await act(async () => { handler(button(view, "venv"), "onClick"); });
+    await act(async () => {
+      handler(view.root.findByProps({ "aria-label": `venv · ${text.packages}` }), "onChange", { target: { value: "missing==9.9.9" } });
+    });
+    await act(async () => {
+      const form = view.root.findAllByType("form").at(-1); assert.ok(form);
+      await handler(form, "onSubmit", { preventDefault() {} });
+    });
+    const card = markup(view);
+    assert.ok(card.includes("Local wheel paths require an Agent Session workspace"));
+    assert.ok(!card.includes("previous==1.0.0"));
+  } finally { await close(view); }
+});
+
+test("a Runner without read-only enforcement says so in the note and on the card", async () => {
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "x86_64", inputPath: "C:\\envs\\venv", installAuthorized: false,
+      interpreterPath: "C:\\envs\\venv\\Scripts\\python.exe", platform: "windows",
+      prefixPath: "C:\\envs\\venv", provenanceId: "provenance", pythonVersion: "3.12.1",
+      validation: { checkedAt: "", packages: [], status: "valid" },
+    },
+    kind: "external",
+  };
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return { ...setup, external: { readOnlyEnforced: false, supported: true } };
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [external];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    assert.ok(markup(view).includes(text.externalUnenforcedNote));
+    assert.equal(cardLabel(view, "venv"), `PYTHON · ${text.externalUnenforced}`);
+  } finally { await close(view); }
+});
+
+test("a Runner that enforces read-only shows neither the note nor the unenforced label", async () => {
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "x86_64", inputPath: "/venvs/venv", installAuthorized: false,
+      interpreterPath: "/venvs/venv/bin/python", platform: "linux",
+      prefixPath: "/venvs/venv", provenanceId: "provenance", pythonVersion: "3.12.1",
+      validation: { checkedAt: "", packages: [], status: "valid" },
+    },
+    kind: "external",
+  };
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return { ...setup, external: { readOnlyEnforced: true, supported: true } };
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [external];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    assert.ok(!markup(view).includes(text.externalUnenforcedNote));
+    assert.equal(cardLabel(view, "venv"), `PYTHON · ${text.externalReadOnly}`);
   } finally { await close(view); }
 });
 
@@ -501,6 +1098,21 @@ test("two immediate setting writes cannot race each other", async () => {
   } finally { await close(view); }
 });
 
+function nativeClient(settings: WebSettingsDetails, fail: (call: Call) => boolean = () => false) {
+  return new Client(call => {
+    if (call.method === "PUT" && fail(call)) throw new Error("Synthetic write failure");
+    if (call.method === "PUT") {
+      const { providerApiKeys, ...values } = call.body as UpdateWebSettingsRequest;
+      Object.assign(settings, values);
+      for (const [provider, value] of Object.entries(providerApiKeys ?? {})) {
+        const state = settings.providers.find(item => item.provider === provider);
+        if (state) state.hasApiKey = value !== null;
+        else if (value !== null) settings.providers.push({ provider: provider as WebKeyProvider, hasApiKey: true });
+      }
+    }
+    return settings;
+  });
+}
 function editableWebClient(settings: WebSettingsDetails) {
   return new Client(call => {
     if (call.method === "PUT") {
@@ -509,7 +1121,7 @@ function editableWebClient(settings: WebSettingsDetails) {
       for (const [provider, value] of Object.entries(providerApiKeys ?? {})) {
         const state = settings.providers.find(item => item.provider === provider);
         if (state) state.hasApiKey = value !== null;
-        else if (provider === "deepseek") settings.providers.push({ provider, hasApiKey: value !== null });
+        else settings.providers.push({ provider: provider as WebSettingsDetails["providers"][number]["provider"], hasApiKey: value !== null });
       }
     }
     return settings;
@@ -722,4 +1334,105 @@ test("shared package sources remain available when the Runner catalog fails", as
     assert.ok(markup(view).includes(TEXT.settings.system.migrated.environments.sources));
     assert.equal(view.root.findByProps({ "aria-label": TEXT.settings.system.migrated.environments.pip }).props.value, "upstream");
   } finally { await close(view); }
+});
+
+test("the setup poll pauses while an environment dialog is open", async () => {
+  const timers = new Map<number, () => void>();
+  let nextTimer = 1;
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: {
+    clearInterval: (id: number) => { timers.delete(id); },
+    setInterval: (fn: () => void) => {
+      const id = nextTimer++;
+      timers.set(id, fn);
+      return id;
+    },
+  } });
+  const installing = { ...setup, state: "installing", phase: "downloading-provisioner",
+    external: { readOnlyEnforced: true, supported: true } } as ScientificEnvironmentSetup;
+  const client = new Client(call => {
+    if (call.path === "/api/environment-source-settings") return { condaSource: "upstream", pipSource: "upstream" };
+    if (call.path.endsWith("environment-setup")) return installing;
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const environmentReads = () => client.calls.filter(call => call.path.endsWith("/environments")).length;
+  const runTimers = async () => {
+    await act(async () => {
+      for (const timer of [...timers.values()]) await timer();
+    });
+  };
+  try {
+    assert.equal(timers.size, 1, "installing setup polls");
+    const beforePoll = environmentReads();
+    await runTimers();
+    assert.ok(environmentReads() > beforePoll, "the poll refreshes the pane");
+
+    await act(async () => { handler(button(view, TEXT.settings.system.migrated.environments.externalAdd), "onClick"); });
+    assert.equal(timers.size, 0, "an open dialog clears the poll");
+    const paused = environmentReads();
+    await runTimers();
+    assert.equal(environmentReads(), paused, "nothing refreshes under the dialog");
+
+    const closeButton = view.root.findAllByProps({ "aria-label": TEXT.dialog.close })[0];
+    assert.ok(closeButton, "the dialog has a close control");
+    await act(async () => { handler(closeButton, "onClick"); });
+    assert.equal(timers.size, 1, "closing the dialog resumes the poll");
+    await runTimers();
+    assert.ok(environmentReads() > paused, "the resumed poll refreshes again");
+  } finally {
+    await close(view);
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: previousWindow });
+  }
+});
+
+test("a reload that removes the selected environment resumes the setup poll", async () => {
+  const timers = new Map<number, () => void>();
+  let nextTimer = 1;
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: {
+    clearInterval: (id: number) => { timers.delete(id); },
+    setInterval: (fn: () => void) => { const id = nextTimer++; timers.set(id, fn); return id; },
+  } });
+  const installing = { ...setup, state: "installing", phase: "downloading-provisioner",
+    external: { readOnlyEnforced: true, supported: true } } as ScientificEnvironmentSetup;
+  const externalEnvironment = { id: "ext", name: "ext", kind: "external", language: "python",
+    currentRevisionId: "rev", createdAt: "", updatedAt: "", external: {
+      architecture: "x86_64", inputPath: "/tmp/ext", interpreterPath: "/tmp/ext/bin/python",
+      platform: "linux", prefixPath: "/tmp/ext", provenanceId: "ext", pythonVersion: "3.12.4",
+      installAuthorized: false, validation: { checkedAt: "", packages: [], status: "valid" },
+    } } as Environment;
+  let environments = [externalEnvironment];
+  const client = new Client(call => {
+    if (call.path === "/api/environment-source-settings") return { condaSource: "upstream", pipSource: "upstream" };
+    if (call.path.endsWith("environment-setup")) return installing;
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return environments;
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const runTimers = async () => { await act(async () => { for (const timer of [...timers.values()]) await timer(); }); };
+  try {
+    await act(async () => { handler(button(view, "ext"), "onClick"); });
+    assert.equal(timers.size, 0, "the details dialog pauses the poll");
+    environments = [];
+    await act(async () => { handler(button(view, TEXT.settings.system.migrated.common.refresh), "onClick"); });
+    await act(async () => { await Promise.resolve(); });
+    assert.equal(timers.size, 1, "a reload without the selection re-arms the poll");
+    const before = client.calls.filter(call => call.path.endsWith("/environments")).length;
+    await runTimers();
+    assert.ok(client.calls.filter(call => call.path.endsWith("/environments")).length > before);
+    // The cleared id must stay cleared: a later catalog that contains it again
+    // does not re-open the details dialog on its own.
+    environments = [externalEnvironment];
+    await act(async () => { handler(button(view, TEXT.settings.system.migrated.common.refresh), "onClick"); });
+    await act(async () => { await Promise.resolve(); });
+    assert.equal(view.root.findAllByProps({ role: "dialog" }).length, 0, "no ghost dialog");
+    assert.equal(timers.size, 1, "the poll stays armed");
+  } finally {
+    await close(view);
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: previousWindow });
+  }
 });

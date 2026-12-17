@@ -397,3 +397,29 @@ test("broker attempts retain source pacing and concurrency on normal requests", 
   assert.equal(starts.length, 3);
   for (let i = 1; i < starts.length; i++) assert.ok(starts[i]! - starts[i - 1]! >= 14);
 });
+
+test("a timeout only becomes endpoint evidence once it repeats (#1890)", () => {
+  let clock = 1_000;
+  const health = new SourceHealth(() => clock);
+  const timeout = { status: "timeout" } as never;
+
+  // One, twice: recorded on the state but not evidence of an unhealthy endpoint,
+  // so a single slow query never parks a source for everyone.
+  assert.equal(health.failure("slow", health.admit("slow"), timeout, "fp"), undefined);
+  assert.equal(health.failure("slow", health.admit("slow"), timeout, "fp"), undefined);
+
+  // The third inside the window is the evidence, with the timeout class's own
+  // (shorter) cooldown rather than the rejection cooldown.
+  const cooling = health.failure("slow", health.admit("slow"), timeout, "fp");
+  assert.ok(cooling instanceof Error);
+  assert.ok(cooling!.retryAfterMs <= SOURCE_HEALTH_POLICY.maxTimeoutCooldownMs);
+
+  // Consecutive, not cumulative: single timeouts spread past the window never
+  // cool the source, which is what keeps a healthy-but-busy endpoint in service.
+  let later = 1_000;
+  const spread = new SourceHealth(() => later);
+  for (let index = 0; index < 6; index += 1) {
+    assert.equal(spread.failure("busy", spread.admit("busy"), timeout, "fp"), undefined);
+    later += SOURCE_HEALTH_POLICY.timeoutWindowMs + 1;
+  }
+});

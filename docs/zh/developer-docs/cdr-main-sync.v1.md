@@ -1,5 +1,7 @@
 # CDR 分支同步主仓 main v1
 
+下一次同步见 [v2](cdr-main-sync.v2.md)。
+
 2026-12-01。将主仓 `openJiuwen-ai/sciencediscovery` 的 main
 `56ffaa9db72676208660965b82273a1b85e7f6a4` 合入个人分支
 `codex/cdr-sequence-search`。开始同步时分支为

@@ -1,7 +1,9 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { readFile, statfs } from "node:fs/promises";
-import { freemem } from "node:os";
+import { execFile } from "node:child_process";
+import { freemem, platform } from "node:os";
+import { promisify } from "node:util";
 
 export const RESEARCH_PACKAGE_DISK_CODE = "RESEARCH_PACKAGE_INSUFFICIENT_DISK";
 export const RESEARCH_PACKAGE_MEMORY_CODE = "RESEARCH_PACKAGE_INSUFFICIENT_MEMORY";
@@ -97,7 +99,31 @@ async function availableMemoryBytes(): Promise<number> {
     const match = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(info);
     if (match) return Number(match[1]) * 1024;
   } catch { /* not Linux, or /proc is not mounted */ }
+  if (platform() === "darwin") {
+    try {
+      const { stdout } = await promisify(execFile)("vm_stat", [], { encoding: "utf8" });
+      const available = macAvailableMemoryBytes(stdout);
+      if (available !== undefined) return available;
+    } catch { /* vm_stat is unavailable; retain the portable fallback below */ }
+  }
   return freemem();
+}
+
+/** macOS `freemem()` counts only free pages; inactive and speculative pages can be reclaimed. */
+export function macAvailableMemoryBytes(vmStat: string): number | undefined {
+  const pageSize = /^Mach Virtual Memory Statistics: \(page size of ([\d,]+) bytes\)$/m.exec(vmStat);
+  if (!pageSize) return undefined;
+  const pageBytes = Number(pageSize[1]!.replaceAll(",", ""));
+  const count = (name: string) => {
+    const match = new RegExp(`^Pages ${name}:\\s+([\\d,]+)\\.$`, "m").exec(vmStat);
+    return match ? Number(match[1]!.replaceAll(",", "")) : undefined;
+  };
+  const free = count("free");
+  const inactive = count("inactive");
+  const speculative = count("speculative");
+  if (![pageBytes, free, inactive, speculative].every((value) => Number.isSafeInteger(value) && value! >= 0)) return undefined;
+  const purgeable = count("purgeable") ?? 0;
+  return (free! + inactive! + speculative! + purgeable) * pageBytes;
 }
 
 /** What a restore needs, known only after the archive has been parsed. */
@@ -153,14 +179,23 @@ export function researchPackageUnpackBudget(capacity: PackageCapacity, ceiling: 
 
 /** Derive the restore's size from a parsed package's inventory. */
 export function restoreSizeOf(inventory: ReadonlyArray<{ kind: string; sizeBytes: number }>, recordsBytes: number): PackageRestoreSize {
-  let unpackedBytes = 0; let largestObjectBytes = 0;
+  let unpackedBytes = 0; let largestObjectBytes = 0; let trajectoryBytes = 0;
   for (const entry of inventory) {
     if (entry.kind === "object") {
       unpackedBytes += entry.sizeBytes;
       largestObjectBytes = Math.max(largestObjectBytes, entry.sizeBytes);
+    } else if (entry.kind === "trajectory") {
+      // A schema-2 package keeps the trajectory in members, but the restore moves the
+      // payload back into JSON twice: the local copy's joined `records.json`
+      // (recordsBytes + members) and each restored Session's trajectory file
+      // (`writePackageTrajectory`, members again). The member buffers and the parsed
+      // join are also resident together. Charging one copy would check a 2 MiB
+      // `records.json` against a restore that writes and holds about two members'
+      // worth of bytes (#1539 review 2).
+      trajectoryBytes += entry.sizeBytes * 2;
     } else if (entry.kind === "records") continue;
   }
-  return { unpackedBytes, largestObjectBytes, recordsBytes };
+  return { unpackedBytes, largestObjectBytes, recordsBytes: recordsBytes + trajectoryBytes };
 }
 
 /** The disk refusal both the checks and the streamed parse's budget answer with. */

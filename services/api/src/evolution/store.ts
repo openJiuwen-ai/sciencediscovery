@@ -118,7 +118,7 @@ export function parseEventLines(content: string): EvolveEventRecord[] {
     } catch {
       continue;
     }
-    if (typeof parsed.sequence !== "number" || typeof parsed.createdAt !== "string") continue;
+    if (!parsed || typeof parsed !== "object" || typeof parsed.sequence !== "number" || typeof parsed.createdAt !== "string") continue;
     if (!parsed.event || typeof (parsed.event as EvolveEvent).type !== "string") continue;
     records.push(parsed);
   }

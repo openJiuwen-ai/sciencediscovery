@@ -16,6 +16,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 
 import { TEXT } from "../../text.js";
 import { claimsEscape } from "../dialog-escape.js";
+import { useDialogFocusTrap } from "../use-dialog-focus-trap.js";
 
 /**
  * The open settings modals, bottom to top.
@@ -82,26 +83,13 @@ export function McpModal({ children, closeDisabled = false, hint, label, onClose
     };
   }, []);
 
-  useEffect(() => {
-    const node = panel.current;
-    if (!node) return;
-    const previous = returnFocus ?? document.activeElement as HTMLElement | null;
-    node.focus();
-    const trap = (event: KeyboardEvent) => {
-      if (event.key !== "Tab" || event.defaultPrevented) return;
-      const items = Array.from(node.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]):not([hidden]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex="0"]'))
-        .filter((item) => !item.matches(":disabled") && item.getClientRects().length > 0);
-      const first = items[0], last = items.at(-1);
-      if (!first || !last) { event.preventDefault(); node.focus(); return; }
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === node)) {
-        event.preventDefault(); last.focus();
-      } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === node)) {
-        event.preventDefault(); first.focus();
-      }
-    };
-    node.addEventListener("keydown", trap);
-    return () => { node.removeEventListener("keydown", trap); if (previous?.isConnected) previous.focus(); };
-  }, [className, returnFocus]);
+  // The trap is the shared one (#1745): this surface keeps its own selector and
+  // focus target, so the behaviour is the one this dialog always had.
+  useDialogFocusTrap(panel, {
+    initial: "panel",
+    returnFocus,
+    selector: 'button:not([disabled]), input:not([disabled]):not([hidden]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex="0"]',
+  });
 
   useEffect(() => {
     // Disabling the focused submit button can move focus to the document body.
@@ -133,7 +121,7 @@ export function McpModal({ children, closeDisabled = false, hint, label, onClose
             {heading ?? <><h2>{label}</h2>{hint ? <p className="settings-modal-hint">{hint}</p> : null}</>}
           </div>
           <button
-            aria-label={TEXT.settings.close}
+            aria-label={TEXT.dialog.close}
             className="settings-modal-close"
             disabled={closeDisabled}
             onClick={onClose}

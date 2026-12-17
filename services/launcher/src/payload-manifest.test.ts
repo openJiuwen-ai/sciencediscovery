@@ -84,4 +84,21 @@ describe("payload manifest parsing", () => {
       /understands versions 1, 2/,
     );
   });
+
+  test("accepts a Hyperbot payload that declares the embedded runtime home", () => {
+    const hyperbot = { home: "hyperbot", profile: "app/config/hyperbot/profile.json" };
+    const manifest = parsePayloadManifest(JSON.stringify({
+      ...base, agentBackend: "hyperbot", formatVersion: 1, hyperbot,
+    }), "manifest.json");
+    assert.deepEqual(manifest.hyperbot, hyperbot);
+  });
+
+  test("rejects an embedded Hyperbot runtime without agentBackend=hyperbot", () => {
+    assert.throws(
+      () => parsePayloadManifest(JSON.stringify({
+        ...base, formatVersion: 1, hyperbot: { home: "hyperbot" },
+      }), "manifest.json"),
+      /embeds Hyperbot without agentBackend/,
+    );
+  });
 });

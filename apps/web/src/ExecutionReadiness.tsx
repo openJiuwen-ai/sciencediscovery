@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import type { ExecutionBlock, ExecutionBlockDecision } from "@sciencediscovery/schema";
 import type { ApiClient } from "./api/client.js";
+import { networkIsolationOf } from "./ComputeReadiness.js";
 import { useLocale } from "./i18n/index.js";
 import { readSettingsCache, writeSettingsCache } from "./settings-cache.js";
 
@@ -36,8 +37,13 @@ export function RunnerReadinessPanel({ client, runnerId }: { client: ApiClient; 
   return <section className="runner-readiness-card" aria-label={zh ? "计算能力" : "Execution readiness"}>
     <strong>{zh ? "计算能力" : "Execution readiness"}</strong>
     <p role="status">{!value ? (error ? (zh ? "计算受限；工作台仍可使用" : "Compute unavailable; the workbench remains usable") : (zh ? "正在目标 Runner 检查…" : "Checking on the target Runner…")) : value.capability?.ready
-      ? (zh ? "已连接，沙箱可用" : "Connected; sandbox available")
+      ? (zh ? "已连接，可执行" : "Runner ready")
       : (zh ? "计算受限；工作台仍可使用" : "Compute unavailable; the workbench remains usable")}</p>
+    {value?.capability?.ready && networkIsolationOf(value.capability) === "proxy-only"
+      ? <p className="runner-isolation-note">{zh
+        ? "网络隔离未生效：直执行只过滤遵循 Runner 代理的客户端，忽略代理的进程仍能访问主机网络。"
+        : "Network isolation is not in force: direct execution only filters clients that honour the Runner proxy; a process that ignores it reaches the host network."}</p>
+      : null}
     <p>{error || value?.reason || (!value?.capability?.ready ? value?.capability?.detail ?? value?.capability?.reason : "")}</p>
     {value?.capability && <small>{value.capability.sandbox} · {value.capability.checkedAt}</small>}
     <button type="button" disabled={busy} onClick={() => { setBusy(true); setRevision(x => x + 1); }}>{zh ? "重新检查" : "Recheck"}</button>

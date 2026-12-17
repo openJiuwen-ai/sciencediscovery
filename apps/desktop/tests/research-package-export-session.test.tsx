@@ -119,7 +119,12 @@ function client(completed: { value: boolean }) {
         const id = path.split("/")[3]!;
         return { id, messages: [], title: id === "s1" ? "会话 A" : "会话 B" };
       }
-      if (path.includes("/preview")) return { estimatedBytes: 1024, files: [], omissions: [], revision: "r1" };
+      if (path.includes("/preview")) {
+        const preview = { estimatedBytes: 1024, files: [], omissions: [], revision: "r1" };
+        return path.includes("defaults=1")
+          ? { revision: "r1", necessary: preview, complete: preview, completeWithTrajectory: preview, completeWithMemoryGraph: preview, completeWithTrajectoryAndMemoryGraph: preview }
+          : preview;
+      }
       if (path.endsWith("/exports") ) return task;
       if (path.includes("/exports/")) return { ...task, status: completed.value ? "completed" : "queued" };
       return {};

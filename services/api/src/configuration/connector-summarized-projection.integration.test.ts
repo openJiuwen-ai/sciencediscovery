@@ -45,7 +45,7 @@ test("connector enable keeps its summarized projection once the session selectio
   await store.replaceSessionSettings(session.id, { enabledConnectorIds: fixture.enabled });
   const run = await store.createSessionRun({ sessionId: session.id, prompt: "Enable UniProt for this task", settingsSnapshot: store.resolveRuntimeSettings(session.id).effective });
   await store.updateSessionRun(session.id, run.id, { status: "running" });
-  const framework = new ConversationalConfigurationFramework(store, { nativeExecutor: false, jiuwenLiveWait: true,
+  const framework = new ConversationalConfigurationFramework(store, { nativeExecutor: false, liveToolWait: true,
     connector: (_sessionId, id) => ({ name: id, ready: true }), resume: async () => undefined });
   const view = await framework.propose(session.id, { protocolVersion: 3, capabilityId: "connector.enable", values: { connectorId: "uniprot" }, runId: run.id });
   assert.equal(view.state, "awaiting_confirmation");

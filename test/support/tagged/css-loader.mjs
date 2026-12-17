@@ -12,18 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/** A stylesheet import carries no value for a node test.
+/** A stylesheet or image import carries no value for a node test.
  *
- * `apps/desktop` views import their CSS for the side effect of loading it into a
- * browser bundle, so a component test that mounts such a view hits
- * `ERR_UNKNOWN_FILE_EXTENSION` before any assertion runs. The collector and the
- * worker both import test modules, so the loader is registered once by
- * `node.mjs` rather than by each suite. Styles themselves are covered by the
- * visual/E2E runs, not by a unit test.
+ * `apps/desktop` views import their CSS and their illustrations for the side
+ * effect of loading them into a browser bundle, so a component test that mounts
+ * such a view hits `ERR_UNKNOWN_FILE_EXTENSION` before any assertion runs. The
+ * collector and the worker both import test modules, so the loader is
+ * registered once by `node.mjs` rather than by each suite. The styles and the
+ * pixels themselves are covered by the visual/E2E runs, not by a unit test, so
+ * both resolve to a stand-in: CSS to an empty object, an image to a URL string
+ * (the shape a bundler gives `import picture from "./x.png"`).
  */
+const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
+
 export async function load(url, context, next) {
-  if (url.endsWith(".css")) {
+  const path = url.split("?")[0].split("#")[0];
+  if (path.endsWith(".css")) {
     return { format: "module", shortCircuit: true, source: "export default {};\n" };
+  }
+  if (IMAGE.test(path)) {
+    return { format: "module", shortCircuit: true, source: "export default 'test-asset';\n" };
   }
   return next(url, context);
 }

@@ -300,7 +300,9 @@ export async function openSession(page: Page, fixture: RealFixture): Promise<voi
   const row = page.locator(".side-session", { hasText: fixture.session.title });
   await expect(row.first()).toBeVisible();
   await row.first().click();
-  await expect(page.locator(".task-head-title")).toContainText(fixture.session.title);
+  // An empty Session is the welcome page and draws no task header (#2217), so the
+  // proof that this Session is open is its active row, not the bar above it.
+  await expect(page.locator(".side-row.side-sub.is-active").filter({ hasText: fixture.session.title }).first()).toBeVisible();
   await expect(page.locator("#composer-textarea")).toBeVisible();
 }
 

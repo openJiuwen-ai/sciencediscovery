@@ -30,10 +30,16 @@ export type PermissionEnvironmentOperation = "create" | "delete" | "install" | "
  * Every text field here is displayed verbatim, not translated: an alias, an
  * account, a workspace path, a tool id. Nothing is localized server-side — the
  * API has no Session locale to translate with.
+ *
+ * The shell, python and tool-call variants carry the command text, and that
+ * text is persisted with the request and the authorization. A permission
+ * record is therefore not metadata-only: treat its `command`/`detail` as
+ * potentially sensitive even after `redactPermissionCommand` has removed the
+ * values that look like credentials.
  */
 export type PermissionDescription =
-  | { kind: "shell"; remoteHostAlias?: string; subagentId?: string }
-  | { kind: "python"; remoteHostAlias?: string; subagentId?: string }
+  | { command?: string; cwd?: string; kind: "shell"; remoteHostAlias?: string; subagentId?: string; truncated?: boolean }
+  | { command?: string; cwd?: string; kind: "python"; remoteHostAlias?: string; subagentId?: string; truncated?: boolean }
   | { kind: "language"; language: string; remoteHostAlias?: string; subagentId?: string }
   | { kind: "file-copy"; fileCount: number }
   | { kind: "npu"; operation: "cancel" | "run"; subject: string; subagentId?: string }
@@ -73,6 +79,7 @@ export type PermissionDescription =
     detail?: string;
     kind: "tool-call";
     toolName?: string;
+    truncated?: boolean;
   };
 
 export type PermissionDescriptionKind = PermissionDescription["kind"];
@@ -96,6 +103,39 @@ export function formatPermissionDescription(
   return render(description);
 }
 
+/**
+ * Remove credentials from a command or script before it is written into a
+ * permission request.
+ *
+ * The command is kept because the approval policy has to tell `ls` from
+ * `rm -rf`, and the card has to name what is being approved. The values are
+ * not: a request is persisted in the catalog and may be replayed later, so a
+ * literal token in the command would outlive the run that used it.
+ *
+ * Only the value is replaced; the shape stays readable, which is what the
+ * policy classifies and what a reader needs to recognise the command.
+ */
+export function redactPermissionCommand(command: string): string {
+  // A prefix is part of the variable name (`OPENAI_API_KEY`, `MY_TOKEN`), so
+  // the key pattern anchors on the suffix rather than on a word boundary.
+  const secretKey = "(?:[A-Za-z0-9_]*(?:TOKEN|PASSWORD|SECRET(?:_[A-Z]+)*|KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN))";
+  return command
+    // Quoted values first: a secret can contain a space, and the unquoted
+    // pattern below deliberately stops at the opening quote.
+    .replace(new RegExp(`(${secretKey}\\s*[=:]\\s*)(["'])([^"']*)\\2`, "gi"), "$1$2[REDACTED]$2")
+    .replace(/(--(?:password|token|api-key|secret)(?:\s+|=))(["'])([^"']*)\2/gi, "$1$2[REDACTED]$2")
+    .replace(/(\s(?:-u|--user)(?:\s+|=))(["'])([^"']*)\2/gi, "$1$2[REDACTED]$2")
+    .replace(/(\s(?:-u|--user))(["'])([^"']*)\2/gi, "$1$2[REDACTED]$2")
+    .replace(new RegExp(`(${secretKey}\\s*[=:]\\s*)([^\\s"'\`;]+)`, "gi"), "$1[REDACTED]")
+    .replace(/(--(?:password|token|api-key|secret)(?:\s+|=))([^\s"'`;]+)/gi, "$1[REDACTED]")
+    .replace(/(\s(?:-u|--user)(?:\s+|=))([^\s:]+):([^\s"'`;]+)/gi, "$1$2:[REDACTED]")
+    .replace(/(\s-u)([^\s:]+):([^\s"'`;]+)/gi, "$1$2:[REDACTED]")
+    .replace(/(\bBearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]")
+    .replace(/(\bBasic\s+)[A-Za-z0-9+/=]+/gi, "$1[REDACTED]")
+    .replace(/(\bAuthorization:\s*token\s+)[^\s"'`;]+/gi, "$1[REDACTED]")
+    .replace(/(\bhttps?:\/\/[^/\s:@]+:)([^@\s/]+)(@)/gi, "$1[REDACTED]$3");
+}
+
 const MAX_IDENTIFIER = 200;
 const MAX_PATH = 1024;
 const MAX_COMMAND = 20_000;
@@ -106,6 +146,18 @@ function text(value: unknown, max = MAX_IDENTIFIER): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed ? trimmed.slice(0, max) : undefined;
+}
+
+/**
+ * Bound a command and say whether anything was cut. The policy must not treat
+ * a truncated command as readable: the dangerous part may be in the tail that
+ * was dropped.
+ */
+function boundedText(value: unknown, max: number): { text?: string; truncated: boolean } {
+  if (typeof value !== "string") return { truncated: false };
+  const trimmed = value.trim();
+  if (!trimmed) return { truncated: false };
+  return { text: trimmed.slice(0, max), truncated: trimmed.length > max };
 }
 
 function count(value: unknown): number | undefined {
@@ -129,9 +181,18 @@ export function normalizePermissionDescription(value: unknown): PermissionDescri
   switch (raw.kind) {
     case "shell":
     case "python": {
+      const command = boundedText(raw.command, MAX_COMMAND);
+      const cwd = text(raw.cwd, MAX_PATH);
       const remoteHostAlias = text(raw.remoteHostAlias);
       const subagentId = text(raw.subagentId);
-      return { kind: raw.kind, ...(remoteHostAlias ? { remoteHostAlias } : {}), ...(subagentId ? { subagentId } : {}) };
+      return {
+        ...(command.text ? { command: command.text } : {}),
+        ...(cwd ? { cwd } : {}),
+        kind: raw.kind,
+        ...(remoteHostAlias ? { remoteHostAlias } : {}),
+        ...(subagentId ? { subagentId } : {}),
+        ...(command.truncated ? { truncated: true } : {}),
+      };
     }
     case "language": {
       const language = text(raw.language);
@@ -233,8 +294,13 @@ export function normalizePermissionDescription(value: unknown): PermissionDescri
     }
     case "tool-call": {
       const toolName = text(raw.toolName);
-      const detail = text(raw.detail, MAX_COMMAND);
-      return { kind: "tool-call", ...(detail ? { detail } : {}), ...(toolName ? { toolName } : {}) };
+      const detail = boundedText(raw.detail, MAX_COMMAND);
+      return {
+        kind: "tool-call",
+        ...(detail.text ? { detail: detail.text } : {}),
+        ...(toolName ? { toolName } : {}),
+        ...(detail.truncated ? { truncated: true } : {}),
+      };
     }
     default:
       return undefined;

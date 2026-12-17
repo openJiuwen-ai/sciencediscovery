@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { sep } from "node:path";
 import {
-  healthUrl, resolveDataDir, resolveRepoRoot, stackEntry, tokenFilePath, uiUrl,
+  healthUrl, resolveDataDir, resolveRepoRoot, stackEntry, tokenFilePath, uiUrl, usesJiuwenAdapter
 } from "../src/config.ts";
 import { CURRENT_SHELL_PLATFORM } from "../src/shell-platform.ts";
 
@@ -48,4 +48,15 @@ test("ui and health urls strip trailing slashes and default correctly", () => {
 
 test("stack entry points at start-stack.mjs", () => {
   assert.ok(stackEntry("R").replace(/\\/g, "/").endsWith("R/scripts/start-stack.mjs"));
+});
+
+
+test("the packaged Hyperbot executor uses the direct API even with a legacy environment", () => {
+  assert.equal(usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }, "hyperbot"), false);
+  assert.equal(usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }), false);
+  assert.equal(usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: "native" }), false);
+  assert.equal(usesJiuwenAdapter({}, "jiuwenswarm"), true);
+  assert.equal(usesJiuwenAdapter({}, "hyperbot"), false);
+  assert.equal(usesJiuwenAdapter({}), false);
+  assert.equal(usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }), true);
 });

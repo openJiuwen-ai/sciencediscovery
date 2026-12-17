@@ -15,9 +15,10 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 
 import type { SshConfigHostImport } from "@sciencediscovery/schema";
+import { restrictToOwner } from "../platform/os/index.js";
 
 /**
  * Read one `Host` block out of the user's SSH configuration so a machine they
@@ -131,15 +132,22 @@ export function generatedKeyDirectory(dataDir: string): string {
 export async function stageGeneratedKey(dataDir: string, privateKey: string): Promise<string> {
   const directory = generatedKeyDirectory(dataDir);
   await mkdir(directory, { mode: 0o700, recursive: true });
+  await restrictToOwner(directory, { directory: true });
   const path = resolve(directory, `${randomUUID()}.key`);
-  await writeFile(path, privateKey, { mode: 0o600 });
+  try {
+    await writeFile(path, privateKey, { mode: 0o600, flag: "wx" });
+    await restrictToOwner(path);
+  } catch (error) {
+    await rm(path, { force: true }).catch(() => undefined);
+    throw error;
+  }
   return path;
 }
 
 /** Remove a staged key once it is stored encrypted; other paths are left alone. */
 export async function consumeStagedKey(dataDir: string, path: string): Promise<void> {
   const expanded = expandPrivateKeyPath(path);
-  if (resolve(expanded).startsWith(`${generatedKeyDirectory(dataDir)}/`)) {
+  if (dirname(resolve(expanded)) === generatedKeyDirectory(dataDir)) {
     await rm(expanded, { force: true });
   }
 }

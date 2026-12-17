@@ -1,0 +1,136 @@
+# Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Classifies newly opened issues along orthogonal `source:*` and `channel:*`
+# dimensions (RFC #2059):
+#   - External GitHub humans  -> `source:user-feedback`, `channel:github`, `needs-triage`
+#   - In-app feedback relays  -> `source:user-feedback`, `channel:in-app`, `needs-triage`
+#   - Bot-relayed human posts -> `channel:bot-relay` (never mislabelled as `bot`)
+#   - Autonomous CI/nightly   -> `bot`
+#   - Internal collaborators  -> left unlabelled for team triage / templates
+#
+# All emitted labels must exist in `.github/labels.json` and on the repository;
+# `.ci/issue-source.test.mjs` executes the `script: |` block directly.
+
+name: Issue Source
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const internal = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+            const autonomousBotSources = new Set(['source:ci-gate', 'source:nightly']);
+            const relayBodyMarkers = ['<!-- dept-bot-write:', '<!-- bot-relay'];
+
+            const existing = new Set(
+              (issue.labels ?? [])
+                .map((label) => (typeof label === 'string' ? label : label?.name))
+                .filter((name) => typeof name === 'string' && name.length > 0),
+            );
+            const hasPrefix = (prefix, exclude = new Set()) => {
+              for (const name of existing) {
+                if (name.startsWith(prefix) && !exclude.has(name)) return true;
+              }
+              return false;
+            };
+
+            const body = typeof issue.body === 'string' ? issue.body : '';
+            const isBot = issue.user.type === 'Bot';
+            const isInApp =
+              existing.has('source:in-app') ||
+              existing.has('channel:in-app') ||
+              body.includes('<!-- sd-feedback:');
+
+            const candidate = [];
+            let reason = 'internal';
+
+            if (isInApp) {
+              reason = 'in-app-feedback';
+              if (!hasPrefix('source:', new Set(['source:in-app']))) {
+                candidate.push('source:user-feedback');
+              }
+              if (!hasPrefix('channel:')) {
+                candidate.push('channel:in-app');
+              }
+              if (!existing.has('needs-triage')) {
+                candidate.push('needs-triage');
+              }
+            } else if (isBot) {
+              const hasHumanSource = hasPrefix('source:', autonomousBotSources);
+              const isRelayed =
+                existing.has('needs-triage') ||
+                hasPrefix('channel:') ||
+                hasHumanSource ||
+                relayBodyMarkers.some((marker) => body.includes(marker));
+
+              if (isRelayed) {
+                reason = 'bot-relayed-human';
+                if (!hasPrefix('channel:')) {
+                  candidate.push('channel:bot-relay');
+                }
+              } else {
+                reason = 'autonomous-bot';
+                candidate.push('bot');
+              }
+            } else if (internal.has(issue.author_association)) {
+              reason = 'internal';
+            } else {
+              reason = 'external-github';
+              if (!hasPrefix('source:')) {
+                candidate.push('source:user-feedback');
+              }
+              if (!hasPrefix('channel:')) {
+                candidate.push('channel:github');
+              }
+              if (!existing.has('needs-triage')) {
+                candidate.push('needs-triage');
+              }
+            }
+
+            const labelsToAdd = [];
+            for (const label of candidate) {
+              if (!existing.has(label) && !labelsToAdd.includes(label)) {
+                labelsToAdd.push(label);
+              }
+            }
+
+            if (labelsToAdd.length === 0) {
+              core.info(
+                `#${issue.number} by ${issue.user.login} ` +
+                  `(${issue.author_association}) -> ${reason}, no labels added`,
+              );
+              return;
+            }
+
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              labels: labelsToAdd,
+            });
+            core.info(
+              `#${issue.number} by ${issue.user.login} ` +
+                `(${issue.author_association}) -> ${reason}: ${labelsToAdd.join(', ')}`,
+            );

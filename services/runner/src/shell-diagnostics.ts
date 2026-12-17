@@ -1,20 +1,455 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
-import type { ShellExecutionResult } from "@sciencediscovery/schema";
+import type { SandboxKind, ShellExecutionDiagnostic } from "@sciencediscovery/schema";
+import { isAbsolute, resolve } from "node:path";
 
-type ShellDiagnostic = NonNullable<ShellExecutionResult["diagnostic"]>;
+/**
+ * What the diagnostic knows about the command that failed. Optional so callers
+ * without the command line (older executions, unit tests) still get the
+ * command-not-found and Operation-not-permitted conclusions; the curl write
+ * diagnosis needs it to see whether a file target was actually outside the
+ * writable roots (review F3).
+ */
+export interface ShellFailureContext {
+  command?: string;
+  cwd?: string;
+  writableRoots?: string[];
+}
 
-/** Exit 127 alone is ambiguous: scripts may return it intentionally. Only add
- * guidance when Bash also names a simple command in its standard failure. */
-export function shellFailureDiagnostic(exitCode: number, stderr: string): ShellDiagnostic | undefined {
+/**
+ * The Xcode command line tool shims (`/usr/bin/python3`, `git`, `make`,
+ * `xcrun`) keep a developer-directory selection cache under the per-user system
+ * temp directory, which they locate with `confstr(_CS_DARWIN_USER_TEMP_DIR)`
+ * rather than `TMPDIR`. A Seatbelt sandbox does not allow writes there, so every
+ * shim invocation prints the same warnings.
+ *
+ * They are warnings, not failures: the cache only shortens developer directory
+ * resolution, and the command still runs to completion with its normal exit
+ * code (#1799). Left in stderr they read like the reason a command failed,
+ * which is what made the agent rewrite one command ten times. They are removed
+ * from the stderr the model sees, and summarized once in the diagnostic.
+ */
+const SHIM_CACHE_WARNING =
+  /^[^\r\n]*couldn't (?:create|replace|open) cache file '[^']*\/xcrun_db[^']*'[^\r\n]*Operation not permitted[^\r\n]*$/gmu;
+
+/** The same shape, matched against one already-complete line. */
+const SHIM_WARNING_LINE =
+  /^[^\r\n]*couldn't (?:create|replace|open) cache file '[^']*\/xcrun_db[^']*'[^\r\n]*Operation not permitted[^\r\n]*$/u;
+
+/** Drop the shim cache warnings; every other stderr line is left untouched. */
+export function stripShimCacheWarnings(stderr: string): string {
+  const withoutWarnings = stderr.replace(SHIM_CACHE_WARNING, "");
+  if (withoutWarnings === stderr) return stderr;
+  // Removing whole lines leaves their newlines behind. Collapse the blank runs
+  // that produces, trim what the removals left at either end, and treat a
+  // stderr that was nothing but warnings as empty.
+  const collapsed = withoutWarnings.replace(/\n{2,}/gu, "\n").replace(/^\n+|\n+$/gu, "");
+  return collapsed.length === 0 ? "" : `${collapsed}\n`;
+}
+
+/** A line longer than this is passed through instead of being held back: no
+ *  warning is this long, and an endless line must not grow without bound. */
+const MAX_PARTIAL_LINE = 8_192;
+
+/**
+ * The same filter for a *streamed* stderr, which arrives in arbitrary byte
+ * splits: a warning can straddle two chunks, so a per-chunk regex would miss it
+ * and leave a fragment in `execution_logs`. Each line is decided only once it is
+ * complete, and the trailing partial line is held back until `flush()`.
+ *
+ * Unlike `stripShimCacheWarnings` this never trims or collapses, because the
+ * pieces are reassembled into one stream and whitespace between them is real.
+ */
+export function createShimWarningStreamFilter(): {
+  write(stream: "stdout" | "stderr", text: string): string;
+  flush(): string;
+} {
+  let pending = "";
+  return {
+    write(stream, text) {
+      if (stream !== "stderr") return text;
+      pending += text;
+      const lastNewline = pending.lastIndexOf("\n");
+      if (lastNewline < 0) {
+        if (pending.length < MAX_PARTIAL_LINE) return "";
+        const oversized = pending;
+        pending = "";
+        return SHIM_WARNING_LINE.test(oversized) ? "" : oversized;
+      }
+      const ready = pending.slice(0, lastNewline + 1);
+      pending = pending.slice(lastNewline + 1);
+      return ready.split("\n").filter((line) => !SHIM_WARNING_LINE.test(line)).join("\n");
+    },
+    flush() {
+      const rest = pending;
+      pending = "";
+      return rest.length === 0 || SHIM_WARNING_LINE.test(rest) ? "" : rest;
+    },
+  };
+}
+
+/**
+ * The path stderr says the sandbox refused.
+ *
+ * Bash prefixes its own name and position — `/bin/bash: line 3: /outside/x:
+ * Operation not permitted` — so the *last* absolute path on the line is the
+ * operand that was denied, not the interpreter that reported it. The shims use
+ * a quoted form instead, which is unambiguous and checked first.
+ */
+function deniedPath(stderr: string): string | undefined {
+  // The quoted form is checked first because it is unambiguous about there
+  // being one path operand. It still has to pick the right one of *two*:
+  // `mv: cannot move '<src>' to '<dst>': Operation not permitted` quotes the
+  // readable source first, and naming the source would send the model to
+  // rewrite a path that was never the problem — the retry loop this diagnostic
+  // exists to stop. The shim's own two lines each carry one quoted path, and
+  // both name the same cache prefix, so taking the last quoted path on the
+  // *line* keeps that case intact.
+  const quotedLine = stderr.split(/\r?\n/u).find((candidate) => /'[^']+'[^\r\n]*Operation not permitted/u.test(candidate));
+  const quoted = quotedLine === undefined ? undefined : [...quotedLine.matchAll(/'([^']+)'/gu)].at(-1)?.[1];
+  if (quoted?.startsWith("/")) return quoted;
+  for (const line of stderr.split(/\r?\n/u)) {
+    if (!/Operation not permitted/u.test(line)) continue;
+    // A bare path is only credible as an absolute one; matching any token with a
+    // slash would turn prose like "couldn't create" into a path.
+    const paths = line.match(/(?:^|[\s:"'])(\/[^\s:"']+)/gu);
+    const last = paths?.at(-1)?.replace(/^[\s:"']/u, "").replace(/[.,:;]+$/u, "");
+    if (last !== undefined && last.startsWith("/")) return last;
+  }
+  return undefined;
+}
+
+/**
+ * Exit 127 alone is ambiguous: scripts may return it intentionally. Only add
+ * guidance when Bash also names a simple command in its standard failure.
+ *
+ * The instruction names substitutes that are actually on the sandbox PATH
+ * instead of pointing at `check_runner shell.utilities`: a sandboxed Runner
+ * reports no `shell` field at all (`readiness.ts`), so that pointer sent the
+ * model to a report that does not exist on the one platform where `/sbin`
+ * tools like `md5` are the usual miss (#2072).
+ *
+ * The `/sbin` clause is Seatbelt-only. The direct shell keeps
+ * `PATH=/usr/bin:/bin` even on macOS (`executeDirectShell`) and a Bubblewrap
+ * sandbox has no `/sbin` at all, so for those executions the clause would
+ * describe a resolution the command that just failed did not have.
+ *
+ * A direct execution has no sandbox `PATH`, so it is not told which tools are
+ * on one. It does not get the `check_runner shell.utilities` pointer back
+ * either: the direct shell also runs on sandboxed Runners, whose report has no
+ * `shell` field.
+ */
+function commandNotFound(
+  exitCode: number,
+  stderr: string,
+  sandbox: SandboxKind | undefined,
+): ShellExecutionDiagnostic | undefined {
   if (exitCode !== 127) return undefined;
   const command = /(?:^|\n)(?:[^\r\n]*?: )?(?:line \d+: )?([A-Za-z0-9._+-]+): command not found(?:\r?\n|$)/u
     .exec(stderr)?.[1];
   if (!command) return undefined;
+  const available = sandbox === "none"
+    ? "Use an available command or a Python equivalent instead of retrying the same command unchanged"
+    : `Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH${sandbox === "seatbelt" ? ", and on macOS /sbin tools such as md5 resolve by name" : ""}`;
   return {
     code: "COMMAND_NOT_FOUND",
     command,
-    instruction: "Inspect check_runner shell.utilities and use an available command or Python equivalent; do not retry the same command unchanged.",
+    instruction: `${available}. On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.`,
   };
+}
+
+/**
+ * A sandbox refused a write. The Xcode cache case is separated from the general
+ * case because it is expected, harmless, and already stripped from stderr: the
+ * model needs to be told not to chase it, not told to move a file.
+ */
+function sandboxWriteDenied(
+  exitCode: number,
+  stderr: string,
+  sandbox: SandboxKind | undefined,
+): ShellExecutionDiagnostic | undefined {
+  if (!/Operation not permitted/u.test(stderr)) return undefined;
+  const path = deniedPath(stderr);
+  if (path && /\/xcrun_db/u.test(path)) {
+    // A successful command whose only complaint was the cache write gets no
+    // diagnostic: the line that produced it is stripped from the stderr the
+    // model receives, so an explanation would reference something it cannot
+    // see — and the instruction would invite it to rethink a command that
+    // worked. Now that the cache is read-only this line is routine, so this is
+    // the common case rather than an edge one.
+    if (exitCode === 0) return undefined;
+    return {
+      code: "SANDBOX_XCRUN_CACHE_DENIED",
+      path,
+      instruction: "The sandbox stopped the Xcode tool shims from writing their developer-directory cache. That cache is only an optimization, so judge the command by its exit code rather than by this line. For image or scientific work use run_python, which runs the managed environment.",
+    };
+  }
+  // Without a sandbox there is nothing to attribute a denial to: a script that
+  // cannot write its own output file has a script problem, not a sandbox one.
+  // A successful command that logged a denial is likewise not explained by it.
+  if (!path || exitCode === 0 || (sandbox !== "seatbelt" && sandbox !== "bubblewrap")) return undefined;
+  const example = `./${path.split("/").pop() || "output"}`;
+  return {
+    code: "SANDBOX_WRITE_DENIED",
+    path,
+    instruction: `The sandbox allows writes only inside the workspace and its private temp directory, and "${path}" is outside both. Write the result under the workspace (${sandbox === "seatbelt" ? "the directory the shell already starts in" : "the agent sees it as /workspace"}) instead of a system location, for example ${example} (a relative path resolves inside the workspace), and do not retry the same command unchanged.`,
+  };
+}
+
+/**
+ * Split a command line into simple shell words, honouring single and double
+ * quotes and stopping a curl invocation at a pipeline or command separator.
+ * This is only used to find curl's output option, so it does not need to be a
+ * full shell parser; an unparseable piece simply stays in the word.
+ */
+function shellWords(command: string): string[] {
+  const words: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | undefined;
+  const push = (): void => {
+    if (current.length > 0) {
+      words.push(current);
+      current = "";
+    }
+  };
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index]!;
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined;
+      else if (char === "\\" && quote === '"' && index + 1 < command.length) current += command[++index];
+      else current += char;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    if (char === "\\" && index + 1 < command.length) {
+      current += command[++index];
+      continue;
+    }
+    if (char === "\n") {
+      push();
+      words.push("\n");
+      continue;
+    }
+    if (/[\s;|&]/u.test(char)) {
+      push();
+      if (char === ";" || char === "|" || char === "&") words.push(char);
+      continue;
+    }
+    current += char;
+  }
+  push();
+  return words;
+}
+
+interface CurlOutput {
+  /** The destination as written (absolute, relative or unresolved). */
+  target?: string;
+  /** True when the target mentions a shell expansion we cannot resolve here. */
+  unresolved: boolean;
+  /** True when curl wrote to stdout / a pipe rather than a file. */
+  stdout: boolean;
+  /** True when the command contains more than one curl invocation. */
+  multipleCurls: boolean;
+}
+
+/**
+ * Split a word list into simple command segments. `shellWords` emits the
+ * separators `;`, `|`, `&` and `\n` as their own words; `&&` and `||` appear as
+ * two adjacent separators, and the empty segment between them is dropped.
+ */
+function commandSegments(words: string[]): string[][] {
+  const segments: string[][] = [];
+  let segment: string[] = [];
+  for (const word of words) {
+    if (word === ";" || word === "|" || word === "&" || word === "\n") {
+      if (segment.length > 0) segments.push(segment);
+      segment = [];
+      continue;
+    }
+    segment.push(word);
+  }
+  if (segment.length > 0) segments.push(segment);
+  return segments;
+}
+
+function isCurlInvocation(segment: string[]): boolean {
+  const first = segment[0];
+  if (first === undefined) return false;
+  return (first.split("/").pop() ?? first) === "curl";
+}
+
+/**
+ * Find where the curl invocation in a command writes its body:
+ * `-o`/`--output`, `-O` with `--output-dir`, or stdout when neither is present
+ * (a pipe such as `curl ... | head`).
+ *
+ * Only the failing curl's own segment can tell us the destination, so the
+ * command is split into segments first and more than one curl invocation is
+ * reported as unknown rather than pinned to the first one (review F6). All
+ * arguments of that segment are scanned before the destination is resolved, so
+ * `-O --output-dir` works in any option order, including after the URL.
+ */
+function curlOutput(command: string, cwd: string | undefined): CurlOutput | undefined {
+  const invocations = commandSegments(shellWords(command)).filter(isCurlInvocation);
+  const invocation = invocations[0];
+  if (invocation === undefined) return undefined;
+  if (invocations.length > 1) return { unresolved: true, stdout: false, multipleCurls: true };
+  // The first word is curl itself.
+  let output: string | undefined;
+  let remoteName = false;
+  let outputDir: string | undefined;
+  let stdout = true;
+  const urls: string[] = [];
+  const urlPattern = /^(?:https?|ftp|file):\/\//iu;
+  for (let index = 1; index < invocation.length; index += 1) {
+    const word = invocation[index]!;
+    if (word === "-o" || word === "--output") {
+      output = invocation[index + 1];
+      stdout = false;
+      index += 1;
+      continue;
+    }
+    if (word.startsWith("--output=")) {
+      output = word.slice("--output=".length);
+      stdout = false;
+      continue;
+    }
+    if (word === "-O" || word === "--remote-name") {
+      remoteName = true;
+      stdout = false;
+      continue;
+    }
+    if (word === "--output-dir") {
+      outputDir = invocation[index + 1];
+      index += 1;
+      continue;
+    }
+    if (word.startsWith("--output-dir=")) {
+      outputDir = word.slice("--output-dir=".length);
+      continue;
+    }
+    if (word.startsWith("-") && !word.startsWith("--") && word.length > 1) {
+      // Combined short flags such as `-sSo file`: the option letter that takes
+      // an argument may be last (next word) or followed by the value in-word.
+      for (let letterIndex = 1; letterIndex < word.length; letterIndex += 1) {
+        const letter = word[letterIndex];
+        if (letter === "o") {
+          stdout = false;
+          const rest = word.slice(letterIndex + 1);
+          if (rest.length > 0) output = rest;
+          else {
+            output = invocation[index + 1];
+            index += 1;
+          }
+          break;
+        }
+        if (letter === "O") {
+          remoteName = true;
+          stdout = false;
+        }
+      }
+      continue;
+    }
+    if (urlPattern.test(word)) urls.push(word);
+  }
+  if (stdout) return { unresolved: false, stdout: true, multipleCurls: false };
+  if (output === undefined) {
+    if (!remoteName) return { unresolved: true, stdout: false, multipleCurls: false };
+    // `-O` without --output-dir writes the URL's basename into cwd.
+    if (outputDir === undefined) return { target: cwd, unresolved: false, stdout: false, multipleCurls: false };
+    // With several URLs the failing download's file name is unknown.
+    if (urls.length !== 1) return { unresolved: true, stdout: false, multipleCurls: false };
+    const base = urls[0]!.split("/").filter(Boolean).pop() ?? "";
+    output = base.length > 0 ? `${outputDir.replace(/\/+$/u, "")}/${base}` : outputDir;
+  } else if (outputDir !== undefined && outputDir.length > 0 && !isAbsolute(output) && !/[$`~]/u.test(output)) {
+    // `--output-dir` also applies to a relative `-o` file name.
+    output = `${outputDir.replace(/\/+$/u, "")}/${output}`;
+  }
+  return { target: output, unresolved: /[$`~]/u.test(output), stdout: false, multipleCurls: false };
+}
+
+function isInsideWritableRoot(target: string, cwd: string | undefined, roots: string[]): boolean | undefined {
+  if (cwd === undefined) return undefined;
+  const absolute = isAbsolute(target) ? resolve(target) : resolve(cwd, target);
+  let known = false;
+  for (const root of roots) {
+    const normalizedRoot = resolve(root);
+    known = true;
+    if (absolute === normalizedRoot || absolute.startsWith(`${normalizedRoot}/`) || absolute.startsWith(`${normalizedRoot}\\`)) {
+      return true;
+    }
+  }
+  return known ? false : undefined;
+}
+
+/**
+ * curl reports a refused output write as transfer/exit code 56 (or 23, its
+ * write-error code) with the same wording as a network failure. Inside a
+ * sandbox that refused the destination path, say which failure it was and
+ * point the output at the workspace (#2406).
+ *
+ * Only a file destination outside the sandbox's writable roots is a sandbox
+ * denial. A pipe reader closing early (`curl ... | head`), a target inside the
+ * workspace, a directory in the way or a full disk produce the same curl
+ * wording, so those get the general local-write diagnosis instead (review F3).
+ */
+function sandboxCurlWriteDenied(
+  exitCode: number,
+  stderr: string,
+  sandbox: SandboxKind | undefined,
+  context?: ShellFailureContext,
+): ShellExecutionDiagnostic | undefined {
+  if (exitCode !== 56 && exitCode !== 23) return undefined;
+  if (!/curl: \((?:23|56)\) (?:Failure writing output to destination|Failed writing body|client returned ERROR on write)/u.test(stderr)) return undefined;
+  const location = sandbox === "seatbelt"
+    ? "the directory the shell already starts in"
+    : "the agent sees it as /workspace";
+  const localWrite = (detail: string): ShellExecutionDiagnostic => ({
+    code: "CURL_WRITE_FAILED",
+    instruction: `curl could not write its output (${detail}). This is a local write failure in the command, not a sandbox path denial: the download itself may have succeeded, and the cause is usually a closed pipe or a destination that is a directory, read-only or full. Write the output to a file under the workspace (${location}), for example curl -o ./download.out <url>, and check the destination before retrying.`,
+  });
+  if (sandbox !== "seatbelt" && sandbox !== "bubblewrap") return undefined;
+  const output = context?.command === undefined ? undefined : curlOutput(context.command, context.cwd);
+  if (output === undefined || output.stdout) {
+    return localWrite("standard output had no file target, for example a pipe reader closed early");
+  }
+  if (output.multipleCurls) {
+    return localWrite("the command contains more than one curl invocation, so the failing download's destination is not confirmed as a sandbox path denial");
+  }
+  if (output.unresolved || output.target === undefined) {
+    return localWrite("the destination uses a shell expansion whose path could not be checked, so it is not confirmed as a sandbox path denial");
+  }
+  const inside = context?.writableRoots === undefined || context?.cwd === undefined
+    ? undefined
+    : isInsideWritableRoot(output.target, context.cwd, context.writableRoots);
+  if (inside === undefined) {
+    return localWrite("the destination could not be resolved against the sandbox's writable roots, so it is not confirmed as a sandbox path denial");
+  }
+  if (inside) {
+    return localWrite(`"${output.target}" is inside the sandbox's writable roots`);
+  }
+  return {
+    code: "SANDBOX_WRITE_DENIED",
+    path: output.target,
+    instruction: `curl could not write its output because the sandbox refused the destination path. This is a sandbox write denial, not a network failure: the download itself may have succeeded. Write the output under the workspace (${location}), for example curl -o ./download.out <url>, instead of a system location such as /tmp, and do not retry the same command unchanged.`,
+  };
+}
+
+/**
+ * Interpret a Shell failure. `stderr` stays the evidence; this only adds the
+ * conclusion and the next step, and only where the wording is unambiguous.
+ */
+export function shellFailureDiagnostic(
+  exitCode: number,
+  stderr: string,
+  sandbox?: SandboxKind,
+  context?: ShellFailureContext,
+): ShellExecutionDiagnostic | undefined {
+  return commandNotFound(exitCode, stderr, sandbox)
+    ?? sandboxWriteDenied(exitCode, stderr, sandbox)
+    ?? sandboxCurlWriteDenied(exitCode, stderr, sandbox, context);
 }

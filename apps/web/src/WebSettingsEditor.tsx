@@ -35,6 +35,7 @@ const ENGINE_LABELS: Record<FreeSearchEngine | PaidSearchProvider, string> = {
   duckduckgo: "DuckDuckGo",
   exa: "Exa",
   deepseek: "DeepSeek",
+  keenable: "Keenable",
   tavily: "Tavily",
 };
 
@@ -95,7 +96,8 @@ export function WebSettingsEditor({
   }
 
   const values = draft.values;
-  const jiuwenswarm = settings.backend === "jiuwenswarm";
+  // The Web matrix follows the implementation that answers Web calls; `backend` is the executor signal.
+  const jiuwenswarm = (settings.webBackend ?? settings.backend) === "jiuwenswarm";
   const notUsed = jiuwenswarm ? t("webSettings.notOnJiuwenswarm") : "";
   function togglePaid(provider: PaidSearchProvider, enabled: boolean): void {
     const selected = new Set(values.paidSearchProviders);

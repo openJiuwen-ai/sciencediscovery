@@ -12,9 +12,13 @@ import type { TestContext } from "node:test";
 
 import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { RunnerClient } from "@sciencediscovery/executor";
+import { createWorkspaceTools } from "@sciencediscovery/workspace";
 import type { AgentShellExecution, ManagedExecution, ShellExecutionRequest, ShellExecutionResult } from "@sciencediscovery/schema";
 import { AgentNotifications } from "./agent-notifications.js";
+import { NotificationDispatcher } from "./notification-dispatch.js";
+import { collectForegroundExecutionDelivery } from "./runs/subagent-foreground-executions.js";
 import { ShellExecutions } from "./shell-executions.js";
+import type { SessionStore } from "./store.js";
 import { ResearchPackageIds, remapRunEvent } from "./research-package-history.js";
 import { verifyResearchCopy } from "./research-snapshot-integrity.js";
 
@@ -75,6 +79,35 @@ test("historical shell executions are never reconciled after restoration", async
   assert.equal("historical" in record, false);
 });
 
+test("workspace execution_status wait budgets reach the real waiting service", async (context) => {
+  const f = await fixture(context);
+  const execution: AgentShellExecution = { ...owner, ...identity, id: "completed", state: "completed",
+    queuedAt: "2026-10-20T10:00:00.000Z", finishedAt: "2026-10-20T10:01:00.000Z",
+    accepted: true, provenance: "committed", result: f.result };
+  await f.service.restoreHistorical(execution);
+  const unused = async (): Promise<never> => { throw new Error("No process should be started or cancelled"); };
+  const tools = createWorkspaceTools(f.versions.dataDir, {
+    enabledConnectorIds: [], executePython: unused,
+    shellExecutions: {
+      start: unused,
+      wait: (id, ms, signal) => f.service.wait(id, owner, ms, signal),
+      list: () => f.service.list(owner),
+      get: (id) => f.service.get(id, owner),
+      logs: unused, cancel: unused,
+    },
+  });
+  const status = tools.find((tool) => tool.name === "execution_status");
+  assert.ok(status);
+  for (const parameters of [{ execution_id: execution.id }, { execution_id: execution.id, wait_ms: 300_000 }]) {
+    const result = await status.execute("status", parameters, AbortSignal.timeout(1000));
+    assert.notEqual(result.isError, true);
+    assert.match(JSON.stringify(result.content), /completed/);
+  }
+  for (const ms of [-1, 0.5, NaN, Infinity, 300_001]) {
+    await assert.rejects(f.service.wait(execution.id, owner, ms), /wait_ms must be between 0 and 300000/);
+  }
+});
+
 test("accepted background work outlives waiting and publishes a notice only after provenance", async (context) => {
   const f = await fixture(context);
   const finish = deferred<void>(); const observed = deferred<void>(); const publish = deferred<void>();
@@ -91,8 +124,12 @@ test("accepted background work outlives waiting and publishes a notice only afte
   });
   assert.equal(job.accepted, true); assert.equal(submitted, 1);
   assert.equal((await f.service.wait(job.id, owner, 2)).state, "running");
-  const stoppedWait = new AbortController(); stoppedWait.abort();
-  assert.equal((await f.service.wait(job.id, owner, 1000, stoppedWait.signal)).state, "running");
+  for (const ms of [60_000, 120_000, 300_000]) {
+    const stoppedWait = new AbortController();
+    const waiting = f.service.wait(job.id, owner, ms, stoppedWait.signal);
+    stoppedWait.abort();
+    assert.equal((await waiting).state, "running", "aborting a long wait leaves the execution running");
+  }
   assert.equal(cancelled, 0);
   assert.equal((await f.service.logs(job.id, owner, () => runner)).chunks[0]!.text, "progress");
   assert.equal(logs, 1);
@@ -101,8 +138,11 @@ test("accepted background work outlives waiting and publishes a notice only afte
   finish.resolve(); await observed.promise;
   assert.equal((await f.service.get(job.id, owner)).state, "running");
   assert.deepEqual(f.notices.unread(owner), []);
+  const completionDeadline = AbortSignal.timeout(1000);
+  const longWait = f.service.wait(job.id, owner, 300_000, completionDeadline);
   publish.resolve();
-  const result = await f.service.wait(job.id, owner, 1000);
+  const result = await longWait;
+  assert.equal(completionDeadline.aborted, false, "completion releases the long wait before its deadline");
   assert.equal(result.state, "completed"); assert.equal(result.provenance, "committed");
   assert.equal(result.result?.stdout, "done");
   assert.deepEqual(result.result?.workspaceVersion, {
@@ -112,6 +152,70 @@ test("accepted background work outlives waiting and publishes a notice only afte
   assert.equal(f.notices.unread(owner).length, 1);
   assert.ok(f.service.snapshot(owner.sessionId)[0]!.resultRef);
   assert.equal("result" in f.service.snapshot(owner.sessionId)[0]!, false, "result/log bytes live in State Pool, not catalog JSON");
+});
+
+test("a child confirms timed-out foreground waits before completion and only background work wakes it", async (context) => {
+  const f = await fixture(context);
+  const childOwner = { ...owner, agentId: "subagent:child" };
+  const startExecution = async (background: boolean) => {
+    const finish = deferred<void>();
+    let id = "";
+    const runner = {
+      startShellExecution: async (input: ShellExecutionRequest) => {
+        id = input.executionId;
+        return { ...childOwner, id, state: "running", queuedAt: "now" };
+      },
+      getShellExecution: async () => {
+        await finish.promise;
+        return { ...childOwner, id, state: "completed", queuedAt: "now", result: f.result, version: f.ref };
+      },
+    } as unknown as RunnerClient;
+    const job = await f.service.start(childOwner, { ...identity, background }, () => runner,
+      (executionId, dispatch) => dispatch(request(executionId)));
+    return { job, finish };
+  };
+  const early = await startExecution(false);
+  const late = await startExecution(false);
+  const background = await startExecution(true);
+  const child = { id: "child", contextRef: {}, status: "running" };
+  const parent = { status: "running" };
+  const store = {
+    notifications: f.notices, shellExecutions: f.service,
+    getSession: () => ({}), listSubagents: () => [child], listSessionRuns: async () => [parent],
+  } as unknown as SessionStore;
+  const wakeSources: string[][] = [];
+  const dispatcher = new NotificationDispatcher(store, async (batch) => {
+    wakeSources.push(batch.notifications.map((notice) => notice.sourceId));
+    assert.equal(f.notices.acknowledge(batch), true);
+    return { status: "queued" } as Awaited<ReturnType<SessionStore["createSessionRun"]>>;
+  }, () => {});
+  try {
+    assert.equal((await f.service.wait(early.job.id, childOwner, 1)).state, "running");
+    early.finish.resolve();
+    await f.service.wait(early.job.id, childOwner, 1000);
+    assert.deepEqual(f.notices.unread(childOwner).map((notice) => notice.sourceId), [early.job.id]);
+
+    const pending = collectForegroundExecutionDelivery(store, childOwner, AbortSignal.timeout(3000));
+    late.finish.resolve();
+    const { delivery } = await pending;
+    assert.ok(delivery);
+    assert.deepEqual(delivery.notifications.map((notice) => notice.sourceId), [early.job.id, late.job.id]);
+    assert.equal(f.service.find(background.job.id, childOwner).state, "running");
+    assert.equal(f.notices.acknowledge(delivery), true);
+    child.status = "completed";
+    parent.status = "completed";
+    await dispatcher.tick();
+    assert.deepEqual(wakeSources, []);
+
+    background.finish.resolve();
+    assert.equal((await f.service.wait(background.job.id, childOwner, 1000)).state, "completed");
+    await dispatcher.tick();
+    await dispatcher.tick();
+    assert.deepEqual(wakeSources, [[background.job.id]]);
+  } finally {
+    for (const execution of [early, late, background]) execution.finish.resolve();
+    await Promise.all([early, late, background].map(({ job }) => f.service.wait(job.id, childOwner, 1000)));
+  }
 });
 
 test("four consecutive Runner status transport failures do not turn accepted work unknown or replay it", async (context) => {
@@ -412,6 +516,39 @@ test("explicit cancellation retains committed result and stopped Agent inbox wit
   assert.equal(f.notices.prepareDelivery(owner), undefined);
   assert.equal(f.notices.unread(owner).length, 1);
   assert.equal(f.notices.timers(owner)[0]!.state, "cancelled");
+});
+
+test("child timeout during Runner acceptance cancels only the accepted child command and waits for its receipt", async context => {
+  const f = await fixture(context);
+  const child = { ...owner, agentId: "subagent:test" };
+  const controller = new AbortController();
+  const entering = deferred<void>(), accept = deferred<void>(), stop = deferred<void>();
+  let id = "";
+  const runner = {
+    startShellExecution: async (request: ShellExecutionRequest) => {
+      id = request.executionId;
+      entering.resolve();
+      await accept.promise;
+      return { ...child, id, state: "running", queuedAt: "now" };
+    },
+    cancelShellExecution: async (target: string, scope: typeof owner) => {
+      assert.equal(target, id);
+      assert.deepEqual(scope, child);
+      stop.resolve();
+    },
+    getShellExecution: async () => {
+      await stop.promise;
+      return { ...child, id, state: "cancelled", queuedAt: "now", result: f.result, version: f.ref };
+    },
+  } as unknown as RunnerClient;
+  const started = f.service.start(child, { ...identity, ownerSignal: controller.signal }, () => runner,
+    async (executionId, dispatch) => dispatch(request(executionId)));
+  await entering.promise;
+  controller.abort();
+  accept.resolve();
+  const job = await started;
+  assert.equal((await f.service.wait(job.id, child, 1000)).state, "cancelled");
+  assert.deepEqual(f.service.list(owner), []);
 });
 
 test("cancelling an unconfirmed execution settles it instead of blocking the workspace forever", async (context) => {
@@ -1537,12 +1674,14 @@ test("lost observation completionStatus reports unconfirmed instead of failed", 
 
 test("reconcile adopts exit-code settled status and clears stale error/finishedAt", async (context) => {
   const f = await fixture(context);
-  const cases: Array<{ exitCode: number; expected: "succeeded" | "failed"; label: string }> = [
-    { exitCode: 0, expected: "succeeded", label: "exit 0" },
-    { exitCode: 1, expected: "failed", label: "exit 1" },
-    { exitCode: 127, expected: "failed", label: "exit 127" },
+  // Provenance still calls a non-zero exit a failed *run* — that is what the run
+  // did. `outcome` is the field that says the runner itself was fine (#2058).
+  const cases: Array<{ exitCode: number; expected: "succeeded" | "failed"; outcome: string; label: string }> = [
+    { exitCode: 0, expected: "succeeded", outcome: "succeeded", label: "exit 0" },
+    { exitCode: 1, expected: "failed", outcome: "command-failed", label: "exit 1" },
+    { exitCode: 127, expected: "failed", outcome: "command-failed", label: "exit 127" },
   ];
-  for (const { exitCode, expected, label } of cases) {
+  for (const { exitCode, expected, outcome, label } of cases) {
     let submitted = 0;
     let observations = 0;
     const runner = {
@@ -1578,6 +1717,7 @@ test("reconcile adopts exit-code settled status and clears stale error/finishedA
     const reconciled = await service.wait(job.id, owner, 0, undefined, () => runner);
     assert.equal(reconciled.state, "completed", label);
     assert.equal(reconciled.provenance, "committed", label);
+    assert.equal(reconciled.outcome, outcome, label);
     assert.equal(reconciled.error, undefined, `${label}: stale observation error must be cleared`);
     assert.equal(reconciled.result?.exitCode, exitCode, label);
     assert.ok(reconciled.finishedAt, label);
@@ -1608,8 +1748,65 @@ test("live observe and reconcile write the same exit-code settled status", async
     const done = await f.service.wait(job.id, owner, 1_000);
     assert.equal(done.state, "completed");
     assert.equal(done.provenance, "committed");
+    assert.equal(done.outcome, exitCode === 0 ? "succeeded" : "command-failed", `live exit ${exitCode}`);
     assert.equal(reported, exitCode === 0 ? "succeeded" : "failed", `live exit ${exitCode}`);
   }
+});
+
+test("a command's own non-zero exit is a completed execution, not a failed one", async (context) => {
+  const f = await fixture(context);
+  // #2058: `find` returning 1 because one directory was unreadable used to be
+  // reported as `state: "failed"` with an empty stderr, which reads exactly like
+  // a sandbox that never started. The two are now separate: the exit code is the
+  // command's verdict, and only a run that produced no result is a failure.
+  const runner = {
+    startShellExecution: async (r: ShellExecutionRequest) => ({ ...owner, id: r.executionId, state: "running", queuedAt: "now" }),
+    getShellExecution: async (id: string) => ({
+      ...owner, id, state: "completed", queuedAt: "now",
+      result: { ...f.result, exitCode: 1 }, version: f.ref,
+    }),
+  } as unknown as RunnerClient;
+  const job = await f.service.start(owner, identity, () => runner, (id, dispatch) => dispatch(request(id)));
+  const done = await f.service.wait(job.id, owner, 1_000);
+  assert.equal(done.state, "completed", "the runner did its job");
+  assert.equal(done.outcome, "command-failed", "the command said no");
+  assert.equal(done.result?.exitCode, 1, "the exit code is still reported truthfully");
+  assert.equal(done.error, undefined, "a non-zero exit is not an execution error");
+});
+
+test("the completion notice names a non-zero exit instead of reporting finished work", async (context) => {
+  const f = await fixture(context);
+  // The notice is what the model reads when the execution wakes it (#2058): a
+  // completed execution whose command failed must not read as done.
+  const runner = {
+    startShellExecution: async (r: ShellExecutionRequest) => ({ ...owner, id: r.executionId, state: "running", queuedAt: "now" }),
+    getShellExecution: async (id: string) => ({
+      ...owner, id, state: "completed", outcome: "command-failed", queuedAt: "now",
+      result: { ...f.result, exitCode: 1 }, version: f.ref,
+    }),
+  } as unknown as RunnerClient;
+  const job = await f.service.start(owner, identity, () => runner, (id, dispatch) => dispatch(request(id)));
+  await f.service.wait(job.id, owner, 1_000);
+  const [notice] = f.notices.unread(owner);
+  assert.match(notice!.message, /: completed; the command exited non-zero; provenance committed\./);
+});
+
+test("an execution that produced no result is still a failed execution", async (context) => {
+  const f = await fixture(context);
+  // The other half of the distinction: nothing ran to completion, so this is
+  // the shape that must keep reading as a failure.
+  const runner = {
+    startShellExecution: async (r: ShellExecutionRequest) => ({ ...owner, id: r.executionId, state: "running", queuedAt: "now" }),
+    getShellExecution: async (id: string) => ({
+      ...owner, id, state: "failed", queuedAt: "now",
+      error: "sandbox setup failed",
+    }),
+  } as unknown as RunnerClient;
+  const job = await f.service.start(owner, identity, () => runner, (id, dispatch) => dispatch(request(id)));
+  const done = await f.service.wait(job.id, owner, 1_000);
+  assert.equal(done.state, "failed");
+  assert.equal(done.outcome, "infrastructure-failed");
+  assert.equal(done.result, undefined, "no result exists to interpret");
 });
 
 test("context recovery uses committed exit status once and never invokes legacy adoption", async context => {
@@ -1634,4 +1831,48 @@ test("context recovery uses committed exit status once and never invokes legacy 
     assert.equal(adopted, 0, "context finalization must not also use legacy adoption");
     assert.equal(lost.submissions(), 1);
   }
+});
+
+test("a running row whose writer lease expired is adopted after restart, never resubmitted (#2468 A6-02)", async (context) => {
+  const f = await fixture(context);
+  const id = "restart-running";
+  const record = { ...owner, ...identity, id, state: "running", queuedAt: "now",
+    accepted: true, provenance: "pending", dispatchPhase: "accepted", finalization: "pending",
+    originalExecutionContext: recoveryContext(id), expectedRunnerInstanceId: "original-ledger",
+    receipt: receipt(), observation: { status: "fresh", failureCount: 0 } };
+  f.db.prepare("INSERT INTO shell_executions VALUES (?, ?, ?, ?)").run(id, owner.sessionId, owner.agentId, JSON.stringify(record));
+  // The killed API's lease is still inside its 30s window at restart.
+  f.db.prepare("INSERT INTO shell_execution_leases VALUES (?, ?, ?)").run(id, "dead-api", Date.now() + 30_000);
+
+  const restarted = new ShellExecutions(f.db, f.versions, f.notices);
+  context.after(() => restarted.close());
+  let submissions = 0;
+  let finalizes = 0;
+  const terminal = recoveredTerminal(id, f);
+  const runner = {
+    health: async () => ({ runnerInstanceId: "original-ledger", runnerBootId: "boot-one", capabilities: { executionRecoveryVersion: 1 } }),
+    startShellExecution: async () => { submissions += 1; throw new Error("must not resubmit"); },
+    getShellExecution: async () => terminal,
+  } as unknown as RunnerClient;
+  restarted.configureRecovery({ runner: () => runner,
+    finalize: async (_context: unknown, result: ShellExecutionResult) => { finalizes += 1; return result; } });
+
+  // A live lease still belongs to a writer: recovery must not steal it.
+  await restarted.reconcilePending(undefined, true);
+  assert.equal((await restarted.get(id, owner)).state, "running", "a live lease is not stolen");
+  assert.equal(finalizes, 0);
+  assert.equal(submissions, 0);
+
+  // The old writer is gone; its lease expires. Nothing marked the row unknown,
+  // and the old selector would have left it running forever.
+  f.db.prepare("UPDATE shell_execution_leases SET expires = ? WHERE id = ?").run(Date.now() - 1, id);
+  await restarted.reconcilePending(undefined, true);
+
+  const settled = await restarted.get(id, owner);
+  assert.equal(settled.id, id, "the original execution ID is kept");
+  assert.equal(settled.state, "completed");
+  assert.equal(settled.provenance, "committed");
+  assert.equal(settled.result?.stdout, "done", "the original Runner result is adopted");
+  assert.equal(finalizes, 1, "exactly one committed result");
+  assert.equal(submissions, 0, "recovery never submits a replacement");
 });

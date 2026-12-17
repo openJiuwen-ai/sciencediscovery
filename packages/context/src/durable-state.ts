@@ -177,7 +177,7 @@ export class DurableContextStore {
       this.append(this.reviews, record);
       return;
     }
-    if (["declare_claim", "declare_evidence", "query_graph"].includes(call.name)) {
+    if (["declare_claim", "declare_claims_batch", "declare_evidence", "query_graph"].includes(call.name)) {
       if (!result.isError) this.append(this.memory, record);
     }
   }

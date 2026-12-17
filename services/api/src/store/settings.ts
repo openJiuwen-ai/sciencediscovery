@@ -20,6 +20,7 @@ import {
   DEFAULT_WEB_SETTINGS,
   type EnabledSkillLibrary,
   FREE_SEARCH_ORDER,
+  IDEA_TREE_PROMPT_MAX_LENGTH,
   isSkillSelectionMode,
   migrateLegacyWebSettings,
   MODEL_THINKING_EFFORTS,
@@ -68,6 +69,7 @@ export function knownConnectorIdSet(): ReadonlySet<string> {
 
 export const RUNTIME_SETTINGS_FIELDS = [
   "defaultApprovalMode",
+  "externalEnvironmentId",
   "plugins",
   "enabledConnectorIds",
   "enabledSkillLibraries",
@@ -163,6 +165,7 @@ export function normalizeRuntimeSettings(
   skillIds: ReadonlySet<string>,
   strict: boolean,
   connectorIds: ReadonlySet<string> = knownConnectorIdSet(),
+  options: { allowExternalEnvironment?: boolean } = {},
 ): RuntimeSettingsOverrides {
   if (!isRecord(value)) {
     if (strict) throw new Error("Runtime settings must be an object");
@@ -175,10 +178,11 @@ export function normalizeRuntimeSettings(
 
   const normalized: RuntimeSettingsOverrides = {};
   if (hasOwn(value, "defaultApprovalMode")) {
-    if (value.defaultApprovalMode === "ask_for_dangerous" || value.defaultApprovalMode === "always_allow") {
+    if (value.defaultApprovalMode === "ask_for_dangerous" || value.defaultApprovalMode === "always_allow"
+      || value.defaultApprovalMode === "auto") {
       normalized.defaultApprovalMode = value.defaultApprovalMode;
     } else if (strict) {
-      throw new Error("defaultApprovalMode must be ask_for_dangerous or always_allow");
+      throw new Error("defaultApprovalMode must be ask_for_dangerous, always_allow or auto");
     }
   }
   if (hasOwn(value, "plugins")) {
@@ -207,6 +211,16 @@ export function normalizeRuntimeSettings(
   if (hasOwn(value, "enabledSkillLibraries")) {
     const libraries = normalizeEnabledSkillLibraries(value.enabledSkillLibraries, strict);
     if (libraries) normalized.enabledSkillLibraries = libraries;
+  }
+  if (options.allowExternalEnvironment && hasOwn(value, "externalEnvironmentId")) {
+    const environmentId = value.externalEnvironmentId;
+    if (environmentId === null) {
+      normalized.externalEnvironmentId = null;
+    } else if (typeof environmentId === "string" && environmentId.trim()) {
+      normalized.externalEnvironmentId = environmentId.trim();
+    } else if (strict) {
+      throw new Error("externalEnvironmentId must be an external environment id or null");
+    }
   }
   for (const field of ["modelId", "reviewModelId"] as const) {
     if (!hasOwn(value, field)) continue;
@@ -574,6 +588,19 @@ function optionalString(value: unknown): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+/** Idea Tree prompt override: same empty-as-default rule as optionalString,
+ *  plus the product length cap shared with the desktop editor and schema.
+ *  Length is checked before trimming, matching the editor's counter. */
+function optionalPrompt(value: unknown, field: keyof IdeaTreeSettings): string | undefined {
+  if (typeof value === "string" && value.length > IDEA_TREE_PROMPT_MAX_LENGTH) {
+    throw Object.assign(
+      new Error(`${field} must be at most ${IDEA_TREE_PROMPT_MAX_LENGTH} characters`),
+      { code: "INVALID_IDEA_TREE_SETTINGS" },
+    );
+  }
+  return optionalString(value);
+}
+
 /** Coerce a maybe-provided numeric field, validating its range. When omitted,
  *  falls back to the current stored value. */
 function boundedInteger(
@@ -623,6 +650,12 @@ export function normalizeIdeaTreeSettings(
     "assessorSustainability",
   ].find((field) => hasOwn(input, field));
   if (retiredField) throw new Error(`${retiredField} is configured by the selected template and exploration intensity`);
+  if (input.templateId !== undefined && input.templateId !== "scientific-hypothesis-general/v1" && input.templateId !== "water-treatment-materials/v1") {
+    throw Object.assign(new Error("templateId must name a supported Idea Tree template"), { code: "INVALID_IDEA_TREE_SETTINGS" });
+  }
+  if (input.explorationIntensity !== undefined && input.explorationIntensity !== "quick" && input.explorationIntensity !== "standard" && input.explorationIntensity !== "deep") {
+    throw Object.assign(new Error("explorationIntensity must be quick, standard or deep"), { code: "INVALID_IDEA_TREE_SETTINGS" });
+  }
   const templateId = input.templateId ?? current.templateId;
   const explorationIntensity = input.explorationIntensity ?? current.explorationIntensity;
   const maxTokens = input.maxTokens === null ? null : input.maxTokens === undefined ? current.maxTokens ?? null
@@ -633,13 +666,13 @@ export function normalizeIdeaTreeSettings(
     ? input.scoreDirection
     : current.scoreDirection;
   const designSystemPrompt = hasOwn(input, "designSystemPrompt")
-    ? optionalString(input.designSystemPrompt)
+    ? optionalPrompt(input.designSystemPrompt, "designSystemPrompt")
     : current.designSystemPrompt;
   const aggregatorSystemPrompt = hasOwn(input, "aggregatorSystemPrompt")
-    ? optionalString(input.aggregatorSystemPrompt)
+    ? optionalPrompt(input.aggregatorSystemPrompt, "aggregatorSystemPrompt")
     : current.aggregatorSystemPrompt;
   const propagateInsightSystemPrompt = hasOwn(input, "propagateInsightSystemPrompt")
-    ? optionalString(input.propagateInsightSystemPrompt)
+    ? optionalPrompt(input.propagateInsightSystemPrompt, "propagateInsightSystemPrompt")
     : current.propagateInsightSystemPrompt;
   return {
     templateId,
@@ -658,7 +691,11 @@ export function normalizeIdeaTreeSettings(
  *  catalog load and on partial GETs so the runtime always sees a complete
  *  settings object. Unknown keys are dropped silently (same rule as the
  *  memory-graph normalizer) so a stale catalog row carrying a renamed field
- *  does not wedge boot. */
+ *  does not wedge boot.
+ *
+ *  Stored prompts longer than IDEA_TREE_PROMPT_MAX_LENGTH are kept intact:
+ *  the cap applies to new writes only, so a deployment upgraded with an
+ *  over-limit prompt keeps running that prompt until its owner edits it. */
 export function resolveIdeaTreeSettings(value: unknown): IdeaTreeSettings {
   if (value === undefined || value === null) return structuredClone(DEFAULT_IDEA_TREE_SETTINGS);
   if (!isRecord(value)) throw new Error("Idea Tree settings must be an object");

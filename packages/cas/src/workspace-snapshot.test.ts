@@ -75,6 +75,9 @@ test("snapshot selection is immutable, skips symlinks, and rejects path traversa
   await rm(join(workspace, "data"), { recursive: true });
   const files = await workspaceSnapshotFiles(versions, tree, ["data", "link"]);
   assert.deepEqual(files.map((file) => file.path), ["data/file"]);
+  const manifest = await workspaceSnapshotManifest(versions, tree, ["data", "link"]);
+  assert.deepEqual(manifest.files, files);
+  assert.deepEqual(manifest.links, [{ path: "link", target: Buffer.from("data/file").toString("base64url") }]);
   const chunks = []; for await (const chunk of streamSnapshotFile(versions, files[0]!.content)) chunks.push(chunk);
   assert.equal(Buffer.concat(chunks).toString(), "original");
   for (const path of ["../data", "/data", "data/../other", "data\\file", "data//file"]) {
@@ -104,7 +107,7 @@ test("manifest reports only explicit committed exclusions, with selection and cu
   assert.deepEqual(manifest.excludedPaths, ["cache"]);
   assert.deepEqual(manifest.files.map(f => f.path), ["project/__pycache__/solution.pyc", "report.pyc"]);
   assert.deepEqual(await workspaceSnapshotFiles(versions, snapshot), manifest.files);
-  assert.deepEqual(await workspaceSnapshotManifest(versions, snapshot, ["cache/data"]), { files: [], excludedPaths: ["cache"] });
+  assert.deepEqual(await workspaceSnapshotManifest(versions, snapshot, ["cache/data"]), { files: [], links: [], excludedPaths: ["cache"] });
   assert.deepEqual((await workspaceSnapshotManifest(versions, snapshot, ["project"])).excludedPaths, []);
   for (const path of ["../cache/data", "cache/../report.pyc", "cache\\data"]) {
     await assert.rejects(workspaceSnapshotManifest(versions, snapshot, [path]), /relative Workspace/);

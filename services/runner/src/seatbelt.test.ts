@@ -8,10 +8,19 @@ import { mkdtemp, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, seatbeltRegex, seatbeltString, shimsCacheFromHost } from "./seatbelt.js";
 
-import { spawnSync } from "node:child_process";
+/** The operand that names a command's own file descriptors (#2280). */
+const descriptorsPattern = '(regex #"^/dev/fd/[0-9]+$")';
 
-import { buildSeatbeltProfile, canonicalPath, seatbeltPwdShim, seatbeltString, seatbeltWorkspaceMapping } from "./seatbelt.js";
+/**
+ * The distinct `(regex #"...")` operands in a generated profile, comments
+ * excluded. One operand may serve several rules, so it is listed once.
+ */
+function regexOperands(profile: string): string[] {
+  const rules = profile.split("\n").filter((line) => !line.trimStart().startsWith(";")).join("\n");
+  return [...new Set([...rules.matchAll(/\(regex #"[^"]*"\)/gu)].map((match) => match[0]))].toSorted();
+}
 
 test("Seatbelt strings escape profile metacharacters", () => {
   assert.equal(seatbeltString('a\\b"c'), '"a\\\\b\\"c"');
@@ -42,21 +51,95 @@ test("networked Seatbelt profile grants only its loopback proxy port", async () 
   assert.doesNotMatch(profile, /remote tcp/);
 });
 
-test("workspace mapping preserves the logical provenance path", async () => {
+test("the shim cache is read by file, never written, and never its directory", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-shim-")));
+  const workspace = join(root, "workspace");
+  const userTemp = join(root, "T");
+  await Promise.all([mkdir(workspace), mkdir(userTemp)]);
+  const shimsCache = await shimsCacheFromHost(userTemp);
+  assert.ok(shimsCache);
+  assert.equal(shimsCache.file, join(userTemp, "xcrun_db"));
+  const profile = await buildSeatbeltProfile({ readPaths: [workspace], shimsCache, writePaths: [workspace] });
+  // Read names the cache file and its temporary siblings one by one.
+  for (const literal of [`(literal "${join(userTemp, "xcrun_db")}")`, "xcrun_db-"]) {
+    const rule = profile.split("\n").find((line) => line.includes("file-read*") && line.includes(literal));
+    assert.ok(rule, `file-read* must name ${literal}`);
+  }
+  // The siblings are matched as a prefix of the same file name, not the directory,
+  // and only on the read side.
+  const cacheSiblings = `(regex ${seatbeltRegex(`${join(userTemp, "xcrun_db")}-`)})`;
+  assert.ok(profile.includes(`(allow file-read* ${cacheSiblings})`), profile);
+  // The whole profile is pinned here, not only the cache: apart from the
+  // descriptor pattern of #2280, this is its only regex operand. A regex rule
+  // added anywhere else therefore fails this case on a host that cannot run
+  // Seatbelt, instead of passing unnoticed.
+  assert.deepEqual(regexOperands(profile), [cacheSiblings, descriptorsPattern].toSorted());
+  // Write is absent on purpose: the grant only silences a warning that stderr
+  // stripping already keeps from the model, and it would let sandboxed code
+  // leave bytes in a host cache that unsandboxed Xcode tools read. Removing
+  // this assertion is how a later reader "fixes" the remaining stderr line.
+  assert.doesNotMatch(
+    profile,
+    /file-write\*[^\n]*xcrun_db/,
+    "the shim cache must never be writable: sandboxed code would own host state",
+  );
+  assert.doesNotMatch(profile, new RegExp(`file-(?:read|write)\\* \\(subpath "${userTemp}"\\)`));
+});
+
+test("an absent per-user temp directory leaves the profile unchanged", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-noshim-")));
+  const profile = await buildSeatbeltProfile({ readPaths: [root], writePaths: [root] });
+  assert.doesNotMatch(profile, /xcrun_db/);
+  const blank = await buildSeatbeltProfile({
+    readPaths: [root],
+    shimsCache: await shimsCacheFromHost("   "),
+    writePaths: [root],
+  });
+  assert.equal(blank, profile);
+});
+
+test("regex operands escape path metacharacters without a second pass", () => {
+  assert.equal(seatbeltRegex("/a.b/x-"), '#"/a\\.b/x-"');
+  assert.equal(seatbeltRegex("/a+b/x-"), '#"/a\\+b/x-"');
+  // A quote would otherwise close the Scheme string early.
+  assert.equal(seatbeltRegex(`/a"b`), '#"/a\\"b"');
+});
+
+// #2280: the devices a command routinely needs, and no others. The macOS-only
+// file runs the real profile; this pins the rule set on every host.
+test("the Seatbelt profile grants the workload's own descriptors and /dev/zero, and no other device", async () => {
+  const root = await mkdtemp(join(tmpdir(), "seatbelt-dev-"));
+  const profile = await buildSeatbeltProfile({ readPaths: [root], writePaths: [root] });
+  // Rules only: the profile's comments name what stays denied on purpose.
+  const rules = profile.split("\n").filter((line) => line.trimStart() !== "" && !line.trimStart().startsWith(";"));
+  const reads = rules.filter((line) => line.includes("file-read*"));
+  const writes = rules.filter((line) => line.includes("file-write*"));
+  assert.ok(reads.some((line) => line.includes('(literal "/dev/zero")')), profile);
+  assert.ok(reads.some((line) => line.includes('(literal "/dev/fd")')), profile);
+  assert.ok(reads.some((line) => line.includes(descriptorsPattern)), profile);
+  // Writing a descriptor reaches only the pipes the Runner already captures.
+  assert.ok(writes.some((line) => line.includes(descriptorsPattern)), profile);
+  // The zero source is read-only, and neither the directory nor a terminal is named.
+  assert.ok(!writes.some((line) => line.includes("/dev/zero")), profile);
+  assert.ok(!writes.some((line) => line.includes('(literal "/dev/fd")')), profile);
+  assert.ok(!rules.some((line) => line.includes("/dev/tty")), profile);
+  // The whole of /dev would include the disks.
+  assert.ok(!rules.some((line) => line.includes('(subpath "/dev")')), profile);
+  // With no shim cache in play, the descriptor pattern is the profile's only
+  // regex operand.
+  assert.deepEqual(regexOperands(profile), [descriptorsPattern]);
+});
+
+// Seatbelt mounts nothing, so the directory it starts in is a host directory:
+// the API's logical `/workspace` spelling is resolved against the real root,
+// and a cwd that already names a host path is kept as it is (#2071).
+test("the Seatbelt cwd resolves a logical workspace path to the host root", async () => {
   const root = await mkdtemp(join(tmpdir(), "seatbelt-workspace-"));
   const child = join(root, "agent", "work");
   await mkdir(child, { recursive: true });
-  const mapping = seatbeltWorkspaceMapping(child, root, "/workspace/agent/work");
-  assert.equal(mapping.hostCwd, child);
-  assert.equal(mapping.toHostPath("/workspace/agent/work"), child);
-  assert.equal(mapping.toLogicalPath(child), "/workspace/agent/work");
-});
-
-test("Seatbelt pwd shim reports the host workspace as /workspace", async () => {
-  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-pwd-it's-")));
-  const nested = join(root, "a b");
-  await mkdir(nested);
-  const script = `${seatbeltPwdShim(root)}pwd -P; cd "a b"; pwd; cd /; pwd`;
-  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
-  assert.equal(result.stdout, "/workspace\n/workspace/a b\n/\n");
+  assert.equal(seatbeltHostCwd(child, root, "/workspace/agent/work"), child);
+  assert.equal(seatbeltHostCwd(child, root, "/workspace"), root);
+  assert.equal(seatbeltHostCwd(child, root, "."), root);
+  // The Runner reports host paths now, so a carried-over cwd is one of those.
+  assert.equal(seatbeltHostCwd(child, root, join(child, "agent")), join(child, "agent"));
 });

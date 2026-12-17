@@ -147,3 +147,43 @@ test("an explicit dismiss removes only the selected error", () => {
 
   assert.deepEqual(removeToastFromQueue(queue, 1), [queue[1]]);
 });
+
+test("the toast names the recorded stream cause in the active language", () => {
+  // The backend appends a stable English token to a fixed upstream string. The
+  // helper that reads it back is covered elsewhere; this asserts the viewport
+  // actually draws the sentence, so deleting the toast line turns this red.
+  const technicalDetail = "interaction round execution failed: model stream network; gateway request chatcmpl-4d5e6f7a";
+  for (const [initialLocale, cause] of [
+    ["en", "The gateway recorded the most recent model stream stopping partway through."],
+    ["zh-CN", "网关记录到最近一次模型流中途停止。"],
+  ] as const) {
+    const html = renderToStaticMarkup(createElement(LocaleProvider, { initialLocale,
+      children: createElement(ToastViewport, { onDismiss: () => undefined, toasts: [{
+        detail: "Retry the task", technicalDetail, id: 1, title: "Run failed", tone: "error",
+      }] }),
+    }));
+
+    assert.match(html, /<p class="toast-stream-cause">/, initialLocale);
+    assert.ok(html.includes(cause), `${initialLocale} must render its own sentence`);
+    // The evidence itself is kept verbatim below the sentence.
+    assert.ok(html.includes("model stream network; gateway request chatcmpl-4d5e6f7a"), initialLocale);
+  }
+});
+
+test("a diagnostic with no readable stream class draws no cause line", () => {
+  // A class this build cannot name must leave the disclosure as it was rather
+  // than inventing wording for it.
+  for (const technicalDetail of [
+    "interaction round execution failed",
+    "interaction round execution failed: model stream quantum_flux; gateway request chatcmpl-1",
+  ]) {
+    const html = renderToStaticMarkup(createElement(LocaleProvider, { initialLocale: "en",
+      children: createElement(ToastViewport, { onDismiss: () => undefined, toasts: [{
+        detail: "Retry the task", technicalDetail, id: 1, title: "Run failed", tone: "error",
+      }] }),
+    }));
+
+    assert.doesNotMatch(html, /toast-stream-cause/, technicalDetail);
+    assert.ok(html.includes("interaction round execution failed"), "the raw text is still shown");
+  }
+});

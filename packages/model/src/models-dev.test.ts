@@ -57,6 +57,16 @@ test("mapping keeps only mapped providers and attributes prices to their own pre
   assert.equal(lookupModelCatalog("local-only-model"), undefined);
 });
 
+test("DeepSeek Flash keeps its million-token window and resolves the short deepseek-flash alias", () => {
+  installTestModelCatalog();
+  const flash = lookupModelCatalog("deepseek-v4-flash", "deepseek")!;
+  assert.equal(flash.contextWindow, 1_000_000);
+  assert.equal(flash.label, "DeepSeek V4 Flash");
+  // Profiles sometimes save the short id used in product copy.
+  assert.equal(lookupModelCatalog("deepseek-flash", "deepseek")!.contextWindow, 1_000_000);
+  assert.equal(lookupModelCatalog("deepseek-pro", "deepseek")!.contextWindow, 1_000_000);
+});
+
 test("thinking capability is read from the document and never widened or invented", () => {
   installTestModelCatalog();
   // `none` and `minimal` are not effort levels this product exposes.

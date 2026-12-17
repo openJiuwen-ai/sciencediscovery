@@ -47,13 +47,18 @@ import {
   resolveQuotaBytes,
   seccompVariantFor,
   sandboxCommandPath,
+  sandboxPathEntries,
   spawnSandboxProcess,
   killSandboxProcess,
   truncateToBudget,
+  authorizedWorkspaceRoots,
+  effectiveWorkspaceQuota,
   validatedWorkspace,
   workspaceBindArguments,
   workspaceQuotaExceededMessage,
-  workspaceQuotaPrecheckMessage,
+  settleWorkspace,
+  workspaceLimitFor,
+  workspaceRecoveryLimitMessage,
   workspaceSnapshot,
   workspaceUsageBytes,
   type SandboxLaunch,
@@ -352,24 +357,23 @@ export class KernelManager {
       || request.permissionEpoch.mounts[0]?.mode !== "read-write") {
       throw new Error("Persistent kernels accept exactly one read-write workspace mount");
     }
-    const workspaceRoot = await validatedWorkspace(this.config.dataDir, request.workspaceRoot, this.config.extraWorkspaceRoots);
+    const workspaceRoot = await validatedWorkspace(this.config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(this.config, request));
     const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
-      ? await validatedWorkspace(this.config.dataDir, request.readOnlyWorkspaceRoot, this.config.extraWorkspaceRoots)
+      ? await validatedWorkspace(this.config.dataDir, request.readOnlyWorkspaceRoot, authorizedWorkspaceRoots(this.config, request))
       : undefined;
     const skillRoots = await resolveSandboxSkillRoots(this.config.dataDir, workspaceRoot, request.skillPackagesRoot);
-    const maxWorkspaceBytes = resolveQuotaBytes(
+    const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(
       request.maxWorkspaceBytes,
       this.config.maxWorkspaceBytes ?? DEFAULT_MAX_WORKSPACE_BYTES,
       "maxWorkspaceBytes",
-    );
+    ), request);
     const maxOutputBytes = resolveQuotaBytes(
       request.maxOutputBytes,
       this.config.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
       "maxOutputBytes",
     );
-    if (maxWorkspaceBytes > 0 && await workspaceUsageBytes(workspaceRoot) > maxWorkspaceBytes) {
-      throw new Error(workspaceQuotaPrecheckMessage(maxWorkspaceBytes));
-    }
+    // A workspace already over its quota is admitted with its current size as the limit (#2279).
+    const workspaceLimit = await workspaceLimitFor(this.config.dataDir, workspaceRoot, maxWorkspaceBytes);
 
     const lostStateKey = JSON.stringify([request.permissionEpoch.sessionId, request.agentId, language]);
     for (const [existingKey, existing] of this.kernels) {
@@ -424,12 +428,16 @@ export class KernelManager {
     const before = await workspaceSnapshot(workspaceRoot);
     const startedAt = new Date().toISOString();
     let checkingQuota = false;
-    const quotaTimer = maxWorkspaceBytes > 0
+    const quotaTimer = workspaceLimit.whileRunning > 0
       ? setInterval(() => {
           if (checkingQuota) return;
           checkingQuota = true;
           void workspaceUsageBytes(workspaceRoot).then((bytes) => {
-            if (bytes > maxWorkspaceBytes) void kernel!.stop(workspaceQuotaExceededMessage(maxWorkspaceBytes));
+            if (bytes > workspaceLimit.whileRunning) {
+              void kernel!.stop(workspaceLimit.recovery
+                ? workspaceRecoveryLimitMessage(workspaceLimit.ceiling, 0, false)
+                : workspaceQuotaExceededMessage(workspaceLimit.ceiling));
+            }
           }).finally(() => { checkingQuota = false; });
         }, 100)
       : undefined;
@@ -442,12 +450,14 @@ export class KernelManager {
         maxOutputBytes,
         signal,
       );
+    } catch (error) {
+      // A recovery execution that was stopped must not keep what it created either.
+      await settleWorkspace(this.config.dataDir, workspaceRoot, workspaceLimit).catch(() => undefined);
+      throw error;
     } finally {
       if (quotaTimer) clearInterval(quotaTimer);
     }
-    if (maxWorkspaceBytes > 0 && await workspaceUsageBytes(workspaceRoot) > maxWorkspaceBytes) {
-      throw new Error(workspaceQuotaExceededMessage(maxWorkspaceBytes));
-    }
+    await settleWorkspace(this.config.dataDir, workspaceRoot, workspaceLimit);
     const after = await workspaceSnapshot(workspaceRoot);
     const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
     const modifiedFiles = [...after.entries()]
@@ -476,9 +486,9 @@ export class KernelManager {
       startedAt,
       stderr: response.stderr,
       stdout: response.stdout,
-      workingDirectory: response.cwd
-        ? (kernel.launch.toLogicalPath?.(response.cwd) ?? response.cwd)
-        : kernel.launch.chdir,
+      // A kernel that reported no cwd is placed where it was launched, which
+      // under Seatbelt is the host directory (#2071), not the logical path.
+      workingDirectory: response.cwd ?? kernel.launch.hostCwd ?? kernel.launch.chdir,
     };
   }
 
@@ -575,10 +585,13 @@ export class KernelManager {
       hostInterpreterMasks,
       hostRuntimeSupport,
       language,
-      pathEnv: sandbox === "seatbelt" ? `${resolve(prefixPath, "bin")}:/usr/bin:/bin` : "/opt/science-env/bin:/usr/bin",
+      pathEnv: sandbox === "seatbelt"
+        ? [resolve(prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+        : "/opt/science-env/bin:/usr/bin",
       readOnlyWorkspaceRoot,
       skillRoots,
       workspaceBindArgs: workspaceBinds.args,
+      workspaceMount: workspaceBinds.chdir,
       workspaceRoot,
     });
     const commandArguments = [

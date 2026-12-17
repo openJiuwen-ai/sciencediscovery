@@ -6,7 +6,7 @@ import { cleanupJourney, createProjectAndSession, openProjectSession } from "./h
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import type { ProxySettingsDetails, McpProxyPolicies, WebSettingsDetails } from "@sciencediscovery/schema";
 
-test.describe("proxy settings drafts", { tag: ["@isolation:fresh", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("proxy settings drafts", { tag: ["@isolation:fresh", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
   /**
    * E2E-META
    * Purpose: Proxy changes are drafts across sections, test never persists, and only footer save applies them.

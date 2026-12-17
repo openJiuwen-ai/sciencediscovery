@@ -30,6 +30,7 @@ import {
   createProvider,
   previewProviderModels,
   setGlobalModel,
+  testDraftModelConnection,
   testModel,
   updateProvider,
 } from "../api/models.js";
@@ -44,6 +45,7 @@ import type {
 import { commitsOnEnter } from "../app/ime-enter.js";
 import { TEXT } from "../text.js";
 import { claimsEscape } from "./dialog-escape.js";
+import { MODEL_TIMEOUT_DEFAULT_SECONDS, parseModelTimeoutSeconds } from "./model-timeout.js";
 import { modelTestFailure } from "./model-test-failure.js";
 import { providerName } from "./provider-name.js";
 import { ListSelect, type ListChoice } from "./settings/ListSelect.js";
@@ -63,6 +65,10 @@ interface Props {
    *  this. */
   onCancel?: () => void;
   onProvidersChanged: () => void;
+  /** Whether the form holds edits that a close would throw away. The form does
+   *  not decide what closing means — 取消, Escape and the backdrop all leave
+   *  through the caller — so the answer is reported and the caller asks. */
+  onDirtyChange?: (dirty: boolean) => void;
   presets: ModelProviderPreset[];
   providers: ModelProvider[];
   /** The save button's own wording: the wizard continues, settings saves. */
@@ -476,9 +482,12 @@ function ModelComboBox({
  *
  * Both the first-run wizard and 设置 › 模型 use it, because the chain is
  * identical and unforgiving: a provider must exist before a model can be added
- * to it, a profile must exist before it can be tested, and the profile must
- * exist before it can become the default — `PUT /api/settings` drops a
- * `modelId` that names nothing, so this is the one order that works.
+ * to it, and a profile must exist before it can become the default —
+ * `PUT /api/settings` drops a `modelId` that names nothing, so this is the one
+ * order that works. 测试连接 is the exception: it probes the values typed here
+ * through `POST /api/providers/test-connection`, which writes neither the
+ * provider nor the profile, so closing the form — 取消, X, Escape, or the
+ * wizard's 返回上一步 — leaves the catalog untouched.
  *
  * Picking a preset is what supplies `apiProtocol`/`apiVariant`; only the custom
  * branch asks for a protocol, because a wrong variant against a right URL reads
@@ -492,6 +501,7 @@ export function ModelForm({
   client,
   onCancel,
   onConfigured,
+  onDirtyChange,
   onProvidersChanged,
   presets,
   providers,
@@ -504,6 +514,16 @@ export function ModelForm({
   const preset = presets.find((candidate) => candidate.id === presetId);
   const custom = preset === undefined;
 
+  /** What the form held when it opened. A close that would throw away a
+   *  difference from this asks first (#1837). */
+  const initial = useRef({
+    apiKey: "",
+    baseUrl: presets[0]?.baseUrl ?? "",
+    modelName: "",
+    presetId: presets[0]?.id ?? CUSTOM,
+    protocol: "openai-chat-completions" as Protocol,
+    timeout: String(MODEL_TIMEOUT_DEFAULT_SECONDS),
+  });
   const [baseUrl, setBaseUrl] = useState(presets[0]?.baseUrl ?? "");
   const [protocol, setProtocol] = useState<Protocol>("openai-chat-completions");
   const [apiKey, setApiKey] = useState("");
@@ -516,18 +536,21 @@ export function ModelForm({
   const [busy, setBusy] = useState<"" | "fetch" | "submit" | "test">("");
   const [verdict, setVerdict] = useState<Verdict>();
   const [testPassed, setTestPassed] = useState(false);
-  /**
-   * What a passing test left behind: the profile as it was saved, and the
-   * latency it answered in.
-   *
-   * 测试 saves before it tests, so a pass means this exact configuration is
-   * already in the catalog and already verified. The action that follows — the
-   * wizard's 开始使用, settings' 保存 — can write the default onto that record
-   * instead of saving and asking the provider the same question again, which
-   * the reader sees as the same wait twice. Any edit clears it, together with
-   * `testPassed`: both describe this form's contents, not the wizard's history.
-   */
-  const [verified, setVerified] = useState<(ModelFormResult & { latencyMs: number }) | undefined>();
+  /** The probe limit typed here, in seconds; saved with the profile so the row
+   *  keeps asking the same question the dialog did. */
+  const [timeoutDraft, setTimeoutDraft] = useState(String(MODEL_TIMEOUT_DEFAULT_SECONDS));
+  const [timeoutInvalid, setTimeoutInvalid] = useState(false);
+
+  const dirty = presetId !== initial.current.presetId
+    || baseUrl !== initial.current.baseUrl
+    || protocol !== initial.current.protocol
+    || apiKey !== initial.current.apiKey
+    || modelName !== initial.current.modelName
+    || timeoutDraft !== initial.current.timeout;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   const tokenOptional = preset?.tokenOptional === true;
   const keyMissing = !tokenOptional && apiKey.trim() === "";
@@ -537,7 +560,6 @@ export function ModelForm({
   const invalidate = () => {
     setVerdict(undefined);
     setTestPassed(false);
-    setVerified(undefined);
   };
 
   const choosePreset = (id: string) => {
@@ -553,6 +575,14 @@ export function ModelForm({
     if (next !== undefined) setProtocol(next);
     invalidate();
   };
+
+  /**
+   * The provider this form would write, matched the same way `persist` matches
+   * it: the base URL identifies it, and a preset qualifier keeps other presets
+   * on the same endpoint apart. */
+  const matchingProvider = (body: CreateModelProviderRequest) => providers.find(
+    (provider) => provider.baseUrl === body.baseUrl && provider.presetId === body.presetId,
+  );
 
   /** The body both the preview and the save send, so the listing is fetched
    *  with exactly the credentials the provider will be created with. */
@@ -571,12 +601,20 @@ export function ModelForm({
           modelDiscovery: CUSTOM_DISCOVERY[protocol] ?? "openai-models",
           name: TEXT.wizard.custom.name,
         };
-    return {
+    const body: CreateModelProviderRequest = {
       ...shape,
       baseUrl: baseUrl.trim(),
       ...(apiKey.trim() !== "" ? { apiToken: apiKey.trim() } : {}),
       ...(tokenOptional ? { tokenOptional: true } : {}),
     };
+    // A reused provider keeps its saved proxy policy when the save body omits
+    // it, so say it explicitly. The draft probe in `runTest` and the write in
+    // `persist` then resolve the same outbound route: otherwise a test could
+    // pass on `inherit` and 保存 could skip testing the route the profile will
+    // actually use. A new provider keeps the server default, `inherit`.
+    const existing = matchingProvider(body);
+    if (existing) body.proxyPolicy = existing.proxyPolicy;
+    return body;
   };
 
   const fetchListing = async () => {
@@ -624,81 +662,99 @@ export function ModelForm({
     return true;
   };
 
+  /** The probe limit as milliseconds, or a refusal shown both in the field and
+   *  in the verdict line. */
+  const probeTimeoutMs = (): number | undefined => {
+    const parsed = parseModelTimeoutSeconds(timeoutDraft);
+    setTimeoutInvalid(parsed === undefined);
+    if (parsed === undefined) setVerdict({ kind: "fail", message: TEXT.settings.model.timeoutInvalid });
+    return parsed;
+  };
+
   /**
    * Write the provider and its model, leaving the default selection alone.
    *
-   * Reuse the provider that already answers this endpoint: the base URL is what
-   * identifies it, and a duplicate would split one configuration across two
-   * rows in 设置 with the key on only one of them. Adding the same model twice
-   * is idempotent on the server, so 测试 followed by 保存 does not leave two
-   * profiles behind.
+   * Only 保存 (and the wizard's 开始使用) reaches this, because 测试连接 probes a
+   * draft and persists nothing. Reuse the provider that already answers this
+   * endpoint: the base URL is what identifies it, and a duplicate would split
+   * one configuration across two rows in 设置 with the key on only one of them.
+   * Adding the same model twice is idempotent on the server, so 保存 after a
+   * passing test does not leave two profiles behind.
    */
   const persist = async (): Promise<ModelFormResult> => {
     const body = requestBody();
-    const existing = providers.find(
-      (provider) => provider.baseUrl === body.baseUrl && provider.presetId === body.presetId,
-    );
+    const existing = matchingProvider(body);
     const provider = existing
       ? await updateProvider(client, existing.id, body)
       : await createProvider(client, body);
-    const profile = await addProviderModel(client, provider.id, { model: modelName.trim() });
+    const timeoutMs = parseModelTimeoutSeconds(timeoutDraft);
+    const profile = await addProviderModel(client, provider.id, {
+      model: modelName.trim(),
+      ...(timeoutMs === undefined ? {} : { connectivityTimeoutMs: timeoutMs }),
+    });
     onProvidersChanged();
     return { profile, providerId: provider.id };
   };
 
   /**
-   * 测试: save the profile so it can be tested, then report the answer and stop
-   * there. A profile has to exist before `POST /api/models/:id/test` will take
-   * it, and the save is the same idempotent one 保存 would do, so testing first
-   * leaves the catalog in a state the next click can build on.
+   * 测试连接: probe the values typed here without touching the catalog.
+   *
+   * `POST /api/providers/test-connection` builds a profile from this form's
+   * body and asks the endpoint the same question a saved profile would, but
+   * writes neither the provider nor the profile. Closing the form afterwards
+   * therefore leaves the catalog exactly as it was, and a test can no longer
+   * rotate the key of an existing provider the reader never saved. A pass is
+   * remembered only as "these exact contents answered", which is what lets
+   * 保存 skip the second wait without losing the record it has to write.
    */
   const runTest = async () => {
     if (refuseIncomplete()) return;
+    const timeoutMs = probeTimeoutMs();
+    if (timeoutMs === undefined) return;
     setBusy("test");
     setVerdict({ kind: "testing", message: TEXT.wizard.testing });
     try {
-      const saved = await persist();
-      const test = await testModel(client, saved.profile.id);
+      const test = await testDraftModelConnection(client, { ...requestBody(), connectivityTimeoutMs: timeoutMs }, modelName.trim());
       setVerdict(
         test.ok
           ? { kind: "ok", message: TEXT.wizard.testOk(test.latencyMs) }
           : { kind: "fail", ...modelTestFailure(test) },
       );
       setTestPassed(test.ok);
-      setVerified(test.ok ? { ...saved, latencyMs: test.latencyMs } : undefined);
     } catch (reason) {
       setVerdict({
         kind: "fail",
         message: reason instanceof Error ? reason.message : TEXT.errors.generic,
       });
       setTestPassed(false);
-      setVerified(undefined);
     } finally {
       setBusy("");
     }
   };
 
   /**
-   * 保存 / 开始使用: point the global default at the new profile.
+   * 保存 / 开始使用: write the provider and its model, then point the global
+   * default at it.
    *
-   * A test that already passed saved this configuration and got an answer from
-   * the provider, so this click has nothing left to verify: it writes the
-   * default onto the record the test left. Asking again would show the same
-   * spinner and the same "connected" line a second time, which reads as the
-   * app testing twice. Without a pass — the reader went straight to 保存, or
-   * edited the form after testing — the save and the test happen here instead,
-   * exactly as before.
+   * A probe that already passed answered for these exact contents, so this
+   * click does not ask the same question again — but it still writes the
+   * profile, because the probe deliberately wrote nothing. Without a pass —
+   * the reader went straight to 保存, edited the form after testing, or the
+   * probe failed — the save and the test happen here. A failing test still
+   * leaves the written profile in the catalog: the fix is correcting this form
+   * (which will now find and update that record), not starting over.
    */
   const submit = async () => {
     if (refuseIncomplete()) return;
-    const passed = testPassed ? verified : undefined;
+    const timeoutMs = probeTimeoutMs();
+    if (timeoutMs === undefined) return;
+    const probePassed = testPassed;
     setBusy("submit");
-    if (passed === undefined) setVerdict({ kind: "testing", message: TEXT.wizard.testing });
+    if (!probePassed) setVerdict({ kind: "testing", message: TEXT.wizard.testing });
     try {
-      let result = passed;
-      if (result === undefined) {
-        const saved = await persist();
-        const test = await testModel(client, saved.profile.id);
+      const saved = await persist();
+      if (!probePassed) {
+        const test = await testModel(client, saved.profile.id, false, timeoutMs);
         if (!test.ok) {
           // Saved but unusable. It stays in the list: the fix is correcting this
           // form (which will now find and update that record), not starting over.
@@ -706,24 +762,29 @@ export function ModelForm({
           setTestPassed(false);
           return;
         }
-        result = { ...saved, latencyMs: test.latencyMs };
         setVerdict({ kind: "ok", message: TEXT.wizard.testOk(test.latencyMs) });
       }
 
-      const settings = await setGlobalModel(client, result.profile.id);
-      if (settings.overrides.modelId !== result.profile.id) {
+      const settings = await setGlobalModel(client, saved.profile.id);
+      if (settings.overrides.modelId !== saved.profile.id) {
         // The write came back without the selection, which means the server did
         // not accept the id. Saying "saved" here would be a lie.
-        setVerdict({ kind: "fail", message: TEXT.wizard.saveFailed(providerName(result.profile.name)) });
+        setVerdict({ kind: "fail", message: TEXT.wizard.saveFailed(providerName(saved.profile.name)) });
         return;
       }
-      await onConfigured({ profile: result.profile, providerId: result.providerId });
+      await onConfigured({ profile: saved.profile, providerId: saved.providerId });
     } catch (reason) {
+      // The write failed, but the verified contents have not changed: keep
+      // `testPassed` so retrying 保存 does not repeat a probe the provider
+      // already answered. Any edit clears it through `invalidate`.
+      // The server's sentence is English and is only a detail: the primary
+      // line is the localized 保存失败 sentence, the same way the connectivity
+      // verdicts state the category before the raw message.
       setVerdict({
         kind: "fail",
-        message: reason instanceof Error ? reason.message : TEXT.errors.generic,
+        message: TEXT.settings.saveFailed,
+        ...(reason instanceof Error ? { detail: reason.message } : {}),
       });
-      setTestPassed(false);
     } finally {
       setBusy("");
     }
@@ -874,6 +935,24 @@ export function ModelForm({
           </button>
         </div>
       </div>
+
+      <label className="field">
+        <span className="field-label">{TEXT.settings.model.timeout}</span>
+        <input
+          className="field-input"
+          disabled={busy !== ""}
+          inputMode="numeric"
+          onChange={(event) => {
+            setTimeoutDraft(event.target.value);
+            setTimeoutInvalid(false);
+          }}
+          spellCheck={false}
+          value={timeoutDraft}
+        />
+      </label>
+      {timeoutInvalid ? (
+        <small className="row-note is-error">{TEXT.settings.model.timeoutInvalid}</small>
+      ) : null}
 
       {verdict ? (
         <div

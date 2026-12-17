@@ -110,6 +110,18 @@ test("an auto-approved network notice wraps instead of clipping the grant it rec
   }
 });
 
+test("an Auto approval line wraps its reason instead of clipping it", () => {
+  const workspace = readFileSync(join(src, "styles/workspace.css"), "utf-8");
+  // The reason is a policy sentence, so the generic single-line boundary note
+  // would cut it off before the reader learns what Auto allowed.
+  assert.match(workspace, /\.boundary-note\.auto-approved p\s*\{[^}]*overflow-wrap:\s*anywhere;[^}]*white-space:\s*pre-wrap;/);
+  const wrapping = [...workspace.matchAll(/\.boundary-note\.auto-approved p\s*\{([^}]*)\}/g)];
+  assert.notEqual(wrapping.length, 0, "the Auto line has no rule of its own");
+  for (const [, declarations] of wrapping) {
+    assert.doesNotMatch(declarations, /white-space:\s*nowrap|text-overflow:\s*ellipsis/);
+  }
+});
+
 test("model wizard copy can shrink beside actions and reset its basis in the narrow column", () => {
   const settings = readFileSync(join(src, "styles/settings.css"), "utf-8");
   const responsive = readFileSync(join(src, "styles/responsive.css"), "utf-8");

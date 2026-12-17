@@ -10,7 +10,7 @@
 |---|---|---|
 | `custom_url` | 使用加密保存的 `http://`、`https://` 或 `socks5://` URL | 企业提供固定代理地址或带凭据 URL |
 | `environment` | 读取服务进程的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 与 `NO_PROXY`（含小写形式） | 容器、systemd 或启动脚本统一注入代理 |
-| `system` | 读取 GNOME `gsettings` 的手工 HTTP/HTTPS 代理 | 带桌面配置的 Linux 工作站 |
+| `system` | 读取后端所在主机当前用户的 Windows 手动代理或 GNOME 手工 HTTP/HTTPS 代理 | Windows 或使用 GNOME 桌面的 Linux 工作站 |
 
 模块策略统一使用以下值：
 

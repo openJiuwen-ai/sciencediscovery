@@ -17,8 +17,11 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+
 import { createBuiltinMcpSourceRegistry } from "./builtins.js";
-import { createPublicBiomedSources } from "./public-biomed.js";
+import { createPublicBiomedSources, PREPRINT_DOI_PREFIXES } from "./public-biomed.js";
 
 test("public biomedical MCP manifests register every requested source and operation", () => {
   const sources = createPublicBiomedSources();
@@ -89,6 +92,43 @@ test("built-in sources explicitly opt into the existing queue and pacing guards"
   }
 });
 
+test("bioRxiv and medRxiv accept both minted DOI prefixes and reject anything else", () => {
+  const registry = createBuiltinMcpSourceRegistry();
+  const accepted = ["10.1101/2026.01.01.123456", "10.64898/2026.11.30.26369252", "10.64898/2025.12.16.694615"];
+  const rejected = ["10.64899/2026.11.30.26369252", "10.1101/", "doi:10.64898/2026.11.30.26369252", "10.1101 2026"];
+  for (const sourceId of ["biorxiv", "medrxiv"]) {
+    for (const toolId of ["lookup_doi", "prepare_paper_download"]) {
+      for (const doi of accepted) {
+        const result = registry.get(sourceId).validateInput(toolId, { doi });
+        assert.equal(result.valid, true, `${sourceId}/${toolId} should accept ${doi}`);
+      }
+      for (const doi of rejected) {
+        const result = registry.get(sourceId).validateInput(toolId, { doi });
+        assert.equal(result.valid, false, `${sourceId}/${toolId} should reject ${doi}`);
+      }
+    }
+  }
+});
+
+test("a source may widen one tool's deadline without widening the rest", () => {
+  const sources = createBuiltinMcpSourceRegistry();
+  const chembl = sources.get("chembl").manifest.tools;
+  // The molecule search is the measured-slow one: name lookup, then full text.
+  assert.equal(chembl.search_molecules!.timeoutMs, 60_000);
+  // Its siblings stay on the 30 s search budget.
+  assert.equal(chembl.search_targets!.timeoutMs, 30_000);
+  assert.equal(chembl.similarity_search!.timeoutMs, 30_000);
+  // A provider that never asked for more keeps the default.
+  assert.equal(sources.get("arxiv")!.manifest.tools.search!.timeoutMs, 30_000);
+});
+
+test("the preprint DOI prefix list matches the shared external URL configuration", async () => {
+  const config = JSON.parse(await readFile(resolve(import.meta.dirname, "../../../config/external-urls.json"), "utf8")) as {
+    data_sources: { preprints: { doi_prefixes: string[] } };
+  };
+  assert.deepEqual([...PREPRINT_DOI_PREFIXES], config.data_sources.preprints.doi_prefixes);
+});
+
 test("public biomedical validators reject path-like accessions and unknown fields", () => {
   const registry = createBuiltinMcpSourceRegistry();
   assert.equal(registry.get("pdb").validateInput("lookup_structure", { pdb_id: "../x" }).valid, false);
@@ -138,4 +178,22 @@ test("Node normalization rejects forged MCP identities and artifact hosts", asyn
     }),
     /identity does not match/,
   );
+});
+
+test("every literature search declares the retrieval window it can pass on (#1892)", () => {
+  // The window is only usable if the model can send it: a connector that
+  // forwards `from_date` but does not declare it receives nothing.
+  const sources = createPublicBiomedSources();
+  for (const sourceId of ["arxiv", "pubmed", "europe-pmc"]) {
+    const source = sources.find((entry) => entry.manifest.id === sourceId)!;
+    const search = source.manifest.tools.search!;
+    const properties = (search.inputSchema as { properties?: Record<string, { pattern?: string }> }).properties ?? {};
+    for (const field of ["from_date", "to_date"]) {
+      assert.ok(field in properties, `${sourceId} search must declare ${field}`);
+      assert.equal(properties[field]!.pattern, "^\\d{4}-\\d{2}-\\d{2}$", `${sourceId}.${field} is an ISO date`);
+    }
+    // Optional: a bare cutoff is `to_date` alone.
+    assert.deepEqual((search.inputSchema as { required?: string[] }).required, ["query"],
+      `${sourceId} keeps only query required`);
+  }
 });

@@ -13,11 +13,21 @@
 // limitations under the License.
 
 import { realpath } from "node:fs/promises";
-import { dirname, relative, resolve, sep } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 
 /** Escape a value embedded in a Seatbelt Scheme string literal. */
 export function seatbeltString(value: string): string {
   return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+}
+
+/**
+ * Escape a value for the Seatbelt `(regex …)` operator. The operand is written
+ * as a Scheme `#""` string, which passes backslashes through verbatim to ICU,
+ * so only the characters that carry regular-expression meaning are escaped and
+ * no second escaping pass is applied on top.
+ */
+export function seatbeltRegex(value: string): string {
+  return `#"${value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&").replaceAll('"', '\\"')}"`;
 }
 
 export async function canonicalPath(path: string): Promise<string> {
@@ -32,11 +42,60 @@ export async function canonicalPath(path: string): Promise<string> {
   }
 }
 
+/**
+ * The Xcode command line shims — `/usr/bin/python3`, `git`, `make`, `xcrun` —
+ * keep a small developer-directory cache under the per-user temp directory.
+ * They locate that directory with `confstr(_CS_DARWIN_USER_TEMP_DIR)`, which is
+ * why honouring `TMPDIR` is not enough: an overridden `TMPDIR` still leaves the
+ * shims writing to the `confstr` path.
+ */
+export interface ShimsCachePaths {
+  /** The `confstr` directory, already canonicalised for Seatbelt matching. */
+  directory: string;
+  /** Cache file the shims rename into place. */
+  file: string;
+}
+
+/** Cache file name the Xcode shims maintain inside their directory. */
+const SHIMS_CACHE_FILE = "xcrun_db";
+
+/**
+ * Resolve the shim cache to the kernel's view of the path. `/var/folders` is a
+ * symlink to `/private/var/folders`, and a Seatbelt rule naming the unresolved
+ * form never matches, so canonicalisation is required rather than cosmetic.
+ */
+async function canonicalShimsCache(paths: ShimsCachePaths): Promise<ShimsCachePaths> {
+  const directory = await canonicalPath(paths.directory);
+  return { directory, file: resolve(directory, basename(paths.file)) };
+}
+
+/**
+ * Locate the per-user temp directory the Xcode shims use. `confstr` is a C
+ * library call, so the value comes from `getconf`; the shell fallback only
+ * covers a `getconf` that is missing or silent, and an absent value simply
+ * leaves the shim cache ungranted — the sandbox then behaves as it did before
+ * #1799 rather than failing to build.
+ */
+export async function shimsCacheFromHost(
+  darwinUserTempDir: string | undefined,
+): Promise<ShimsCachePaths | undefined> {
+  if (darwinUserTempDir === undefined || darwinUserTempDir.trim() === "") return undefined;
+  return canonicalShimsCache({ directory: darwinUserTempDir.trim(), file: SHIMS_CACHE_FILE });
+}
+
 export interface SeatbeltProfileOptions {
   /** Host paths visible for reading (workspace, runtimes and packaged assets). */
   readPaths: string[];
   /** Host paths writable by the workload (normally workspace and its temp dir). */
   writePaths: string[];
+  /**
+   * The Xcode shim cache, granted narrowly. Both the read and the write rule
+   * cover only the cache file and its temporary siblings: the rest of the
+   * per-user temp directory stays unreadable and unwritable, because the shims
+   * rename a `xcrun_db-XXXXXX` sibling over `xcrun_db` and that rename needs
+   * write access to the *files* involved rather than to the directory.
+   */
+  shimsCache?: ShimsCachePaths;
   /** The sole permitted outbound endpoint. Omit for an offline sandbox. */
   proxyPort?: number;
 }
@@ -54,6 +113,25 @@ export async function buildSeatbeltProfile(options: SeatbeltProfileOptions): Pro
   const pathRules = (operation: "file-read*" | "file-write*", paths: string[]) => paths
     .map((path) => `  (allow ${operation} (subpath ${seatbeltString(path)}))`)
     .join("\n");
+  // The shim cache is matched by file rather than by directory: granting the
+  // whole per-user temp directory would let the workload write anywhere in it,
+  // and the shims do not need that (#1799).
+  //
+  // Read only, deliberately. Measured with this profile and the cache deleted
+  // first: `/usr/bin/python3` exits 0 whether or not the write rules are
+  // present, so the write grant buys nothing the user can observe — it only
+  // silences a warning that `stripShimCacheWarnings` already keeps away from
+  // the model. What it does buy is a way for sandboxed code to leave bytes in a
+  // per-user cache that unsandboxed Xcode tools of the same account read, which
+  // is host state changing outside the sandbox's lifetime. Do not add the write
+  // rules back as a "fix" for the remaining stderr line: that line is the
+  // intended trade, and it is stripped from the model-facing result.
+  const shimsCache = options.shimsCache
+    ? await canonicalShimsCache(options.shimsCache)
+    : undefined;
+  const shimsCacheRules = shimsCache === undefined ? "" : `
+(allow file-read* (literal ${seatbeltString(shimsCache.file)}))
+(allow file-read* (regex ${seatbeltRegex(`${shimsCache.file}-`)}))`;
   const networkRules = options.proxyPort === undefined ? "" : `
   (allow network-outbound (remote ip "localhost:${options.proxyPort}"))`;
 
@@ -86,18 +164,22 @@ export async function buildSeatbeltProfile(options: SeatbeltProfileOptions): Pro
   (literal "/dev/null")
   (literal "/dev/random")
   (literal "/dev/urandom"))
+; The devices a command routinely needs, and no others under /dev. /dev/fd/N
+; names a descriptor the process already holds, so reading it (process
+; substitution, cat /dev/stdin) and writing it (> /dev/stdout, which only
+; reaches the pipe the Runner already captures) add no access the workload did
+; not have. /dev/stdin, /dev/stdout and /dev/stderr are links to /dev/fd/0..2,
+; and Seatbelt matches the resolved path, so they need no rule of their own.
+; /dev/zero is read-only. /dev/tty and every other device stay denied: a rule
+; for the whole of /dev would also name the disks (#2280). The pattern is a
+; Scheme #"..." literal rather than seatbeltRegex, which would escape the
+; characters that make it a pattern.
+(allow file-read* (literal "/dev/zero") (literal "/dev/fd") (regex #"^/dev/fd/[0-9]+$"))
 ${pathRules("file-read*", [...readPaths, ...writePaths])}
-(allow file-write* (literal "/dev/null"))
-${pathRules("file-write*", writePaths)}
+(allow file-write* (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))
+${pathRules("file-write*", writePaths)}${shimsCacheRules}
 ${networkRules}
 `;
-}
-
-export interface WorkspacePathMapping {
-  hostCwd: string;
-  logicalCwd: string;
-  toHostPath(logicalPath: string): string;
-  toLogicalPath(hostPath: string): string;
 }
 
 function descendant(root: string, path: string): string | undefined {
@@ -107,43 +189,25 @@ function descendant(root: string, path: string): string | undefined {
   return result;
 }
 
-/** Translate the stable `/workspace` API path to the real macOS host path. */
-export function seatbeltWorkspaceMapping(
+/**
+ * The host directory a Seatbelt execution starts in.
+ *
+ * Seatbelt performs no mounts, so there is no `/workspace` to chdir into: the
+ * cwd the API names has to be resolved against the real workspace root. A
+ * configured read-only parent is what the bubblewrap bind exposes as
+ * `/workspace`, so it is the root a logical cwd resolves against (#2071).
+ */
+export function seatbeltHostCwd(
   workspaceRoot: string,
   readOnlyWorkspaceRoot: string | undefined,
-  logicalCwd: string,
-): WorkspacePathMapping {
-  const logicalRoot = readOnlyWorkspaceRoot && descendant(readOnlyWorkspaceRoot, workspaceRoot) !== undefined
+  cwd: string,
+): string {
+  const root = readOnlyWorkspaceRoot && descendant(readOnlyWorkspaceRoot, workspaceRoot) !== undefined
     ? readOnlyWorkspaceRoot
     : workspaceRoot;
-  const relativeCwd = logicalCwd === "/workspace" ? "" : logicalCwd.slice("/workspace/".length);
-  const hostCwd = resolve(logicalRoot, relativeCwd);
-  return {
-    hostCwd,
-    logicalCwd,
-    toHostPath(logicalPath: string): string {
-      if (logicalPath === "/workspace") return logicalRoot;
-      if (logicalPath.startsWith("/workspace/")) return resolve(logicalRoot, logicalPath.slice(11));
-      return logicalPath;
-    },
-    toLogicalPath(hostPath: string): string {
-      const relativePath = descendant(logicalRoot, resolve(hostPath));
-      if (relativePath === undefined) return logicalCwd;
-      return relativePath ? `/workspace/${relativePath.split(sep).join("/")}` : "/workspace";
-    },
-  };
-}
-
-/**
- * Bash prelude that makes `pwd` report the stable `/workspace` path.
- *
- * Seatbelt cannot mount a workspace at `/workspace`, so the shell really runs in
- * the host directory. Commands that print or compare their cwd (`pwd -P`) would
- * otherwise disagree with the path the API and the agent were told about.
- */
-export function seatbeltPwdShim(hostRoot: string): string {
-  const root = `'${hostRoot.replaceAll("'", "'\\''")}'`;
-  return `pwd() { local __p; __p=$(builtin pwd "$@") || return; `
-    + `case "$__p" in ${root}) __p=/workspace;; ${root}/*) __p=/workspace\${__p#${root}};; esac; `
-    + `printf '%s\\n' "$__p"; }\n`;
+  if (cwd === "/workspace") return root;
+  // A cwd that already names a host path (the Runner reports those since #2071)
+  // is resolved as it is; `resolve` keeps an absolute path absolute.
+  if (cwd.startsWith("/workspace/")) return resolve(root, cwd.slice("/workspace/".length));
+  return resolve(root, cwd);
 }

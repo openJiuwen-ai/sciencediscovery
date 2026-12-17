@@ -79,6 +79,9 @@ literature verification is performed by this adapter.
 
 ## Run
 
+CI selects this case only in the release (L5) profile. Nightly/daily (L4)
+does not run it. Explicit local execution remains available below.
+
 Prepare the isolated Swarm stack as described in the repository's
 [Swarm guide](../../../jiuwen_swarm/README.md), and configure the generator with
 `E2E_LLM_MODEL_ID` or `E2E_LLM_BASE_URL`, `E2E_LLM_MODEL`, `E2E_LLM_TOKEN`.
@@ -96,8 +99,8 @@ E2E_RESEARCH=1 E2E_SWARM_TASK=1 npm --prefix .e2e run test:real -- science-resea
 `E2E_TEAM_EVALUATION=rubric` is the default; use `off` to disable paid judging.
 `TEAM_JUDGE_PYTHON` defaults to `python3` and needs only the standard library.
 `E2E_TEAM_EVAL_TIMEOUT_MS` defaults to 900,000 ms, separate from the existing
-`E2E_TEAM_RUN_TIMEOUT_MS` generation deadline. Daily CI sets that deadline to
-75 minutes; the test's local default remains 75 minutes. Biomni judging now defaults to
+`E2E_TEAM_RUN_TIMEOUT_MS` generation deadline. Release CI sets that deadline to
+90 minutes; the test's local default remains 90 minutes. Biomni judging now defaults to
 `rubric` (`E2E_BIOMNI_EVALUATION=off` disables it); DRB keeps its existing mode.
 Missing judge configuration is recorded as an evaluation error.
 

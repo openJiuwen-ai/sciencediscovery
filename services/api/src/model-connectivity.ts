@@ -15,7 +15,7 @@
 import { completeChatRequest, normalizeUsage, carriedRequestFields, rejectedRequestFields, ModelRequestError, streamModelTurn, isAnthropicEndpoint, type ModelEndpoint, type ModelTurn } from "@sciencediscovery/model";
 import { request, type Dispatcher } from "undici";
 import { Readable } from "node:stream";
-import { MODEL_API_VARIANTS, DEFAULT_MODEL_API_VARIANT, type ModelApiProtocol, type ModelCompatibilityOutcome, type ModelConnectivityTestCategory, type ModelConnectivityTestResult, type ModelProfile, type ResolvedProxy } from "@sciencediscovery/schema";
+import { lookupModelCatalog, MODEL_API_VARIANTS, DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS, MAX_MODEL_CONNECTIVITY_TIMEOUT_MS, type ModelApiProtocol, type ModelApiVariant, type ModelCompatibilityOutcome, type ModelConnectivityTestCategory, type ModelConnectivityTestResult, type ModelProfile, type ModelProviderPresetId, type ResolvedProxy } from "@sciencediscovery/schema";
 
 interface ModelConnectivityTestOptions {
   allowMissingToken?: boolean;
@@ -26,8 +26,9 @@ interface ModelConnectivityTestOptions {
   timeoutMs?: number;
   compatibility?: boolean;
 }
-export const DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS = 10_000;
-const MAX_MODEL_CONNECTIVITY_TIMEOUT_MS = 60_000;
+// The bounds live in the schema so the desktop clamps the field the same way;
+// re-exported here because this module has always been their import site.
+export { DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS, MAX_MODEL_CONNECTIVITY_TIMEOUT_MS };
 const MODEL_CONNECTIVITY_TIMEOUT_ENV = "SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS";
 
 export function modelConnectivityTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -36,6 +37,27 @@ export function modelConnectivityTimeoutMs(env: NodeJS.ProcessEnv = process.env)
   const configured = Number(raw);
   if (!Number.isFinite(configured)) return DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS;
   return Math.max(1, Math.min(MAX_MODEL_CONNECTIVITY_TIMEOUT_MS, Math.trunc(configured)));
+}
+
+/**
+ * The limit one probe runs under: an explicit request wins, then the saved
+ * profile, then the deployment environment, then the product default. A value
+ * that is not a finite number is ignored rather than treated as zero, so a
+ * malformed entry cannot turn a probe into an instant abort.
+ */
+export function resolveModelConnectivityTimeoutMs(input: {
+  requestMs?: unknown;
+  profileMs?: unknown;
+  env?: NodeJS.ProcessEnv;
+}): number {
+  return clampConnectivityTimeout(input.requestMs)
+    ?? clampConnectivityTimeout(input.profileMs)
+    ?? modelConnectivityTimeoutMs(input.env);
+}
+
+function clampConnectivityTimeout(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return Math.max(1, Math.min(MAX_MODEL_CONNECTIVITY_TIMEOUT_MS, Math.trunc(value)));
 }
 const PROTOCOLS: ModelApiProtocol[] = ["openai-chat-completions", "openai-responses", "anthropic-messages"];
 const SYSTEM = "This is a synthetic model compatibility check. Follow only these instructions.";
@@ -71,14 +93,47 @@ function failure(error: unknown, signal: AbortSignal): ModelCompatibilityOutcome
 }
 const unknown = (): ModelCompatibilityOutcome => ({ category: "invalid_response", ok: false, message: "Not measured; support is unknown" });
 
+/**
+ * The wire variant a draft probe must use for a model that is not saved yet.
+ *
+ * `materializeProviderModel` gives a saved profile the model catalog's declared
+ * variant when the provider's protocol supports it, not the provider/preset
+ * variant. The draft probe has to resolve it the same way, or a passing probe
+ * could describe a different request than the profile the 保存 shortcut then
+ * trusts it to have verified (for example `kimi-k3` on the Moonshot preset:
+ * the preset says `deepseek`, the catalog says `kimi-k3`).
+ */
+export function draftModelVariant(
+  apiProtocol: ModelApiProtocol,
+  providerVariant: ModelApiVariant,
+  model: string,
+  presetId?: ModelProviderPresetId,
+): ModelApiVariant {
+  const catalogVariant = lookupModelCatalog(model, presetId)?.apiVariant;
+  return catalogVariant && MODEL_API_VARIANTS[apiProtocol].includes(catalogVariant)
+    ? catalogVariant
+    : providerVariant;
+}
+
+/**
+ * The protocol and wire variant a probe for this profile uses.
+ *
+ * Exported because the route stores the tested destination next to the
+ * result: computing it a second time there is how a record ends up naming a
+ * protocol the probe never spoke (#1750).
+ */
+export function resolvedConnectivityEndpoint(profile: ModelProfile): { apiProtocol: ModelApiProtocol; apiVariant: ModelApiVariant } {
+  const apiProtocol = profile.apiProtocol ?? (isAnthropicEndpoint(profile.baseUrl) ? "anthropic-messages" : "openai-chat-completions");
+  return { apiProtocol, apiVariant: profile.apiVariant ?? DEFAULT_MODEL_API_VARIANT[apiProtocol] };
+}
+
 export async function testModelConnectivity(options: ModelConnectivityTestOptions): Promise<ModelConnectivityTestResult> {
   const started = Date.now();
   const wrap = (outcome: ModelCompatibilityOutcome): ModelConnectivityTestResult => ({ ...outcome, latencyMs: Date.now() - started, testedAt: new Date().toISOString() });
   if (!options.apiToken?.trim() && !options.allowMissingToken) return wrap({ category: "missing_token", ok: false, message: "Save an API key before testing" });
   let proxy: ResolvedProxy;
   try { proxy = options.resolveProxy(); } catch { return wrap({ category: "network", ok: false, message: "Could not resolve configured model proxy" }); }
-  const selected = options.profile.apiProtocol ?? (isAnthropicEndpoint(options.profile.baseUrl) ? "anthropic-messages" : "openai-chat-completions");
-  const variant = options.profile.apiVariant ?? DEFAULT_MODEL_API_VARIANT[selected];
+  const { apiProtocol: selected, apiVariant: variant } = resolvedConnectivityEndpoint(options.profile);
   if (!Object.hasOwn(MODEL_API_VARIANTS, selected) || !MODEL_API_VARIANTS[selected].includes(variant)) return wrap({ category: "invalid_response", ok: false, message: "The endpoint protocol or variant is not supported" });
   const timeout = Math.max(1, Math.min(MAX_MODEL_CONNECTIVITY_TIMEOUT_MS, options.timeoutMs ?? DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS));
   const protocols: NonNullable<ModelConnectivityTestResult["protocols"]> = [];

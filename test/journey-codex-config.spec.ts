@@ -5,7 +5,7 @@ import { test } from "./helpers/e2e.ts";
 import { scriptedModel, createProjectAndSession, openProjectSession, sendUserMessage, cleanupJourney } from "./helpers/journeys.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 
-test.describe("Codex specialist configuration", { tag: ["@fixture:standard", "@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("Codex specialist configuration", { tag: ["@fixture:standard", "@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
   for (const runtime of ["codex", "claude-code", "acp"] as const) {
   const title = runtime === "codex" ? "Connect Codex to continue" : `Connect Specialist runtime · ${runtime === "claude-code" ? "Claude Code" : "ACP"}`;
   const credentialLabel = runtime === "codex" ? "OpenAI API key" : "Runtime API key or token";

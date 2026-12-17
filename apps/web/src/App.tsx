@@ -126,7 +126,13 @@ import {
 } from "@sciencediscovery/schema";
 
 import { ApiClient, ApiRequestError, isAbortError, isLegacyUnavailableError } from "./api.js";
-import { ensureCreditsModel } from "./auth/credits-model.js";
+import { ensureCreditsModel, refreshCreditsSessionBeforeSend } from "./auth/credits-model.js";
+import {
+  isCreditsModel,
+  isGatewayCredentialRejected,
+  recoverRejectedCreditsCredential,
+  type CredentialRecoveryOutcome,
+} from "./auth/rejected-credential.js";
 import { sessionDisplayTitle } from "./session-title.js";
 import { replaceDefaultModelOverride } from "./default-model-override.js";
 import { settleLoads, startupLoads, systemSettingsLoads, workspaceCapabilitiesFromQuota } from "./settings-loads.js";
@@ -202,6 +208,7 @@ import {
 import { globalSettingsDraft, ScopedSettingsEditor } from "./ScopedSettingsEditor.js";
 import { PluginWebHost } from "./plugins/host.js";
 import { ResearchPackageDialogs, type ResearchPackageDialogTarget } from "./research-package/ResearchPackageActions.js";
+import { ResearchSnapshotComposer } from "./research-package/ResearchSnapshotComposer.js";
 import { ResearchPackageExportMonitor } from "./research-package/ResearchPackageExportTasks.js";
 import type { PluginComposition } from "./api/plugins.js";
 import { duplicateModelProfileId } from "./modelLabels.js";
@@ -210,7 +217,7 @@ import { SkillManager } from "./SkillManager.js";
 import { RunnerEnvironmentSettings } from "./RunnerEnvironmentSettings.js";
 import { OrchestrationPanel, SpecialistManager, SubagentCards } from "./Orchestration.js";
 import { SubagentConversation } from "./SubagentConversation.js";
-import { WakeNotice, type ActivityRecordTarget } from "./WakeNotice.js";
+import { ClientContinuationNotice, WakeNotice, type ActivityRecordTarget } from "./WakeNotice.js";
 import {
   QuotaSettingsEditor,
   RuntimeStatusPanel,
@@ -220,9 +227,9 @@ import {
 import { ProjectRemoteSettings, RemoteHostManager, RemoteJobsPanel, SessionRemoteSettings } from "./RemoteCompute.js";
 import { AgentActivityPanel, type ActivityFocus } from "./AgentActivityPanel.js";
 import { RunUsageInline, UsagePage, type UsageAnalyticsUiFilters } from "./UsagePage.js";
-import { LoginPage } from "./LoginPage.js";
+import { LoginPage, markSessionExpiredForLogin } from "./LoginPage.js";
 import { AccountApiError, fetchAccountMe, revokeAccountSession } from "./auth/account.js";
-import { clearSession, readSession, saveSession, sessionRefreshDelayMs, type UserSession } from "./auth/session.js";
+import { clearSession, readSession, saveSession, startSessionRefreshLoop, type UserSession } from "./auth/session.js";
 import { ensureFreshAccountSession } from "./auth/session-refresh.js";
 import { formatCompactTokenValue, usageInOutLabel } from "./usageFormat.js";
 import { ArtifactModal } from "./ScientificArtifacts.js";
@@ -1241,36 +1248,42 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
   // The access token is short-lived while refresh tokens last for weeks. Refresh
   // a little before expiry so in-flight model calls never observe an expired
   // bearer token, and refuse only when the server says the session itself ended.
+  // A suspended or background tab does not run that timer, so the first request
+  // after the machine wakes can carry a token that expired while it was idle:
+  // the wake signals below put the loop on its wake-up path (short account
+  // timeout, quick retries) instead of waiting for a timer that may not fire
+  // late on every platform.
   useEffect(() => {
     if (!accountSession) return;
-    let cancelled = false;
-    let timerId: number | undefined;
-
-    const schedule = (delay: number) => {
-      if (cancelled) return;
-      timerId = window.setTimeout(() => {
-        void ensureFreshAccountSession(accountSession).then((next) => {
-          if (!cancelled && next && next.accessToken !== accountSession.accessToken) {
-            setAccountSession(next);
-          }
-        }).catch((error: unknown) => {
-          if (!cancelled && error instanceof AccountApiError && error.denied) {
-            clearSession();
-            setAccountSession(undefined);
-            window.location.assign("/login");
-          }
-        }).finally(() => {
-          // On a network failure, back off briefly instead of retrying with a
-          // zero delay against an unavailable service.
-          schedule(Math.max(sessionRefreshDelayMs(accountSession), 30_000));
-        });
-      }, delay);
+    const loop = startSessionRefreshLoop({
+      session: accountSession,
+      ensureFresh: ensureFreshAccountSession,
+      onSession: setAccountSession,
+      onDenied: () => {
+        clearSession();
+        markSessionExpiredForLogin();
+        setAccountSession(undefined);
+        window.location.assign("/login");
+      },
+    });
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") loop.wake();
     };
-
-    schedule(sessionRefreshDelayMs(accountSession));
+    const onPageShow = (event: PageTransitionEvent) => {
+      // Restored from the back/forward cache (or a suspended page): the timer
+      // did not run, so renew before the first request.
+      if (event.persisted) loop.wake();
+    };
+    window.addEventListener("focus", loop.wake);
+    window.addEventListener("online", loop.wake);
+    window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      cancelled = true;
-      if (timerId !== undefined) window.clearTimeout(timerId);
+      window.removeEventListener("focus", loop.wake);
+      window.removeEventListener("online", loop.wake);
+      window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", onVisibility);
+      loop.stop();
     };
   }, [accountSession]);
   // `/evolve-design` runs for the active session, plus which one the panel shows. The
@@ -1491,6 +1504,19 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
   const sessionRunSnapshots = useRef(new Map<string, SessionRun[]>());
   const activeSessionIdRef = useRef<string | undefined>(undefined);
   const workspaceViewRef = useRef(workspaceView);
+  // Latest render values for callbacks that outlive the render that created
+  // them (run streams and recovery promises), so they read the session and
+  // model the reader is actually looking at.
+  const accountSessionRef = useRef(accountSession);
+  accountSessionRef.current = accountSession;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+  const modelProvidersRef = useRef(modelProviders);
+  modelProvidersRef.current = modelProviders;
   const latestSessionSummaries = useRef(new Map<string, VersionedSessionSummary>());
   const renameRevision = useRef(0);
   const renameSavesInFlight = useRef(new Set<string>());
@@ -2144,19 +2170,151 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
 
   // A signed-in account always has a model: the account's credit gateway is
   // registered on its behalf, so chat works without visiting the registry.
-  // One attempt per token — a failure stays visible as "configure a model"
-  // rather than retrying behind the user's back.
+  //
+  // A gateway 401 is the one failure that can be healed here: the account
+  // session still has a refresh token, and only the rejected token itself says
+  // whether the local clock can be trusted. One forced refresh and one retry
+  // are attempted per rejected token; if the retry still fails, the same
+  // visible failure stays instead of retrying behind the user's back.
   const creditsModelToken = useRef<string | undefined>(undefined);
+  /** Tokens whose one forced refresh has already been spent. */
+  const recoveredCreditsTokens = useRef<ReadonlySet<string>>(new Set());
+  /** One provider write/listing per token, shared by every recovery caller.
+   *  `outcome` keeps the write's own rejection for callers that need the error
+   *  (the startup sync's gateway-401 recovery), while `promise` stays boolean. */
+  const creditsSync = useRef<{
+    token: string;
+    promise: Promise<boolean>;
+    outcome: Promise<ModelProfile[] | undefined>;
+  } | undefined>(undefined);
+
+  /**
+   * Write the token into the credits provider and read the gateway's models.
+   *
+   * The provider write is what makes the retry go through the API with the new
+   * token; the listing is the request that failed. Resolves false when either
+   * step failed, so the caller keeps the original failure visible.
+   */
+  const syncCreditsModel = useCallback((session: UserSession, onError?: (reason: unknown) => void): Promise<boolean> => {
+    const token = session.accessToken;
+    if (creditsSync.current?.token === token) {
+      const existing = creditsSync.current;
+      // A caller that arrived while this write is in flight still needs its
+      // rejection; the promise alone only reports the boolean result.
+      if (onError) void existing.outcome.catch(onError);
+      return existing.promise;
+    }
+    // Provider writes run one at a time. Deduping by token alone would let a
+    // rotation start a second update while the first is still in flight, and
+    // the older request could finish last, leaving the provider with the token
+    // the run no longer holds.
+    const previous = creditsSync.current?.promise ?? Promise.resolve(false);
+    const outcome = previous
+      .catch(() => false)
+      .then(() => ensureCreditsModel(client, session));
+    const entry: { token: string; promise: Promise<boolean>; outcome: Promise<ModelProfile[] | undefined> } = {
+      token,
+      promise: Promise.resolve(false),
+      outcome,
+    };
+    const promise = outcome
+      .then((next) => {
+        creditsModelToken.current = token;
+        if (next) setModels(next);
+        return true;
+      })
+      .catch((reason: unknown) => {
+        // Leave the token unset so the next send or effect can try again.
+        if (creditsSync.current === entry) creditsSync.current = undefined;
+        onError?.(reason);
+        return false;
+      });
+    entry.promise = promise;
+    creditsSync.current = entry;
+    return promise;
+  }, [client]);
+
+  /**
+   * Turn a token the account gateway refused into a renewed session and a
+   * provider write.
+   *
+   * The shared session store matches the rejected token before refreshing, so
+   * two entry points that saw the same rejection produce one refresh rather
+   * than replaying a single-use refresh token twice. A refused refresh means
+   * only signing in again can recover, so the stored session is dropped and the
+   * sign-in page is offered.
+   */
+  const recoverRejectedCredential = useCallback(async (
+    rejectedAccessToken: string,
+  ): Promise<CredentialRecoveryOutcome> => {
+    const current = accountSessionRef.current;
+    if (!current) return "unavailable";
+    const before = current.refreshToken;
+    const result = await recoverRejectedCreditsCredential({
+      current,
+      rejectedAccessToken,
+      ensureFreshSession: ensureFreshAccountSession,
+      syncProvider: syncCreditsModel,
+    });
+    if (result.outcome === "denied") {
+      clearSession();
+      // The sign-in page is a full document load, so carry the reason there
+      // instead of relying on an in-memory toast the reload would discard.
+      markSessionExpiredForLogin();
+      setAccountSession(undefined);
+      window.location.assign("/login");
+    } else if (result.session && accountSessionRef.current?.refreshToken === before) {
+      if (result.outcome === "unavailable") {
+        // The recovery already spent its one retry on this renewed token: the
+        // provider write and gateway listing inside `syncProvider` failed. Mark
+        // it as attempted before storing the session, otherwise the sync effect
+        // re-runs on the new token and starts another forced refresh forever.
+        recoveredCreditsTokens.current = new Set([...recoveredCreditsTokens.current, result.session.accessToken]);
+        creditsModelToken.current = result.session.accessToken;
+      }
+      // A refresh that outlived a sign-out must not sign the user back in.
+      setAccountSession(result.session);
+    }
+    return result.outcome;
+  }, [syncCreditsModel]);
+
+  const reportCredentialRecovery = useCallback((outcome: CredentialRecoveryOutcome) => {
+    if (outcome === "refreshed") pushToast("info", t("account.sessionRefreshed"));
+    else if (outcome === "denied") pushToast("error", t("error.request"), t("account.sessionExpired"));
+  }, [pushToast, t]);
+
+  /** The 设置 › 模型 refresh entry point: the list is retried by
+   *  `ProviderModelSettings`, so a refresh success needs no toast of its own. */
+  const recoverRejectedCredentialForModels = useCallback(async (): Promise<CredentialRecoveryOutcome> => {
+    const rejectedAccessToken = accountSessionRef.current?.accessToken;
+    if (!rejectedAccessToken) return "unavailable";
+    const outcome = await recoverRejectedCredential(rejectedAccessToken);
+    if (outcome === "denied") reportCredentialRecovery(outcome);
+    return outcome;
+  }, [recoverRejectedCredential, reportCredentialRecovery]);
+
   useEffect(() => {
     if (!startupLoaded || !accountSession) return;
-    if (creditsModelToken.current === accountSession.accessToken) return;
-    creditsModelToken.current = accountSession.accessToken;
-    void ensureCreditsModel(client, accountSession)
-      .then((next) => {
-        if (next) setModels(next);
-      })
-      .catch(() => undefined);
-  }, [accountSession, client, startupLoaded]);
+    const rejectedToken = accountSession.accessToken;
+    if (creditsModelToken.current === rejectedToken) return;
+    let cancelled = false;
+    // Route this write through the same queue as every other provider write, so
+    // a session rotation cannot let an older update finish last and reinstall
+    // the previous token. The error is still surfaced for gateway-401 recovery.
+    void syncCreditsModel(accountSession, (reason) => {
+      if (cancelled || !isGatewayCredentialRejected(reason)) return;
+      if (recoveredCreditsTokens.current.has(rejectedToken)) return;
+      recoveredCreditsTokens.current = new Set([...recoveredCreditsTokens.current, rejectedToken]);
+      void recoverRejectedCredential(rejectedToken)
+        .then((outcome) => {
+          if (!cancelled) reportCredentialRecovery(outcome);
+        })
+        .catch(() => undefined);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountSession, recoverRejectedCredential, reportCredentialRecovery, startupLoaded, syncCreditsModel]);
 
   useEffect(() => {
     void client.searchWorkbench().then((response) => setWorkbenchIndex(response.results)).catch((reason: Error) => setError(reason));
@@ -3877,6 +4035,39 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
       .catch(() => undefined);
   }
 
+  /** The credits profile a Session's run used, when one is known. */
+  function creditsModelForSession(sessionId: string): ModelProfile | undefined {
+    const detail = sessionRef.current?.id === sessionId ? sessionRef.current : undefined;
+    const modelId = detail?.modelId ?? sessionsRef.current.find((item) => item.id === sessionId)?.modelId;
+    const model = modelId ? modelsRef.current.find((item) => item.id === modelId) : undefined;
+    return isCreditsModel(model, modelProvidersRef.current) ? model : undefined;
+  }
+
+  /** One forced refresh per rejected run token; the run itself is never replayed. */
+  const recoveredRunFailures = useRef<ReadonlySet<string>>(new Set());
+  /** Resolves the recovery outcome, or undefined when no recovery was attempted
+   *  (no session, no token, or this run token already spent its one attempt). */
+  function recoverRejectedRunFailure(
+    sessionId: string,
+    runId: string | undefined,
+  ): Promise<CredentialRecoveryOutcome | undefined> {
+    if (!creditsModelForSession(sessionId)) return Promise.resolve(undefined);
+    const rejectedAccessToken = accountSessionRef.current?.accessToken;
+    if (!rejectedAccessToken) return Promise.resolve(undefined);
+    const key = `${sessionId}:${runId ?? ""}:${rejectedAccessToken}`;
+    if (recoveredRunFailures.current.has(key)) return Promise.resolve(undefined);
+    recoveredRunFailures.current = new Set([...recoveredRunFailures.current, key]);
+    // The provider write inside the recovery is the retry: the run is not
+    // replayed, because that would spend another paid turn the reader has not
+    // asked for. They are told to send again instead.
+    return recoverRejectedCredential(rejectedAccessToken)
+      .then((outcome) => {
+        reportCredentialRecovery(outcome);
+        return outcome;
+      })
+      .catch(() => undefined);
+  }
+
   function applySessionRunEvent(
     sessionId: string,
     sessionTitle: string | undefined,
@@ -3917,11 +4108,34 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
         if (shouldApplySessionScopedUpdate(sessionId, activeSessionIdRef.current)) receiveConfigurationRequests(items);
       }).catch(() => undefined);
     }
+    const creditsRunRejected = streamEvent.type === "run.failed"
+      && streamEvent.errorCode === "unauthorized"
+      && creditsModelForSession(sessionId) !== undefined;
     const routing = routeRunStreamEvent(streamEvent, {
       isDisplayed: shouldApplySessionScopedUpdate(sessionId, activeSessionIdRef.current),
       sessionTitle,
     });
-    if (routing.toast) pushToast(routing.toast.tone, routing.toast.title, routing.toast.detail, routing.toast.technicalDetail, { runId, sessionId });
+    // A credits run rejected by the account gateway recovers its token. Only a
+    // recovery that actually refreshed may hide the original failure: an
+    // `unavailable` outcome (network/5xx refresh, failed provider write, no
+    // session) would otherwise end in silence. A `denied` outcome is already
+    // explained by `reportCredentialRecovery` (expired sign-in) and the /login
+    // redirect, so showing the API-key advice as well would be wrong. Surface
+    // the same notification the untouched path uses: the routing toast for a
+    // background Session, the localized run-failure toast for the displayed one.
+    if (routing.toast && !creditsRunRejected) pushToast(routing.toast.tone, routing.toast.title, routing.toast.detail, routing.toast.technicalDetail, { runId, sessionId });
+    if (creditsRunRejected) {
+      void recoverRejectedRunFailure(sessionId, runId).then((outcome) => {
+        if (outcome === "refreshed" || outcome === "denied") return;
+        if (routing.toast) {
+          pushToast(routing.toast.tone, routing.toast.title, routing.toast.detail, routing.toast.technicalDetail, { runId, sessionId });
+          return;
+        }
+        if (routing.updatesSessionView && streamEvent.type === "run.failed") {
+          pushToast("error", t("error.request"), formatRunFailure(streamEvent.errorCode), streamEvent.error, { runId, sessionId });
+        }
+      }).catch(() => undefined);
+    }
     if (shouldRefreshUsageForEvent(workspaceViewRef.current, streamEvent)) {
       void refreshUsageData().catch((reason: Error) => setError(reason));
     }
@@ -4024,7 +4238,7 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
       // Keep the original diagnostic in the connection chip's tooltip while
       // the notification leads with localized recovery guidance.
       setErrorState(streamEvent.error || message);
-      pushToast("error", t("error.request"), message, streamEvent.error, { runId, sessionId });
+      if (!creditsRunRejected) pushToast("error", t("error.request"), message, streamEvent.error, { runId, sessionId });
     }
   }
 
@@ -4188,6 +4402,31 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
       configurationPreflightPendingRef.current = false;
     }
     if (latestMessageRef.current.trim() !== requestedContent) return;
+    // A credits send must not start on a token that is already past expiry:
+    // the run would be guaranteed to die on its next model request. Refresh
+    // (bounded) and write the provider first; refuse only when the token is
+    // already expired and the refresh could not finish.
+    //
+    // The refresh can take seconds. Hold the same submission guard the preflight
+    // used, and re-check the composer after it: a message typed or sent during
+    // the wait must not be replaced by the content captured before it.
+    configurationPreflightPendingRef.current = true;
+    let credential: "ready" | "expired" | "not-credits";
+    try {
+      credential = await refreshCreditsSessionBeforeSend({
+        session: accountSessionRef.current,
+        isCredits: isCreditsModel(selectedModel, modelProviders),
+        ensureFreshSession: (current) => ensureFreshAccountSession(current),
+        syncProvider: (fresh) => syncCreditsModel(fresh),
+      });
+    } finally {
+      configurationPreflightPendingRef.current = false;
+    }
+    if (latestMessageRef.current.trim() !== requestedContent) return;
+    if (credential === "expired") {
+      setError(t("account.sessionExpired"));
+      return;
+    }
     const taskCommand = evolve ? withEvolveAlgorithm(requestedContent, evolve.algorithm) : requestedContent;
     const content = evolve?.direction ? appendEvolveDirection(taskCommand, evolve.direction) : taskCommand;
     const autoNameFirstMessage = session.title === UNTITLED_SESSION_TITLE
@@ -5562,6 +5801,11 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
                         />
                       ) : block.message.kind === "wake_notice" && block.message.runtimeNotice ? (
                         <WakeNotice agentLabel={wakeNoticeAgentLabel} notice={block.message.runtimeNotice} onOpenRecord={revealActivityRecord} />
+                      ) : block.message.kind === "auto_continue_notice" ? (
+                        // A client continuation is a user-role message the model
+                        // reads, but the reader did not write it. It gets the
+                        // system record's role and shape, not the researcher's.
+                        <ClientContinuationNotice content={block.message.content} />
                       ) : (
                         <article id={messageAnchorId(block.message.id)} tabIndex={-1} className={`message ${block.message.role}${block.message.kind === "review_notice" ? " review-notice" : block.message.kind === "timeout_notice" ? " timeout-notice" : ""}`}>
                           <div className="avatar">{block.message.role === "user" ? t("app.roleYou") : block.message.kind === "review_notice" ? <CheckIcon size={16} /> : <BrandIcon size={19} />}</div>
@@ -5716,14 +5960,7 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
                   <ComposerCommandChips commands={selectedComposerCommands} onRemove={removeComposerCommand} />
                   <ComposerReferenceChips references={composerReferences} onRemove={removeComposerReference} />
                   {pendingAnnotations.length ? <div className="annotation-chips">{pendingAnnotations.map((annotation) => <button key={annotation.id} onClick={() => setPendingAnnotations((current) => current.filter((item) => item.id !== annotation.id))} title={t("app.removeAnnotation", { name: annotation.artifactLogicalName, note: annotation.note })} type="button"><TargetIcon size={12} /> {annotation.artifactLogicalName}: {annotation.note} <CloseIcon size={12} /></button>)}</div> : null}
-                  {sessionEvidenceLocked ? <div className="research-snapshot-composer" aria-label={t("researchPackage.snapshotAria")}>
-                    <strong>{t("researchPackage.snapshotReadonly")}</strong>
-                    <ContinueResearchButton client={client} disabled={!session.researchSnapshot?.continuationAvailable || session.researchSnapshot.state !== "ready"} key={session.id} onCreated={openResearchContinuation} sessionId={session.id} />
-                    <p>{session.researchSnapshot?.state === "failed" ? t("researchPackage.snapshotFailed") : session.researchSnapshot?.state === "importing" ? t("researchPackage.snapshotImporting") : t("researchPackage.snapshotReady")}</p>
-                    {(session.researchSnapshot?.sessionIds.length ?? 0) > 1 ? <p>{t("researchPackage.snapshotRelated", { count: session.researchSnapshot?.sessionIds.length ?? 0 })}</p> : null}
-                    {session.researchSnapshot?.historyLimited ? <p>{t("researchPackage.snapshotHistoryLimited")}</p> : null}
-                    {session.researchSnapshot?.state === "ready" && !session.researchSnapshot.continuationAvailable ? <p>{t("researchPackage.snapshotNoContinuation")}</p> : null}
-                  </div> : <textarea ref={composerTextarea} disabled={sessionReadOnly} value={message} onChange={(event) => {
+                  {sessionEvidenceLocked ? <ResearchSnapshotComposer client={client} onCreated={openResearchContinuation} sessionId={session.id} snapshot={session.researchSnapshot} /> : <textarea ref={composerTextarea} disabled={sessionReadOnly} value={message} onChange={(event) => {
                     const value = event.target.value;
                     setMessage(value);
                     if (!value.startsWith("/evolve-design")) {
@@ -6245,13 +6482,14 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
                   onModelsChange={(items) => { setModels(items); void refreshModelState().catch(reportSystemSettingsError); }}
                   onNotice={(message, detail) => pushToast("success", message, detail)}
                   onProvidersChange={setModelProviders}
+                  onRejectedCredential={recoverRejectedCredentialForModels}
                   presets={modelProviderPresets}
                   providers={modelProviders}
                   proxySettings={proxySettings}
                   ref={providerSettingsRef}
                 />
               </> : null}
-              {systemSettingsGroup === "mcp" ? <McpServerSettings client={client} sources={mcpSources} sessionId={activeSessionId || undefined} sessionTitle={session?.title} onChanged={async () => {
+              {systemSettingsGroup === "mcp" ? <McpServerSettings client={client} sources={mcpSources} statuses={mcpReadiness.sourceStatuses} sessionId={activeSessionId || undefined} sessionTitle={session?.title} onChanged={async () => {
                 const [items] = await Promise.all([client.listConnectors(), mcpReadiness.refresh()]);
                 setConnectors(items);
               }} /> : null}

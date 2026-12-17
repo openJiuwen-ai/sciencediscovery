@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { planGroups, schedule, utWorkers, SWARM, UT_WORKERS } from '../scheduler.mjs';
+import { planGroups, schedule, utWorkers, stWorkers, SWARM, UT_WORKERS, ST_WORKERS } from '../scheduler.mjs';
 import { startSwarm, swarmVariables, withoutSwarm } from '../swarm.mjs';
 import { invokeWorker } from '../process.mjs';
 
@@ -28,6 +28,49 @@ test('one UT worker count, sized for the public runner, may be narrowed but neve
   for (const value of ['', '0', '-1', String(UT_WORKERS + 1), '14', '2.5', '04', 'auto']) {
     assert.throws(() => utWorkers(value), new RegExp(`CI_UT_WORKERS must be an integer from 1 to ${UT_WORKERS}`));
   }
+});
+
+test('one ST worker count, shared by both platforms, may be narrowed but never widened', () => {
+  // The same fixed default sizes ST, so x86 and arm64 gates schedule the same pool.
+  assert.equal(ST_WORKERS, 6);
+  assert.equal(stWorkers(), ST_WORKERS);
+  assert.equal(stWorkers(undefined), ST_WORKERS);
+  for (let value = 1; value <= ST_WORKERS; value++) assert.equal(stWorkers(String(value)), value);
+  for (const value of ['', '0', '-1', String(ST_WORKERS + 1), '14', '2.5', '04', 'auto']) {
+    assert.throws(() => stWorkers(value), new RegExp(`CI_ST_WORKERS must be an integer from 1 to ${ST_WORKERS}`));
+  }
+});
+
+test('a lane with several slots lets declaring groups overlap, each on a slot of its own', async () => {
+  const held = new Set(), slotsByIndex = [];
+  let active = 0, peak = 0;
+  const results = await schedule([SWARM, SWARM, SWARM, SWARM].map((resource, index) => ({ resource, run: async slot => {
+    assert.ok(!held.has(slot), 'two groups held one slot at once');
+    held.add(slot); slotsByIndex[index] = slot;
+    peak = Math.max(peak, ++active);
+    await delay(20);
+    --active; held.delete(slot);
+    return slot;
+  } })), { workers: ST_WORKERS, pools: { [SWARM]: 2 } });
+  assert.equal(peak, 2, 'the pool, not the worker count, bounds declaring work');
+  assert.deepEqual([...new Set(slotsByIndex)].sort(), [0, 1]);
+  assert.deepEqual(results.map(result => result.value), slotsByIndex);
+});
+
+test('deferring the JiuwenSwarm lane lets plain groups use the workers while instances start', async () => {
+  const started = [];
+  const results = await schedule([
+    { resource: SWARM, run: async slot => { started.push(`swarm:${slot}`); return slot; } },
+    { run: async () => { started.push('plain-1'); await delay(20); } },
+    { run: async () => { started.push('plain-2'); await delay(20); } },
+  ], { workers: 2, pools: { [SWARM]: 1 }, deferResources: true });
+  // Plain groups are dispatched first; the declaring group starts on a free
+  // worker once one is free, without waiting for both plain groups to finish.
+  assert.equal(started[0], 'plain-1');
+  assert.equal(started[1], 'plain-2');
+  assert.equal(started.length, 3);
+  assert.match(started[2], /^swarm:0$/);
+  assert.equal(results[0].status, 'fulfilled');
 });
 
 test('a test declares JiuwenSwarm; neither its directory nor its file does', () => {
@@ -77,6 +120,16 @@ test('undeclared groups overlap up to the worker count; declared ones never over
   assert.equal(swarmPeak, 1, 'two declaring groups held the one instance at once');
   assert.ok(overlapped, 'undeclared groups must keep running beside the declaring lane');
   assert.deepEqual(results.map(result => result.value), groups.map((_, index) => index));
+});
+
+test('SDK process cases stay within bounded serial workers without losing identities', () => {
+  const source = 'test/api/swarm-process.st.test.ts';
+  const cases = Array.from({ length: 19 }, (_, index) => entry(source, `sdk-${index}`, ['fixture:sdk', 'swarm:required']));
+  const groups = planGroups(cases);
+  assert.deepEqual(groups.map(group => group.entries.length), [8, 8, 3]);
+  assert.deepEqual(groups.flatMap(group => group.entries), cases);
+  assert.ok(groups.every(group => group.resource === SWARM));
+  assert.equal(new Set(groups.map(group => group.name)).size, groups.length);
 });
 
 test('bounded workers overlap while the declared lane and result order stay stable', async () => {

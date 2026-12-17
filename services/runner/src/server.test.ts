@@ -16,6 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { request as httpRequest, type Server } from "node:http";
@@ -50,7 +51,7 @@ import {
   EXECUTION_SIGNATURE_HEADER,
   EXECUTION_TIMESTAMP_HEADER,
 } from "./request-auth.js";
-import { createRunnerServer, loadRunnerConfig, startRunnerServer, type RunnerConfig } from "./server.js";
+import { createRunnerServer, loadRunnerConfig, startRunnerServer, stopRunnerServer, type RunnerConfig } from "./server.js";
 
 const protenixPipelineScriptsDir = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -73,17 +74,48 @@ test("managed execution keeps the stricter of the request and Runner execution l
   assert.throws(() => boundedExecutionTimeoutMs(1.5, 0), /non-negative integer/);
 });
 
-test("appendBounded treats remaining room 0 as empty, not unlimited", () => {
-  const exhausted = appendBounded("already-full", Buffer.from("more-stderr"), 10, 10);
-  assert.equal(exhausted.text, "");
+test("appendBounded treats remaining room 0 as exhausted, not unlimited", () => {
+  // The stream that already holds bytes keeps them: the budget running out is
+  // not a reason to erase an error the caller can still read.
+  const exhausted = appendBounded("already-full", "more-stderr", 10, 10);
+  assert.equal(exhausted.text, "already-full");
   assert.equal(exhausted.truncated, true);
 
-  const unlimited = appendBounded("keep", Buffer.from("-going"), 0, 0);
+  const unlimited = appendBounded("keep", "-going", 0, 0);
   assert.equal(unlimited.text, "keep-going");
   assert.equal(unlimited.truncated, false);
 
   assert.equal(truncateToBudget("drop-me", 0), "");
   assert.ok(Buffer.byteLength(truncateToBudget("abcdefghij", 8)) <= 8);
+});
+
+test("a starved stream says the budget was spent instead of coming back empty", () => {
+  // #2058: stdout filled maxOutputBytes, so `find`'s "Operation not permitted"
+  // arrived as stderr "" next to exitCode 1 — indistinguishable from a sandbox
+  // that never started.
+  const starved = appendBounded("", "find: /Users: Operation not permitted\n", 64, 64);
+  assert.equal(starved.truncated, true);
+  assert.notEqual(starved.text, "", "an empty stream hides why the command exited non-zero");
+  assert.match(starved.text, /output dropped: the stdout\+stderr budget was spent/);
+  assert.ok(Buffer.byteLength(starved.text) <= 64, "the notice stays inside the budget");
+
+  // A second chunk must not stack more notices onto the same stream.
+  const again = appendBounded(starved.text, "another line\n", 64, 64);
+  assert.equal(again.text, starved.text);
+});
+
+test("truncating stdout keeps complete UTF-8 characters on both ends within the byte budget", () => {
+  const text = "head:" + "科研".repeat(100) + ":tail";
+  for (const maxBytes of [115, 116, 117]) {
+    const clipped = truncateToBudget(text, maxBytes);
+    assert.ok(Buffer.byteLength(clipped) <= maxBytes);
+    assert.ok(!clipped.includes("\uFFFD"), clipped);
+    const [head, , tail] = clipped.split("\n");
+    assert.match(head!, /^head:[科研]+$/u);
+    assert.match(tail!, /^[科研]+:tail$/u);
+    assert.ok(text.startsWith(head!), clipped);
+    assert.ok(text.endsWith(tail!), clipped);
+  }
 });
 
 function epoch(): PermissionEpoch {
@@ -518,11 +550,11 @@ test("runner health remains available while Python base bootstraps in the backgr
   assert.deepEqual(store.list().map((environment) => environment.id), ["starter-python"]);
 });
 
-async function workspaceFixture(context: { after: (callback: () => Promise<void>) => void }) {
+async function workspaceFixture(context: { after: (callback: () => Promise<void>) => void }, beforeRemove?: () => Promise<void>) {
   const dataDir = resolve(process.cwd(), ".tmp", `runner-${Date.now()}-${process.pid}-${Math.random()}`);
   const workspaceRoot = resolve(dataDir, "projects", "project", "sessions", "session", "workspace");
   await mkdir(workspaceRoot, { recursive: true });
-  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  context.after(async () => { await beforeRemove?.(); await rm(dataDir, { force: true, recursive: true }); });
   return { dataDir, workspaceRoot };
 }
 
@@ -997,6 +1029,7 @@ test("remote wheel installation resolves the Runner workspace key instead of a c
   let proxyScopes = 0;
   const store = {
     list: () => [],
+    getEnvironment: () => undefined,
     withNetworkProxy<T>(proxy: Parameters<EnvironmentStore["withNetworkProxy"]>[0], action: () => T): T {
       assert.deepEqual(proxy, { mode: "direct" });
       proxyScopes++;
@@ -2076,10 +2109,10 @@ test("runner status reports an active execution and removes it after completion"
 });
 
 test("runner aborts a disconnected sandbox and removes cancelled queued work from status", async (context) => {
-  const fixture = await workspaceFixture(context);
-  const server = createRunnerServer({ ...config(fixture.dataDir), execTimeoutMs: 0 });
+  let server: ReturnType<typeof createRunnerServer>;
+  const fixture = await workspaceFixture(context, async () => { if (server) await stopRunnerServer(server); });
+  server = createRunnerServer({ ...config(fixture.dataDir), execTimeoutMs: 0 });
   await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-  context.after(() => new Promise<void>((resolveClose) => server.close(() => resolveClose())));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const status = async () => await (await fetch(`${origin}/status`, {
     headers: { authorization: "Bearer runner-test-token" },
@@ -2141,6 +2174,11 @@ test("runner aborts a disconnected sandbox and removes cancelled queued work fro
   runningController.abort();
   assert.equal(await running, "AbortError");
   await waitFor((current) => current.activeExecutions.length === 0);
+  await stopRunnerServer(server);
+  // Stop joins handlers and their final log writes, even after status is empty.
+  await rm(fixture.dataDir, { recursive: true, force: true });
+  await new Promise(done => setTimeout(done, 200));
+  await assert.rejects(stat(fixture.dataDir), { code: "ENOENT" });
 });
 
 for (const sharedWorkspace of [false, true]) test(sharedWorkspace
@@ -2405,4 +2443,259 @@ test("health keeps egress available for a deep data directory when the socket di
   assert.equal(dirname(gateways.socketPath("capability")), socketRoot);
   assert.ok(Buffer.byteLength(gateways.socketPath("capability")) <= MAX_UNIX_SOCKET_PATH_BYTES);
   assert.doesNotMatch(health.sandboxNetwork.unavailableReason ?? "", /Unix socket path limit/);
+});
+
+// --- External environments (#2252, PR1) ---------------------------------
+
+async function externalServerFixture(
+  context: { after: (callback: () => Promise<void>) => void },
+  options: { baseOutsidePrefix?: boolean } = {},
+) {
+  const { dataDir, workspaceRoot } = await workspaceFixture(context);
+  const prefix = resolve(dataDir, "external", "envs", "sci");
+  await mkdir(resolve(prefix, "bin"), { recursive: true });
+  const interpreter = resolve(prefix, "bin", "python");
+  // A normal venv keeps the stub inside the prefix; the base-outside variant
+  // has a link into a runtime tree the sandbox must mount too (#2252).
+  const base = resolve(dataDir, "external", "base-runtime");
+  const stub = options.baseOutsidePrefix ? resolve(base, "bin", "python3.12") : interpreter;
+  await mkdir(dirname(stub), { recursive: true });
+  await writeFile(stub, [
+    "#!/bin/sh",
+    "if [ \"$#\" -eq 2 ] && [ \"$1\" = \"-I\" ] && [ \"$2\" = \"-\" ]; then echo external-python-marker; exit 0; fi",
+    "case \"$*\" in",
+    "  *external-marker*) echo external-marker ;;",
+    "  *\"print('ok')\"*) echo ok ;;",
+    `  *) printf '%s\\n' '${JSON.stringify({
+      version: "3.12.4",
+      platform: "linux",
+      machine: "x86_64",
+      executable: interpreter,
+      packages: [{ name: "numpy", version: "1.26.0" }],
+    })}' ;;`,
+    "esac",
+    "",
+  ].join("\n"));
+  await chmod(stub, 0o755);
+  if (options.baseOutsidePrefix) await symlink(stub, interpreter);
+  await writeFile(resolve(prefix, "pyvenv.cfg"), options.baseOutsidePrefix ? `home = ${resolve(base, "bin")}\n` : "home = /usr/bin\n");
+  const store = new EnvironmentStore({
+    allowedChannels: ["conda-forge"],
+    bwrapPath: config(dataDir).bwrapPath,
+    enabled: true,
+    platform: "linux",
+    root: resolve(dataDir, "scientific-envs"),
+    runnerVersion: "test",
+  });
+  await store.initialize();
+  const server = createRunnerServer({ ...config(dataDir), scientificEnvsEnabled: true }, store);
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  context.after(() => new Promise<void>((done) => server.close(() => done())));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const headers = { authorization: "Bearer runner-test-token", "content-type": "application/json" };
+  return { dataDir, headers, interpreter, origin, prefix, store, workspaceRoot };
+}
+
+test("an external execution follows a venv link into its base runtime", async (context) => {
+  const fixture = await externalServerFixture(context, { baseOutsidePrefix: true });
+  const validation = await (await fetch(`${fixture.origin}/environments/validate-external`, {
+    body: JSON.stringify({ interpreterPath: fixture.prefix }),
+    headers: fixture.headers,
+    method: "POST",
+  })).json() as import("@sciencediscovery/schema").ExternalEnvironmentValidationResult;
+  assert.equal(validation.status, "valid", validation.error ?? "");
+
+  const createdResponse = await fetch(`${fixture.origin}/environments`, {
+    body: JSON.stringify({ interpreterPath: fixture.interpreter, kind: "external", language: "python", name: "sci" }),
+    headers: fixture.headers,
+    method: "POST",
+  });
+  const created = await createdResponse.json() as import("@sciencediscovery/schema").Environment;
+  assert.equal(createdResponse.status, 201);
+
+  const shell = await fetch(`${fixture.origin}/execute-shell`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "python -c 'print(\"external-marker\")'",
+    environmentId: created.id,
+    executionId: "external-base-shell",
+    permissionEpoch: { ...epoch(), environmentRevisionId: created.currentRevisionId },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const shellText = await shell.text();
+  assert.equal(shell.status, 200, shellText);
+  assert.match((JSON.parse(shellText) as ShellExecutionResult).stdout, /external-marker/);
+
+  const python = await fetch(`${fixture.origin}/execute`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "print('host-python-ran')",
+    environmentRevisionId: created.currentRevisionId,
+    executionId: "external-base-python",
+    permissionEpoch: { ...epoch(), environmentRevisionId: created.currentRevisionId },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const pythonText = await python.text();
+  assert.equal(python.status, 200, pythonText);
+  assert.match((JSON.parse(pythonText) as PythonExecutionResult).stdout, /external-python-marker/);
+});
+
+test("Runner attaches external environment codes to its error body", async (context) => {
+  const fixture = await externalServerFixture(context);
+  const create = async (name: string) => fetch(`${fixture.origin}/environments`, {
+    body: JSON.stringify({ interpreterPath: fixture.interpreter, kind: "external", language: "python", name }),
+    headers: fixture.headers,
+    method: "POST",
+  });
+  const createdResponse = await create("sci");
+  const created = await createdResponse.json() as import("@sciencediscovery/schema").Environment;
+  assert.equal(createdResponse.status, 201);
+
+  const unauthorized = await fetch(`${fixture.origin}/environments/${encodeURIComponent(created.id)}/install`, {
+    body: JSON.stringify({ manager: "pip", packages: ["numpy"] }),
+    headers: fixture.headers,
+    method: "POST",
+  });
+  assert.equal(unauthorized.status, 400);
+  assert.equal((await unauthorized.json() as { code?: string }).code, "ENVIRONMENT_NOT_AUTHORIZED");
+
+  const duplicate = await create("sci-copy");
+  assert.equal(duplicate.status, 400);
+  assert.equal((await duplicate.json() as { code?: string }).code, "ENVIRONMENT_ALREADY_REGISTERED");
+});
+
+
+test("Runner exposes, validates and executes an external environment without a managed starter", async (context) => {
+  const fixture = await externalServerFixture(context);
+  const health = await (await fetch(`${fixture.origin}/health`, {
+    headers: { authorization: "Bearer runner-test-token" },
+  })).json() as RunnerHealth;
+  assert.equal(health.scientificEnvs.external?.supported, true);
+  assert.equal(health.scientificEnvs.available, false, "managed setup has not run");
+
+  const validation = await (await fetch(`${fixture.origin}/environments/validate-external`, {
+    body: JSON.stringify({ interpreterPath: fixture.prefix }),
+    headers: fixture.headers,
+    method: "POST",
+  })).json() as import("@sciencediscovery/schema").ExternalEnvironmentValidationResult;
+  assert.equal(validation.status, "valid");
+  assert.equal(validation.interpreterPath, fixture.interpreter);
+
+  const createdResponse = await fetch(`${fixture.origin}/environments`, {
+    body: JSON.stringify({ interpreterPath: fixture.interpreter, kind: "external", language: "python", name: "sci" }),
+    headers: fixture.headers,
+    method: "POST",
+  });
+  const createdText = await createdResponse.text();
+  assert.equal(createdResponse.status, 201, createdText);
+  const created = JSON.parse(createdText) as import("@sciencediscovery/schema").Environment;
+  assert.equal(created.kind, "external");
+  assert.equal(created.external?.interpreterPath, fixture.interpreter);
+
+  const listed = await (await fetch(`${fixture.origin}/environments`, {
+    headers: { authorization: "Bearer runner-test-token" },
+  })).json() as import("@sciencediscovery/schema").Environment[];
+  assert.deepEqual(listed.map((environment) => environment.id), [created.id]);
+
+  const revisions = await (await fetch(`${fixture.origin}/environment-revisions`, {
+    headers: { authorization: "Bearer runner-test-token" },
+  })).json() as import("@sciencediscovery/schema").EnvironmentRevision[];
+  const externalRevision = revisions.find((revision) => revision.id === created.currentRevisionId);
+  assert.equal(externalRevision?.provisioner, "external");
+  assert.equal(externalRevision?.environmentId, created.id);
+
+  const snapshotResponse = await fetch(
+    `${fixture.origin}/environment-revisions/${encodeURIComponent(created.currentRevisionId)}/snapshot`,
+    { headers: { authorization: "Bearer runner-test-token" } },
+  );
+  assert.equal(snapshotResponse.status, 200);
+  const snapshot = JSON.parse(await snapshotResponse.text()) as { interpreterPath?: string; pythonVersion?: string };
+  assert.equal(snapshot.interpreterPath, fixture.interpreter);
+  assert.equal(snapshot.pythonVersion, "3.12.4");
+
+  const executionResponse = await fetch(`${fixture.origin}/execute-shell`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "python -c 'print(\"external-marker\")'",
+    environmentId: created.id,
+    executionId: "external-execution",
+    permissionEpoch: { ...epoch(), environmentRevisionId: created.currentRevisionId },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const executionText = await executionResponse.text();
+  assert.equal(executionResponse.status, 200, executionText);
+  const execution = JSON.parse(executionText) as ShellExecutionResult;
+  assert.equal(execution.exitCode, 0);
+  assert.match(execution.stdout, /external-marker/);
+  assert.equal(execution.environmentRevisionId, created.currentRevisionId);
+  assert.match(execution.environmentVariables.PATH ?? "", /^\/opt\/science-env\/bin/);
+
+  const pythonResponse = await fetch(`${fixture.origin}/execute`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "print('host-python-ran')",
+    environmentRevisionId: created.currentRevisionId,
+    executionId: "external-python-execution",
+    permissionEpoch: { ...epoch(), environmentRevisionId: created.currentRevisionId },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const pythonText = await pythonResponse.text();
+  assert.equal(pythonResponse.status, 200, pythonText);
+  const pythonExecution = JSON.parse(pythonText) as PythonExecutionResult;
+  assert.equal(pythonExecution.exitCode, 0);
+  // The stub prints this only when it is the executable the sandbox launched;
+  // a host-Python fallback would execute the request code instead.
+  assert.match(pythonExecution.stdout, /external-python-marker/);
+  assert.doesNotMatch(pythonExecution.stdout, /host-python-ran/);
+  assert.equal(pythonExecution.environmentRevisionId, created.currentRevisionId);
+  assert.match(pythonExecution.environmentVariables.PATH ?? "", /^\/opt\/science-env\/bin/);
+
+  const unknownResponse = await fetch(`${fixture.origin}/execute`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "print('must-not-run')",
+    environmentRevisionId: "rev-unknown",
+    executionId: "external-python-unknown",
+    permissionEpoch: { ...epoch(), environmentRevisionId: "rev-unknown" },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const unknownText = await unknownResponse.text();
+  assert.equal(unknownResponse.status, 400, unknownText);
+  assert.match(unknownText, /unavailable because managed environments are not ready/);
+
+  const deleted = await fetch(`${fixture.origin}/environments/${encodeURIComponent(created.id)}`, {
+    headers: { authorization: "Bearer runner-test-token" },
+    method: "DELETE",
+  });
+  assert.equal(deleted.status, 200);
+  assert.equal(fixture.store.isExternalEnvironment(created.id), false);
+  assert.equal((await stat(fixture.interpreter)).isFile(), true, "the user's interpreter is untouched");
+});
+
+test("an external venv symlinked to a host interpreter runs /execute with the mask excepted", async (context) => {
+  const hostPython = existsSync("/usr/bin/python3") ? "/usr/bin/python3" : pythonForTest();
+  if (!hostPython) {
+    assert.fail("Python interpreter unavailable");
+    return;
+  }
+  const fixture = await externalServerFixture(context);
+  const prefix = resolve(fixture.dataDir, "external", "real-venv");
+  await mkdir(resolve(prefix, "bin"), { recursive: true });
+  await symlink(hostPython, resolve(prefix, "bin", "python"));
+  await writeFile(resolve(prefix, "pyvenv.cfg"), `home = ${dirname(hostPython)}\n`);
+
+  // Validation itself must survive the mask: a default `python -m venv` links
+  // bin/python into /usr/bin, and masking that target would reject a usable venv.
+  const environment = await fixture.store.createExternal({ interpreterPath: prefix, name: "real-venv" });
+  assert.ok((environment.external?.pythonVersion.length ?? 0) > 0);
+
+  const response = await fetch(`${fixture.origin}/execute`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "import sys; print('venv-prefix:' + sys.prefix)",
+    environmentRevisionId: environment.currentRevisionId,
+    executionId: "external-real-venv",
+    permissionEpoch: { ...epoch(), environmentRevisionId: environment.currentRevisionId },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  const result = JSON.parse(text) as PythonExecutionResult;
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.match(result.stdout, /venv-prefix:\/opt\/science-env/);
+  assert.equal(result.environmentRevisionId, environment.currentRevisionId);
 });

@@ -27,7 +27,17 @@ import { apiBaseUrl, requireApiToken } from "./e2e-auth.js";
  * discovery still works without a live stack.
  */
 export default async function globalSetup(): Promise<void> {
-  requireApiToken();
+  const token = requireApiToken();
+  delete process.env.SCIENCE_TAG_OBSERVED_BACKEND;
+  if (process.env.CI_E2E_BACKEND === "hyperbot") {
+    const response = await fetch(new URL("/api/health", apiBaseUrl()), {
+      headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8_000), redirect: "error",
+    });
+    if (!response.ok || (await response.json()).agentExecutor !== "hyperbot") {
+      throw new Error("BLOCKED: the authenticated ScienceDiscovery API did not report the Hyperbot executor");
+    }
+    process.env.SCIENCE_TAG_OBSERVED_BACKEND = "hyperbot";
+  }
   // Surfaced so a report can record which service the run authenticated against.
   process.stdout.write(`ScienceDiscovery E2E target: ${apiBaseUrl()}\n`);
 }

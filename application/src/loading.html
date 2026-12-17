@@ -189,33 +189,37 @@
     }
     setInterval(renderProgress, 1000);
 
+    function renderStage(s) {
+      const failed = s.stage === "error";
+      stage.textContent = s.text;
+      boot.classList.toggle("is-error", failed);
+      ring.classList.toggle("stopped", failed);
+      actions.hidden = !failed;
+      if (failed) {
+        retry.disabled = false;
+        retry.textContent = "重试";
+        // The open-logs button comes through the wizard bridge; hide the
+        // button rather than the whole row when it is unavailable.
+        openLogs.hidden = !window.sdShell?.wizard?.openLogs;
+      }
+      const stepKey = s.current + "/" + s.total;
+      const sec = s.estimateSec || 0;
+      if (s.total > 0 && s.current > 0) {
+        bar.style.width = `${Math.min(96, (s.current / s.total) * 100).toFixed(1)}%`;
+      }
+      if (sec > 0 && (stepKey !== lastStepKey || estimateDeadline <= Date.now())) {
+        estimateDeadline = Date.now() + sec * 1000;
+      } else if (sec <= 0) {
+        estimateDeadline = 0;
+      }
+      lastStepKey = stepKey;
+      renderProgress();
+    }
+    if (new URLSearchParams(location.search).get("uiUnavailable") === "1") {
+      renderStage({ stage: "error", text: "界面服务未能就绪。可点击「重试」重新连接；若持续失败请查看日志。", current: 0, total: 0, estimateSec: 0 });
+    }
     if (window.sdShell && window.sdShell.onLoadingStage) {
-      window.sdShell.onLoadingStage((s) => {
-        const failed = s.stage === "error";
-        stage.textContent = s.text;
-        boot.classList.toggle("is-error", failed);
-        ring.classList.toggle("stopped", failed);
-        actions.hidden = !failed;
-        if (failed) {
-          retry.disabled = false;
-          retry.textContent = "重试";
-          // The open-logs button comes through the wizard bridge; hide the
-          // button rather than the whole row when it is unavailable.
-          openLogs.hidden = !(window.sdShell.wizard && window.sdShell.wizard.openLogs);
-        }
-        const stepKey = s.current + "/" + s.total;
-        const sec = s.estimateSec || 0;
-        if (s.total > 0 && s.current > 0) {
-          bar.style.width = `${Math.min(96, (s.current / s.total) * 100).toFixed(1)}%`;
-        }
-        if (sec > 0 && (stepKey !== lastStepKey || estimateDeadline <= Date.now())) {
-          estimateDeadline = Date.now() + sec * 1000;
-        } else if (sec <= 0) {
-          estimateDeadline = 0;
-        }
-        lastStepKey = stepKey;
-        renderProgress();
-      });
+      window.sdShell.onLoadingStage(renderStage);
     }
     if (window.sdShell && window.sdShell.retryBackend) {
       retry.addEventListener("click", () => {

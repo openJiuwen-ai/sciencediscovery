@@ -1,0 +1,10 @@
+{
+  "originalWorkload": {
+    "state": "completed",
+    "outcome": "command-failed",
+    "exitCode": 7
+  },
+  "rejectedBeforeLaunch": {
+    "state": "failed"
+  }
+}

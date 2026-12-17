@@ -349,7 +349,7 @@ def run_probe(spec: RunSpec) -> Dict[str, Any]:
         return {"baseline": baseline, "flat": flat, "label": damage_label, "worsened": worsened}
 
     if mode == "llm_judge":
-        from .judge_domain import grader, judge_domain
+        from .judge_domain import GRADING_CONCURRENCY, grader, judge_domain
 
         domain = judge_domain(
             scorecard=spec.scorecard,
@@ -359,6 +359,7 @@ def run_probe(spec: RunSpec) -> Dict[str, Any]:
                 spec.rubric, _scale_of(spec), spec.source_material,
             ),
             baseline_text=spec.baseline_code,
+            concurrency=GRADING_CONCURRENCY,
         )
         shards = tuple(range(_gate_count(spec)))
         damaged, label = _EMPTY_WORDS, "content replaced with empty phrases"
@@ -395,10 +396,12 @@ def run_probe(spec: RunSpec) -> Dict[str, Any]:
                 "the scoring is unstable on its own terms: the same starting point was "
                 f"graded several times and the scores spread wider than the threshold ({why}). "
                 "The search ranks candidates by comparing scores, and it cannot rank "
-                "anything when the noise is larger than the differences. Two ways out: "
-                "make the rubric more mechanical (things that can be counted, rather "
-                "than \"is it clear\", which is a matter of opinion), or raise the number "
-                "of held-out gradings so the median settles."
+                "anything when the noise is larger than the differences. "
+                "The proposal tool fixes dispersion=stddev with a 0.2 threshold and "
+                "samplesPerCandidate=1, so more gradings do not tighten the check: "
+                "inspect the individual grades in the message and make the rubric's "
+                "anchors more mechanical (explicit counts, observable criteria, or a "
+                "coarser scaleMax), then probe again."
             )
         # The starting point really failing is a different and worse problem:
         # every score in the search is expressed relative to it. Named, because
@@ -463,7 +466,10 @@ def _probe_gated(spec: RunSpec) -> Dict[str, Any]:
         raise ProbeError(str(error)) from error
 
     groups = tuple(_gate_groups(spec))
-    baseline, raw, why = _measure(domain.evaluate, original, groups)
+    try:
+        baseline, raw, why = _measure(domain.evaluate, original, groups)
+    except TestGateError as error:
+        raise ProbeError(str(error)) from error
     if baseline is None:
         raise ProbeError(
             "the project's current implementation does not even get the tests to run, "
@@ -471,7 +477,10 @@ def _probe_gated(spec: RunSpec) -> Dict[str, Any]:
             + (f"The suite reported: {why}" if why.strip() else "The suite gave no reason.")
         )
     reference.update(raw)
-    worsened = _score(domain.evaluate, _hollow_out(original), groups)
+    try:
+        worsened = _score(domain.evaluate, _hollow_out(original), groups)
+    except TestGateError as error:
+        raise ProbeError(str(error)) from error
 
     flat = worsened is not None and abs(baseline - worsened) <= TOLERANCE
     _refuse_saturated(spec, baseline, worsened)

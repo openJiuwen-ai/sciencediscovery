@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
@@ -26,6 +26,8 @@ import type { TestContext } from "node:test";
 import type { CancelRunResult, ModelProfile, Project, RunnerHealth, Session, SessionDetail, SessionRun, SessionRunEvent, SessionUsageSummary } from "@sciencediscovery/schema";
 
 import { DEFAULT_WAIT_TIMEOUT_MS, waitUntil } from "../../../test/helpers/wait-until.js";
+import { watchDataDirQuiet } from "./testing/data-dir-quiet.js";
+import { AgentVersionRecorder } from "./native-agent/versioning.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 import { closeApiServer, createApiServer, type ServerConfig } from "./server.js";
 
@@ -371,30 +373,41 @@ function startMultiTurnUsageGateway(context: TestContext): Promise<{ origin: str
   });
 }
 
-/** Delegates one task on the first turn, then answers. */
+/** Discovers task when deferred, delegates once, then answers. */
 function startDelegatedUsageGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
   let runCount = 0;
-  const server = createHttpServer((request, response) => {
+  const server = createHttpServer(async (request, response) => {
     if (request.url === "/chat/completions" && request.method === "POST") {
       runCount += 1;
-      const turn = runCount;
-      request.resume();
-      request.on("end", () => {
-        response.writeHead(200, { "content-type": "text/event-stream" });
-        if (turn === 1) {
-          writeSseEvent(response, {
-            choices: [{ delta: { tool_calls: [{ index: 0, id: "call-task", type: "function", function: { name: "task", arguments: JSON.stringify({ description: "Check the workspace", prompt: "Reply with the word done and nothing else." }) } }] } }],
-          });
-          writeSseEvent(response, { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } });
-          writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
-        } else {
-          writeSseEvent(response, { choices: [{ delta: { content: "Done" } }] });
-          writeSseEvent(response, { choices: [], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } });
-          writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
-        }
-        response.write("data: [DONE]\n\n");
-        response.end();
-      });
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        messages?: Array<{ role?: string; content?: string; tool_call_id?: string }>;
+        tools?: Array<{ function?: { name?: string } }>;
+      };
+      const isChild = body.messages?.some(message => message.role === "system"
+        && message.content?.includes("Applied subagent preset general-purpose"));
+      const hasTaskResult = body.messages?.some(message => message.role === "tool" && message.tool_call_id === "call-task");
+      const discover = !isChild && !hasTaskResult && !body.tools?.some(tool => tool.function?.name === "task");
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (discover) {
+        writeSseEvent(response, { choices: [{ delta: { tool_calls: [{ index: 0, id: "call-discover-task", type: "function",
+          function: { name: "tool_search", arguments: JSON.stringify({ query: "select:task" }) } }] } }] });
+        writeSseEvent(response, { choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      } else if (!isChild && !hasTaskResult) {
+        writeSseEvent(response, {
+          choices: [{ delta: { tool_calls: [{ index: 0, id: "call-task", type: "function", function: { name: "task", arguments: JSON.stringify({ description: "Check the workspace", prompt: "Reply with the word done and nothing else." }) } }] } }],
+        });
+        writeSseEvent(response, { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      } else {
+        writeSseEvent(response, { choices: [{ delta: { content: "Done" } }] });
+        writeSseEvent(response, { choices: [], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+      }
+      response.write("data: [DONE]\n\n");
+      response.end();
       return;
     }
     response.writeHead(404).end();
@@ -432,6 +445,7 @@ function startStubRunner(context: TestContext): Promise<string> {
 }
 
 interface TestApi {
+  close: () => Promise<void>;
   dataDir: string;
   gatewayRunCount: () => number;
   modelId: string;
@@ -448,9 +462,13 @@ async function startApi(
   await mkdir(dataDir, { recursive: true });
   let server: ReturnType<typeof createApiServer> | undefined;
   context.after(async () => {
-    // Stop background exports before deleting the directory they write to.
-    if (server) await closeApiServer(server);
-    await rm(dataDir, { force: true, recursive: true });
+    const quiet = watchDataDirQuiet(dataDir);
+    try {
+      if (server) await closeApiServer(server);
+      quiet.markQuiet();
+      await quiet.assertQuiet(500);
+    } finally { quiet.stop(); }
+    await rm(dataDir, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 });
   });
   const [runnerUrl, gateway] = await Promise.all([startStubRunner(context), startGateway(context)]);
   server = createApiServer(testConfig(dataDir, runnerUrl), { mcpTransport: offlineMcpTransport });
@@ -476,6 +494,7 @@ async function startApi(
   });
   assert.equal(projectResponse.status, 201);
   return {
+    close: async () => { if (server) await closeApiServer(server); },
     dataDir,
     gatewayRunCount: gateway.runCount,
     modelId: (await modelResponse.json() as ModelProfile).id,
@@ -856,7 +875,8 @@ test("a delegated child writes exactly one delegation-track usage row", { tags: 
 
     // Delegated spend belongs to the same run but a different invocation, so the
     // child's 5/2/7 is one `delegation-track` row of its own (#1109). The parent
-    // row keeps the parent's two turns (7/3/10 + 5/2/7).
+    // row keeps the parent's turns (7/3/10 + 5/2/7). `task` is eager now, so
+    // JiuwenSwarm no longer pays a discovery turn first.
     const usage = await getUsage(api, sessionId);
     const delegated = usage.invocations.filter((invocation) => invocation.invocationKind === "delegation-track");
     assert.equal(delegated.length, 1);
@@ -867,6 +887,7 @@ test("a delegated child writes exactly one delegation-track usage row", { tags: 
     assert.equal(parent?.totalTokens, 17);
     assert.equal(parent?.turnsRecorded, 2);
     assert.equal(usage.totals.invocationCount, 2);
+    assert.equal(usage.totals.totalTokens, 24);
   } finally {
     const current = (await listRuns(api, sessionId)).find((candidate) => candidate.id === run.id);
     if (current && ["queued", "running", "blocked"].includes(current.status)) {
@@ -911,7 +932,7 @@ test("stopping a stuck run ends the stream as cancelled and frees the Session", 
 
   const cancelBeforeRun = await cancelRun(api, sessionId);
   assert.equal(cancelBeforeRun.status, 200, "Stop closes automatic wakeups even without a foreground run");
-  assert.deepEqual(await cancelBeforeRun.json(), { cancelled: true, sessionId });
+  assert.deepEqual(await cancelBeforeRun.json(), { cancelled: false, sessionId });
   assert.equal(wakeStopped(api, sessionId), true);
 
   const run = await startRun(api, sessionId, "Analyze the dataset");
@@ -922,7 +943,10 @@ test("stopping a stuck run ends the stream as cancelled and frees the Session", 
 
   const queued = await startRun(api, sessionId, "Second run while the first is stuck");
   assert.equal(queued.status, 200, "a second prompt queues behind the active run");
+  const queuedRunId = queued.headers.get("x-sciencediscovery-run-id");
+  assert.ok(queuedRunId);
   const queuedStream = readUntilTerminal(queued);
+  await waitForRunStatus(api, sessionId, queuedRunId, "queued");
 
   const cancel = await cancelRun(api, sessionId);
   assert.equal(cancel.status, 200);
@@ -937,11 +961,17 @@ test("stopping a stuck run ends the stream as cancelled and frees the Session", 
   assert.ok(types.includes("run.cancelled"), `expected a cancel terminal event, saw ${types.join(",")}`);
   assert.ok(!types.includes("run.failed"), "a user stop is not reported as a run failure");
 
-  await waitForGatewayTurn(api, 1);
+  // The Session is free once its queued run is promoted. Observe that run's
+  // state directly instead of counting requests made while Swarm starts it.
+  await waitForRunStatus(api, sessionId, queuedRunId, "running", true);
   const queuedCancel = await cancelRun(api, sessionId);
   assert.equal(queuedCancel.status, 200, "the queued follow-up becomes the current run and can be stopped");
+  assert.deepEqual(await queuedCancel.json(), { cancelled: true, runId: queuedRunId, sessionId });
   assert.ok((await queuedStream).includes("run.cancelled"));
-  assert.equal((await cancelRun(api, sessionId)).status, 200, "a repeated Stop after the queue drains is a safe no-op");
+  await waitForRunStatus(api, sessionId, queuedRunId, "cancelled", true);
+  const cancelAfterRun = await cancelRun(api, sessionId);
+  assert.equal(cancelAfterRun.status, 200, "a repeated Stop after the queue drains is a safe no-op");
+  assert.deepEqual(await cancelAfterRun.json(), { cancelled: false, sessionId });
 });
 
 test("a cancelled run reports the workspace files it left behind", { tags: ["swarm:required"] }, async (context) => {
@@ -1222,4 +1252,55 @@ test("run child stream endpoint serves empty streams and rejects invalid ids", {
 
   assert.equal((await cancelRunById(api, sessionId, blocked.id)).status, 202);
   await waitForRunStatus(api, sessionId, blocked.id, "cancelled", true);
+});
+
+
+test("API close joins cancelled-run trajectory writes before releasing its directory", { tags: ["swarm:required"], timeout: 90_000 }, async context => {
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const recordingStarted = new Promise<void>(resolve => { entered = resolve; });
+  const original = AgentVersionRecorder.prototype.flushEvents;
+  let holdFinish = false;
+  let marker = "";
+  let api: TestApi | undefined;
+  AgentVersionRecorder.prototype.flushEvents = async function () {
+    if (!holdFinish) return original.call(this);
+    holdFinish = false;
+    entered();
+    await gate;
+    await original.call(this);
+    await writeFile(marker, "recording finished");
+  };
+  try {
+    api = await startApi(context, "cancelled-recording-shutdown");
+    marker = resolve(api.dataDir, "recording-finished.txt");
+    const sessionId = await createSession(api, "Owned recording shutdown");
+    const run = await startRun(api, sessionId, "Analyze the dataset");
+    const streamed = readUntilTerminal(run);
+    await waitForGatewayTurn(api, 1);
+    holdFinish = true;
+    assert.equal((await cancelRun(api, sessionId)).status, 200);
+    assert.ok((await streamed).includes("run.cancelled"), "Stop stays responsive while recording is still in flight");
+    await recordingStarted;
+    let closed = false;
+    const closing = api.close().then(() => { closed = true; });
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(closed, false, "close must join the actual recording work, not just its cancelled waiter");
+    release();
+    await closing;
+    assert.equal(await readFile(marker, "utf8"), "recording finished", "the write is completed, not discarded");
+    // No cleanup retries or grace sleep: close has transferred ownership back.
+    await rm(api.dataDir, { force: true, recursive: true });
+    const quiet = watchDataDirQuiet(api.dataDir);
+    try {
+      quiet.markQuiet();
+      await quiet.assertQuiet(200);
+      await assert.rejects(stat(api.dataDir), { code: "ENOENT" }, "closed work must not recreate the directory");
+    } finally { quiet.stop(); }
+  } finally {
+    release();
+    AgentVersionRecorder.prototype.flushEvents = original;
+    await api?.close();
+  }
 });

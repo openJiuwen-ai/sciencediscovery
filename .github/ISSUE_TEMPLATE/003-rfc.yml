@@ -1,0 +1,29 @@
+name: 📝 RFC / Design Proposal
+description: Propose an architecture, workflow, or cross-cutting design change for community review
+title: "[RFC]: "
+labels: ["rfc"]
+body:
+  - type: textarea
+    id: background
+    attributes:
+      label: Background & Problem Statement
+      description: Explain what problem exists today and why it needs a shared decision.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal & Options Considered
+      description: Outline candidate directions, trade-offs, and what is explicitly out of scope.
+    validations:
+      required: true
+  - type: textarea
+    id: open_questions
+    attributes:
+      label: Open Questions
+      description: List decisions that require maintainer or community consensus before implementation.
+  - type: textarea
+    id: rollout
+    attributes:
+      label: Rollout & Migration Plan
+      description: Describe phased rollout, backward-compatibility constraints, and expected outputs.

@@ -31,6 +31,26 @@ const STATE_KEYS: Record<NonNullable<RuntimeNoticeRecord["state"]>, MessageKey> 
   unknown: "chat.wakeNoticeState.unknown",
 };
 
+/** A turn the client sent to carry an unattended evolve design forward, from an
+ *  automatic checkpoint card or from a turn that ended with nothing to press.
+ *  The model input is the same sentence, but nobody typed it: drawing it with
+ *  the researcher's role would put those words in their mouth. It is the same
+ *  system record as a wake notice, deliberately never `.message.user`, and the
+ *  turn stays out of the Prompt picker and the Session's research goal
+ *  (server-side: only `kind === "message"` counts as user-authored). */
+export function ClientContinuationNotice({ content }: { content: string }) {
+  const { t } = useLocale();
+  return (
+    <article aria-label={t("app.roleClientContinuation")} className="message wake-notice client-continuation">
+      <div className="avatar"><InfoIcon size={16} /></div>
+      <div>
+        <span className="message-role">{t("app.roleClientContinuation")}</span>
+        <p className="wake-notice-summary">{content}</p>
+      </div>
+    </article>
+  );
+}
+
 /** A turn the runtime started for itself after background work finished. It is
  * shown as a system record, never as something the researcher typed. The body
  * is what finished and how, each entry opening the matching activity record;
@@ -54,11 +74,16 @@ export function WakeNotice({ agentLabel, notice, onOpenRecord }: {
   // already badges it, and an outcome the researcher chose is not unknown. The
   // unconfirmed bucket keeps only the states with no terminal outcome (queued,
   // running, unknown), which is what the word means.
+  // A command that ran and exited non-zero is a completed execution whose work
+  // failed (#2058). It is filed with the failures — the runner did its job, but
+  // what was asked for did not get done — and its own record says which it was.
+  const commandFailed = (record: RuntimeNoticeRecord) => record.kind === "execution" && record.outcome === "command-failed";
+  const failed = (record: RuntimeNoticeRecord) => record.state === "failed" || commandFailed(record);
   const unconfirmed = (record: RuntimeNoticeRecord) =>
     record.state !== "completed" && record.state !== "failed" && record.state !== "cancelled";
   const outcomes = [
-    [executions.filter((record) => record.state === "completed").length, "chat.wakeNoticeCompleted"],
-    [executions.filter((record) => record.state === "failed").length, "chat.wakeNoticeFailed"],
+    [executions.filter((record) => record.state === "completed" && !commandFailed(record)).length, "chat.wakeNoticeCompleted"],
+    [executions.filter(failed).length, "chat.wakeNoticeFailed"],
     [executions.filter((record) => record.state === "cancelled").length, "chat.wakeNoticeCancelled"],
     [executions.filter(unconfirmed).length, "chat.wakeNoticeUnconfirmed"],
   ] as const;
@@ -78,9 +103,10 @@ export function WakeNotice({ agentLabel, notice, onOpenRecord }: {
         {records.length ? <ul className="wake-notice-records">
           {records.map((record) => {
             const target: ActivityRecordTarget = { id: record.sourceId, kind: record.kind === "execution" ? "executions" : "timers" };
-            const state = record.kind === "timer" ? "fired" : record.state ?? "unknown";
+            const state = record.kind === "timer" ? "fired" : failed(record) ? "failed" : record.state ?? "unknown";
             return <li key={`${record.kind}:${record.sourceId}`}>
-              <span className={`activity-badge ${state}`}>{t(record.kind === "timer" ? "chat.wakeNoticeState.fired" : STATE_KEYS[record.state ?? "unknown"])}</span>
+              <span className={`activity-badge ${state}`}>{t(record.kind === "timer" ? "chat.wakeNoticeState.fired"
+                : commandFailed(record) ? "chat.wakeNoticeState.command-failed" : STATE_KEYS[record.state ?? "unknown"])}</span>
               <span className="wake-notice-record-label">{record.kind === "timer"
                 ? t("chat.wakeNoticeTimerLabel", { message: record.message ?? "" })
                 : t("chat.wakeNoticeExecutionLabel", { agent: ownerLabel(record.agentId), runner: record.runnerId ?? "?" })}</span>

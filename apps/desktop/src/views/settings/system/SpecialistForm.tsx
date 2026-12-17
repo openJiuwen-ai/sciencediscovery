@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useId, useState } from "react";
 import type { ApiClient } from "../../../api/client.js";
+import { BackAction } from "../../BackAction.js";
 import { createSpecialist, updateSpecialist } from "../../../api/settings.js";
 import type { ConnectorManifest, CreateSpecialistRequest, SkillDescriptor, Specialist, SpecialistRuntime } from "../../../api/types.js";
 import { TEXT } from "../../../text.js";
@@ -112,7 +113,6 @@ export function SpecialistForm({ client, connectors, onCancel, onSaved, skills, 
   };
   return <section className="specialist-subpage" role="region" aria-label={specialist ? labels.editTitle : labels.add}>
     <div className="specialist-subpage-content">
-      <button className="specialist-back" disabled={busy} type="button" onClick={onCancel}><SpecialistGlyph kind="back" />{labels.back}</button>
       <h2>{specialist ? labels.editTitle : labels.add}</h2>
       <form id={formId} className="specialist-editor" onSubmit={event => { event.preventDefault(); void save(); }}>
         <label className="specialist-field"><span>{labels.name}</span><input className="field-input" aria-label={labels.name} autoFocus={!specialist} required maxLength={80} value={name} disabled={busy} placeholder={labels.namePlaceholder} onChange={event => setName(event.target.value)} /></label>
@@ -157,7 +157,7 @@ export function SpecialistForm({ client, connectors, onCancel, onSaved, skills, 
         {failure ? <p className="specialist-feedback is-error" role="alert">{failure} <button type="button" disabled={busy} onClick={() => void save()}>{labels.retry}</button></p> : null}
       </form>
     </div>
-    <footer className="specialist-editor-footer"><button type="button" className="pill-button" disabled={busy} onClick={onCancel}>{TEXT.settings.cancel}</button><button className="pill-button is-dark" type="submit" form={formId} disabled={busy || !canSave}>{busy ? labels.saving : TEXT.settings.system.save}</button></footer>
+    <footer className="specialist-editor-footer"><BackAction disabled={busy} label={labels.back} onClick={onCancel} /><button type="button" className="pill-button" disabled={busy} onClick={onCancel}>{TEXT.settings.cancel}</button><button className="pill-button is-dark" type="submit" form={formId} disabled={busy || !canSave}>{busy ? labels.saving : TEXT.settings.system.save}</button></footer>
     {picking ? <AbilityPicker initialTab={picking} skills={skills} connectors={connectors} selectedSkillIds={skillIds} selectedConnectorIds={connectorIds} onClose={() => setPicking(undefined)} onApply={value => { setAccess("specific"); setSkillIds(value.skillIds); setConnectorIds(value.connectorIds); setPicking(undefined); }} /> : null}
   </section>;
 }

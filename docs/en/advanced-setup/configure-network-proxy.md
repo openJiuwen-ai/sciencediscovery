@@ -10,7 +10,7 @@ A proxy record supports three sources:
 |---|---|---|
 | `custom_url` | Uses an encrypted `http://`, `https://`, or `socks5://` URL | An enterprise supplies a fixed proxy address or a URL with credentials |
 | `environment` | Reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` (including lowercase forms) from the service process | Containers, systemd, or launch scripts inject a proxy uniformly |
-| `system` | Reads the GNOME `gsettings` manual HTTP/HTTPS proxy | A Linux workstation with a desktop configuration |
+| `system` | Reads manual Windows proxy settings or the GNOME HTTP/HTTPS proxy for the backend user | A Windows or GNOME Linux workstation |
 
 Module strategies use one of these values:
 

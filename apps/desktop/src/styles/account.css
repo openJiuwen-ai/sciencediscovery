@@ -2,7 +2,7 @@
 
 .account-page {
   position: fixed;
-  inset: 0 0 0 var(--d-rail, 64px);
+  inset: 0 0 0 var(--d-rail, 72px);
   z-index: 120;
   display: flex;
   flex-direction: column;

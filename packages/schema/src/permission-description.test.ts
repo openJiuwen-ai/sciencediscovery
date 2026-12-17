@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { normalizePermissionDescription } from "./permission-description.js";
+import { normalizePermissionDescription, redactPermissionCommand } from "./permission-description.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
@@ -26,4 +26,74 @@ test("a tool-call description keeps the command or arguments being approved", ()
   // Anything that is not a string is dropped whole rather than rendered.
   assert.deepEqual(normalizePermissionDescription({ detail: 42, kind: "tool-call", toolName: "run_shell" }),
     { kind: "tool-call", toolName: "run_shell" });
+});
+
+test("shell and python descriptions keep the command that will run", () => {
+  // The approval policy cannot tell `ls` from `rm -rf` without this field; the
+  // fixed workspace-code resource does not carry it.
+  assert.deepEqual(
+    normalizePermissionDescription({ command: "  ls -la\n", kind: "shell" }),
+    { command: "ls -la", kind: "shell" },
+  );
+  assert.deepEqual(
+    normalizePermissionDescription({ command: "print(1)", kind: "python" }),
+    { command: "print(1)", kind: "python" },
+  );
+  assert.deepEqual(
+    normalizePermissionDescription({ command: "cat notes.md", cwd: "sub", kind: "shell" }),
+    { command: "cat notes.md", cwd: "sub", kind: "shell" },
+  );
+  // Older requests, and requests from a client that does not send it, stay valid.
+  assert.deepEqual(normalizePermissionDescription({ kind: "shell" }), { kind: "shell" });
+  assert.deepEqual(normalizePermissionDescription({ command: 42, kind: "python" }), { kind: "python" });
+  // Oversized text is bounded, and the cut is recorded: the policy must not
+  // trust the visible prefix when the dangerous part may be in the tail.
+  const long = normalizePermissionDescription({ command: "x".repeat(30_000), kind: "shell" });
+  assert.deepEqual(long, { command: "x".repeat(20_000), kind: "shell", truncated: true });
+  const exact = normalizePermissionDescription({ command: "x".repeat(20_000), kind: "shell" });
+  assert.equal(exact?.kind === "shell" ? exact.truncated : undefined, undefined);
+});
+
+test("command credentials are redacted before the request is stored", () => {
+  assert.equal(redactPermissionCommand("TOKEN=abc123 ls"), "TOKEN=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("curl --password hunter2 https://example.org"),
+    "curl --password [REDACTED] https://example.org");
+  assert.equal(redactPermissionCommand("curl -H 'Authorization: Bearer abc.def-123' https://example.org"),
+    "curl -H 'Authorization: Bearer [REDACTED]' https://example.org");
+  assert.equal(redactPermissionCommand("curl -H 'Authorization: Basic dXNlcjpwYXNz' https://example.org"),
+    "curl -H 'Authorization: Basic [REDACTED]' https://example.org");
+  assert.equal(redactPermissionCommand("curl -H 'X-Api-Key: abc123' https://example.org"),
+    "curl -H 'X-Api-Key: [REDACTED]' https://example.org");
+  assert.equal(redactPermissionCommand('TOKEN="two words" ls'), 'TOKEN="[REDACTED]" ls');
+  assert.equal(redactPermissionCommand('curl --password "two words" https://example.org'),
+    'curl --password "[REDACTED]" https://example.org');
+  assert.equal(redactPermissionCommand("git clone https://user:secret@example.org/repo"),
+    "git clone https://user:[REDACTED]@example.org/repo");
+  // A prefix is part of the variable name.
+  assert.equal(redactPermissionCommand("MY_TOKEN=abc123 ls"), "MY_TOKEN=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("OPENAI_API_KEY=sk-abc123 ls"), "OPENAI_API_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("AWS_SECRET_ACCESS_KEY=abc123 ls"), "AWS_SECRET_ACCESS_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("PRIVATE_KEY=abc123 ls"), "PRIVATE_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("ENCRYPTION_KEY=abc123 ls"), "ENCRYPTION_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("MY_ENCRYPTION_KEY=abc123 ls"), "MY_ENCRYPTION_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("SIGNING_KEY=abc123 ls"), "SIGNING_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("curl -u 'user:two words' https://example.org"),
+    "curl -u '[REDACTED]' https://example.org");
+  assert.equal(redactPermissionCommand('curl --user="user:two words" https://example.org'),
+    'curl --user="[REDACTED]" https://example.org');
+  assert.equal(redactPermissionCommand("curl -u'user:two words' https://example.org"),
+    "curl -u'[REDACTED]' https://example.org");
+  assert.equal(redactPermissionCommand('curl --user"user:two words" https://example.org'),
+    'curl --user"[REDACTED]" https://example.org');
+  assert.equal(redactPermissionCommand("curl -H 'Authorization: token abc123' https://example.org"),
+    "curl -H 'Authorization: token [REDACTED]' https://example.org");
+  // curl's user/password pair, in all three spellings.
+  assert.equal(redactPermissionCommand("curl -u user:pass https://example.org"),
+    "curl -u user:[REDACTED] https://example.org");
+  assert.equal(redactPermissionCommand("curl --user=user:pass https://example.org"),
+    "curl --user=user:[REDACTED] https://example.org");
+  assert.equal(redactPermissionCommand("curl -uuser:pass https://example.org"),
+    "curl -uuser:[REDACTED] https://example.org");
+  // The shape a policy classifies stays readable.
+  assert.equal(redactPermissionCommand("ls -la notes.md"), "ls -la notes.md");
 });

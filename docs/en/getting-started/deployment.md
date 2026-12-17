@@ -56,9 +56,9 @@ Then select **Test and continue**.
 
 ![A custom provider](../../images/install/win-10-provider-custom.png)
 
-### Basic connection check passed
+### Connected
 
-On success the wizard shows **Basic check passed** with the round-trip time, plus a note that this basic check only
+On success the wizard shows **Connected** with the round-trip time, plus a note that this connection test only
 confirms the provider answers a minimal request — it does not verify the full session run path, thinking, or tool use.
 Select **Start using** to open the main window. If the test fails, check the API key, base URL and model name, then
 select **Test again**.
@@ -82,8 +82,8 @@ sudo dnf install -y bubblewrap       # Fedora / RHEL / openEuler
 Download the file matching your architecture from the [Releases page](https://github.com/openJiuwen-ai/sciencediscovery/releases):
 
 ```text
-ScienceDiscovery-<version>-linux-x86_64
-ScienceDiscovery-<version>-linux-aarch64
+ScienceDiscovery-<version>-hyperbot-linux-x86_64
+ScienceDiscovery-<version>-hyperbot-linux-aarch64
 ```
 
 Keep it on a local disk in your home directory, not on a network share or inside an archive.

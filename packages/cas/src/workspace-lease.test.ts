@@ -17,7 +17,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { RefStore, VersionStore } from "./versioning.js";
-import { withWorkspaceLease, withWorkspaceLeases, withWorkspaceMutation, workspaceHeadName } from "./workspace-lease.js";
+import { withCommittedWorkspaceSnapshot, withWorkspaceLease, withWorkspaceLeases, withWorkspaceMutation, workspaceHeadName } from "./workspace-lease.js";
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "workspace-lease-"));
@@ -133,4 +133,33 @@ test("explicit handoff mutation retains the lease without advancing a workspace 
     assert.equal(captured, false);
     assert.equal(await readFile(join(workspace, "private.txt"), "utf8"), "private");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("withCommittedWorkspaceSnapshot holds the workspace lease across its callback and emits metrics", async (t) => {
+  const { workspace, versions } = await fixture(t);
+  await writeFile(join(workspace, "a.txt"), "alpha");
+  let insideLease!: () => void;
+  const entered = new Promise<void>((resolve) => { insideLease = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let writerRanDuringScope = false;
+  let metrics: import("./workspace-lease.js").CommittedSnapshotMetrics | undefined;
+  const scoped = withCommittedWorkspaceSnapshot(versions, workspace, async (tree) => {
+    insideLease();
+    await gate;
+    return tree;
+  }, { onMetrics: (m) => { metrics = m; } });
+  await entered;
+  const writer = withWorkspaceMutation(versions, workspace, async () => {
+    writerRanDuringScope = true;
+    await writeFile(join(workspace, "a.txt"), "beta");
+  }, { kind: "concurrent" });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(writerRanDuringScope, false, "writers must wait until the scoped snapshot operation releases the lease");
+  release();
+  const tree = await scoped;
+  await writer;
+  assert.ok(tree.digest.startsWith("sha256:"));
+  assert.equal(metrics?.reusedHead, false);
+  assert.equal(metrics?.snapshot?.files, 1);
 });

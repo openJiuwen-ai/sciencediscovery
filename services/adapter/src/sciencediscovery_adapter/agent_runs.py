@@ -48,7 +48,7 @@ from . import gateway
 from .config import Settings
 from .configuration_capabilities import configuration_capabilities
 from .diagnostics import emit as trace_boundary
-from .events import RunEventMapper
+from .events import RunEventMapper, classify_failure
 from .llm_proxy import DEFAULT_ALIAS, LlmRoute, LlmRoutes
 from .mcp_server import SERVER_NAME, Toolset, ToolsetRegistry
 from .models import ModelProfile, ModelSync
@@ -254,6 +254,222 @@ def bridge_caller(
     return call
 
 
+# How long JiuwenSwarm gets to finish unwinding a cancelled run before the adapter stops blocking on it.
+# A cancelled execution stays "active" on its session there until it has unwound, and a run that
+# binds its own per-run `run_model` in that window is refused by 0006-run-model-binding.patch
+# ("Cannot replace model binding of an active session"). Reading the run to its terminal frame is
+# what closes that window. The ceiling only bounds the *waiting*: a cancelled run that outlasts it
+# keeps its session reserved (see `_LiveRun._drain_to_the_end`), so the follow-up run is refused
+# with a diagnostic instead of binding into a possibly-active session.
+CANCEL_DRAIN_TIMEOUT_S = 5.0
+# How long a run waits for the previous run on its session to be drained, in total. Above the drain
+# ceiling, because a run frees its session only once its own drain has ended. One absolute deadline
+# covers the whole wait, retries included.
+SESSION_WAIT_TIMEOUT_S = 15.0
+
+
+class SessionBusyError(gateway.GatewayError):
+    """The previous run on this JiuwenSwarm session has not finished cancelling yet.
+
+    Opening this run anyway would bind a new `run_model` while JiuwenSwarm still marks the
+    session active, which its 0006 patch refuses. Reported as a failed run naming the session
+    and the previous run, so it is diagnosable and the caller can retry.
+    """
+
+
+class _SessionSlot:
+    """The one run a JiuwenSwarm session (`jw_session`) may execute.
+
+    Registered before its run opens the gateway connection, so a run that arrives while the
+    previous one is still cancelling waits instead of racing the teardown. `drained` is what
+    the next run waits for: this run is no longer executing in JiuwenSwarm. `stuck` says the
+    previous run outlasted its drain ceiling, so this session is refused at once rather than
+    waited on: JiuwenSwarm may still be executing that run.
+    """
+
+    __slots__ = ("session", "run_id", "drained", "stuck")
+
+    def __init__(self, session: str, run_id: str | None) -> None:
+        self.session = session
+        self.run_id = run_id
+        self.drained = asyncio.Event()
+        self.stuck: str | None = None
+
+
+class _LiveRun:
+    """Everything one run owns on the gateway side, so its teardown can outlive its generator.
+
+    `AgentRunner.stream` yields this run's events. When the caller goes away the HTTP layer
+    cancels the response task, and the generator is cancelled at its `yield`; every await in its
+    `except`/`finally` is cancelled with it, so an interrupt sent there is never read to the end.
+    The generator therefore hands the run to `finish()`, a task of its own: it interrupts, reads
+    until JiuwenSwarm reports the run ended, and only then drops the per-run resources (model
+    route, toolset, shared-server count, pending approvals). That ordering is also why the
+    cancelled generator cannot strip the run's route or tool server while it still executes.
+    """
+
+    def __init__(self, runner: "AgentRunner", request: AgentRunRequest, jw_session: str,
+                 slot: _SessionSlot, mapper: RunEventMapper, trace_context: dict[str, Any]) -> None:
+        self.runner = runner
+        self.request = request
+        self.jw_session = jw_session
+        self.slot = slot
+        self.mapper = mapper
+        self.trace_context = trace_context
+        self.run: gateway.ChatRun | None = None
+        self.token: str | None = None      # the registry's toolset token for this run
+        self.llm_token: str | None = None  # the route token in this run's private `run_model`
+        self.server = SERVER_NAME
+        self.server_held = False
+        self.terminal_status = "completed"
+        self._context: Any = None
+        self._finishing: asyncio.Task[None] | None = None
+        self._late_drain: asyncio.Task[None] | None = None
+        self._released = False
+
+    async def open(self, url: str, params: dict[str, Any]) -> None:
+        self._context = self.runner.chat_run(url, params)
+        self.run = await self._context.__aenter__()
+        trace_boundary("run.gateway.opened", **self.trace_context)
+
+    def finish(self) -> asyncio.Task[None]:
+        """Start, once, the task that interrupts and drains this run (bounded)."""
+        if self._finishing is None:
+            self._finishing = asyncio.create_task(self._finish())
+            # The caller may already be gone and never await it; retrieve a failure anyway.
+            self._finishing.add_done_callback(lambda task: task.cancelled() or task.exception())
+        return self._finishing
+
+    async def _finish(self) -> None:
+        """Settle this run's session within the drain ceiling, or hand the rest to a later reader.
+
+        The closed generator that started this never waits past that ceiling: when the cancelled run
+        is still unwinding in JiuwenSwarm, the session stays reserved and `_drain_to_the_end` keeps
+        reading in a task of its own. Nothing here may free the session on a guess: freeing it early
+        is exactly what lets the next run bind a new `run_model` into an active session.
+        """
+        reason = None
+        try:
+            if self.run is not None and not self.mapper.finished:
+                self.mapper.request_cancel()
+                reason = await self._interrupt_and_drain()
+        except BaseException:
+            # A teardown never loses the cleanup below, but must never wedge the session either.
+            logger.warning("run-binding teardown failed run=%s swarm_session=%s",
+                           self.request.runId, self.jw_session, exc_info=True)
+            reason = "its cancel could not be completed"
+        # `None` means the run is over: a terminal frame, or JiuwenSwarm reporting that no run is
+        # active any more (`gateway.RunEndedError`). Only an unknown end keeps the session reserved.
+        if self.run is None or reason is None:
+            await self._close_and_release()
+            return
+        # JiuwenSwarm may still be executing the cancelled run. Keep the session, and this run's
+        # model route, toolset and server slot, reserved: the next run on this session is refused
+        # with a diagnostic instead of binding into a possibly-active session, and the late reader
+        # below frees both once JiuwenSwarm really ends the run.
+        self.runner.hold_session(self.slot, reason)
+        self._late_drain = asyncio.create_task(self._drain_to_the_end())
+        self._late_drain.add_done_callback(lambda task: task.cancelled() or task.exception())
+
+    async def _interrupt_and_drain(self) -> str | None:
+        """Ask JiuwenSwarm to stop the run and read it until it says the run ended.
+
+        Returns `None` once the run is over, otherwise why that was not seen inside the ceiling.
+        `ChatRun.cancel()` only sends `chat.interrupt`: the session stays active in JiuwenSwarm
+        while the cancelled execution unwinds, and that is exactly the window in which a follow-up
+        run's `run_model` binding is refused.
+        """
+        try:
+            await self.run.cancel()
+        except Exception:
+            pass
+        timeout = self.runner.cancel_drain_timeout_s
+        try:
+            # A fresh iterator on purpose: the cancellation that brought us here may have ended the
+            # generator `stream` was iterating, and this run still has frames left to read.
+            reader = self.run.__aiter__()
+            async with asyncio.timeout(timeout):
+                async for frame in reader:
+                    self.mapper.feed(frame)
+        except TimeoutError:
+            trace_boundary("run.drain.timeout", **self.trace_context, timeout_s=timeout)
+            logger.warning("run-binding cancel drain still open after %ss run=%s swarm_session=%s; "
+                           "the session stays reserved until JiuwenSwarm ends that run",
+                           timeout, self.request.runId, self.jw_session)
+            return f"its teardown took longer than {timeout:g}s"
+        except gateway.RunEndedError:
+            # `chat.resume` said there is no run to take up: JiuwenSwarm ended it while the
+            # connection was down. That is an observed end, so the session may be freed.
+            trace_boundary("run.drain.ended", **self.trace_context)
+            return None
+        except Exception as error:
+            # The connection is gone: no end of run left to read on this one.
+            trace_boundary("run.drain.error", **self.trace_context, error_type=type(error).__name__)
+            return "its end could not be read from the gateway"
+        if self.mapper.finished:
+            return None
+        return "it ended without a terminal event"
+
+    async def _drain_to_the_end(self) -> None:
+        """Read a cancelled run that outlasted the drain ceiling until JiuwenSwarm ends it.
+
+        It owns the session slot and the run's per-run resources meanwhile. When the run ends, both
+        are released and the session is usable again. A gateway that answers `chat.resume` with "no
+        run to take up" is reporting an end (`gateway.RunEndedError`) and frees them too. Only when
+        the connection is gone and the gateway said nothing about the run does the end stay
+        unknown: the session remains refused, because binding a new `run_model` there could still
+        hit 0006's guard.
+        """
+        ended = False
+        try:
+            async for frame in self.run.__aiter__():
+                self.mapper.feed(frame)
+        except asyncio.CancelledError:
+            raise
+        except gateway.RunEndedError:
+            # The gateway says no run is active any more: an observed end, not an unknown one.
+            ended = True
+            trace_boundary("run.drain.ended", **self.trace_context)
+        except Exception as error:
+            trace_boundary("run.drain.error", **self.trace_context, error_type=type(error).__name__)
+        if ended or self.mapper.finished:
+            await self._close_and_release()
+            return
+        self.runner.hold_session(self.slot, "its end could not be observed")
+
+    async def _close_and_release(self) -> None:
+        """JiuwenSwarm is done with this run: close its connection, free its session, drop its resources."""
+        try:
+            if self._context is not None:
+                await self._context.__aexit__(None, None, None)
+        except BaseException:
+            pass
+        self.runner.free_session(self.slot)
+        await self._release()
+
+    async def _release(self) -> None:
+        """Drop what this run owned. Runs once, after the drain, so it cannot disturb a live run."""
+        if self._released:
+            return
+        self._released = True
+        if self.llm_token:
+            self.runner.routes.remove(self.llm_token)
+        if self.token:
+            self.runner.registry.remove(self.token)  # the shared server stays; this run's calls find nothing now
+        if self.server_held:
+            try:
+                await self.runner.release_shared_tools(self.server)
+            except Exception:
+                pass
+        for request_id in [key for key, (_, owner, _) in self.runner.pending_approvals.items()
+                           if owner is self.mapper]:
+            self.runner.pending_approvals.pop(request_id, None)
+        trace_boundary("run.released", **self.trace_context, run_tag=self.token, terminal=self.mapper.finished,
+                       status="cancelled" if self.mapper._cancel_requested else self.terminal_status)
+        logger.info("run-binding release run=%s agent=%s swarm_session=%s terminal=%s",
+                    self.request.runId, self.request.agentId, self.jw_session, self.mapper.finished)
+
+
 class AgentRunner:
     """Runs agent turns. The gateway calls are attributes so tests can replace them."""
 
@@ -287,6 +503,83 @@ class AgentRunner:
         # Keep completed acknowledgements for lost HTTP responses. Never resend an
         # uncertain WebSocket delivery, and never evict an in-flight decision.
         self._approval_deliveries: dict[str, tuple[str, asyncio.Task[None]]] = {}
+        # The one run each JiuwenSwarm session may execute (see _SessionSlot). A cancelled run frees
+        # its session only after JiuwenSwarm has reported it ended; until then a new run waits here.
+        self._session_slots: dict[str, _SessionSlot] = {}
+        self.cancel_drain_timeout_s = CANCEL_DRAIN_TIMEOUT_S
+        self.session_wait_timeout_s = SESSION_WAIT_TIMEOUT_S
+
+    async def claim_session(self, jw_session: str, run_id: str | None) -> _SessionSlot:
+        """Take this session's run slot, waiting (bounded) for the previous run's teardown.
+
+        The check and the registration have no await between them, so two runs cannot both claim
+        an empty slot. Only the previous owner frees a slot, and a cancelled run's owner is its
+        drain task, so run N+1 cannot open its `ChatRun` before run N's session is inactive.
+
+        One absolute deadline covers the whole wait, retries included, so a waiter that keeps losing
+        the slot to other claimants still fails with the same diagnostic instead of waiting as long
+        as runs keep arriving. A slot whose run already overran its drain ceiling is refused at
+        once: JiuwenSwarm may still be executing that run (see `hold_session`).
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.session_wait_timeout_s
+        slot = _SessionSlot(jw_session, run_id)
+        while True:
+            current = self._session_slots.get(jw_session)
+            if current is None:
+                self._session_slots[jw_session] = slot
+                return slot
+            if current.stuck is not None:
+                raise self._session_busy(current, current.stuck)
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise self._session_busy(current, f"waited {self.session_wait_timeout_s:g}s")
+            try:
+                await asyncio.wait_for(current.drained.wait(), remaining)
+            except TimeoutError:
+                raise self._session_busy(current, f"waited {self.session_wait_timeout_s:g}s") from None
+            if self._session_slots.get(jw_session) is current:
+                self._session_slots[jw_session] = slot
+                return slot
+            # Another waiting run took the slot first; the deadline above still applies.
+
+    def _session_busy(self, slot: _SessionSlot, reason: str) -> SessionBusyError:
+        trace_boundary("run.session.busy", session_id=slot.session, previous_run_id=slot.run_id, reason=reason)
+        return SessionBusyError(
+            f"JiuwenSwarm session {slot.session!r} is still finishing run {slot.run_id or 'unknown'} "
+            f"({reason}); this run was not started, retry once that run ends")
+
+    def free_session(self, slot: _SessionSlot) -> None:
+        """This run no longer executes in JiuwenSwarm: let the next run on its session start."""
+        if self._session_slots.get(slot.session) is slot:
+            del self._session_slots[slot.session]
+        slot.stuck = None
+        slot.drained.set()
+
+    def hold_session(self, slot: _SessionSlot, reason: str) -> None:
+        """Keep this session reserved after its cancelled run outlasted the drain ceiling.
+
+        Freeing it here would let the next run bind a new `run_model` while JiuwenSwarm may still be
+        executing the old one, which 0006-run-model-binding refuses. So the slot stays, and
+        `claim_session` refuses that session with a diagnostic naming it until a later reader sees
+        the run end (`free_session`) or it is logged as never observed (`_drain_to_the_end`).
+        """
+        slot.stuck = reason
+        trace_boundary("run.session.reserved", session_id=slot.session, run_id=slot.run_id, reason=reason)
+        logger.warning("run-binding session reserved run=%s swarm_session=%s (%s): no follow-up run "
+                       "may open until JiuwenSwarm ends that run",
+                       slot.run_id, slot.session, reason)
+
+    async def _finish_quietly(self, live: _LiveRun | None) -> None:
+        """Finish a run's teardown, or (in a task already being cancelled) at least start it."""
+        if live is None:
+            return
+        task = live.finish()
+        try:
+            await asyncio.shield(task)
+        except BaseException:
+            # Cancelled while waiting: the task is its own, so it still finishes on its own.
+            pass
 
     async def ensure_default_model(self) -> None:
         """Point JiuwenSwarm's default model at the adapter (see `llm_proxy.DEFAULT_ALIAS`)."""
@@ -484,10 +777,6 @@ class AgentRunner:
 
     async def stream(self, request: AgentRunRequest) -> AsyncGenerator[str, None]:
         name = SERVER_NAME
-        server_held = False
-        token = None
-        llm_token = None
-        terminal_status = "completed"
         jw_session = request.sessionKey or request.sessionId
         trace_context = {"run_id": request.runId, "agent_id": request.agentId,
                          "session_id": request.sessionId, "swarm_session": jw_session}
@@ -501,12 +790,18 @@ class AgentRunner:
             "supports_user_interaction": True, "sci_persistent_output": True,
             "agent_ref": {"mode": request.mode, "id": "default"},
         }
+        live: _LiveRun | None = None
         try:
+            # The session's one run slot, claimed before the gateway connection opens. A run that
+            # arrives while the previous one is still cancelling waits here (bounded) for its
+            # teardown, instead of binding a new `run_model` into an active JiuwenSwarm session.
+            slot = await self.claim_session(jw_session, request.runId)
+            live = _LiveRun(self, request, jw_session, slot, mapper, trace_context)
             if request.tools:
                 if request.bridge is None:
                     raise ValueError("tools were given without a bridge to run them")
                 # JiuwenSwarm validates strictly; the model still sees the originals (see LlmRoute).
-                token = self.registry.add(Toolset(
+                live.token = self.registry.add(Toolset(
                     tools=[{**t.model_dump(), "inputSchema": relax_schema(t.inputSchema)} for t in request.tools],
                     call=bridge_caller(
                         request.bridge, self.client(), self.skills.directories,
@@ -519,12 +814,13 @@ class AgentRunner:
                                   request.configurationWaitTimeoutSeconds or 0),
                     trace_context=trace_context,
                 ))
-                trace_boundary("run.tools.bound", **trace_context, run_tag=token, tool_count=len(request.tools))
+                trace_boundary("run.tools.bound", **trace_context, run_tag=live.token, tool_count=len(request.tools))
                 # Before the model route: the server's name is in every tool name the model and JiuwenSwarm use.
                 tools = [{**t.model_dump(), "inputSchema": relax_schema(t.inputSchema)} for t in request.tools]
                 name = await self.ensure_shared_tools(tools, max(request.toolTimeoutSeconds or self.settings.tool_timeout_s, request.configurationWaitTimeoutSeconds or 0))
                 trace_boundary("run.tools.registered", **trace_context)
-                server_held = True
+                live.server = name
+                live.server_held = True
                 mapper.mcp_prefixes = (f"mcp_{name}_",)
                 params["mcp"] = [name]
             if request.model:
@@ -533,14 +829,14 @@ class AgentRunner:
                 # A private connection routes this run's tools and prompt without
                 # changing the real model name or the global model configuration.
                 hidden = frozenset(request.hiddenJiuwenSwarmTools) | JIUWENSWARM_HOST_TOOLS
-                llm_token = self.routes.add(route := LlmRoute(
+                live.llm_token = self.routes.add(route := LlmRoute(
                     base_url=request.model.baseUrl.rstrip("/"), api_key=request.model.apiKey, model=request.model.model,
                     tool_prefix=f"mcp_{name}_", tool_names=frozenset(t.name for t in request.tools),
                     tool_specs={t.name: {"description": t.description, "parameters": t.inputSchema} for t in request.tools},
                     system_prompt=request.systemPrompt, system_prompt_mode=request.systemPromptMode,
                     system_prompt_tail=request.systemPromptTail,
                     native_tools=frozenset(request.nativeTools) - hidden, all_native_tools=request.jiuwenSwarmTools == "all",
-                    hidden_native_tools=hidden, run_tag=token,
+                    hidden_native_tools=hidden, run_tag=live.token,
                 ))
                 # The gateway names each call it dispatches; announce its responses with those ids (#1133).
                 mapper.response_ids = route.response_ids
@@ -549,69 +845,59 @@ class AgentRunner:
                 # into Swarm's global model list or trigger a global model reload.
                 params["run_model"] = {
                     "model_name": request.model.model,
-                    "api_base": f"{self.settings.public_url}/llm/{llm_token}/v1",
-                    "api_key": llm_token, "client_provider": "OpenAI",
+                    "api_base": f"{self.settings.public_url}/llm/{live.llm_token}/v1",
+                    "api_key": live.llm_token, "client_provider": "OpenAI",
                 }
-            async with self.chat_run(self.settings.gateway_url, params) as run:
-                trace_boundary("run.gateway.opened", **trace_context)
-                try:
-                    async for frame in run:
-                        for event in mapper.feed(frame):
-                            if event["type"] in {"tool.started", "tool.completed", "permission.required",
-                                                  "assistant.response.settled", "run.failed", "run.cancelled"}:
-                                trace = event.get("trace") or {}
-                                trace_boundary("swarm.event", **trace_context, event_type=event["type"],
-                                               tool=trace.get("name"), tool_call_id=trace.get("id"), status=trace.get("status"))
-                            if event["type"] == "run.failed":
-                                terminal_status = "failed"
-                            elif event["type"] == "run.cancelled":
-                                terminal_status = "cancelled"
-                            if event["type"] == "permission.required":
-                                self.register_approval(event, run, mapper)
-                                route = self.routes.get(llm_token) if llm_token else None
-                                describe_approval(event["request"], route)
-                            if _DEBUG and event["type"].startswith("tool."):
-                                print(f"[adapter-debug] {request.sessionId[:8]} {json.dumps(event, ensure_ascii=False)[:500]}",
-                                      file=sys.stderr, flush=True)
-                            yield json.dumps({"event": event}, ensure_ascii=False) + "\n"
-                except BaseException:
-                    # The caller went away (or the task was cancelled): stop the run.
-                    if not mapper.finished:
-                        mapper.request_cancel()
-                        try:
-                            await run.cancel()
-                        except Exception:
-                            pass
-                    raise
+            await live.open(self.settings.gateway_url, params)
+            async for frame in live.run:
+                for event in mapper.feed(frame):
+                    if event["type"] in {"tool.started", "tool.completed", "permission.required",
+                                          "assistant.response.settled", "run.failed", "run.cancelled"}:
+                        trace = event.get("trace") or {}
+                        trace_boundary("swarm.event", **trace_context, event_type=event["type"],
+                                       tool=trace.get("name"), tool_call_id=trace.get("id"), status=trace.get("status"))
+                    if event["type"] == "run.failed":
+                        live.terminal_status = "failed"
+                    elif event["type"] == "run.cancelled":
+                        live.terminal_status = "cancelled"
+                    if event["type"] == "permission.required":
+                        self.register_approval(event, live.run, mapper)
+                        route = self.routes.get(live.llm_token) if live.llm_token else None
+                        describe_approval(event["request"], route)
+                    if _DEBUG and event["type"].startswith("tool."):
+                        print(f"[adapter-debug] {request.sessionId[:8]} {json.dumps(event, ensure_ascii=False)[:500]}",
+                              file=sys.stderr, flush=True)
+                    yield json.dumps({"event": event}, ensure_ascii=False) + "\n"
             if not mapper.finished:
                 raise gateway.GatewayError("Swarm stream ended without a terminal event")
-            yield json.dumps({"done": {
-                "status": "cancelled" if mapper._cancel_requested else terminal_status,
-                "finalText": mapper.final_text or "", "unmapped": mapper.unmapped,
-                "cancelled": mapper._cancel_requested,
-            }}, ensure_ascii=False) + "\n"
         except (gateway.GatewayError, ValueError, httpx.HTTPError) as error:
-            terminal_status = "failed"
+            if live is not None:
+                live.terminal_status = "failed"
             trace_boundary("run.error", **trace_context, error_type=type(error).__name__)
-            failure = {"type": "run.failed", "error": str(error), "errorCode": "transport-error"}
+            # Classify this message like every other `run.failed`, rather than asserting
+            # the transport class for all three exception types. They are not one thing:
+            # a `GatewayError("…stream ended without a terminal event")` is a protocol
+            # fault and an unsupported-protocol `ValueError` is a configuration one, and
+            # both used to be reported as a connection failure. The TS side now reads this
+            # field, so a wrong class here would tell the reader to check a network that
+            # is fine — the catch-all is the honest answer when the text names no cause.
+            failure = {"type": "run.failed", "error": str(error), "errorCode": classify_failure(str(error))}
+            await self._finish_quietly(live)
             yield json.dumps({"event": failure}, ensure_ascii=False) + "\n"
             yield json.dumps({"done": {"status": "failed", "finalText": "", "unmapped": mapper.unmapped, "cancelled": False}}) + "\n"
-        finally:
-            trace_boundary("run.released", **trace_context, run_tag=token, terminal=mapper.finished,
-                           status="cancelled" if mapper._cancel_requested else terminal_status)
-            logger.info("run-binding release run=%s agent=%s swarm_session=%s terminal=%s",
-                        request.runId, request.agentId, jw_session, mapper.finished)
-            if llm_token:
-                self.routes.remove(llm_token)
-            if token:
-                self.registry.remove(token)  # the shared server stays; calls for this run find nothing now
-            if server_held:
-                try:
-                    await self.release_shared_tools(name)
-                except Exception:
-                    pass
-            for request_id in [key for key, (_, owner, _) in self.pending_approvals.items() if owner is mapper]:
-                self.pending_approvals.pop(request_id, None)
+            return
+        except BaseException:
+            # The caller went away (or the task was cancelled): stop the run, but do it in a task
+            # of its own. Awaiting the interrupt here would be cut short by the same cancellation
+            # and JiuwenSwarm would go on executing the session with no one reading its end.
+            await self._finish_quietly(live)
+            raise
+        await self._finish_quietly(live)
+        yield json.dumps({"done": {
+            "status": "cancelled" if mapper._cancel_requested else live.terminal_status,
+            "finalText": mapper.final_text or "", "unmapped": mapper.unmapped,
+            "cancelled": mapper._cancel_requested,
+        }}, ensure_ascii=False) + "\n"
 
 
 async def stream_with_keepalive(source: AsyncGenerator[str, None], interval: float = 15.0) -> AsyncIterator[str]:

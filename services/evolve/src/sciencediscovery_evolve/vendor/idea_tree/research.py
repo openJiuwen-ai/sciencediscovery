@@ -249,6 +249,25 @@ class ResearchStore:
             records.append(state)
         return sorted(records, key=lambda s: s['createdAt'], reverse=True)
 
+    def revisions(self, project: str, session: str) -> list[dict]:
+        """A stat-only fingerprint of this Session's research files.
+
+        The export preview needs to know that research changed without building
+        every tree: a `list`/`get` answer is the package payload, and measuring a
+        preview with it made the preview cost as much as the export. Each save
+        replaces the JSON file, so size plus both timestamps move with every
+        durable checkpoint while this read parses nothing.
+        """
+        directory = self.path(project, session, 'unused').parent
+        items = []
+        for path in sorted(directory.glob('*.json')):
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            items.append(dict(id=path.stem, size=info.st_size, mtimeNs=str(info.st_mtime_ns), ctimeNs=str(info.st_ctime_ns)))
+        return items
+
 
 def node(identifier: str, parent: str | None, hypothesis: str, kind: str, depth: int) -> dict:
     return dict(id=identifier, parentId=parent, hypothesis=hypothesis, kind=kind, depth=depth,
@@ -316,16 +335,21 @@ def is_permanent_quota(detail: str) -> bool:
 OUTPUT_RESERVATION_TOKENS = 32768
 
 class IdeaTreeEngine:
-    # Retry budget for the model transport, shared by 429 and 5xx: one retry
-    # after the first attempt. The protocol-compatibility suite pins exactly
-    # two upstream calls on a persistent provider failure, so enlarging this
-    # needs that suite updated in the same change.
     MAX_ATTEMPTS = 2
+    # A bad gateway can persist past the first short backoff while the upstream
+    # is recovering. Give this status two chances, within the same stage call.
+    BAD_GATEWAY_ATTEMPTS = 3
     # Longest single backoff wait. A provider may ask for more, but the wait
     # must stay bounded and pause/cancel must stay responsive.
     MAX_RETRY_AFTER_SECONDS = 60.0
+    # How often a queued pause/end is re-checked while a model call is in flight.
+    # A stop therefore settles within about this long instead of after the whole
+    # response; clients report it as the wait bound (#1625). This is the single
+    # source of truth: `IDEA_RESEARCH_STOP_POLL_MS` in packages/schema is only the
+    # fallback for an older server and must be changed with this number.
+    STOP_POLL_SECONDS = 0.25
     # Poll interval while waiting out a retry, so a pause/end lands promptly.
-    RETRY_POLL_SECONDS = 0.25
+    RETRY_POLL_SECONDS = STOP_POLL_SECONDS
 
     def __init__(self, state: dict, store: ResearchStore, endpoint: dict, call=None):
         self.state, self.store, self.endpoint = state, store, endpoint
@@ -361,8 +385,8 @@ class IdeaTreeEngine:
     def retry_delay(self, error: urllib.error.HTTPError, attempt: int) -> float:
         """Backoff before retrying `attempt` (0-based). Honors the provider's
         Retry-After delay when it is a plain number of seconds, capped so the
-        wait stays bounded; otherwise the fixed backoff the Agent client uses
-        (500ms, doubling, capped at 4s)."""
+        wait stays bounded. Bad-gateway retries start at two seconds; the other
+        transient responses keep the original 500ms backoff."""
         headers = getattr(error, 'headers', None) or {}
         try:
             after = float(headers.get('Retry-After'))
@@ -370,7 +394,8 @@ class IdeaTreeEngine:
             after = None
         if after is not None and math.isfinite(after):
             return max(0.0, min(after, self.MAX_RETRY_AFTER_SECONDS))
-        return min(4.0, 0.5 * 2 ** attempt)
+        base_delay = 2.0 if error.code == 502 else 0.5
+        return min(4.0, base_delay * 2 ** attempt)
 
     def wait_for_retry(self, delay: float) -> None:
         """Wait out a retry delay in short slices, so pause/cancel lands
@@ -391,27 +416,49 @@ class IdeaTreeEngine:
         fields = dict(messages=[dict(role='system', content=system), dict(role='user', content=json.dumps(payload, ensure_ascii=False))])
         body = json.dumps(fields).encode()
         request = urllib.request.Request(self.endpoint['url'], data=body, headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.endpoint['token']})
-        for attempt in range(self.MAX_ATTEMPTS):
+        for attempt in range(self.BAD_GATEWAY_ATTEMPTS):
+            self.check_stop()
             try:
                 with urllib.request.urlopen(request, timeout=1230) as response:
                     result = json.load(response)
                 usage = result.get('usage')
                 return result['choices'][0]['message']['content'], usage.get('total_tokens') if isinstance(usage, dict) else None
             except urllib.error.HTTPError as error:
-                detail = error.read(1000).decode(errors='replace')
                 try:
-                    if error.code == 429 and is_permanent_quota(detail):
-                        raise RuntimeError(f"Model HTTP 429: permanent quota error, not retried: {detail}") from error
-                    if (error.code == 429 or error.code >= 500) and attempt + 1 < self.MAX_ATTEMPTS:
-                        self.wait_for_retry(self.retry_delay(error, attempt))
-                        continue
-                    if error.code == 429:
-                        raise RuntimeError(f"Model HTTP 429: retry budget exhausted after {self.MAX_ATTEMPTS} attempts: {detail}") from error
-                    raise RuntimeError(f"Model HTTP {error.code}: {detail}") from error
+                    detail = error.read(1000).decode(errors='replace')
                 finally:
                     error.close()
-            except (urllib.error.URLError, TimeoutError):
-                raise
+                if error.code == 429 and is_permanent_quota(detail):
+                    raise RuntimeError(f"Model HTTP 429: permanent quota error, not retried: {detail}") from error
+                if error.code == 429 or error.code >= 500:
+                    limit = self.BAD_GATEWAY_ATTEMPTS if error.code == 502 else self.MAX_ATTEMPTS
+                    if attempt + 1 < limit:
+                        self.wait_for_retry(self.retry_delay(error, attempt))
+                        continue
+                    raise RuntimeError(f"Model HTTP {error.code}: retry budget exhausted after {attempt + 1} attempts: {detail}") from error
+                raise RuntimeError(f"Model HTTP {error.code}: {detail}") from error
+
+    async def await_model_call(self, call):
+        """Wait for one model call, but not past a queued pause/end.
+
+        `transport` is a blocking `urllib` request run in a worker thread, so the
+        thread itself cannot be interrupted. Cancelling the await abandons the
+        response instead: the request has already been sent, so it may still be
+        billed and its usage may be unreported, but its result is dropped rather
+        than written into a research the user has already settled (#1625). A
+        stop during the transport's retry backoff is raised from the worker
+        thread by `wait_for_retry`, and lands here the same way.
+        """
+        task = asyncio.ensure_future(call)
+        try:
+            while True:
+                self.check_stop()
+                done, _ = await asyncio.wait({task}, timeout=self.STOP_POLL_SECONDS)
+                if task in done:
+                    return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
 
     async def ask(self, role: str, payload: dict, check=None) -> dict:
         activity = dict(role=role, nodeId=self.state.get('currentNodeId'),
@@ -450,10 +497,9 @@ class IdeaTreeEngine:
             usage = None
             received = False
             try:
-                if self.call_override:
-                    raw, usage = await self.call_override(role, payload)
-                else:
-                    raw, usage = await asyncio.to_thread(self.transport, system, payload)
+                call = (self.call_override(role, payload) if self.call_override
+                        else asyncio.to_thread(self.transport, system, payload))
+                raw, usage = await self.await_model_call(call)
                 received = True
             finally:
                 async with self.usage_lock:
@@ -896,7 +942,11 @@ class IdeaTreeEngine:
                 s.update(status='budget_exhausted', reason=f'{error}. {spent}')
         except Exception as error:
             if self.stop_action:
-                s.update(status='ended' if self.stop_action == 'end' else 'paused', reason='Stopped by user')
+                # The queued stop is the user's verdict even when the abandoned
+                # call surfaced its own error. Keep the same wording as the
+                # settled branches so `end` never reads as a generic stop (#1625).
+                s.update(status='ended' if self.stop_action == 'end' else 'paused',
+                         reason='Ended by user' if self.stop_action == 'end' else 'Paused by user')
             else:
                 s.update(status='interrupted', reason=str(error))
         finally:

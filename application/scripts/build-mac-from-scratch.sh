@@ -103,11 +103,13 @@ step "2. application/ workspace deps (own pnpm-lock, root install misses it)"
   ) || die "application pnpm install failed"
 echo "application deps OK"
 
-# --- 3. jw source + venv (idempotent: cmdSetup skips a finished clone) ---------
-step "3. jw source + venv (first run downloads ~966 MB from PyPI)"
-( cd "$REPO_ROOT" && node scripts/jiuwenswarm.mjs setup \
-  ) || die "jw setup failed (check network to gitcode.com and PyPI; SCIENCE_AGENT_PYPI_INDEX can speed this up)"
-echo "jw ready: $DATA_DIR/jiuwenswarm/src/.venv"
+if [ "${SD_PACKAGE_BACKEND:-hyperbot}" = "jiuwenswarm" ]; then
+  # --- 3. jw source + venv (idempotent: cmdSetup skips a finished clone) ---------
+  step "3. jw source + venv (first run downloads ~966 MB from PyPI)"
+  ( cd "$REPO_ROOT" && node scripts/jiuwenswarm.mjs setup \
+    ) || die "jw setup failed (check network to gitcode.com and PyPI; SCIENCE_AGENT_PYPI_INDEX can speed this up)"
+  echo "jw ready: $DATA_DIR/jiuwenswarm/src/.venv"
+fi
 
 # --- 4. shared sd-services venv (same command start-stack runs) ---------------
 step "4. shared sd-services venv (uv sync --locked --extra candidates)"
@@ -118,6 +120,27 @@ fi
   && UV_PROJECT_ENVIRONMENT="$DATA_DIR/envs/sd-services" \
      uv sync --locked --extra candidates \
   ) || die "sd-services venv sync failed"
+# [W39] assemble §5.5b's freeze contract runs PyInstaller from the STAGED
+# envs-template services venv, but the root workspace is virtual (no
+# [project]) — uv.lock has no PyInstaller entry, so 'uv sync --locked
+# --extra candidates' never installs it. The mac twin of f536dac (win-side
+# package-sd-windows.sh): install the pinned build tool after the sync
+# (pyinstaller 6.20.0 + hooks-contrib 2026.4, matching the jw uv.lock pins
+# so the two freeze sides cannot drift). The import check self-heals a
+# venv the uv cache handed back from before this fix (run 47995254953
+# died at assemble's "No module named PyInstaller" — 5.5b sd-services
+# freeze would hit the same wall right after 5.5's jw freeze got fixed).
+SERVICES_PY="$DATA_DIR/envs/sd-services/bin/python"
+if ! "$SERVICES_PY" -c "import PyInstaller" >/dev/null 2>&1; then
+  echo "installing the freeze build tool into sd-services (pyinstaller 6.20.0)"
+  ( cd "$REPO_ROOT" \
+    && UV_PROJECT_ENVIRONMENT="$DATA_DIR/envs/sd-services" \
+       uv pip install --python "$SERVICES_PY" \
+         "pyinstaller==6.20.0" "pyinstaller-hooks-contrib==2026.4" \
+  ) || die "sd-services pyinstaller install failed"
+else
+  echo "PyInstaller already present in sd-services venv"
+fi
 echo "venv OK: $DATA_DIR/envs/sd-services"
 
 # --- 5. micromamba (W29 gap #2) ------------------------------------------------

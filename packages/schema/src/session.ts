@@ -21,10 +21,10 @@ import type {
 } from "./artifact-provenance.js";
 import type { ConnectorId } from "./connectors.js";
 import type { EvolveRun } from "./evolution.js";
-import type { ManagedExecution } from "./execution.js";
+import type { ExecutionOutcome, ManagedExecution } from "./execution.js";
 import type { ModelRunInfo, ModelThinkingEffort, ModelThinkingMode } from "./model-usage.js";
 import type { IdeaTreePhase, IdeaTreeRunSettingsSnapshot } from "./idea-tree.js";
-import type { PermissionRequest } from "./permission.js";
+import type { PermissionAction, PermissionRequest } from "./permission.js";
 import type { ApprovalMode, PlanSnapshot } from "./plan.js";
 import type { ArtifactReviewRun, PromptSkillLibraryRef, ReviewerSkipReason } from "./provenance.js";
 import type { RemoteJob } from "./remote-job.js";
@@ -53,6 +53,15 @@ export function createLocalSessionTitle(
   return fallbackSessionTitle(createdAt);
 }
 
+/**
+ * Whether a Session still carries the provisional name its first message
+ * earned: the untouched sentinel, or the neutral timestamp placeholder that a
+ * long first message stores until background naming replaces it.
+ */
+export function isProvisionalSessionTitle(title: string, createdAt: string): boolean {
+  return title === UNTITLED_SESSION_TITLE || title === fallbackSessionTitle(createdAt);
+}
+
 /** Persisted separately from archive state; archive/restore never unlocks evidence. */
 export interface ScientificMemorySummary {
   kind: "summary";
@@ -74,6 +83,14 @@ export interface ResearchSnapshot {
   storagePath?: string;
   snapshotChecksum?: string;
   continuationAvailable?: boolean;
+  /**
+   * The package declared an immutable payload it did not carry (a version or CAS
+   * object). The copy stays continuable, but it is not whole: results produced on
+   * it are not reproducible (#1532).
+   */
+  continuationDowngraded?: boolean;
+  /** The declared omissions that make the copy degraded, verbatim. */
+  missingImmutableEvidence?: string[];
   /** Original package scope; copying does not recover omitted history. */
   exportLevel?: "necessary" | "complete";
   historyLimited?: boolean;
@@ -98,8 +115,26 @@ export function isEvidenceSessionReadOnly(session: Pick<Session, "researchSnapsh
   return Boolean(snapshot && (snapshot.role === "imported_snapshot" || snapshot.state !== "ready"));
 }
 
+/** Pre-dispatch Runner failure handling; absent preserves immediate failure results. */
+export type RunnerRecoveryPolicy = "ask" | "fail";
+
+/**
+ * The one unfinished run a Session row shows in the sidebar.
+ *
+ * A Session can hold several active runs (a running turn plus messages queued
+ * behind it). The list route picks one by `blocked > running > queued`, so the
+ * row never stacks more than one indicator. Terminal runs are never included:
+ * the field is what the row draws, not a run history.
+ */
+export interface SessionActiveRun {
+  id: string;
+  status: Extract<SessionRunStatus, "blocked" | "queued" | "running">;
+}
+
 export interface Session {
   researchSnapshot?: ResearchSnapshot;
+  /** The highest-priority unfinished run, for the sidebar's own row. */
+  activeRun?: SessionActiveRun;
   /** Server-owned branch boundary; points to the immediate source, never a live link. */
   conversationBranch?: {
     sourceSessionId: string;
@@ -139,6 +174,7 @@ export interface Session {
    */
   remoteRunnerHostIds?: string[];
   runnerIds?: string[];
+  runnerRecovery?: RunnerRecoveryPolicy;
   /** Enables automatic Reviewer Specialist tasks for this Session only. */
   reviewerAutomaticReviewEnabled: boolean;
   /** Quick is the default; Deep adds semantic verification for this Session. */
@@ -153,8 +189,8 @@ export interface Session {
 
 /**
  * Reference kind for composer/Markdown-chip links. `artifact` / `session` /
- * `skill` are the user-message composer references (an `@artifact` read into
- * context, an `@session` cross-session reference, an `@skill` activation).
+ * `skill` are explicit composer mentions. `workspace_file` is a file attached
+ * to a user turn from its Session workspace.
  * `evidence` / `artifact` / `sourcefile` / `dbrecord` are the memory-graph chip
  * kinds that let a final report's prose cite graph nodes — `declare_claim`'s
  * chip_map produces these (a Paper is never cited directly: the report cites an
@@ -163,7 +199,9 @@ export interface Session {
  * is cited as a DbRecord). The alias → node-id map is persisted on the report
  * Artifact version's `references` so the chips survive reloads.
  */
-export type ComposerReferenceKind = "artifact" | "session" | "skill" | "evidence" | "sourcefile" | "dbrecord";
+export type ComposerReferenceKind = "artifact" | "session" | "skill" | "workspace_file" | "evidence" | "sourcefile" | "dbrecord";
+
+export const MAX_MESSAGE_ATTACHMENTS = 20;
 
 export interface ComposerReference {
   createdInSessionTitle?: string;
@@ -190,6 +228,10 @@ export interface RuntimeNoticeRecord {
   kind: "execution" | "timer";
   /** Reminder text the owner wrote for itself; timers only. */
   message?: string;
+  /** How the run ended, when it is not what `state` alone says: a command that
+   * exited non-zero is a completed execution whose work failed. Executions
+   * only; absent on records written before the field existed. */
+  outcome?: ExecutionOutcome;
   runnerId?: string;
   sourceId: string;
   /** Outcome recorded when the notice was delivered; executions only. */
@@ -214,6 +256,16 @@ export interface RuntimeNotice {
   timers: number;
 }
 
+/** How the application started a turn on its own, when nobody typed it.
+ *
+ *  `auto_continue` and `auto_resume` are the evolve continuations: the client
+ *  carried a `--no-confirm` design past an automatic checkpoint card, or past
+ *  a turn that ended with no card at all. A request may declare one of these —
+ *  it never names a stored `kind` itself — and the server records the turn as
+ *  `auto_continue_notice`, so the transcript, the exports and the Session's
+ *  own research goal can tell it from something a person wrote. */
+export type ClientTurnOrigin = "auto_continue" | "auto_resume";
+
 export interface ChatMessage {
   /** Durable conversational-configuration card; independent of task runs. */
   configurationRequestId?: string;
@@ -221,7 +273,31 @@ export interface ChatMessage {
   content: string;
   createdAt: string;
   id: string;
-  kind?: "message" | "review_notice" | "reviewer_checkpoint" | "timeout_notice" | "wake_notice" | "configuration_notice";
+  /** The answer was cut short by the reader pressing Stop, and what reached the
+   *  transcript is the part that had been written.
+   *
+   *  It is a state, not a category, which is why it is a field beside `kind`
+   *  rather than another `kind`: the message is still an ordinary assistant
+   *  message, it simply did not get to finish. The model reads it as history —
+   *  that is the whole point, so the next turn continues from where this one
+   *  stopped instead of starting over — and the transcript marks it so a reader
+   *  can tell a finished answer from a stopped one. */
+  interrupted?: boolean;
+  /** `auto_continue_notice` is a turn the client sent to carry an unattended
+   *  evolve design forward. It holds the instruction the model reads, but it is
+   *  not something a person typed, so the transcript draws it as a client
+   *  notice rather than as the reader's own message. */
+  kind?: "message" | "review_notice" | "reviewer_checkpoint" | "timeout_notice" | "wake_notice" | "configuration_notice" | "auto_continue_notice" | "steer";
+  /** The run this steer was injected into. Set only on `kind: "steer"`, so a
+   *  reload can place the message in the turn it guided rather than at the end
+   *  of the conversation. */
+  runId?: string;
+  /** `rejected` means the turn ended before a model request carried this
+   *  steer. It stays in the transcript as the record of the attempt, but the
+   *  next run's prompt skips it: the client queues the same words, and
+   *  replaying both would give the model the instruction twice. Absent means
+   *  delivered (or still in flight). */
+  steerStatus?: "rejected";
   modelId?: string;
   modelName?: string;
   /** Canonical provider transcript for this assistant turn. It is replayed to
@@ -377,6 +453,11 @@ export interface WorkspaceFileProvenance {
 
 export type WorkbenchSearchResultKind = "artifact" | "project" | "session";
 
+/** Why an artifact's body was not searched, in the words the searchability
+ *  predicate uses: `binary` — its type is not text; `not_text` — neither the type
+ *  nor the extension says it is; `too_large` — text, but over the ceiling. */
+export type ArtifactContentUnsearchableReason = "binary" | "not_text" | "too_large";
+
 export interface WorkbenchSearchResult {
   /** A one-line English description; the fields below carry its parts for a client that shows them in its own language. */
   detail: string;
@@ -395,6 +476,13 @@ export interface WorkbenchSearchResult {
    *  reader is most likely to remember writing. Both clients render it under the
    *  label; `detail` alone is their Project line. */
   snippet?: string;
+  /** For an artifact found by its **name** when the query could not read its
+   *  body: why. Set only when the body is genuinely unsearchable, so a client
+   *  can say "content not searchable (binary file)" rather than leave the reader
+   *  wondering why a row that matched has no matching line. Absent when the body
+   *  was searched, when it is searchable text and the name is what matched, and
+   *  on every row that is not an artifact. */
+  contentUnsearchable?: ArtifactContentUnsearchableReason;
   archived?: boolean;
   origin?: ArtifactOrigin;
   /** When this row last changed, so a client can order a group newest first:
@@ -447,12 +535,46 @@ export type SessionRunStatus =
   | "interrupted";
 
 /** Why a run is parked in `blocked`, and which pending request resolves it.
- *  Older records predate the field and omit it. */
+ *  Older records predate the field and omit it. Cleared on every terminal
+ *  status: a finished run must not claim to still be waiting. */
 export type SessionRunBlockedReason =
   | { kind: "permission"; requestId: string }
   | { kind: "configuration"; requestId: string };
 
+/**
+ * What a run was last waiting on when it ended (#1765).
+ *
+ * `blockedReason` cannot answer this: it is cleared the moment the run stops
+ * being parked, so a turn that ended *because* an authorization went unanswered
+ * left no trace of which question it was. This field is the terminal record of
+ * that wait, separate from the live `blocked` state so the two never disagree
+ * about whether the run is still waiting.
+ *
+ * Only written when a wait is what ended the run, at the moment the run reaches
+ * a terminal status. Absent everywhere else, and absent on records written
+ * before it existed.
+ */
+export interface SessionRunEndedOn {
+  kind: "permission";
+  /** The request the run was waiting on. */
+  requestId: string;
+  action: PermissionAction;
+  resource: string;
+  /** How the wait ended. `expired` is a question nobody answered; `cancelled`
+   *  is a wait the run's own teardown cut short. Only `expired` is written
+   *  today: an aborted wait leaves the request `cancelled` and the run ends
+   *  through its ordinary cancellation exit, which is already legible from the
+   *  run's own status. The `cancelled` member stays for records written by
+   *  versions that did attribute it, so an old record still reads correctly. */
+  outcome: "cancelled" | "expired";
+  /** The wait limit in force, in ms; 0 was unbounded. Absent when the request
+   *  predates the field. */
+  waitTimeoutMs?: number;
+}
+
 export interface SessionRun {
+  /** Host-validated, request-scoped workflow stages, retained across continuations. */
+  workflowSelection?: { skillId: string; skillHash: string; profiles: string[] };
   /** Trusted notification context, never accepted from SendMessageRequest. */
   notificationDelivery?: {
     sessionId: string; agentId: string; epoch: number; agentEpoch: number;
@@ -481,8 +603,44 @@ export interface SessionRun {
   /** Set at each transition into `blocked`, cleared when the run resumes or
    *  reaches a terminal status. Absent on records written before it existed. */
   blockedReason?: SessionRunBlockedReason;
+  /** The authorization wait that ended this run, when one did (#1765).
+   *
+   *  Written at the same moment the run reaches a terminal status, and only
+   *  when an unanswered authorization is what stopped it. A run that waited on
+   *  a question and then carried on — because the question was answered, or
+   *  because something else stopped it later — does not carry this: the field
+   *  states why the run ended, not that a wait happened somewhere inside it. */
+  endedOn?: SessionRunEndedOn;
+  /** The client's own automatic continuation that queued this run, when nobody
+   *  typed the turn. The scheduler rebuilds the request it executes from this
+   *  record, so without it the origin would be lost between queueing and the
+   *  write that marks the message; the transcript also reads it to know that
+   *  the question it leads with is not the reader's own. */
+  clientOrigin?: ClientTurnOrigin;
   annotationIds: string[];
   assistantMessageId?: string;
+  /** The run whose turn boundary read this run's message, once one has.
+   *
+   *  A delivered run is still `queued` — that is how the scheduler finds the run
+   *  it is meant to execute when nothing else answered the message. But a message
+   *  the running answer took in at its next turn boundary is already being
+   *  answered by that run, so starting this one would hand the model the same
+   *  sentence a second time and produce a second answer to it. This names the
+   *  run that owns the answer, so the scheduler leaves this run alone.
+   *
+   *  Written when the boundary pulls the message, not when the message is
+   *  written: a message that is written but never pulled still has to be
+   *  answered, and the scheduler is what does that. */
+  consumedByRunId?: string;
+  /** The id the message this press becomes will be written under.
+   *
+   *  Decided when the press is claimed, in the same mutation that spends the
+   *  request, so the two writes that follow — writing the row, then naming it —
+   *  can be done in either order and survive a failure between them. A message
+   *  already written under this id is this run's question whatever became of the
+   *  naming write, so the next reader finds it instead of appending a second
+   *  copy. Absent until a press is claimed. */
+  deliveryMessageId?: string;
   createdAt: string;
   error?: string;
   finishedAt?: string;
@@ -499,6 +657,19 @@ export interface SessionRun {
   /** Version-pinned skill libraries declared as prompt sources for this run. */
   skillLibraryRefs?: PromptSkillLibraryRef[];
   startedAt?: string;
+  /** Set when the reader pressed ↑ on this queued run: the message is meant to
+   *  enter the conversation at the running answer's next turn boundary rather
+   *  than wait for the head of the queue.
+   *
+   *  It is a request, not a status: the run stays `queued` until it is actually
+   *  handed over, so withdrawing is only clearing this field and the run is
+   *  exactly where it was — `queueOrder` is never touched by either move. The
+   *  timestamp is what tells an in-flight hand-off apart from a request that
+   *  arrived after the delivery already happened.
+   *
+   *  Persisted rather than kept in memory so a restart between the press and
+   *  the boundary does not silently drop the request. */
+  sendNowRequestedAt?: string;
   status: SessionRunStatus;
   userMessageId?: string;
   webForceRefresh?: boolean;
@@ -517,7 +688,35 @@ export interface AgentEventEvidence {
   stateRef?: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string };
 }
 
+/** Counts at the model-client boundary; UTF-8 bytes are not provider tokens. */
+export interface ModelInputMetrics {
+  requestId: string;
+  responseId?: string;
+  toolsSchemaBytes: number;
+  systemPromptBytes: number;
+  deferredToolCount: number;
+  /**
+   * Deferred tools this run already handed to the model inside a rejection.
+   * They can execute without ever appearing in `tools`, so a reader that only
+   * compares `visibleToolCount` with the calls it saw would under-account for
+   * what the model actually knew. Add this to `visibleToolCount` to recover the
+   * set the model could act on.
+   */
+  disclosedToolCount: number;
+  selectedSkillCount: number;
+  visibleToolCount: number;
+}
+
+export interface SkillFallbackObservation {
+  skillId: string;
+  stage: "available" | "used";
+  reason: "import-failed" | "missing-import-result" | "compatibility-reader";
+  toolName?: "read_skill" | "read_skill_resource";
+}
+
 export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
+  | { type: "model.input"; agentId: string; metrics: ModelInputMetrics }
+  | { type: "skill.fallback"; agentId: string; fallback: SkillFallbackObservation }
   | { type: "mcp.readiness"; summary: string; agentId?: string }
   /** Evidence with no chat equivalent. Bodies remain in immutable CAS objects. */
   | { type: "agent.record"; name: "context.captured" | "state.committed" | "model.completed" | "context_recovery" | "preamble_continuation";
@@ -544,7 +743,15 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
       reasoningTokens?: number | null;
       totalTokens: number;
     } }
-  | { model: ModelRunInfo; runId: string; settings: EffectiveRuntimeSettings; type: "run.started" }
+  | { model: ModelRunInfo; runId: string; settings: EffectiveRuntimeSettings; steerSupported?: boolean; type: "run.started" }
+  /** A user message injected into the running turn. It is persisted before the
+   *  event, so a reload reads the message even if this frame is lost. */
+  | { message: ChatMessage; type: "run.steered" }
+  /** The model request actually carried the steer. */
+  | { messageId: string; type: "run.steer.applied" }
+  /** The run ended before the steer reached a model request; the client may
+   *  queue the same text as a normal next turn. */
+  | { content: string; messageId: string; reason: "run_ended" | "not_deliverable"; type: "run.steer.rejected" }
   | { session: Session; type: "session.updated" }
   /**
    * The Session's approval policy was switched while this run's timeline was the
@@ -589,6 +796,16 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { trace: ToolTrace; type: "tool.started" }
   | { trace: ToolTrace; type: "tool.completed" }
   | { chunk: string; toolCallId: string; type: "tool.output"; progress?: boolean }
+  /**
+   * A deferred tool's schema was handed to the model as part of a rejection,
+   * without the tool ever appearing in the request's `tools` array.
+   *
+   * Recorded separately from `tool.completed` because it is a disclosure, not
+   * an execution: the audit question is "what did the model know when it made
+   * this call", and folding it into the failed call's payload makes that
+   * unanswerable once the transcript is replayed.
+   */
+  | { agentId: string; schemaBytes: number; toolCallId: string; toolName: string; type: "tool.schema_disclosed" }
   | { changedPaths: string[]; files: WorkspaceFile[]; type: "workspace.changed" }
   | { artifact: ScientificArtifact; type: "artifact.upserted"; version?: ScientificArtifactVersion }
   | { plan: PlanSnapshot; type: "plan.updated" }
@@ -604,24 +821,36 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { request: PermissionRequest; type: "permission.required" }
   | { request: PermissionRequest; type: "permission.resolved" }
   /**
-   * Full-access (Always Allow) approval mode auto-approved sandbox egress for
-   * one execution without showing a card. Publishing the authorization itself
-   * keeps those grants readable in the transcript and the trajectory after a
-   * reload; it never changes the approval policy and carries no credentials.
+   * An approval mode auto-approved an action for one execution without showing
+   * a card. Always Allow publishes sandbox egress this way; Auto publishes the
+   * read-only decision it made, with its reason. Publishing the authorization
+   * itself keeps those grants readable in the transcript after a reload; it
+   * never changes the approval policy. Auto's `command` carries the examined
+   * command or tool arguments after the same credential redaction the card
+   * uses, so it may still contain non-credential arguments.
    */
   | {
+      /** The action, when the source distinguishes more than sandbox egress. */
+      action?: PermissionAction;
+      /** Auto only: the command or tool arguments the policy examined, so the
+       *  transcript can name what was let through, not just why. */
+      command?: string;
       /** The Agent that asked: "main" or "subagent:<id>". */
       agentId: string;
       authorizationId: string;
       executionId: string;
-      hosts: string[];
-      purpose: string;
+      /** Sandbox egress only: the hosts the execution was allowed to reach. */
+      hosts?: string[];
+      purpose?: string;
+      /** Auto only: the policy's one-sentence reason. */
+      reason?: string;
+      resource?: string;
       /** The owning run, repeated here so the record is self-describing. */
       runId: string;
-      runnerId: string;
+      runnerId?: string;
       /** The grant only widens the one execution that consumes it. */
       scope: "execution";
-      source: "always_allow";
+      source: "always_allow" | "auto";
       type: "permission.auto_authorized";
     }
   | { review: ArtifactReviewRun; type: "artifact_review.completed" }
@@ -636,20 +865,35 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { error: string; errorCode: RunFailureCode; files?: WorkspaceFile[]; type: "run.failed" });
 
 /**
+ * Every stable failure class, as a value so a test can require that each one has
+ * a message in both locales. A new class reaches the UI only after its wording
+ * lands, which is what keeps a blank failure card from shipping.
+ */
+export const RUN_FAILURE_CODES = [
+  "SESSION_MODEL_UNAVAILABLE",
+  "invalid-tool-call",
+  "model-credential-missing",
+  "hyperbot-unconfigured",
+  "rate-limited",
+  "semantic-error",
+  "server-error",
+  // Named for the stream stopping, not for the run being "interrupted": a run
+  // status already uses that word for a run the reader or a restart stopped,
+  // and one surface cannot carry both meanings. Do not fold these back into
+  // `stream-interrupted`.
+  "stream-dropped",
+  "stream-unreadable",
+  "timeout",
+  "transport-error",
+  "unauthorized",
+] as const;
+
+/**
  * Stable failure classes for a run. The classification accompanies the original
  * error text rather than replacing it, so callers can branch on a code while
  * the user still sees what the provider actually said.
  */
-export type RunFailureCode =
-  | "SESSION_MODEL_UNAVAILABLE"
-  | "invalid-tool-call"
-  | "model-credential-missing"
-  | "rate-limited"
-  | "semantic-error"
-  | "server-error"
-  | "timeout"
-  | "transport-error"
-  | "unauthorized";
+export type RunFailureCode = (typeof RUN_FAILURE_CODES)[number];
 
 export interface SessionRunEvent {
   createdAt: string;
@@ -668,6 +912,7 @@ export interface CreateSessionRequest {
   reviewMode?: "auto" | "manual";
   remoteRunnerHostIds?: string[];
   runnerIds?: string[];
+  runnerRecovery?: RunnerRecoveryPolicy;
   settingsOverrides?: RuntimeSettingsOverrides;
   specialistId?: string;
   title?: string;
@@ -689,6 +934,7 @@ export interface UpdateSessionRequest {
   /** Set to null to drop the override and inherit the Project's allowed machines. */
   remoteRunnerHostIds?: string[] | null;
   runnerIds?: string[] | null;
+  runnerRecovery?: RunnerRecoveryPolicy;
   reviewModelId?: string;
   reviewThinkingEffort?: ModelThinkingEffort;
   semanticReviewEnabled?: boolean;
@@ -715,6 +961,9 @@ export interface SessionThinkingControls {
 
 export interface SendMessageRequest {
   annotationIds?: string[];
+  /** Set only by the application, never by a person typing: the turn the client
+   *  sent on its own, and which ending sent it. See `ClientTurnOrigin`. */
+  clientOrigin?: ClientTurnOrigin;
   content: string;
   references?: ComposerReference[];
   /** Version-pinned skill libraries the application used to assemble this prompt. */

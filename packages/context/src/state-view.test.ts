@@ -58,3 +58,43 @@ test("reference-only observations are pinned once while local states still conve
     { id: "plan", capture: async () => component(++localReads) }],
   }), /State changed during checkpoint capture: plan/);
 });
+
+test("withCapturedState captures scoped providers once while double-reading remaining providers inside the held scope", async () => {
+  let scopedCalls = 0;
+  let insideScope = false;
+  let planReads = 0;
+  let observedMetrics: import("./state-view.js").StateCaptureMetrics | undefined;
+  const view = await captureStateView({
+    id: "run:scoped",
+    scope: "session",
+    signal: new AbortController().signal,
+    onMetrics: (metrics) => { observedMetrics = metrics; },
+    providers: [
+      {
+        id: "workspace",
+        capture: async () => { throw new Error("unscoped capture must not run when withCapturedState is provided"); },
+        withCapturedState: async (_signal, run) => {
+          scopedCalls++;
+          insideScope = true;
+          try {
+            return await run({ id: "workspace", schemaVersion: 1, revision: "tree-1", value: { digest: "sha256:1" }, fidelity: "captured" });
+          } finally {
+            insideScope = false;
+          }
+        },
+      },
+      {
+        id: "plan",
+        capture: async () => {
+          assert.equal(insideScope, true, "barrier reads must run inside the held scope");
+          return component(Math.min(++planReads, 2));
+        },
+      },
+    ],
+  });
+  assert.equal(scopedCalls, 1);
+  assert.equal(planReads, 4, "plan retried once (two reads per attempt) and converged while workspace stayed at 1 scan");
+  assert.equal(observedMetrics?.attempts, 2);
+  assert.deepEqual(view.read("workspace"), { digest: "sha256:1" });
+  assert.deepEqual(view.read("plan"), { value: 2 });
+});

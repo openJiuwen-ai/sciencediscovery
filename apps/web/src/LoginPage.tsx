@@ -55,6 +55,32 @@ export const REGISTRATION_CREDITS = Number.isFinite(configuredCredits) && config
 
 type Step = "idle" | "redirecting" | "verifying" | "done" | "error";
 
+/**
+ * The reason a full-page sign-in was reached. It is written before navigating
+ * and read once by the new document: an in-memory toast cannot survive the
+ * reload that the rejected refresh performs.
+ */
+export const SESSION_EXPIRED_NOTICE_KEY = "sciencediscovery-login-session-expired";
+
+export function markSessionExpiredForLogin(): void {
+  try {
+    sessionStorage.setItem(SESSION_EXPIRED_NOTICE_KEY, "1");
+  } catch {
+    // Storage can be unavailable (privacy mode, embedded webview). The sign-in
+    // page still works; only the extra explanation is lost.
+  }
+}
+
+function takeSessionExpiredNotice(): boolean {
+  try {
+    const expired = sessionStorage.getItem(SESSION_EXPIRED_NOTICE_KEY) !== null;
+    sessionStorage.removeItem(SESSION_EXPIRED_NOTICE_KEY);
+    return expired;
+  } catch {
+    return false;
+  }
+}
+
 export interface LoginPageProps {
   /** Called when the user leaves the sign-in screen for the workspace. */
   onAuthenticated?: (session: UserSession) => void;
@@ -66,6 +92,12 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
   const { t } = useLocale();
   const [session, setSession] = useState<UserSession | undefined>(() => readSession());
   const [step, setStep] = useState<Step>(() => (readSession() ? "verifying" : "idle"));
+  const [expiredNotice, setExpiredNotice] = useState(false);
+  // Read the one-shot reason after mount: consuming storage is a side effect,
+  // and StrictMode may invoke a state initializer twice.
+  useEffect(() => {
+    if (takeSessionExpiredNotice()) setExpiredNotice(true);
+  }, []);
   // Settling consumes the ticket and rotates the refresh token, so it must run
   // exactly once per mount. React StrictMode replays effects in development;
   // without this guard the replay finds the ticket already consumed and leaves
@@ -215,6 +247,9 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
               <p className="login-eyebrow">{t("login.eyebrow")}</p>
               <h2>{t("login.title")}</h2>
               <p className="login-lead">{t("login.subtitle")}</p>
+              {expiredNotice
+                ? <p className="login-lead login-expired" role="alert">{t("login.sessionExpired")}</p>
+                : null}
 
               <button className="login-huawei-button login-wide" onClick={startSignIn} type="button">
                 <span className="login-huawei-mark" aria-hidden="true">ID</span>{t("login.huaweiButton")}

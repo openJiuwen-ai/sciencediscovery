@@ -1,6 +1,6 @@
 ---
 name: report-writer
-description: Receives Domain Summaries (Knowledge Summary, Analysis Summary, or both) from the science-research-team orchestrator, performs cross-domain synthesis (identifying SUPPORTS/CONTRADICTS/INFORMS/INDEPENDENT connections), surfaces contradictions verbatim, and produces a formatted output per user requirements (or the default 7-section template if no format specified). NOT for performing research, conducting analysis, evaluating results, or resolving contradictions.
+description: Synthesize supplied domain summaries into a report in the requested format. Surface cross-domain connections and contradictions; do not research, analyze, evaluate results or resolve contradictions.
 ---
 
 # Report Writer Skill
@@ -93,6 +93,8 @@ pip install [python package] -i https://pypi.tuna.tsinghua.edu.cn/simple
 ### Step 1: Read and Validate Domain Summaries
 
 1. Read the Domain Summary files at the paths provided in the input
+   - When the data-analysis domain is active, also require the evaluated original tables or structured results and their source/version receipt. For knowledge-only reports, use the supplied source/evidence package without inventing a data-analysis or evaluation requirement. A prose summary alone cannot verify an omitted statistic or country/cohort label. Check `handoff.json` and the delivered file list; if required original inputs are missing, return their exact paths before drafting instead of guessing or assuming the parent workspace is readable. Check both numeric values and source descriptors against these originals.
+   - When revised analysis files are supplied, check that the analysis summary's row/column counts, group counts, metric labels and paths agree with the accompanying generated summary and tables. Read `handoff.json` for source snapshot provenance when available. If versions conflict, report the exact conflicting files and request a corrected handoff before drafting; do not choose whichever number seems plausible or rerun the analysis yourself.
 2. Determine which domains are active:
 
 | Scenario | Available inputs | Sections affected |
@@ -154,7 +156,9 @@ Never resolve, merge, or silently drop conflicting claims. The user is the sole 
 
 If user's format lacks sections for contradictions or cross-domain insights, append them before the Verdict rather than silently dropping them.
 
-**Write the report body** — populate each section with findings from Phase 2, cite originating sub-agents, insert cross-domain connections and verbatim contradictions.
+**Write the report body** — populate each section with findings from Phase 2, cite originating sub-agents, insert cross-domain connections and verbatim contradictions. Do not invent a word-count range or reference quota. When the user specifies a length bound, draft with enough margin for citations, run a combined length/format check, and batch known corrections; repeat only for newly discovered failures. Preserve correctness and required sections rather than performing sentence-by-sentence edit-and-recount loops to meet an inferred target.
+
+Plan required provenance aliases before the final draft and declare the artifact after claims. Use actual source graph types and identities from the source package; a PMID does not by itself create a `DbRecord` alias such as `pubmed:<pmid>`. For registered Papers use their Paper-linked Evidence/Claim route. If a necessary graph source cannot be resolved, state the exact gap and follow the platform's publication contract; do not repeatedly guess identifiers or claim a citation requirement was waived.
 
 **Verdict assignment**:
 
@@ -170,10 +174,12 @@ Verdict section is always included regardless of format.
 
 Self-check before delivery:
 
+- **Numeric/source consistency**: compare the completed report's key numbers, denominators, statistic labels and ratio directions to the evaluated tables and generated summary. Record the source path and supporting row/field for each key quantitative claim in a compact handoff; distinguish copied results from interpretation. Check the final written text, not only the input summaries. Fix discrepancies before publication and return the final artifact/version IDs.
 - **Traceability**: every finding traces to originating sub-agent — no unattributed claims
 - **Contradiction preservation**: all contradictions surfaced verbatim — none resolved, merged, or dropped
 - **No invention**: no claims beyond input Domain Summaries — Recommendations derive from findings only
 - **Format compliance**: follows user format or default template; single-domain annotations present when applicable; Verdict included
+- **Pre-declare filename & heading check**: before calling `declare_artifact`, verify the output filename/path matches the requested name verbatim and all required ATX headings (e.g., exact `## Methods`, `## Results`, `## References` outside code fences) are present so downstream delivery audit passes on the first try without re-audit.
 
 ### Step 3: Document Results
 

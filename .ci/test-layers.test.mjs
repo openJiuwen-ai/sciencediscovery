@@ -13,9 +13,9 @@ import { route, gate } from './tier-policy.mjs';
 import { reconcile } from './real-report.mjs';
 import { recordRequest, recordUsage, realApiProxy } from '../test/helpers/real-api-proxy.mjs';
 import { createServer } from 'node:http';
-const { test }=createTest(import.meta.url,{tags:['category:ut','os:linux','arch:amd64']});
+const { test }=createTest(import.meta.url,{tags:['category:ut','os:linux','arch:amd64', 'arch:arm64']});
 const target={os:'linux',arch:'amd64'};
-const descriptor=(id,tier,extra=[])=>({id,source:'test/basic.spec.ts',sourceHash:'a'.repeat(64),runner:'playwright',tags:['category:e2e','os:linux','arch:amd64','model:real',`tier:${tier}`,...extra]});
+const descriptor=(id,tier,extra=[])=>({id,source:'test/basic.spec.ts',sourceHash:'a'.repeat(64),runner:'playwright',tags:['category:e2e','os:linux','arch:amd64', 'arch:arm64','model:real',`tier:${tier}`,...extra]});
 const plan=(backend='jiuwenswarm')=>createPlan([descriptor('short','l3'),descriptor('judge','l4',['judge:llm']),descriptor('release','l5')],
   {revision:'candidate',profile:'release',selector:profiles.release.selector,targets:[target],execution:{backend,model:'generator',judge:'judge'}});
 const passed=e=>({key:e.key,outcome:'PASS',actualTarget:e.target,actualBackend:e.backend});
@@ -52,14 +52,23 @@ test('PR inputs cannot enable real calls; every merge_group gets L3',()=>{
   assert.throws(()=>route('pull_request','pr','silently-fallback'));
 });
 
+test('the mocked Desktop PR plan excludes specs with dedicated Playwright configs', () => {
+  const ordinary = 'apps/desktop/e2e/projects.spec.ts';
+  const specialized = ['system-runs', 'native-auth', 'macos-cleanup']
+    .map(name => `apps/desktop/e2e/${name}.spec.ts`);
+  assert.equal(route('pull_request', 'pr', 'jiuwenswarm', specialized).desktop_specs, 'none');
+  assert.deepEqual(JSON.parse(route('pull_request', 'pr', 'jiuwenswarm', [ordinary, ...specialized]).desktop_specs), [ordinary]);
+});
+
 test('aggregate gate rejects failed, missing, skipped and cancelled required jobs',()=>{
-  const needs=Object.fromEntries(['policy','l1','ut','st','e2e-plan','e2e','desktop-mocked','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
-  for(const n of ['real-scheduled','binary','docker','windows-desktop','macos-desktop']) needs[n]={result:'skipped'};
+  const needs=Object.fromEntries(['policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
+  for(const n of ['real-scheduled','st-real','binary','docker','windows-desktop','macos-desktop']) needs[n]={result:'skipped'};
   assert.deepEqual(gate('merge',needs),[]);
   for(const value of ['failure','cancelled','skipped',undefined]) {
     assert.notEqual(gate('merge',{...needs,'real-merge':{result:value}}).length,0);
   }
   for(const n of ['real-merge','real-scheduled','e2e-plan','e2e','desktop-mocked']) needs[n]={result:'skipped'};
+  needs.policy.outputs={ desktop_specs:'none' };
   for(const n of ['binary','docker']) needs[n]={result:'success'};
   needs['windows-desktop']={result:'skipped'};
   assert.deepEqual(gate('pr',needs),[]);
@@ -68,15 +77,18 @@ test('aggregate gate rejects failed, missing, skipped and cancelled required job
 
 test('PRs without selected Web cases require builds; merge requires E2E; daily and release require both',()=>{
   for(const profile of ['pr','merge','daily','release']) {
-    const needs=Object.fromEntries(['policy','l1','ut','st','e2e-plan','e2e','desktop-mocked','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
+    const needs=Object.fromEntries(['policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
     const distribution=profile!=='merge';
     if(profile!=='merge') needs['real-merge']={result:'skipped'};
     if(!['daily','release'].includes(profile)) needs['real-scheduled']={result:'skipped'};
     if(!distribution) for(const n of ['binary','docker']) needs[n]={result:'skipped'};
     if(!['daily','release'].includes(profile)) {
-      for(const name of ['windows-desktop','macos-desktop']) needs[name]={result:'skipped'};
+      for(const name of ['windows-desktop','macos-desktop','st-real']) needs[name]={result:'skipped'};
     }
-    if(profile==='pr') for(const n of ['e2e-plan','e2e','desktop-mocked']) needs[n]={result:'skipped'};
+    if(profile==='pr') {
+      needs.policy.outputs={ desktop_specs:'none' };
+      for(const n of ['e2e-plan','e2e','desktop-mocked']) needs[n]={result:'skipped'};
+    }
     assert.deepEqual(gate(profile,needs),[],profile);
     for(const name of Object.keys(needs)) {
       const unexpected=needs[name].result==='success'?['failure','cancelled','skipped',undefined]:['success','failure','cancelled',undefined];
@@ -85,6 +97,33 @@ test('PRs without selected Web cases require builds; merge requires E2E; daily a
       }
     }
   }
+});
+
+test('all distribution profiles require the JiuwenSwarm Docker image independently of the test backend',()=>{
+  for (const profile of ['pr','daily','release']) {
+    for (const backend of ['hyperbot', 'jiuwenswarm', 'legacy']) {
+      const policy = route('workflow_dispatch', profile, backend);
+      assert.equal(policy.backend, backend);
+      assert.equal(policy.distribution, true);
+      assert.equal(policy.binary, true);
+      assert.equal(policy.docker, true);
+    }
+    const hyperbot = route('workflow_dispatch', profile, undefined, null, undefined, {
+      desktopSpecFiles: ['system-readiness.spec.ts'],
+    });
+    const needs = Object.fromEntries(['policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
+    needs.policy = { result: 'success', outputs: Object.fromEntries(Object.entries(hyperbot).map(([k,v])=>[k,String(v)])) };
+    if (profile === 'pr') {
+      for (const name of ['real-merge','real-scheduled','windows-desktop','macos-desktop','st-real']) needs[name] = { result: 'skipped' };
+    } else {
+      needs['real-merge'] = { result: 'skipped' };
+    }
+    assert.deepEqual(gate(profile, needs), [], profile);
+    for (const result of ['skipped', 'failure', 'cancelled', undefined]) {
+      assert.ok(gate(profile, { ...needs, docker: { result } }).some(problem => problem.startsWith('docker:')), profile);
+    }
+  }
+  assert.equal(route('workflow_dispatch', 'pr').backend, 'hyperbot');
 });
 
 test('backend changes execution identity but never selects a different case',()=>{

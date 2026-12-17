@@ -21,6 +21,7 @@ import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { forgetProject, membershipAfterRead, sessionsOfProject } from "../src/app/session-filter.js";
 import { TEXT } from "../src/text.js";
 import { Sidebar, archiveActionFor } from "../src/views/Sidebar.js";
+import { sidebarResize } from "./support/sidebar-resize.js";
 
 const actions = {
   archiveSession: () => {},
@@ -40,6 +41,7 @@ function render(over: Partial<Parameters<typeof Sidebar>[0]> = {}): string {
       actions={actions}
       projects={[]}
       recent={[]}
+      resize={sidebarResize()}
       sessionsByProject={{}}
       {...over}
     />,

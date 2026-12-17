@@ -108,7 +108,11 @@ test.describe("conversation column", { tag: ["@isolation:session", "@category:e2
         expect((await waitForRunTerminal(page, fixture!.session.id, run.id)).status).toBe("completed");
         const bubble = page.locator(".message.user .markdown-body").last();
         await expect(bubble).toHaveText(prompt);
-        const box = (await bubble.boundingBox())!;
+        await expect(bubble).toBeVisible();
+        await bubble.scrollIntoViewIfNeeded();
+        const box = await bubble.boundingBox();
+        expect(box, "the long user message should have a rendered layout box").not.toBeNull();
+        if (box === null) throw new Error("the long user message has no rendered layout box");
         expect(box.height).toBeGreaterThan(70);
         expect(box.width).toBeLessThanOrEqual(1000);
         const record = page.locator(".run-timeline > .process-record").first();

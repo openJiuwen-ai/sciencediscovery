@@ -23,7 +23,7 @@ import { jiuwenSwarmWebConfig, syncWebSettingsToJiuwenSwarm } from "./jiuwenswar
 const keys = { bocha: "bocha-key", jina: "jina-key" } as Record<string, string>;
 
 test("the web settings become JiuwenSwarm's free engines and paid-search keys, and nothing else", () => {
-  const settings = { ...DEFAULT_WEB_SETTINGS, freeSearchEngines: { duckduckgo: true, bing: false, "brave-html": true } };
+  const settings = { ...DEFAULT_WEB_SETTINGS, freeSearchEngines: { duckduckgo: true, bing: false, "brave-html": true, keenable: false } };
   assert.deepEqual(jiuwenSwarmWebConfig(settings, (provider) => keys[provider]), {
     free_search_ddg_enabled: "true",
     free_search_bing_enabled: "false",
@@ -91,4 +91,9 @@ test("JiuwenSwarm's paid search sources, its fetched page, and failures", () => 
   assert.equal(jiuwenSwarmWebResult("free_search", {}, "[ERROR]: free search failed: timeout"), undefined);
   assert.equal(jiuwenSwarmWebResult("free_search", {}, "No search results for: x"), undefined);
   assert.equal(jiuwenSwarmWebResult("bash", {}, "out"), undefined);
+});
+
+test("SDK HTTP-200 browser challenges are not recorded as fetched source pages", () => {
+  const text = "URL: https://example.org\nStatus: 200\nTitle: Checking your browser - reCAPTCHA\nContent:\nChecking your browser before accessing example.org";
+  assert.equal(jiuwenSwarmWebResult("fetch_webpage", { url: "https://example.org" }, text), undefined);
 });

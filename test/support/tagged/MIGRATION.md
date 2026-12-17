@@ -15,25 +15,26 @@ dimensions; `pnpm test:policy` prints it and the selector derived from it:
 
 ```
 (category:ut or category:st or category:e2e)
-  and os:linux and arch:amd64
+  and os:linux and (arch:amd64 or arch:arm64)
   and npu:none and (model:none or model:mock) and judge:none
   and status:reviewed and (tier:l1 or tier:l2)
 ```
 
-against the single target `os=linux, arch=amd64`.
+against the targets `os=linux, arch=amd64` and `os=linux, arch=arm64`. Each opted-in self-hosted PR or merge-group execution narrows that same profile to the architecture selected by its policy runner, so a candidate runs once rather than once per architecture.
 
 `pnpm test:shared` runs all of it. CI runs the same plan as slices that
 partition it: `l1`, `ut` (excluding L1), `st` and mocked `e2e` cover it exactly once.
 The new tier dimension defaults to L2, preserving the existing hermetic scope.
-L3 adds seven basic real cases; L4 adds all ten previously eligible nightly
-cases. L5 adds the 45 active public BiomniBench-DA tasks and requires complete score
+L3 adds nine real cases; L4 adds eleven nightly cases. L5 adds TC-E2E-01
+and the 45 active public BiomniBench-DA tasks and requires complete score
 and resource metrics to create a baseline candidate; see
 [CI operations](../../../.ci/README.md).
 
-Nothing in that selector can be satisfied or defeated by the machine a run
-happens on. The plan is frozen from source before anything looks at the host,
-and every planned identity must then report a pass: `selected == 0`, a missing
-capability, a skip, or `executed != planned` are all failures of the run.
+The selector applies the same policy on both architectures; each case must declare the architectures it supports. CI
+chooses the concrete target from `runner.arch` before freezing each execution
+plan; it never consults the host after planning. Every planned identity must
+report a pass: `selected == 0`, a missing capability, a skip, or
+`executed != planned` are all failures of the run.
 
 ## What each old entry point became
 
@@ -70,7 +71,7 @@ deleted, and each still has a way to run.
 | `scripts/binary-release/runner-sea.test.mjs` (SEA boot case) | 1 | `status:external` | Boots a packaged single-file binary; previously `skip: RUNNER_SEA_SMOKE !== "1"`. Its sibling static case stays in the plan. |
 | `test/issue-67-34-inline-cards.spec.ts`, `test/journey-real-request.spec.ts`, `test/literature-review.spec.ts` (main journey) | 4 | `model:real` | Drive a live LLM. `CI_ALLOW_REAL=1 pnpm ci:e2e:real`. |
 | `test/api/agent_loop_real_smoke.ts` | 1 | `model:real` | The `st.agent-loop-real` layer. `CI_ALLOW_REAL=1 pnpm ci:st:real`. |
-| `services/runner/workloads/npu-smoke-test.py` | 1 | `npu:required` | Needs an Ascend device, driver and MindSpore runtime. `CI_ALLOW_NPU=1 pnpm ci:st:npu`. |
+| `services/runner/workloads/npu-smoke-test.py` | 1 | `npu:required` | Needs an Ascend device, driver and MindSpore runtime. Selected by the opt-in `st-npu` layer, which runs the `npu` policy of the shared plan (`--profile npu --slice st`): `CI_ALLOW_NPU=1 SCIENCE_AGENT_NPU_PYTHON=/path/to/npu/python pnpm ci:st:npu`. Without the layer wrapper the raw selection is `node test/support/tagged/shared.mjs run --npu required`. |
 | `services/runner/src/macos-seatbelt.test.ts` | 5 | `os:macos` | Assert the macOS Seatbelt sandbox. They are planned on a macOS/arm64 target, never on this one. |
 | `services/api/src/environment.test.ts` (macOS package spec case) | 1 | `os:macos` | Same: the case asserts macOS executable paths. |
 

@@ -52,6 +52,10 @@ export const SIDEBAR_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:sidebar`;
 export const LOCALE_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:locale`;
 /** How wide the user dragged the workspace panel, in CSS pixels. */
 export const PANEL_WIDTH_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:panel-width`;
+/** How wide the user dragged the task column, in CSS pixels. Read by
+ *  `use-sidebar-width.ts`; unlike the panel's key, this one has a default the
+ *  first render falls back to when it is absent. */
+export const SIDEBAR_WIDTH_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:sidebar-width`;
 /** The workspace directory recorded in the first-run wizard. This is a note to
  *  self, not a setting: the live data directory is fixed by the launcher, so
  *  writing this never moves existing data. */
@@ -65,9 +69,19 @@ export const GUIDE_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:guide`;
  *  when a conversation is created, including after a restart. */
 export const APPROVAL_MODE_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:approval-mode`;
 
+/** The type size the full-screen reader uses for Markdown and plain text, in
+ *  CSS pixels. It is a preference of the person reading, not of a document, so
+ *  it is written once and read on every reader that opens afterwards. */
+export const READER_FONT_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:reader-font`;
+
 /** The model the user last picked, so a conversation created after a restart starts
  *  from it (#1205). Only an explicit pick writes it. */
 export const REMEMBERED_MODEL_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:last-model`;
+
+/** The Project the last conversation was in, so a conversation created after a
+ *  restart starts there (#2267). The inbox id is stored when the user chose
+ *  无项目, which is a choice; the key being absent means no choice was made. */
+export const LAST_PROJECT_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:last-project`;
 
 function safeRead(storage: ReadableStorage, key: string): string | null {
   try {

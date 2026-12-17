@@ -18,6 +18,7 @@ import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { expect, type Page } from "@playwright/test";
 
 import { test } from "./helpers/e2e.ts";
+import { isHyperbotBackend } from "./helpers/task-delegation.ts";
 import {
   cleanupJourney,
   expandToolStep,
@@ -35,7 +36,7 @@ import {
 } from "./helpers/journeys.ts";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("journey-first-run.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("journey-first-run.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
 
 test.use({ locale: "zh-CN" });
 
@@ -47,7 +48,7 @@ test.use({ locale: "zh-CN" });
  *   2. Create a Project through the UI, then explicitly select the newly registered model for the task.
  *   3. Verify empty sessions keep a neutral heading and usable composer with no connectors, literature connectors, or PubMed/UniProt.
  *   4. Send a shell-backed request, inspect its marked tool input/output, and observe completion.
- *   5. Send a second request proving Workspace files persist but Shell cwd/export do not, and publish the verified file with provenance.
+ *   5. Send a second request proving Workspace files persist at the path the Shell reports while Shell cwd/export do not, and publish the verified file with provenance.
  *   6. Reload and verify the same Project, Session, messages with their send times, and expandable tool history remain.
  * Environment: Isolated local stack at E2E_BASE_URL with an empty model/project catalog; zh-CN browser locale and persisted UI locale.
  * Type: mocked
@@ -93,7 +94,11 @@ test("J1 首次进入即可完成并恢复两轮分析", { tag: "@mocked" }, asy
     [
       {
         arguments: {
-          command: `test "$(pwd -P)" = /workspace && test -z "\${J1_VAR-}" && printf '${secondMarker}:%s\\n' "$(cat scratch/value.txt)" && echo FRESH-SHELL`,
+          // A new Shell starts at the workspace root and reports the directory
+          // it really runs in: /workspace where the sandbox mounts the workspace
+          // there, the host path under Seatbelt (#2071). The path it reports
+          // has to open a file the earlier call wrote.
+          command: `here="$(pwd -P)" && test -f "$here/scratch/value.txt" && test -z "\${J1_VAR-}" && printf '${secondMarker}:%s\\n' "$(cat "$here/scratch/value.txt")" && echo FRESH-SHELL`,
         },
         delayMs: 700,
         tool: "run_shell",
@@ -395,9 +400,15 @@ test("J1 首次进入即可完成并恢复两轮分析", { tag: "@mocked" }, asy
         // 每条消息显示发送时间（本地时间，YYYY-MM-DD HH:MM:SS），刷新后仍可读。
         await expect(page.locator(".message.user").filter({ hasText: firstPrompt })
           .locator(".message-time")).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
-        // Both shell steps, the MCP call and the artifact declaration survive the reload.
-        await expect(page.getByRole("region", { name: "Agent 活动" }).locator("details.timeline-disclosure.tool"))
-          .toHaveCount(4);
+        // Discovery is retained too; verify the exact tool identities after reload.
+        // Hyperbot offers deferred names in its host catalog and discloses the
+        // schema natively, so a mounted connector needs no tool_search turn.
+        const toolNames = page.getByRole("region", { name: "Agent 活动" })
+          .locator("details.timeline-disclosure.tool > summary .timeline-label > small");
+        const expectedTools = [echoStep.tool, "run_shell", "run_shell", "declare_artifact",
+          ...(isHyperbotBackend() ? [] : ["tool_search"])];
+        await expect.poll(async () => (await toolNames.allTextContents()).sort())
+          .toEqual(expectedTools.sort());
         await expect(await expandToolStep(page, { contains: secondMarker })).toContainText(persistedFileValue);
       },
     );

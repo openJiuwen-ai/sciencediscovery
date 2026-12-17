@@ -10,7 +10,7 @@ ScienceDiscovery 提供实例级代理注册表和统一代理策略。本页解
 |---|---|---|
 | `custom_url` | 使用加密保存的 `http://`、`https://` 或 `socks5://` URL | 企业提供固定代理地址或带凭据 URL |
 | `environment` | 读取服务进程的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 与 `NO_PROXY`（含小写形式） | 容器、systemd 或启动脚本统一注入代理 |
-| `system` | 读取 GNOME `gsettings` 的手工 HTTP/HTTPS 代理 | 带桌面配置的 Linux 工作站 |
+| `system` | 读取后端进程用户的 Windows 手动代理或 GNOME 手工 HTTP/HTTPS 代理 | Windows 或使用 GNOME 桌面的 Linux 工作站 |
 
 模块策略统一使用以下值：
 
@@ -46,7 +46,7 @@ Node `fetch` 调用可用 `proxyDispatcher(resolved, targetUrl)` 获得按目标
 - 旧 Web `environment/custom/direct` 设置在首次加载时迁移为统一策略；旧 custom URL 会重新加密到 registry，迁移后删除旧密文记录。
 - custom URL 使用与模型 token 相同的 AES-256-GCM 密钥文件保护；catalog 与数据库密文字段不保存明文。备份或迁移数据目录时必须连同密钥文件一起保护。
 - custom URL 可通过受认证的 settings API 编辑；environment 摘要会隐藏凭据。运行日志、审计数据和诊断错误不得暴露代理凭据；请保护登录 token 与浏览器会话。
-- `system` 当前只支持 GNOME 手工代理。headless Linux、PAC/auto 模式或无法读取 `gsettings` 时会明确报错，不会静默直连；服务器部署优先使用 `environment`。解析结果（含失败）会缓存约 60 秒，因此修复 `gsettings` 配置后最多需等待 60 秒才会生效。
+- `system` 使用一个代理地址。Windows 读取当前用户的手动设置，优先选用 HTTPS 条目，再选 HTTP、通用地址或 SOCKS 条目。Windows 的自动检测和代理脚本不受支持，仅配置 PAC 脚本时会报错。GNOME 的自动模式和无法读取的桌面设置也会报错。解析结果和错误均缓存约 60 秒。
 - 内建 MCP 当前是 stdio transport，代理通过子进程环境注入。未来 HTTP/SSE MCP transport 需要在对应客户端显式接入 dispatcher/client proxy。
 - MCP stdio 的 environment 代理读取 Gateway 进程环境，而非 Node 控制面的 environment 投影；标准 `.env` 部署下两者一致，但 Node 与 Gateway 环境变量不同的非标准部署下，UI 显示与 MCP 出站可能不一致。
 - 托管环境初始化、创建和装包按操作接收全局代理策略。Runner 使用异步局部上下文，将策略传给 micromamba 下载与装包子进程，不修改进程级环境变量。environment 模式在 Runner 所在机器解析；远程 Runner 会拒绝指向控制机回环地址的自定义代理。固定版本、校验和、缓存及原有重试机制保留。

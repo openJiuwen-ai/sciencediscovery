@@ -38,7 +38,12 @@ import certifi
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-from .http_errors import raise_for_status as _raise_for_status
+from .http_errors import (
+    UnreachableProvider,
+    attach_tool_failure_envelopes,
+    describe_transport_failure,
+    raise_for_status as _raise_for_status,
+)
 from .external_urls import external_url, format_external_url
 
 SERVER = FastMCP("biomed")
@@ -91,7 +96,10 @@ async def _get_json(
     if client is None:
         async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False) as owned:
             return await _get_json(url, params=params, client=owned, fixed_endpoint=fixed_endpoint)
-    response = await client.get(url, params=params, headers={"accept": "application/json"})
+    try:
+        response = await client.get(url, params=params, headers={"accept": "application/json"})
+    except httpx.TransportError as error:
+        raise describe_transport_failure(error, method="GET", url=url, timeout=TIMEOUT) from error
     _raise_for_status(response, fixed_endpoint=fixed_endpoint)
     return response.json()
 
@@ -112,11 +120,16 @@ async def _get_text(
         response: httpx.Response | None = None
         error_type: str | None = None
         try:
-            response = await client.get(url, params=params, headers={"accept": accept})
+            try:
+                response = await client.get(url, params=params, headers={"accept": accept})
+            except httpx.TransportError as error:
+                raise describe_transport_failure(error, method="GET", url=url, timeout=TIMEOUT) from error
             _raise_for_status(response, fixed_endpoint=fixed_endpoint)
             return response.text
         except Exception as error:
-            error_type = type(error).__name__
+            # Keep the provider-side class in the arXiv diagnostic even when the
+            # failure was decorated for the wire.
+            error_type = type(error.__cause__ or error).__name__
             raise
         finally:
             if arxiv_diagnostics:
@@ -128,7 +141,10 @@ async def _get_text(
 
 async def _post_json(url: str, payload: Any) -> Any:
     async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
-        response = await client.post(url, json=payload, headers={"accept": "application/json"})
+        try:
+            response = await client.post(url, json=payload, headers={"accept": "application/json"})
+        except httpx.TransportError as error:
+            raise describe_transport_failure(error, method="POST", url=url, timeout=60) from error
         _raise_for_status(response)
         return response.json()
 
@@ -274,8 +290,46 @@ def _arxiv_total(root: ET.Element, returned: int) -> int:
     return int(raw) if raw.isdigit() else returned
 
 
-async def _arxiv_search(query: str, limit: int, offset: int = 0) -> dict[str, Any]:
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _date_window(from_date: str | None, to_date: str | None) -> tuple[str | None, str | None] | None:
+    """Validate an optional retrieval window, or None when neither end is given.
+
+    A systematic review declares its cutoff before it searches, and filtering the
+    <=25 records a relevance-ordered provider happens to return is not that
+    window — so the constraint has to reach the provider. Both ends are ISO dates
+    and either may be omitted, which covers a cutoff (`to_date` only) and an
+    interval (#1892).
+    """
+    start = (from_date or "").strip() or None
+    end = (to_date or "").strip() or None
+    for value in (start, end):
+        if value is None:
+            continue
+        # A shape check alone would accept 2020-13-01; the provider would then
+        # quietly return nothing, which reads like "no such literature".
+        try:
+            if not _ISO_DATE.fullmatch(value):
+                raise ValueError
+            datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError("from_date and to_date must be ISO dates (YYYY-MM-DD)") from None
+    if start is not None and end is not None and start > end:
+        raise ValueError("from_date must not be after to_date")
+    return (start, end) if start is not None or end is not None else None
+
+
+async def _arxiv_search(query: str, limit: int, offset: int = 0,
+                        from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
     normalized_query = query if ":" in query else f"all:{query}"
+    window = _date_window(from_date, to_date)
+    if window is not None:
+        start, end = window
+        # arXiv spells its window as one bracketed range inside the query.
+        submitted = (start or "0001-01-01").replace("-", "") + "0000"
+        until = (end or "9999-12-31").replace("-", "") + "2359"
+        normalized_query = f"({normalized_query}) AND submittedDate:[{submitted} TO {until}]"
     bounded_limit = max(1, min(limit, 25))
     bounded_offset = max(0, min(offset, 10_000))
     root = await _arxiv_feed({
@@ -321,10 +375,25 @@ async def _arxiv_get_paper(identifier: str) -> dict[str, Any]:
     )
 
 
-async def _pubmed_search(query: str, limit: int) -> dict[str, Any]:
+async def _pubmed_search(query: str, limit: int,
+                         from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+    window = _date_window(from_date, to_date)
+    search_params: dict[str, Any] = {"db": "pubmed", "retmax": max(1, min(limit, 25)), "retmode": "json", "term": query}
+    if window is not None:
+        # E-utilities filters by publication date with its own parameters and a
+        # YYYY/MM/DD spelling.
+        start, end = window
+        # E-utilities translates a publication-date range only when both bounds are
+        # present: a lone `maxdate` (or a lone `mindate`) is dropped from the query
+        # translation and the provider returns the unfiltered set, which reads as
+        # "no such literature". Fill the open end, as arXiv and Europe PMC already
+        # do, so a bare cutoff still reaches the provider (#1892 review).
+        search_params["mindate"] = (start or "1800-01-01").replace("-", "/")
+        search_params["maxdate"] = (end or "2100-12-31").replace("-", "/")
+        search_params["datetype"] = "pdat"
     search = await _get_json(
         external_url("data_sources.ncbi.eutils_esearch"),
-        params={"db": "pubmed", "retmax": max(1, min(limit, 25)), "retmode": "json", "term": query},
+        params=search_params,
     )
     ids = [
         value for value in search.get("esearchresult", {}).get("idlist", [])
@@ -357,7 +426,13 @@ async def _pubmed_search(query: str, limit: int) -> dict[str, Any]:
     return _result("pubmed", "search", records)
 
 
-async def _europe_pmc_search(query: str, limit: int) -> dict[str, Any]:
+async def _europe_pmc_search(query: str, limit: int,
+                             from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+    window = _date_window(from_date, to_date)
+    if window is not None:
+        # Europe PMC takes the window inside the query itself.
+        start, end = window
+        query = f"({query}) AND (FIRST_PDATE:[{start or '1800-01-01'} TO {end or '2100-12-31'}])"
     payload = await _get_json(
         external_url("data_sources.europe_pmc.search_api"),
         params={"format": "json", "pageSize": max(1, min(limit, 25)), "query": query, "resultType": "core"},
@@ -485,9 +560,10 @@ async def _pmc_pdf_candidate(source: str, identifier: str) -> dict[str, Any]:
 
 
 @SERVER.tool()
-async def arxiv_search(query: str, limit: int = 5, offset: int = 0) -> dict[str, Any]:
-    """Search arXiv metadata and abstracts."""
-    return await _arxiv_search(query, limit, offset)
+async def arxiv_search(query: str, limit: int = 5, offset: int = 0,
+                       from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+    """Search arXiv metadata and abstracts, optionally inside a submission window."""
+    return await _arxiv_search(query, limit, offset, from_date, to_date)
 
 
 @SERVER.tool()
@@ -517,9 +593,10 @@ async def arxiv_prepare_paper_download(identifier: str) -> dict[str, Any]:
 
 
 @SERVER.tool()
-async def pubmed_search(query: str, limit: int = 5) -> dict[str, Any]:
-    """Search PubMed metadata."""
-    return await _pubmed_search(query, limit)
+async def pubmed_search(query: str, limit: int = 5,
+                        from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+    """Search PubMed metadata, optionally inside a publication window."""
+    return await _pubmed_search(query, limit, from_date, to_date)
 
 
 @SERVER.tool()
@@ -531,9 +608,10 @@ async def pubmed_prepare_paper_download(identifier: str) -> dict[str, Any]:
 
 
 @SERVER.tool(name="europe-pmc_search")
-async def europe_pmc_search(query: str, limit: int = 5) -> dict[str, Any]:
-    """Search Europe PMC metadata and abstracts."""
-    return await _europe_pmc_search(query, limit)
+async def europe_pmc_search(query: str, limit: int = 5,
+                            from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+    """Search Europe PMC metadata and abstracts, optionally inside a first-publication window."""
+    return await _europe_pmc_search(query, limit, from_date, to_date)
 
 
 @SERVER.tool(name="europe-pmc_prepare_paper_download")
@@ -662,9 +740,13 @@ async def _preprint_search(server: str, query: str, days: int, limit: int, categ
             for attempt in range(2):
                 try:
                     return await _get_json(url, params=params, client=client)
-                except httpx.TimeoutException:
-                    raise
-                except httpx.TransportError:
+                except (UnreachableProvider, httpx.TransportError) as error:
+                    # A decorated failure keeps the provider-side exception on
+                    # `cause`; a transport error raised at this seam directly
+                    # (a mock, or a caller that skips the helper) is its own.
+                    cause = getattr(error, "cause", None) or error
+                    if isinstance(cause, httpx.TimeoutException):
+                        raise
                     # The provider can close an idle keep-alive connection
                     # between pages; one retry reconnects instead of failing
                     # the whole scan. The pool discards the broken connection.
@@ -727,10 +809,15 @@ async def _preprint_search(server: str, query: str, days: int, limit: int, categ
                 return_exceptions=True,
             )
             for cursor, outcome in zip(batch, outcomes):
-                if isinstance(outcome, (TimeoutError, httpx.TimeoutException)):
-                    truncated = True
-                    continue
                 if isinstance(outcome, BaseException):
+                    # A wrapped transport failure keeps the provider-side
+                    # exception on `cause`; classify on that, so a page that only
+                    # timed out is dropped instead of discarding the pages that
+                    # did answer in the same batch.
+                    cause = getattr(outcome, "cause", None) or outcome
+                    if isinstance(cause, (TimeoutError, httpx.TimeoutException)):
+                        truncated = True
+                        continue
                     raise outcome
                 _require_preprint_provider_ok(server, outcome)
                 pages[cursor] = outcome
@@ -786,10 +873,18 @@ async def _preprint_lookup(server: str, doi: str) -> dict[str, Any]:
         ))
     return _result(server, "lookup_doi", records)
 
+# bioRxiv and medRxiv mint new DOIs under 10.64898/ while older records keep
+# 10.1101/. The product manifest (`PREPRINT_DOI_PREFIXES`) accepts the same set;
+# keep both lists in step (config/test/external-urls.test.mjs checks them).
+_PREPRINT_DOI_RE = re.compile(r"10\.(?:1101|64898)/.+")
+
+
 async def _preprint_prepare_pdf(server: str, doi: str, version: int | None) -> dict[str, Any]:
     normalized = doi.strip()
-    if not re.fullmatch(r"10\.1101/.+", normalized):
-        raise ValueError("doi must be a bioRxiv/medRxiv DOI beginning with 10.1101/")
+    if not _PREPRINT_DOI_RE.fullmatch(normalized):
+        raise ValueError(
+            "doi must be a bioRxiv/medRxiv DOI beginning with 10.1101/ or 10.64898/"
+        )
     payload = await _get_json(format_external_url(
         "data_sources.preprints.details_by_doi_template", server=server, doi=quote(normalized, safe="/")
     ))
@@ -1041,12 +1136,16 @@ async def reactome_enrichment(identifiers: list[str], species: str = "Homo sapie
     if not identifiers or len(identifiers) > 500:
         raise ValueError("identifiers must contain 1 to 500 values")
     async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
-        response = await client.post(
-            external_url("data_sources.reactome.analysis_api"),
-            content="\n".join(identifiers),
-            params={"pageSize": 100, "page": 1, "species": species},
-            headers={"accept": "application/json", "content-type": "text/plain"},
-        )
+        analysis_url = external_url("data_sources.reactome.analysis_api")
+        try:
+            response = await client.post(
+                analysis_url,
+                content="\n".join(identifiers),
+                params={"pageSize": 100, "page": 1, "species": species},
+                headers={"accept": "application/json", "content-type": "text/plain"},
+            )
+        except httpx.TransportError as error:
+            raise describe_transport_failure(error, method="POST", url=analysis_url, timeout=60) from error
         _raise_for_status(response, fixed_endpoint=True)
         data = response.json()
     pathways = data.get("pathways", [])
@@ -1157,10 +1256,80 @@ def _chembl_records(kind: str, items: list[dict[str, Any]]) -> list[dict[str, An
     return records
 
 
+# EBI's ChEMBL API answers a burst of identical requests with 500s and then
+# recovers, so one bounded retry turns most of those into a normal answer.
+_CHEMBL_RETRY_SECONDS = 1.5
+# Errors a retry cannot fix: the provider is refusing the request itself.
+_CHEMBL_PERMANENT_HTTP = frozenset({400, 401, 403, 404, 405, 406, 410, 422})
+
+
+async def _chembl_get_json(url: str, params: dict[str, Any]) -> dict[str, Any]:
+    """GET one stable ChEMBL collection, retrying a transient 5xx once.
+
+    Both endpoints are idempotent reads, unlike a governed mutation; one extra
+    attempt after a short pause is what the Windows run's 500s needed. A
+    timeout is not retried here -- the tool's own deadline is nearly spent by
+    then, and the browser-side broker already reports it as retryable.
+    """
+    last: Exception | None = None
+    for attempt in range(2):
+        try:
+            data = await _get_json(url, params=params)
+            return data if isinstance(data, dict) else {}
+        except httpx.TimeoutException:
+            raise
+        except httpx.TransportError as error:
+            last = error
+        except RuntimeError as error:
+            if attempt or not _chembl_is_transient_failure(error):
+                raise
+            last = error
+        if attempt == 0:
+            await asyncio.sleep(_CHEMBL_RETRY_SECONDS)
+    raise last if last is not None else RuntimeError("ChEMBL request failed")
+
+
+def _chembl_is_transient_failure(error: Exception) -> bool:
+    """True for the 5xx/429 shapes a second attempt can clear."""
+    message = str(error)
+    if "SOURCE_HTTP_ERROR:" not in message:
+        return False
+    try:
+        status = int(json.loads(message.split("SOURCE_HTTP_ERROR:", 1)[1]).get("statusCode", 0))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return status not in _CHEMBL_PERMANENT_HTTP
+
+
+async def _chembl_molecules_by_name(query: str, limit: int) -> list[dict[str, Any]]:
+    """Indexed preferred-name lookup, the fast path for a molecule search.
+
+    The full-text endpoint is what ChEMBL documents for free text, but it is
+    measured at 6-20 s per call against EBI with intermittent HTTP 500s, while
+    filtering the same collection on `pref_name` answers in ~2-15 s and is
+    stable. A name that matches nothing here is still worth the full-text
+    attempt (synonyms, misspellings), so an empty list is not an error.
+    """
+    for params in (
+        {"pref_name__iexact": query, "limit": limit},
+        {"pref_name__istartswith": query, "limit": limit},
+    ):
+        data = await _chembl_get_json(external_url("data_sources.chembl.molecule_api"), params)
+        items = data.get("molecules", [])
+        if items:
+            return _chembl_records("molecule", items)
+    return []
+
+
 async def _chembl_search(resource: str, query: str, limit: int) -> dict[str, Any]:
-    data = await _get_json(
+    bounded = min(limit, 25)
+    if resource == "molecule":
+        records = await _chembl_molecules_by_name(query, bounded)
+        if records:
+            return _result("chembl", "search_molecules", records)
+    data = await _chembl_get_json(
         format_external_url("data_sources.chembl.resource_search_template", resource=resource),
-        params={"q": query, "limit": min(limit, 25)},
+        {"q": query, "limit": bounded},
     )
     plural = {"molecule": "molecules", "target": "targets"}[resource]
     return _result("chembl", f"search_{plural}", _chembl_records(resource, data.get(plural, [])))
@@ -1275,6 +1444,12 @@ async def geo_prepare_dataset_download(accession: str, format: str = "series-mat
         "sourceRecordId": normalized,
         "sourceUrl": url,
     }], warnings=["Large GEO files are downloaded asynchronously after explicit permission."])
+
+
+# Attach once at import: every module-level tool is registered by now, and the
+# wrapper is what turns a decorated failure into `isError` + `structuredContent`
+# at the protocol boundary (see http_errors.attach_tool_failure_envelopes).
+attach_tool_failure_envelopes(SERVER)
 
 
 def main() -> None:

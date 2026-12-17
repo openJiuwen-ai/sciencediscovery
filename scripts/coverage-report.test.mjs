@@ -20,7 +20,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { attribute, buildCoverageReport, groupOf, mergePythonReports } from "./coverage-report.mjs";
+import { attribute, buildCoverageReport, groupOf, mergePythonReports, safeName } from "./coverage-report.mjs";
 
 // What one Node worker leaves behind after `relocateLcov`: every record names
 // the test file that produced it and a repository-relative source.
@@ -128,6 +128,76 @@ test("UT and ST merge into one count per source line, and each keeps its own", a
   } finally {
     await rm(ut, { recursive: true, force: true });
     await rm(st, { recursive: true, force: true });
+  }
+});
+
+test("the aggregate is the group files concatenated, written in bounded chunks", async () => {
+  // Every test file leaves a partial record, and a real corpus is larger than
+  // V8's maximum string length. The report must therefore never build the
+  // aggregate as one string: it writes the groups it already sorted and
+  // summarises those same records instead of reading the aggregate back.
+  const modules = (group, count) => Array.from({ length: count }, (_, index) => record(
+    `test/${safeName(group)}-${index}.test.ts`,
+    `${group}/src/module${index}.ts`,
+    { hit: Array.from({ length: 60 }, (_, line) => line + 1), miss: Array.from({ length: 40 }, (_, line) => line + 61) },
+  )).join("");
+  // The layer mentions services/api first; the report sorts packages/cas first.
+  const ut = await uploaded({
+    "manifest.json": manifest({ python: { report: false, processes: { started: 0, measured: 0, unmeasured: [] } } }),
+    "node/a.lcov": `${modules("services/api", 12)}${modules("packages/cas", 12)}`,
+  });
+  try {
+    await withOutput(async (output) => {
+      const writes = [];
+      // The seam: production writes 4 MiB at a time, which no synthetic
+      // corpus reaches, so the test lowers the bound to observe it.
+      const chunkChars = 4096;
+      const report = await buildCoverageReport({
+        layers: [{ layer: "ut", input: ut, producer: "success" }],
+        output,
+        chunkChars,
+        onWrite: ({ path, chars }) => writes.push({ path, chars }),
+      });
+      const groups = ["packages/cas", "services/api"];
+      const groupTexts = [];
+      const groupSummaries = [];
+      for (const group of groups) {
+        groupTexts.push(await readFile(join(output, "groups", safeName(group), ".node.lcov"), "utf8"));
+        groupSummaries.push(JSON.parse(await readFile(join(output, "groups", safeName(group), "summary.json"), "utf8")));
+      }
+      const aggregate = await readFile(join(output, ".node.lcov"), "utf8");
+      assert.equal(aggregate, groupTexts.join(""), "the aggregate is the group files concatenated in report order");
+      assert.deepEqual(JSON.parse(await readFile(join(output, "summary.json"), "utf8")).selected_groups, groups);
+
+      assert.equal(report.node.files, groupSummaries.reduce((sum, group) => sum + group.files, 0));
+      for (const metric of ["lines", "branches", "functions"]) {
+        assert.equal(report.node.totals[metric].covered,
+          groupSummaries.reduce((sum, group) => sum + group.totals[metric].covered, 0), `${metric} covered`);
+        assert.equal(report.node.totals[metric].total,
+          groupSummaries.reduce((sum, group) => sum + group.totals[metric].total, 0), `${metric} total`);
+      }
+
+      // No write may carry the whole corpus: the largest one stays within the
+      // largest single group, which itself already fits under the limit.
+      const largestGroup = Math.max(...groupTexts.map((text) => text.length));
+      assert.ok(aggregate.length > largestGroup, "the corpus is larger than any one group");
+      // Every aggregate character must travel through the bounded writer, so
+      // the writes for that exact path add up to the file and each stays within
+      // the bound. A join-based write bypasses `onWrite` entirely — the exact
+      // Nightly wall — so it would leave this file with no aggregate writes.
+      const aggregatePath = join(output, ".node.lcov");
+      const aggregateWrites = writes.filter((write) => write.path === aggregatePath);
+      assert.ok(aggregateWrites.length > 1, `expected several aggregate writes, got ${aggregateWrites.length}`);
+      assert.equal(aggregateWrites.reduce((sum, write) => sum + write.chars, 0), aggregate.length,
+        "the aggregate writes add up to the file");
+      const lcovWrites = writes.filter(({ path }) => path.endsWith(".node.lcov"));
+      for (const { path, chars } of lcovWrites) {
+        assert.ok(chars <= chunkChars, `${path}: wrote ${chars} characters, more than the ${chunkChars} chunk bound`);
+        assert.ok(chars <= largestGroup, `${path}: wrote ${chars} characters, more than the largest group (${largestGroup})`);
+      }
+    });
+  } finally {
+    await rm(ut, { recursive: true, force: true });
   }
 });
 

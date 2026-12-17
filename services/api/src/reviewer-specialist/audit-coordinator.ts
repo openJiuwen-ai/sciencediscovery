@@ -67,12 +67,21 @@ export class ReviewerAuditCoordinator {
   /** A task admitted while drain is exiting must wake the next drain, not be dropped. */
   private readonly pendingWakeAt = new Map<string, number>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private closed = false;
 
   constructor(
     private readonly store: SessionStore,
     private readonly execution: ReviewerAuditExecution,
     private readonly scheduling: ReviewerAuditScheduling = {},
   ) {}
+
+  /** Stop this process's worker without turning durable work into user cancellation. */
+  close(): void {
+    this.closed = true;
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear(); this.pendingWakeAt.clear();
+    for (const controller of this.active.values()) controller.abort();
+  }
 
   async enqueueManual(sessionId: string, messageId: string): Promise<ReviewerAuditTask> {
     if (!this.store.getReviewerSpecialistSettings().enabled) throw new Error("Reviewer Specialist is off");
@@ -140,6 +149,16 @@ export class ReviewerAuditCoordinator {
   }
 
   async resume(): Promise<void> {
+    if (this.closed) return;
+    // [F5] No key resolution here. This method is a ready step, so an
+    // unconditional `await this.store.ensureSecretKey()` would put the DPAPI
+    // unwrap (~5s on Windows) back into the boot window that W33/W34/W37 took
+    // it out of — on every launch, whether or not any audit is queued — and an
+    // unreadable key would fail the ready chain itself, turning every route's
+    // answer into 503 over a background feature. The drain resolves the key
+    // instead, immediately before execution, and only for the deep audits
+    // that actually read credentials (see drain); a resolution failure there
+    // fails that one task and leaves the API serving.
     for (const project of this.store.listProjects()) {
       for (const session of this.store.listSessions(project.id, "all")) {
         if (isEvidenceSessionReadOnly(session)) continue;
@@ -210,9 +229,10 @@ export class ReviewerAuditCoordinator {
 
   private latestReportArtifactVersionIds(sessionId: string): string[] {
     return this.store.listArtifacts(sessionId)
-      .filter((artifact) => artifact.createdInSessionId === sessionId)
       .flatMap((artifact) => {
-        const version = this.store.listArtifactVersions(sessionId, artifact.id).at(-1);
+        const version = this.store.listArtifactVersions(sessionId, artifact.id)
+          .filter((candidate) => candidate.sessionId === sessionId)
+          .at(-1);
         return version && isReviewerReportCandidate(artifact, version) ? [version] : [];
       })
       .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt))
@@ -325,13 +345,17 @@ export class ReviewerAuditCoordinator {
 
   private async skipTask(task: ReviewerAuditTask, skipReason: ReviewerSkipReason): Promise<void> {
     await this.publishCheckpoint(task);
-    const settled = await this.store.updateReviewerAuditTask(task.sessionId, task.id, {
+    // Publish the checkpoint before the observable terminal task state, just
+    // like completion. Readers use that state as the durable handoff barrier;
+    // exposing it first lets them observe a skipped task with a running card.
+    await this.settleSkippedCheckpoint({ ...task, skipReason });
+    await this.store.updateReviewerAuditTask(task.sessionId, task.id, {
       finishedAt: new Date().toISOString(), skipReason, status: "skipped",
     });
-    if (settled.status === "skipped") await this.settleSkippedCheckpoint(settled);
   }
 
   private scheduleAt(sessionId: string, dueAt: number): void {
+    if (this.closed) return;
     if (this.draining.has(sessionId)) {
       const pending = this.pendingWakeAt.get(sessionId);
       if (pending === undefined || dueAt < pending) this.pendingWakeAt.set(sessionId, dueAt);
@@ -347,15 +371,15 @@ export class ReviewerAuditCoordinator {
   }
 
   private async drain(sessionId: string): Promise<void> {
-    if (this.draining.has(sessionId)) return;
+    if (this.closed || this.draining.has(sessionId)) return;
     this.draining.add(sessionId);
     let delayedUntil: number | undefined;
     try {
-      while (true) {
+      while (!this.closed) {
         const queued = (await this.store.listReviewerAuditTasks(sessionId))
           .filter((item) => item.status === "queued")
           .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt))[0];
-        if (!queued) return;
+        if (this.closed || !queued) return;
         const ready = (await this.store.listReviewerAuditTasks(sessionId))
           .filter((item) => item.status === "queued" && (!item.notBefore || new Date(item.notBefore).getTime() <= Date.now()))
           // A user-requested audit should never wait behind an automatic one
@@ -455,7 +479,21 @@ export class ReviewerAuditCoordinator {
           }
           controller = new AbortController();
           this.active.set(task.id, controller);
+          // [F5] The deep-audit execution reads getModelApiToken synchronously
+          // (reviewer credentials reuse the session's main-Agent model), and
+          // this drain can be reached with the key unresolved: the resume
+          // entry point is a ready step that deliberately resolves nothing
+          // (boot-window cost, see resume), and no HTTP request has run ahead
+          // of a restart-scheduled drain. Resolve it here, gated on the actual
+          // consumer — the same rule the Neo4j push follows in platform.ts —
+          // so a quick audit (a local CAS check, no credential read) never
+          // pays it. A resolution failure is caught by the task-level catch
+          // below: the task fails with the diagnosis, the checkpoint records
+          // it, and the rest of the API keeps serving.
+          if (task.reviewLevel === "deep") await this.store.ensureSecretKey();
+          if (this.closed) return;
           const outcome = await this.execution.run({ ...running, checkpointPublishedAt: published.checkpointPublishedAt }, controller.signal);
+          if (this.closed) return;
           const settled = await this.store.listReviewerAuditTasks(sessionId);
           const current = settled.find((item) => item.id === task.id);
           if (!current || TERMINAL.has(current.status)) continue;
@@ -480,10 +518,16 @@ export class ReviewerAuditCoordinator {
           // a transient feedback-file failure can leave a completed task with
           // no ready feedback and no retry path.
           await this.store.appendReviewFeedback(this.feedbackFor(running, reviews));
+          // The handoff is part of completion. Before it is durable the
+          // checkpoint must remain eligible to settle as failed on an I/O error.
+          await this.store.updateReviewerCheckpointMessage(sessionId, task.checkpointMessageId, {
+            content: reviewerCheckpointPromptContent(reviews), status: "completed",
+          });
           await this.store.updateReviewerAuditTask(sessionId, task.id, {
             finishedAt: new Date().toISOString(), reviewIds, status: "completed",
           });
         } catch (error) {
+          if (this.closed) return;
           const cancelled = Boolean(controller?.signal.aborted) || (error instanceof DOMException && error.name === "AbortError");
           const current = (await this.store.listReviewerAuditTasks(sessionId)).find((item) => item.id === task.id);
           if (!current || TERMINAL.has(current.status)) continue;
@@ -504,6 +548,7 @@ export class ReviewerAuditCoordinator {
         }
       }
     } catch (error) {
+      if (this.closed) return;
       // Session deletion cancels its Reviewer work before removing durable
       // records, but a drain already yielded at an await boundary can resume
       // after that removal. A deleted Session is normal lifecycle churn, not

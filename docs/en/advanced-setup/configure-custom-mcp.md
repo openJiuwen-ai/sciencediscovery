@@ -14,7 +14,7 @@ This guide covers custom MCP management in system settings. On desktop, All MCP,
 
 ## Add and manage a server
 
-1. In the desktop UI, open **Settings → MCP servers → Add MCP server → Manual entry** using the dark header menu. In the Web UI, open system settings, select **MCP servers → Custom**, and choose **Add server**.
+1. In the desktop UI, open **MCP** in the left rail, then **Add MCP server → Manual entry**. In the Web UI, open system settings, select **MCP servers → Custom**, and choose **Add server**.
 2. Enter a name and optional description, select a transport, and complete its fields.
 3. Set **Tool timeout (seconds)**. The default is 60, with an allowed integer range of 1-600. This timeout cannot be disabled.
 4. The **Enable service** switch at the bottom of the desktop create/edit form controls the entire server and starts off for a new configuration. The custom card, details and edit switches update the same saved value. **Use by default** is a separate switch in details: selecting a default does not enable a disabled server. **Enable all / Disable all** affect only currently visible custom servers and do not change session defaults. Built-in card switches control default selection, not service enablement. The Web UI retains its own list enable control.
@@ -91,6 +91,8 @@ Inspector performs real tool calls, not simulations, and does not call an LLM to
 Enable the MCP in the target Session's connector selection. Global server enablement and the Session's effective connector selection are separate requirements. A Session may inherit Project/global settings; inspect its effective selection rather than assuming every Session starts with an empty list.
 
 The Agent decides whether a task needs a tool, so selection does not force a call on every message. Manual Inspector execution does not change the Session's connector selection or authorize its Agent to use every tool.
+
+A successful call is counted in the invocation ledger from the records the server returned: when a tool returns a `structuredContent.records` list with identifiable entries, `resultCount` and the normalized `records` reflect that list. Two limitations follow from a generic server having no product knowledge. First, a payload with no identifiable record list still reports zero records even though the raw content is preserved. Second, custom-server tools are not mirrored into the memory graph: that mirror is an explicit per-tool product registry, so a tool that is not registered there contributes an invocation but no graph nodes. Do not treat a successful call alone as complete evidence integration.
 
 ## Rollback to an older build
 

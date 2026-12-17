@@ -206,3 +206,26 @@ test("Citation source preflight resolves stable identifiers and keeps provider o
   assert.equal(source.status, "available");
   assert.equal(source.content?.length, 12_000);
 });
+
+test("Quick citation precheck reads citation markers in an HTML report", () => {
+  const result = offlineCitationPrecheck(
+    Buffer.from('<p>Response was 42% <a href="https://doi.org/10.1000/example">source</a> [1]</p>'),
+    "version-1",
+  );
+  assert.equal(result.decision, "ACCEPT_AND_PROCEED");
+  assert.deepEqual(result.findings, []);
+});
+
+test("Quick citation precheck reports a LaTeX \\cite command as no citation at all", () => {
+  // The report candidate list includes .tex, but the linear precheck only
+  // recognises numeric/footnote/superscript markers, author-year text, and
+  // stable identifiers. A bare \cite{...} therefore reads as un-cited, which
+  // is reported as SKIPPED rather than silently as a citation pass.
+  const result = offlineCitationPrecheck(
+    Buffer.from("\\section{Results}\nThe response rate was 42\\% as reported by \\cite{smith2020}."),
+    "version-1",
+  );
+  assert.equal(result.decision, "SKIPPED");
+  assert.deepEqual(result.findings, []);
+});
+

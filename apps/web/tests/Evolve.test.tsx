@@ -43,8 +43,12 @@ import { SearchGraphTable } from "../src/evolve/SearchGraphTable.js";
 import { diffGraph, layoutSearchGraph, rankScores } from "../src/evolve/search-graph-layout.js";
 import { LocaleProvider } from "../src/i18n/LocaleProvider.js";
 
+function renderIn(locale: "en" | "zh-CN", node: ReactElement): string {
+  return renderToStaticMarkup(createElement(LocaleProvider, { initialLocale: locale }, node));
+}
+
 function render(node: ReactElement): string {
-  return renderToStaticMarkup(createElement(LocaleProvider, { initialLocale: "zh-CN" }, node));
+  return renderIn("zh-CN", node);
 }
 
 function record(sequence: number, event: EvolveEvent): EvolveEventRecord {
@@ -422,10 +426,87 @@ test("the table carries every channel the picture encodes", () => {
   // the table is not a fallback — it has to be the same view.
   assert.match(markup, /0\.9100/, "scores");
   assert.match(markup, /too-slow/, "which constraint refused it");
-  assert.match(markup, /失败/, "the failed candidate is a row, not a gap");
+  assert.match(markup, /没跑起来/, "the failed candidate is a row, not a gap");
   assert.match(markup, /★/, "the best candidate is marked");
   assert.match(markup, /<caption class="visually-hidden">/, "screen readers get a description");
   assert.match(markup, /<button[^>]*>[^<]*#1<\/button>/, "every candidate is focusable");
+});
+
+test("the table prints verdicts, not the engine's sentence or the wire category", () => {
+  // The score cell held `candidate.error.slice(0, 40)` and the outcome cell the
+  // raw category, so a zh-CN table read "not evaluated: cancelled by a user
+  // stop" next to "cancelled" — an English sentence, truncated, in the engine's
+  // vocabulary. The verdict comes from the structured fields; the sentence
+  // belongs to CandidateDetail's failure section.
+  const cancelledError = "not evaluated: cancelled by a user stop";
+  const crashedError = "Traceback (most recent call last): boom";
+  const vetoedError = "tripped a veto";
+  const view = viewOf([
+    { accepted: false, category: "cancelled", depth: 1, error: cancelledError, nodeIndex: 1, parentIndex: 0, score: null, valid: false },
+    { accepted: false, category: "candidate-failed", depth: 1, error: crashedError, nodeIndex: 2, parentIndex: 0, score: null, valid: false },
+    { accepted: false, category: "constraint-violated", depth: 1, error: vetoedError, nodeIndex: 3, parentIndex: 0, rejectedBy: "too-slow", score: null, valid: false },
+    { nodeIndex: 0, score: 0.5, visits: 3 },
+  ], { bestNodeIndex: 0 });
+
+  const zh = render(createElement(SearchGraphTable, { view }));
+  for (const engineText of [cancelledError, crashedError, vetoedError]) {
+    assert.equal(zh.includes(engineText), false, "no raw engine sentence");
+    assert.equal(zh.includes(engineText.slice(0, 40)), false,
+      "and not the same sentence truncated to forty characters");
+  }
+  assert.doesNotMatch(zh, /cancelled|candidate-failed|constraint-violated|below-threshold/, "no wire category");
+  assert.match(zh, /未评估/, "cancelled");
+  assert.match(zh, /没跑起来/, "did not run");
+  assert.match(zh, /too-slow/, "the constraint that refused it, named by its own id");
+  assert.equal((zh.match(/<td>too-slow<\/td>/g) ?? []).length, 2,
+    "a row with no score shows the verdict in the score cell too, not a blank");
+
+  const en = renderIn("en", createElement(SearchGraphTable, { view }));
+  assert.match(en, /not evaluated/);
+  assert.match(en, /did not run/);
+  assert.doesNotMatch(en, /cancelled|candidate-failed|constraint-violated|below-threshold/,
+    "the English table does not fall back to engine vocabulary either");
+});
+
+test("a valid candidate the gate turned down is localized, not printed as its category", () => {
+  // F1: the raw category leaked for `accepted === false` on valid rows too, and
+  // that is the worst place for it — almost every row in a run is a valid
+  // candidate that simply did not beat the best.
+  const markup = render(createElement(SearchGraphTable, {
+    view: viewOf([
+      { nodeIndex: 0, score: 0.5, visits: 3 },
+      { accepted: false, category: "below-threshold", depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.61 },
+    ], { bestNodeIndex: 0 }),
+  }));
+
+  assert.match(markup, /0\.6100/, "its score is still a number");
+  assert.match(markup, /提升不显著/, "the ordinary losing row is product copy");
+  assert.doesNotMatch(markup, /below-threshold/);
+});
+
+test("a valid row with no score is neutral, not a failure and not a refusal", () => {
+  // F2: a placeholder for an `expanded` record the fold has not seen yet, and
+  // the root of a run whose baseline is not finite, both arrive as
+  // `score: null, valid: true`. The score cell called them 失败; classifying
+  // every row through verdictOf alone would call them 提升不显著. Neither was
+  // measured, so neither claim is true.
+  const unscored = render(createElement(SearchGraphTable, {
+    view: viewOf([{ nodeIndex: 7, parentIndex: 0, score: null, valid: true }]),
+  }));
+  assert.doesNotMatch(unscored, /失败|没跑起来|提升不显著/);
+  assert.ok((unscored.match(/>—</g) ?? []).length >= 2,
+    "the score and outcome cells say nothing rather than something untrue");
+
+  // The same holds for a live row whose `merged` record has not folded yet: it
+  // has a score but no verdict, which is not the same as having lost.
+  const live = render(createElement(SearchGraphTable, {
+    view: viewOf([
+      { nodeIndex: 0, score: 0.5 },
+      { depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.72, valid: true },
+    ], { bestNodeIndex: 0 }),
+  }));
+  assert.match(live, /0\.7200/);
+  assert.doesNotMatch(live, /提升不显著|失败/);
 });
 
 test("the seed carries its own code hash, so a diff has a before to compare against", () => {

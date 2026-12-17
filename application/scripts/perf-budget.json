@@ -1,9 +1,14 @@
 {
   "version": 1,
-  "updated": "2026-11-24",
-  "source": "design doc P1 sec4a hang / sec4b regression (mac-design/perf-guard, 2026-11-24). Baselines are what the parser pairs actually measure on the 2026-11-24 three-session log of the signed v0.4.0 build.",
+  "updated": "2026-12-15",
+  "source": "design doc P1 sec4a hang / sec4b regression (mac-design/perf-guard, 2026-11-24). The budgets come from two different places and the header states which, because a single sentence used to claim both were measured: (1) SHELL-domain components (shell-boot .. warmup-done) are what the parser pairs actually measure on the 2026-11-24 three-session log of the signed v0.4.0 build; (2) API-domain components (run-enqueue .. recording-done) carry DESIGN budget values, NOT measurements from that log -- their instrumentation postdates it (added by the six-metric work), so the 2026-11-24 log cannot contain them. Calibrating (2) against real hardware is tracked in issue #1770 finding 2. First real-hardware values from a DMG built off this branch (macOS arm64, one mock-answered chat) were agent-build 1554ms vs the 1500ms design value (1.04x, inside the x1.4 band), skills-list 71ms vs 500ms, and skills-import 1341ms vs 800ms (1.68x, the only api row above its regression line). An earlier report cited 4569ms / 3891ms: those came from a release DMG that predates this instrumentation, so they measured a different chain and must not be used as calibration input. Two api rows changed, both in sessions.first only. skills-import is re-baselined to its measured 1341ms (n=1 on one macOS arm64 host, so machine-relative like every other regression line here). skills-list keeps its 500ms design value: 71ms is one run of one HTTP round trip, and the 99ms regression line it would give flags ordinary jitter. agent-build, the parent that wraps both round trips, is raised to 2000ms so that it stays above them (500 + 1341 = 1841, plus the gap between them); that is a design line, not a measurement, and it is looser than the DMG's own 1554ms would give (regression line 2800ms instead of 2176ms), so an agent-build regression from 1554ms up to 2800ms is not flagged. BOTH first-table lines are PROVISIONAL until P3-2 supplies n>=5 cold runs on one host, the threshold at which the README freezes an n=1~2 line; CI keeps running --hang-only until then, so no regression line is enforced in CI while they are provisional. sessions.warm keeps the design triple (agent-build 1500, skills-list 500, skills-import 800): 1341ms is a COLD first-chat cost, and a warm session runs on a persistent dataDir where the import is idempotent (about 2ms, see realScenario) -- a cold value as the warm baseline would put the warm regression line at 1877ms, so a warm run that does re-stage (the only way this component is non-trivial when warm) would land at its own baseline and be judged ok. (3) first-chat-e2e is the WHOLE first-chat window (run-enqueue enter -> the run terminal transition). It is deliberately budgeted apart from the eight segments rather than derived by summing them, because those eight are nested, not additive: agent-build wraps skills-list and skills-import, first-byte contains model-dispatch (one streamStarted origin), and recording-done sits in the tail after first-byte. Summing them double-counts, and the sum would drift out of sync with the window the moment any segment is re-budgeted. The reconciliation lives in parse-perf-timeline.mjs firstChatAccounting(), which splits the window into a DISJOINT partition (segments plus explicitly named idle gaps) and asserts residual 0 -- that is the checkable form of the claim that end-to-end equals the parts, and it is what the gate holds to. It carries a hangMs line and NO baselineMs: the window's value is dominated by the MODEL's own time, which no baseline can speak for. The owner's hand-timed first chat was 7s with a real model and the same software measured 13.4-23.7s on the same machine an hour later, because the provider's time-to-first-token moved 5080ms -> 11798ms between those runs while nothing in the app changed; across nine real windows the window's coefficient of variation was 40.6%. A regression line on such a number would flag the provider, not the software, so the window is judged on the hang layer alone and the number is kept for visibility. (5) first-chat-app is ⑤'s HEADLINE row and the reason (3) lost its baseline: it is the same window MINUS the model segments that overlap it, so it measures how long the SOFTWARE took. It is a derived row, not a pair -- parse-perf-timeline.mjs derives it from first-chat-e2e's window and the gateway's own [model-sse-summary] records (clamped to the window, deduplicated by requestId, merged as a union so retries and overlapping requests are never double-counted). Measured on this machine on 2026-12-15, nine answered windows: cold data dir (the first chat in a dir) app 8130-11913ms, mean 9836ms, CV 13.4%; warm data dir (a later chat in the same dir) app 2355-2647ms, mean 2547ms, CV 5.3% -- against 40.6% for the raw window. The difference between cold and warm is the one-time skills staging (skills-import 2351-4960ms cold vs 9-10ms warm, the adapter import is idempotent); the two are NOT interchangeable and each would need its own baseline. CI always runs a fresh data dir, so CI only ever sees the cold shape. It also made the CI mock comparable to a real model for the first time: mock app mean 9652ms (CV 14.2%) vs real-model cold app 10755ms, where the raw windows differed by more than 2x. It carries a hangMs line and NO baselineMs in all three tables: the measured values above are n=6 cold / n=3 warm on ONE host, below the n>=5-per-kind-on-one-host threshold this README freezes for a regression line, and CI runs --hang-only so no regression line is enforced there anyway. Add a baselineMs only once a frozen n>=5 series exists for the kind it belongs to. WHAT IS DELIBERATELY NOT SUBTRACTED: the gap before first-byte contains a POST /llm/<hash>/v1/chat/completions -> 400 line that is NOT a model round trip -- jiuwenswarm-model-gateway.ts:415-419 rejects it locally (openjiuwen's image-modality capability probe, unsupported_image_input) before any dispatch, the gateway's own test asserts calls.length === 0, and it takes ~1ms and writes no [model-sse-summary] record. It is the app's own work and stays in the app's time. A window with no overlapping model record cannot be split: the row reports notApplicable with the reason and accountingVerdict fails the run as no-model-record, because ⑤ silently disappearing under a green gate is worse than a red one. (4) ui-ready and shell-ui carry a hangMs line and NO baselineMs. Both pairs END on UI-PAINTED, a renderer-side event reported over the preload bridge (App.tsx -> shell-bridge.ts -> preload.ts -> main.ts SD_PERF), added by the launch-endpoint work -- it postdates the 2026-11-24 log, so that log cannot contain it and no measured baseline exists. ui-ready is new (module-load -> UI-PAINTED: the launch a user perceives, the loading page gone and the first real screen drawn). shell-ui was RE-PAIRED from AGENT-READY -> loadUi-loadURL to loadUi-loadURL -> UI-PAINTED: its old baselines (first 122ms, warm 110ms) measured the agent poll against the UI navigation, not the interface's own render cost, and on a machine where the UI loads before the cluster is reachable the pair came out NEGATIVE (-10.5s cold / -10.8s warm) and the verdict layer's out-of-order fallback reported the absolute value as a green row. Carrying those baselines over would flag every healthy run as a regression against a number that measured a different thing, so they are removed rather than re-pointed. Both rows are therefore judged on the hang layer alone and say so in their note; perf-budget.test.ts pins the absence of a baseline so an invented one cannot creep in. Re-baselining needs n>=5 real launches per kind on one host, the same threshold the README freezes for any n=1~2 line.",
   "mechanism": "hang = fixed seconds, hard fail on exceed; regression = baseline x tolerance, warn on exceed, hard fail on 2nd consecutive run. Missing event pair = hang. Judged per session kind (first/warm); see scripts/lib/perf-verdict.mjs.",
   "toleranceRatio": 1.4,
+  "install": {
+    "//": "Windows silent-install regression line (D5). Measured on the shared windows-latest runner against ScienceDiscovery-0.4.0-win-x64-setup.exe (528.5 MB, Hyperbot payload): 205073 / 225872 / 148246 ms in three consecutive runs (#2253). 170 s x 1.4 = 238 s keeps all three inside the line; the 300 s hang budget in perf-2-install-duration-win.ps1 is the hard ceiling and is not this number.",
+    "baselineMs": 170000,
+    "toleranceRatio": 1.4
+  },
   "sessions": {
     "first": {
       "shell-boot": {
@@ -38,13 +43,62 @@
         "hangMs": 180000,
         "baselineMs": 18780
       },
+      "ui-ready": {
+        "hangMs": 180000
+      },
+      "wizard-ui-ready": {
+        "hangMs": 180000
+      },
       "shell-ui": {
-        "hangMs": 15000,
-        "baselineMs": 122
+        "hangMs": 15000
       },
       "warmup-done": {
         "hangMs": 60000,
         "baselineMs": 1260
+      },
+      "run-enqueue": {
+        "hangMs": 10000,
+        "baselineMs": 100
+      },
+      "run-schedule": {
+        "hangMs": 15000,
+        "baselineMs": 200
+      },
+      "agent-build": {
+        "hangMs": 30000,
+        "baselineMs": 2000
+      },
+      "skills-list": {
+        "hangMs": 30000,
+        "baselineMs": 500
+      },
+      "skills-import": {
+        "hangMs": 30000,
+        "baselineMs": 1341
+      },
+      "model-dispatch": {
+        "hangMs": 60000,
+        "baselineMs": 2000
+      },
+      "first-byte": {
+        "hangMs": 120000,
+        "baselineMs": 3000
+      },
+      "recording-done": {
+        "hangMs": 30000,
+        "baselineMs": 1000
+      },
+      "first-chat-e2e": {
+        "hangMs": 180000
+      },
+      "first-chat-app": {
+        "hangMs": 180000
+      },
+      "later-chat-e2e": {
+        "hangMs": 180000
+      },
+      "later-chat-app": {
+        "hangMs": 180000
       }
     },
     "warm": {
@@ -76,14 +130,101 @@
         "hangMs": 180000,
         "baselineMs": 8317
       },
+      "ui-ready": {
+        "hangMs": 180000
+      },
+      "wizard-ui-ready": {
+        "hangMs": 180000
+      },
       "shell-ui": {
-        "hangMs": 15000,
-        "baselineMs": 110
+        "hangMs": 15000
       },
       "warmup-done": {
         "hangMs": 60000,
         "baselineMs": 623
+      },
+      "run-enqueue": {
+        "hangMs": 10000,
+        "baselineMs": 100
+      },
+      "run-schedule": {
+        "hangMs": 15000,
+        "baselineMs": 200
+      },
+      "agent-build": {
+        "hangMs": 30000,
+        "baselineMs": 1500
+      },
+      "skills-list": {
+        "hangMs": 30000,
+        "baselineMs": 500
+      },
+      "skills-import": {
+        "hangMs": 30000,
+        "baselineMs": 800
+      },
+      "model-dispatch": {
+        "hangMs": 60000,
+        "baselineMs": 2000
+      },
+      "first-byte": {
+        "hangMs": 120000,
+        "baselineMs": 3000
+      },
+      "recording-done": {
+        "hangMs": 30000,
+        "baselineMs": 1000
+      },
+      "first-chat-e2e": {
+        "hangMs": 180000
+      },
+      "first-chat-app": {
+        "hangMs": 180000
+      },
+      "later-chat-e2e": {
+        "hangMs": 180000
+      },
+      "later-chat-app": {
+        "hangMs": 180000
       }
+    },
+    "real": {
+      "skills-import": {
+        "hangMs": 30000,
+        "baselineMs": 1400
+      },
+      "first-byte": {
+        "hangMs": 120000,
+        "baselineMs": 3500
+      },
+      "recording-done": {
+        "hangMs": 30000,
+        "baselineMs": 1000
+      },
+      "first-chat-e2e": {
+        "hangMs": 180000
+      },
+      "first-chat-app": {
+        "hangMs": 180000
+      },
+      "later-chat-e2e": {
+        "hangMs": 180000
+      },
+      "later-chat-app": {
+        "hangMs": 180000
+      }
+    }
+  },
+  "realScenario": {
+    "note": "Baselines for the REAL-MODEL / REAL-INSTALL scenario, measured 2026-12-07 on macOS 27.2.1 arm64 by installing the v0.4.0 DMG and talking to a live provider (DeepSeek-V4-Pro and Flash). Kept in a SEPARATE table from first/warm on purpose: the first/warm tables are CI budgets measured with a loopback mock whose round trip is ~3ms, and two of their lines are structurally wrong for a live provider -- skills-import's 800ms design value, still the warm line, assumed a persistent dataDir (measured 1382ms on the genuine first run, then 2ms on the next one, because the import is a one-time staging cost; first now carries the cold DMG measurement of 1341ms from #1770 finding 2, so its line no longer flags the 1382ms run), and first-byte 3000ms assumes a 3ms model (it contains the model's whole time-to-first-token, measured 3017ms of a 3077ms segment, leaving ~60ms of app work). Judging a real run against the mock lines reported a skills-import regression on every single run and would eventually hide a real one behind that noise. Only components that mean the same thing in both scenarios appear here: skills-import is the cold staging cost a real install actually pays once, first-byte is dominated by the provider, and the rest are app-side and scenario-independent. The shell-domain boot components are deliberately absent -- they are already covered by the first/warm tables and the real-install script reads them from those. ⑤'s model split (2026-12-15): first-chat-e2e lost its baselineMs in all three tables and first-chat-app was added, because the window's variance is the provider's -- see source (3) and (5).",
+    "components": {
+      "skills-import": "One-time staging of the run's skills into JiuwenSwarm. Measured 1382ms on the first chat after a fresh install (17 packages, 620KB) and 2ms on the next chat -- the adapter is idempotent, so this line only fires on a cold dataDir. Baseline is the COLD value because that is what a real user's first chat pays; a warm run comes in near 0 and passes trivially.",
+      "first-byte": "first-byte-enter -> first-byte-done, which CONTAINS the model's time-to-first-token. Measured 3077ms with a 3017ms provider TTFT (Flash) and 2662ms on the second chat (Pro). The 3000ms mock line cannot apply to a live provider, so this table carries a 3500ms line instead. Treat an overrun here as a provider signal first and an app signal only after subtracting timeToFirstByteMs.",
+      "recording-done": "Post-stream recording. Same meaning with a real model as with the mock (12-14ms measured), so the design value stands.",
+      "first-chat-e2e": "The whole window, run-enqueue enter -> the run terminal mark. Measured 9191ms on the first chat after install and 6689ms on the second, both with residual 0 in the disjoint partition. The 7000ms baseline was REMOVED with the model split: the window contains the provider's whole round trip, so a slower provider crosses it while the app does nothing wrong. This table now carries a hangMs line only, and the scenario-independent number is first-chat-app below.",
+      "first-chat-app": "The same window minus the model segments that overlap it -- how long the SOFTWARE took, with the provider's time removed. This is the row a real-install run should be read by, and the report must label it 已去除模型. Measured on this machine on 2026-12-15 with DeepSeek-V4-Pro: 10755ms on a cold data dir (the first chat after install, which pays the one-time skills staging) and 2638ms / 2355ms on later chats in the same dir. No baselineMs: the cold value is n=1 here and the warm values n=2, both below the n>=5 threshold this README freezes, and cold vs warm differ by ~4x for a structural reason (skills-import 4960ms vs 9ms), so a single line would misjudge one of them.",
+      "later-chat-e2e": "[⑤b] The whole window of a LATER chat -- the 2nd message onward on the same session, after the first chat finished. Measured with DeepSeek-V4-Pro on 2026-12-15: 6689ms on the second chat. hangMs only, for the same reason as first-chat-e2e: the window contains the provider's round trip.",
+      "later-chat-app": "[⑤b] The later chat's window minus its model segments -- how long the SOFTWARE took on a chat that no longer pays the one-time costs (skills import, cold caches). Measured with DeepSeek-V4-Pro on 2026-12-15: 2638ms and 2355ms on later chats in the same data dir, against 10755ms on the cold first chat. This is the row that shows what the first chat's one-off costs actually bought; the report must label it 已去除模型. No baselineMs: n=2 is below the n>=5 threshold this README freezes."
     }
   }
 }

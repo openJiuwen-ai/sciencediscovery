@@ -30,11 +30,15 @@ Installation, building and starting the workbench do not require a usable local 
 
 Each Runner probes its own executable and sandbox profile. Authenticated `GET /health` includes `execution` with `instanceId`, `checkedAt`, dependency availability, sandbox usability, readiness and a diagnostic reason. Authenticated `GET /execution-capability` reads the cached report; `POST` refreshes it after repair, including the shared sandbox profile cache. API exposes these operations at `/api/runners/{runnerId}/execution-capability`. Older Runners without this endpoint have unknown readiness and must be upgraded, not assumed safe.
 
-Runner settings show readiness and a **Recheck** button. The Agent can call `check_runner(runner_id?)` to refresh the same target-side capability report without using a sandbox. This tool is diagnostic only: it does not execute code or request user input. An unavailable pre-dispatch execution returns `RUNNER_UNAVAILABLE`, `dispatched: false`, an `operationId`, diagnostics and repair suggestions. The call is finished, not queued. The Agent chooses to continue other work, explain the blocker and finish, or explicitly call `wait_for_runner(operation_id)`.
+Runner settings show readiness and a **Recheck** button. The Agent can call `check_runner(runner_id?)` to refresh the target-side capability report without using a sandbox. This tool is diagnostic only: it does not execute code or request user input.
 
-When the Agent chooses to wait for the user's decision, it must call the waiting tool; a final response saying “paused” does not create a pending operation. Displaying the card does not repair, install, switch machines or execute code, so showing requested choices does not require extra confirmation even when those actions are prohibited. Those user constraints still apply after a decision is returned. The framework does not force every Runner failure into a waiting state.
+Session `runnerRecovery` selects pre-dispatch failure handling, and applies to the main Agent and its children. Omitted or `"fail"` preserves immediate `RUNNER_UNAVAILABLE` results without an automatic card; the Agent can explain the blocker and finish, continue unrelated work, or explicitly use `wait_for_runner`. Set `runnerRecovery: "ask"` through Session creation or `PATCH /api/sessions/{sessionId}` to opt in for subsequent runs. This is separate from execution authorization and has no settings UI.
 
-Only `wait_for_runner` creates a conversation card and pauses the Agent's external-wait deadlines. The card identifies the Agent and attempted operation and offers repair/recheck, an available authorized Runner, or cancel-operation. Each operation has its own decision. All choices return to the Agent; retry and switch perform a fresh check but **never execute or replay code**. The Agent must issue a new execution call, preparing inputs and environments if the Runner changed. A failed recheck returns diagnostics; waiting again requires another explicit Agent call. There is no automatic repair polling. Run cancellation, process shutdown or a ten-minute decision timeout clears the wait. Cards survive browser reloads via `GET /api/sessions/{sessionId}/execution-blocks`; responses use `POST /api/sessions/{sessionId}/execution-blocks/{id}`. These are in-memory waits, not recovery across API restarts. Repeated/stale responses cannot dispatch code. Runner settings periodically read the cached report so Agent-initiated checks are reflected there too.
+With `"ask"`, when execution readiness fails before dispatch, the framework automatically pauses the execution tool, suspends its external-wait deadlines and displays a recovery card. This does not depend on the model calling `wait_for_runner` or saying it is waiting. The card identifies the Agent and attempted operation and offers repair/recheck, an available authorized Runner, or cancel-operation. Displaying these choices does not repair, install, switch machines or execute code. Each operation has its own decision.
+
+Recheck and switch refresh readiness. If the selected route remains unavailable, the framework keeps the operation paused with updated diagnostics until another user decision; it does not poll automatically. Once ready or cancelled, the original call returns `RUNNER_UNAVAILABLE`, `dispatched: false`, an `operationId`, diagnostics and a `recovery` decision. It **never executes or replays the old call**. A new execution requires a new Agent tool call, with inputs and environments prepared on a switched Runner and normal permissions still enforced. After cancellation, the Agent must not resubmit the operation without a new user request. `wait_for_runner` remains available for unresolved operation IDs returned under `"fail"`.
+
+Run cancellation, process shutdown or a ten-minute decision timeout clears the wait. Cards survive browser reloads via `GET /api/sessions/{sessionId}/execution-blocks`; responses use `POST /api/sessions/{sessionId}/execution-blocks/{id}`. These are in-memory waits, not recovery across API restarts. Repeated/stale responses cannot dispatch code. Runner settings periodically read the cached report so Agent-initiated checks are reflected there too.
 
 The Runner also rejects unavailable sandbox execution with HTTP 503 and `EXECUTION_UNAVAILABLE`, before reserving the execution ID. Read/cancel/management endpoints remain accessible. There is **no unsandboxed fallback**, and Always Allow does not disable sandboxing. A successful probe verifies sandbox construction, not every scientific package or GPU dependency. Tool trajectories record checks and blocked outcomes; API operational logs contain `runner_wait_requested` and `execution_decision`; Runner logs contain `execution_unavailable`. Direct host execution requires the separate explicit consent flow described below on a reachable local or configured remote Runner.
 
@@ -59,6 +63,10 @@ bind Agent×Runner Workspace read-write at /workspace
 ```
 
 Legacy synchronous requests abort on disconnect. Managed Shell Executions survive a client waiting deadline or disconnect; cancellation is explicit through the Execution management endpoint.
+
+The macOS Seatbelt backend has no mount step at all: it denies by default and grants read/execute on the system trees instead. Its Shell `PATH` ends with `/usr/bin:/bin:/sbin`, assembled by `sandboxPathEntries` (`services/runner/src/executor.ts`); the Command Line Tools directory, or a selected environment's `bin`, comes before those entries when present. `/sbin` is included because macOS keeps `md5` and the other BSD checksum tools there and the profile already allows executing that subtree, so omitting it only turned a working binary into `command not found` (#2072). Only name resolution changes: an `/sbin` tool that needs something the sandbox blocks still fails, as `ping` does with `ping: sendto: Operation not permitted`. `/usr/sbin`, where `sysctl` lives, stays off `PATH`. The Linux sandbox keeps `/usr/bin:/bin`, so a command that depends on an `/sbin` tool is not portable between the two; use `cksum`, `shasum` or `python3 -c 'import hashlib …'` when it must run on both.
+
+The Seatbelt profile also lets a command use its own file descriptors. `/dev/fd/N` is readable and writable, which is where `/dev/stdin`, `/dev/stdout` and `/dev/stderr` resolve, and `/dev/zero` is readable, so process substitution (`cat <(…)`), a redirect to `/dev/stdout` and `dd if=/dev/zero` work inside the sandbox. Nothing else under `/dev` is granted and `/dev/zero` stays read-only (#2280). `node test/api/sandbox-shell-idioms-journey.mjs` runs these idioms against a production Runner on a Mac.
 
 ### 3.1 Sandbox network access
 
@@ -191,8 +199,10 @@ The exception is “allowlisted host model job,” not “host shell for the Age
 
 ## 4. Execution model and quotas
 
+The workspace path contract depends on the target Runner's sandbox. Bubblewrap mounts the workspace read-write at `/workspace`, so `run_shell` rewrites a host workspace path in the command to that mounted spelling. Seatbelt and direct execution (`sandbox: "none"`, including the Windows desktop Runner) mount nothing: `pwd`, `workingDirectory` and the Session env profile carry the workspace's host path, and `run_shell` passes a host path through instead of rewriting it to `/workspace` (#2071, #2283). Use the host path or a path relative to the cwd there; outside bubblewrap `/workspace` neither exists nor is synthesized.
+
 - Writes to the same physical Workspace serialize across processes. Different Workspaces can execute concurrently. The lease remains held until the workload exits and CAS snapshot/ref publication completes; status and logs do not take the write lease.
-- Runner workspace defaults to 10 GiB and is checked before and every 100 ms during execution; `0` is unlimited.
+- Runner workspace defaults to 10 GiB and is checked before and every 100 ms during execution; `0` is unlimited. A workspace that is already over the limit is not refused (#2279). An execution there may remove content, or replace a file with one of the same or smaller size, but it may not leave the workspace larger than the size the workspace had when it first went over the limit. The Runner remembers that size for the workspace and only lowers it. An execution that leaves the workspace larger fails, and the files it created are removed. When files that already existed were made larger, no other execution can start in the workspace until that content is removed outside an execution or the quota is raised.
 - Runner has no per-file execution quota (`maxFileBytes=0`).
 - Retained stdout+stderr defaults to 1 GiB; excess is head/tail truncated but does not fail the run; `0` disables truncation.
 - API upload limits are separate: 1 GiB per file and 10 GiB per multipart request.
@@ -233,9 +243,13 @@ Interpreters come from host `/usr/bin` or managed `/opt/science-env/bin`.
 
 HTTP `/execute`, `/execute-shell` and `/shell-executions` reject `kernelMode=persistent` before creating a Workspace or starting code. Once-scoped permission does not silently downgrade that request. Omit the field or use `ephemeral`; use a managed Shell Execution for a long-running task.
 
-A resident interpreter could otherwise leave a thread or subprocess writing after a call returned and the Workspace lease was released. On Linux, ephemeral executions end their Bubblewrap PID namespace before the final snapshot and lease release. A managed background Execution instead retains ownership while its workload runs; it is not a reusable interactive Shell.
+A resident interpreter could otherwise leave a thread or subprocess writing after a call returned and the Workspace lease was released. On Linux, ephemeral executions end their Bubblewrap PID namespace before the final snapshot and lease release. On macOS, and with the `none` provider on POSIX, each execution runs in its own process group, and the Runner kills the rest of that group once the command has exited, so a background process cannot outlive the execution there either; a process that starts its own session is the exception (#2278). The Windows `none` provider has no process groups and keeps ending the process tree. A managed background Execution instead retains ownership while its workload runs; it is not a reusable interactive Shell.
+
+A service stop (`SIGTERM` or `SIGINT`) cancels every execution still running and records each one as cancelled before the process leaves, through the same path as a request to cancel. The Runner waits up to eight seconds for that. An execution that has not ended by then stays as it was, and the Runner exits with status 1. `SIGHUP` stops a socket-mode Runner in the same way, because that Runner belongs to the SSH session that started it; a Runner that listens on a port does not handle `SIGHUP`. A Runner that is killed outright cannot cancel anything: on macOS and with the `none` provider, the processes of its running executions stay until they end on their own, and the next start marks those executions `unknown` and quarantines their workspaces.
 
 Historical Session profiles are not injected. Select cwd and environment on every call; put required exports and commands in the same script. Python/R memory is not retained between calls. Notebook-style shared memory is outside this implementation.
+
+A terminal Execution record carries two verdicts, not one. `state` says whether the execution ended with a published result; `outcome` says what the command's own exit code meant (`succeeded`, `command-failed`, `network-denied`, `infrastructure-failed`, `cancelled`). A non-zero exit is `completed` with `outcome: "command-failed"`, never `state: "failed"`. For a record that carries `outcome`, that state means the execution ended without a published result: nothing ran, such as a rejected submission or a sandbox that never started, or the result could not be committed — and then the record ends `failed` with `outcome: "infrastructure-failed"` and still holds its result. Records written before `outcome` existed stored a command that ran and exited non-zero as `state: "failed"` plus a non-zero exit code, and are read through the same rule. Read `outcome` and the result before concluding that nothing ran. Checkpoint continuation reads `outcome` for the same reason: it resumes only from a command that ran and failed, because a sandbox that never started leaves nothing to resume.
 
 ## 8. Real-model Runner recovery E2E
 
@@ -308,14 +322,24 @@ Bare `python3` only searches the minimal PATH; on macOS it may select the system
 stub or fail instead of using the intended installation. Changing the interpreter
 changes the command and requires matching direct-execution consent.
 
-Sandbox Always Allow and JiuwenSwarm's normal tool authorization cannot grant this
-permission. Allow matching covers only the exact command, target instance,
-account, workspace/cwd, Session, Agent and run. There is no fixed TTL. Grants can
-be revoked through the existing permission controls; they cannot authorize a
-later run or a child Agent. Each returned authorization is consumed before
-submission, including unsuccessful submissions. Run completion/cancellation
-invalidates unused consent. A Runner restart changes its target instance identity
-and requires new consent. Direct execution uses the existing OS account without elevation.
+Always Allow authorizes host execution like any other action, and switching to it
+settles a host request that is already waiting. Allow matching keeps a
+Session-scoped grant on the command's class: the program plus the subcommands
+its CLI declares — `gh issue edit …` shares `gh issue edit`, `kubectl get pods …`
+shares `kubectl get pods`, while `gh issue close …` is its own class. A program
+with no declared subcommand is matched by its exact line, so `rm -rf build` does
+not cover `rm -rf build /etc`, and every `git` line is its own class (git declares
+none, because its destructive power sits in flags and later operands). A flag before the subcommand is complete
+(`gh --repo x issue edit …`), a line that chains commands, redirects,
+substitutes or quotes, or runs under a wrapper (`sudo`, `env`, `sh -c`), is
+matched only as itself. The grant is bound to the Runner, target,
+account, workspace and cwd the command was approved on — the same words on
+another Builder or workspace ask again — and covers later runs and child Agents
+of that Session until it is revoked through the existing permission controls,
+with no fixed TTL. Each returned authorization is consumed before submission,
+including unsuccessful submissions. Run completion/cancellation invalidates
+unused consent. A Runner restart changes its target instance identity and
+requires new consent. Direct execution uses the existing OS account without elevation.
 
 The normal Execution ID, logs, cancellation, timeout, workspace publication and
 artifact provenance remain available. Execution records identify `sandbox: none`,

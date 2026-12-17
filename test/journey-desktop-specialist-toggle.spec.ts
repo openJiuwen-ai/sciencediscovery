@@ -28,7 +28,7 @@ async function toolbarActionAppearance(tabs: Locator, action: Locator) {
   });
 }
 
-test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fixture:standard", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@status:reviewed"] }, () => {
+test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fixture:standard", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@status:reviewed"] }, () => {
   let entry: ChildProcess | undefined;
   test.beforeAll(async () => { entry = await startDesktopEntry(); });
   test.afterAll(async () => { await stopDesktopEntry(entry); });
@@ -68,7 +68,7 @@ test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fi
       const detail = page.getByRole("region", { name: w.details, exact: true });
       const card = settings.locator(".specialist-card").filter({ hasText: name });
       const readCreated = async () => (await api<Specialist[]>(page, "/api/specialists")).find(row => row.id === created?.id);
-      const openSettings = async () => { await page.getByRole("button", { name: w.settings, exact: true }).click(); await settings.getByRole("button", { name: w.specialists, exact: true }).click(); };
+      const openSettings = async () => { await page.locator(".rail").getByRole("button", { name: w.specialists, exact: true }).click(); };
       const back = async () => { await page.getByRole("button", { name: w.back, exact: true }).click(); };
       const closeSettings = async () => { await page.keyboard.press("Escape"); await expect(settings).toBeHidden(); };
       const actions = () => card.getByRole("button", { name: zh ? `「${name}」的操作` : `Actions for "${name}"`, exact: true });
@@ -84,10 +84,10 @@ test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fi
           const specialistAdd = settings.getByRole("button", { name: w.add, exact: true });
           await expect(specialistAdd).toHaveCSS("background-color", "rgb(25, 25, 25)");
           const specialistAppearance = await toolbarActionAppearance(tabs, specialistAdd);
-          await settings.getByRole("button", { name: zh ? "技能" : "Skills", exact: true }).click();
+          await page.locator(".rail").getByRole("button", { name: zh ? "技能" : "Skills", exact: true }).click();
           const skillAdd = settings.getByRole("button", { name: zh ? "添加技能" : "Add skill", exact: true });
           expect(await toolbarActionAppearance(tabs, skillAdd)).toEqual(specialistAppearance);
-          await settings.getByRole("button", { name: w.specialists, exact: true }).click();
+          await page.locator(".rail").getByRole("button", { name: w.specialists, exact: true }).click();
           await settings.getByRole("searchbox", { name: w.search, exact: true }).fill("no-matching-owned-role"); await expect(settings.locator(".specialist-card")).toHaveCount(0);
           await settings.getByRole("searchbox", { name: w.search, exact: true }).fill("");
         });
@@ -118,7 +118,7 @@ test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fi
           created = (await api<Specialist[]>(page, "/api/specialists")).find(row => row.name === name); expect(created).toMatchObject({ instructions: "Check supplied data and report evidence.", promptExamples: [example], enabledSkillIds: [skill.id], connectorIds: [connector.id] });
         });
         await journey.step("3. Preserve and explicitly clear a disabled current binding", "The bound name, state, full narrow hint and inactive selected option remain truthful.", async () => {
-          await back(); await closeSettings(); await page.getByRole("button", { name: zh ? "会话设置" : "Session settings", exact: true }).click(); await page.getByRole("button", { name: zh ? /^专家/u : /^Experts/u }).click(); await page.locator(".expert-row").filter({ hasText: name }).click();
+          await back(); await closeSettings(); await page.getByRole("button", { name: zh ? "会话设置" : "Session settings", exact: true }).click(); await page.locator(".session-menu-panel").getByRole("button", { name: zh ? /^专家/u : /^Experts/u }).click(); await page.locator(".expert-row").filter({ hasText: name }).click();
           await expect.poll(async () => (await api<Session>(page, `/api/sessions/${fixture!.session.id}`)).specialistId).toBe(created!.id);
           await openSettings(); await card.getByRole("switch").click(); await expect(card.getByRole("switch")).toHaveAttribute("aria-checked", "false");
           await openDesktopSession(page, { ...fixture!, modelOwned: true });
@@ -126,7 +126,7 @@ test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fi
           // menu after Landing mounts so the final render keeps it open.
           await expect(page.locator(".landing #composer-textarea")).toBeVisible();
           await page.setViewportSize({ width: 960, height: 720 });
-          await page.getByRole("button", { name: zh ? "会话设置" : "Session settings", exact: true }).click(); const row = page.getByRole("button", { name: zh ? /^专家/u : /^Experts/u });
+          await page.getByRole("button", { name: zh ? "会话设置" : "Session settings", exact: true }).click(); const row = page.locator(".session-menu-panel").getByRole("button", { name: zh ? /^专家/u : /^Experts/u });
           await expect(row).toContainText(name); await expect(row).toContainText(zh ? "已停用" : "Disabled"); await row.hover();
           await expect(row.locator(".session-menu-tip")).toHaveCSS("opacity", "1"); await expect(row.locator(".session-menu-tip")).toBeInViewport({ ratio: 1 });
           await row.click(); const option = page.locator(".expert-row").filter({ hasText: name }); await expect(option).toHaveAttribute("aria-current", "true"); await expect(option).toBeDisabled(); await option.hover(); await expect(option).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -159,9 +159,11 @@ test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fi
           const composer = page.locator("#composer-textarea");
           await composer.fill("");
           await page.locator(".side-session").filter({ hasText: fixture!.session.title }).click();
-          await expect(page.locator(".task-head-title")).toContainText(fixture!.session.title);
+          // Both Sessions are empty until step 7, so the welcome page draws no task
+          // header (#2217): the active row says which one opened.
+          await expect(page.locator(".side-row.side-sub.is-active").filter({ hasText: fixture!.session.title }).first()).toBeVisible();
           await page.locator(".side-session").filter({ hasText: name }).filter({ hasNotText: fixture!.session.title }).click();
-          await expect(page.locator(".task-head-title")).toHaveText(name);
+          await expect(page.locator(".side-row.side-sub.is-active").filter({ hasText: name }).first()).toBeVisible();
           await expect(composer).toHaveValue("");
           await api(page, `/api/sessions/${trials[0]!.id}`, { method: "DELETE", data: { confirmationId: trials[0]!.id } }); await openDesktopSession(page, { ...fixture!, modelOwned: true }); await openSettings();
         });

@@ -182,7 +182,7 @@ test.afterAll(async () => {
  *                  Project, Session and model are removed in finally.
  */
 test("desktop /evolve-design reaches three PUCT expansions on an LLM-SRBench problem", {
-  tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
+  tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
 }, async ({ page, journey }, info) => {
   // One design conversation plus three expansions, not a whole search: an hour
   // is generous for both, and the smoke case is over as soon as the third
@@ -270,7 +270,7 @@ test("desktop /evolve-design reaches three PUCT expansions on an LLM-SRBench pro
       const dialog = page.getByRole("dialog");
       await expect(dialog).toContainText("新建程序演进实验");
 
-      const start = dialog.getByRole("button", { name: "开始设计" });
+      const start = dialog.getByRole("button", { name: "填入输入框" });
       // The submit is greyed for two independent reasons now: no task yet, or
       // no ready runtime. Write the task first, so what the probe below reads
       // is the runtime alone — with an empty task the button never enables and

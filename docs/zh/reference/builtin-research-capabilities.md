@@ -64,3 +64,5 @@ Skill 是否安装或可用，不等于模型本次一定读取或执行。应�
 - [接入自定义 MCP](../advanced-setup/configure-custom-mcp.md)
 - [导入与管理 Skill](../advanced-setup/configure-skills.md)
 - [创建与使用自定义 Specialist](../advanced-setup/configure-specialists.md)
+
+`assessment-screener` → `assessment-screening` 是有意保留的角色名／方法包映射。稳定专家 ID `builtin-assessment-screener` 不改名；`pnpm skills:check` 校验这条例外及其他内置映射。

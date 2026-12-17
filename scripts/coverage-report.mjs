@@ -29,7 +29,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { isTestSource, parseLcov, summarizeCoverage, writeCoverageSummary } from "./coverage-summary.mjs";
+import { isTestSource, parseLcov, summarizeCoverage, writeCoverageSummaryFromRecords, writeTextChunks } from "./coverage-summary.mjs";
 import { aggregatePythonCoverage, isPythonTestSource, pythonSummaryDocument } from "./python-coverage-summary.mjs";
 
 /** The directory a source is reported under: a workspace package, or a top-level tree. */
@@ -136,31 +136,42 @@ async function readLayer({ layer, input, producer }) {
   };
 }
 
-async function writeNode({ output, layers, metadata }) {
+async function writeNode({ output, layers, metadata, chunkChars, onWrite }) {
   const byGroup = new Map();
   for (const { group, record } of layers.flatMap((layer) => layer.node)) {
-    byGroup.set(group, [...(byGroup.get(group) ?? []), record.text]);
+    const records = byGroup.get(group) ?? [];
+    records.push(record);
+    byGroup.set(group, records);
   }
   if (byGroup.size === 0) return undefined;
   const groups = [];
+  // Every `.node.lcov` is written group by group, in the order its groups are
+  // summarised, so the aggregate is exactly the group files concatenated and
+  // no single string ever holds the corpus.
+  const aggregate = [];
   for (const [group, records] of [...byGroup].sort(([left], [right]) => left.localeCompare(right))) {
     const directory = join(output, "groups", safeName(group));
     await mkdir(directory, { recursive: true });
-    await writeFile(join(directory, ".node.lcov"), records.join(""));
-    const summary = await writeCoverageSummary({
-      input: join(directory, ".node.lcov"),
+    await writeTextChunks(join(directory, ".node.lcov"), records.map((record) => record.text), { chunkChars, onWrite });
+    const summary = await writeCoverageSummaryFromRecords({
+      records,
       jsonOutput: join(directory, "summary.json"),
       lcovOutput: join(directory, "lcov.info"),
       metadata: { ...metadata, group },
+      chunkChars,
+      onWrite,
     });
     groups.push({ files: summary.files, name: group, totals: summary.totals });
+    for (const record of records) aggregate.push(record);
   }
-  await writeFile(join(output, ".node.lcov"), [...byGroup.values()].flat().join(""));
-  return writeCoverageSummary({
-    input: join(output, ".node.lcov"),
+  await writeTextChunks(join(output, ".node.lcov"), aggregate.map((record) => record.text), { chunkChars, onWrite });
+  return writeCoverageSummaryFromRecords({
+    records: aggregate,
     jsonOutput: join(output, "summary.json"),
     lcovOutput: join(output, "lcov.info"),
     metadata: { ...metadata, groups, selected_groups: groups.map((group) => group.name) },
+    chunkChars,
+    onWrite,
   });
 }
 
@@ -206,7 +217,7 @@ function layerTotals(layer) {
  * a report for the Python it measured. A layer whose job did not pass is
  * summarised as far as its upload goes — nothing is re-run to complete it.
  */
-export async function buildCoverageReport({ layers: requested, output }) {
+export async function buildCoverageReport({ layers: requested, output, chunkChars, onWrite }) {
   await rm(join(output, "groups"), { recursive: true, force: true });
   await rm(join(output, "python"), { recursive: true, force: true });
   for (const name of ["summary.json", "lcov.info", ".node.lcov", "layers.json"]) await rm(join(output, name), { force: true });
@@ -216,7 +227,7 @@ export async function buildCoverageReport({ layers: requested, output }) {
   for (const layer of requested) layers.push(await readLayer(layer));
   const byLayer = Object.fromEntries(layers.map((layer) => [layer.layer, layerTotals(layer)]));
   const metadata = { layers: byLayer };
-  const node = await writeNode({ output, layers, metadata });
+  const node = await writeNode({ output, layers, metadata, chunkChars, onWrite });
   const python = await writePython({ output, layers, metadata });
   // Written even when no layer uploaded anything, so the run page can say which
   // job it was waiting on and how that job ended.

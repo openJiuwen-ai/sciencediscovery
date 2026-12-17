@@ -70,6 +70,20 @@ describe("providers and models", () => {
     assert.deepEqual(json(stub.calls[2]!), body);
   });
 
+  it("probes a draft connection without saving a provider or a profile", async () => {
+    const body = { baseUrl: "https://gateway.example/v1", name: "gateway" } as unknown as ProviderBody;
+    const stub = new StubClient().reply({ category: "ok", ok: true });
+
+    const answer = await models.testDraftModelConnection(stub.asClient(), body, "deepseek-chat");
+
+    assert.equal(stub.calls[0]!.path, "/api/providers/test-connection");
+    assert.equal(stub.calls[0]!.init.method, "POST");
+    // The body's values are the probe; the only additions are the candidate
+    // model and the consent the route requires. No provider id appears.
+    assert.deepEqual(json(stub.calls[0]!), { ...body, consent: true, model: "deepseek-chat" });
+    assert.deepEqual(answer, { category: "ok", ok: true });
+  });
+
   it("adds one model to a saved provider", async () => {
     const body = { label: "V3", model: "deepseek-v3" } as unknown as ModelBody;
     const stub = new StubClient().reply({});
@@ -125,5 +139,44 @@ describe("failures", () => {
       () => models.setGlobalModel(stub.asClient(), "model/one"),
       (reason: unknown) => reason === failure,
     );
+  });
+});
+
+describe("the model profile write (#2139)", () => {
+  const stored = {
+    apiProtocol: "openai-chat-completions",
+    apiVariant: "deepseek",
+    baseUrl: "https://api.example.test/v1",
+    id: "m1",
+    model: "deepseek-chat",
+    name: "DeepSeek",
+    thinkingEffort: "high",
+    thinkingMode: "enabled",
+    vision: false,
+  } as unknown as Parameters<typeof models.updateModel>[1];
+
+  it("keeps the stored thinking default when the change says nothing about it", async () => {
+    const stub = new StubClient().reply({});
+    await models.updateModel(stub.asClient(), stored, { model: "deepseek-reasoner", name: "DeepSeek R" });
+    const call = stub.calls.at(-1)!;
+    assert.equal(call.path, "/api/models/m1");
+    assert.equal(call.init.method, "PUT");
+    const body = JSON.parse(String(call.init.body)) as Record<string, unknown>;
+    assert.equal(body.thinkingMode, "enabled");
+    assert.equal(body.thinkingEffort, "high");
+    assert.equal(body.model, "deepseek-reasoner");
+  });
+
+  it("sends the new thinking default when the change carries one", async () => {
+    const stub = new StubClient().reply({});
+    await models.updateModel(stub.asClient(), stored, {
+      model: "deepseek-chat",
+      name: "DeepSeek",
+      thinkingEffort: "max",
+      thinkingMode: "auto",
+    });
+    const body = JSON.parse(String(stub.calls.at(-1)!.init.body)) as Record<string, unknown>;
+    assert.equal(body.thinkingMode, "auto");
+    assert.equal(body.thinkingEffort, "max");
   });
 });

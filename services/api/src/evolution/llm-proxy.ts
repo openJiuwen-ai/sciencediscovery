@@ -33,7 +33,9 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { completeChatRequest, InvalidModelResponseError, type ChatCompletionRequest } from "@sciencediscovery/model";
+import {
+  completeChatRequest, InvalidModelResponseError, ModelStreamTruncatedError, type ChatCompletionRequest, type ModelWireDiagnostics,
+} from "@sciencediscovery/model";
 
 import { resolveProxyForUrl } from "@sciencediscovery/data-source";
 
@@ -121,6 +123,9 @@ export interface EvolveCompletionDeps {
 }
 
 const CALL_CEILING_MS = 20 * 60_000;
+// Long reasoning turns carry a JSON envelope and provider metadata for each
+// streamed delta. The assembled completion retains its existing 4 MiB limit.
+const MAX_EVENT_STREAM_BYTES = 64 * 1024 * 1024;
 const inFlight = new Set<number>();
 
 export async function handleEvolveCompletion(
@@ -162,6 +167,15 @@ export async function handleEvolveCompletion(
   const startedAt = new Date().toISOString();
 
   let upstream: Response;
+  let wire: ModelWireDiagnostics | undefined;
+  const wireLogFields = () => ({
+    wireStatus: wire?.httpStatus,
+    wireError: wire?.error?.classification,
+    wireAttempts: wire?.attempts,
+    wireFinishReason: wire?.finishReason,
+    hasReasoning: wire?.hasReasoning,
+    upstreamRequestId: wire?.upstreamRequestId?.split(apiToken).join("[redacted]"),
+  });
   // Timed, and logged at both ends, because a search that produces nothing
   // looks identical from outside whether the provider is slow, the proxy is
   // queueing, or the reply came back empty — and those need opposite fixes.
@@ -176,15 +190,34 @@ export async function handleEvolveCompletion(
     const controller = new AbortController();
     response.on("close", () => { if (!response.writableEnded) controller.abort(); });
     upstream = await completeChatRequest({ ...model, ...grant.thinking, ...stageThinking, apiToken, proxy: resolveProxyForUrl(deps.store.resolveProxy(model.proxyPolicy), model.baseUrl) }, body,
-      AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(CALL_CEILING_MS)]), deps.fetchImpl, undefined, true);
+      AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(CALL_CEILING_MS)]), deps.fetchImpl, undefined, true, MAX_EVENT_STREAM_BYTES, {
+        // The evolve goal reserved a smaller completion budget on the strength
+        // of this explicit setting. A compatibility retry must keep it.
+        preserveThinkingControl: body.thinking?.type === "disabled" && body.max_tokens !== undefined,
+        onWireDiagnostics: (diagnostics) => {
+          wire = diagnostics;
+          apiLog.info("evolve_llm_wire", { runId, ...wireLogFields(), wireRequests: diagnostics.wireRequests });
+        },
+      });
   } catch (error) {
     inFlight.delete(began);
     const invalidResponse = error instanceof InvalidModelResponseError;
+    // A 422 covers both the retriable truncation and deterministic rejections
+    // (malformed JSON, invalid envelope, the byte limit). The sidecar owns the
+    // retry decision, so the class travels with the status: structural 422s stay
+    // single-shot, the truncated stream is the only one that may be re-sent
+    // (#1669 review F5, option A).
+    const truncatedStream = error instanceof ModelStreamTruncatedError;
     apiLog.warn(invalidResponse ? "evolve_llm_invalid_response" : "evolve_llm_unreachable", {
+      ...wireLogFields(),
       elapsedMs: Date.now() - began,
       reason: error instanceof Error ? error.message.split(apiToken).join("[redacted]") : "Unknown model failure", runId,
     });
-    return sendError(response, invalidResponse ? 422 : 502, error instanceof Error ? error.message.split(apiToken).join("[redacted]") : "The model provider could not be reached");
+    return sendError(
+      response, invalidResponse ? 422 : 502,
+      error instanceof Error ? error.message.split(apiToken).join("[redacted]") : "The model provider could not be reached",
+      truncatedStream ? "model_stream_truncated" : invalidResponse ? "model_response_invalid" : undefined,
+    );
   }
   inFlight.delete(began);
 
@@ -205,7 +238,9 @@ export async function handleEvolveCompletion(
     // whose name looks like a credential, and it redacted these — which left
     // the log unable to answer the one question it was added for. These are
     // counts of output, not secrets.
+    ...wireLogFields(),
     completionCount: spend.outputTokens ?? -1,
+    reasoningCount: spend.reasoningTokens ?? -1,
     contentChars: typeof content === "string" ? content.length : -1,
     elapsedMs: Date.now() - began,
     // The pair that separates "the model thought and said nothing" from "the

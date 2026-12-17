@@ -15,7 +15,9 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import { CasStore } from "@sciencediscovery/cas";
+import type { WorkspaceFileProvenance, WorkspaceFileRevision } from "@sciencediscovery/schema";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -77,6 +79,23 @@ test("an install with no conversation of its own opens on the sample Session", a
   // The input table ships with the analysis: without it the trace's code has
   // nothing to read, and the reader cannot follow or repeat a step.
   assert.ok((await stat(resolve(workspace, "subspace_score_table.csv"))).size > 2_000_000);
+
+  // The first question names that table, so the transcript has to show it as
+  // the attachment the question was sent with: a workspace file draws a card
+  // only while its newest revision says it arrived by upload, and the card
+  // belongs to the first question asked at or after that revision.
+  const transcript = JSON.parse(messages) as Array<{ createdAt?: string; kind?: string; role?: string }>;
+  const question = transcript.find((message) => message.role === "user"
+    && (message.kind === undefined || message.kind === "message"));
+  assert.ok(question, "the sample has a readable first question");
+  assert.ok(question.createdAt, "the sample's first question has a timestamp");
+  const attachment = store.getWorkspaceFileProvenance(session.id, "subspace_score_table.csv");
+  assert.ok(attachment, "the input table has provenance");
+  assert.equal(attachment.currentRevision.origin, "upload");
+  assert.ok(
+    Date.parse(attachment.currentRevision.createdAt) <= Date.parse(question.createdAt),
+    "the attachment is stamped before the question it belongs to",
+  );
 
   // The 产物 tab reads the catalog, not the workspace, so the sample has to
   // publish its artifacts the way the run did. trace.md and answer.txt keep
@@ -157,6 +176,63 @@ test("the sample is written once, so deleting it is not undone on the next start
   assert.equal(await seedSampleSession(reopened), false);
   assert.deepEqual(reopened.listUserProjects().map((entry) => entry.name), ["示例项目"]);
   assert.deepEqual(reopened.listSessions(project.id, "all"), []);
+});
+
+test("a sample seeded before the attachment was restored gains one without a second sample", async (context) => {
+  const root = tempRoot("sample-session-attachment-repair");
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const store = new SessionStore(root);
+  await store.load();
+  assert.equal(await seedSampleSession(store), true);
+  const [project] = store.listUserProjects();
+  assert.ok(project);
+  const [session] = store.listSessions(project.id, "all");
+  assert.ok(session);
+
+  // What the older seeder left: the input table is on disk, unattributed.
+  const metadata = await stat(resolve(root, "projects", project.id, "sessions", session.id, "workspace", "subspace_score_table.csv"));
+  const fileId = randomUUID();
+  const revision: WorkspaceFileRevision = {
+    artifactVersionIds: [],
+    createdAt: new Date().toISOString(),
+    fileId,
+    id: randomUUID(),
+    modifiedAt: metadata.mtime.toISOString(),
+    origin: "unknown",
+    path: "subspace_score_table.csv",
+    projectId: project.id,
+    sessionId: session.id,
+    size: metadata.size,
+  };
+  const unattributed: WorkspaceFileProvenance = {
+    artifacts: [],
+    currentRevision: revision,
+    file: {
+      createdAt: revision.createdAt,
+      currentRevisionId: revision.id,
+      id: fileId,
+      path: revision.path,
+      projectId: project.id,
+      sessionId: session.id,
+      sessionTitle: session.title,
+      updatedAt: revision.createdAt,
+    },
+    lineage: [],
+    revisions: [revision],
+    sourceSession: { deleted: false, id: session.id, title: session.title },
+  };
+  await store.restoreWorkspaceFileProvenance(session.id, [unattributed]);
+  assert.equal(store.getWorkspaceFileProvenance(session.id, revision.path)?.currentRevision.origin, "unknown");
+
+  // The next start repairs the provenance in place: the sample is not seeded
+  // again, and the card is attached from then on.
+  assert.equal(await seedSampleSession(store), false);
+  const repaired = store.getWorkspaceFileProvenance(session.id, revision.path);
+  assert.equal(repaired?.currentRevision.origin, "upload");
+  assert.equal(store.listSessions(project.id, "all").length, 1);
+  // A boot after that has nothing left to do, so the revision stays put.
+  assert.equal(await seedSampleSession(store), false);
+  assert.equal(store.getWorkspaceFileProvenance(session.id, revision.path)?.currentRevision.id, repaired?.currentRevision.id);
 });
 
 test("an install that already has conversations is not given a sample", async (context) => {

@@ -5,6 +5,38 @@ import { cpus, totalmem, release } from 'node:os';
 
 export const MEASUREMENT_VERSION = 'biomni-worker-v1';
 const count = value => Number.isSafeInteger(value) && value >= 0;
+// These fields describe observed research-team execution independently of rubric scoring.
+export function teamWorkflowEvidence(children, records, backend, skillId) {
+  const completed = id => children.filter(child =>
+    child.specialistId === id && child.status === 'completed' && child.turnCount > 0);
+  const engineers = completed('builtin-code-engineer');
+  const traces = records.map(record => record.event).filter(event => event.trace);
+  const successful = traces.filter(event => event.type === 'tool.completed' && event.trace.status === 'completed')
+    .map(event => event.trace);
+  const reviews = completed('builtin-result-evaluator').filter(child => {
+    const receipt = successful.find(trace => trace.name === 'task' &&
+      trace.details?.summary?.id === child.id && trace.details.summary.status === 'completed');
+    const decision = child.structuredResult ?? receipt?.details.summary.finalText ??
+      child.steps?.filter(step => step.kind === 'assistant').at(-1)?.content;
+    return engineers.some(engineer => engineer.finishedAt <= child.createdAt) &&
+      /\b(ACCEPT_AND_PROCEED|REVISE_AND_RETRY)\b/.test(JSON.stringify(decision ?? ''));
+  });
+  const result = {
+    engineer_completed: engineers.length > 0,
+    independent_review_recorded: reviews.length > 0,
+    writer_completed_after_review: completed('builtin-report-writer').some(writer =>
+      reviews.some(review => writer.createdAt >= review.finishedAt)),
+  };
+  if (backend !== 'hyperbot') return result;
+  const ids = new Set(successful.map(trace => trace.id));
+  const reads = traces.filter(event => event.type === 'tool.started' && ids.has(event.trace.id));
+  const read = file => reads.some(({ trace: { name, args } }) =>
+    (name === 'read_file' && String(args?.path).endsWith(`/${skillId}/${file}`)) ||
+    (args?.skillId === skillId && (file === 'SKILL.md' ? name === 'read_skill' :
+      name === 'read_skill_resource' && args.path === file)));
+  return { ...result, team_skill_read: read('SKILL.md'), team_workflow_read: read('references/workflow.md') };
+}
+
 export function generationTokens(usage, beforeIds = []) {
   if (!Array.isArray(usage?.invocations)) throw new Error('MISSING_TOKEN_LEDGER');
   const before = new Set(beforeIds), seen = new Set();
@@ -76,6 +108,35 @@ export function settled(snapshot) {
   return snapshot.runs.length > 0 && snapshot.runs.every(r => terminal.has(r.status))
     && snapshot.children.every(c => terminal.has(c.status))
     && [...snapshot.activity.executions, ...snapshot.activity.transfers, ...snapshot.activity.timers].every(x => terminal.has(x.state ?? x.status));
+}
+
+// If every other actor has stopped, a timed-out child's command cannot be
+// collected by its owner. Give the Runner time to confirm cancellation.
+export function orphanedChildExecutions(snapshot) {
+  const expired = new Set(snapshot.children.filter(c => c.status === 'timed_out').map(c => `subagent:${c.id}`));
+  const pending = snapshot.activity.executions.filter(e => expired.has(e.agentId) && ['queued', 'running'].includes(e.state));
+  if (!pending.length) return [];
+  const remaining = snapshot.activity.executions.filter(e => !pending.includes(e));
+  return settled({ ...snapshot, activity: { ...snapshot.activity, executions: remaining } }) ? pending.map(e => e.id).sort() : [];
+}
+
+// Terminal subagents can publish bookkeeping after the main response.
+export function mainConsumedAsyncResults(snapshot, main) {
+  const finished = Date.parse(main.finishedAt);
+  return [...snapshot.activity.executions, ...snapshot.activity.transfers]
+    .every(x => !x.finishedAt || Date.parse(x.finishedAt) <= finished)
+    && snapshot.activity.timers.every(x => x.state !== 'fired' || x.dueAt <= finished);
+}
+
+// Allow time for final artifact publication once the entire run chain is idle.
+// Missing declared files cannot be substituted with files from the seeded workspace.
+export function settledDeliveryOutcome(status, missing, quietMs, errors, consumedAsyncResults = true) {
+  // Give an expected main wake time to consume a late result before adjudicating.
+  const requiredQuietMs = consumedAsyncResults ? 5_000 : 30_000;
+  if (status === 'passed' && !missing.length && quietMs >= requiredQuietMs) return 'delivered';
+  const readFailure = errors.some(message => message !== 'No declared Artifact from this Run chain');
+  if (missing.length && !readFailure && quietMs >= 30_000) return 'missing';
+  return 'waiting';
 }
 
 export function selectedProcesses(rows) {

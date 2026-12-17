@@ -13,10 +13,14 @@
 // limitations under the License.
 
 import type {
+  ModelInputMetrics,
   ChatMessage,
+  ClientTurnOrigin,
   ComposerReference,
+  PermissionAction,
   PermissionRequest,
   SessionRunBlockedReason,
+  SessionRunEndedOn,
   SessionRunStatus,
   Subagent,
   ToolTrace,
@@ -89,19 +93,40 @@ export interface PermissionEntry {
 }
 
 /**
- * A sandbox network authorization Full access auto-approved for one execution.
+ * One action an approval mode auto-approved for an execution.
  *
- * No card was shown, so without this record the transcript would never say
- * which hosts one execution could reach. It is keyed by the authorization id,
- * so the live event and its replay keep one line.
+ * Always Allow publishes sandbox egress (hosts/purpose); Auto publishes the
+ * read-only decision with its action and reason. Keyed by authorization id, so
+ * the live event and its replay keep one entry.
  */
-export interface AutoAuthorizedNetwork {
+export interface AutoAuthorizedAction {
+  action?: PermissionAction;
   agentId: string;
   authorizationId: string;
+  /** The command or arguments the policy examined, when the source recorded them. */
+  command?: string;
   executionId: string;
-  hosts: string[];
-  purpose: string;
-  runnerId: string;
+  hosts?: string[];
+  purpose?: string;
+  reason?: string;
+  resource?: string;
+  runnerId?: string;
+}
+
+/** One model-client boundary measurement persisted as `model.input`. */
+export type ModelInputObservation = {
+  agentId: string;
+  metrics: ModelInputMetrics;
+};
+
+/** One unrecognised run-stream event type, aggregated for the status strip. */
+export interface UnknownEventKind {
+  /** Normalized event type name, bounded so a malformed frame cannot bloat the UI. */
+  type: string;
+  count: number;
+  /** Stream sequence of the first and latest occurrence, when the frame carried one. */
+  firstSequence?: number;
+  lastSequence?: number;
 }
 
 /**
@@ -118,6 +143,13 @@ export interface RunStreamState {
    *  plus the request that resolves it. Absent when the run is not blocked and
    *  on records written before the server persisted the reason. */
   blockedReason?: SessionRunBlockedReason;
+  /** The authorization wait that ended this run, when one did (#1765).
+   *
+   * The counterpart to `blockedReason`: that one is live and disappears with
+   * the wait, this one is kept afterwards so a turn that failed because nobody
+   * answered can still say which question it was. Absent when the run ended for
+   * any other reason, and on records written before the field existed. */
+  endedOn?: SessionRunEndedOn;
   /** The automatic preamble continuation also stopped on a preamble. Recorded
    *  so a reader can tell the one continuation did not finish the task. */
   continuationStalled?: boolean;
@@ -179,7 +211,7 @@ export interface RunStreamState {
   mcpReadiness: string[];
   modelName?: string;
   /** Every sandbox network grant Full access auto-approved, oldest first. */
-  autoAuthorizedNetworks: AutoAuthorizedNetwork[];
+  autoAuthorizedActions: AutoAuthorizedAction[];
   /** Every authorization request this run raised, oldest first. */
   permissions: PermissionEntry[];
   /**
@@ -204,19 +236,42 @@ export interface RunStreamState {
    * left over so a stream that never names it still shows the text.
    */
   pendingResponses: Record<string, AssistantResponse>;
+  /** The question this run answers, from the `SessionRun` snapshot its
+   *  `run.queued` / `run.status` events carry. The transcript's own row for it
+   *  arrives only when the server persists the message, which for a run that
+   *  sat queued behind another one is *after* the scheduler starts it — the
+   *  reader who pressed send saw the sentence leave the composer, and this
+   *  is what keeps it visible in the transcript from the moment its turn
+   *  begins rather than from the moment the answer lands. */
+  prompt?: string;
+  /** The client's own automatic continuation that sent this run, when nobody
+   *  typed the `prompt`. The leading row above draws the question as the
+   *  reader's own; a continuation has to wait for its marked message instead of
+   *  impersonating the reader while the turn is only queued. */
+  clientOrigin?: ClientTurnOrigin;
+  /** The persisted message the question became, as the run's own snapshot
+   *  names it. While absent the question has no row of its own in the
+   *  transcript, so the `prompt` above is drawn as the leading user row;
+   *  once the server has written the message this is what lets that row be
+   *  dropped without the turn ever appearing twice. */
+  userMessageId?: string;
   runId?: string;
   startedAt?: number;
   status?: SessionRunStatus;
   /** True once a terminal `run.status` arrived, or the stream ended. */
   terminal: boolean;
   turns: AssistantTurn[];
+  /** Model-input measurements (`model.input`), oldest first — folded so they are not unknown; not rendered in the transcript. */
+  modelInputs: ModelInputObservation[];
   /** Events this version does not render, counted rather than swallowed. */
   unknownEvents: number;
+  /** Unrecognised events grouped by type, in first-seen order (bounded). */
+  unknownEventKinds: UnknownEventKind[];
 }
 
 export function emptyRunStream(): RunStreamState {
   return {
-    autoAuthorizedNetworks: [],
+    autoAuthorizedActions: [],
     continuedTurns: 0,
     droppedEvents: 0,
     evolveRunsCreated: 0,
@@ -225,8 +280,10 @@ export function emptyRunStream(): RunStreamState {
     pendingResponses: {},
     permissions: [],
     terminal: false,
+    modelInputs: [],
     turns: [],
     unknownEvents: 0,
+    unknownEventKinds: [],
   };
 }
 

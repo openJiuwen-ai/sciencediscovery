@@ -29,7 +29,11 @@ import {
   redactFeedbackText,
   detectFeedbackPii,
   classifyContact,
+  deriveFeedbackExcerpt,
+  deriveFeedbackExcerptAfterTitle,
   deriveFeedbackTitle,
+  parseFeedbackStatus,
+  validateFeedbackFollowUp,
   buildFeedbackPayload,
   validateFeedbackSubmission,
   type FeedbackImage,
@@ -110,6 +114,39 @@ test("derived title uses the first non-empty line, redacted and capped at 120", 
   const title = deriveFeedbackTitle("sk-abcdefghijklmnopqrstuvwxyz0123\nsecond line ignored");
   assert.ok(!title.includes("sk-abcdefghijklmnopqrstuvwxyz0123"));
   assert.ok(title.length <= FEEDBACK_MAX_TITLE);
+});
+
+test("derived excerpt flattens the description, redacts it and never exceeds the cap", () => {
+  const excerpt = deriveFeedbackExcerpt("first line\n\n  second line with sk-abcdefghijklmnopqrstuvwxyz0123  ");
+  assert.equal(excerpt.split("\n").length, 1);
+  assert.ok(!excerpt.includes("sk-abcdefghijklmnopqrstuvwxyz0123"));
+  assert.match(excerpt, /^first line second line/);
+  assert.equal(deriveFeedbackExcerpt("short", 200), "short");
+
+  const long = deriveFeedbackExcerpt("x".repeat(500));
+  assert.equal(long.length, 200);
+  assert.ok(long.endsWith("…"));
+});
+
+test("the after-title excerpt does not repeat the derived title", () => {
+  const body = "导出流程卡住\n\n运行到第三步时卡住";
+  const title = deriveFeedbackTitle(body);
+  assert.equal(deriveFeedbackExcerptAfterTitle(body, title), "运行到第三步时卡住");
+  assert.equal(deriveFeedbackExcerptAfterTitle("只有一行", "只有一行"), "");
+  assert.equal(
+    deriveFeedbackExcerptAfterTitle("导出流程卡住后继续运行", "导出流程卡住"),
+    "导出流程卡住后继续运行",
+    "a seeded title that is only a word prefix must not lose the rest of that word",
+  );
+
+  // The derived title is the first line truncated at the title cap; the
+  // character after it is inside the same line, and it still has to strip.
+  const longLine = `导出流程卡住${"很长的描述".repeat(30)}`;
+  const longTitle = deriveFeedbackTitle(longLine);
+  assert.equal(longTitle.length, FEEDBACK_MAX_TITLE);
+  const longExcerpt = deriveFeedbackExcerptAfterTitle(longLine, longTitle);
+  assert.ok(!longExcerpt.startsWith(longTitle));
+  assert.equal(longExcerpt.length, longLine.length - longTitle.length);
 });
 
 test("payload builder redacts, trims, caps and drops omitted diagnostics", () => {
@@ -236,4 +273,52 @@ test("the payload builder sanitizes image names and keeps the Base64 data verbat
   assert.equal(payload.images?.[0]?.data, "AAAA");
   assert.equal(payload.images?.[0]?.mime, "image/webp");
   assert.ok(!/[\[\]()<>!]/.test(payload.images![0]!.name));
+});
+
+test("a status response is accepted only with a valid receipt, state and timestamp", () => {
+  const valid = { receipt: "FB-AAAA-2345", status: "in-progress", result: "正在处理", updatedAt: "2026-11-03T10:00:00Z" };
+  assert.deepEqual(parseFeedbackStatus(valid), valid);
+  assert.deepEqual(parseFeedbackStatus({ ...valid, notes: [] }), { ...valid, notes: [] });
+  assert.deepEqual(parseFeedbackStatus({ ...valid, notesTruncated: true }), { ...valid, notesTruncated: true });
+  assert.equal(parseFeedbackStatus({ ...valid, receipt: "FB-1234-5678" }), undefined);
+  assert.equal(parseFeedbackStatus({ ...valid, status: "done" }), undefined);
+  assert.equal(parseFeedbackStatus({ ...valid, updatedAt: "" }), undefined);
+  assert.equal(parseFeedbackStatus({ ...valid, updatedAt: "not a date" }), undefined);
+  assert.equal(parseFeedbackStatus({ ...valid, result: "x".repeat(501) }), undefined);
+  assert.equal(parseFeedbackStatus(null), undefined);
+});
+
+test("a follow-up submission is validated without the report-only fields", () => {
+  const valid = {
+    v: 1 as const,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "补充：第三步的日志如下。",
+    clientTs: "2026-12-09T09:00:00Z",
+  };
+  assert.deepEqual(validateFeedbackFollowUp(valid), []);
+  assert.ok(validateFeedbackFollowUp({ ...valid, receipt: "FB-1234-5678" }).length > 0);
+  assert.ok(validateFeedbackFollowUp({ ...valid, installId: "" }).length > 0);
+  assert.ok(validateFeedbackFollowUp({ ...valid, body: "" }).length > 0);
+  assert.ok(validateFeedbackFollowUp({ ...valid, body: "x".repeat(2001) }).length > 0);
+});
+
+test("a status response carries marked notes and the public main link only in their valid shapes", () => {
+  const valid = {
+    receipt: "FB-AAAA-2345",
+    status: "in-progress",
+    updatedAt: "2026-11-03T10:00:00Z",
+    notes: [{ id: "1", body: "请补充复现步骤。", createdAt: "2026-11-03T09:00:00Z" }],
+    issueUrl: "https://github.com/openJiuwen-ai/sciencediscovery/issues/123",
+  };
+  assert.deepEqual(parseFeedbackStatus(valid), valid);
+  assert.deepEqual(parseFeedbackStatus({ ...valid, notes: [] }), { ...valid, notes: [] });
+  assert.deepEqual(parseFeedbackStatus({ ...valid, notesTruncated: true }), { ...valid, notesTruncated: true });
+  assert.equal(parseFeedbackStatus({ ...valid, issueUrl: "https://example.com/issues/1" }), undefined);
+  assert.equal(parseFeedbackStatus({ ...valid, notes: [{ id: "", body: "x", createdAt: valid.updatedAt }] }), undefined);
+  assert.equal(parseFeedbackStatus({
+    ...valid,
+    notes: [{ id: "1", body: "x".repeat(20 * 1024 + 1), createdAt: valid.updatedAt }],
+  }), undefined);
+  assert.equal(parseFeedbackStatus({ ...valid, notes: Array.from({ length: 101 }, (_, index) => ({ id: String(index), body: "x", createdAt: valid.updatedAt })) }), undefined);
 });

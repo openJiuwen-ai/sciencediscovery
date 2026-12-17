@@ -64,6 +64,20 @@ export function evolveFailureCode(
   return "unknown";
 }
 
+/** What a run lost to the provider, in one line, or `undefined` when it lost
+ *  nothing (#1669). Shown on a run that otherwise succeeded — the score came
+ *  from fewer attempts than planned — and beside the failure reason when every
+ *  expansion was lost. */
+export function evolveDroppedNotice(
+  run: Pick<EvolveRun, "droppedExpansions" | "bestNodeIndex">,
+): string | undefined {
+  const count = run.droppedExpansions ?? 0;
+  if (count <= 0) return undefined;
+  // A stopped or budget-exhausted run can also have no scored node. Use the
+  // recorded winner, not the terminal status, before referring to a score.
+  return run.bestNodeIndex === undefined ? TEXT.evolve.droppedExpansionsFailed(count) : TEXT.evolve.droppedExpansions(count);
+}
+
 /** The localized reason shown beside `失败`, or `undefined` for any other
  *  terminal status. The persisted `message` stays on the record for diagnostics
  *  and for the agent; a card renders the translated category so an English

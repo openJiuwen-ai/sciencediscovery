@@ -12,18 +12,36 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
 import type { ApiClient } from "../api/client.js";
 import { readToolOutput } from "../api/stream.js";
 import type { SessionRunBlockedReason, ToolTrace } from "../api/types.js";
 import { formatToolInput, parseToolResultSections, type ToolDetail } from "../app/tool-io.js";
+import { ToolCardStore, toolCardStateKey } from "../app/tool-card-state.js";
 import { TEXT } from "../text.js";
 import { localizeToolDiagnostics } from "../tool-diagnostics.js";
 import { collapseHint } from "./collapse-hint.js";
 import { ToolIoBlock } from "./ToolIoBlock.js";
+import { useToolCardStore } from "./ToolCardState.js";
 
 function statusLabel(trace: ToolTrace): string {
+  let args = trace.args;
+  if ((args === undefined || Object.keys(args).length === 0) && trace.input) {
+    try {
+      const parsed: unknown = JSON.parse(trace.input);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+    } catch { /* Input can also be an unstructured command, not JSON. */ }
+  }
+  const query = typeof args?.query === "string" ? args.query.trim() : "";
+  const path = typeof args?.path === "string" ? args.path.trim() : "";
+  const name = trace.name.toLowerCase();
+  const action = name === "web_search"
+    ? TEXT.conversation.searchAction(query)
+    : name === "list_files"
+      ? TEXT.conversation.listFilesAction(path)
+      : undefined;
+  if (action !== undefined) return trace.status === "failed" ? TEXT.conversation.toolFailed(action) : action;
   if (trace.status === "running") return trace.name;
   return trace.status === "failed" ? TEXT.conversation.toolFailed(trace.name) : TEXT.conversation.toolCompleted(trace.name);
 }
@@ -42,7 +60,10 @@ function statusLabel(trace: ToolTrace): string {
  * when it was opened is read a second time once it completes. A failed read is
  * remembered too, deliberately: the placeholder then says the result is
  * unavailable rather than retrying against a server that is already
- * misbehaving on every toggle, and reopening the session starts clean.
+ * misbehaving on every toggle, and reopening the session starts clean. That
+ * memory is shared with the replay a finished run hands its cards to, so a run
+ * settling right after a tool call neither collapses the card nor loses the
+ * final read it already started.
  */
 export function ToolCard({
   authorized,
@@ -67,36 +88,36 @@ export function ToolCard({
   sessionId?: string;
   trace: ToolTrace;
 }) {
-  const [open, setOpen] = useState(false);
-  const [fetched, setFetched] = useState<string>();
-  const [loaded, setLoaded] = useState<string>();
-  const [unreadable, setUnreadable] = useState(false);
-
+  const sharedStore = useToolCardStore();
+  const fallbackStore = useRef<ToolCardStore | undefined>(undefined);
+  if (fallbackStore.current === undefined) fallbackStore.current = new ToolCardStore();
   const streamId = trace.outputStream;
+  const scopedKey = sharedStore === undefined
+    ? undefined
+    : toolCardStateKey(sessionId, runId, trace.id);
+  const store = scopedKey === undefined ? fallbackStore.current : sharedStore!;
+  const stateKey = scopedKey ?? "local";
+  const state = useSyncExternalStore(
+    useCallback((listener) => store.subscribe(stateKey, listener), [stateKey, store]),
+    () => store.getState(stateKey),
+    () => store.getState(stateKey),
+  );
+  const { fetched, loaded, open, unreadable } = state;
+
   useEffect(() => {
-    if (!open || trace.output !== undefined || streamId === undefined) return;
+    if (!open) {
+      store.deactivate(stateKey);
+      return;
+    }
+    if (trace.output !== undefined || streamId === undefined) return;
     if (runId === undefined || sessionId === undefined) return;
     const key = `${streamId}:${trace.status}`;
     if (loaded === key) return;
-    let cancelled = false;
-    void readToolOutput(client, sessionId, runId, streamId)
-      .then((text) => {
-        if (cancelled) return;
-        setFetched(text);
-        setLoaded(key);
-        setUnreadable(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setLoaded(key);
-        setUnreadable(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, loaded, open, runId, sessionId, streamId, trace.output, trace.status]);
+    store.beginRead(stateKey, key, () => readToolOutput(client, sessionId, runId, streamId));
+  }, [client, loaded, open, runId, sessionId, stateKey, store, streamId, trace.output, trace.status]);
 
   const inputText = formatToolInput(trace);
+  const label = statusLabel(trace);
   // Only a call that is still running is the thing the run is parked on; a
   // finished call keeps its own result wording.
   const blockedNote = trace.status !== "running" || blockedReason === undefined
@@ -104,6 +125,11 @@ export function ToolCard({
     : blockedReason.kind === "permission"
       ? TEXT.conversation.blockedPermission
       : TEXT.conversation.blockedConfiguration;
+  // A parked run waits on this call, so the announced state is the wait the
+  // body shows rather than a claim that the call is still running.
+  const stateLabel = trace.status === "running"
+    ? blockedNote ?? TEXT.conversation.toolRunning
+    : trace.status === "failed" ? TEXT.conversation.toolFailed(trace.name) : TEXT.conversation.toolCompleted(trace.name);
   const outputText = trace.output ?? fetched ?? trace.summary;
   // Section markers are wire format, so strip them first: an egress reason that
   // happens to be the first `stderr:` line is then a line of its own for the
@@ -118,6 +144,7 @@ export function ToolCard({
       content={content}
       key={id}
       label={label}
+      sectionId={id}
       onOpen={onOpenTool === undefined
         ? undefined
         : () => onOpenTool({ content, id, label, name: trace.name, status: trace.status, toolId: trace.id })}
@@ -127,12 +154,12 @@ export function ToolCard({
   return (
     <details
       className={`msg-collapse tool-card is-${trace.status}`}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
+      onToggle={(event) => store.setOpen(stateKey, event.currentTarget.open)}
       open={open}
     >
       <summary>
         <span className="collapse-icon">{trace.status === "running" ? "◇" : trace.status === "failed" ? "!" : "✓"}</span>
-        <span className="collapse-title">{statusLabel(trace)}</span>
+        <span aria-label={`${label} · ${trace.name} · ${stateLabel}`} className="collapse-title" title={trace.name}>{label}</span>
         <span className="collapse-meta" {...collapseHint()}>{TEXT.conversation.toolCall}</span>
         {authorized ? <span className="tool-authorized">{TEXT.conversation.authorized}</span> : null}
         <span aria-hidden="true" className="collapse-chev">›</span>

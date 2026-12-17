@@ -152,7 +152,8 @@ pnpm architecture:check
 
 | Scenario | Entry |
 | --- | --- |
-| local JiuwenSwarm (default) | `scripts/start-stack.sh --mode local` |
+| local Hyperbot (default) | `scripts/start-stack.sh --mode local` |
+| local JiuwenSwarm | `scripts/start-stack.sh --mode local --jiuwenswarm` |
 | local native | `scripts/start-stack.sh --mode local --no-jiuwenswarm` |
 | Docker | `scripts/start-stack.sh --mode docker` |
 | API dev | `pnpm dev` |

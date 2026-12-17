@@ -4,8 +4,9 @@
 import time
 
 
-def read_source(url, api_key, *, deadline=None, cache=None, diagnostic=None):
+def read_source(url, api_key, *, provider="jina", deadline=None, cache=None, diagnostic=None):
     import requests
+    deepseek = provider == "deepseek-fetch"
     info = diagnostic if diagnostic is not None else {}
     info.update(attempts=0, cache_hit=False, errors=[])
     if cache is not None and url in cache:
@@ -23,15 +24,22 @@ def read_source(url, api_key, *, deadline=None, cache=None, diagnostic=None):
         info["attempts"] += 1
         response = None
         try:
-            response = requests.get(f"https://r.jina.ai/{url}", headers={
-                "Accept": "application/json", "Authorization": api_key,
-                "X-Timeout": "60000", "X-With-Generated-Alt": "true"},
-                timeout=(connect, min(90, remaining - connect)))
+            timeout = (connect, min(90, remaining - connect))
+            if deepseek:
+                response = requests.post("https://api.deepseek.com/v1/tools/fetch", headers={
+                    "Accept": "application/json", "Authorization": f"Bearer {api_key}"},
+                    json={"url": url}, timeout=timeout)
+            else:
+                response = requests.get(f"https://r.jina.ai/{url}", headers={
+                    "Accept": "application/json", "Authorization": api_key,
+                    "X-Timeout": "60000", "X-With-Generated-Alt": "true"}, timeout=timeout)
             response.raise_for_status()
-            data = response.json()["data"]
+            payload = response.json()
+            data = payload if deepseek else payload["data"]
             if not data.get("content", "").strip():
                 raise ValueError("Empty source")
-            content = "\n\n".join(data.get(k, "") or "" for k in ("title", "description", "content"))
+            fields = ("title", "content") if deepseek else ("title", "description", "content")
+            content = "\n\n".join(data.get(k, "") or "" for k in fields)
             if cache is not None:
                 cache[url] = content
             return content

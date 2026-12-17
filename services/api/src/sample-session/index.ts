@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 
-import { CasStore } from "@sciencediscovery/cas";
+import { CasStore, sha256, sha256File } from "@sciencediscovery/cas";
 import type {
   ArtifactOrigin,
   ArtifactOriginMeta,
@@ -26,6 +27,8 @@ import type {
   ScientificArtifactKind,
   Subagent,
   SubagentStep,
+  WorkspaceFileProvenance,
+  WorkspaceFileRevision,
 } from "@sciencediscovery/schema";
 
 import { apiLog } from "../logging.js";
@@ -175,6 +178,145 @@ function parseStream(text: string): RunStreamEvent[] {
 }
 
 /**
+ * The files the recorded reader uploaded to ask with, named by their path in
+ * the workspace.
+ *
+ * The payload ships the bytes and the transcript, but not the provenance
+ * catalog that says where a file came from. A transcript draws an attachment
+ * from that catalog alone, so this seed has to restore it: the sample's first
+ * question names its input table, and a question that arrives with no card
+ * looks like the table was always there.
+ */
+const SAMPLE_ATTACHMENTS = ["subspace_score_table.csv"] as const;
+
+/** When the recorded reader asked their first question, in the recording's
+ *  own clock. `undefined` when the payload has no readable transcript. */
+function firstQuestionAt(sample: SampleSession): string | undefined {
+  const text = sample.files["messages/__SESSION_ID__.json"];
+  if (text === undefined) return undefined;
+  let messages: Array<{ createdAt?: unknown; kind?: unknown; role?: unknown }>;
+  try {
+    messages = JSON.parse(text) as typeof messages;
+  } catch {
+    return undefined;
+  }
+  // The transcript's own definition of a question: a user row that is a
+  // message, not one of the runtime notices stored under the same role.
+  const question = messages.find((message) => message.role === "user"
+    && (message.kind === undefined || message.kind === "message")
+    && typeof message.createdAt === "string" && !Number.isNaN(Date.parse(message.createdAt)));
+  return typeof question?.createdAt === "string" ? question.createdAt : undefined;
+}
+
+/** The bytes the payload ships for one workspace path. The payload names files
+ *  by the store path it writes them to, so the workspace segment is what maps
+ *  a relative path back to its entry. */
+function sampleWorkspaceBytes(sample: SampleSession, path: string): string | undefined {
+  const suffix = `/workspace/${path}`;
+  const key = Object.keys(sample.files).find((candidate) => candidate.endsWith(suffix));
+  return key === undefined ? undefined : sample.files[key];
+}
+
+/**
+ * Restore the upload provenance the recording left out.
+ *
+ * The transcript places an uploaded file above the first question asked at or
+ * after the file's newest revision, so the revision is stamped one millisecond
+ * before that question. Seeding it with today's clock instead would send the
+ * card to the "waiting for the next question" slot, where no question follows
+ * and nothing is drawn.
+ *
+ * Only a file this install has not attributed yet is restored: an `agent` or
+ * `tool` revision means something wrote the path after the sample landed, and
+ * calling that an upload would put the reader's card over someone else's bytes.
+ * The bytes are checked against the payload for the same reason. The stat is
+ * the one the first workspace listing will scan, so reconciliation recognizes
+ * this revision as the current state and keeps it rather than replacing it
+ * with an unattributed one.
+ */
+async function seedAttachments(
+  store: SessionStore,
+  session: { id: string; projectId: string; title: string },
+  sample: SampleSession,
+): Promise<void> {
+  const askedAt = firstQuestionAt(sample);
+  if (askedAt === undefined) return;
+  const recordedAt = new Date(Date.parse(askedAt) - 1).toISOString();
+  const workspaceRoot = store.workspacePath(session.id);
+  const snapshots: WorkspaceFileProvenance[] = [];
+  for (const path of SAMPLE_ATTACHMENTS) {
+    const target = resolve(workspaceRoot, path);
+    if (!existsSync(target)) continue;
+    const current = store.getWorkspaceFileProvenance(session.id, path)?.currentRevision;
+    if (current !== undefined && current.origin !== "unknown") continue;
+    const expected = sampleWorkspaceBytes(sample, path);
+    if (expected !== undefined && await sha256File(target) !== sha256(Buffer.from(expected, "utf8"))) continue;
+    const metadata = await stat(target);
+    const fileId = randomUUID();
+    const revision: WorkspaceFileRevision = {
+      artifactVersionIds: [],
+      createdAt: recordedAt,
+      fileId,
+      id: randomUUID(),
+      modifiedAt: metadata.mtime.toISOString(),
+      origin: "upload",
+      originMeta: { uploadedFilename: path },
+      path,
+      projectId: session.projectId,
+      sessionId: session.id,
+      size: metadata.size,
+    };
+    snapshots.push({
+      artifacts: [],
+      currentRevision: revision,
+      file: {
+        createdAt: recordedAt,
+        currentRevisionId: revision.id,
+        id: fileId,
+        path,
+        projectId: session.projectId,
+        sessionId: session.id,
+        sessionTitle: session.title,
+        updatedAt: recordedAt,
+      },
+      lineage: [],
+      revisions: [revision],
+      sourceSession: { deleted: false, id: session.id, title: session.title },
+    });
+  }
+  if (snapshots.length > 0) await store.restoreWorkspaceFileProvenance(session.id, snapshots);
+}
+
+/**
+ * Give an install that seeded the sample before this repair existed the
+ * attachment its transcript expects.
+ *
+ * The marker records the sample's Session id, which is also what makes
+ * "deleted" stick: an id that no longer resolves is left alone. A failure here
+ * is a missing card, not a reason to refuse to start, and the next boot tries
+ * again — the guard in `seedAttachments` stops it from touching a file it
+ * already attributed.
+ */
+async function repairSampleAttachments(store: SessionStore, marker: string): Promise<void> {
+  try {
+    const sessionId = (await readFile(marker, "utf8")).trim();
+    if (!sessionId) return;
+    const session = store.getSession(sessionId);
+    if (session === undefined) return;
+    // The common boot after the repair has happened: the first attachment is
+    // already attributed, so decompressing the payload to say so again would
+    // spend the sample's whole cost on a no-op.
+    const current = store.getWorkspaceFileProvenance(session.id, SAMPLE_ATTACHMENTS[0])?.currentRevision;
+    if (current !== undefined && current.origin !== "unknown") return;
+    await seedAttachments(store, session, sampleSession());
+  } catch (error) {
+    apiLog.warn("sample_attachment_repair_failed", {
+      reason: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
  * Seed the sample Session, if this install should have one.
  *
  * Returns whether anything was written. Never throws: a sample that cannot be
@@ -182,7 +324,13 @@ function parseStream(text: string): RunStreamEvent[] {
  */
 export async function seedSampleSession(store: SessionStore): Promise<boolean> {
   const marker = resolve(store.dataDir, SAMPLE_SESSION_MARKER);
-  if (existsSync(marker)) return false;
+  if (existsSync(marker)) {
+    // The sample itself stays seeded once. The attachment is provenance rather
+    // than new sample content, and an install written before it was restored
+    // would otherwise keep opening its first question with no card forever.
+    await repairSampleAttachments(store, marker);
+    return false;
+  }
   const existing = store.listUserProjects().flatMap((project) => store.listSessions(project.id, "all"));
   if (existing.length > 0) {
     // An install that already has conversations was not waiting for a sample.
@@ -226,6 +374,7 @@ export async function seedSampleSession(store: SessionStore): Promise<boolean> {
     for (const [path, base64] of Object.entries(sample.encoded)) {
       await writeSample(store.dataDir, path, ids, Buffer.from(base64, "base64"));
     }
+    await seedAttachments(store, session, sample);
     await store.restoreSubagents(recordedSubagents(sample, ids));
     await writeMarker(store.dataDir, `${session.id}\n`);
     apiLog.info("sample_session_seeded", { projectId: project.id, sessionId: session.id });

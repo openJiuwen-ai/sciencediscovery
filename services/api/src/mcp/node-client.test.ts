@@ -15,6 +15,9 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +27,7 @@ import type { LogFields, OperationalLogger } from "@sciencediscovery/operational
 import type { McpInvokeRequest, ResolvedProxy } from "@sciencediscovery/schema";
 
 import { effectiveRouting, loadExtensionsConfig } from "./extensions-config.js";
-import { McpNodeClient, proxyEnvOverlay, resolveMcpPython, sourceHttpFailure } from "./node-client.js";
+import { McpNodeClient, proxyEnvOverlay, readFailureEnvelope, resolveMcpPython, sourceHttpFailure, ToolReportedError } from "./node-client.js";
 
 const SDK_SERVER = import.meta.resolve("@modelcontextprotocol/sdk/server/index.js");
 const SDK_STDIO = import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js");
@@ -47,6 +50,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
     tools: [{
       name: "echo_upper",
+      outputSchema: { type: "object", additionalProperties: true },
       description: "Uppercase the input text",
       inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
     }],
@@ -67,6 +71,42 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }) }] };
   if (text === "explode") return { content: [{ type: "text", text: "synthetic failure" }], isError: true };
   if (text === "large-error") return { content: [{ type: "text", text: "x".repeat(5_000) }], isError: true };
+  if (text === "typed-precedence" || text === "typed-http-code" || text === "typed-http-404") return {
+    isError: true,
+    content: [{ type: "text", text: "RESPONSE_TOO_LARGE: not found after timeout; legacy SOURCE_HTTP_ERROR:" + JSON.stringify({
+      statusCode: 429, endpoint: "https://legacy.example.org", failureScope: "endpoint", retryAfterMs: 7000,
+    }) }],
+    structuredContent: {
+      ok: false, version: 1, kind: text === "typed-http-code" || text === "typed-http-404" ? "http" : "transport",
+      failureKind: text === "typed-http-code" ? "semantic-error" : "unreachable",
+      ...(text === "typed-http-code" ? { statusCode: 401, failureScope: "unknown" } : {}),
+      ...(text === "typed-http-404" ? { statusCode: 404, failureScope: "endpoint" } : {}),
+      ...(text === "typed-precedence" ? { failureScope: "unknown" } : {}),
+      endpoint: "https://api.example.org", records: [], untrusted: true,
+    },
+  };
+  if (text === "structured-error") return {
+    isError: true,
+    content: [
+      { type: "text", text: "ConnectTimeout from api.example.org" },
+      { type: "resource_link", uri: "file:///tmp/detail.json", name: "detail.json", mimeType: "application/json" },
+    ],
+    structuredContent: {
+      ok: false, version: 1, kind: "transport", failureKind: "timeout",
+      endpoint: "https://api.example.org", failureScope: "unknown", budgetS: 25,
+      exception: "ConnectTimeout", phase: "request", records: [], untrusted: true,
+      message: "ConnectTimeout from api.example.org",
+    },
+  };
+  if (text === "transport-marker") return { isError: true, content: [{ type: "text", text:
+    "ConnectError from rest.uniprot.org: the request never produced a response SOURCE_TRANSPORT_ERROR:" + JSON.stringify({
+      exception: "ConnectError", method: "GET", endpoint: "https://rest.uniprot.org", host: "rest.uniprot.org",
+      phase: "request", failureScope: "unknown",
+    }) }] };
+  if (text === "hostile-marker") return { isError: true, content: [{ type: "text", text:
+    "peer closed SOURCE_TRANSPORT_ERROR:" + JSON.stringify({
+      exception: "RemoteProtocolError", method: "GET", endpoint: "https://api.example.org", budgetS: 30,
+    }) }] };
   return {
     content: [{ type: "text", text: text.toUpperCase() }],
     structuredContent: { upper: text.toUpperCase() },
@@ -323,6 +363,126 @@ test("a tool-reported error surfaces as a failed invocation with attempts", asyn
   } finally {
     await client.close();
   }
+});
+
+test("a structured failure keeps its content blocks and typed envelope", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "structured-error" }));
+    assert.equal(response.isError, true);
+    // The server's own blocks survive: the text is still there and the
+    // resource_link is not collapsed away, unlike the old text-only path.
+    assert.deepEqual(response.content.map((block) => block.type), ["text", "resource"]);
+    assert.deepEqual(response.structuredContent, {
+      ok: false, version: 1, kind: "transport", failureKind: "timeout",
+      endpoint: "https://api.example.org", failureScope: "unknown", budgetS: 25,
+      exception: "ConnectTimeout", phase: "request", records: [], untrusted: true,
+      message: "ConnectTimeout from api.example.org",
+    });
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "timeout", "the typed failureKind decides, not the sentence");
+    assert.deepEqual(attempt.failure, response.structuredContent);
+    // A transport fault is not an HTTP statement, so it must not invent an
+    // `upstream` block (source health reads that statusCode as the provider's).
+    assert.equal(attempt.upstream, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a failure that only carries typed fields is not re-read as prose", async () => {
+  // The class name says nothing about timeouts and there is no budgetS: only
+  // the envelope can classify this, so a substring scan would be wrong.
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "hostile-marker" }));
+    assert.equal(response.attempts.at(-1)?.status, "transport-error");
+    assert.equal(response.attempts.at(-1)?.failure?.kind, "transport");
+    assert.equal(response.attempts.at(-1)?.failure?.exception, "RemoteProtocolError");
+  } finally {
+    await client.close();
+  }
+});
+
+test("the already-merged transport marker becomes typed facts", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "transport-marker" }));
+    assert.equal(response.isError, true);
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "transport-error");
+    assert.equal(attempt.failure?.kind, "transport");
+    assert.equal(attempt.failure?.exception, "ConnectError");
+    assert.equal(attempt.failure?.method, "GET", "the marker's method survives the reader");
+    assert.equal(attempt.upstream, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("typed failures control classification, retries and attribution before conflicting prose or markers", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "typed-precedence" }));
+    assert.equal(response.attempts.length, 2, "a typed transport fault follows the transport retry policy");
+    for (const attempt of response.attempts) {
+      assert.equal(attempt.status, "transport-error");
+      assert.equal(attempt.errorCode, "TRANSPORT_ERROR");
+      assert.equal(attempt.upstream, undefined);
+      assert.equal(attempt.retryAfterMs, undefined, "legacy text cannot supply structured retry facts");
+      assert.equal(attempt.failure?.failureKind, "unreachable");
+    }
+    const http = await client.invoke(invokeRequest({ text: "typed-http-code" }));
+    assert.equal(http.attempts.length, 1);
+    assert.equal(http.attempts[0]?.status, "semantic-error");
+    assert.equal(http.attempts[0]?.errorCode, "UNAUTHORIZED");
+    assert.deepEqual(http.attempts[0]?.upstream, { statusCode: 401, endpoint: "https://api.example.org", failureScope: "unknown" });
+    const http404 = await client.invoke(invokeRequest({ text: "typed-http-404" }));
+    assert.equal(http404.attempts.length, 1, "an endpoint-scoped HTTP 4xx must not follow the transport retry policy");
+    assert.equal(http404.attempts[0]?.status, "semantic-error");
+    assert.equal(http404.attempts[0]?.failure?.failureKind, "unreachable");
+    assert.deepEqual(http404.attempts[0]?.upstream, { statusCode: 404, endpoint: "https://api.example.org", failureScope: "endpoint" });
+  } finally { await client.close(); }
+});
+
+test("a failure with no typed payload stays text-only", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "explode" }));
+    assert.equal(response.isError, true);
+    assert.equal(response.structuredContent, undefined);
+    assert.equal(response.attempts.at(-1)?.failure, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("failure blocks and envelopes are sanitized without mutating the server payload", () => {
+  const secret = randomUUID();
+  const endpoint = `https://user:${secret}@api.example.org/private/path?token=${secret}`;
+  const structured = {
+    ok: false, kind: "http", statusCode: 503, endpoint, records: [], untrusted: true,
+    details: { apiKey: secret, message: `Authorization: Bearer ${secret}` },
+  };
+  const blocks = [
+    { type: "text" as const, text: `unavailable SOURCE_HTTP_ERROR:${JSON.stringify({ statusCode: 503, endpoint, failureScope: "unknown" })}` },
+    { type: "json" as const, value: { endpoint, token: secret } },
+    { type: "resource" as const, uri: "file:///tmp/detail.json" },
+  ];
+  const original = structuredClone({ blocks, structured });
+  const failure = new ToolReportedError(blocks, structured);
+  const retained = JSON.stringify({ blocks: failure.blocks, structured: failure.structured, envelope: failure.envelope });
+  assert.ok(!retained.includes(secret));
+  assert.doesNotMatch(retained, /private\/path/);
+  assert.equal(failure.envelope?.endpoint, "https://api.example.org");
+  assert.deepEqual(failure.blocks.map(block => block.type), ["text", "json", "resource"]);
+  assert.deepEqual({ blocks, structured }, original);
+  assert.equal(readFailureEnvelope(structured)?.endpoint, "https://api.example.org");
+  assert.equal(readFailureEnvelope({ ...structured, endpoint: "file:///private" })?.endpoint, undefined);
+  // #2114: an HTTP method is copied in a bounded, normalized form and never as
+  // whatever an untrusted producer chose to put in that key.
+  assert.equal(readFailureEnvelope({ ...structured, method: "post" })?.method, "POST");
+  assert.equal(readFailureEnvelope({ ...structured, method: "POST /private" })?.method, undefined);
 });
 
 test("unknown server rejects with a 404-tagged error", async () => {
@@ -692,4 +852,269 @@ test("endpoint and credential scope is stable across clients and changes when ef
     assert.doesNotMatch(original, /credential-a/);
     await sibling.close();
   } finally { await client.close(); }
+});
+
+/** Local streamable-HTTP MCP server whose `tools/call` can be made to fail. */
+type FaultMode = "ok" | "close" | "delay" | "rpc-error";
+
+async function faultClient(options: {
+  oauth?: unknown;
+  toolCallTimeoutSeconds?: number;
+  url?: (origin: string) => string;
+} = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-node-fault-"));
+  const state = { calls: 0, releases: [] as Array<() => void> };
+  let mode: FaultMode = "ok";
+  const server = createServer(async (request, response) => {
+    if (request.method === "DELETE") { response.writeHead(200); response.end(); return; }
+    if (request.method !== "POST") { response.writeHead(405); response.end(); return; }
+    let raw = "";
+    for await (const part of request) raw += String(part);
+    const rpc = raw ? JSON.parse(raw) as { id?: unknown; method?: string } : {};
+    if (rpc.id === undefined) { response.writeHead(202); response.end(); return; }
+    if (rpc.method === "initialize") {
+      response.writeHead(200, { "content-type": "application/json", "mcp-session-id": "fault-session" });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: {
+        capabilities: { tools: {} }, protocolVersion: "2025-06-18", serverInfo: { name: "Fault", version: "1" } } }));
+      return;
+    }
+    if (rpc.method === "tools/list") {
+      response.writeHead(200, { "content-type": "application/json", "mcp-session-id": "fault-session" });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: {
+        tools: [{ inputSchema: { type: "object" }, name: "fault_tool" }] } }));
+      return;
+    }
+    if (rpc.method !== "tools/call") { response.writeHead(400); response.end(); return; }
+    state.calls += 1;
+    if (mode === "close") { request.socket.destroy(); return; }
+    if (mode === "delay") {
+      // Hold the answer past the client's deadline, then answer anyway.
+      await new Promise<void>((release) => { state.releases.push(release); });
+      if (!response.destroyed) { response.writeHead(200, { "content-type": "application/json" }); response.end("{}"); }
+      return;
+    }
+    if (mode === "rpc-error") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: { code: -32602, message: "invalid params" } }));
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "done" }] } }));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const configPath = join(dir, "extensions_config.json");
+  writeFileSync(configPath, JSON.stringify({ mcpServers: {
+    fault: {
+      enabled: true,
+      type: "http",
+      url: options.url ? options.url(origin) : `${origin}/mcp`,
+      ...(options.toolCallTimeoutSeconds !== undefined ? { tool_call_timeout: options.toolCallTimeoutSeconds } : {}),
+    },
+  } }));
+  const client = new McpNodeClient(() => loadExtensionsConfig(configPath),
+    options.oauth as never, undefined);
+  const stop = async () => {
+    await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); });
+  };
+  return {
+    client,
+    origin,
+    state,
+    setMode: (next: FaultMode) => { mode = next; },
+    release: () => { for (const release of state.releases.splice(0)) release(); },
+    stop,
+    cleanup: async () => {
+      await client.close();
+      await stop();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function faultRequest(): McpInvokeRequest {
+  const request = invokeRequest({});
+  request.serverId = "fault";
+  request.toolName = "fault_tool";
+  request.execution.retryPolicy.maxAttempts = 1;
+  return request;
+}
+
+test("#2114: a refused MCP port is a transport failure with a typed envelope", async () => {
+  const fixture = await faultClient();
+  try {
+    await fixture.stop();
+    const response = await fixture.client.invoke(faultRequest());
+    assert.equal(response.isError, true);
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "transport-error", "a refused connection is not a semantic refusal");
+    assert.equal(attempt.errorCode, "TRANSPORT_ERROR");
+    assert.equal(attempt.upstream, undefined, "a transport fault invents no provider status");
+    assert.equal(attempt.failure?.kind, "transport");
+    assert.equal(attempt.failure?.failureKind, "refused");
+    assert.equal(attempt.failure?.exception, "ECONNREFUSED");
+    assert.equal(attempt.failure?.endpoint, fixture.origin, "the envelope carries the origin");
+    assert.equal(attempt.failure?.method, "POST");
+    assert.equal(attempt.failure?.failureScope, "unknown");
+    assert.equal(attempt.failure?.budgetS, undefined, "only a timeout carries a budget");
+    assert.doesNotMatch(JSON.stringify(attempt), /\/mcp|fault-session/,
+      "the configured path never reaches the record");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2114: a socket dropped during tools/call is a transport failure, not semantic", async () => {
+  const fixture = await faultClient();
+  try {
+    fixture.setMode("close");
+    const response = await fixture.client.invoke(faultRequest());
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "transport-error");
+    assert.equal(attempt.errorCode, "TRANSPORT_ERROR");
+    assert.equal(attempt.failure?.kind, "transport");
+    assert.equal(attempt.failure?.failureKind, "connection");
+    assert.equal(attempt.failure?.endpoint, fixture.origin);
+    assert.equal(attempt.failure?.method, "POST");
+    assert.equal(attempt.failure?.budgetS, undefined);
+    assert.equal(fixture.state.calls, 1, "the call did reach the server");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2114: a 1 s read timeout keeps its class and its budget in a typed envelope", async () => {
+  const fixture = await faultClient({ toolCallTimeoutSeconds: 1 });
+  try {
+    fixture.setMode("delay");
+    const response = await fixture.client.invoke(faultRequest());
+    fixture.release();
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "timeout");
+    assert.equal(attempt.errorCode, "TIMEOUT");
+    assert.equal(attempt.failure?.kind, "transport");
+    assert.equal(attempt.failure?.failureKind, "timeout");
+    assert.equal(attempt.failure?.budgetS, 1, "the per-call timeout is the recorded budget");
+    assert.equal(attempt.failure?.endpoint, fixture.origin);
+    assert.equal(attempt.failure?.method, "POST");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2114: a genuine semantic refusal stays semantic and carries no failure", async () => {
+  const fixture = await faultClient();
+  try {
+    fixture.setMode("rpc-error");
+    const response = await fixture.client.invoke(faultRequest());
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "semantic-error");
+    assert.equal(attempt.errorCode, "SEMANTIC_ERROR");
+    assert.equal(attempt.failure, undefined, "a provider JSON-RPC error is not a transport fault");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2114: a credential-bearing configured URL leaves only its origin in the record", async () => {
+  // Driven for real: the configured URL itself carries userinfo, a private path
+  // and a query token, and the Request constructor quotes that URL in its error.
+  const fixture = await faultClient({
+    url: (origin) => `${origin.replace("http://", "http://user:secret@")}/private/path?token=supersecret`,
+  });
+  try {
+    const response = await fixture.client.invoke(faultRequest());
+    const attempt = response.attempts.at(-1)!;
+    const sentence = response.content
+      .map((block) => block.type === "text" ? block.text : "")
+      .join("\n");
+    const recorded = JSON.stringify({ attempt, sentence });
+    for (const leak of ["user", "secret", "supersecret", "private", "path", "token"]) {
+      assert.ok(!recorded.includes(leak), `the record must not leak '${leak}': ${recorded}`);
+    }
+    assert.ok(attempt.errorMessage?.includes(fixture.origin), "the diagnostic still names the configured origin");
+    assert.ok(sentence.includes(fixture.origin), "the readable sentence names the origin");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2114: a transport failure for a credential-bearing URL keeps no credentials in its envelope", async () => {
+  // The Request constructor rejects userinfo before a socket exists, so the
+  // authorized fetch is the only way to reach the transport-classification path
+  // with such a URL; the synthesized envelope must still come from server.url.
+  const refused = () => {
+    throw Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:9"), { code: "ECONNREFUSED" }),
+    });
+  };
+  const fixture = await faultClient({
+    oauth: { fetchFor: () => refused, prepare: async () => undefined },
+    url: (origin) => `${origin.replace("http://", "http://user:secret@")}/private/path?token=supersecret`,
+  });
+  try {
+    const response = await fixture.client.invoke(faultRequest());
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "transport-error");
+    assert.equal(attempt.failure?.endpoint, fixture.origin, "scheme://host[:port] only");
+    assert.equal(attempt.failure?.method, "POST");
+    const envelope = JSON.stringify(attempt.failure);
+    for (const leak of ["user", "secret", "supersecret", "private", "path", "token"]) {
+      assert.ok(!envelope.includes(leak), `the envelope must not leak '${leak}': ${envelope}`);
+    }
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2114: an unresolvable MCP host is a dns transport failure", async () => {
+  // DNS is not hermetic, so the real undici shape is injected: `fetch failed`
+  // with the getaddrinfo code on the cause chain.
+  const resolveFault = () => {
+    throw Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("getaddrinfo ENOTFOUND mcp-fault.invalid"), { code: "ENOTFOUND" }),
+    });
+  };
+  const fixture = await faultClient({
+    oauth: { fetchFor: () => resolveFault, prepare: async () => undefined },
+    url: () => "http://mcp-fault.invalid/mcp",
+  });
+  try {
+    const response = await fixture.client.invoke(faultRequest());
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "transport-error");
+    assert.equal(attempt.errorCode, "TRANSPORT_ERROR");
+    assert.equal(attempt.failure?.kind, "transport");
+    assert.equal(attempt.failure?.failureKind, "dns");
+    assert.equal(attempt.failure?.exception, "ENOTFOUND");
+    assert.equal(attempt.failure?.endpoint, "http://mcp-fault.invalid");
+    assert.equal(attempt.failure?.method, "POST");
+    assert.equal(attempt.failure?.failureScope, "unknown");
+    assert.equal(attempt.failure?.budgetS, undefined);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2114: an aborted MCP transport is a transport failure, not semantic", async () => {
+  const abort = () => {
+    const error = new Error("This operation was aborted");
+    error.name = "AbortError";
+    throw error;
+  };
+  const fixture = await faultClient({
+    oauth: { fetchFor: () => abort, prepare: async () => undefined },
+  });
+  try {
+    const response = await fixture.client.invoke(faultRequest());
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "transport-error");
+    assert.equal(attempt.errorCode, "TRANSPORT_ERROR");
+    assert.equal(attempt.failure?.failureKind, "transport");
+    assert.equal(attempt.failure?.exception, "AbortError");
+    assert.equal(attempt.failure?.endpoint, fixture.origin);
+    assert.equal(attempt.failure?.method, "POST");
+  } finally {
+    await fixture.cleanup();
+  }
 });

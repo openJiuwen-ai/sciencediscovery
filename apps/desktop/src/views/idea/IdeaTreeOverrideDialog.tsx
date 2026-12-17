@@ -15,23 +15,15 @@
 /**
  * Idea Tree parameters, for one conversation or for the deployment.
  *
- * The card opens from 会话设置's `idea-tree` row, and from a `/idea-tree-team`
+ * The card opens from 会话设置's `研究思路树` row, and from a `/idea-tree-team`
  * command that is waiting for its parameters. It reads the global settings and
- * offers exactly three actions: 确认 (write this conversation's override, then
- * let the shell start the research), 取消 (write nothing), and 覆盖全局设置
- * (write the deployment's defaults, which every conversation without an
- * override follows from then on).
+ * offers three actions: 取消 (write nothing), 覆盖全局设置 (write the
+ * deployment's defaults), and 确定 (write this conversation's override, then
+ * let the shell start the research).
  *
  * 跟随全局设置 is gone on purpose: an override is undone by putting every field
  * back to the deployment value and confirming, which writes the empty override
  * the Session normalizer already understands.
- *
- * The fields are drawn with the same Group/Row/Select the Idea Tree settings
- * page uses, so the card reads as that form rather than a lookalike, and the
- * actions carry the evolve dialog's own button classes.
- *
- * The five fields are the ones the settings catalog exposes; the per-call token
- * cap that used to sit among them was removed (#1281) and is not offered here.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -42,8 +34,10 @@ import type { ApiClient } from "../../api/client.js";
 import { getSessionSettings, updateSession } from "../../api/sessions.js";
 import { getIdeaTreeSettings, updateIdeaTreeSettings } from "../../api/settings.js";
 import { TEXT } from "../../text.js";
+import { useDialogFocusTrap } from "../use-dialog-focus-trap.js";
 import { claimsEscape } from "../dialog-escape.js";
-import { Group, Row, Select } from "../settings/rows.js";
+import { ListSelect } from "../settings/ListSelect.js";
+import { MaximizeBarsGlyph, MinimizeBarsGlyph } from "./glyphs.js";
 
 const t = TEXT.ideaTreeOverride;
 const fields = TEXT.settings.system.ideaTree;
@@ -81,13 +75,13 @@ const TEMPLATES = [
   { label: fields.templateWater, value: "water-treatment-materials/v1" },
 ];
 const INTENSITIES = [
-  { label: fields.quick, value: "quick" },
-  { label: fields.standard, value: "standard" },
-  { label: fields.deep, value: "deep" },
+  { label: fields.quick, value: "quick" as const },
+  { label: fields.standard, value: "standard" as const },
+  { label: fields.deep, value: "deep" as const },
 ];
 const DIRECTIONS = [
-  { label: fields.maximize, value: "maximize" },
-  { label: fields.minimize, value: "minimize" },
+  { label: fields.maximize, desc: t.maximizeDesc, value: "maximize" as const },
+  { label: fields.minimize, desc: t.minimizeDesc, value: "minimize" as const },
 ];
 
 /** What a select shows for a value, for the deployment note beside a row. */
@@ -95,15 +89,10 @@ function labelOf(options: ReadonlyArray<{ label: string; value: string }>, value
   return options.find((option) => option.value === value)?.label ?? value;
 }
 
-/** The row's hint, plus the deployment value it inherits and whether this
- *  conversation has moved away from it.
- *
- *  Showing the inherited value is what makes "put the field back to the
- *  deployment value and confirm" an actionable undo now that 跟随全局设置 is
- *  gone: without it the reader has no way to see what they would be going back
- *  to. */
-function withGlobal(hint: string, inherited: string, overridden: boolean): string {
-  return `${hint} · ${t.globalValue(inherited)}${overridden ? ` · ${t.overridden}` : ""}`;
+/** Subtle inherited deployment value tag beside a field so the reader can always
+ *  see what releasing a Session pin goes back to. */
+function globalTag(inherited: string, overridden: boolean): string {
+  return `${t.globalValue(inherited)}${overridden ? ` · ${t.overridden}` : ""}`;
 }
 
 export function IdeaTreeOverrideDialog({
@@ -122,33 +111,19 @@ export function IdeaTreeOverrideDialog({
    *  landing page, where there is nothing to override yet. */
   sessionId?: string;
   /** This card was opened from the settings row, so its confirm is also the
-   *  write that makes the token mean anything. A confirm that could not write is
-   *  then not allowed at all: a token placed on the deployment values while the
-   *  hint promises "these values" is the one outcome the card must not produce. */
+   *  write that makes the token mean anything. */
   seedsCommand?: boolean;
 }) {
   const [draft, setDraft] = useState<IdeaTreeSettingsDetails>();
-  /** The deployment values: what each field falls back to, and what a Session
-   *  override is measured against. */
   const [inherited, setInherited] = useState<IdeaTreeSettingsDetails>();
-  /** The values the card opened with — global plus this Session's pins. The
-   *  global write is measured against these, so opening a pinned Session and
-   *  pressing 覆盖全局设置 without editing cannot write the pin into the
-   *  deployment. */
   const [opened, setOpened] = useState<IdeaTreeSettingsDetails>();
-  /** What this Session pins, as the server has it. The form is rebuilt from the
-   *  deployment *plus* these after any global write: showing the deployment
-   *  alone would hide a pin that is still in force, and the card would claim the
-   *  conversation moved to a value it does not run with. */
   const [pins, setPins] = useState<IdeaTreeSettingsOverride>({});
-  /** Whether this Session pins anything today, which is what 跟随全局 can undo. */
   const [hasOverride, setHasOverride] = useState(false);
   const [status, setStatus] = useState<"loading" | "idle" | "saving" | "session" | "global" | "unchanged" | "failed">("loading");
   const [failure, setFailure] = useState<string>();
-  /** Set the moment the card is dismissed. A write that resolves afterwards must
-   *  not confirm a command the reader cancelled — that would start a long, costly
-   *  research against an explicit cancel. */
   const closed = useRef(false);
+  const panel = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(panel);
 
   const close = () => {
     closed.current = true;
@@ -157,9 +132,6 @@ export function IdeaTreeOverrideDialog({
 
   useEffect(() => {
     let cancelled = false;
-    // The global values are what every unpinned field follows; the Session's own
-    // record says which fields it pinned. Opening on the global values alone
-    // would show 5 for a Session that runs with 3, and re-saving would re-pin.
     Promise.all([
       getIdeaTreeSettings(client),
       sessionId === undefined ? Promise.resolve(undefined) : getSessionSettings(client, sessionId),
@@ -196,7 +168,6 @@ export function IdeaTreeOverrideDialog({
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  // Unmounting is a dismissal too: a write that lands after it must stay silent.
   useEffect(() => () => { closed.current = true; }, []);
 
   const patch = (next: Partial<IdeaTreeSettingsDetails>) => {
@@ -207,35 +178,20 @@ export function IdeaTreeOverrideDialog({
 
   const saveSession = async () => {
     if (!draft || !sessionId) {
-      // The settings row's confirm is what makes its token mean anything, so a
-      // confirm that could not write must do nothing: the token would otherwise
-      // run on the deployment values while the hint says "with these values".
       if (seedsCommand) return;
-      // Otherwise the token the reader typed still has to go back to them.
       if (!closed.current) onConfirm?.();
       return;
     }
     const override = overrideOf(draft, inherited ?? draft);
     const empty = Object.keys(override).length === 0;
-    // An empty diff means two different things. With nothing pinned it means the
-    // Session already runs with these values, so there is nothing to write. With
-    // pins in place it is the natural undo — the reader put every field back to
-    // the deployment value — and the write has to happen, or the Session keeps
-    // the pins it no longer shows.
     if (empty && !hasOverride) {
       setStatus("session");
-      // Nothing to store — but a waiting command still has to leave: the card
-      // being confirmed is what lets it out, not the write.
       onConfirm?.();
       return;
     }
     setStatus("saving");
     setFailure(undefined);
     try {
-      // The stored pin set becomes exactly this payload — `updateSession`
-      // normalizes it on its own. That is safe only because `draft` starts from
-      // the pins in force, so every pin the reader kept is in `override`; an
-      // empty object is how the normalizer is told "no override".
       await updateSession(client, sessionId, { ideaTreeOverride: override });
       setPins(override);
       setHasOverride(!empty);
@@ -252,8 +208,6 @@ export function IdeaTreeOverrideDialog({
     if (!draft) return;
     setStatus("saving");
     setFailure(undefined);
-    // Only what this card was used to change. The diff against `inherited`
-    // would carry a Session's pins into the deployment as soon as one exists.
     const changed = overrideOf(draft, opened ?? draft);
     const tokensChanged = (draft.maxTokens ?? null) !== (opened?.maxTokens ?? null);
     if (Object.keys(changed).length === 0 && !tokensChanged) {
@@ -265,18 +219,12 @@ export function IdeaTreeOverrideDialog({
       ...(tokensChanged ? { maxTokens: draft.maxTokens ?? null } : {}),
     };
     try {
-      // Both sides of the diff move: a later Session save would otherwise pin a
-      // field at the value it already inherits, and 跟随全局设置 would restore
-      // the pre-write numbers. The form is rebuilt from the new deployment plus
-      // the pins still in force — `next` alone would drop them from the display
-      // while the Session keeps running them.
       const next = await updateIdeaTreeSettings(client, body);
       let inForce = pins;
       if (sessionId !== undefined) {
         try {
           inForce = (await getSessionSettings(client, sessionId)).overrides?.ideaTreeOverride ?? {};
         } catch {
-          // A read that fails must not lose the pins the card already knows.
           inForce = pins;
         }
       }
@@ -293,6 +241,10 @@ export function IdeaTreeOverrideDialog({
   };
 
   const busy = status === "saving";
+  const intensityIndex = draft
+    ? Math.max(0, INTENSITIES.findIndex((item) => item.value === draft.explorationIntensity))
+    : 1;
+  const intensityPercent = `${(intensityIndex / (INTENSITIES.length - 1)) * 100}%`;
 
   return (
     <div className="modal-backdrop" onPointerDown={close}>
@@ -301,70 +253,155 @@ export function IdeaTreeOverrideDialog({
         aria-modal="true"
         className="modal-panel idea-tree-card"
         onPointerDown={(event) => event.stopPropagation()}
+        ref={panel}
         role="dialog"
+        tabIndex={-1}
       >
         <header className="modal-header">
           <h2 id="idea-tree-override-title">{t.title}</h2>
-          <button aria-label={t.cancel} className="modal-close" onClick={close} type="button">
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={close} type="button">
             ×
           </button>
         </header>
 
         <div className="evolve-create-body">
           <p className="evolve-create-confirm-hint">{t.hint}</p>
-          {hasOverride ? <p className="evolve-create-confirm-hint" role="note">{t.pinned}</p> : null}
+          {hasOverride ? <p className="evolve-create-confirm-hint idea-override-pinned" role="note">{t.pinned}</p> : null}
 
           {status === "loading" ? <p className="status-strip">{t.loading}</p> : null}
 
           {draft === undefined ? null : (
-            <Group heading={fields.scopeHeading}>
-              <Row hint={withGlobal(fields.templateHint, labelOf(TEMPLATES, inherited?.templateId ?? draft.templateId), draft.templateId !== inherited?.templateId)} title={fields.template}>
-                <Select
+            <div className="idea-override-form">
+              <div className="idea-override-field">
+                <div className="idea-override-label-row">
+                  <span className="idea-override-label">{fields.template}</span>
+                  <span className={`idea-override-global${draft.templateId !== inherited?.templateId ? " is-overridden" : ""}`}>
+                    {globalTag(labelOf(TEMPLATES, inherited?.templateId ?? draft.templateId), draft.templateId !== inherited?.templateId)}
+                  </span>
+                </div>
+                <ListSelect
+                  caption={false}
                   label={fields.template}
                   onChange={(value) => patch({ templateId: value as IdeaTreeSettingsDetails["templateId"] })}
-                  options={TEMPLATES}
+                  choices={TEMPLATES}
                   value={draft.templateId}
                 />
-              </Row>
-              <Row hint={withGlobal(fields.intensityHint, labelOf(INTENSITIES, inherited?.explorationIntensity ?? draft.explorationIntensity), draft.explorationIntensity !== inherited?.explorationIntensity)} title={fields.intensity}>
-                <Select
-                  label={fields.intensity}
-                  onChange={(value) => patch({ explorationIntensity: value as IdeaTreeSettingsDetails["explorationIntensity"] })}
-                  options={INTENSITIES}
-                  value={draft.explorationIntensity}
-                />
-              </Row>
-              <Row hint={withGlobal(fields.directionHint, labelOf(DIRECTIONS, inherited?.scoreDirection ?? draft.scoreDirection), draft.scoreDirection !== inherited?.scoreDirection)} title={fields.direction}>
-                <Select
-                  label={fields.direction}
-                  onChange={(value) => patch({ scoreDirection: value as IdeaTreeSettingsDetails["scoreDirection"] })}
-                  options={DIRECTIONS}
-                  value={draft.scoreDirection}
-                />
-              </Row>
-              <Row hint={withGlobal(fields.maxDepthHint, String(inherited?.maxDepth ?? draft.maxDepth), draft.maxDepth !== inherited?.maxDepth)} title={fields.maxDepth}>
+                <small className="idea-override-hint">{fields.templateHint}</small>
+              </div>
+
+              <div className="idea-override-field">
+                <div className="idea-override-label-row">
+                  <span className="idea-override-label">{fields.direction}</span>
+                  <span className={`idea-override-global${draft.scoreDirection !== inherited?.scoreDirection ? " is-overridden" : ""}`}>
+                    {globalTag(labelOf(DIRECTIONS, inherited?.scoreDirection ?? draft.scoreDirection), draft.scoreDirection !== inherited?.scoreDirection)}
+                  </span>
+                </div>
+                <div aria-label={fields.direction} className="idea-direction-cards" role="radiogroup">
+                  {DIRECTIONS.map((option) => {
+                    const selected = draft.scoreDirection === option.value;
+                    return (
+                      <button
+                        aria-checked={selected}
+                        className={`idea-direction-card${selected ? " is-selected" : ""}`}
+                        key={option.value}
+                        onClick={() => patch({ scoreDirection: option.value })}
+                        role="radio"
+                        type="button"
+                      >
+                        <span className="idea-direction-card-head">
+                          {option.value === "maximize" ? <MaximizeBarsGlyph size={16} /> : <MinimizeBarsGlyph size={16} />}
+                          <strong>{option.label}</strong>
+                        </span>
+                        <span className="idea-direction-card-desc">{option.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="idea-override-field">
+                <div className="idea-override-label-row">
+                  <span className="idea-override-label">{fields.intensity}</span>
+                  <span className={`idea-override-global${draft.explorationIntensity !== inherited?.explorationIntensity ? " is-overridden" : ""}`}>
+                    {globalTag(labelOf(INTENSITIES, inherited?.explorationIntensity ?? draft.explorationIntensity), draft.explorationIntensity !== inherited?.explorationIntensity)}
+                  </span>
+                </div>
+                <small className="idea-override-hint">{fields.intensityHint}</small>
+                <div className="idea-intensity-slider">
+                  <div className="idea-intensity-track-wrap">
+                    <div aria-hidden="true" className="idea-intensity-track">
+                      <div className="idea-intensity-fill" style={{ width: intensityPercent }} />
+                    </div>
+                    <input
+                      aria-label={fields.intensity}
+                      aria-valuetext={labelOf(INTENSITIES, draft.explorationIntensity)}
+                      className="idea-intensity-range"
+                      max={INTENSITIES.length - 1}
+                      min={0}
+                      onChange={(event) => {
+                        const next = INTENSITIES[Number(event.target.value)];
+                        if (next) patch({ explorationIntensity: next.value });
+                      }}
+                      step={1}
+                      type="range"
+                      value={intensityIndex}
+                    />
+                  </div>
+                  <div className="idea-intensity-stops">
+                    {INTENSITIES.map((option) => (
+                      <button
+                        className={`idea-intensity-stop${draft.explorationIntensity === option.value ? " is-active" : ""}`}
+                        key={option.value}
+                        onClick={() => patch({ explorationIntensity: option.value })}
+                        type="button"
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="idea-override-field">
+                <div className="idea-override-label-row">
+                  <label className="idea-override-label" htmlFor="idea-override-max-depth">{fields.maxDepth}</label>
+                  <span className={`idea-override-global${draft.maxDepth !== inherited?.maxDepth ? " is-overridden" : ""}`}>
+                    {globalTag(String(inherited?.maxDepth ?? draft.maxDepth), draft.maxDepth !== inherited?.maxDepth)}
+                  </span>
+                </div>
                 <input
                   aria-label={fields.maxDepth}
-                  className="field-input"
-                  min={1}
+                  className="field-input idea-override-input"
+                  id="idea-override-max-depth"
                   max={20}
+                  min={1}
                   onChange={(event) => patch({ maxDepth: integerFrom(event.target.value, 1, 20, draft.maxDepth) })}
                   type="number"
                   value={draft.maxDepth}
                 />
-              </Row>
-              <Row hint={withGlobal(fields.maxNodesHint, String(inherited?.maxNodes ?? draft.maxNodes), draft.maxNodes !== inherited?.maxNodes)} title={fields.maxNodes}>
+                <small className="idea-override-hint">{fields.maxDepthHint}</small>
+              </div>
+
+              <div className="idea-override-field">
+                <div className="idea-override-label-row">
+                  <label className="idea-override-label" htmlFor="idea-override-max-nodes">{fields.maxNodes}</label>
+                  <span className={`idea-override-global${draft.maxNodes !== inherited?.maxNodes ? " is-overridden" : ""}`}>
+                    {globalTag(String(inherited?.maxNodes ?? draft.maxNodes), draft.maxNodes !== inherited?.maxNodes)}
+                  </span>
+                </div>
                 <input
                   aria-label={fields.maxNodes}
-                  className="field-input"
-                  min={2}
+                  className="field-input idea-override-input"
+                  id="idea-override-max-nodes"
                   max={10000}
+                  min={2}
                   onChange={(event) => patch({ maxNodes: integerFrom(event.target.value, 2, 10_000, draft.maxNodes) })}
                   type="number"
                   value={draft.maxNodes}
                 />
-              </Row>
-            </Group>
+                <small className="idea-override-hint">{fields.maxNodesHint}</small>
+              </div>
+            </div>
           )}
 
           {sessionId === undefined ? <p className="evolve-create-confirm-hint">{t.noSession}</p> : null}
@@ -374,20 +411,12 @@ export function IdeaTreeOverrideDialog({
           {status === "unchanged" ? <p className="evolve-create-confirm-hint" role="status">{t.unchanged}</p> : null}
 
           <div className="modal-footer">
+            <button className="evolve-create-cancel" onClick={close} type="button">{t.cancel}</button>
+            <button className="evolve-create-cancel" disabled={busy || draft === undefined} onClick={() => void saveGlobal()} type="button">
+              {t.saveGlobal}
+            </button>
             <button
               className="evolve-create-submit"
-              // Two different guarantees, so two different rules.
-              //
-              // Releasing a waiting command keeps its old rule: only a failed
-              // *read* leaves nothing to save, and a failed write keeps the
-              // draft so the reader can press again. The command is theirs; it
-              // leaves even when the write cannot happen.
-              //
-              // Seeding from the settings row is the opposite: it needs a
-              // conversation and a draft that was actually read, because the
-              // token is placed under exactly what this card wrote. A confirm
-              // that could not write would run on the deployment values instead,
-              // so it is refused rather than downgraded.
               disabled={busy || (seedsCommand
                 ? sessionId === undefined || draft === undefined
                 : (draft === undefined && (onConfirm === undefined || status !== "failed"))
@@ -396,10 +425,6 @@ export function IdeaTreeOverrideDialog({
               type="button"
             >
               {onConfirm === undefined ? t.saveSession : t.confirmSend}
-            </button>
-            <button className="evolve-create-cancel" onClick={close} type="button">{t.cancel}</button>
-            <button className="evolve-create-cancel" disabled={busy || draft === undefined} onClick={() => void saveGlobal()} type="button">
-              {t.saveGlobal}
             </button>
           </div>
         </div>

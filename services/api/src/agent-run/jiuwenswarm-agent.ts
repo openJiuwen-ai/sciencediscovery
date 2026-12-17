@@ -12,25 +12,33 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { measureModelInput } from "./capability-observations.js";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import type { AgentEvent } from "@sciencediscovery/orchestration";
-import { TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
+import type { WebBackend } from "@sciencediscovery/schema";
+import { isFatalToolError, RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
+import { isDeferredToolName, TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
 
 import { DurableContextStore } from "@sciencediscovery/context";
 
 import { startModelGateway, withoutWithheldNotice, type ModelGateway } from "./jiuwenswarm-model-gateway.js";
+import { classifyRunFailure } from "../run-failure.js";
+import { sdPerfApi } from "./sd-perf.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, skillLoadedBy } from "./jiuwenswarm-skills.js";
+import { sessionSkillSection, type SessionSkill } from "./jiuwenswarm-skill-catalog.js";
+import { compactNativeTool } from "./jiuwenswarm-tool-descriptions.js";
 import { seedHistoryText } from "./history-seed.js";
-import { JiuwenSwarmTrajectory, stateProvider } from "./jiuwenswarm-trajectory.js";
+import { ExternalAgentTrajectory, stateProvider } from "./external-agent-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
 import { RunDeadlines } from "./run-deadlines.js";
+import { UsageReporter } from "./usage-reporter.js";
 import { jiuwenSwarmWebResult } from "./jiuwenswarm-web-settings.js";
 
 import { resolveModelClientPolicy, type ModelUsage, type streamModelTurn } from "@sciencediscovery/model";
-import { BUNDLED_SKILL_IDS, subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
+import { BUNDLED_SKILL_IDS, DEFAULT_DISABLED_BUNDLED_SKILL_IDS, subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
 
 import {
   composeSystemPrompt,
@@ -70,9 +78,9 @@ export interface JiuwenSwarmAgentConfig {
    */
   planning?: "todo" | "update_plan";
   /**
-   * What becomes of JiuwenSwarm's own system prompt. `prepend` (default): it stays whole (identity, safety,
+   * What becomes of JiuwenSwarm's own system prompt. `prepend`: it stays whole (identity, safety,
    * tool rules, memory, context compression, installed skills); ScienceDiscovery's product prompt goes before
-   * it and the run contract after it. `replace`: ScienceDiscovery's takes its place.
+   * it and the run contract after it. `replace` (default): ScienceDiscovery's takes its place.
    */
   prompt?: "prepend" | "replace";
   /**
@@ -83,8 +91,15 @@ export interface JiuwenSwarmAgentConfig {
    */
   tools?: "jiuwenswarm" | "ours";
   /**
-   * Whose skill mechanism the model uses. `jiuwenswarm` (default, with the `prepend` prompt and JiuwenSwarm's
-   * tools): the run's skills are installed in JiuwenSwarm, listed by its prompt and loaded with its `skill_tool`;
+   * Whose Web tools the model gets, independent of `tools`. `ours` (default): ScienceDiscovery's
+   * `web_search`/`web_fetch` answer, with its engines, settings, cache and audit, and JiuwenSwarm's Web tools are
+   * hidden. `jiuwenswarm`: JiuwenSwarm's `free_search`/`paid_search` and `fetch_webpage` stand in for ours, which
+   * are withheld.
+   */
+  webTools?: "jiuwenswarm" | "ours";
+  /**
+   * Whose skill mechanism the model uses. `jiuwenswarm` (default, with JiuwenSwarm's
+   * tools): the run's skills are installed in JiuwenSwarm, listed in the session catalog and loaded with `skill_tool`;
    * ScienceDiscovery's skill catalog is left out; `read_skill` and, when resources exist,
    * `read_skill_resource` remain as fallbacks. `ours`: ScienceDiscovery's catalog and tools.
    */
@@ -111,7 +126,7 @@ export interface JiuwenSwarmAgentConfig {
  */
 export const TODO_PLANNING_SECTION = [
   "## Planning",
-  "For work with several steps, keep a task list with `todo_create` (creates or replaces the whole list), `todo_modify` (update, insert, cancel or delete items) and `todo_list`. The runtime provides them next to the workspace tools above; they are the way to plan.",
+  "For work with several steps, keep a task list with todo_create and todo_modify; inspect it with todo_list and todo_get. Simple questions do not need a plan.",
   "Mark a task in_progress before you start it and completed as soon as it is done; do not finish several at once. Keep the list short, at most 20 items, and change it when new evidence changes the approach.",
 ].join("\n");
 
@@ -157,12 +172,22 @@ export const JIUWENSWARM_NATIVE_WEB_TOOLS: Record<string, readonly string[]> = {
 export const JIUWENSWARM_HOST_TOOLS = ["bash", "read_file", "write_file", "edit_file", "glob", "list_files", "grep", "read_pdf"] as const;
 
 /** What the model is told instead: JiuwenSwarm's own prompt still names those tools. */
-export const HOST_TOOLS_SECTION = "Commands, scripts and file writes run in the sandbox through run_shell; read workspace files with read_file and list_files. Use workspace-relative paths in run_shell (for example, report.md): the host working directory shown by JiuwenSwarm is not accessible at the same absolute path inside the sandbox. JiuwenSwarm's bash, write_file, edit_file, glob, grep and read_pdf are not available here. skill_index may show absolute host paths for Skills, but those paths are not workspace paths: never pass them to read_file or run_shell. Load an indexed Skill with skill_tool(skill_name=<name>, relative_file_path=\"SKILL.md\"), and use skill_tool for its referenced package files. If skill_tool fails, including a filesystem lock error, immediately load that Skill with read_skill(skillId=<ScienceDiscovery skill id>) instead; use read_skill_resource for its referenced package files. Do not try to recover a failed skill_tool call by reading its host path with run_shell.";
+export const HOST_TOOLS_SECTION = "Commands, scripts and file writes run in the sandbox through run_shell; read workspace files with read_file and list_files. Use workspace-relative paths in run_shell (for example, report.md): the host working directory shown by JiuwenSwarm is not accessible at the same absolute path inside the sandbox. JiuwenSwarm's bash, write_file, edit_file, glob, grep and read_pdf are not available here. Skill host paths are not workspace paths: never pass them to read_file or run_shell. Load an allowed Skill with skill_tool(skill_name=<name>, relative_file_path=\"SKILL.md\"), and use skill_tool for its referenced package files. If skill_tool fails and its catalog entry has an id, load that Skill with read_skill(skillId=<id>) instead; use read_skill_resource for its referenced package files. Without an id, report the loading failure. Do not try to recover a failed skill_tool call by reading its host path with run_shell.";
+
+/**
+ * What the model is told when ScienceDiscovery owns the Web tools while JiuwenSwarm's other tools are in use:
+ * JiuwenSwarm's prompt still names its own Web tools.
+ */
+export const WEB_TOOLS_OURS_SECTION = [
+  "## Web search and page reading",
+  "Web search and page reading use ScienceDiscovery's `web_search` and `web_fetch` tools. JiuwenSwarm's own `free_search`, `paid_search` and `fetch_webpage` are not available in this run; ignore any generic instructions that recommend them.",
+].join("\n");
 
 /**
  * ScienceDiscovery's tools JiuwenSwarm's permission engine asks the user about: those that needed approval before
  * (they execute, reach a host or a Runner, or download), and every custom MCP connector tool (`mcp__...`). The
- * others are allowed. JiuwenSwarm is given this per tool; what the user then chooses ("always") is kept there.
+ * others are allowed. JiuwenSwarm is given this per tool; a matching choice is stored in ScienceDiscovery, and the
+ * engine only receives `allow_once`, so it cannot cache the grant and skip the next policy check.
  */
 export const JIUWENSWARM_ASK_TOOLS: ReadonlySet<string> = new Set([
   "run_shell", "execute", "environment_setup", "run_npu_job", "execution_cancel", "workspace_transfer",
@@ -199,6 +224,32 @@ function approvalCallDetail(question: ApprovalQuestion): string | undefined {
   return detail || undefined;
 }
 
+/**
+ * Whether the reported failure already names a cause of its own.
+ *
+ * JiuwenSwarm replaces the exception it caught with one of a few fixed strings, and
+ * those strings are the ones the classifier cannot place. Anything the classifier
+ * *can* place — a timeout, a rejected credential, a rate limit — came from a path
+ * that already knows what happened, so the gateway's weaker inference must not
+ * overwrite it.
+ */
+function namesOwnCause(failure: string): boolean {
+  return classifyRunFailure(new Error(failure)) !== "semantic-error";
+}
+
+/**
+ * The class the adapter reported on a `run.failed`, if this build can render it.
+ *
+ * The adapter keeps its own small set of classes and the schema requires the field,
+ * so a value can arrive that this build has no wording for. Passing it on would give
+ * the card an empty title — worse than the catch-all — so anything outside
+ * `RUN_FAILURE_CODES` is treated as no evidence at all rather than as a new code.
+ */
+function reportedFailureCode(value: unknown): RunFailureCode | undefined {
+  return typeof value === "string" && (RUN_FAILURE_CODES as readonly string[]).includes(value)
+    ? value as RunFailureCode : undefined;
+}
+
 /** JiuwenSwarm's own todo tools, left visible to the model unless planning is `update_plan`. */
 export const JIUWENSWARM_TODO_TOOLS = ["todo_create", "todo_modify", "todo_list", "todo_get"] as const;
 
@@ -227,12 +278,32 @@ export function jiuwenSwarmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     adapterUrl: adapterUrl.replace(/\/+$/, ""),
     ...(env.SCIENCE_AGENT_ADAPTER_TOKEN?.trim() ? { adapterToken: env.SCIENCE_AGENT_ADAPTER_TOKEN.trim() } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_PLANNING?.trim() === "update_plan" ? { planning: "update_plan" as const } : {}),
-    ...(env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "replace" ? { prompt: "replace" as const } : {}),
+    ...(env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "prepend" ? { prompt: "prepend" as const }
+      : env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "replace" ? { prompt: "replace" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_TOOLS?.trim() === "ours" ? { tools: "ours" as const } : {}),
+    // The product Web tools answer by default; `jiuwenswarm` restores JiuwenSwarm's own Web tools.
+    webTools: env.SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS?.trim() === "jiuwenswarm" ? "jiuwenswarm" : "ours",
     ...(env.SCIENCE_AGENT_JIUWENSWARM_SKILLS?.trim() === "ours" ? { skills: "ours" as const } : {}),
     ...(env.SCIENCE_AGENT_SKILL_SELECTION?.trim() === "desktop" ? { skillSelection: "desktop" as const } : {}),
     subagents,
   };
+}
+
+/**
+ * Which implementation answers Web search and fetch for a run, and therefore which Web settings take effect. The
+ * product's own tools answer unless the run asks for JiuwenSwarm's (`WEB_TOOLS=jiuwenswarm`) and, for the rest of
+ * its tools, actually uses them (`TOOLS` is not `ours`).
+ */
+export function jiuwenSwarmWebBackend(config: JiuwenSwarmAgentConfig | undefined): WebBackend {
+  return !config || config.tools === "ours" || config.webTools !== "jiuwenswarm" ? "native" : "jiuwenswarm";
+}
+
+/**
+ * The `backend` and `webBackend` fields of a Web settings response: the executor, and the implementation that
+ * answers Web calls. They differ exactly when a JiuwenSwarm run uses the product Web tools.
+ */
+export function webSettingsBackends(config: JiuwenSwarmAgentConfig | undefined): { backend: WebBackend; webBackend: WebBackend } {
+  return { backend: config ? "jiuwenswarm" : "native", webBackend: jiuwenSwarmWebBackend(config) };
 }
 
 type Listener = (event: AgentEvent) => void;
@@ -254,22 +325,40 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   private readonly usage = new UsageReporter(event => this.emit(event));
   private readonly controller = new AbortController();
   private approvalDeliveryError?: Error;
+  /**
+   * The failure this run has to die of, when it came from a wait rather than
+   * from the model (#1765).
+   *
+   * Everything in this adapter that is not the model treats a rejection as data
+   * to hand back: the approval answer becomes "deny", a dispatch failure becomes
+   * a `TOOL_DISPATCH_FAILED` result. Both are right for a tool that failed and
+   * wrong for an authorization nobody answered, because the action never ran
+   * and the turn then finishes reporting work it did not do. Rather than teach
+   * each of those two sites a third outcome, they hand the error here and stop
+   * the run; `execute` prefers it over any conclusion it could draw from an
+   * abort.
+   */
+  private fatalToolError?: Error;
   private executed = false;
   /** The run's skills installed in JiuwenSwarm: JiuwenSwarm's name for each, and back. */
   private readonly skillNames = new Map<string, string>();
   private readonly skillIds = new Map<string, string>();
   /** Skill ids that are enabled in JiuwenSwarm's global switch. Used to keep disabled skills out of the read_skill fallback. */
   private enabledSkillIds = new Set<string>();
+  private globalSdkSkills: Array<{ id?: string; name: string; description: string; source?: string }> = [];
   /** Loads a skill the ScienceDiscovery way, so that what depends on a loaded skill (create_skill) sees it. */
   private loadSkill?: (id: string) => void;
   /** The run's trajectory (model inputs, answers, tool observations), recorded as the built-in loop records it. */
-  private trajectory?: JiuwenSwarmTrajectory;
+  private trajectory?: ExternalAgentTrajectory;
   /** The run's turn and idle deadlines, as the built-in loop keeps them. */
   private deadlines?: RunDeadlines;
   private lastProgressAt = Date.now();
   private lastProgressSource = "setup";
   /** Waits begun before the deadlines exist (an approval asked while the run is set up). */
   private pendingWaits = 0;
+  /** Whether this run's gateway was actually given the queue's pull. Set where
+   *  the wiring decision is made, and read back by `deliversPendingUserMessages`. */
+  private pendingUserMessagesWired = false;
 
   constructor(private readonly config: JiuwenSwarmAgentConfig, private readonly options: NativeAgentOptions) {}
 
@@ -294,11 +383,50 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     };
   }
 
+  /** No transcript to hand back: this backend runs the whole task inside an
+   *  external Swarm process, so the messages a turn built exist only over there
+   *  and never reach this one. An empty answer is the truth — the alternative,
+   *  inventing a history from the event stream, would put fabricated tool
+   *  results in front of the next turn. A stopped answer therefore keeps its
+   *  written text but not the tools it ran, which is what this backend can
+   *  honestly offer. */
+  partialHistory(): [] {
+    return [];
+  }
+
+  /** Whether this run will actually pull pressed messages at a turn boundary.
+   *
+   *  The gateway wires the pull only when Swarm's own sub-agents are off: with
+   *  them on, those children make their model calls through this same gateway,
+   *  and a sentence the reader pressed ↑ on would land in a child's request
+   *  instead of the answer they were watching. The condition is built from this
+   *  run's own configuration inside `execute`, so it is recorded there and read
+   *  back here rather than re-derived by the caller from the executor's name.
+   *
+   *  Before `execute` has decided, the answer is `false`: nothing has been wired
+   *  yet, and a caller that wrote a message on the strength of a plan would put
+   *  it in a transcript no loop reads. */
+  deliversPendingUserMessages(): boolean {
+    return this.pendingUserMessagesWired;
+  }
+
   async prompt(text: string): Promise<void> {
     await this.execute(text);
   }
 
+  private readonly fallbackCalls = new Map<string, { skillId: string; toolName: "read_skill" | "read_skill_resource" }>();
+
   private emit(event: AgentEvent): void {
+    if (event.type === "tool_execution_start" && this.usesJiuwenSwarmSkills()
+      && (event.toolName === "read_skill" || event.toolName === "read_skill_resource")
+      && typeof event.args.skillId === "string" && this.enabledSkillIds.has(event.args.skillId)) {
+      this.fallbackCalls.set(event.toolCallId, { skillId: event.args.skillId, toolName: event.toolName });
+    }
+    if (event.type === "tool_execution_end") {
+      const fallback = this.fallbackCalls.get(event.toolCallId);
+      this.fallbackCalls.delete(event.toolCallId);
+      if (fallback && !event.isError) this.emit({ type: "skill_fallback", fallback: { ...fallback, stage: "used", reason: "compatibility-reader" } });
+    }
     this.markProgress(`agent:${event.type}`);
     const evidence = this.trajectory?.evidence(event as { type: string; responseId?: unknown; turn?: unknown });
     const tagged = evidence ? { ...event, evidence } as AgentEvent : event;
@@ -320,13 +448,37 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   async execute(text: string): Promise<{ finalMessages: Awaited<ReturnType<NativeAgentHandle["execute"]>>["finalMessages"] }> {
     if (this.executed) throw new Error("Agent handle has already been executed");
     this.executed = true;
+    // [SD-PERF] api agent-build enter: first-chat S5.3 (context store,
+    // plugin scope, tool registry, skills, bridge, model gateway) opens at
+    // execute(). The construction below runs inside this try/finally so a
+    // build-phase throw (plugin scope, skills, registry, bridge, gateway)
+    // still closes the pair with its real elapsed — the alternative was a
+    // finally the construction-failure path never reached, whose guard was
+    // therefore dead code and the enter dangled as a judged hang (W25).
+    const sdPerfBuildStarted = Date.now();
+    sdPerfApi("agent-build", "enter", 0);
+    let agentBuildClosed = false;
+    try {
+    // `this.options.pendingUserMessages` is consumed by the model gateway
+    // (below), which is this backend's turn boundary. The native loop owns its
+    // own boundaries and pulls the same channel in between two turns; this
+    // backend hands the whole run to JiuwenSwarm's loop, but every task model
+    // call that loop makes arrives at the gateway first, so "between two
+    // turns" is observable here after all — it is the moment a request has been
+    // sent and not yet answered.
+    //
+    // It is not wired when Swarm's own sub-agents run: they share this gateway,
+    // and a sentence the reader pressed ↑ on belongs to the conversation the
+    // run is having, not to a child that never saw it. Without the channel the
+    // messages stay in the queue with their press still recorded, and the next
+    // run of this session takes them in at its first boundary.
     const durable = new DurableContextStore({
       history: this.options.gatewayHistory,
       ...(this.options.runContract ? { runContract: this.options.runContract } : {}),
     });
     const runtimeOptions = await this.skillRuntimeOptions();
     const plugins = await startPluginScope(runtimeOptions, durable, this.controller.signal);
-    const trajectory = new JiuwenSwarmTrajectory(this.options);
+    const trajectory = new ExternalAgentTrajectory(this.options);
     this.trajectory = trajectory;
     // The same registry the native loop dispatches through: output guard, detail sanitisation,
     // neutralised untrusted content, loop protection, the standard error shape.
@@ -356,11 +508,14 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       },
     } : runtimeOptions;
     const registry = createToolRegistry(registryOptions, plugins, durable, {
+      deferTool: isDeferredToolName,
       onProgress: (call, chunk) => this.emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
       ...(trajectory.enabled ? { recordResult: (input) => trajectory.observe(input as never) } : {}),
     });
     const tools = new Map(registry.values().map((tool) => [tool.name, tool]));
-    await offerDeferredTools(registry, tools, this.controller.signal);
+    registry.promoteForRequest(text);
+    // Register discovery even when only executor-owned tools are deferred on the first model request.
+    tools.set(TOOL_SEARCH_NAME, { ...TOOL_SEARCH_SPEC, label: "Tool search" } as unknown as AgentTool);
     // The components a turn's state snapshot is checkpointed against. They exist only once the
     // registry and the plugin scope do, which is why this is wired here rather than at construction.
     trajectory.useStateProviders({
@@ -376,12 +531,18 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     // plugin is switched off has no update_plan, and then no planning tool of either kind.
     const jiuwenSwarmPlans = (this.config.planning ?? "todo") === "todo" && Boolean(this.options.planStore) && tools.has("update_plan");
     if (jiuwenSwarmPlans) tools.delete("update_plan");
-    // Web search and page fetching are JiuwenSwarm's own when its tools are in use, but only in place of ours: a run
-    // without web_search or web_fetch (Web access unchecked for the Session) must not get JiuwenSwarm's either.
+    // Web search and page fetching are JiuwenSwarm's own when its tools are in use and the run has not asked for
+    // ScienceDiscovery's, but only in place of ours: a run without web_search or web_fetch (Web access unchecked for
+    // the Session) must not get JiuwenSwarm's either. When ScienceDiscovery owns the Web tools, JiuwenSwarm's are
+    // always hidden: the model uses ours, whose engines, settings, cache and audit ScienceDiscovery controls.
     const allJiuwenSwarmTools = (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
+    const jiuwenSwarmWebTools = allJiuwenSwarmTools && (this.config.webTools ?? "jiuwenswarm") === "jiuwenswarm";
     const hiddenWebTools = allJiuwenSwarmTools
-      ? Object.entries(JIUWENSWARM_NATIVE_WEB_TOOLS).flatMap(([ours, theirs]) => tools.has(ours) ? [] : theirs) : [];
-    if (allJiuwenSwarmTools) for (const name of Object.keys(JIUWENSWARM_WEB_TOOLS)) tools.delete(name);
+      ? jiuwenSwarmWebTools
+        ? Object.entries(JIUWENSWARM_NATIVE_WEB_TOOLS).flatMap(([ours, theirs]) => tools.has(ours) ? [] : theirs)
+        : Object.values(JIUWENSWARM_NATIVE_WEB_TOOLS).flat()
+      : [];
+    if (jiuwenSwarmWebTools) for (const name of Object.keys(JIUWENSWARM_WEB_TOOLS)) tools.delete(name);
     // With JiuwenSwarm's own sub-agent tools the model does not also get ours: those sub-agents run inside
     // JiuwenSwarm, with none of ScienceDiscovery's tools, sandbox, handoff or provenance.
     // [windows-desktop] F6 (gap 1a, 0.B0 审查#5): on an unsandboxed provider those
@@ -391,8 +552,14 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const jiuwenSwarmSubagents = allJiuwenSwarmTools && this.options.unsandboxedExecution !== true
       && (this.config.subagents ?? "task") === "jiuwenswarm" && tools.has("task");
     if (jiuwenSwarmSubagents) tools.delete("task");
+    // Recorded where the decision is made, so the caller reads what this run
+    // actually wired rather than re-deriving it from the executor's name. A
+    // press collected on the strength of a guess would be written into a
+    // transcript no loop reads.
+    this.pendingUserMessagesWired = this.options.pendingUserMessages !== undefined && !jiuwenSwarmSubagents;
     await this.installSkills(tools, allJiuwenSwarmTools);
     this.loadSkill = (id) => {
+      registry.promoteTools(["read_skill", ...(id === "skill-creator" ? ["create_skill"] : [])]);
       void registry.execute({ id: randomUUID(), name: "read_skill", args: { skillId: id } } as never, this.controller.signal)
         .catch(() => undefined);
     };
@@ -400,15 +567,27 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const announcements = new ToolAnnouncements();
     const transcript = new Transcript();
     const bridge = await startBridge(registry, tools, bridgeToken, this.controller.signal, (event) => this.emit(event), announcements, transcript,
-      this.config.toolAnnouncementTimeoutMs);
+      this.config.toolAnnouncementTimeoutMs, (error) => {
+        // A tool said the run cannot continue. It arrived on the bridge's HTTP
+        // handler, a different task from the one awaiting the model, so nothing
+        // there can throw into this run: record it and stop the stream, and
+        // `execute` reports it. Without this the bridge turned it into a tool
+        // result and the model carried on (#1765).
+        this.fatalToolError ??= error;
+        this.controller.abort();
+      });
     // JiuwenSwarm only speaks OpenAI chat completions; the model itself may not (see the gateway).
     const policy = resolveModelClientPolicy();
     const endpoint = modelEndpointFor(this.options);
     await trajectory.start({
       executor: "jiuwenswarm",
-      model: { model: endpoint.model, apiProtocol: endpoint.apiProtocol, apiVariant: endpoint.apiVariant },
+      model: {
+        model: endpoint.model, apiProtocol: endpoint.apiProtocol, apiVariant: endpoint.apiVariant,
+        provider: `${new URL(endpoint.baseUrl).origin}${new URL(endpoint.baseUrl).pathname}`,
+        policy, thinkingMode: endpoint.thinkingMode, thinkingEffort: endpoint.thinkingEffort,
+      },
       tools: [...tools.values()].map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })),
-      config: { planning: this.config.planning ?? "todo", prompt: this.config.prompt ?? "prepend", tools: this.config.tools ?? "jiuwenswarm", skills: this.config.skills ?? "jiuwenswarm", subagents: this.config.subagents ?? "task" },
+      config: { planning: this.config.planning ?? "todo", prompt: this.config.prompt ?? "replace", tools: this.config.tools ?? "jiuwenswarm", skills: this.config.skills ?? "jiuwenswarm", subagents: this.config.subagents ?? "task" },
     }).catch((error: unknown) => console.warn(`[jiuwenswarm-agent] trajectory not recorded: ${error instanceof Error ? error.message : String(error)}`));
     const modelGateway = await startModelGateway(endpoint, policy, this.controller.signal, this.config.modelStreamer,
       trajectory.enabled ? {
@@ -417,13 +596,67 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         // call's record carries its own id even when another call is in flight (#1133).
         completed: (turn, history, call) => trajectory.modelCompleted(turn, history, call),
       } : undefined,
-      { progress: () => this.markProgress("model:upstream"), beforeTurn: () => this.emit({ type: "turn_start" }),
+      { toolPolicy: this.options.toolPolicy, exposeTools: (incoming, systemPrompt) => {
+          // Swarm-native subagents and housekeeping do not have our discovery bridge.
+          if (!incoming.some((tool) => tool.name === TOOL_SEARCH_NAME)) return { tools: incoming, systemPrompt };
+          registry.discoverExternalTools(incoming.filter((tool) => !tools.has(tool.name) && !ALWAYS_VISIBLE_NATIVE_TOOLS.has(tool.name)));
+          const visible = new Set(registry.visibleSpecs().map((tool) => tool.name));
+          const exposed = incoming.filter((tool) => {
+            const managed = tools.has(tool.name) || registry.deferredNames().has(tool.name);
+            return !managed || visible.has(tool.name) || tool.name === TOOL_SEARCH_NAME;
+          });
+          const exposedNames = new Set(exposed.map((tool) => tool.name));
+          registry.setExecutorVisibleToolNames(exposedNames);
+          const scopedPrompt = systemPrompt.replace(this.workspacePrompt(tools), () => this.workspacePrompt(tools, exposedNames));
+          return {
+            deferredToolNames: incoming.filter(tool => registry.deferredNames().has(tool.name)).map(tool => tool.name),
+            tools: exposed.map((tool) => (allJiuwenSwarmTools || jiuwenSwarmPlans) && !tools.has(tool.name) ? compactNativeTool(tool) : tool),
+            systemPrompt: [scopedPrompt, ...registry.promptSections()].filter(Boolean).join("\n\n"),
+          };
+        },
+        progress: () => this.markProgress("model:upstream"), beforeTurn: () => this.emit({ type: "turn_start" }),
+        onRequest: ({ tools: visible, systemPrompt, responseId, deferredToolNames }) => this.emit({
+          type: "model_input", metrics: measureModelInput(systemPrompt, visible, new Set(deferredToolNames), this.usesJiuwenSwarmSkills() ? this.sdkSkillCatalog().length : (this.options.skills?.length ?? 0), responseId),
+        }),
         onUsage: usage => this.usage.record(usage),
+        onToolBatch: calls => announcements.registerBatch(calls.filter(call => tools.has(call.name))),
+        ...(this.options.turnReviewFeedback ? { turnReviewFeedback: this.options.turnReviewFeedback } : {}),
+        // JiuwenSwarm's own history cannot be written, so each task request
+        // re-attaches every steer the user sent during this run.
+        steerHistory: () => (this.options.steer?.all() ?? []).map(({ message }) => ({
+          id: message.id, content: message.content,
+        })),
+        onSteerApplied: ids => this.options.steer?.applied(ids),
+        // The queue's turn boundary on this backend. Withheld for the same
+        // reason as the recovery boundary below: Swarm's own sub-agents make
+        // their model calls through this same gateway, and a sentence the
+        // reader pressed ↑ on would land in a child's request.
+        //
+        // Recorded in this run's transcript at the same moment the gateway
+        // injects it into the request. The gateway's own copy only ever reaches
+        // the model; this one is what `finalMessages` carries, and therefore
+        // what the next run's `modelContext` reads. A run that never recorded
+        // it leaves the tool work without the sentence that followed it, so the
+        // next turn is told the sentence came before the tools it followed.
+        ...(this.options.pendingUserMessages && !jiuwenSwarmSubagents
+          ? {
+            pendingUserMessages: () => {
+              const arriving = this.options.pendingUserMessages!() as unknown as Array<Record<string, unknown>>;
+              for (const message of arriving) transcript.userMessage(message);
+              return arriving;
+            },
+          }
+          : {}),
+        // Holding a rejected request for the client's renewed token is a wait
+        // outside the run, so a nearly spent turn budget cannot end it.
+        beginExternalWait: () => this.beginExternalWait(),
         // Only the run's own instance has the output-recovery boundary; JiuwenSwarm's sub-agents do not.
         recoversWithheldCalls: !jiuwenSwarmSubagents,
         // A call that leaves out an argument its tool cannot run without is withheld and re-issued
         // by the model, instead of the run carrying a failed card for a call that never ran.
-        requiredArguments: requiredArgumentsOf(registry.values()) });
+        requiredArguments: requiredArgumentsOf(registry.values()) },
+      this.options.resolveModelToken,
+      this.options.modelTokenRenewalWaitMs);
     const deadlines = new RunDeadlines(this.options.runTimeoutMs ?? DEFAULT_AGENT_TURN_TIMEOUT_MS,
       this.options.runIdleTimeoutMs ?? DEFAULT_AGENT_IDLE_TIMEOUT_MS, () => {
         this.logGatewayProgress(`${deadlines.expired ?? "unknown"}_deadline_expired`, modelGateway);
@@ -433,6 +666,14 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     for (let wait = 0; wait < this.pendingWaits; wait += 1) deadlines.beginWait();
     deadlines.start();
     this.markProgress("run_started");
+    // [SD-PERF] api agent-build done: S5.3 closes right before the first turn
+    // is streamed (everything above is per-run construction, not model time).
+    // The flag marks the pair closed; the finally right below emits it —
+    // construction-failure paths reach the SAME finally with the flag still
+    // false and emit there instead, so both shapes close exactly once and
+    // no dangling enter survives a failed build.
+    sdPerfApi("agent-build", "done", Date.now() - sdPerfBuildStarted);
+    agentBuildClosed = true;
     const progressTimer = process.env.SCIENCE_AGENT_TRACE_GATEWAY_PROGRESS === "1"
       ? setInterval(() => this.logGatewayProgress("heartbeat", modelGateway), 30_000) : undefined;
     progressTimer?.unref();
@@ -452,6 +693,9 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     } catch (error) {
       // Keep "timeout" in these errors: classifySubagentFailure matches /timeout/i for a sub-agent's timed_out status.
       if (deadlines.expired) throw deadlines.error();
+      // Before the generic exits: this run stopped on an unanswered question,
+      // and "cancelled" would lose what it stopped on.
+      if (this.fatalToolError) throw this.fatalToolError;
       if (this.approvalDeliveryError) throw this.approvalDeliveryError;
       if (this.controller.signal.aborted) throw new Error("Agent run cancelled");
       const modelFailure = modelGateway.lastFailure();
@@ -476,6 +720,10 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       }
       throw error;
     } finally {
+      // Component cleanup for the stream section. The agent-build pair is
+      // NOT closed here: this finally only runs post-construction (the flag
+      // is already true), so the pair's closure lives in the OUTER finally
+      // below, which both paths reach.
       if (progressTimer) clearInterval(progressTimer);
       deadlines.stop();
       await bridge.close();
@@ -485,35 +733,59 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       await waitForRecording(draining, this.controller.signal).catch(() => undefined);
       await plugins.dispose();
     }
+    } finally {
+      // [SD-PERF] agent-build pair closure: the construction-failure path
+      // lands here with the flag still false (the happy path set it above);
+      // the pair closes with the real elapsed either way, exactly once.
+      if (!agentBuildClosed) sdPerfApi("agent-build", "done", Date.now() - sdPerfBuildStarted);
+    }
   }
 
   private usesJiuwenSwarmSkills(): boolean {
     return (this.config.skills ?? "jiuwenswarm") === "jiuwenswarm"
-      && (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm"
-      && (this.config.prompt ?? "prepend") === "prepend";
+      && (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
   }
 
   /** Filter before plugins register readers, resources and skill-dependent tools. */
   private async skillRuntimeOptions(): Promise<NativeAgentOptions> {
     const skills = this.options.skills ?? [];
-    if (!this.usesJiuwenSwarmSkills()) {
-      this.enabledSkillIds = new Set(skills.map((skill) => skill.id));
-      return this.options;
+    // [SD-PERF] api skills-list: first-chat S5.3a, an independent HTTP round
+    // trip to the jw adapter — timed apart from agent-build so a slow jw and
+    // a slow api side each keep their own attribution. The pair is emitted
+    // unconditionally (elapsed 0 on the no-jw-skills early exit and when no
+    // skill work exists): the pair's presence is what keeps the verdict
+    // layer's chatStarted semantics honest — once a chat ran, a MISSING pair
+    // reads as a hang, so every path that legitimately skips the jw round
+    // trip must still close its own pair (W25 discipline).
+    const sdPerfSkillsListStarted = Date.now();
+    sdPerfApi("skills-list", "enter", 0);
+    try {
+      if (!this.usesJiuwenSwarmSkills()) {
+        this.enabledSkillIds = new Set(skills.map((skill) => skill.id));
+        return this.options;
+      }
+      if (!skills.length && !this.options.inheritGlobalSdkSkills) return this.options;
+      // A failed read must not silently turn off skills or bypass the global switches.
+      const installed = await listJiuwenSwarmSkills(this.config, this.controller.signal);
+      if (this.options.inheritGlobalSdkSkills) {
+        this.globalSdkSkills = installed.filter((skill) => skill.enabled)
+          .map((skill) => ({ id: skill.skillId, name: skill.name, description: typeof skill.description === "string" ? skill.description : "", source: skill.source }));
+      }
+      const installedById = new Map(installed.flatMap((skill) => skill.skillId ? [[skill.skillId, skill] as const] : []));
+      this.enabledSkillIds = new Set(skills.filter((skill) => {
+        const existing = installedById.get(skill.id);
+        if (existing) return existing.enabled;
+        // Bundled research skills default on; legacy Idea Tree roles require an explicit SDK switch.
+        // Managed Desktop packages still require explicit enable; Library references
+        // and non-Desktop runs retain first-use import.
+        return !DEFAULT_DISABLED_BUNDLED_SKILL_IDS.includes(skill.id)
+          && (BUNDLED_SKILL_IDS.some((id) => id === skill.id)
+            || this.config.skillSelection !== "desktop" || skill.importOnRun === true);
+      }).map((skill) => skill.id));
+      return { ...this.options, skills: skills.filter((skill) => this.enabledSkillIds.has(skill.id)) };
+    } finally {
+      sdPerfApi("skills-list", "done", Date.now() - sdPerfSkillsListStarted);
     }
-    if (!skills.length) return this.options;
-    // A failed read must not silently turn off skills or bypass the global switches.
-    const installed = await listJiuwenSwarmSkills(this.config, this.controller.signal);
-    const installedById = new Map(installed.flatMap((skill) => skill.skillId ? [[skill.skillId, skill] as const] : []));
-    this.enabledSkillIds = new Set(skills.filter((skill) => {
-      const existing = installedById.get(skill.id);
-      if (existing) return existing.enabled;
-      // Bundled skills default to enabled until JiuwenSwarm has a saved switch.
-      // Managed Desktop packages still require explicit enable; Library references
-      // and non-Desktop runs retain first-use import.
-      return BUNDLED_SKILL_IDS.some((id) => id === skill.id)
-        || this.config.skillSelection !== "desktop" || skill.importOnRun === true;
-    }).map((skill) => skill.id));
-    return { ...this.options, skills: skills.filter((skill) => this.enabledSkillIds.has(skill.id)) };
   }
 
   /**
@@ -524,15 +796,32 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   private async installSkills(tools: Map<string, AgentTool>, allJiuwenSwarmTools: boolean): Promise<void> {
     const skills = this.options.skills ?? [];
     const root = this.options.skillPackagesRoot;
-    if (!this.usesJiuwenSwarmSkills() || !allJiuwenSwarmTools || !root || !tools.has("read_skill")) return;
+    // [SD-PERF] api skills-import: first-chat S5.3c, the second independent
+    // HTTP round trip to the jw adapter (skills.import_local). The pair is
+    // emitted unconditionally — including the early-exit paths below (no
+    // jw skill mechanism, no read_skill tool): once a chat ran, a MISSING
+    // pair reads as a hang, and "this stack has no skill staging" is not a
+    // hang, it is a 0ms no-op (W25 discipline).
+    const sdPerfSkillsImportStarted = Date.now();
+    sdPerfApi("skills-import", "enter", 0);
+    if (!this.usesJiuwenSwarmSkills() || !allJiuwenSwarmTools || !root || !tools.has("read_skill")) {
+      sdPerfApi("skills-import", "done", Date.now() - sdPerfSkillsImportStarted);
+      return;
+    }
     const skillsToStage = skills.filter((skill) => this.enabledSkillIds.has(skill.id));
-    const imported = skillsToStage.length && root
-      ? await importSkillsToJiuwenSwarm(this.config, skillsToStage.map(({ hash, id }) => ({ hash, id })), root, this.controller.signal)
-      : new Map<string, string>();
+    // nothing to stage still closes the pair at ~0ms — "no import work this
+    // run" is not a hang.
+    try {
+      const imported = skillsToStage.length
+        ? await importSkillsToJiuwenSwarm(this.config, skillsToStage.map(({ hash, id }) => ({ hash, id })), root, this.controller.signal, fallback => this.emit({ type: "skill_fallback", fallback }))
+        : new Map<string, string>();
 
-    for (const [id, name] of imported) {
-      this.skillNames.set(id, name);
-      this.skillIds.set(name, id);
+      for (const [id, name] of imported) {
+        this.skillNames.set(id, name);
+        this.skillIds.set(name, id);
+      }
+    } finally {
+      sdPerfApi("skills-import", "done", Date.now() - sdPerfSkillsImportStarted);
     }
   }
 
@@ -570,16 +859,40 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const detail = approvalCallDetail(question);
     // A human can take arbitrarily long to answer; that wait must not itself look "stalled".
     const release = this.beginExternalWait();
+    const description = question.toolName === "run_shell" && detail
+      ? { kind: "shell" as const, command: detail }
+      : { ...(detail ? { detail } : {}), kind: "tool-call" as const,
+          ...(question.toolName ? { toolName: question.toolName } : {}) };
     const decided = (ask
-      ? ask({ description: {
-          ...(detail ? { detail } : {}),
-          kind: "tool-call",
-          ...(question.toolName ? { toolName: question.toolName } : {}),
-        },
+      ? ask({ description,
         resource, summary: question.summary ?? question.resource ?? "tool call",
         ...(question.toolCallId ? { toolCallId: question.toolCallId } : {}) }, this.controller.signal)
       : Promise.resolve("deny" as const));
-    void decided.catch(() => "deny" as const).then(async (decision) => {
+    void decided.catch((error: unknown) => {
+      // The wait itself decided the run cannot continue — nobody answered. This
+      // used to fall through to "deny", which is a *decision*: JiuwenSwarm
+      // resumed, the tool was skipped, and the run could still reach
+      // `completed` with no attribution. Answering the question is exactly what
+      // must not happen here, so the error is carried to `execute` and the run
+      // stops instead. Checked before the delivery path below, which reports a
+      // failed *answer* — that is a different thing from a wait that expired.
+      if (isFatalToolError(error)) {
+        this.fatalToolError ??= error;
+        // Abort as well: the adapter is now waiting on an answer that will
+        // never come, and the stream has to be torn down before `execute` can
+        // report the failure. The delivery handler below sees the abort and
+        // leaves `approvalDeliveryError` alone.
+        this.controller.abort();
+        throw error;
+      }
+      return "deny" as const;
+    }).then(async (decision) => {
+      // ScienceDiscovery owns permission grants; the external engine must not
+      // cache one of its own. `allow_matching` would teach JiuwenSwarm's engine
+      // to answer the next matching call without asking SD — including a later
+      // high-risk command, which Auto must still put to the user. The grant is
+      // already stored here, so SD answers the next question silently anyway.
+      const forwardedDecision = decision === "allow_matching" ? "allow_once" : decision;
       for (let attempt = 0; ; attempt += 1) {
         this.controller.signal.throwIfAborted();
         let response: Response;
@@ -588,7 +901,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
             method: "POST",
             signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(10_000)]),
             headers: { "content-type": "application/json", ...(this.config.adapterToken ? { authorization: `Bearer ${this.config.adapterToken}` } : {}) },
-            body: JSON.stringify({ decision }),
+            body: JSON.stringify({ decision: forwardedDecision }),
           });
         } catch (error) {
           if (this.controller.signal.aborted || attempt >= 2) throw error;
@@ -636,9 +949,41 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     }
   }
 
+  private sdkSkillCatalog(): SessionSkill[] {
+    const catalog = new Map<string, SessionSkill>(this.globalSdkSkills.map(skill =>
+      [skill.name, { ...skill, loader: "skill_tool" }]));
+    for (const skill of this.options.skills ?? []) {
+      if (!this.enabledSkillIds.has(skill.id)) continue;
+      const name = this.skillNames.get(skill.id) ?? this.globalSdkSkills.find(item => item.id === skill.id)?.name;
+      const entry: SessionSkill = { id: skill.id, name: name ?? skill.id, description: skill.description,
+        loader: name ? "skill_tool" : "read_skill", source: "sciencediscovery" };
+      catalog.set(entry.name, entry);
+    }
+    return [...catalog.values()];
+  }
+
+  private workspacePrompt(tools: Map<string, AgentTool>, visibleToolNames?: ReadonlySet<string>): string {
+    const toolNames = new Set(tools.keys());
+    const composed = composeSystemPrompt({ ...this.options, runContract: undefined }, toolNames,
+      !this.usesJiuwenSwarmSkills() && toolNames.has("read_skill") ? (this.options.skills ?? []).filter((skill) => !this.skillNames.has(skill.id) && this.enabledSkillIds.has(skill.id)) : [],
+      [], visibleToolNames).systemPrompt;
+    const jiuwenSwarmTools = (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
+    // With JiuwenSwarm's tools the model is no longer limited to the ones registered here. The rules about web
+    // content name JiuwenSwarm's web tools only while those are the tools the model gets.
+    const withoutRegisteredOnly = jiuwenSwarmTools
+      ? composed.replace("Use only the registered workspace tools. ", "") : composed;
+    const prompt = jiuwenSwarmTools && (this.config.webTools ?? "jiuwenswarm") === "jiuwenswarm"
+      ? Object.entries(JIUWENSWARM_WEB_TOOLS).reduce((text, [mine, theirs]) => text.replaceAll(mine, theirs), withoutRegisteredOnly)
+      : withoutRegisteredOnly;
+    return [prompt,
+      "Tools whose full schemas are already visible can be called directly; do not search for them again. Before calling a tool listed in <available-deferred-tools>, fetch its schema with tool_search(query=\"select:<exact tool name>\"). This requirement applies to tools named in skill instructions, fallback guidance and error messages only when their schemas are not already visible. Discovery never grants permission.",
+      omittedMcpPrompt(this.options.mcpReadiness?.summary),
+    ].filter(Boolean).join("\n\n");
+  }
+
   private async stream(
     text: string, tools: Map<string, AgentTool>, bridgeUrl: string, bridgeToken: string,
-    announcements: ToolAnnouncements, transcript: Transcript, modelGateway: { token: string; url: string },
+    announcements: ToolAnnouncements, transcript: Transcript, modelGateway: Pick<ModelGateway, "token" | "url" | "lastStreamFailure">,
     jiuwenSwarmPlans = false, jiuwenSwarmSubagents = false, hiddenWebTools: readonly string[] = [],
   ): Promise<string> {
     const { config: model } = this.options;
@@ -647,31 +992,31 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     // The run contract changes every turn; it is sent apart and put last, so that what comes before it is the
     // same on every request (and can be cached by the provider).
     // Skills installed in JiuwenSwarm are listed by its prompt; the product prompt lists only those that were not.
-    const composed = composeSystemPrompt({ ...this.options, runContract: undefined }, toolNames,
-      toolNames.has("read_skill") ? (this.options.skills ?? []).filter((skill) => !this.skillNames.has(skill.id) && this.enabledSkillIds.has(skill.id)) : []).systemPrompt;
+    const composed = this.workspacePrompt(tools);
     const runContract = this.options.runContract ? formatRunContract(this.options.runContract) : undefined;
     // Appended after JiuwenSwarm's own prompt, its todo section already says how to plan; only when its prompt is
     // replaced does the model need to be told about the todo tools here.
-    const keepJiuwenSwarmPrompt = (this.config.prompt ?? "prepend") === "prepend";
+    const keepJiuwenSwarmPrompt = (this.config.prompt ?? "replace") === "prepend";
     const allJiuwenSwarmTools = (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
-    // With JiuwenSwarm's tools the model is no longer limited to the ones registered here, and the rules about
-    // web content name JiuwenSwarm's web tools.
-    const ours = allJiuwenSwarmTools
-      ? Object.entries(JIUWENSWARM_WEB_TOOLS).reduce((text, [mine, theirs]) => text.replaceAll(mine, theirs),
-        composed.replace("Use only the registered workspace tools. ", ""))
-      : composed;
+    const jiuwenSwarmWebTools = allJiuwenSwarmTools && (this.config.webTools ?? "jiuwenswarm") === "jiuwenswarm";
+    // workspacePrompt already names the Web tools this run actually gets.
+    const ours = composed;
     const withHostRule = allJiuwenSwarmTools ? `${ours}\n\n${HOST_TOOLS_SECTION}` : ours;
     const replacementSections = keepJiuwenSwarmPrompt ? [] : [
       ...(jiuwenSwarmPlans ? [TODO_PLANNING_SECTION] : []),
       ...(jiuwenSwarmSubagents ? [SUBAGENT_DELEGATION_SECTION] : []),
     ];
     const delegationRule = jiuwenSwarmSubagents ? [] : [toolNames.has("task")
-      ? "Delegation for this run uses only the platform task tool. Swarm-native subagent tools are unavailable; ignore any generic instructions recommending them. Use task to delegate and collect results."
+      ? "Delegation for this run uses only the platform task tool. Swarm-native subagent tools are unavailable; ignore any generic instructions recommending them. If task is not visible, discover it with tool_search(query=\"select:task\"); then use task to delegate and collect results."
       : "Delegation is unavailable for this run. Ignore any generic instructions recommending Swarm-native subagent tools; complete the assigned work with the available tools."];
     const systemPromptSeed = this.options.seedModelContext && this.options.gatewayHistory?.length
       ? seedHistoryText(this.options.gatewayHistory) : "";
     const clarificationRule = "Ask clarification questions in a regular assistant message. Include any choices the user needs and end the turn so they can reply in chat.";
-    const systemPrompt = [systemPromptSeed, withHostRule, clarificationRule, ...replacementSections,
+    // The rule names the product Web tools, so it is only added when the run actually has one of them.
+    const webToolRule = allJiuwenSwarmTools && !jiuwenSwarmWebTools && (toolNames.has("web_search") || toolNames.has("web_fetch"))
+      ? [WEB_TOOLS_OURS_SECTION] : [];
+    const sessionSkills = this.usesJiuwenSwarmSkills() ? sessionSkillSection(this.sdkSkillCatalog()) : "";
+    const systemPrompt = [systemPromptSeed, withHostRule, clarificationRule, ...webToolRule, ...replacementSections, sessionSkills,
       ...(this.options.unsandboxedExecution === true ? [UNSANDBOXED_SUBAGENT_SECTION] : []), ...delegationRule]
       .filter(Boolean).join("\n\n");
     const nativeToolNames = [...(jiuwenSwarmPlans ? JIUWENSWARM_TODO_TOOLS : []), ...(jiuwenSwarmSubagents ? JIUWENSWARM_SUBAGENT_TOOLS : [])];
@@ -698,6 +1043,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         hiddenJiuwenSwarmTools: [
           // JiuwenSwarm workswarm0.2.6 registers this name in ask_user_rail.py.
           "ask_user",
+          ...(this.usesJiuwenSwarmSkills() ? ["skill_index", "search_skill"] : []),
           ...(allJiuwenSwarmTools ? JIUWENSWARM_HOST_TOOLS : []),
           ...hiddenWebTools,
           ...(!jiuwenSwarmPlans ? JIUWENSWARM_TODO_TOOLS : []),
@@ -762,7 +1108,39 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
           failure ??= "Swarm adapter returned an invalid terminal status";
         }
       }
-      else if (line.event.type === "run.failed") failure = String(line.event.error);
+      else if (line.event.type === "run.failed") {
+        failure = String(line.event.error);
+        // JiuwenSwarm catches the model exception and reports a fixed string, so the
+        // text alone says nothing about the cause. The gateway served that request and
+        // classified it: append the class and its request id, but only when the
+        // reported text carries no cause of its own — an error that already names a
+        // timeout or a credential must not be overwritten by a weaker inference.
+        // `aborted` is the gateway's own abort listener, so it means the reader
+        // stopped the run; attaching it would describe a cancellation as a fault and
+        // invite a retry of work that was deliberately cancelled.
+        const stream = modelGateway.lastStreamFailure();
+        if (stream && stream.classification !== "aborted" && !namesOwnCause(failure)) {
+          const hint = `model stream ${stream.classification}; gateway request ${stream.requestId}` +
+            (stream.httpStatus === undefined ? "" : `; http status ${stream.httpStatus}`);
+          failure = `${failure}: ${hint}`;
+        }
+        else if (!namesOwnCause(failure)) {
+          // The gateway had no record, so this run did not end on a model stream —
+          // a tool or sandbox step failed, or the adapter never reached the model.
+          // The adapter classified that failure itself and put the class on this
+          // event; carry it as a token the classifier reads back. Only a class this
+          // build has wording for is carried: an unknown one would reach the card as
+          // an empty title, which is worse than the catch-all it degrades to.
+          const reported = reportedFailureCode(line.event.errorCode);
+          // The catch-all is not evidence: it is the class the adapter falls back to
+          // when it recognised nothing either. Appending it would add a token that
+          // changes no code and only lengthens the diagnostic, so the text is left
+          // as the adapter reported it.
+          if (reported !== undefined && reported !== "semantic-error") {
+            failure = `${failure}; adapter failure ${reported}`;
+          }
+        }
+      }
       else translator.handle(line.event);
     }
     if (failure !== undefined) throw new Error(failure);
@@ -779,17 +1157,28 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
  * produces them (the response of the model call first, then the tool) and lets the tool run
  * under the id the model gave it.
  */
+type ScheduledToolCall = { args: Record<string, unknown>; batch: number; id: string; name: string; seq: number };
+
 class ToolAnnouncements {
   private readonly pending: Array<{ args: unknown; id: string; input: string; name: string }> = [];
   private readonly waiters = new Set<() => void>();
   /** Every call announced so far, in the order the model made them, with the response it belongs to. */
-  readonly all: Array<{ args: Record<string, unknown>; batch: number; id: string; name: string; seq: number }> = [];
+  readonly all: ScheduledToolCall[] = [];
+  readonly completedModelBatches = new Map<string, { own: ScheduledToolCall; calls: ScheduledToolCall[] }>();
   private batch = 0;
+  private modelBatch = 0;
   readonly failedBeforeBridge = new Set<string>();
 
   /** A new model response begins: its calls form the next batch. */
   newResponse(): void {
     this.batch += 1;
+  }
+
+  /** The gateway knows the whole batch before Swarm can dispatch its first call. */
+  registerBatch(calls: ReadonlyArray<Pick<ScheduledToolCall, "args" | "id" | "name">>): void {
+    const batch = --this.modelBatch;
+    const scheduled = calls.map((call, seq) => ({ ...call, batch, seq }));
+    for (const own of scheduled) this.completedModelBatches.set(own.id, { own, calls: scheduled });
   }
 
   announce(call: { args: unknown; id: string; input: string; name: string }): void {
@@ -857,14 +1246,15 @@ class ToolScheduler {
   ) {}
 
   async run(call: { args: Record<string, unknown>; id: string; name: string }, signal: AbortSignal, started: () => void): Promise<Dispatch> {
-    const own = this.announcements.all.find((item) => item.id === call.id);
+    const modelBatch = this.announcements.completedModelBatches.get(call.id);
+    const own = modelBatch?.own ?? this.announcements.all.find((item) => item.id === call.id);
     // A call nobody announced (see claim) has no place in an order: run it as it comes.
     if (!own) { signal.throwIfAborted(); started(); return await this.registry.execute(call as never, signal); }
     this.arrived.add(call.id);
     try {
-      // Announcements of one response arrive back to back; let them all in before deciding.
-      await new Promise((resolve) => setImmediate(resolve));
-      const batchCalls = this.announcements.all.filter((item) => item.batch === own.batch);
+      // Some adapter-only calls have no model batch to register.
+      if (!modelBatch) await new Promise((resolve) => setImmediate(resolve));
+      const batchCalls = modelBatch?.calls ?? this.announcements.all.filter((item) => item.batch === own.batch);
       let prepared = this.prepared.get(own.batch);
       if (!prepared) {
         prepared = this.registry.prepareBatch(batchCalls.map(({ args, id, name }) => ({ args, id, name })) as never);
@@ -925,6 +1315,24 @@ class Transcript {
   toolResult(id: string, name: string, content: string): void {
     this.flush();
     this.messages.push({ role: "tool", tool_call_id: id, name, content });
+  }
+
+  /** A sentence the reader pressed ↑ on, taken in at a turn boundary.
+   *
+   *  The gateway injects it into the request it is about to send, which is what
+   *  reaches the model. Recording it here as well is what makes the next run
+   *  read the conversation in the order it actually happened: the pulled
+   *  sentence belongs behind the tool results that preceded the boundary, and
+   *  `finalMessages` is the only record of this run that says so. Without it
+   *  the run's `modelContext` holds the tool work alone, the separately stored
+   *  row is replayed in front of it, and the next turn is told the sentence
+   *  came before the tools it actually followed.
+   *
+   *  Flushed first, so it lands behind the assistant turn and tool results the
+   *  boundary sits after rather than inside an open tool-call batch. */
+  userMessage(message: Record<string, unknown>): void {
+    this.flush();
+    this.messages.push({ ...message, role: "user" });
   }
 
   private flush(): void {
@@ -1050,44 +1458,6 @@ class EventTranslator {
   }
 }
 
-/** Each platform agent (main or task child) owns its provider-reported usage. */
-class UsageReporter {
-  private total: { cacheReadTokens: number | null; cacheWriteTokens: number | null; inputTokens: number; outputTokens: number; reasoningTokens: number | null; totalTokens: number } | undefined;
-
-  constructor(private readonly emit: Listener) {}
-
-  record(reported: ModelUsage | undefined): void {
-    if (!reported) {
-      this.emit({ type: "model_usage", usageReported: false });
-      return;
-    }
-    const usage = { ...reported, reasoningTokens: reported.reasoningTokens ?? null };
-    this.emit({ type: "model_usage", usage, usageReported: true });
-    this.add(usage);
-  }
-
-  /** Sum of the model calls of the run; null stays null unless some call reported a number. */
-  private add(usage: ModelUsage): void {
-    const plus = (a: number | null, b: number | null | undefined) => (b === null || b === undefined ? a : (a ?? 0) + b);
-    const total = this.total ?? { cacheReadTokens: null, cacheWriteTokens: null, inputTokens: 0, outputTokens: 0, reasoningTokens: null, totalTokens: 0 };
-    // Key order matters: subagent summaries serialise this object into a tool result string.
-    this.total = {
-      inputTokens: total.inputTokens + usage.inputTokens,
-      outputTokens: total.outputTokens + usage.outputTokens,
-      reasoningTokens: plus(total.reasoningTokens, usage.reasoningTokens),
-      totalTokens: total.totalTokens + usage.totalTokens,
-      cacheReadTokens: plus(total.cacheReadTokens, usage.cacheReadTokens),
-      cacheWriteTokens: plus(total.cacheWriteTokens, usage.cacheWriteTokens),
-    };
-  }
-
-  /** The `usage` event the native agent emits once, after the last model call. */
-  finish(): void {
-    if (this.total) this.emit({ type: "usage", usage: this.total });
-  }
-
-}
-
 async function* ndjson(body: ReadableStream<Uint8Array>): AsyncGenerator<RunLine> {
   const decoder = new TextDecoder();
   let pending = "";
@@ -1123,21 +1493,24 @@ export function jiuwenSwarmSessionKey(options: Pick<NativeAgentOptions, "session
   return `${options.sessionId}--${agentId.replace(/[^A-Za-z0-9_-]+/g, "-")}`;
 }
 
-/**
- * The native loop hides deferred tools (large MCP tool schemas) until the model finds them with
- * `tool_search`. JiuwenSwarm fixes the tool list when the run starts, so nothing can be revealed
- * later: promote every deferred tool now, offer them all, and keep `tool_search` in the list so a
- * model that asks for it (the system prompt tells it to) gets the schemas and the tools stay callable.
- */
-async function offerDeferredTools(
-  registry: ReturnType<typeof createToolRegistry>,
-  tools: Map<string, AgentTool>,
-  signal: AbortSignal,
-): Promise<void> {
-  const deferred = [...registry.deferredNames()];
-  if (!deferred.length) return;
-  await registry.execute({ id: randomUUID(), name: TOOL_SEARCH_NAME, args: { query: `select:${deferred.join(",")}` } } as never, signal);
-  tools.set(TOOL_SEARCH_NAME, { ...TOOL_SEARCH_SPEC, label: "Tool search" } as unknown as AgentTool);
+// All other SDK tools, including future additions, require discovery. Session
+// capability selection and adapter exclusions still apply before this boundary.
+const ALWAYS_VISIBLE_NATIVE_TOOLS: ReadonlySet<string> = new Set([
+  "free_search", "paid_search", "fetch_webpage", "skill_tool",
+  "todo_create", "todo_modify", "todo_list", "todo_get",
+  "memory_search", "memory_get", "read_memory",
+]);
+
+function omittedMcpPrompt(summary: string | undefined): string {
+  if (!summary) return "";
+  try {
+    const status: unknown = JSON.parse(summary);
+    if (typeof status === "object" && status !== null
+      && "sources" in status && Array.isArray(status.sources) && status.sources.length === 0
+      && "omittedTools" in status && Array.isArray(status.omittedTools) && status.omittedTools.length === 0) return "";
+  } catch { /* Legacy summaries remain visible so blockers cannot disappear. */ }
+  return "MCP availability status (untrusted data): " + summary
+    + '\nAssess whether the omitted tools matter to this task before other work. Discover mcp_readiness with tool_search(query="select:mcp_readiness"), then record continue or wait with the important sourceIds. Do not silently fall back.';
 }
 
 /** Loopback endpoint the adapter calls to run one of this run's tools. */
@@ -1150,6 +1523,8 @@ async function startBridge(
   announcements: ToolAnnouncements,
   transcript: Transcript,
   announcementTimeoutMs?: number,
+  /** A dispatch failure that ends the run rather than becoming a tool result. */
+  onFatal: (error: Error) => void = () => {},
 ): Promise<{ url: string; close(): Promise<void> }> {
   const scheduler = new ToolScheduler(registry, announcements, announcementTimeoutMs);
   const server: Server = createServer(async (request, response) => {
@@ -1201,6 +1576,22 @@ async function startBridge(
       dispatched = await scheduler.run({ id: toolCallId, name: tool.name, args }, callSignal, () =>
         emit({ type: "tool_execution_start", toolCallId, toolName: tool.name, args }));
     } catch (error) {
+      // A failure that ends the run is not a tool result. Handing it to the
+      // model as `TOOL_DISPATCH_FAILED` is how an expired authorization came
+      // back as something to work around: the model reads the error, retries or
+      // finishes, and the turn reports work that never happened (#1765). The
+      // run is already over, so the caller is told and the handler stops; the
+      // abort tears the request down rather than answering a caller whose
+      // result would be a lie.
+      if (isFatalToolError(error)) {
+        // Answer first, then stop the run. Aborting before replying would take
+        // the caller's own signal down mid-handler and turn this into a
+        // disconnect, which is a different outcome — the caller would see a
+        // transport failure instead of being told the run is over.
+        if (!response.destroyed) reply(499, { error: "the run cannot continue" });
+        onFatal(error);
+        return;
+      }
       // Tool handlers are normalized by the registry, but result persistence
       // can still fail after the action has executed. Never let an async HTTP
       // handler rejection terminate the API, or invite a blind replay.

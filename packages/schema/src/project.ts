@@ -29,6 +29,13 @@ export interface Project {
   createdAt: string;
   /** Optional free-form research description. */
   description?: string;
+  /**
+   * Absolute real path of an external Project folder. Present only when
+   * `workspaceKind` is "external"; the Session workspace is this directory
+   * itself, so agent reads, writes and products land in the user's folder.
+   * The directory is never moved, copied or deleted by the application.
+   */
+  externalRoot?: string;
   id: string;
   /** Server-owned. The single standalone-conversation bucket: never listed as
    *  a user Project, never renamed, never deleted. */
@@ -39,16 +46,27 @@ export interface Project {
   /** Explicit selection, including local. Absent with no legacy hosts uses the registered Runner catalog. */
   runnerIds?: string[];
   settingsOverrides: RuntimeSettingsOverrides;
+  /**
+   * Where the Project's Session workspace lives. Absent on records written
+   * before external Projects existed and means "managed": the workspace stays
+   * under `<dataDir>/projects/<id>/sessions/<sid>/workspace`. `external` means
+   * the shared external folder in `externalRoot`.
+   */
+  workspaceKind?: "managed" | "external";
 }
 
 export interface CreateProjectRequest {
   description?: string;
+  /** Directory picked through the native dialog; the server validates it. */
+  externalRoot?: string;
   name: string;
   /** Omit both selections to use every registered Runner; an explicit legacy [] keeps only local. */
   remoteRunnerHostIds?: string[];
   /** Explicit IDs, including local; [] disables execution for inheriting Sessions. */
   runnerIds?: string[];
   settingsOverrides?: RuntimeSettingsOverrides;
+  /** `external` requires `externalRoot`; omitted or `managed` keeps the data dir. */
+  workspaceKind?: "managed" | "external";
 }
 
 /**

@@ -439,10 +439,16 @@ class PuctTreeAggregator:
         head = self.ledger.snapshot(Ledger.DEV).get(self.artifact_id)
         code = head.state.get("code", self.domain.initial_program)
         valid, metrics, error = _evaluate(self.domain, code, self._held_out_shards())
+        if not valid and metrics.get("undecidable") and metrics.get("gradingDispersion") == "stddev":
+            # A judged search only begins after `/probe` accepted this baseline;
+            # take one fresh sample before aborting the run with zero candidates.
+            valid, metrics, error = _evaluate(self.domain, code, self._held_out_shards())
         if not valid:
             # Upstream prints the initial score and carries on even if it is
             # -inf. Refusing instead: a root that cannot run means the sandbox
             # or the data is broken, and every child would inherit it.
+            if metrics.get("undecidable"):
+                raise RuntimeError(f"the baseline judge is unstable; search cannot start: {error}")
             raise RuntimeError(f"the initial program failed to run: {error}")
         root = self.tree.seed(
             Program(program_id(code), 0, None, code, self.domain.initial_summary,

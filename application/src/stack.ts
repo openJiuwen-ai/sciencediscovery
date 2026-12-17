@@ -8,6 +8,59 @@ import type { ChildProcess } from "node:child_process";
 import { stackEntry } from "./config.ts";
 import { IS_DARWIN } from "./shell-platform.ts";
 
+/**
+ * Number of trailing bytes that form an incomplete UTF-8 sequence and must be
+ * held until the next chunk. A cut multi-byte character is not a decode error;
+ * decoding it early would replace it with U+FFFD even though the next chunk
+ * completes it (#2173).
+ */
+function incompleteUtf8Tail(bytes: Buffer): number {
+  for (let back = 1; back <= Math.min(4, bytes.length); back += 1) {
+    const byte = bytes[bytes.length - back]!;
+    if ((byte & 0xc0) === 0x80) continue;
+    if ((byte & 0x80) === 0) return 0;
+    const needed = (byte & 0xe0) === 0xc0 ? 2 : (byte & 0xf0) === 0xe0 ? 3 : (byte & 0xf8) === 0xf0 ? 4 : 1;
+    return needed === 1 ? 0 : (back < needed ? back : 0);
+  }
+  return 0;
+}
+
+/**
+ * Incremental decoder for the stack child's output.
+ *
+ * Python sidecars on Windows can print in the OEM code page (GBK on zh-CN)
+ * even though the shell reads bytes as text. A strict UTF-8 attempt decides
+ * per stream: valid UTF-8 stays UTF-8, and the first invalid sequence on win32
+ * switches that stream to GBK for the rest of the process. On Linux and macOS
+ * an invalid sequence falls back to replacement characters, because there is
+ * no second encoding the product ships. The decoder keeps a split multi-byte
+ * character across chunks so a cut stream does not produce U+FFFD (#2173).
+ */
+export function createLogDecoder(platform: NodeJS.Platform = process.platform): (chunk: Buffer | string) => string {
+  let pending = Buffer.alloc(0);
+  let gbk = false;
+  let gbkDecoder: TextDecoder | undefined;
+  return (chunk: Buffer | string): string => {
+    if (typeof chunk === "string") return chunk;
+    if (gbk) return (gbkDecoder ??= new TextDecoder("gbk")).decode(chunk, { stream: true });
+    const bytes = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+    const tail = incompleteUtf8Tail(bytes);
+    const complete = tail ? bytes.subarray(0, bytes.length - tail) : bytes;
+    pending = tail ? Buffer.from(bytes.subarray(bytes.length - tail)) : Buffer.alloc(0);
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(complete);
+    } catch {
+      if (platform === "win32") {
+        gbk = true;
+        const all = pending.length ? Buffer.concat([complete, pending]) : complete;
+        pending = Buffer.alloc(0);
+        return (gbkDecoder ??= new TextDecoder("gbk")).decode(all, { stream: true });
+      }
+      return new TextDecoder("utf-8").decode(complete);
+    }
+  };
+}
+
 /** Arguments for the stack child process. Pure. */
 export function stackArgs(repoRoot: string): { entry: string; args: string[] } {
   return { entry: stackEntry(repoRoot), args: ["--mode", "local", "--no-node-build"] };
@@ -63,8 +116,12 @@ export function spawnStack(
     // out, SIGKILL the group without orphaning grandchildren.
     detached: IS_DARWIN,
   });
-  child.stdout?.on("data", d => log(`[stack] ${String(d).trimEnd()}`));
-  child.stderr?.on("data", d => log(`[stack:err] ${String(d).trimEnd()}`));
+  // One decoder per stream: stdout and stderr may use different encodings, and
+  // a decoder carries a split character and the chosen encoding for its stream.
+  const stdoutDecoder = createLogDecoder();
+  const stderrDecoder = createLogDecoder();
+  child.stdout?.on("data", d => log(`[stack] ${stdoutDecoder(d as Buffer).trimEnd()}`));
+  child.stderr?.on("data", d => log(`[stack:err] ${stderrDecoder(d as Buffer).trimEnd()}`));
   const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
   let stopping = false;
   return {

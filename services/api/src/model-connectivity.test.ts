@@ -22,7 +22,7 @@ import type { AddressInfo } from "node:net";
 
 import { setModelCatalogSnapshot, type ModelConnectivityTestResult, type ModelProfile } from "@sciencediscovery/schema";
 
-import { DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS, ModelConnectivityTestCoordinator, modelConnectivityTimeoutMs, testModelConnectivity } from "./model-connectivity.js";
+import { DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS, ModelConnectivityTestCoordinator, draftModelVariant, modelConnectivityTimeoutMs, resolveModelConnectivityTimeoutMs, testModelConnectivity } from "./model-connectivity.js";
 
 function profile(baseUrl: string): ModelProfile {
   return {
@@ -64,12 +64,51 @@ async function withProvider<T>(
 const directProxy = () => ({ mode: "direct" } as const);
 
 test("model connectivity timeout configuration keeps the product default and bounds CI overrides", () => {
+  assert.equal(DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS, 30_000);
   assert.equal(modelConnectivityTimeoutMs({}), DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS);
   assert.equal(modelConnectivityTimeoutMs({ SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS: "" }), DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS);
   assert.equal(modelConnectivityTimeoutMs({ SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS: "30000" }), 30_000);
   assert.equal(modelConnectivityTimeoutMs({ SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS: "not-a-number" }), DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS);
   assert.equal(modelConnectivityTimeoutMs({ SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS: "999999" }), 60_000);
   assert.equal(modelConnectivityTimeoutMs({ SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS: "0" }), 1);
+});
+
+test("a probe limit resolves request > profile > environment > default", () => {
+  const env = { SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS: "45000" };
+  assert.equal(resolveModelConnectivityTimeoutMs({}), 30_000);
+  assert.equal(resolveModelConnectivityTimeoutMs({ env }), 45_000);
+  assert.equal(resolveModelConnectivityTimeoutMs({ env, profileMs: 12_000 }), 12_000);
+  assert.equal(resolveModelConnectivityTimeoutMs({ env, profileMs: 12_000, requestMs: 5_000 }), 5_000);
+  // A stated value is clamped like the environment's, and a value of the wrong
+  // type is ignored rather than read as an instant abort.
+  assert.equal(resolveModelConnectivityTimeoutMs({ profileMs: 0 }), 1);
+  assert.equal(resolveModelConnectivityTimeoutMs({ profileMs: 120_000 }), 60_000);
+  assert.equal(resolveModelConnectivityTimeoutMs({ profileMs: "30000" }), 30_000);
+  assert.equal(resolveModelConnectivityTimeoutMs({ profileMs: Number.NaN }), 30_000);
+});
+
+test("a slow first byte fails at a short limit and passes at a longer one (#1750)", async () => {
+  await withProvider(async (request, response) => {
+    await readRequest(request);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: "OK" }, finish_reason: "stop" }] }));
+  }, async (origin) => {
+    const timedOut = await testModelConnectivity({
+      apiToken: "secret",
+      profile: profile(`${origin}/v1`),
+      resolveProxy: directProxy,
+      timeoutMs: 300,
+    });
+    assert.equal(timedOut.category, "timeout");
+    const passed = await testModelConnectivity({
+      apiToken: "secret",
+      profile: profile(`${origin}/v1`),
+      resolveProxy: directProxy,
+      timeoutMs: 5_000,
+    });
+    assert.equal(passed.ok, true);
+  });
 });
 
 test("CFG-R02: every compatibility dispatch has a final destination guard, including the tool-result round trip", async () => {
@@ -137,6 +176,32 @@ test("an endpoint that rejects the variant's thinking control is still reported 
     assert.equal("thinking" in (bodies[1] ?? {}), false, "the retry must not resend the control the endpoint named");
     assert.equal(bodies[1]?.max_tokens, 8, "the probe's own budget is not the thing being changed");
   });
+});
+
+test("a draft probe resolves the catalog's wire variant like a saved profile", () => {
+  // `materializeProviderModel` gives Kimi K3 the catalog's `kimi-k3` variant
+  // even though its Moonshot preset says `deepseek`. The probe must resolve the
+  // same value, otherwise the passing-probe shortcut verifies another dialect.
+  setModelCatalogSnapshot({
+    fetchedAt: "2026-11-06T00:00:00.000Z",
+    origin: "bundled",
+    records: [{
+      apiVariant: "kimi-k3",
+      key: "kimi-k3",
+      label: "Kimi K3",
+      source: { retrievedAt: "2026-11-06T00:00:00.000Z", url: "https://example.test/catalog" },
+    }],
+    sourceUrl: "https://example.test/catalog",
+  });
+  try {
+    assert.equal(draftModelVariant("openai-chat-completions", "deepseek", "kimi-k3", "moonshot"), "kimi-k3");
+    // A variant the protocol cannot speak is not adopted.
+    assert.equal(draftModelVariant("anthropic-messages", "anthropic-legacy", "kimi-k3", "moonshot"), "anthropic-legacy");
+    // A model the catalog does not declare keeps the provider's variant.
+    assert.equal(draftModelVariant("openai-chat-completions", "deepseek", "unknown-model", "moonshot"), "deepseek");
+  } finally {
+    setModelCatalogSnapshot(undefined);
+  }
 });
 
 test("the retry strips the named control even when the catalog rewrites the thinking mode", async () => {

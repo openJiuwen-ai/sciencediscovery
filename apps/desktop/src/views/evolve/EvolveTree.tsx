@@ -32,7 +32,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
 import type { EvolveCandidateView } from "../../evolve/model.js";
-import { candidateScore, formatScore, nodeTone } from "../../evolve/model.js";
+import { candidateScore, formatScore, nodeTone, verdictOf } from "../../evolve/model.js";
 import { TEXT } from "../../text.js";
 import { CrownGlyph } from "./glyphs.js";
 
@@ -398,18 +398,30 @@ export function EvolveTree({ bestIndex, candidates, cdr = false, onSelect, popul
 
           {layout.nodes.map((node) => {
             const { candidate } = node;
-            const score = candidateScore(candidate);
+            const score = cdr ? candidateScore(candidate) : candidate.gateScore ?? candidate.score;
+            // A candidate the search stopped before measuring is invalid too,
+            // but it never ran. A CDR node still follows the gate verdict.
+            const cancelled = !cdr && !candidate.running && verdictOf(candidate) === "cancelled";
             const tone = candidate.running
               ? "running"
-              : nodeTone(candidate, { bestIndex, cdr });
+              : cdr
+                ? nodeTone(candidate, { bestIndex, cdr })
+                : cancelled
+                  ? "cancelled"
+                  : !candidate.valid
+                    ? "failed"
+                    : candidate.nodeIndex === bestIndex
+                      ? "best"
+                      : candidate.gateScore === undefined ? "quiet" : "significant";
             const selected = candidate.nodeIndex === selectedIndex;
             const member = population?.has(candidate.nodeIndex) === true;
             const cx = x(node.x);
             const cy = y(node.depth);
+            const scoreLabel = cancelled ? TEXT.evolve.inspector.cancelled : formatScore(score);
             return <g
               aria-label={candidate.running
                 ? TEXT.evolve.detail.pendingNode
-                : `${TEXT.evolve.detail.nodeTitle(candidate.nodeIndex)} ${formatScore(score)}${member ? ` · ${TEXT.evolve.detail.populationTag}` : ""}`}
+                : `${TEXT.evolve.detail.nodeTitle(candidate.nodeIndex)} ${cancelled ? scoreLabel : formatScore(score)}${member ? ` · ${TEXT.evolve.detail.populationTag}` : ""}`}
               aria-pressed={candidate.running ? undefined : selected}
               className={`evolve-tree-node is-${tone}${member ? " is-population" : ""}${selected && !candidate.running ? " is-selected" : ""}`}
               key={candidate.nodeIndex}
@@ -442,8 +454,8 @@ export function EvolveTree({ bestIndex, candidates, cdr = false, onSelect, popul
                 <text className="evolve-tree-id" textAnchor="middle" y={-4}>
                   #{candidate.nodeIndex}
                 </text>
-                <text className="evolve-tree-score" textAnchor="middle" y={12}>
-                  {candidate.valid ? formatScore(score) : "-"}
+                <text className={cancelled ? "evolve-tree-status" : "evolve-tree-score"} textAnchor="middle" y={12}>
+                  {cancelled ? TEXT.evolve.inspector.notEvaluatedShort : candidate.valid ? formatScore(score) : "-"}
                 </text>
               </>}
             </g>;

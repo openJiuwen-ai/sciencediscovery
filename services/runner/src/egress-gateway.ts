@@ -122,7 +122,16 @@ export function isPrivateAddress(address: string, family: number): boolean {
     if (value.startsWith("fe80:") || value.startsWith("fc") || value.startsWith("fd")) return true;
     // IPv4-mapped IPv6 (::ffff:10.0.0.1) is still the IPv4 address.
     const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(value);
-    return mapped ? isPrivateAddress(mapped[1]!, 4) : false;
+    if (mapped) return isPrivateAddress(mapped[1]!, 4);
+    // WHATWG URL parsing canonicalizes the dotted spelling to two hex groups.
+    // Apply the same IPv4 decision after that normalization, too.
+    const hexadecimal = /^::ffff:([a-f\d]{1,4}):([a-f\d]{1,4})$/u.exec(value);
+    if (hexadecimal) {
+      const high = Number.parseInt(hexadecimal[1]!, 16);
+      const low = Number.parseInt(hexadecimal[2]!, 16);
+      return isPrivateAddress(`${high >>> 8}.${high & 255}.${low >>> 8}.${low & 255}`, 4);
+    }
+    return false;
   }
   const octets = address.split(".").map(Number);
   const [first, second] = octets as [number, number];
@@ -165,6 +174,7 @@ export class EgressGateway {
   private readonly tcpHost?: string;
   private tcpPort?: number;
   private closed = false;
+  private readonly sockets = new Set<Socket>();
   /**
    * Outbound route for traffic the allowlist already accepted. Mutable because
    * one gateway serves a policy revision for as long as that revision is in
@@ -182,6 +192,7 @@ export class EgressGateway {
     this.tcpHost = options.tcpHost;
     this.resolveAddresses = options.resolveAddresses ?? ((host) => lookup(host, { all: true }));
     this.server = createHttpServer();
+    this.server.on("connection", (socket) => this.trackSocket(socket));
     this.server.on("connect", (request, clientSocket: Socket, head: Buffer) => {
       void this.handleConnect(request, clientSocket, head);
     });
@@ -227,9 +238,19 @@ export class EgressGateway {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    // HTTP's closeAllConnections excludes upgraded CONNECT sockets. Leaving
+    // these alive makes execution finalization wait for a remote idle timeout.
+    for (const socket of this.sockets) socket.destroy();
     this.server.closeAllConnections();
     await new Promise<void>((resolveClose) => this.server.close(() => resolveClose()));
     if (!this.tcpHost) await rm(this.socketPath, { force: true });
+  }
+
+  private trackSocket(socket: Socket): void {
+    if (this.closed) { socket.destroy(); return; }
+    if (this.sockets.has(socket)) return;
+    this.sockets.add(socket);
+    socket.once("close", () => this.sockets.delete(socket));
   }
 
   /**
@@ -336,6 +357,7 @@ export class EgressGateway {
     // The allowlist decision comes first and is unconditional: a refused target
     // is answered here, so no proxy ever learns the sandbox wanted to reach it.
     const decision = await this.decide(host, port);
+    if (this.closed || clientSocket.destroyed) return;
     if (!decision.allowed) {
       this.note(false, host, port, { reason: decision.reason });
       clientSocket.end(`HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nX-Sandbox-Network: ${decision.reason}\r\n\r\n`);
@@ -370,6 +392,9 @@ export class EgressGateway {
       clientSocket.destroy();
     };
     const tunnel = (upstream: Socket) => {
+      this.trackSocket(upstream);
+      // DNS/proxy negotiation can finish after the execution released us.
+      if (this.closed || clientSocket.destroyed) { upstream.destroy(); return; }
       clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       // Bytes the client pipelined behind the CONNECT were already read off the
       // socket by the HTTP parser; without this they would be silently dropped.
@@ -378,6 +403,7 @@ export class EgressGateway {
       clientSocket.pipe(upstream);
       upstream.on("error", (error: Error) => fail(error));
       clientSocket.on("error", () => upstream.destroy());
+      clientSocket.once("close", () => upstream.destroy());
     };
     if (proxy) {
       // The proxy resolves the name itself, so the pinned address is not used
@@ -391,6 +417,7 @@ export class EgressGateway {
       return;
     }
     const upstream = connect({ host: decision.address!, port }, () => tunnel(upstream));
+    this.trackSocket(upstream);
     upstream.once("error", (error) => fail(error));
   }
 
@@ -453,6 +480,10 @@ export class EgressGateway {
       response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers);
       upstreamResponse.pipe(response);
     });
+    // A cancelled sandbox closes its downstream response. Piping alone does
+    // not cancel the ClientRequest, so an endless origin would keep its socket
+    // and workload alive after the execution's gateway was released.
+    response.once("close", () => upstream.destroy());
     upstream.on("error", (error) => {
       const reasons = failureReasons(error, { proxied: proxy !== undefined, target: target.hostname });
       this.log?.("denied", {

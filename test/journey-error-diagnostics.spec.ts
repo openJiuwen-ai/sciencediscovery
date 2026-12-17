@@ -15,13 +15,28 @@
 import { expect } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
 import { BROWSER_TOKEN_STORAGE_KEY } from "./e2e-auth.js";
+import { cleanupJourney, createProjectAndSession, type JourneyFixture } from "./helpers/journeys.ts";
 
 // No models, tools or third-party services are contacted by this error-reporting journey.
-test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
+test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
   for (const locale of ["en", "zh-CN"] as const) {
     const zh = locale === "zh-CN";
     test.describe(locale, () => {
       test.use({ viewport: zh ? { width: 390, height: 844 } : { width: 1440, height: 900 }, permissions: ["clipboard-read", "clipboard-write"] });
+      // The journey starts by waiting for the Session view, and a fresh isolated
+      // stack holds no Project at all: the app would render its welcome page
+      // instead. Create the Project this run owns rather than reading whatever a
+      // neighbouring spec may have left behind, and delete it again afterwards.
+      let owned: JourneyFixture | undefined;
+      test.beforeEach(async ({ page }) => {
+        owned = await createProjectAndSession(page, {
+          projectName: `Error diagnostics ${Date.now()}`,
+          sessionTitle: "Error diagnostics",
+        });
+      });
+      test.afterEach(async ({ page }) => {
+        if (owned) await cleanupJourney(page, owned);
+      });
       /**
        * E2E-META
        * Purpose: A user copies bounded sanitized diagnostics from a real request error, opens a prefilled GitHub draft, and recovers from denied clipboard access.
@@ -39,7 +54,7 @@ test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e"
        * MCP: none
        * OtherExternal: none; GitHub navigation intercepted locally and never sent.
        * Credentials: E2E_API_TOKEN for the local stack; synthetic secret in the error fixture only.
-       * CostSideEffects: No external cost; invalid project submission creates no records; browser-local token changes only.
+       * CostSideEffects: No external cost; the temporary Project/Session is deleted in teardown; invalid project submission creates no records; browser-local token changes only.
        */
       test(`复制错误诊断并打开 Issue 草稿 ${locale}`, { tag: "@mocked" }, async ({ page, context, journey }) => {
         journey.scenario({ goal: "从错误提示中获得可安全分享的诊断，并带到 GitHub 草稿中自行检查和提交。", preconditions: ["独立 API/Web 与 Runner", `${locale}，${zh ? "390×844" : "1440×900"}，DPR 1`, "不访问外部服务"] });
@@ -53,14 +68,6 @@ test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e"
         let issueUrl = "";
         let diagnosticRequests = 0;
         page.on("request", request => { if (request.url().includes("/api/error-diagnostics")) diagnosticRequests++; });
-        // Fault injection changes the request only: API validation and logging run normally.
-        await page.route("**/api/projects", async route => {
-          if (route.request().method() !== "POST") { await route.continue(); return; }
-          const response = await route.fetch({ postData: JSON.stringify({ name: "Diagnostic failure", description: "x".repeat(2001) }) });
-          expect(response.status()).toBeGreaterThanOrEqual(400);
-          requestId = response.headers()["x-request-id"];
-          await route.fulfill({ response, json: { error: 'Project description is too long. /home/alice/log.txt /Users/bob/file.ts C:\\Users\\charlie\\AppData\\log.txt api_key="synthetic-private-key" ' + "诊断测试 ".repeat(400) } });
-        });
         await context.route("https://github.com/**", async route => {
           issueUrl = route.request().url();
           await route.fulfill({ contentType: "text/html", body: "<p>Issue draft navigation captured locally.</p>" });
@@ -68,10 +75,32 @@ test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e"
         const toast = page.locator(".toast.error");
         await journey.step("触发真实请求错误", "创建失败显示可操作的错误 Toast，已有表单草稿仍可见。", async () => {
           await page.goto("/");
-          // Initial Project/Session selection closes the narrow navigation drawer.
-          // Wait for the actual Session view before opening it, not just the shell.
+          // A fresh Hyperbot test layer can start without the demo Project that
+          // the JiuwenSwarm suite seeds. Create a harmless baseline Session so
+          // this diagnostic journey does not depend on global seed data.
+          if (await page.locator(".session-bar-session").count() === 0) {
+            const showNavigation = page.getByRole("button", { name: zh ? "打开导航" : "Open navigation" });
+            if (zh && await showNavigation.isVisible()) await showNavigation.click();
+            await page.getByRole("button", { name: zh ? "添加项目" : "Add project", exact: true }).click();
+            const baseline = page.getByRole("dialog", { name: zh ? "创建项目" : "Create Project" });
+            await baseline.getByLabel(zh ? "项目名称" : "Project name", { exact: true }).fill(`Diagnostic baseline ${Date.now()}`);
+            await baseline.getByRole("button", { name: zh ? "创建项目" : "Create Project", exact: true }).click();
+            const staleToast = page.locator(".toast.error");
+            if (await staleToast.isVisible()) {
+              await staleToast.getByRole("button", { name: zh ? "关闭通知" : "Dismiss notification", exact: true }).click();
+            }
+          }
           await expect(page.locator(".session-bar-session")).toBeVisible();
           await expect(page.locator("form.composer textarea")).toBeEditable();
+          // Fault injection changes only the next request: API validation and
+          // logging still run normally, and the baseline Session stays intact.
+          await page.route("**/api/projects", async route => {
+            if (route.request().method() !== "POST") { await route.continue(); return; }
+            const response = await route.fetch({ postData: JSON.stringify({ name: "Diagnostic failure", description: "x".repeat(2001) }) });
+            expect(response.status()).toBeGreaterThanOrEqual(400);
+            requestId = response.headers()["x-request-id"];
+            await route.fulfill({ response, json: { error: 'Project description is too long. /home/alice/log.txt /Users/bob/file.ts C:\\Users\\charlie\\AppData\\log.txt api_key="synthetic-private-key" ' + "诊断测试 ".repeat(400) } });
+          });
           const showNavigation = page.getByRole("button", { name: zh ? "打开导航" : "Open navigation" });
           if (zh) {
             await expect(showNavigation).toBeVisible();

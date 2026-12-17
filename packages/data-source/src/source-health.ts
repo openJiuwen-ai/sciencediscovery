@@ -16,8 +16,13 @@ import type { McpAttempt } from "@sciencediscovery/schema";
 
 // Internal policy: three distinct, attributed endpoint rejections in one minute;
 // one recovery probe; exponential cooldowns capped at two minutes (406) / 30s (429).
+// A timeout is added here as its own class: a single slow query is never proof
+// that an endpoint is unreachable, so it needs to repeat inside one window before
+// it cools the source — but until now it contributed nothing at all, which left
+// a provider that only ever times out invisible to health (#1890).
 export const SOURCE_HEALTH_POLICY = { rejectionThreshold: 3, rejectionWindowMs: 60_000,
-  rejectionCooldownMs: 30_000, maxRejectionCooldownMs: 120_000, rateCooldownMs: 1_000, maxRateCooldownMs: 30_000 } as const;
+  rejectionCooldownMs: 30_000, maxRejectionCooldownMs: 120_000, rateCooldownMs: 1_000, maxRateCooldownMs: 30_000,
+  timeoutThreshold: 3, timeoutWindowMs: 60_000, timeoutCooldownMs: 15_000, maxTimeoutCooldownMs: 60_000 } as const;
 
 export interface SourceHealthDiagnostic {
   decision: "cooldown" | "probe-in-flight";
@@ -28,6 +33,9 @@ export interface SourceHealthDiagnostic {
 interface State {
   until: number; probe: boolean; generation: number; strikes: number;
   rejected: Set<string>; since: number; endpoint?: string; statusCode: number;
+  // Consecutive timeouts inside their own window; kept apart from `since` so a
+  // timeout cannot reset the rejection window (or the other way round).
+  timeouts: number; timeoutSince: number;
 }
 export interface SourceAdmission { generation: number; probe: boolean }
 export class SourceCoolingError extends Error {
@@ -67,13 +75,28 @@ export class SourceHealth {
   failure(key: string, admission: SourceAdmission, attempt: McpAttempt, fingerprint: string): SourceCoolingError | undefined {
     const now = this.now();
     const state = this.states.get(key) ?? { until: 0, probe: false, generation: 0, strikes: 0,
-      rejected: new Set<string>(), since: now, statusCode: 0 };
+      rejected: new Set<string>(), since: now, statusCode: 0, timeouts: 0, timeoutSince: now };
     const rateLimited = attempt.status === "rate-limited";
+    const timedOut = attempt.status === "timeout";
     const rejected = attempt.upstream?.statusCode === 406 && attempt.upstream.failureScope === "endpoint";
-    if (!rateLimited && !rejected && !admission.probe) {
+    if (!rateLimited && !rejected && !timedOut && !admission.probe) {
       // Request-specific errors are never evidence of persistent endpoint refusal.
       if (state.until === 0) this.states.delete(key);
       return undefined;
+    }
+    if (timedOut && !admission.probe) {
+      // Only repetition is evidence: one slow query says the query was slow, not
+      // that the endpoint is unhealthy. Below the threshold the attempt is
+      // recorded on the state and nothing else changes.
+      if (now - state.timeoutSince > SOURCE_HEALTH_POLICY.timeoutWindowMs) {
+        state.timeouts = 0; state.timeoutSince = now;
+      }
+      state.timeouts++;
+      if (state.timeouts < SOURCE_HEALTH_POLICY.timeoutThreshold) {
+        this.states.set(key, state);
+        return undefined;
+      }
+      state.timeouts = 0;
     }
     if (rejected && !admission.probe) {
       if (now - state.since > SOURCE_HEALTH_POLICY.rejectionWindowMs) {
@@ -89,7 +112,12 @@ export class SourceHealth {
       ? retry !== undefined && Number.isFinite(retry) && retry >= 0
         ? Math.max(1, retry)
         : Math.min(SOURCE_HEALTH_POLICY.maxRateCooldownMs, SOURCE_HEALTH_POLICY.rateCooldownMs * 2 ** Math.min(state.strikes - 1, 10))
-      : Math.min(SOURCE_HEALTH_POLICY.maxRejectionCooldownMs, SOURCE_HEALTH_POLICY.rejectionCooldownMs * 2 ** Math.min(state.strikes - 1, 10));
+      : timedOut
+        // A slow endpoint may recover faster than one that refuses; its own,
+        // shorter cooldown keeps a slow source from being parked as long as a
+        // rejected one.
+        ? Math.min(SOURCE_HEALTH_POLICY.maxTimeoutCooldownMs, SOURCE_HEALTH_POLICY.timeoutCooldownMs * 2 ** Math.min(state.strikes - 1, 10))
+        : Math.min(SOURCE_HEALTH_POLICY.maxRejectionCooldownMs, SOURCE_HEALTH_POLICY.rejectionCooldownMs * 2 ** Math.min(state.strikes - 1, 10));
     state.until = Math.max(state.until, now + delay);
     state.statusCode = attempt.upstream?.statusCode ?? (rateLimited ? 429 : state.statusCode);
     state.endpoint = attempt.upstream?.endpoint ?? state.endpoint;

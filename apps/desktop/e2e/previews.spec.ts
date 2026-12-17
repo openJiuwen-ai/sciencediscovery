@@ -45,6 +45,7 @@ import {
   TOKEN_STORAGE_KEY,
   installMockApi,
   makeSession,
+  makeSessionWithTranscript,
   type FileContent,
   type MockOptions,
 } from "./fixtures.js";
@@ -114,7 +115,7 @@ function file(path: string, content: FileContent): { files: unknown[]; fileConte
 
 /** Open the workspace panel, switch it to 工作区 and open one file's row. */
 async function openFile(page: Page, options: MockOptions, path: string): Promise<Locator> {
-  await installMockApi(page, { sessions: [makeSession()], ...options });
+  await installMockApi(page, { sessions: [makeSessionWithTranscript()], ...options });
   await page.goto("/");
   // A resumed Session reads its file tree on open; the row's absence before
   // that is a wait, not a failure.

@@ -4,18 +4,23 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { EventEmitter, once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile, jsonByteLength } from "@sciencediscovery/research-package";
 import { createApiServer, closeApiServer } from "./http/index.js";
+import { IDEA_RESEARCH_EXPORT_OMISSION } from "./research-snapshots.js";
+import { rejoinTrajectoryMembers } from "./research-package-members.js";
 import type { ApiServerDependencies } from "./http/index.js";
 import { ApiStatusError } from "./http/api-status-error.js";
 import { ResearchExportPreviews } from "./research-export-previews.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
+import { SAMPLE_SESSION_MARKER } from "./sample-session/index.js";
 import { createServer } from "node:http";
 import { researchHistoryFixture, researchTrajectoryFixture } from "../../../test/support/research-package.fixture.js";
 import type { TrajectoryIndex, TrajectoryDetail } from "@sciencediscovery/trajectory";
@@ -48,12 +53,16 @@ async function fixture(context: TestContext, graphAvailable = false, sampleSessi
   const snapshots: ReturnType<typeof researchHistoryFixture>["records"]["memoryGraph"][] = [];
   let graphExports = 0;
   const graphEvents = new EventEmitter();
+  // Toggleable so one test can import while the service is healthy, break it and
+  // import again, then repair it — the sequence that produces a newer incomplete
+  // copy beside an older complete one (#1626 review F3).
+  const graphState = { available: graphAvailable };
   const graph = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
     response.setHeader("content-type", "application/json");
-    if (!graphAvailable) { response.writeHead(503); response.end('{}'); return; }
+    if (!graphState.available) { response.writeHead(503); response.end('{}'); return; }
     if (request.url === "/internal/research-package/import") snapshots.push(body);
     if (request.url === "/internal/research-package/export") {
       graphExports++;
@@ -118,7 +127,8 @@ async function fixture(context: TestContext, graphAvailable = false, sampleSessi
     const signal = AbortSignal.timeout(30_000);
     while (graphExports < count) await once(graphEvents, "export", { signal });
   };
-  return { rawRequest, request, project, snapshots, restart, root, graphExports: () => graphExports, waitForGraphExports };
+  return { rawRequest, request, project, snapshots, restart, root, graphExports: () => graphExports, waitForGraphExports,
+    setGraphAvailable: (available: boolean) => { graphState.available = available; } };
 }
 
 const date = "2026-10-20T10:00:00.000Z";
@@ -128,17 +138,26 @@ test("incremental previews match exported evidence and profile sizes", async (co
   const target = await project();
   const historical = researchTrajectoryFixture();
   await request(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, { method: "POST", body: Buffer.from(historical.bytes) });
+  // Session bootstrap reads this alongside the imported transcript. It must
+  // remain readable without attempting a write transaction on locked evidence.
+  const configuration = await request(`/api/sessions/${target.firstSession.id}/configuration-requests`);
+  assert.equal(configuration.status, 200);
+  assert.ok(Array.isArray((await configuration.json() as { items: unknown[] }).items));
   for (const level of ["necessary", "complete"]) for (const trajectory of [false, true]) for (const memory of [false, true]) {
     const query = `sessionId=${target.firstSession.id}&level=${level}&includeFullTrajectory=${Number(trajectory)}&includeFullMemoryGraph=${Number(memory)}`;
     const base = `/api/projects/${target.id}/research-package`;
     const preview = await (await request(`${base}/preview?${query}`)).json() as {
-      estimatedBytes: number; maxBytes?: number; archiveBytes?: number; downloadBytes?: number };
+      estimatedBytes: number; maxBytes?: number; archiveBytes?: number; downloadBytes?: number; recordsBytes?: number };
     const download = await (await request(`${base}?${query}`)).arrayBuffer();
     const exported = importResearchPackage(new Uint8Array(download));
     const exportedInput = {
       source: exported.manifest.source, records: exported.records, readme: Buffer.from(exported.readme).toString(),
       omissions: exported.manifest.omissions, exportProfile: exported.manifest.exportProfile,
       objects: [...exported.objects].map(([path, bytes]) => ({ path, bytes })),
+      // A schema-2 export carries the trajectory as members, so the package the
+      // endpoint produced has them too: measuring the pointers alone would leave
+      // their entries and payload out of every number the dialog shows.
+      trajectoryMembers: [...exported.trajectoryMembers.values()],
     };
     assert.equal(preview.estimatedBytes, estimateResearchPackageBytes(exportedInput), query);
     // The dialog gates on these two fields: the shared cap, and the exact tar size
@@ -162,10 +181,167 @@ test("incremental previews match exported evidence and profile sizes", async (co
     assert.ok(preview.downloadBytes! > download.byteLength * 0.5
       && preview.downloadBytes! < download.byteLength * 2,
       `${query}: estimate ${preview.downloadBytes} actual ${download.byteLength} tar ${preview.archiveBytes}`);
+    // #1539 review: `records.json` is what the importer reads whole, and the preview
+    // has to report the bytes the writer actually serialises - skeleton plus the
+    // trajectory detail it inlines. Comparing against the exported package's own
+    // records is the assertion that fails when `additionalRecordBytes` is dropped.
+    assert.equal(preview.recordsBytes, jsonByteLength(exported.records), query);
     // A package this fixture just exported cannot be over its own cap: a mismatch
     // here would mean the dialog refuses work the server would happily do.
     assert.ok(preview.archiveBytes! <= preview.maxBytes!, query);
   }
+});
+
+/** The fields the dialog's two scope cards consume from one preview answer. */
+type ProfilePreview = { revision: string; estimatedBytes: number; archiveBytes?: number; downloadBytes?: number;
+  maxBytes?: number; exportProfile?: ResearchPackageExportProfile; files?: Array<{ path: string; selected?: boolean }> };
+type DefaultPreviews = { revision: string; necessary: ProfilePreview; complete: ProfilePreview };
+
+/** The parts of an exported package these assertions read. */
+type ExportedEvidence = {
+  sessions: Array<{ trajectory?: { index: { entries: Array<{ id: string }> } } }>;
+  memoryGraph?: { nodes: Array<{ id: string }> };
+};
+
+test("the default complete profile is a superset of necessary, and both estimates predict the download (#1629)", async (context) => {
+  // Issue #1629: the dialog showed 完整导出 smaller than 必要导出 because the default
+  // complete profile emptied the trajectory index and kept only memory counts. The
+  // cards must compare one measure on one scope, complete must contain everything
+  // necessary contains, and the measurement must stay near the produced file — not
+  // the ~5x tar the reporter saw before #1347.
+  const { request, project } = await fixture(context, true);
+  const source = await project();
+  const historical = researchTrajectoryFixture();
+  await request(`/api/projects/${source.id}/research-package/import?sessionId=${source.firstSession.id}`,
+    { method: "POST", body: Buffer.from(historical.bytes) });
+  const defaults = async (projectId: string, sessionId: string) => {
+    return await (await request(`/api/projects/${projectId}/research-package/preview?sessionId=${sessionId}&defaults=1`)).json() as DefaultPreviews;
+  };
+  const download = async (projectId: string, sessionId: string, level: "necessary" | "complete") => {
+    const query = `sessionId=${sessionId}&level=${level}&includeFullTrajectory=0&includeFullMemoryGraph=0`;
+    return Buffer.from(await (await request(`/api/projects/${projectId}/research-package?${query}`)).arrayBuffer());
+  };
+  const packageOf = (bytes: Buffer) => importResearchPackage(new Uint8Array(bytes)).records as ExportedEvidence;
+  const entryIds = (records: ExportedEvidence) => new Set((records.sessions[0]?.trajectory?.index.entries ?? []).map((entry) => entry.id));
+  const nodeIds = (records: ExportedEvidence) => new Set((records.memoryGraph?.nodes ?? []).map((node) => node.id));
+  /** The invariants that must hold for the pair the dialog shows. */
+  const assertSuperset = (label: string, previews: DefaultPreviews) => {
+    assert.equal(previews.necessary.revision, previews.revision, label);
+    assert.equal(previews.complete.revision, previews.revision, label);
+    context.diagnostic(`${label}: necessary download ${previews.necessary.downloadBytes} B (tar ${previews.necessary.archiveBytes} B), complete download ${previews.complete.downloadBytes} B (tar ${previews.complete.archiveBytes} B)`);
+    // Same measure (the gzip download), same scope, so the ordering is meaningful.
+    assert.ok(previews.complete.downloadBytes! >= previews.necessary.downloadBytes!, `${label}: download ${previews.complete.downloadBytes} < ${previews.necessary.downloadBytes} (tars ${previews.complete.archiveBytes} >= ${previews.necessary.archiveBytes})`);
+    assert.ok(previews.complete.archiveBytes! >= previews.necessary.archiveBytes!, `${label}: tar ${previews.complete.archiveBytes} < ${previews.necessary.archiveBytes}`);
+    const complete = previews.complete.exportProfile!.included;
+    const necessary = previews.necessary.exportProfile!.included;
+    assert.ok(complete.trajectoryEvents >= necessary.trajectoryEvents, `${label}: trajectory ${complete.trajectoryEvents} < ${necessary.trajectoryEvents}`);
+    assert.ok(complete.memoryNodes >= necessary.memoryNodes, `${label}: memory ${complete.memoryNodes} < ${necessary.memoryNodes}`);
+    // The fixture carries both kinds of evidence, so an ordering of 0 >= 0 must not pass.
+    assert.ok(necessary.trajectoryEvents > 0 && necessary.memoryNodes > 0, label);
+    // The cap still measures the uncompressed archive, not the download.
+    assert.equal(previews.necessary.maxBytes, RESEARCH_PACKAGE_MAX_BYTES, label);
+    assert.equal(previews.complete.maxBytes, RESEARCH_PACKAGE_MAX_BYTES, label);
+  };
+  /** One level's estimate against the archive endpoint actually produced. */
+  const assertEstimate = (label: string, previews: DefaultPreviews, level: "necessary" | "complete", actual: Buffer) => {
+    const preview = previews[level];
+    assert.ok(preview.downloadBytes! > actual.byteLength * 0.5 && preview.downloadBytes! < actual.byteLength * 2,
+      `${label} ${level}: estimate ${preview.downloadBytes} vs actual ${actual.byteLength}`);
+    assert.ok(preview.downloadBytes! < preview.archiveBytes!, `${label} ${level}: the download is the compressed archive`);
+    assert.ok(preview.archiveBytes! <= preview.maxBytes!, `${label} ${level}: the tar stays under its cap`);
+    context.diagnostic(`${label} ${level}: estimate ${preview.downloadBytes} B vs actual ${actual.byteLength} B (tar ${preview.archiveBytes} B)`);
+  };
+
+  const first = await defaults(source.id, source.firstSession.id);
+  assertSuperset("first export", first);
+  const firstNecessary = await download(source.id, source.firstSession.id, "necessary");
+  const firstComplete = await download(source.id, source.firstSession.id, "complete");
+  assertEstimate("first export", first, "necessary", firstNecessary);
+  assertEstimate("first export", first, "complete", firstComplete);
+  // The packages themselves: every trajectory entry and memory node necessary
+  // carries is in complete as well (#1629's "complete loses necessary evidence").
+  const firstNecessaryRecords = packageOf(firstNecessary);
+  const firstCompleteRecords = packageOf(firstComplete);
+  assert.ok(entryIds(firstNecessaryRecords).size > 0, "the fixture's necessary package carries trajectory summaries");
+  for (const id of entryIds(firstNecessaryRecords)) assert.ok(entryIds(firstCompleteRecords).has(id), `complete dropped trajectory entry ${id}`);
+  assert.ok(nodeIds(firstNecessaryRecords).size > 0, "the fixture's necessary package carries the traceable graph");
+  for (const id of nodeIds(firstNecessaryRecords)) assert.ok(nodeIds(firstCompleteRecords).has(id), `complete dropped memory node ${id}`);
+
+  // A custom selection preview must measure its own record bytes, not reuse the
+  // sample a raw-trajectory profile appended to the shared per-revision one. That
+  // sharing reported 1.8-2.1 KiB for a real 4.9-5.1 KiB custom download (#1629
+  // review 2), so this runs after defaults=1 has built all five profiles.
+  const allPaths = (first.complete.files ?? []).filter((file) => file.selected !== false).map((file) => file.path);
+  assert.ok(allPaths.length > 0, "the fixture's default selection has a workspace file to customise");
+  for (const level of ["necessary", "complete"] as const) {
+    const query = new URLSearchParams({ sessionId: source.firstSession.id, level, includeFullTrajectory: "0", includeFullMemoryGraph: "0", customFiles: "1" });
+    for (const path of allPaths) query.append("filePath", path);
+    const preview = await (await request(`/api/projects/${source.id}/research-package/preview?${query}`)).json() as ProfilePreview;
+    const actual = Buffer.from(await (await request(`/api/projects/${source.id}/research-package?${query}`)).arrayBuffer());
+    assert.ok(preview.downloadBytes! > actual.byteLength * 0.5 && preview.downloadBytes! < actual.byteLength * 2,
+      `customAll after defaults ${level}: estimate ${preview.downloadBytes} vs actual ${actual.byteLength}`);
+    context.diagnostic(`customAll after defaults ${level}: estimate ${preview.downloadBytes} B vs actual ${actual.byteLength} B`);
+  }
+
+  // Re-export of an imported necessary package: the reporter's flow. The imported
+  // session has trajectory summaries and no run streams, so only the complete
+  // default's summarized walk can keep them — the same measure and ordering apply.
+  const next = await project();
+  await request(`/api/projects/${next.id}/research-package/import?sessionId=${next.firstSession.id}`,
+    { method: "POST", body: firstNecessary });
+  const imported = await defaults(next.id, next.firstSession.id);
+  assertSuperset("imported re-export", imported);
+  const importedNecessary = await download(next.id, next.firstSession.id, "necessary");
+  const importedComplete = await download(next.id, next.firstSession.id, "complete");
+  assertEstimate("imported re-export", imported, "necessary", importedNecessary);
+  assertEstimate("imported re-export", imported, "complete", importedComplete);
+  const importedCompleteRecords = packageOf(importedComplete);
+  assert.ok(entryIds(packageOf(importedNecessary)).size > 0, "the re-exported necessary package keeps its summaries");
+  for (const id of entryIds(packageOf(importedNecessary))) assert.ok(entryIds(importedCompleteRecords).has(id), `re-exported complete dropped trajectory entry ${id}`);
+});
+
+test("complete keeps a cross-session artifact dependency that necessary pulls into scope (#1629)", async (context) => {
+  // A session export's necessary closure follows artifact inputs into other sessions
+  // and carries those source sessions. Complete used to keep only the target
+  // session's versions, so a dependency that necessary carried could be missing from
+  // complete and make it the smaller card. Complete must contain that closure too.
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const base = researchHistoryFixture();
+  const importedBase = importResearchPackage(base.bytes);
+  const records = structuredClone(base.records) as typeof base.records & { sessions: unknown[]; artifacts: unknown[] };
+  const content = base.records.artifacts[0]!.versions[0]!.content;
+  const dependency = {
+    id: "artifact-dependency", projectId: "fixture-project", createdInSessionId: "fixture-dependency",
+    createdInSessionTitle: "Dependency", sessionId: "fixture-dependency", name: "inputs/raw.csv",
+    logicalName: "inputs/raw.csv", kind: "dataset", origin: "user_upload", currentVersion: 1,
+    createdAt: base.date, updatedAt: base.date,
+    versions: [{ id: "version-dependency", artifactId: "artifact-dependency", sessionId: "fixture-dependency",
+      projectId: "fixture-project", version: 1, createdAt: base.date, content,
+      objectPath: content.hash, executionRunIds: [], inputArtifactVersionIds: [], turnId: "run-dependency" }],
+  };
+  records.sessions.push({ session: { id: "fixture-dependency", title: "Dependency" }, messages: [] });
+  records.artifacts.push(dependency);
+  // The target session's artifact now depends on a version owned by the other session.
+  (records.artifacts[0] as { versions: { inputArtifactVersionIds: string[] }[] }).versions[0]!.inputArtifactVersionIds = ["version-dependency"];
+  const bytes = createResearchPackage({ source: importedBase.manifest.source, records,
+    objects: [...importedBase.objects].map(([path, bytes]) => ({ path, bytes })) }).bytes;
+  const restored = await (await request(`/api/projects/${target.id}/research-package/import`, { method: "POST", body: Buffer.from(bytes) })).json() as { importedSessionIds: string[] };
+  assert.equal(restored.importedSessionIds.length, 2, "both package sessions are restored");
+  const [dependent, dependencySession] = restored.importedSessionIds as [string, string];
+  const packagePath = `/api/projects/${target.id}/research-package`;
+  const read = async (level: "necessary" | "complete") => importResearchPackage(new Uint8Array(await (await request(`${packagePath}?sessionId=${dependent}&level=${level}&includeFullTrajectory=0&includeFullMemoryGraph=0`)).arrayBuffer()));
+  const previews = await (await request(`${packagePath}/preview?sessionId=${dependent}&defaults=1`)).json() as DefaultPreviews;
+  assert.ok(previews.complete.archiveBytes! >= previews.necessary.archiveBytes!, "complete's tar is not smaller");
+  assert.ok(previews.complete.downloadBytes! >= previews.necessary.downloadBytes!, "complete's download is not smaller");
+  const names = (pkg: ReturnType<typeof importResearchPackage>) => new Set(((pkg.records as { artifacts?: Array<{ logicalName: string }> }).artifacts ?? []).map((artifact) => artifact.logicalName));
+  const sessionIds = (pkg: ReturnType<typeof importResearchPackage>) => new Set(((pkg.records as { sessions?: Array<{ session: { id: string } }> }).sessions ?? []).map((record) => record.session.id));
+  const necessary = await read("necessary");
+  const complete = await read("complete");
+  assert.ok(names(necessary).has("inputs/raw.csv"), "necessary carries the dependency artifact");
+  for (const name of names(necessary)) assert.ok(names(complete).has(name), `complete dropped artifact ${name}`);
+  assert.ok(sessionIds(necessary).has(dependencySession), "necessary carries the dependency's source session");
+  for (const id of sessionIds(necessary)) assert.ok(sessionIds(complete).has(id), `complete dropped source session ${id}`);
 });
 
 test("the download estimate keeps an already-compressed payload at its own size (#1347 F3.3)", async (context) => {
@@ -345,6 +521,21 @@ test("preview deletion ends the poll quietly while shutdown and the one-shot rea
 
 test("the first-install sample supports all five preview profiles without unshipped state objects", async (context) => {
   const f = await fixture(context, false, true);
+  // [W37-②] The sample seed runs from the ready.then hook after listen, so
+  // the projects listing is briefly empty. Wait for the seed's completion
+  // marker before reading it: the seed's write order is project → session →
+  // artifact blobs → files → marker LAST (its all-or-nothing signal), and
+  // this test's fixture tears the data dir down while the artifact blobs are
+  // still in flight — anything shallower than the marker races the seed's
+  // tail (run 47013378955: the after hook hit ENOTEMPTY on
+  // versioning/data/blobs/sha256). f.root is the data dir the marker lands in.
+  const marker = resolve(f.root, SAMPLE_SESSION_MARKER);
+  const seedDeadline = Date.now() + 30_000;
+  for (;;) {
+    if (existsSync(marker)) break;
+    if (Date.now() >= seedDeadline) assert.fail("sample session did not finish seeding within 30s");
+    await new Promise((done) => setTimeout(done, 100));
+  }
   const projects = await (await f.request("/api/projects")).json() as { id: string }[];
   const projectId = projects[0]!.id;
   const sessions = await (await f.request(`/api/projects/${projectId}/sessions`)).json() as { id: string }[];
@@ -402,7 +593,9 @@ test("complete preview and download avoid aggregate record strings and retain im
     downloaded = Buffer.from(await (await request(`/api/projects/${target.id}/research-package?sessionId=${target.firstSession.id}&level=complete`)).arrayBuffer());
   } finally { JSON.stringify = stringify; }
   const exported = importResearchPackage(downloaded!);
-  const records = exported.records as { sessions: Array<{ trajectory: { details: TrajectoryDetail[] } }> };
+  // The download is schema 2: its details travel as members, so the comparison is
+  // made against the package a reader gets after the members are put back.
+  const records = rejoinTrajectoryMembers(exported.records, exported.trajectoryMembers) as { sessions: Array<{ trajectory: { details: TrajectoryDetail[] } }> };
   assert.deepEqual(records.sessions[0]!.trajectory.details.map((detail) => detail.context?.input), historical.records.sessions[0]!.trajectory.details.map((detail) => detail.context?.input));
   const destination = await project();
   await request(`/api/projects/${destination.id}/research-package/import?sessionId=${destination.firstSession.id}`, { method: "POST", body: downloaded! });
@@ -625,6 +818,136 @@ test("complete package restores conversations, files, versions and reviews acros
   assert.ok(markdown.includes("第二轮结论")); assert.ok(!markdown.includes("第一轮结论"));
 });
 
+test("re-importing the same package into a project opens the existing import instead of adding a copy", async (context) => {
+  // #1626: the desktop import dialog posts without a sessionId, so the same
+  // .sdresearch chosen twice used to produce a second silent copy. The package
+  // checksum is the fingerprint, and it lives on every restored imported
+  // snapshot; a project-level import must compare it before writing anything.
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const bytes = Buffer.from(evidencePackage());
+  const receipt = async (path: string) => {
+    const response = await request(path, { method: "POST", body: Buffer.from(bytes) });
+    return await response.json() as { importedSessionIds: string[]; alreadyImported?: boolean; duplicateInProject?: boolean };
+  };
+  const snapshotOf = async (sessionId: string) => {
+    const response = await request(`/api/sessions/${sessionId}`);
+    const detail = await response.json() as { researchSnapshot?: { operationId: string; packageChecksum: string; state: string } };
+    return detail.researchSnapshot;
+  };
+  const first = await receipt(`/api/projects/${target.id}/research-package/import`);
+  assert.equal(first.alreadyImported, undefined, "a first import is not a duplicate");
+  assert.equal(first.duplicateInProject, undefined);
+  assert.equal(first.importedSessionIds.length, 2);
+  const sessionsBefore = await (await request(`/api/projects/${target.id}/sessions`)).json() as { id: string }[];
+  const snapshotBefore = await snapshotOf(first.importedSessionIds[0]!);
+  assert.equal(snapshotBefore?.packageChecksum, importResearchPackage(bytes).receipt.packageChecksum);
+
+  const second = await receipt(`/api/projects/${target.id}/research-package/import`);
+  assert.equal(second.alreadyImported, true, "the same package is reported as already imported");
+  assert.equal(second.duplicateInProject, undefined);
+  assert.deepEqual(second.importedSessionIds, first.importedSessionIds, "the original sessions are returned");
+  const sessionsAfter = await (await request(`/api/projects/${target.id}/sessions`)).json() as { id: string }[];
+  assert.deepEqual(sessionsAfter.map((session) => session.id), sessionsBefore.map((session) => session.id),
+    "a deduplicated import writes no session");
+  assert.deepEqual(await snapshotOf(first.importedSessionIds[0]!), snapshotBefore,
+    "a deduplicated import leaves the original snapshot untouched");
+
+  // The same bytes in another project are a first import there.
+  const other = await project();
+  const elsewhere = await receipt(`/api/projects/${other.id}/research-package/import`);
+  assert.equal(elsewhere.alreadyImported, undefined);
+  assert.equal(elsewhere.importedSessionIds.length, 2);
+});
+
+test("an incomplete import is restored again instead of being reported as already imported", async (context) => {
+  // #1626 review F1: a memory-graph failure publishes a ready snapshot with
+  // continuationAvailable:false, whose documented recovery is to fix the
+  // missing service and import the same package again. Dedupe must not refuse
+  // that recovery as "already imported".
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const bytes = Buffer.from(researchHistoryFixture().bytes);
+  const importPackage = async () => {
+    const response = await request(`/api/projects/${target.id}/research-package/import`, { method: "POST", body: Buffer.from(bytes) });
+    return await response.json() as { importedSessionIds: string[]; alreadyImported?: boolean; continuationAvailable?: boolean };
+  };
+  const sessions = async () => await (await request(`/api/projects/${target.id}/sessions`)).json() as { id: string }[];
+  const first = await importPackage();
+  assert.equal(first.continuationAvailable, false, "the memory graph is down, so the first restore is incomplete");
+  assert.equal(first.alreadyImported, undefined);
+  const sessionsBefore = await sessions();
+
+  const second = await importPackage();
+  assert.equal(second.alreadyImported, undefined, "an incomplete import must be restorable again");
+  assert.equal(second.continuationAvailable, false);
+  assert.notDeepEqual(second.importedSessionIds, first.importedSessionIds, "the retry restores a new copy");
+  const restored = second.importedSessionIds[0]!;
+  assert.ok(!first.importedSessionIds.includes(restored));
+  const sessionsAfter = await sessions();
+  assert.equal(sessionsAfter.length, sessionsBefore.length + 1, "the retry writes a new session");
+  const detail = await (await request(`/api/sessions/${restored}`)).json() as { messages: { content: string }[]; researchSnapshot?: { state: string; continuationAvailable?: boolean } };
+  assert.equal(detail.messages.length, 2, "the new copy carries the restored records");
+  assert.equal(detail.researchSnapshot?.continuationAvailable, false);
+});
+
+test("dedupe keeps the complete import when a newer incomplete copy exists", async (context) => {
+  // #1626 review F3: completeness used to be checked after find(), so the newest
+  // matching snapshot decided the answer. A copy made while the memory graph was
+  // down is newer but incomplete; a project-level re-import must still dedupe
+  // onto the older complete copy instead of writing a third one.
+  const f = await fixture(context);
+  const target = await f.project();
+  const bytes = Buffer.from(researchHistoryFixture().bytes);
+  const importPackage = async (query = "") => {
+    const response = await f.request(`/api/projects/${target.id}/research-package/import${query}`, { method: "POST", body: Buffer.from(bytes) });
+    return await response.json() as { importedSessionIds: string[]; alreadyImported?: boolean; duplicateInProject?: boolean; continuationAvailable?: boolean };
+  };
+  f.setGraphAvailable(true);
+  const complete = await importPackage();
+  assert.equal(complete.continuationAvailable, true);
+  assert.equal(complete.alreadyImported, undefined);
+  assert.equal(complete.importedSessionIds.length, 1);
+
+  f.setGraphAvailable(false);
+  const empty = await (await f.request(`/api/projects/${target.id}/sessions`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: "新副本目标" }) })).json() as { id: string };
+  const incomplete = await importPackage(`?sessionId=${empty.id}`);
+  assert.equal(incomplete.importedSessionIds[0], empty.id);
+  assert.equal(incomplete.duplicateInProject, true, "the explicit copy is still reported as a duplicate");
+  assert.equal(incomplete.continuationAvailable, false, "the newer copy is ready but incomplete");
+  const sessionsBefore = await (await f.request(`/api/projects/${target.id}/sessions`)).json() as { id: string }[];
+
+  f.setGraphAvailable(true);
+  const again = await importPackage();
+  assert.equal(again.alreadyImported, true, "the older complete copy is the dedupe target, not the newer incomplete one");
+  assert.deepEqual(again.importedSessionIds, complete.importedSessionIds);
+  assert.equal(again.continuationAvailable, true);
+  const sessionsAfter = await (await f.request(`/api/projects/${target.id}/sessions`)).json() as { id: string }[];
+  assert.equal(sessionsAfter.length, sessionsBefore.length, "no third copy was written");
+});
+
+test("an explicit session import still restores a copy and says the package is already in the project", async (context) => {
+  // The explicit target contract is older than the fix: it always restores into
+  // that empty session. #1626 only asks it to report the duplicate so the client
+  // can say that another copy was created on purpose.
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const bytes = Buffer.from(evidencePackage());
+  const first = await (await request(`/api/projects/${target.id}/research-package/import`, { method: "POST", body: bytes })).json() as { importedSessionIds: string[] };
+  const empty = await (await request(`/api/projects/${target.id}/sessions`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: "第二个导入目标" }) })).json() as { id: string };
+  const copy = await (await request(`/api/projects/${target.id}/research-package/import?sessionId=${empty.id}`, { method: "POST", body: bytes })).json() as { importedSessionIds: string[]; alreadyImported?: boolean; duplicateInProject?: boolean };
+  assert.equal(copy.alreadyImported, undefined, "an explicit session target is never deduplicated");
+  assert.equal(copy.duplicateInProject, true, "the client is told the package was already in the project");
+  assert.equal(copy.importedSessionIds[0], empty.id, "the copy is restored into the requested session");
+  assert.equal(copy.importedSessionIds.length, 2);
+  assert.notDeepEqual(copy.importedSessionIds, first.importedSessionIds);
+  const restored = await (await request(`/api/sessions/${empty.id}`)).json() as { title: string; messages: unknown[] };
+  assert.equal(restored.title, "原始研究");
+  assert.equal(restored.messages.length, 4, "the targeted copy really carries the restored records");
+});
+
 test("a package carrying an evolve result reports that the searches themselves were not carried", async (context) => {
   // #1019: the gate is evidence-based, so this is the only shape that may report
   // the loss — and the receipt must actually receive the line, not just the
@@ -819,7 +1142,8 @@ test("import restores provenance, task logs and graph routing through repeat exp
     assert.equal(records.sessions[0]?.runEvents[0]?.streams.length, 2);
     const next = await project();
     const receipt = await (await request(`/api/projects/${next.id}/research-package/import?sessionId=${next.firstSession.id}`, { method: "POST", body: exported })).json() as { omissions: string[] };
-    assert.ok(receipt.omissions.every((item) => item.includes("revision payloads") || item.includes("Notebook execution")), receipt.omissions.join("\n"));
+    assert.ok(receipt.omissions.every((item) => item.includes("revision payloads") || item.includes("Notebook execution")
+      || item === IDEA_RESEARCH_EXPORT_OMISSION), receipt.omissions.join("\n"));
     const restored = await inspect(next.firstSession.id);
     assert.notEqual(restored.artifactId, initial.artifactId);
     assert.notEqual(restored.executionId, initial.executionId);
@@ -950,8 +1274,10 @@ test("necessary export keeps current evidence dependencies, reports omissions an
   const readPackage = async (level: string, selection = "") => importResearchPackage(Buffer.from(await (await request(`${exportPath}?sessionId=${id}&level=${level}${selection}`)).arrayBuffer()));
   const complete = await readPackage("complete");
   const necessary = await readPackage("necessary");
-  const completeRecords = complete.records as typeof records;
-  const selected = necessary.records as typeof records;
+  // Both exports are schema 2: the trajectory details are package members, so they
+  // are put back before a case asks the records about them.
+  const completeRecords = rejoinTrajectoryMembers(complete.records, complete.trajectoryMembers) as typeof records;
+  const selected = rejoinTrajectoryMembers(necessary.records, necessary.trajectoryMembers) as typeof records;
   assert.equal(completeRecords.artifacts[0]!.versions.length, 4);
   assert.deepEqual(selected.artifacts[0]!.versions.map((version) => version.version), [2, 3, 4]);
   assert.equal(selected.sessions[0]!.validations.artifactReviews.length, 1);
@@ -1114,6 +1440,121 @@ test("an over-cap export is refused before it starts, and accepted once acknowle
   assert.equal((await beyond.json() as { code: string }).code, "RESEARCH_PACKAGE_TOO_LARGE");
 });
 
+test("an export whose records.json would exceed the importer's metadata bound is refused before it starts", async (context) => {
+  // #1539: the archive cap is not the only bound a package has to satisfy. A tiny
+  // archive can still carry a records.json the importer refuses to read whole, so the
+  // preflight has to refuse on the metadata size — with a message naming both ways
+  // under it, not a bare 413.
+  const { rawRequest, project } = await fixture(context);
+  const target = await project();
+  const sessionId = target.firstSession.id;
+  const base = `/api/projects/${target.id}/research-package`;
+  const sized = (recordsBytes: number) => ({
+    revision: "sized", estimatedBytes: 1024, estimateKind: "uncompressed" as const,
+    files: [], omissions: [], maxBytes: RESEARCH_PACKAGE_MAX_BYTES, archiveBytes: 1024, recordsBytes,
+  });
+  // One mock for the whole case: mocking the same method twice made restoration put
+  // the first mock back, which then leaked a 65 MiB preview into every later test.
+  let sizedRecordsBytes = RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1;
+  context.mock.method(ResearchExportPreviews.prototype, "get", async () => sized(sizedRecordsBytes));
+
+  const body = { level: "complete", sessionId, revision: "sized", includeFullTrajectory: true };
+  const responses = [
+    await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify(body) }),
+    await rawRequest(`${base}?level=complete&sessionId=${sessionId}&includeFullTrajectory=1`),
+  ];
+  for (const response of responses) {
+    assert.equal(response.status, 413);
+    const refused = await response.json() as { code: string; error: string };
+    assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
+    assert.match(refused.error, /64 MiB/u);
+    assert.match(refused.error, /full trajectory turned off/u);
+    assert.match(refused.error, /necessary export level/u);
+  }
+
+  // Control: exactly at the bound is allowed, so the refusal is the bound and not a
+  // blanket refusal of complete exports.
+  sizedRecordsBytes = RESEARCH_PACKAGE_MAX_METADATA_BYTES;
+  const accepted = await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify(body) });
+  assert.equal(accepted.status, 202);
+});
+
+test("a session over the metadata bound can still be branched, while its export still refuses", async (context) => {
+  // #1539, the half that is not the user's to see: the frozen snapshot a branch
+  // captures is internal, so the bound must not take branching away from a session
+  // that already exceeds it. The user-facing export of the same session keeps the
+  // refusal - both halves are asserted here, because "both still work" and "the
+  // export still refuses" are different claims.
+  const { request, rawRequest, project, restart, root } = await fixture(context);
+  const target = await project();
+  const sessionId = target.firstSession.id;
+  // One message past the bound, written where the store reads messages from, so the
+  // session really is over it instead of a number being mocked.
+  const over = RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1024;
+  await writeFile(resolve(root, "messages", `${sessionId}.json`), JSON.stringify([
+    { id: "over-prompt", role: "user", content: "超界会话的问题", createdAt: date },
+    { id: "over-answer", role: "assistant", content: "a".repeat(over), createdAt: date },
+  ]));
+  await restart();
+
+  const detail = await (await request(`/api/sessions/${sessionId}`)).json() as { messages: Array<{ id: string; role: string; content: string }> };
+  assert.ok(detail.messages.some((message) => message.content.length > RESEARCH_PACKAGE_MAX_METADATA_BYTES));
+
+  const started = await (await request(`/api/sessions/${sessionId}/conversation-branches`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ messageId: "over-answer", requestId: "over-bound-branch" }),
+  })).json() as ResearchContinuationOperation;
+  const completed = await settledContinuation(started, async () =>
+    await (await request(`/api/sessions/${sessionId}/research-continuations/${started.id}`)).json() as ResearchContinuationOperation);
+  assert.equal(completed.state, "ready", completed.error ?? "a branch of an over-bound session must be created");
+  assert.ok(completed.entrySessionId, "the branch session exists");
+  const branch = await (await request(`/api/sessions/${completed.entrySessionId}`)).json() as { researchSnapshot?: { state: string; continuationAvailable?: boolean }; messages: unknown[] };
+  assert.equal(branch.researchSnapshot?.state, "ready");
+  assert.equal(branch.researchSnapshot?.continuationAvailable, true, "the branch copy can itself be continued");
+
+  // The same session, exported by the user: still refused, still with the stable code.
+  for (const call of [
+    () => rawRequest(`/api/projects/${target.id}/research-package?sessionId=${sessionId}&level=complete&includeFullTrajectory=1`),
+    () => rawRequest(`/api/projects/${target.id}/research-package/exports`, { method: "POST",
+      body: JSON.stringify({ level: "complete", sessionId, revision: "sized", includeFullTrajectory: true }) }),
+  ]) {
+    const response = await call();
+    assert.equal(response.status, 413);
+    const refused = await response.json() as { code: string; error: string };
+    assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
+    assert.match(refused.error, /64 MiB/u);
+  }
+});
+
+test("a necessary export is never told to turn off a trajectory it never had", async (context) => {
+  // F8: the remedy follows the level, not a generic 413. `includeFullTrajectory` is
+  // only honoured for `complete`, so naming that control for a `necessary` export
+  // tells the user to undo a checkbox they never set.
+  const { rawRequest, project } = await fixture(context);
+  const target = await project();
+  const sessionId = target.firstSession.id;
+  const base = `/api/projects/${target.id}/research-package`;
+  context.mock.method(ResearchExportPreviews.prototype, "get", async () => ({
+    revision: "sized", estimatedBytes: 1024, estimateKind: "uncompressed" as const,
+    files: [], omissions: [], maxBytes: RESEARCH_PACKAGE_MAX_BYTES, archiveBytes: 1024,
+    recordsBytes: RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1,
+  }));
+
+  const responses = [
+    await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify({
+      level: "necessary", sessionId, revision: "sized", includeFullTrajectory: true,
+    }) }),
+    await rawRequest(`${base}?level=necessary&sessionId=${sessionId}&includeFullTrajectory=1`),
+  ];
+  for (const response of responses) {
+    assert.equal(response.status, 413);
+    const refused = await response.json() as { code: string; error: string };
+    assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
+    assert.doesNotMatch(refused.error, /full trajectory turned off/u, refused.error);
+    assert.match(refused.error, /narrower selection/u);
+  }
+});
+
 test("the streamed export is not refused when only the data volume is short", async (context) => {
   // The GET route writes the HTTP response, not a file under dataDir, so a full data
   // volume must not turn a download the client has room for into a 507 (#1216 review 1).
@@ -1222,6 +1663,11 @@ test("a package whose records name a version object it does not carry still impo
   })).json() as { omissions: string[] };
   assert.ok(receipt.omissions.includes(`version:agent-state:${absentDigest}:missing object`),
     `the missing version object is named in the receipt: ${JSON.stringify(receipt.omissions)}`);
+  // The importer's own spelling — a package silent about the object — is the same
+  // kind of loss, so it must degrade the copy too, not only be listed (#1532 review).
+  const degraded = receipt as unknown as { continuationDowngraded?: boolean; missingImmutableEvidence?: string[] };
+  assert.equal(degraded.continuationDowngraded, true, "a silent missing version object degrades the copy");
+  assert.deepEqual(degraded.missingImmutableEvidence, [`version:agent-state:${absentDigest}:missing object`]);
 });
 
 test("a version object the package already declared unreadable is not reported twice (#1520)", async (context) => {
@@ -1242,6 +1688,60 @@ test("a version object the package already declared unreadable is not reported t
   })).json() as { omissions: string[] };
   assert.equal(receipt.omissions.filter((item) => item.includes(absentDigest)).length, 1,
     `one line per version, not two: ${JSON.stringify(receipt.omissions)}`);
+});
+
+test("a package that declared a lost immutable payload imports continuable but degraded (#1532)", async (context) => {
+  // The exporter writes `version:<pool>:<digest>:unavailable source object` when it
+  // cannot read a version object, and the importer seeds its omissions from the
+  // package. The fatal predicate then matched that string, but the filter dropped
+  // everything the receipt already carried, so the copy read as whole and the
+  // continuation was offered on it (#1532). The loss is declared, so it still must
+  // not block the copy — it has to be stated instead.
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const absentDigest = `sha256:${"8d".repeat(32)}`;
+  const declared = `version:agent-state:${absentDigest}:unavailable source object`;
+  const bytes = createResearchPackage({
+    source: { projectId: "source-project", title: "declared degraded copy" },
+    records: {
+      sessions: [{ session: { id: "source-one", title: "声明了缺失版本" }, messages: [] }],
+      versionObjects: [{ pool: "agent-state", digest: absentDigest, size: 9, mediaType: "application/json" }],
+    },
+    omissions: [declared],
+  }).bytes;
+  const response = await request(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+    method: "POST", body: Buffer.from(bytes),
+  });
+  const text = await response.text();
+  assert.equal(response.status, 201, text);
+  const receipt = JSON.parse(text) as { continuationAvailable: boolean; continuationDowngraded: boolean;
+    missingImmutableEvidence: string[]; omissions: string[] };
+  assert.equal(receipt.continuationAvailable, true, "a declared loss still leaves a continuable copy");
+  assert.equal(receipt.continuationDowngraded, true, "the copy must not read as whole");
+  assert.deepEqual(receipt.missingImmutableEvidence, [declared], "the declared loss is named verbatim");
+  assert.ok(receipt.omissions.includes(declared), "the omission itself is still listed");
+  const detail = await (await request(`/api/sessions/${target.firstSession.id}`)).json() as {
+    researchSnapshot?: { continuationAvailable?: boolean; continuationDowngraded?: boolean; missingImmutableEvidence?: string[] } };
+  assert.equal(detail.researchSnapshot?.continuationAvailable, true);
+  assert.equal(detail.researchSnapshot?.continuationDowngraded, true, "the Session carries the same degradation");
+  assert.deepEqual(detail.researchSnapshot?.missingImmutableEvidence, [declared]);
+  // Degraded, not blocked: 继续研究 is still allowed on it.
+  const started = await request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: "degraded-copy-continued" }),
+  });
+  const startedText = await started.text();
+  assert.equal(started.status, 202, `${started.status} ${startedText}`);
+  const operation = JSON.parse(startedText) as { id: string; state: string };
+  const settled = await (async () => {
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const current = await (await request(`/api/sessions/${target.firstSession.id}/research-continuations/${operation.id}`))
+        .json() as { state: string; entrySessionId?: string };
+      if (current.state !== "copying") return current;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return { state: "copying" };
+  })();
+  assert.equal(settled.state, "ready", "the degraded copy is still a valid base for a continuation");
 });
 test("a custom selection estimates only the payload it keeps (#1347 review)", async (context) => {
   // The preview used to classify payload while it walked, before the selection dropped
@@ -1308,3 +1808,146 @@ test("the same content referenced twice is counted once in the download estimate
     `shared content: estimate ${preview.downloadBytes} vs download ${download.byteLength}`);
 });
 
+test("a tampered archive is refused, leaves the project untouched, and a corrected package still imports (P06)", async (context) => {
+  const { rawRequest, project } = await fixture(context, true);
+  const target = await project();
+  const path = `/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`;
+  const sessionsBefore = (await (await rawRequest(`/api/projects/${target.id}/sessions`)).json() as unknown[]).length;
+
+  const good = evidencePackage();
+  const tampered = Buffer.from(good);
+  tampered[tampered.length - 20] = (tampered[tampered.length - 20] ?? 0) ^ 0xff;
+  const refused = await rawRequest(path, { method: "POST", body: tampered });
+  assert.ok(refused.status >= 400 && refused.status < 500, `a tampered archive is refused, got ${refused.status}`);
+  assert.equal((await (await rawRequest(`/api/projects/${target.id}/sessions`)).json() as unknown[]).length, sessionsBefore,
+    "the refusal leaves the project's Sessions untouched");
+  assert.deepEqual(await (await rawRequest(`/api/projects/${target.id}/artifacts`)).json(), [],
+    "and leaves no Artifact behind");
+
+  const accepted = await rawRequest(path, { method: "POST", body: good });
+  assert.equal(accepted.status, 201, "the corrected package imports once the destination is valid again");
+});
+
+test("a selection that references one payload twice imports it once and invents no trajectory (P02)", async (context) => {
+  // The "no trajectory" row: this session carries messages and files but no
+  // trajectory, and one payload is referenced by two workspace rows. The receipt
+  // has to count the payload once, declare nothing lost, and the restored session
+  // must not grow a trajectory it never had.
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const payload = Buffer.from("value\n1\n");
+  const digest = sha256(payload);
+  const bytes = createResearchPackage({
+    source: { projectId: "source-project", title: "duplicate content" },
+    records: { sessions: [{ session: { id: "source-one", title: "重复内容" },
+      messages: [{ id: "m1", role: "user", content: "你好" }],
+      workspace: [{ path: "a.csv", objectPath: digest, size: payload.length },
+        { path: "b.csv", objectPath: digest, size: payload.length }] }] },
+    objects: [{ path: `objects/${digest}`, bytes: payload }],
+  }).bytes;
+  const response = await request(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+    method: "POST", body: Buffer.from(bytes),
+  });
+  assert.equal(response.status, 201);
+  const receipt = await response.json() as { importedObjectCount: number; omissions: string[] };
+  assert.equal(receipt.importedObjectCount, 1, "one payload is one content object");
+  // The one documented omission this package legitimately carries is the absent
+  // scientific-memory snapshot; none of the rows own evidence may be reported lost.
+  assert.deepEqual(receipt.omissions.filter((item) => !/scientific memory/u.test(item)), [],
+    `nothing was lost, so nothing may be reported lost: ${JSON.stringify(receipt.omissions)}`);
+  const detail = await (await request(`/api/sessions/${target.firstSession.id}`)).json() as { messages: unknown[]; trajectory?: unknown };
+  assert.equal(detail.messages.length, 1, "the message came across");
+  assert.equal(detail.trajectory, undefined, "no trajectory was invented");
+  // Both rows have to survive the import. Counting the single object alone would still
+  // pass if the importer kept only `a.csv` or dropped the second reference to the same
+  // hash, so read the restored workspace and name both paths.
+  const files = await (await request(`/api/sessions/${target.firstSession.id}/files`)).json() as Array<{ path: string }>;
+  assert.deepEqual(files.map((file) => file.path).sort(), ["a.csv", "b.csv"],
+    `both references to the one payload are restored: ${JSON.stringify(files.map((file) => file.path))}`);
+});
+
+test("a declared omission imports as documented, while an undeclared corrupt object is refused and imports after a fix (P05)", async (context) => {
+  // P05: the two halves of the object contract on the import side.
+  //  - A package that says an object is not carried imports, and the receipt repeats
+  //    the declaration instead of inventing the file. The declaration is the exact
+  //    string the exporter writes when the CAS object is gone
+  //    (`cas:<address>:unavailable source object`, research-snapshots.ts), not a
+  //    free-form sentence only this test produces.
+  //  - A row that still names the absent object is refused by name: the declaration
+  //    does not launder a missing payload.
+  //  - A package that carries bytes which do not hash to their address is refused
+  //    without touching the destination, and the corrected package then imports.
+  // Each step imports into its own target: a successful import locks the receiving
+  // session as an evidence snapshot, so reusing it would answer SESSION_EVIDENCE_LOCKED.
+  const { rawRequest, request, project } = await fixture(context);
+  const fresh = async () => {
+    const target = await project();
+    return { id: target.id, sessionId: target.firstSession.id,
+      path: `/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}` };
+  };
+  const payload = Buffer.from("value\n1\n");
+  const digest = sha256(payload);
+  const declared = `cas:${digest}:unavailable source object`;
+  const session = (workspace: unknown[], suffix: string) => ({
+    sessions: [{
+      messages: [{ content: "你好", id: "m1", role: "user" }],
+      session: { id: `source-p05-${suffix}`, title: "对象缺失" },
+      ...(workspace.length ? { workspace } : {}),
+    }],
+  });
+  const build = (records: unknown, objects: Array<{ bytes: Buffer; path: string }>, omissions: string[]) => createResearchPackage({
+    source: { projectId: "source-project", title: "P05" }, records, objects, omissions,
+  }).bytes;
+  const row = [{ objectPath: digest, path: "a.csv", size: payload.length }];
+
+  // 1) The documented degraded state: the row is gone from the records and the
+  // package declares why, so the import completes and the receipt says so.
+  const first = await fresh();
+  const degraded = await rawRequest(first.path, { method: "POST", body: Buffer.from(build(session([], "omitted"), [], [declared])) });
+  const degradedText = await degraded.clone().text();
+  assert.equal(degraded.status, 201, `a declared omission still imports: ${degradedText}`);
+  const receipt = JSON.parse(degradedText) as { importedSessionIds: string[]; omissions: string[];
+    continuationDowngraded: boolean; missingImmutableEvidence: string[] };
+  assert.ok(receipt.omissions.includes(declared), `the receipt repeats the declaration: ${JSON.stringify(receipt.omissions)}`);
+  // The exporter's own spelling also has to be read as a lost immutable payload: the
+  // copy stays continuable, but it must not read as whole.
+  assert.deepEqual(receipt.missingImmutableEvidence, [declared], "the exported declaration is named as immutable evidence lost");
+  assert.equal(receipt.continuationDowngraded, true, "and the copy is downgraded, not silently whole");
+  const detail = await (await request(`/api/sessions/${receipt.importedSessionIds[0]}`)).json() as { messages: unknown[] };
+  assert.equal(detail.messages.length, 1, "the rest of the session came across");
+
+  // 2) A row that still names the object is refused by name, even with the
+  // declaration present.
+  const second = await fresh();
+  const before = (await (await rawRequest(`/api/projects/${second.id}/sessions`)).json() as unknown[]).length;
+  const named = await rawRequest(second.path, { method: "POST", body: Buffer.from(build(session(row, "named"), [], [declared])) });
+  const namedText = await named.clone().text();
+  assert.equal(named.status, 400, `a row naming an absent object is refused: ${namedText}`);
+  assert.match(namedText, /Missing workspace object: a\.csv/u);
+  assert.equal((await (await rawRequest(`/api/projects/${second.id}/sessions`)).json() as unknown[]).length, before,
+    "and the refusal creates no Session in the destination");
+
+  // 3) Undeclared corruption: the object is carried but does not hash to its address.
+  const third = await fresh();
+  // The exporter refuses to name an object with the wrong address, so the corrupt
+  // package is made by flipping a byte inside the object it already carries: the
+  // tar entry keeps its name and the archive stays valid, only the payload changes.
+  const good = build(session(row, "corrupt"), [{ bytes: payload, path: `objects/${digest}` }], []);
+  const unpacked = gunzipSync(Buffer.from(good));
+  const at = unpacked.indexOf(payload);
+  assert.ok(at > 0, "the object payload is in the archive");
+  unpacked[at] = (unpacked[at] ?? 0) ^ 0x01;
+  const corrupt = gzipSync(unpacked);
+  const refused = await rawRequest(third.path, { method: "POST", body: Buffer.from(corrupt) });
+  const refusedText = await refused.clone().text();
+  assert.equal(refused.status, 400, `a corrupt object is refused: ${refusedText}`);
+  assert.equal((JSON.parse(refusedText) as { code: string }).code, "RESEARCH_PACKAGE_INVALID");
+  assert.deepEqual(await (await rawRequest(`/api/projects/${third.id}/artifacts`)).json(), [],
+    "the refusal leaves no Artifact behind");
+
+  // 4) The corrected package imports into the same destination, so the refusal was
+  // about the bytes and not the target.
+  const fixed = await rawRequest(third.path, { method: "POST", body: Buffer.from(build(session(row, "fixed"),
+    [{ bytes: payload, path: `objects/${digest}` }], [])) });
+  assert.equal(fixed.status, 201, await fixed.clone().text());
+});

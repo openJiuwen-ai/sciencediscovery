@@ -249,6 +249,17 @@ export interface StreamOptions {
    * whole stream is the point: not one per frame.
    */
   onSkippedFrames?: (count: number) => void;
+  /**
+   * Follow only this run's state transitions, not its execution history.
+   *
+   * The sidebar's background watcher needs to know when a run starts, parks or
+   * ends; replaying a long turn's every token and tool frame over the wire just
+   * to find its terminal status would make an idle column pay for work that is
+   * not on screen. The existing events route gets one query flag, not a new
+   * channel: the server sends the current status of an already-finished run and
+   * otherwise forwards only `run.status` / `run.queued` frames.
+   */
+  statusOnly?: boolean;
 }
 
 async function pump(
@@ -340,7 +351,8 @@ export async function subscribeRunEvents(
   options?: StreamOptions,
 ): Promise<void> {
   const response = await client.fetchStream(
-    `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/events?after=${after}`,
+    `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/events?after=${after}`
+    + (options?.statusOnly ? "&statusOnly=1" : ""),
     {
       headers: { accept: "text/event-stream" },
       ...(signal ? { signal } : {}),

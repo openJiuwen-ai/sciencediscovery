@@ -101,3 +101,27 @@ test("domain contributors expose bounded structured runtime observations as data
     assert.match(String(message.content), /authority="data_only"/u);
   }
 });
+
+test("a successful declare_claims_batch call is recorded on the memory channel; a failed one is not", async () => {
+  const store = new DurableContextStore();
+  store.observe(call("declare_claims_batch", { claims: [{ content: "claim-0" }, { content: "claim-1" }] }), {
+    content: JSON.stringify({
+      results: [
+        { index: 0, status: "ok", claimId: "claim-0-id", chipMap: { evidence1: { id: "ev-1", kind: "evidence", label: "evidence1" } } },
+        { index: 1, status: "error", code: "evidence_not_found", message: "ev X not found" },
+      ],
+      succeeded: 1,
+      failed: 1,
+    }),
+    isError: false,
+  }, 1);
+  store.observe(call("declare_claims_batch", { claims: [{ content: "claim-2" }] }), {
+    content: JSON.stringify({ succeeded: 0, failed: 1, results: [{ index: 0, status: "error", code: "internal_error", message: "down" }] }),
+    isError: true,
+  }, 2);
+  const snapshot = store.snapshot();
+  assert.equal(snapshot.memory.length, 1, "only the non-error batch call is kept on the memory channel");
+  assert.equal(snapshot.memory[0]?.toolName, "declare_claims_batch");
+  assert.equal(snapshot.memory[0]?.callId, "call-declare_claims_batch");
+  assert.match(JSON.stringify(snapshot.memory[0]?.result), /claim-0-id/);
+});

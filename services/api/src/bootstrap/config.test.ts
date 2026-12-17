@@ -36,3 +36,77 @@ test("the API serves the desktop front end unless SCIENCE_AGENT_WEB_DIR says oth
     resolve(repositoryRoot, "apps/web/dist"),
   );
 });
+
+test("the packaged build identity is read from SD_BUILD_* and omitted when empty", async context => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "api-build-identity-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+
+  // Nothing injected: a server/browser-only dev stack has no payload identity,
+  // and an empty variable is the same as an absent one (never an empty row).
+  assert.equal(
+    loadServerConfig({
+      SCIENCE_AGENT_DATA_DIR: dataDir,
+      SD_BUILD_APP_VERSION: "",
+      SD_BUILD_COMMIT: "   ",
+      SD_BUILD_AT: "",
+    }).build,
+    undefined,
+  );
+
+  // The shell's packagedEnv() forwards all three; the API adds its own
+  // platform so `/health` can answer the full About row set.
+  assert.deepEqual(
+    loadServerConfig({
+      SCIENCE_AGENT_DATA_DIR: dataDir,
+      SD_BUILD_APP_VERSION: "0.4.0",
+      SD_BUILD_COMMIT: "44d09cd6a1f69f3f0a5c0f70f0a3e6b5c2d1e0f9",
+      SD_BUILD_AT: "2026-11-30T18:26:01.000Z",
+    }).build,
+    {
+      appVersion: "0.4.0",
+      repoCommit: "44d09cd6a1f69f3f0a5c0f70f0a3e6b5c2d1e0f9",
+      builtAt: "2026-11-30T18:26:01.000Z",
+      platform: process.platform,
+    },
+  );
+
+  // A field the payload did not record is absent, not blank.
+  assert.deepEqual(
+    loadServerConfig({
+      SCIENCE_AGENT_DATA_DIR: dataDir,
+      SD_BUILD_COMMIT: "44d09cd6a1f69f3f0a5c0f70f0a3e6b5c2d1e0f9",
+    }).build,
+    { repoCommit: "44d09cd6a1f69f3f0a5c0f70f0a3e6b5c2d1e0f9", platform: process.platform },
+  );
+});
+
+test("the runner URL follows SCIENCE_AGENT_RUNNER_URL, tolerates trailing slashes and falls back to the default", async context => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "api-runner-url-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const base = { SCIENCE_AGENT_DATA_DIR: dataDir };
+
+  // PR #1816's consumer half: the shell passes the epoch-shifted runner URL
+  // through this env var. Without the trim + fallback contract the API keeps
+  // pointing at the epoch-0 default (:4311) after a port shift and every
+  // runner call reports RUNNER_UNAVAILABLE while the runner is healthy.
+  assert.equal(
+    loadServerConfig({ ...base, SCIENCE_AGENT_RUNNER_URL: "http://127.0.0.1:4312" }).runnerUrl,
+    "http://127.0.0.1:4312",
+  );
+  assert.equal(
+    loadServerConfig({ ...base, SCIENCE_AGENT_RUNNER_URL: "http://192.168.1.10:4321/" }).runnerUrl,
+    "http://192.168.1.10:4321",
+  );
+  assert.equal(
+    loadServerConfig({ ...base, SCIENCE_AGENT_RUNNER_URL: "  http://0.0.0.0:4315  " }).runnerUrl,
+    "http://0.0.0.0:4315",
+  );
+  assert.equal(
+    loadServerConfig({ ...base, SCIENCE_AGENT_RUNNER_URL: "" }).runnerUrl,
+    "http://127.0.0.1:4311",
+  );
+  assert.equal(
+    loadServerConfig(base).runnerUrl,
+    "http://127.0.0.1:4311",
+  );
+});

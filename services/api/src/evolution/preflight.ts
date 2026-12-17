@@ -233,10 +233,12 @@ export async function preflight(input: PreflightInput): Promise<PreflightIssue[]
   for (const criterion of input.goal.scorecard.criteria) {
     const measure = criterion.measure;
     if (measure.kind !== "dataset_metric" && measure.kind !== "custom_script" && measure.kind !== "llm_judge") continue;
-    if (measure.split.gateShards >= MIN_GATE_SHARDS) continue;
+    // Judge shards repeat one paid reading; dataset/script shards cover cases.
+    const minimum = measure.kind === "llm_judge" ? 4 : MIN_GATE_SHARDS;
+    if (measure.split.gateShards >= minimum) continue;
     issues.push({
       code: "gate_shards_too_few",
-      fix: `raise the gate shard count above ${MIN_GATE_SHARDS}`,
+      fix: `use at least ${minimum} gate shards`,
       message: `criterion "${criterion.name}" has only ${measure.split.gateShards} gate shards; `
         + "the acceptance gate reads exactly those, and too few cannot tell an improvement "
         + "from noise",

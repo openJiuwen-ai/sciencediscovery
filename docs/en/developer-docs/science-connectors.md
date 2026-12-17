@@ -51,9 +51,10 @@ Literature: PubMed, arXiv, Europe PMC, bioRxiv, medRxiv. Databases: UniProt, PDB
 
 `llm-wiki` reads an LLM Wiki knowledge base of any domain through the bundled stdio MCP bridge.
 Its source kind is `knowledge-base`, with no preset discipline, page categories, or domain labels; the service must conform to the HTTP interface below.
-Enablement has two layers: `mcpServers.llm-wiki.enabled` in `extensions_config.json` (default `true`, like other built-in MCPs) only controls whether the bridge process is spawned — set it to `false` to avoid spawning it at all; the session data-source switch is off by default (`enabledByDefault: false`), and the Agent can call the tools only after **LLM Wiki** is enabled in the session.
-Set `SCIENCE_AGENT_LLM_WIKI_URL` in the API process environment (default `http://127.0.0.1:8100`, origin only, without `/api/v1`); if the service requires Bearer authentication, also set `SCIENCE_AGENT_LLM_WIKI_TOKEN`.
+Enablement has two layers: `mcpServers.llm-wiki.enabled` in `extensions_config.json` (default `true`, like other built-in MCPs) allows the bridge process to start when a URL is configured; without a URL it is not spawned. The session data-source switch is off by default (`enabledByDefault: false`), and the Agent can call the tools only after **LLM Wiki** is enabled in the session.
+Enter the Wiki HTTP origin (for example `http://127.0.0.1:8100`, without `/api/v1`) and optional Bearer token in System settings → MCP → Built-in. Saving checks the search endpoint. Without a URL the source is marked misconfigured and its tools are unavailable. Alternatively, set `SCIENCE_AGENT_LLM_WIKI_URL` and `SCIENCE_AGENT_LLM_WIKI_TOKEN` in the API environment; settings saved in the UI take precedence.
 The URL variable is used by both Node citation generation and Python HTTP requests, so keep the `$SCIENCE_AGENT_LLM_WIKI_URL` mapping in the config file. The service address must be reachable from the machine hosting the API/bridge process; `127.0.0.1` inside a container points at the container itself.
+Docker Compose forwards both variables. The Wiki origin must be reachable from inside the container.
 
 Three read-only tools:
 

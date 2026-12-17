@@ -12,13 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE } from "@sciencediscovery/research-package";
+
 /** Stable codes a client can branch on when the uploaded file is not a package
  *  it can import. They are the answer for caller input, so a client may show
  *  the message as it is instead of an internal-error string (#1540). */
 export const RESEARCH_PACKAGE_INVALID_CODE = "RESEARCH_PACKAGE_INVALID";
 export const RESEARCH_PACKAGE_TRUNCATED_CODE = "RESEARCH_PACKAGE_TRUNCATED";
-/** The archive itself is within its cap, but one entry inside it is not. */
-export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE = "RESEARCH_PACKAGE_TOO_LARGE";
+/** One condition, one code: "over the metadata bound" is not "over the archive cap",
+ *  and the two have different remedies. The value is the package's own, re-exported
+ *  rather than spelled again, so the refusal and the writers cannot drift apart. */
+export { RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE };
+/** A package from a build newer than this one. The package's own code is
+ *  re-exported so the importer and the HTTP answer cannot drift apart. */
+export { RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE };
 
 export interface ResearchPackageRefusal {
   status: 400 | 413;
@@ -70,6 +77,16 @@ const METADATA_TOO_LARGE_REFUSAL: ResearchPackageRefusal = {
   message: "This file is not a valid research package: one of its metadata entries is over the size limit.",
 };
 
+/** The package declares a schema this build does not know. Its own stable code
+ *  is the contract the issue names; without this branch `PARSER_REFUSAL` would
+ *  fold it into `RESEARCH_PACKAGE_INVALID`, where a client cannot tell "written
+ *  by a newer build" from "corrupt file" (#1539 review). */
+const SCHEMA_UNSUPPORTED_REFUSAL: ResearchPackageRefusal = {
+  status: 400,
+  code: RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE,
+  message: "This research package was written by a newer version of the app, and this build does not know its schema.",
+};
+
 /** What to answer for `error` when it came from parsing an uploaded package, or
  *  `undefined` when it is not the caller's file (a filesystem failure, our own
  *  fault) and the caller keeps the existing classification.
@@ -88,7 +105,15 @@ export function researchPackageRefusal(error: unknown, path: string): ResearchPa
   if (/\bincorrect header check\b|\bnot in gzip format\b/iu.test(error.message)) return NOT_AN_ARCHIVE_REFUSAL;
   if (code === "Z_DATA_ERROR" || code === "Z_NEED_DICT"
     || /\binvalid bit length repeat\b|\bincorrect data check\b/iu.test(error.message)) return CORRUPT_REFUSAL;
+  // The parser's own sentence, kept as a fallback rather than the primary branch: a
+  // client that stays on the code never needs it, and the code is re-exported from the
+  // package so the two cannot drift. Losing it would leave a caller that dropped the
+  // code with a 500 for a file the user picked.
   if (/\bmetadata entry is too large\b/iu.test(error.message)) return METADATA_TOO_LARGE_REFUSAL;
+  // Keyed on the package's own code, with the sentence as the fallback for a
+  // wrapper that dropped it; both name the same condition and the same code.
+  if (code === RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE
+    || /^Unsupported research package schema version: \d+$/u.test(error.message)) return SCHEMA_UNSUPPORTED_REFUSAL;
   if (PARSER_REFUSAL.test(error.message)) {
     return {
       status: 400,

@@ -47,6 +47,7 @@ import type {
   CustomMcpServerInput,
   EnvironmentPackageSourceId,
   EnvironmentSourceSettings,
+  ExternalEnvironmentValidationResult,
   GitSkillRepositoryInspection,
   IdeaTreeSettingsDetails,
   ImportSkillFromGitRequest,
@@ -778,11 +779,33 @@ export function runnerEnvironmentApi(client: ApiClient, runnerId: string) {
     create: (body: CreateEnvironmentRequest) => client.request<Environment>(`${root}/environments`, {
       method: "POST", body: JSON.stringify(body),
     }),
+    validateExternal: (interpreterPath: string) => client.request<ExternalEnvironmentValidationResult>(
+      `${root}/environments/validate-external`,
+      { method: "POST", body: JSON.stringify({ interpreterPath }) },
+    ),
+    setAuthorization: (id: string, authorized: boolean) => client.request<Environment>(
+      `${root}/environments/${encodeURIComponent(id)}/authorization`,
+      { method: "PUT", body: JSON.stringify({ authorized }) },
+    ),
     install: (id: string, body: InstallEnvironmentRequest) => client.request<EnvironmentInstallStatus>(`${root}/environments/${encodeURIComponent(id)}/install`, {
       method: "POST", body: JSON.stringify(body),
     }),
     remove: (id: string) => client.request(`${root}/environments/${encodeURIComponent(id)}`, { method: "DELETE" }),
   };
+}
+
+export function getDefaultExternalEnvironment(client: ApiClient): Promise<{ environmentId: string | null }> {
+  return client.request("/api/environments/default");
+}
+
+export function setDefaultExternalEnvironment(
+  client: ApiClient,
+  environmentId: string | null,
+): Promise<{ environmentId: string | null }> {
+  return client.request("/api/environments/default", {
+    body: JSON.stringify({ environmentId }),
+    method: "PUT",
+  });
 }
 
 export function updateProxySettings(client: ApiClient, body: UpdateProxySettingsRequest): Promise<ProxySettingsDetails> {

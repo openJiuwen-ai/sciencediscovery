@@ -1,6 +1,6 @@
 ---
 name: skill-creator
-description: Create a reviewable reusable Agent Skill draft from a user's explicit natural-language description. Use when the user asks the Agent to create, build, or revise a Skill; do not use merely because a workflow seems reusable.
+description: Draft or revise reviewable reusable Agent Skills only when the user explicitly requests it; do not trigger merely because a workflow seems reusable. Drafts require user confirmation before activation.
 metadata:
   version: 1.3.0
 ---

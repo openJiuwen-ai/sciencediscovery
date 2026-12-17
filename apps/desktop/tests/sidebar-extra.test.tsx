@@ -28,6 +28,7 @@ import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { Sidebar, stamp } from "../src/views/Sidebar.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+import { sidebarResize } from "./support/sidebar-resize.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -55,6 +56,7 @@ function render(over: Partial<Parameters<typeof Sidebar>[0]> = {}): string {
       actions={actions}
       projects={[]}
       recent={[]}
+      resize={sidebarResize()}
       sessionsByProject={{}}
       {...over}
     />,
@@ -103,7 +105,7 @@ async function mount(over: Partial<Parameters<typeof Sidebar>[0]> = {}): Promise
   try {
     await act(async () => {
       view = create(
-        <Sidebar actions={actions} projects={[]} recent={[]} sessionsByProject={{}} {...over} />,
+        <Sidebar actions={actions} projects={[]} recent={[]} resize={sidebarResize()} sessionsByProject={{}} {...over} />,
       );
     });
   } finally {
@@ -345,12 +347,113 @@ describe("the fold's count", () => {
   });
 });
 
+/**
+ * Issue #2296: unfolding a Project shows the page a Project starts with.
+ * Asking one list to show past its page is a one-off look, not a property of
+ * the Project, so the fold gesture puts that look away too.
+ */
+describe("the fold's reset when a Project is unfolded", () => {
+  it("returns an expanded Project to its first page after fold and unfold", async () => {
+    const view = await mount({
+      projects: [project("p1", "示例项目")],
+      sessionsByProject: { p1: recentSessions(8, 100) },
+    });
+
+    // A freshly opened Project: the first page, the page rule, and the count
+    // of the two rows behind it.
+    assert.equal(rowTitles(view).length, 6);
+    assert.equal(moreButtons(view)[0]?.props.children, "显示更早的 2 个会话");
+    assert.equal(view.root.findAllByProps({ className: "side-project-rule" }).length, 1);
+
+    await act(async () => { (moreButtons(view)[0]!.props.onClick as () => void)(); });
+    assert.equal(rowTitles(view).length, 8);
+    assert.equal(moreButtons(view).length, 0);
+    assert.equal(view.root.findAllByProps({ className: "side-project-rule" }).length, 0);
+
+    const toggle = () => view.root.findAllByProps({ className: "side-project-toggle" })[0]!;
+    await act(async () => { (toggle().props.onClick as () => void)(); });
+    assert.equal(rowTitles(view).length, 0, "the folded Project still lists its Sessions");
+
+    await act(async () => { (toggle().props.onClick as () => void)(); });
+    // Back to the page a Project starts with, not the fully unfolded list.
+    assert.equal(rowTitles(view).length, 6);
+    assert.equal(moreButtons(view)[0]?.props.children, "显示更早的 2 个会话");
+    assert.equal(view.root.findAllByProps({ className: "side-project-rule" }).length, 1);
+    assert.equal(
+      view.root.findAllByProps({ className: "side-project-rule" })[0]?.props.children,
+      TEXT.sidebar.pageRule(6),
+    );
+  });
+
+  it("re-pages only the Project that was folded and leaves the others alone", async () => {
+    const view = await mount({
+      projects: [project("p1", "示例项目"), project("p2", "文献项目")],
+      recent: recentSessions(8),
+      sessionsByProject: { p1: recentSessions(8, 100), p2: recentSessions(8, 200) },
+    });
+
+    // Both Projects are unfolded; 会话 is not. Each press removes that list's
+    // control, so the first remaining control is the next Project's.
+    await act(async () => { (moreButtons(view)[0]!.props.onClick as () => void)(); });
+    await act(async () => { (moreButtons(view)[0]!.props.onClick as () => void)(); });
+    assert.equal(rowTitles(view).length, 22);
+    assert.equal(moreButtons(view).length, 1, "会话 still holds its first page");
+
+    // Only p2 makes the round trip.
+    const p2Toggle = () => view.root.findAllByProps({ className: "side-project-toggle" })[1]!;
+    await act(async () => { (p2Toggle().props.onClick as () => void)(); });
+    await act(async () => { (p2Toggle().props.onClick as () => void)(); });
+
+    const titles = rowTitles(view);
+    // p1 keeps the eight rows it was unfolded to; p2 is back on six; 会话 was
+    // never touched by the gesture.
+    assert.equal(titles.filter((title) => title.startsWith("会话10")).length, 8);
+    assert.equal(titles.filter((title) => /^会话2\d\d$/.test(title)).length, 6);
+    assert.equal(titles.filter((title) => /^会话\d$/.test(title)).length, 6);
+    assert.equal(titles.length, 20);
+    assert.equal(moreButtons(view).length, 2);
+    assert.deepEqual(
+      moreButtons(view).map((button) => button.props.children),
+      ["显示更早的 2 个会话", "显示更早的 2 个会话"],
+    );
+  });
+
+  it("keeps the open Session past the first page after the round trip", async () => {
+    const sessions = recentSessions(10, 100);
+    // The oldest row sorts last, so it is the one a first page holds back.
+    const oldest = sessions[0]!;
+    const view = await mount({
+      activeSessionId: oldest.id,
+      projects: [project("p1", "示例项目")],
+      sessionsByProject: { p1: sessions },
+    });
+
+    assert.equal(rowTitles(view).length, 7);
+    assert.ok(rowTitles(view).includes(oldest.title), "the open Session is behind the fold");
+    assert.equal(moreButtons(view)[0]?.props.children, "显示更早的 3 个会话");
+
+    await act(async () => { (moreButtons(view)[0]!.props.onClick as () => void)(); });
+    assert.equal(rowTitles(view).length, 10);
+
+    const toggle = () => view.root.findAllByProps({ className: "side-project-toggle" })[0]!;
+    await act(async () => { (toggle().props.onClick as () => void)(); });
+    await act(async () => { (toggle().props.onClick as () => void)(); });
+
+    const titles = rowTitles(view);
+    // foldPage's rule still applies after the reset: the first page plus the
+    // Session the reader is looking at, even when it sits past that page.
+    assert.equal(titles.length, 7);
+    assert.ok(titles.includes(oldest.title), "the open Session is behind the fold after the round trip");
+    assert.equal(moreButtons(view)[0]?.props.children, "显示更早的 3 个会话");
+  });
+});
+
 describe("the running Session", () => {
   it("spins on its own row rather than in a section of its own", () => {
     const markup = render({
       activeSessionId: "s1",
       recent: [session("s1", "正在分析晶体结构")],
-      running: true,
+      sessionRuns: { s1: { id: "r1", status: "running" } },
     });
 
     assert.ok(markup.includes("side-spinner"));
@@ -414,5 +517,38 @@ describe("the session actions' group", () => {
   it("stacks them with a 2px gap instead of a row", () => {
     const css = readFileSync(new URL("../src/styles/research-package.css", import.meta.url), "utf8");
     assert.match(css, /\.side-new-split \{[^}]*display:flex;[^}]*flex-direction:column;[^}]*gap:2px;/);
+  });
+});
+
+describe("the 项目 heading's add control", () => {
+  it("is the shared 16px / 1.8 stroke plus, not a text glyph", async () => {
+    const view = await mount({ projects: [project("p1", "默认项目")], sessionsByProject: { p1: [] } });
+    const add = view.root.findByProps({ "aria-label": TEXT.sidebar.newProject });
+
+    // The same control the New Task button and a Project row's `+` draw: a
+    // stroked 16px icon. A `+` left in the font is sized by the type and paints
+    // a smaller mark than those two, which is what the report saw (#2213).
+    assert.equal(add.props.className, "side-mini-button is-add");
+    const children = add.props.children as unknown;
+    const glyph = (Array.isArray(children) ? children.find((child) => child?.type === "svg") : children) as
+      | { props: Record<string, unknown>; type: string }
+      | undefined;
+    assert.equal(glyph?.type, "svg");
+    assert.equal(String(glyph?.props.width), "16");
+    assert.equal(String(glyph?.props.height), "16");
+    assert.equal(String(glyph?.props.strokeWidth), "1.8");
+    assert.equal(glyph?.props.viewBox, "0 0 24 24");
+    const paths = glyph?.props.children as { props: { d: string } } | undefined;
+    assert.equal(paths?.props.d, "M12 5v14M5 12h14");
+  });
+
+  it("still opens 新建项目 when pressed", async () => {
+    const view = await mount({ projects: [], sessionsByProject: {} });
+    const add = view.root.findByProps({ "aria-label": TEXT.sidebar.newProject });
+    await act(async () => {
+      add.props.onClick();
+    });
+    const dialogs = view.root.findAll((node) => node.props.role === "dialog");
+    assert.equal(dialogs.length, 1, "the new-project prompt opened");
   });
 });

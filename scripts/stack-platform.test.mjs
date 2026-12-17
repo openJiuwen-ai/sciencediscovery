@@ -15,11 +15,12 @@ import { createTest } from "../test/support/tagged/compat.mjs";
 
 import {
   absoluteFromRepository, findHostPython, isWindows, loadDotEnv,
-  portAvailability, probeTcp, spawnService, venvEntry, venvPython, waitHealthy,
+  occupantFromTasklist, portAvailability, probeTcp, spawnService,
+  venvEntry, venvPython, waitHealthy, listeningPidFromNetstat,
 } from "./lib/stack-platform.mjs";
 import { applyConfig } from "./jiuwenswarm.mjs";
 
-const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 
 test("absoluteFromRepository recognises posix, drive-letter and UNC absolutes", () => {
   const root = isWindows ? "C:\\repo" : "/repo";
@@ -212,4 +213,42 @@ test("applyConfig reports a missing instance config", async () => {
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("listeningPidFromNetstat finds the LISTENING row for the port and ignores near-matches", () => {
+  // The conflict message's occupant name rides on this parse; a drift here
+  // degrades it to "another process" silently. Windows-only at runtime,
+  // pure parsing here so every host covers the shape.
+  const netstat = [
+    "  Proto  Local Address          Foreign Address        State           PID",
+    "  TCP    127.0.0.1:17674        0.0.0.0:0              LISTENING       12345",
+    "  TCP    127.0.0.1:4310         0.0.0.0:0              ESTABLISHED     999",
+    "  TCP    127.0.0.1:43102        0.0.0.0:0              LISTENING       777",
+    "  UDP    127.0.0.1:17674        *:*                    0               444",
+  ].join("\r\n");
+  // 43102 must not match 4310 (endsWith anchor), ESTABLISHED and UDP rows
+  // must not match either.
+  assert.equal(listeningPidFromNetstat(netstat, 4310), null);
+  assert.equal(listeningPidFromNetstat(netstat, 43102), "777");
+  assert.equal(listeningPidFromNetstat(netstat, 17674), "12345");
+  assert.equal(listeningPidFromNetstat("", 4310), null);
+  assert.equal(listeningPidFromNetstat(netstat, 4311), null);
+});
+
+test("listeningPidFromNetstat rejects junk PIDs", () => {
+  const netstat = [
+    "  TCP    127.0.0.1:4310         0.0.0.0:0              LISTENING       0",
+    "  TCP    127.0.0.1:4311         0.0.0.0:0              LISTENING       abc",
+  ].join("\r\n");
+  assert.equal(listeningPidFromNetstat(netstat, 4310), null);
+  assert.equal(listeningPidFromNetstat(netstat, 4311), null);
+});
+
+test("occupantFromTasklist names the process or falls back to the bare PID", () => {
+  assert.equal(occupantFromTasklist('"python.exe","12345","Console","1","12,345 K"\r\n', "12345"), "python.exe (PID 12345)");
+  // tasklist answers "INFO: No tasks..." when the process died between the
+  // two calls — the label must degrade to the PID, never to a blank.
+  assert.equal(occupantFromTasklist("INFO: No tasks are running which match the specified criteria.\r\n", "12345"), "PID 12345");
+  assert.equal(occupantFromTasklist("", "12345"), "PID 12345");
+  assert.equal(occupantFromTasklist(null, "12345"), "PID 12345");
 });

@@ -23,11 +23,13 @@ import {
   MAX_ATTACHMENTS,
   attachmentKind,
   attachmentType,
+  clipboardImageFiles,
   failUpload,
   formatFileSize,
   mergeUpload,
   takeWithinLimit,
   type Attachment,
+  type ClipboardImageItem,
 } from "../src/app/attachments.js";
 import { AttachmentTray } from "../src/views/AttachmentTray.js";
 
@@ -93,6 +95,47 @@ test("a selection keeps its order and reports what did not fit", () => {
   // A full tray takes nothing rather than throwing.
   assert.deepEqual(takeWithinLimit(["a"], 0), { accepted: [], overflow: 1 });
   assert.equal(MAX_ATTACHMENTS, 20);
+});
+
+/** One clipboard entry, shaped the way the paste handler hands it over. */
+function clipboardItem(kind: string, type: string, file: File | null = null): ClipboardImageItem {
+  return { getAsFile: () => file, kind, type };
+}
+
+test("a paste takes only the image files it carries, in clipboard order", () => {
+  const first = new File(["a"], "one.png", { type: "image/png" });
+  const second = new File(["b"], "two.jpg", { type: "image/jpeg" });
+  const text = clipboardItem("string", "text/plain");
+  const pdf = clipboardItem("file", "application/pdf", new File(["c"], "report.pdf"));
+  // A file item the browser cannot hand over is skipped, not turned into an
+  // empty card.
+  const empty = clipboardItem("file", "image/png", null);
+  assert.deepEqual(
+    clipboardImageFiles([text, clipboardItem("file", "image/png", first), pdf, empty, clipboardItem("file", "image/jpeg", second)])
+      .map((file) => file.name),
+    ["one.png", "two.jpg"],
+  );
+  // A clipboard with no image produces no batch at all, so the composer keeps
+  // the browser's ordinary text paste.
+  assert.deepEqual(clipboardImageFiles([text]), []);
+  assert.deepEqual(clipboardImageFiles(undefined), []);
+});
+
+test("a pasted image the browser leaves unnamed gets a readable, unique name", () => {
+  const unnamed = (type: string) => clipboardItem("file", type, new File(["x"], "", { type }));
+  // The upload route refuses an empty name with an English message; the stamp
+  // makes two pastes of the same clipboard distinguishable.
+  assert.deepEqual(
+    clipboardImageFiles([unnamed("image/png"), unnamed("image/jpeg")], 1_700_000_000_000)
+      .map((file) => file.name),
+    ["pasted-1700000000000.png", "pasted-1700000000000-2.jpeg"],
+  );
+  // A named file keeps the name the browser gave it.
+  const named = new File(["x"], "image.png", { type: "image/png" });
+  assert.deepEqual(
+    clipboardImageFiles([clipboardItem("file", "image/png", named)], 1).map((file) => file.name),
+    ["image.png"],
+  );
 });
 
 test("the server's answer lands on the card of the file it names", () => {

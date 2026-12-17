@@ -65,12 +65,14 @@ from .backend import handle
 from .persistence import (
     DELETABLE_NODE_TYPE_KEYS,
     _normalize_link,
+    arxiv_page_id,
     declare_claim,
     declare_evidence,
     delete_node_graph,
     delete_project_graph,
     delete_session_graph,
     link_claims_to_report,
+    upsert_artifact_version,
     upsert_execution,
     upsert_session_first_message,
     upsert_source_file,
@@ -358,6 +360,60 @@ def observe_execution(req: ObserveExecutionRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"upsert failed: {exc}")
 
 
+# --- Write: observeArtifactVersion (compensating mirror) --------------------
+
+class ObserveArtifactVersionRequest(BaseModel):
+    """One Artifact version rebuilt from its authoritative store record.
+
+    The execution mirror is fire-and-forget and only runs for versions an
+    execution produced. A version created without an execution run (upload,
+    MCP download, reader publish), lost to a transient mirror failure, or
+    missing after a package import / backend switch has no graph node, so a
+    citation of it fails forever even though ``list_artifacts`` and
+    ``read_artifact`` read it from the catalog. The Node side calls this after
+    registering a version and, inline, before a claim cites one.
+
+    ``session_id`` is the version's owning Session, not the caller's.
+    Idempotent: MERGE on the composite ``(artifact_id, version)``.
+    """
+
+    artifact_id: str
+    version: int
+    session_id: str
+    project_id: str | None = None
+    path: str | None = None
+    logical_name: str | None = None
+    media_type: str | None = None
+    content_hash: str | None = None
+    turn_id: str | None = None
+    execution_id: str | None = None
+
+
+@app.post("/observe/artifact-version", dependencies=[Depends(require_internal_token)])
+def observe_artifact_version(req: ObserveArtifactVersionRequest) -> dict[str, Any]:
+    driver = handle()
+    log.info("observe/artifact-version in: artifact=%s v%s session=%s",
+             req.artifact_id, req.version, req.session_id)
+    if not driver.is_reachable():
+        return {"status": "degraded", "created": False, "reason": "memory_graph_unreachable"}
+    existed = _artifact_version_exists(req.artifact_id, req.version)
+    upsert_artifact_version(
+        artifact_id=req.artifact_id,
+        version=req.version,
+        session_id=req.session_id,
+        project_id=req.project_id,
+        path=req.path,
+        logical_name=req.logical_name,
+        media_type=req.media_type,
+        content_hash=req.content_hash,
+        turn_id=req.turn_id,
+        execution_id=req.execution_id,
+    )
+    log.info("observe/artifact-version done: artifact=%s v%s created=%s",
+             req.artifact_id, req.version, not existed)
+    return {"status": "healthy", "created": not existed}
+
+
 # --- Write: observeSubagent (subagent scope node mirror) ---------------------
 
 class ObserveSubagentRequest(BaseModel):
@@ -526,12 +582,11 @@ def read_web_page_content_hash(
 ) -> dict[str, Any]:
     """O(1) lookup of one WebPage's content_hash, for the API server's
     /api/sessions/<sid>/web-pages/<id>/content reverse proxy. Replaces pulling
-    the whole /subgraph just to read one node's hash. Returns
-    ``{"content_hash": null, "reason": "memory_graph_unreachable"}`` when the
-    graph is down vs ``{"content_hash": null}`` for not-found / no-body, so the
-    API server can return 502 for an outage and 404 for a genuine absence."""
-    content_hash, reason = get_web_page_content_hash(session_id, web_page_id)
-    return {"content_hash": content_hash, "reason": reason}
+    the whole /subgraph just to read one node's hash. ``found`` distinguishes
+    a missing page from a stored search result without a body. ``reason``
+    identifies a graph outage."""
+    content_hash, found, reason = get_web_page_content_hash(session_id, web_page_id)
+    return {"content_hash": content_hash, "found": found, "reason": reason}
 
 
 # --- Read: query/* (cross-session search + chain) ----------------------------
@@ -794,18 +849,61 @@ def trace_provenance(req: TraceProvenanceRequest) -> dict[str, Any]:
 # HTTPException with the {code, message} envelope; the Node client's
 # postJsonWithBody parses it.
 
-def _node_exists(label: str, id_field: str, value: str) -> bool:
-    """Cheap existence probe before a declare Cypher runs."""
+def _node_exists(label: str, id_field: str, value: str, session_id: str | None = None) -> bool:
+    """Cheap existence probe before a declare Cypher runs.
+
+    When ``session_id`` is given the probe is scoped to that Session as well,
+    so it asks the same question as the write that follows: declare_evidence
+    matches ``(p:Paper {session_id, link})`` and a Paper mirrored in another
+    Session must not let the probe pass while the write matches no row (which
+    returned a phantom evidence_id without an Evidence node — review F2).
+    """
     driver = handle()
     if not driver.is_reachable():
         return False
     with driver.session() as session:
-        result = session.run(
-            f"MATCH (n:{label} {{{id_field}: $value}}) RETURN count(n) AS c",
-            value=value,
-        )
+        if session_id is None:
+            result = session.run(
+                f"MATCH (n:{label} {{{id_field}: $value}}) RETURN count(n) AS c",
+                value=value,
+            )
+        else:
+            result = session.run(
+                f"MATCH (n:{label} {{{id_field}: $value, session_id: $sid}}) RETURN count(n) AS c",
+                value=value, sid=session_id,
+            )
         rec = result.single()
         return bool(rec and rec["c"])
+
+
+def _find_webpage_for_paper(session_id: str, paper_link: str) -> str | None:
+    """Return a WebPage of this session that is a page of the same arXiv paper.
+
+    A literature lookup mirrors a Paper node, while fetching the paper's
+    landing/html/pdf URL only lands a WebPage. When declare_evidence cannot
+    find the Paper, a WebPage for the same paper explains the confusion (#2406).
+    Only arxiv.org pages are matched (``arxiv_page_id``), so unrelated pages
+    that merely live under the same host are not reported.
+    """
+    paper_id = arxiv_page_id(paper_link)
+    if not paper_id:
+        return None
+    driver = handle()
+    if not driver.is_reachable():
+        return None
+    with driver.session() as session:
+        result = session.run(
+            "MATCH (w:WebPage {session_id: $sid}) "
+            "WHERE toLower(coalesce(w.url, '')) CONTAINS $pid "
+            "OR toLower(coalesce(w.identifier, '')) CONTAINS $pid "
+            "RETURN w.url AS url, w.identifier AS identifier",
+            sid=session_id, pid=paper_id,
+        )
+        for rec in result:
+            for value in (rec["url"], rec["identifier"]):
+                if value and arxiv_page_id(str(value)) == paper_id:
+                    return str(rec["url"] or rec["identifier"])
+    return None
 
 
 def _artifact_version_exists(artifact_id: str, version: int) -> bool:
@@ -916,6 +1014,31 @@ def _await_artifact_version(artifact_id: str, version: int, attempts: int = 10, 
         if i < attempts - 1:
             time.sleep(delay_s)
     return False
+
+
+def _await_artifact_versions(
+    refs: list[tuple[str, int]], attempts: int = 10, delay_s: float = 0.3
+) -> list[tuple[str, int]]:
+    """Poll a batch of Artifact versions with one sleep per round.
+
+    ``persist/claim`` may arrive before the mirror writes one of its cited
+    versions (the same race ``_await_artifact_version`` handles for
+    stated_in). Checking the whole batch each round keeps a claim that cites
+    many artifacts at the stated_in bound instead of N × (attempts × delay).
+    Returns the refs still absent after the attempts.
+    """
+    import time
+    pending = list(refs)
+    for i in range(attempts):
+        pending = [(aid, version) for aid, version in pending
+                   if not _artifact_version_exists(aid, version)]
+        if not pending:
+            if i:
+                log.info("_await_artifact_versions: batch ready after %d poll(s)", i)
+            return []
+        if i < attempts - 1:
+            time.sleep(delay_s)
+    return pending
 
 
 class DeclareEvidenceRequest(BaseModel):
@@ -1047,10 +1170,39 @@ def persist_evidence(req: DeclareEvidenceRequest) -> dict[str, Any]:
             )
     else:
         # Paper branch: validate the Paper exists before creating an orphan
-        # Evidence (legacy behavior, unchanged).
+        # Evidence (legacy behavior, unchanged), but say why a missing Paper
+        # may still look present in the graph (#2406): a fetched arxiv html/pdf
+        # page is a WebPage node, which cannot be an Evidence source. Point at
+        # the literature tool that lands the Paper node instead of leaving the
+        # caller with a bare "no Paper with that link".
         link = _normalize_link(req.source_paper_link or "")
-        if not link or not _node_exists("Paper", "link", link):
-            _error("source_paper_not_found", 422, "no Paper with that link")
+        if not link or not _node_exists("Paper", "link", link, session_id=req.session_id):
+            webpage = _find_webpage_for_paper(req.session_id, link) if link else None
+            if webpage is not None:
+                _error(
+                    "source_paper_not_found", 422,
+                    f"no Paper with that link in this session — found WebPage "
+                    f"{webpage} for the same paper. A WebPage cannot be an "
+                    "Evidence source: reading a page does not create the Paper "
+                    "node that declare_evidence(source_paper_link=...) matches.",
+                    "WebPage nodes cannot be Evidence sources. The paper is in "
+                    "the graph only as a fetched page; fetch its literature "
+                    "record first with mcp__arxiv__get_paper (or the matching "
+                    "source's lookup_doi/search), then call declare_evidence "
+                    "with source_paper_link set to the paper's abs URL. If you "
+                    "mean the fetched page's own text, pass source_webpage_link "
+                    "instead.",
+                )
+            _error(
+                "source_paper_not_found", 422,
+                f"no Paper with that link in this session: {link or 'empty link'}",
+                "Paper nodes come from literature tools: retrieve the paper "
+                "with mcp__arxiv__get_paper (or the matching source's "
+                "lookup_doi/search) and pass the link its record carries; use "
+                "query_graph to find the Paper node's link in this session, or "
+                "declare Evidence from a PDF (source_file_id) or a fetched "
+                "WebPage (source_webpage_link) instead.",
+            )
     evidence_id = str(uuid4())
     try:
         declare_evidence(
@@ -1074,6 +1226,30 @@ def persist_evidence(req: DeclareEvidenceRequest) -> dict[str, Any]:
     except Exception as exc:  # pragma: no cover - belt-and-suspenders
         log.exception("persist/evidence failed: session=%s: %s", req.session_id, exc)
         raise HTTPException(status_code=500, detail=f"declare_evidence failed: {exc}")
+
+
+class ArtifactVersionMirror(BaseModel):
+    """The store record of one cited Artifact version, sent with a claim.
+
+    ``artifact_id`` + ``version`` are the graph's composite key; the rest is
+    what ``upsert_artifact_version`` needs to rebuild a node the mirror missed.
+    ``session_id`` is the version's owning Session (the citing report may live
+    in another Session of the same project), so the chip card reads the node
+    where it exists. Carrying the record inline makes the repair atomic with
+    the claim: there is no window between a separate reconcile call and the
+    ``supports`` edge.
+    """
+
+    artifact_id: str
+    version: int
+    session_id: str
+    project_id: str | None = None
+    path: str | None = None
+    logical_name: str | None = None
+    media_type: str | None = None
+    content_hash: str | None = None
+    turn_id: str | None = None
+    execution_id: str | None = None
 
 
 class DeclareClaimRequest(BaseModel):
@@ -1100,6 +1276,13 @@ class DeclareClaimRequest(BaseModel):
     # ``cites_artifact_aliases``. Filled in by the Node side (the LLM never sees
     # versions — the declare callback looks them up from the store).
     cites_artifact_versions: dict[str, int] = Field(default_factory=dict)
+    # alias → the cited version's authoritative store record. The Node side
+    # fills this alongside cites_artifact_versions; the sidecar repairs a
+    # missing Artifact node from it before building the supports edge (the
+    # catalog is authoritative, the graph is a mirror that can lag or miss a
+    # version entirely). Metadata-less callers still get the bounded
+    # mirror-delay poll below. Keys align with cites_artifact_aliases.
+    cites_artifact_metadata: dict[str, ArtifactVersionMirror] = Field(default_factory=dict)
     # alias → file_id, e.g. {"sourcefile1": "<file_id>"}; the alias is what the
     # LLM writes into the report body, the file_id resolves it to an uploaded
     # non-PDF SourceFile (CSV/image/etc) that directly supports the claim
@@ -1258,29 +1441,69 @@ def persist_claim(req: DeclareClaimRequest) -> dict[str, Any]:
             )
         evidence_alias_map[alias] = eid
         cites_node_ids.append(eid)
-    # artifact alias → artifact_id + version; the cited Artifact version must
-    # already exist (it was mirrored when the code run landed). Artifact is keyed
-    # on the composite (artifact_id, version), so the cite is pinned to the exact
+    # artifact alias → artifact_id + version; the cite is pinned to the exact
     # version the LLM declared against via a dedicated ``cites_artifact_refs``
-    # batch (a bare artifact_id is ambiguous across versions, so it does NOT ride
-    # cites_node_ids — which match Evidence only — anymore).
+    # batch (a bare artifact_id is ambiguous across versions, so it does NOT
+    # ride cites_node_ids — which match Evidence only — anymore).
+    #
+    # The cited version may be absent from the graph even though it exists in
+    # the Project catalog: the execution mirror is fire-and-forget and skips
+    # versions with no execution run, and a package import or a backend switch
+    # can leave the catalog ahead of the graph. The catalog is authoritative,
+    # so when the Node side sends the version record we rebuild the node
+    # before the supports edge is built — an absent node must not become a
+    # dangling edge. Metadata-less callers keep the bounded mirror-delay poll.
     artifact_alias_map: dict[str, str] = {}
     cites_artifact_refs: list[dict[str, Any]] = []
+    artifact_cites: list[tuple[str, str, int | None]] = []
+    metadata_by_alias = req.cites_artifact_metadata or {}
     for alias, aid in (req.cites_artifact_aliases or {}).items():
         if not aid:
             continue
+        meta = metadata_by_alias.get(alias)
         # The Node side fills cites_artifact_versions[alias] = <version>; a
         # missing version falls back to the latest so a partial migration does
         # not 422 — but the Node side is expected to always supply it.
         version = (req.cites_artifact_versions or {}).get(alias)
+        if version is None and meta is not None and meta.artifact_id == aid:
+            version = meta.version
         if version is None:
             version = _latest_artifact_version(aid)
-        if version is None or not _artifact_version_exists(aid, version):
+        if (meta is not None and meta.artifact_id == aid and version == meta.version
+                and not _artifact_version_exists(aid, version)):
+            if upsert_artifact_version(**meta.model_dump()):
+                log.info("persist/claim: reconciled Artifact %s v%s from the store",
+                         aid, version)
+        artifact_cites.append((alias, aid, version))
+    # A still-missing node may be a mirror still in flight. Poll the batch once
+    # (one sleep covers every alias) rather than per alias; metadata already
+    # repaired the catalog-backed case above.
+    pending = [(aid, version) for _, aid, version in artifact_cites
+               if version is not None and not _artifact_version_exists(aid, version)]
+    missing = set(_await_artifact_versions(pending)) if pending else set()
+    for alias, aid, version in artifact_cites:
+        if version is None or (aid, version) in missing:
+            if version is None:
+                message = f"artifact {aid} has no version in the scientific memory graph"
+            elif (alias in metadata_by_alias
+                  and metadata_by_alias[alias].artifact_id == aid
+                  and metadata_by_alias[alias].version == version):
+                message = (
+                    f"artifact {aid} version {version} exists in the Project catalog "
+                    f"but has not been mirrored into the scientific memory graph"
+                )
+            else:
+                message = (
+                    f"artifact {aid} version {version} is not in the scientific memory "
+                    f"graph; no catalog record was supplied for it"
+                )
             _error(
-                "artifact_version_not_found", 422,
-                f"artifact {aid} version {version} not found in this session",
-                "call list_artifacts to resolve the correct artifact_id and version, "
-                "then re-call declare_claim with the resolved id under the same alias.",
+                "artifact_version_not_mirrored", 422, message,
+                "re-call declare_claim shortly; if it still fails, omit this "
+                "citation and tell the user which [alias] could not be linked. "
+                "Do not call list_artifacts to resolve it: that reads the "
+                "Project catalog, not the graph, so it cannot tell you whether "
+                "the mirror has landed.",
             )
         artifact_alias_map[alias] = aid
         cites_artifact_refs.append({"artifact_id": aid, "version": version})

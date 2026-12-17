@@ -102,6 +102,25 @@ test("CFG-X02: Swarm supports only its matrix, preserves Native selections, and 
   assert.deepEqual(saved.paidSearchProviders, before.paidSearchProviders.filter(id => id !== "deepseek"));
 });
 
+test("CFG-X02: a product-owned Web backend lifts the Swarm matrix and applies the native settings", async context => {
+  const h = await harness(context, false);
+  h.framework.options = { ...h.framework.options, webBackend: "native" };
+  const detail = await discoverConfiguration(h.store, h.session.id, "", "describe", { capabilityId: "web.configure" });
+  assert.equal(detail.activation, "next_run");
+  assert.equal((detail.current as { backend: string }).backend, "native");
+  assert.ok("searchCacheTtlSeconds" in (detail.fields as object));
+  const card = await h.propose({ freeSearchEngines: ["brave-html", "duckduckgo"], paidSearchProviders: ["tavily", "deepseek"], searchCacheTtlSeconds: 120 });
+  const engines = (card.fields as Array<{ id: string; choices?: Array<{ id: string }> }>).find(field => field.id === "freeSearchEngines");
+  assert.ok(engines?.choices?.some(choice => choice.id === "brave-html"));
+  const applied = await decide(h.framework, card);
+  assert.equal(applied.view.state, "applied");
+  const saved = h.store.getWebSettings();
+  assert.equal(saved.searchCacheTtlSeconds, 120);
+  assert.equal(saved.freeSearchEngines["brave-html"], true);
+  assert.equal(saved.freeSearchEngines.duckduckgo, true);
+  assert.deepEqual(saved.paidSearchProviders, ["tavily", "deepseek"]);
+});
+
 test("CFG-X68-737: Swarm previews the actual stored fetch source before saving Jina", async context => {
   const h = await harness(context, false);
   await h.store.updateWebSettings({ fetchProvider: "exa" });

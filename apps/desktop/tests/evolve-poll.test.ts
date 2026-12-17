@@ -25,7 +25,7 @@
  *
  * The runtime is the same story at a different speed: a status read that stops
  * at `ready` never sees the sidecar die, which is what let the create dialog go
- * on offering 开始设计 over a runtime that could not run it.
+ * on offering 填入输入框 over a runtime that could not run it.
  */
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
@@ -294,7 +294,7 @@ test("a session switch does not inherit the previous session's poll", async () =
 
 test("a ready runtime that dies is noticed by the slow poll alone", async () => {
   // The bug: the poll stopped at `ready`, so a sidecar that died afterwards was
-  // still shown as 就绪 — no banner, and 开始设计 went through — until the page
+  // still shown as 就绪 — no banner, and 填入输入框 went through — until the page
   // was reloaded. One slow re-read is enough to correct it.
   const timers = clock();
   try {

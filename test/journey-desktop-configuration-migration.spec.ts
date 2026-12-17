@@ -33,7 +33,9 @@ async function stopFixture() {
 }
 async function openSession(page: Page, session: Row) {
   await page.locator(".side-session", { hasText: session.title }).click();
-  await expect(page.locator(".task-head-title")).toContainText(session.title);
+  // A Session with an empty transcript is the welcome page and draws no task
+  // header (#2217); the active row is what says it opened.
+  await expect(page.locator(".side-row.side-sub.is-active").filter({ hasText: session.title }).first()).toBeVisible();
 }
 async function boot(page: Page, fixture: HistoricalFixture) {
   await page.addInitScript(({ origin, token, locale }) => {
@@ -72,7 +74,7 @@ async function unchangedModelAndNoRun(session: Row) {
 
 // "mocked" is the existing hermetic/offline-fixture CI lane, not an API/UI/LLM mock.
 // This safety audit needs no model credential or paid/external capability.
-test.describe("Desktop historical configuration migration", { tag: ["@fixture:standard", "@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:none", "@status:reviewed"] }, () => {
+test.describe("Desktop historical configuration migration", { tag: ["@fixture:standard", "@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:none", "@status:reviewed"] }, () => {
   test.beforeAll(async () => {
     let output = "";
     child = spawn(process.execPath, ["test/api/desktop-legacy-configuration.mjs", "--browser"], {

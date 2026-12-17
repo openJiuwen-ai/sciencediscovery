@@ -150,7 +150,7 @@ async function prepareCandidate(page: Page, logicalName: string): Promise<void> 
  * Credentials: E2E_API_TOKEN for the isolated stack only.
  * CostSideEffects: Temporary project/model/workspace file removed in finally; no paid calls.
  */
-test("researcher can allow a manual MCP download from its card", { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@fixture:governed"] }, async ({ page, journey }) => {
+test("researcher can allow a manual MCP download from its card", { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@fixture:governed"] }, async ({ page, journey }) => {
   test.setTimeout(180_000);
   await page.addInitScript(() => localStorage.setItem("sciencediscovery-locale", "en-US"));
   const stub = await scriptedModel([
@@ -198,7 +198,10 @@ test("researcher can allow a manual MCP download from its card", { tag: ["@mocke
       expect(saved.ok()).toBeTruthy();
       const run = await sendUserMessage(page, fixture.session.id, "Prepare the arXiv PDF 2401.00001 for download.");
       await expect.poll(() => stub.calls.length, { message: "the run should reach the scripted model", timeout: 60_000 }).toBeGreaterThan(0);
-      expect(stub.calls[0]?.offeredTools ?? [], "the arXiv download tool must be offered to the run").toContain("mcp__arxiv__prepare_paper_download");
+      // Hyperbot defers MCP tools behind tool_search; the first stub call may be
+      // discovery (step -1). Assert the tool appears on some model turn once promoted.
+      expect(stub.calls.some((call) => (call.offeredTools ?? []).includes("mcp__arxiv__prepare_paper_download")),
+        "the arXiv download tool must be offered to the run").toBeTruthy();
       const terminal = await waitForRunTerminal(page, fixture.session.id, run.id, 120_000);
       expect(terminal.status, terminal.error).toBe("completed");
       const modelResults = stub.calls.flatMap((call) => call.toolResults ?? []);
@@ -279,7 +282,7 @@ test("researcher can allow a manual MCP download from its card", { tag: ["@mocke
  * Credentials: E2E_API_TOKEN for the isolated stack only.
  * CostSideEffects: Temporary project/model/workspace file removed in finally; no paid calls.
  */
-test("researcher can deny a manual MCP download from its card", { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@fixture:governed"] }, async ({ page, journey }) => {
+test("researcher can deny a manual MCP download from its card", { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@fixture:governed"] }, async ({ page, journey }) => {
   test.setTimeout(240_000);
   await page.addInitScript(() => localStorage.setItem("sciencediscovery-locale", "en-US"));
   const stub = await scriptedModel([
@@ -368,7 +371,7 @@ test("researcher can deny a manual MCP download from its card", { tag: ["@mocked
  * Credentials: E2E_API_TOKEN for the isolated stack only.
  * CostSideEffects: Temporary project/model/workspace file removed in finally; no paid calls.
  */
-test("a matching download grant spares the researcher a second approval", { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@fixture:governed"] }, async ({ page, journey }) => {
+test("a matching download grant spares the researcher a second approval", { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@fixture:governed"] }, async ({ page, journey }) => {
   test.setTimeout(300_000);
   await page.addInitScript(() => localStorage.setItem("sciencediscovery-locale", "en-US"));
   // One turn resolves a candidate of each paper, so both downloads belong to
@@ -458,7 +461,7 @@ test("a matching download grant spares the researcher a second approval", { tag:
  * Credentials: E2E_API_TOKEN for the isolated stack only.
  * CostSideEffects: Temporary project/model/workspace file removed in finally; no paid calls.
  */
-test("a pending download approval survives a reload of the Session", { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@fixture:governed"] }, async ({ page, journey }) => {
+test("a pending download approval survives a reload of the Session", { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@fixture:governed"] }, async ({ page, journey }) => {
   test.setTimeout(240_000);
   await page.addInitScript(() => localStorage.setItem("sciencediscovery-locale", "en-US"));
   const stub = await scriptedModel([
@@ -539,7 +542,7 @@ test("a pending download approval survives a reload of the Session", { tag: ["@m
  * Credentials: E2E_API_TOKEN for the isolated stack only.
  * CostSideEffects: Temporary project/model/workspace file removed in finally; no paid calls.
  */
-test("a second Session inherits neither the pending approval nor the matching grant", { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@fixture:governed"] }, async ({ page, journey }) => {
+test("a second Session inherits neither the pending approval nor the matching grant", { tag: ["@mocked", "@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@fixture:governed"] }, async ({ page, journey }) => {
   test.setTimeout(300_000);
   await page.addInitScript(() => localStorage.setItem("sciencediscovery-locale", "en-US"));
   const stub = await scriptedModel([

@@ -29,22 +29,18 @@ export function slashQuery(text: string): string | undefined {
   return match?.[1];
 }
 
-/** How many skills the palette shows at once; past this the list is a search. */
-const PALETTE_LIMIT = 8;
-
 /** The skills whose name or id matches what was typed after the slash. A
  *  bundled package that failed to load is listed in settings so the broken file
  *  is visible, but it has no prompt to expand: offering it here would only
- *  write a command the service cannot resolve. */
+ *  write a command the service cannot resolve. The palette scrolls its own
+ *  list, so every match is offered rather than an arbitrary first few. */
 export function skillChoices(skills: SkillDescriptor[], query: string): SkillDescriptor[] {
   const selectable = skills.filter((skill) => skill.loadFailure === undefined);
   const needle = query.trim().toLocaleLowerCase();
-  const matches = needle === ""
-    ? selectable
-    : selectable.filter((skill) =>
-      skill.name.toLocaleLowerCase().includes(needle)
-      || skill.id.toLocaleLowerCase().includes(needle));
-  return matches.slice(0, PALETTE_LIMIT);
+  if (needle === "") return selectable;
+  return selectable.filter((skill) =>
+    skill.name.toLocaleLowerCase().includes(needle)
+    || skill.id.toLocaleLowerCase().includes(needle));
 }
 
 /**

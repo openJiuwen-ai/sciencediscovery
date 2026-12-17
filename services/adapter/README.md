@@ -38,7 +38,7 @@ A run, end to end:
 4. The adapter maps JiuwenSwarm's frames to run events (`events.py`) and streams them
    back as NDJSON; the legacy API turns them into the events the UI already renders.
 
-To investigate a four-minute gateway idle timeout, set
+To investigate a gateway idle timeout, set
 `SCIENCE_AGENT_TRACE_GATEWAY_PROGRESS=1` on the Node API process before startup.
 Its `[gateway-progress]` log records a payload-free snapshot every 30 seconds:
 the session and Agent IDs, last progress type and age, and each active model

@@ -28,7 +28,7 @@ from typing import Any
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-from .http_errors import raise_for_status as _raise_for_status
+from .http_errors import attach_tool_failure_envelopes, describe_transport_failure, raise_for_status as _raise_for_status
 from .external_urls import external_url, format_external_url
 
 SERVER = FastMCP("uniprot")
@@ -104,16 +104,20 @@ async def _query(query: str, limit: int) -> dict[str, Any]:
     if limit < 1 or limit > 25:
         raise ValueError("limit must be between 1 and 25")
     async with httpx.AsyncClient(timeout=25, follow_redirects=False) as client:
-        response = await client.get(
-            f"{BASE_URL}/uniprotkb/search",
-            params={
-                "fields": FIELDS,
-                "format": "tsv",
-                "query": query,
-                "size": str(limit),
-            },
-            headers={"accept": "text/tab-separated-values"},
-        )
+        search_url = f"{BASE_URL}/uniprotkb/search"
+        try:
+            response = await client.get(
+                search_url,
+                params={
+                    "fields": FIELDS,
+                    "format": "tsv",
+                    "query": query,
+                    "size": str(limit),
+                },
+                headers={"accept": "text/tab-separated-values"},
+            )
+        except httpx.TransportError as error:
+            raise describe_transport_failure(error, method="GET", url=search_url, timeout=25) from error
         _raise_for_status(response)
     release = response.headers.get("x-uniprot-release")
     records = _parse_tsv(response.text)
@@ -183,6 +187,11 @@ async def prepare_sequence(accession: str, format: str = "fasta") -> dict[str, A
         "untrusted": True,
         "warnings": ["The sequence file is a download candidate and has not been read yet."],
     }
+
+
+# Attach once at import, after every tool is registered: see
+# http_errors.attach_tool_failure_envelopes for why the boundary needs a wrapper.
+attach_tool_failure_envelopes(SERVER)
 
 
 def main() -> None:

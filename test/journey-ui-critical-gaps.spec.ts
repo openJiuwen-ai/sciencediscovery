@@ -32,7 +32,9 @@ async function openDesktop(page: Page, fixture: Pick<JourneyFixture, "project" |
   if (await project.getAttribute("aria-expanded") === "false") await project.click();
   const row = sidebar.locator(".side-session").filter({ has: page.getByText(fixture.session.title, { exact: true }) });
   await row.click({ timeout: 30_000 });
-  await expect(page.locator(".task-head-title")).toContainText(fixture.session.title);
+  // These fixtures open with an empty transcript, which is the welcome page and
+  // draws no task header (#2217): the active row is what says the Session opened.
+  await expect(page.locator(".side-row.side-sub.is-active").filter({ hasText: fixture.session.title }).first()).toBeVisible({ timeout: 30_000 });
   await expect(page.locator("#composer-textarea")).toBeEditable();
 }
 
@@ -85,7 +87,7 @@ async function armMessageDisconnect(page: Page, sessionId: string) {
   }, `/api/sessions/${sessionId}/messages`);
 }
 
-test.describe("Critical UI recovery journeys", { tag: ["@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap", "@isolation:global"] }, () => {
+test.describe("Critical UI recovery journeys", { tag: ["@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap", "@isolation:global"] }, () => {
   /**
    * E2E-META
    * Purpose: A disconnected browser can read the rest of an accepted run without resubmitting it.
@@ -196,24 +198,15 @@ test.describe("Critical UI recovery journeys", { tag: ["@category:e2e", "@os:lin
       expect(await api(page, capabilityPath, "POST", {})).toMatchObject({ capability: { ready: false, reason: "dependency-unavailable" } });
       const marker = `runner-${randomUUID()}`;
       const command = { runner_id: host.id, command: `printf '%s' '${marker}' > recovered.txt`, wait_ms: 30_000 };
-      const waitArguments = {
-        get operation_id() {
-          const results = stub?.calls.find(call => call.step === 1)?.toolResults?.join("\n") ?? "";
-          const operation = results.match(/"operationId"\s*:\s*"([^"]+)"/)?.[1];
-          if (!operation) throw new Error("Blocked Runner did not return an operationId");
-          return operation;
-        },
-      };
       stub = await scriptedModel([
         { tool: "run_shell", arguments: command },
-        { tool: "wait_for_runner", arguments: waitArguments },
         { tool: "run_shell", arguments: command },
         { text: marker },
       ], undefined, { captureContext: true });
       fixture = await fixtureFor(page, stub, "Repair Runner");
       const sessionId = fixture.session.id;
       await api(page, `/api/projects/${fixture.project.id}`, "PATCH", { runnerIds: [host.id] });
-      await api(page, `/api/sessions/${sessionId}`, "PATCH", { runnerIds: [host.id] });
+      await api(page, `/api/sessions/${sessionId}`, "PATCH", { runnerIds: [host.id], runnerRecovery: "ask" });
       await openProjectSession(page, fixture);
       const run = await sendUserMessage(page, sessionId, "Run the calculation on the selected Runner.");
       const card = page.getByRole("region", { name: "执行受阻" });
@@ -230,7 +223,7 @@ test.describe("Critical UI recovery journeys", { tag: ["@category:e2e", "@os:lin
         await expect(page.getByText(marker, { exact: true })).toBeVisible();
         expect(await sessionExecutionRuns(page, sessionId)).toEqual([expect.objectContaining({ runnerId: host.id, status: "succeeded", createdFiles: ["recovered.txt"] })]);
         expect(runner.requests.filter(request => request.method === "POST" && /^\/(execute|execute-shell|shell-executions)(?:\/|$)/.test(request.path))).toHaveLength(1);
-        expect(stub!.calls.find(call => call.step === 2)?.toolResults?.join("\n")).toMatch(/"action"\s*:\s*"retry"/);
+        expect(stub!.calls.find(call => call.step === 1)?.toolResults?.join("\n")).toMatch(/"action"\s*:\s*"retry"/);
       });
     } finally {
       try {
@@ -362,6 +355,8 @@ test.describe("Critical UI recovery journeys", { tag: ["@category:e2e", "@os:lin
       await journey.step("Export the actual package", "The backend produces a package that the Desktop UI downloads.", async () => {
         const sourceRow = page.locator(".side-row.side-sub").filter({ hasText: source.session.title }).first();
         await revealSidebarControl(sourceRow, sourceRow.getByRole("button", { name: "会话菜单", exact: true }));
+        // 导出 is a panel that opens on hover; the conversation export lives in it.
+        await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
         await page.getByRole("menuitem", { name: "导出会话", exact: true }).click();
         const dialog = page.getByRole("dialog", { name: "导出会话", exact: true });
         await dialog.getByRole("button", { name: /^完整导出/ }).click();

@@ -3,7 +3,7 @@
 
 /**
  * One durable export record, drawn the same way wherever history is shown: the
- * row the export dialog keeps under 已保存的会话包 and the 设置 › 导出记录 list
+ * row the export dialog keeps under 导出记录 and the 设置 › 导出记录 list
  * (#1154).
  *
  * The row never holds a filesystem path — the shell keeps it — so everything it

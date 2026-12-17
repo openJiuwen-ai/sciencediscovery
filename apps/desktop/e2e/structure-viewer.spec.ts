@@ -38,7 +38,7 @@
  */
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, type JsonRecord } from "./fixtures.js";
+import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSessionWithTranscript, type JsonRecord } from "./fixtures.js";
 
 /** Two atoms of alanine, enough for Mol* to recognise a PDB. */
 const PDB = [
@@ -73,7 +73,7 @@ test("a structure file opens the viewer, and the box is the way into full screen
   await installMockApi(page, {
     fileContents: { "crystal.pdb": PDB },
     files: [file("crystal.pdb")],
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   const panel = await openFile(page, "crystal.pdb");
 
@@ -106,7 +106,7 @@ test("a file that is not a structure is shown as text, with no viewer", async ({
   await installMockApi(page, {
     fileContents: { "notes.txt": "晶格常数是 5.43 Å。" },
     files: [file("notes.txt")],
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   const panel = await openFile(page, "notes.txt");
 

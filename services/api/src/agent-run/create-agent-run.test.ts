@@ -46,13 +46,18 @@ test("createAgentRun forwards capability-package context factories through the c
     create: () => ({ id: "memory.snapshot", scopes: ["main"], async contribute() { return {}; } }),
   };
   let received: NativeAgentOptions["contextContributorFactories"];
+  const prepareToolResultNotice = () => undefined;
+  const takeResearchGuidance = async () => "Check coverage";
   const profile = createMainAgentProfile({
     connectorIds: [], gatewayThreadId: "session-context", runTimeoutMs: 30_000, workspaceRoot: "/workspace",
   });
   const handle = createAgentRun(profile, {
     contextContributorFactories: [factory],
+    prepareToolResultNotice, takeResearchGuidance,
     createAgent(options) {
       received = options.contextContributorFactories;
+      assert.equal(options.prepareToolResultNotice, prepareToolResultNotice);
+      assert.equal(options.takeResearchGuidance, takeResearchGuidance);
       return {
         abort() {},
         beginExternalWait: () => () => undefined,
@@ -323,6 +328,77 @@ test("request execution forwards external waits only to its active AgentRun", as
   finishExecute?.();
   await running;
   assert.throws(() => execution.beginExternalWait(), /No AgentRun is active/);
+});
+
+test("completion rejection resumes the same request with retained history and the original contract", async () => {
+  const calls: Array<{ prompt: string; history: AgentHistoryMessage[]; contract?: string }> = [];
+  let corrected = false;
+  let rejections = 0;
+  const execution = runMainRequestExecution({
+    bindings: { workspace: workspaceBindings(), createAgent(options) { return {
+      abort() {}, beginExternalWait: () => () => undefined, async prompt() {}, subscribe: () => () => undefined,
+      async execute(prompt) {
+        calls.push({ prompt, history: options.gatewayHistory ?? [], contract: options.runContract });
+        if (calls.length === 2) corrected = true;
+        return { finalMessages: [...(options.gatewayHistory ?? []), { role: "user", content: prompt },
+          { role: "assistant", content: corrected ? "Missing contribution completed" : "Premature completion" }] };
+      },
+    }; } },
+    profile: createMainAgentProfile({ connectorIds: [], gatewayThreadId: "session", runTimeoutMs: 1000, workspaceRoot: "/workspace" }),
+    requestExecutionId: "original-request",
+    completionCheck: () => corrected ? undefined : "Delegate the missing report writer using retained results",
+    onCompletionRejected: () => { rejections += 1; },
+  });
+  const result = await execution.executeAgentRun({ history: [], prompt: "Original research objective", purpose: "initial" });
+  assert.equal(result.requestExecutionId, "original-request");
+  assert.equal(result.purpose, "reviewer_correction");
+  assert.equal(rejections, 1);
+  assert.deepEqual(calls.map(call => call.contract), ["Original research objective", "Original research objective"]);
+  assert.match(calls[1]?.prompt ?? "", /retained results/);
+  assert.deepEqual(calls[1]?.history, [{ role: "user", content: "Original research objective" }, { role: "assistant", content: "Premature completion" }]);
+});
+
+test("completion corrections are bounded and suspended runs do not trigger workflow completion checks", async () => {
+  for (const suspended of [false, true]) {
+    let executions = 0;
+    let checks = 0;
+    const execution = runMainRequestExecution({
+      bindings: { workspace: workspaceBindings(), createAgent() { return {
+        abort() {}, beginExternalWait: () => () => undefined, async prompt() {}, subscribe: () => () => undefined,
+        async execute() { executions += 1; return { finalMessages: [], suspended }; },
+      }; } },
+      profile: createMainAgentProfile({ connectorIds: [], gatewayThreadId: "session", runTimeoutMs: 1000, workspaceRoot: "/workspace" }),
+      requestExecutionId: "request", completionCheck: () => { checks += 1; return "Required specialist still missing"; },
+    });
+    const running = execution.executeAgentRun({ history: [], prompt: "Research", purpose: "initial" });
+    if (suspended) assert.equal((await running).suspended, true);
+    else await assert.rejects(running, /remain unmet after 2 corrections/);
+    assert.equal(executions, suspended ? 1 : 3);
+    assert.equal(checks, suspended ? 0 : 3);
+  }
+});
+
+test("completion checking keeps execution exclusive and cancellation prevents a corrective model call", { timeout: 3000 }, async () => {
+  const controller = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<string | undefined>();
+  let executions = 0;
+  const execution = runMainRequestExecution({
+    bindings: { abortSignal: controller.signal, workspace: workspaceBindings(), createAgent() { return {
+      abort() {}, beginExternalWait: () => () => undefined, async prompt() {}, subscribe: () => () => undefined,
+      async execute() { executions += 1; return { finalMessages: [] }; },
+    }; } },
+    profile: createMainAgentProfile({ connectorIds: [], gatewayThreadId: "session", runTimeoutMs: 1000, workspaceRoot: "/workspace" }),
+    requestExecutionId: "request", completionCheck: async () => { entered.resolve(); return release.promise; },
+  });
+  const running = execution.executeAgentRun({ history: [], prompt: "Research", purpose: "initial" });
+  await entered.promise;
+  try {
+    await assert.rejects(execution.executeAgentRun({ history: [], prompt: "Concurrent", purpose: "initial" }), /already active/);
+    controller.abort();
+  } finally { release.resolve("Missing expert"); }
+  await assert.rejects(running, /abort/i);
+  assert.equal(executions, 1);
 });
 
 test("runSubagentTask returns an unstarted handle visible before synchronous maxTurns events", async () => {

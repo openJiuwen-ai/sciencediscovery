@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "repository": "openJiuwen-ai/sciencediscovery",
+  "catalogPath": "../../../.github/labels.json",
+  "policyDocPath": "../../../.github/triage-policy.md",
+  "issueScope": {
+    "onlyOpen": true,
+    "onlyUnassigned": true,
+    "recheckAssigneesBeforeWrite": true,
+    "includedTypes": ["bug", "regression", "performance", "feature"],
+    "rfcAllowedDimensions": ["area", "channel"]
+  },
+  "priorityPolicy": {
+    "labels": ["priority:P0", "priority:P1", "priority:P2"],
+    "targetCount": 1,
+    "defaultWhenNoImpactEvidence": "priority:P2",
+    "preserveExistingPriority": true
+  },
+  "guardrails": {
+    "neverCreateMissingLabels": true,
+    "neverOverwriteExistingDimensions": ["priority", "source", "channel"],
+    "clearOnTriageComplete": ["needs-triage"]
+  }
+}

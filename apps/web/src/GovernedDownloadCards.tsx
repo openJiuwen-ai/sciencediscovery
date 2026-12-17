@@ -160,7 +160,7 @@ export function GovernedDownloadCards({
                 : t(state === "granted" ? "downloads.approvalGranted" : "downloads.approvalDenied")}</small>
             </span>
             {state === "pending" && request
-              ? <PermissionDecisionActions action={request.action} resource={request.resource} busy={busyIds.has(plan.id)} onDecision={(decision) => void runAction(plan.id, () => onDecision(request, decision))} />
+              ? <PermissionDecisionActions action={request.action} resource={request.resource} description={request.description} busy={busyIds.has(plan.id)} onDecision={(decision) => void runAction(plan.id, () => onDecision(request, decision))} />
               : state === "pending" ? <em>{t("downloads.approvalLoading")}</em> : null}
           </article>;
         })}

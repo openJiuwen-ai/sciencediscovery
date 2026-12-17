@@ -27,6 +27,10 @@ const live = (state: string) => state === "queued" || state === "running";
  * resubmitting is not). Only the execution Cancel guard may use this: a transfer
  * is decided by the API itself, so `unknown` leaves nothing out there to stop. */
 const cancellable = (state: string) => live(state) || state === "unknown";
+/** An execution whose command ran and exited non-zero. The execution completed
+ * (#2058), but the panel files it with the failures: the record is what was
+ * asked for and whether it got done, not only whether the Runner finished. */
+const commandFailed = (item: { outcome?: string }) => item.outcome === "command-failed";
 export function AgentActivityPanel({ client, focus, sessionId }: { client: ApiClient; focus?: ActivityFocus; sessionId: string }) {
   const { t } = useLocale();
   const [activity, setActivity] = useState<AgentActivity>();
@@ -96,8 +100,8 @@ export function AgentActivityPanel({ client, focus, sessionId }: { client: ApiCl
     <summary><ChevronRightIcon className="fold-chevron" size={15} /><strong>{t("activity.executions")}</strong><span className="fold-meta">{activity.executions.length}</span></summary>
     <div className="workspace-fold-body">
       {!activity ? <p>{t("activity.loading")}</p> : <>
-        {!activity.executions.length ? <p>{t("activity.noExecutions")}</p> : activity.executions.toReversed().map((item) => <ProcessRecord key={item.id} active={live(item.state)} failed={item.state === "failed"} label={`${item.runnerId} · ${item.agentId} · ${item.state}`} reveal={reveal("executions", item.id)}><article>
-          <header><strong>{item.runnerId} · {item.agentId}</strong><span className={`activity-badge ${item.state}`}>{item.state}</span></header>
+        {!activity.executions.length ? <p>{t("activity.noExecutions")}</p> : activity.executions.toReversed().map((item) => <ProcessRecord key={item.id} active={live(item.state)} failed={item.state === "failed" || commandFailed(item)} label={`${item.runnerId} · ${item.agentId} · ${item.state}${commandFailed(item) ? " · command-failed" : ""}`} reveal={reveal("executions", item.id)}><article>
+          <header><strong>{item.runnerId} · {item.agentId}</strong><span className={`activity-badge ${commandFailed(item) ? "failed" : item.state}`}>{item.state}{commandFailed(item) ? " · command-failed" : ""}</span></header>
           <code>{item.id}</code><small>{t("activity.executionMeta", { provenance: item.provenance, workspace: item.workspaceId })}</small>
           {item.error ? <p role="alert">{item.error}</p> : null}
           <div className="activity-actions"><button type="button" disabled={busy} onClick={() => void action(async () => {

@@ -100,6 +100,31 @@ test("a run the server kept no events for is not held at all", () => {
   assert.equal(replayRun(run({ assistantMessageId: "answer-a" }), foldRunRecords([])), undefined);
 });
 
+test("a run a running answer read at its turn boundary is not held at all", () => {
+  // Its sentence was answered inside the answer above it, and this run never
+  // began — so it has no turn to show. It does have a terminal status and a
+  // question it was anchored to, which is exactly what would otherwise draw a
+  // "cancelled" line reporting a run that never happened.
+  const state = foldRunRecords([
+    record(1, { run: run({ status: "queued", userMessageId: "question-a" }), type: "run.queued" }),
+    record(2, { run: run({ status: "cancelled", userMessageId: "question-a" }), status: "cancelled", type: "run.status" }),
+  ]);
+  assert.equal(
+    replayRun(run({ consumedByRunId: "running-run", status: "cancelled", userMessageId: "question-a" }), state),
+    undefined,
+  );
+});
+
+test("an ordinary cancelled run is still held", () => {
+  // The same terminal status on a run that really did begin is a different
+  // thing entirely: its status line is the whole account of what became of it.
+  const state = foldRunRecords([
+    record(1, { reason: "Run cancelled", runId: "run-1", type: "run.cancelled" }),
+    record(2, { run: run({ status: "cancelled" }), status: "cancelled", type: "run.status" }),
+  ]);
+  assert.ok(replayRun(run({ status: "cancelled", userMessageId: "question-a" }), state) !== undefined);
+});
+
 test("folding reads the log in sequence order, not in the order it arrived", () => {
   const state = foldRunRecords([
     record(3, delta(" world", "r1")),

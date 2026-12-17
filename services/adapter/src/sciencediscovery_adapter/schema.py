@@ -28,6 +28,14 @@ _VALIDATION_KEYWORDS = frozenset({
     "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties",
 })
 
+# In these keywords the keys are caller-chosen names (property, definition or
+# dependency names), not schema keywords. A tool may legitimately declare an
+# argument called `format` or `required`; only the value is a schema.
+_SCHEMA_MAP_KEYWORDS = frozenset({
+    "properties", "patternProperties", "dependentSchemas", "dependentRequired",
+    "dependencies", "$defs", "definitions",
+})
+
 
 def relax_schema(schema: Any) -> Any:
     """A copy of `schema` without the constraints that only make validators stricter.
@@ -45,7 +53,10 @@ def relax_schema(schema: Any) -> Any:
             continue
         if key == "additionalProperties" and value is False:
             continue
-        relaxed[key] = relax_schema(value)
+        if key in _SCHEMA_MAP_KEYWORDS and isinstance(value, dict):
+            relaxed[key] = {name: relax_schema(child) for name, child in value.items()}
+        else:
+            relaxed[key] = relax_schema(value)
     return relaxed
 
 
@@ -61,7 +72,14 @@ def open_schema(schema: Any) -> Any:
             return [strip(item) for item in node]
         if not isinstance(node, dict):
             return node
-        opened = {key: strip(value) for key, value in node.items() if key not in ("enum", "const", "required")}
+        opened: dict[str, Any] = {}
+        for key, value in node.items():
+            if key in ("enum", "const", "required"):
+                continue
+            if key in _SCHEMA_MAP_KEYWORDS and isinstance(value, dict):
+                opened[key] = {name: strip(child) for name, child in value.items()}
+            else:
+                opened[key] = strip(value)
         if isinstance(opened.get("anyOf"), list):
             alternatives = []
             for alternative in opened["anyOf"]:

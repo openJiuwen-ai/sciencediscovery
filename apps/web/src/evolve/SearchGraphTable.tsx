@@ -22,13 +22,51 @@
 import type { EvolveCandidateView, EvolveRunView } from "./model.js";
 
 import { useLocale } from "../i18n/LocaleProvider.js";
+import type { MessageKey } from "../i18n/messages.js";
 
+import { verdictOf } from "./model.js";
 import { rankScores } from "./search-graph-layout.js";
 
 export interface SearchGraphTableProps {
   onSelect?: (nodeIndex: number) => void;
   selectedIndex?: number;
   view: EvolveRunView;
+}
+
+/**
+ * What the cells say about a candidate nobody scored.
+ *
+ * The engine's `error` is prose — an English sentence addressed to a developer,
+ * truncated at forty characters here — so it is never the answer; every answer
+ * comes from `verdictOf` and an existing message key. The same text goes in the
+ * score cell (there is no number to put there) and in the outcome cell.
+ *
+ * `undefined` means there is nothing truthful to say yet, and the cells print a
+ * neutral `—`: a live row still being evaluated, the seed's baseline, or a
+ * placeholder whose `expanded` record has not been folded. Calling those a
+ * failure or "not significant" claims a measurement that never happened.
+ */
+function verdictText(
+  candidate: EvolveCandidateView,
+  t: (key: MessageKey) => string,
+): string | undefined {
+  switch (verdictOf(candidate)) {
+    case "accepted":
+      return undefined;
+    case "cancelled":
+      return t("evolve.refusal.cancelled");
+    case "violated":
+      // The constraint's own id, when there is one: "too slow" and "too big"
+      // send the user to different edits, and "constraint" tells them neither.
+      return candidate.rejectedBy ?? t("evolve.refusal.constraint-violated");
+    case "failed":
+      return t("evolve.refusal.candidate-failed");
+    default:
+      // `rejected` is two different rows: one the gate measured and turned
+      // down, and one that has not been classified at all — the fold has no
+      // `merged` record for it, so "did not beat the best" is a guess.
+      return candidate.accepted === false ? t("evolve.refusal.below-threshold") : undefined;
+  }
 }
 
 export function SearchGraphTable({ onSelect, selectedIndex, view }: SearchGraphTableProps) {
@@ -66,14 +104,13 @@ export function SearchGraphTable({ onSelect, selectedIndex, view }: SearchGraphT
         const rank = ranks.get(candidate.nodeIndex);
         const best = view.bestNodeIndex === candidate.nodeIndex;
         const parentLabel = candidate.parentIndex === null ? "—" : `#${candidate.parentIndex}`;
-        const scoreLabel = candidate.score === null
-          ? (candidate.error ? candidate.error.slice(0, 40) : t("evolve.candidate.failed"))
-          : candidate.score.toFixed(4);
+        const verdict = verdictText(candidate, t);
+        // The score cell holds a measurement or the verdict that replaced it;
+        // never the engine's own sentence about the candidate.
+        const scoreLabel = candidate.score === null ? (verdict ?? "—") : candidate.score.toFixed(4);
         const outcomeLabel = best
           ? `★ ${t("evolve.table.accepted")}`
-          : candidate.accepted === false
-            ? (candidate.rejectedBy ?? candidate.category ?? t("evolve.table.rejected"))
-            : candidate.valid ? "—" : (candidate.error ? candidate.error.slice(0, 40) : t("evolve.candidate.failed"));
+          : verdict ?? (candidate.accepted ? t("evolve.table.accepted") : "—");
         return <tr
           aria-selected={selectedIndex === candidate.nodeIndex}
           className={[

@@ -85,6 +85,24 @@ export interface UpdateModelProviderRequest {
   tokenOptional?: boolean;
 }
 
+/**
+ * A connectivity probe for the values typed into the add-model form.
+ *
+ * The provider fields are the same ones a save would send, so the probe asks
+ * the endpoint the question the saved profile would ask. `model` names the
+ * candidate profile and `consent` states that the synthetic requests may cost
+ * tokens. Nothing is persisted, which is what lets a dialog be closed without
+ * leaving a provider or a profile behind.
+ */
+export interface TestModelConnectionRequest extends CreateModelProviderRequest {
+  /** The probe limit this draft run uses; absent falls back to the product
+   *  default. The limit belongs to a model profile, not to the provider, which
+   *  is why it is stated here rather than on `CreateModelProviderRequest`. */
+  connectivityTimeoutMs?: number;
+  consent?: boolean;
+  model?: string;
+}
+
 /** Capability facts the provider's own listing endpoint reported. They take
  *  precedence over the curated catalog because they come from the live API. */
 export interface RemoteModelFacts {
@@ -254,6 +272,9 @@ export function resolveModelFacts(entry: Pick<ProviderModelEntry, "catalog" | "r
  * same wire contract as a discovered one.
  */
 export interface CreateProviderModelRequest {
+  /** The probe limit saved on the profile this request creates. Absent keeps
+   *  the deployment/default value. */
+  connectivityTimeoutMs?: number;
   /** Facts the user stated by hand; they outrank the listing and the catalog
    *  and survive a catalog refresh. */
   facts?: ModelFactOverrides;

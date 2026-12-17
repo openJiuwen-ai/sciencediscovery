@@ -82,6 +82,44 @@ test("a message sent from the composer becomes the turn on screen", async ({ pag
   expect(mock.state.sessions[0]?.messages).toHaveLength(2);
 });
 
+test("a prompt can be copied from the transcript, keyboard-only, as it was sent", async ({ page }) => {
+  // The clipboard boundary is captured in the page, so the assertion does not
+  // depend on OS clipboard permissions.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (text: string) => { localStorage.setItem("e2e-copied-prompt", text); },
+    } });
+  });
+  // A narrow window is the layout a touch user gets; the action must be there
+  // without a hover. Settle the resumed Session first at the default width,
+  // where the sidebar still names it, then shrink.
+  await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+  await page.setViewportSize({ width: 640, height: 800 });
+
+  const composer = page.locator("#composer-textarea");
+  const sent = "请分析这个晶体结构\n\n```python\nprint('晶格')\n```";
+  await composer.fill(sent);
+  await composer.press("Enter");
+  await expect(page.locator(".message.assistant")).toContainText("晶格常数是 5.43 Å。");
+
+  const copy = page.locator(".message.user").last().getByRole("button", { name: "复制提问", exact: true });
+  await expect(copy).toBeVisible();
+  // It sits below the bubble and right-aligned with it, in flow: no overlay,
+  // no reflow of the prompt text.
+  const bubble = await page.locator(".message.user").last().locator(".body").boundingBox();
+  const action = await copy.boundingBox();
+  if (bubble === null || action === null) throw new Error("the prompt bubble and its copy action must be laid out");
+  expect(action.y).toBeGreaterThanOrEqual(bubble.y + bubble.height);
+  expect(Math.abs(action.x + action.width - (bubble.x + bubble.width))).toBeLessThanOrEqual(4);
+  await copy.focus();
+  await expect(copy).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("e2e-copied-prompt"))).toBe(sent);
+  await expect(copy).toHaveAttribute("title", "已复制");
+});
+
 test("send stays disabled for whitespace and while the composer is empty", async ({ page }) => {
   await installMockApi(page, { sessions: [makeSession()] });
   await page.goto("/");

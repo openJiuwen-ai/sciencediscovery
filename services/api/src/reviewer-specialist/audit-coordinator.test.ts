@@ -6,6 +6,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -712,8 +713,10 @@ test("automatic review records a visible skipped checkpoint when globally disabl
     artifactVersionId: report.version.id, contentHash: report.version.content.hash, mediaType: report.version.mediaType, sessionId: session.id,
   });
   assert.ok(task);
-  await waitFor(async () => (await store.getSessionDetail(session.id))?.messages
-    .some((message) => message.id === task.checkpointMessageId && message.reviewerCheckpoint?.status === "skipped") ?? false);
+  // skipTask publishes the checkpoint before the terminal task row, so the
+  // message card is the wrong barrier: wait on the durable task state, as the
+  // sibling cases in this file do.
+  await waitFor(async () => (await store.listReviewerAuditTasks(session.id))[0]?.status === "skipped");
   const checkpoint = (await store.getSessionDetail(session.id))!.messages.find((message) => message.id === task.checkpointMessageId)!;
   assert.equal(checkpoint.reviewerCheckpoint!.error, undefined);
   assert.match(checkpoint.content, /Automatic review skipped: Reviewer Specialist is off/);
@@ -730,4 +733,476 @@ test("automatic review records a visible skipped checkpoint when globally disabl
   assert.equal(await coordinator.enqueueArtifactVersion({
     artifactVersionId: report.version.id, contentHash: report.version.content.hash, mediaType: report.version.mediaType, sessionId: session.id,
   }), undefined, "an explicit session opt-out does not schedule a review");
+});
+
+// [F5] Restart shape for the scheduled deep audit. The drain that `resume()`
+// schedules runs OUTSIDE any HTTP request, so the dispatcher's secret-surface
+// guard never covers it; the drain resolves the key itself, immediately
+// before execution and only for deep audits (quick is a local CAS check).
+// This test pins that on the exact restart shape: a data dir with ciphertext,
+// a fresh store whose key is lazy again, and a queued deep audit waiting to
+// drain.
+test("a restart-scheduled deep drain resolves the key inside the drain and completes after a reload", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-resume-secret-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  // A model with a token persists ciphertext — the returning-user data-dir
+  // shape the lazy key design targets.
+  const apiToken = `sk-resume-${randomUUID()}`;
+  const model = await store.createModel({
+    name: "Deep model", model: "deep-model", baseUrl: "https://deep.example/v1",
+    apiToken,
+  });
+  const project = await store.createProject("Reviewer resume");
+  const session = await store.createSession(project.id, "Audit", { modelId: model.id }, {}, { allowUnconfiguredModel: true });
+  await store.updateReviewerSpecialistSettings({ enabled: true });
+  await store.updateSessionReviewerSpecialistSettings(session.id, { automaticReviewEnabled: true, level: "deep" });
+  const report = await store.createArtifactVersion({
+    content: { hash: "f".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  // Enqueue but never let it drain: a busy main agent keeps the deep audit
+  // queued, exactly the state a restart can find persisted on disk.
+  const coordinator = new ReviewerAuditCoordinator(store, { run: async () => { throw new Error("must not run before resume"); } }, {
+    deepBatchQuietMs: 0,
+    isMainAgentBusy: () => true,
+    mainAgentBusyRetryMs: 60_000,
+    quickBatchQuietMs: 0,
+  });
+  const task = await coordinator.enqueueArtifactVersion({
+    artifactVersionId: report.version.id, contentHash: report.version.content.hash, mediaType: report.version.mediaType, sessionId: session.id,
+  });
+  assert.ok(task);
+  assert.equal(task.reviewLevel, "deep");
+  await new Promise((resolveWait) => setTimeout(resolveWait, 30));
+  assert.equal((await store.listReviewerAuditTasks(session.id)).find((item) => item.id === task.id)?.status, "queued");
+  await store.whenWritesSettle();
+  store.close();
+  // Restart: a fresh store over the same data dir has NO resolved key (lazy).
+  const reopened = new SessionStore(dataDir);
+  await reopened.load();
+  let executions = 0;
+  let tokenAtRun: string | undefined;
+  const restarted = new ReviewerAuditCoordinator(reopened, {
+    run: async (running: ReviewerAuditTask): Promise<ArtifactReviewRun[]> => {
+      executions += 1;
+      tokenAtRun = reopened.getModelApiToken(model.id);
+      return [{
+        artifactContentHash: report.version.content.hash,
+        artifactId: report.artifact.id,
+        artifactLogicalName: report.artifact.logicalName,
+        artifactVersionId: report.version.id,
+        checkpointId: running.id,
+        createdAt: new Date().toISOString(),
+        decision: "ACCEPT_AND_PROCEED",
+        finishedAt: new Date().toISOString(),
+        findings: [],
+        id: `review-${running.id}`,
+        reviewerSpecialistVersion: "test",
+        reviewLevel: "deep",
+        sessionId: running.sessionId,
+        status: "completed",
+        toolCallId: running.toolCallId,
+      }];
+    },
+  }, {
+    deepBatchQuietMs: 0,
+    quickBatchQuietMs: 0,
+  });
+  // Resume re-queues the persisted task and schedules the drain. Without the
+  // ensureSecretKey() inside the drain's deep branch, the synchronous token
+  // read throws "Model credential storage is not initialized" and the task
+  // fails — with the resolution in the drain instead of resume(), the boot
+  // path stays key-free and only this task pays the resolution.
+  await restarted.resume();
+  await waitFor(async () => (await reopened.listReviewerAuditTasks(session.id))
+    .find((item) => item.id === task.id)?.status === "completed");
+  assert.equal(executions, 1);
+  assert.equal(tokenAtRun, apiToken, "token is readable at drain time — the key was resolved");
+  reopened.close();
+});
+
+
+// [F5] The resolution must stay gated on the actual consumer. A restart with
+// NOTHING pending (the common boot: no queued or running audit) must leave
+// the key unresolved — no boot-time model_secret_key_resolved — so the
+// DPAPI unwrap stays out of the boot window that W33/W34/W37 took it out of.
+// The store exposes the resolved state through the synchronous token read:
+// an unresolved key throws "not initialized" instead of answering.
+test("resume with nothing pending leaves the model-secret key unresolved", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-resume-idle-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  // Ciphertext exists (returning-user shape) but no session, no task.
+  const model = await store.createModel({
+    name: "Idle model", model: "idle-model", baseUrl: "https://idle.example/v1",
+    apiToken: `sk-idle-${randomUUID()}`,
+  });
+  await store.whenWritesSettle();
+  store.close();
+  const reopened = new SessionStore(dataDir);
+  await reopened.load();
+  const coordinator = new ReviewerAuditCoordinator(reopened, {
+    run: async () => { throw new Error("nothing may run when nothing is pending"); },
+  }, { quickBatchQuietMs: 0 });
+  await coordinator.resume();
+  // The key is still lazy: a synchronous token read throws instead of
+  // answering, proving resume() did not resolve it. (The laziness itself is
+  // the W33/W34 contract; this pins that resume adds no eager resolution.)
+  assert.throws(() => reopened.getModelApiToken(model.id), /not initialized/u,
+    "resume with no pending work must not resolve the key");
+  reopened.close();
+});
+
+// [F5] An unreadable key (copied from another account) must cost only the
+// deep audit that needs it: the task fails with the diagnosis, the drain
+// settles, and the coordinator — standing in for the API process — keeps
+// serving instead of throwing out of resume(). Before the gated placement,
+// an eager resume() resolution made the ready chain itself fail, answering
+// 503 on every route over a background feature.
+test("an unreadable key fails only the pending deep audit, not the resume", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-resume-corrupt-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer corrupt");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  await store.updateReviewerSpecialistSettings({ enabled: true });
+  await store.updateSessionReviewerSpecialistSettings(session.id, { automaticReviewEnabled: true, level: "deep" });
+  const report = await store.createArtifactVersion({
+    content: { hash: "e".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const coordinator = new ReviewerAuditCoordinator(store, { run: async () => [] }, {
+    deepBatchQuietMs: 0,
+    isMainAgentBusy: () => true,
+    mainAgentBusyRetryMs: 60_000,
+    quickBatchQuietMs: 0,
+  });
+  const task = await coordinator.enqueueArtifactVersion({
+    artifactVersionId: report.version.id, contentHash: report.version.content.hash, mediaType: report.version.mediaType, sessionId: session.id,
+  });
+  assert.ok(task);
+  assert.equal(task.reviewLevel, "deep");
+  await new Promise((resolveWait) => setTimeout(resolveWait, 30));
+  await store.whenWritesSettle();
+  store.close();
+  const reopened = new SessionStore(dataDir);
+  await reopened.load();
+  let executions = 0;
+  // [F5] A key that cannot be unwrapped (copied from another Windows
+  // account) is simulated by rejecting the resolution: an unreadable file
+  // cannot be staged inside one process (the process-wide memo of a
+  // successful earlier resolution would answer before the file is read),
+  // and the DPAPI failure this stands for only exists on Windows. The
+  // contract under test is the failure routing, not the failure origin.
+  const diagnosis = "The stored model credential key cannot be decrypted; it may belong to a different Windows account or be corrupted";
+  const realEnsure = reopened.ensureSecretKey.bind(reopened);
+  let keyTouched = 0;
+  reopened.ensureSecretKey = async () => {
+    keyTouched += 1;
+    throw new Error(diagnosis);
+  };
+  const restarted = new ReviewerAuditCoordinator(reopened, {
+    run: async () => { executions += 1; return []; },
+  }, { deepBatchQuietMs: 0, quickBatchQuietMs: 0 });
+  // The contract: resume itself resolves (and rejects) nothing. It returns
+  // cleanly; only the drain's deep branch touches the key, and only the
+  // task fails — the API process keeps serving.
+  await restarted.resume();
+  assert.equal(keyTouched, 0, "resume must not touch the key");
+  await waitFor(async () => (await reopened.listReviewerAuditTasks(session.id))
+    .find((item) => item.id === task.id)?.status === "failed");
+  assert.equal(executions, 0, "execution never ran: the credential read failed first");
+  assert.ok(keyTouched >= 1, "the drain's deep branch attempted the resolution");
+  const failed = (await reopened.listReviewerAuditTasks(session.id)).find((item) => item.id === task.id);
+  assert.equal(failed?.errorSummary, diagnosis,
+    "the task failure carries the key diagnosis verbatim");
+  reopened.ensureSecretKey = realEnsure;
+  reopened.close();
+});
+
+test("a manual review is taken before a waiting automatic batch", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-priority-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer priority");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  await store.updateReviewerSpecialistSettings({ enabled: true });
+  const report = await store.createArtifactVersion({
+    content: { hash: "7".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const origins: string[] = [];
+  const coordinator = new ReviewerAuditCoordinator(store, {
+    run: async (task: ReviewerAuditTask) => { origins.push(task.origin); return []; },
+  }, { quickBatchQuietMs: 1_000 });
+
+  await coordinator.enqueueArtifactVersion({
+    artifactVersionId: report.version.id,
+    contentHash: report.version.content.hash,
+    mediaType: report.version.mediaType,
+    sessionId: session.id,
+  });
+  await coordinator.enqueueManual(session.id, "manual-priority");
+  await waitFor(async () => origins.length > 0);
+  assert.equal(origins[0], "manual", "the user's click is not queued behind a quiet-window batch");
+  await coordinator.cancelSession(session.id);
+});
+
+function completedReview(task: ReviewerAuditTask, versionId: string, artifactId: string, logicalName: string): ArtifactReviewRun {
+  return {
+    artifactContentHash: "a".repeat(64),
+    artifactId,
+    artifactLogicalName: logicalName,
+    artifactVersionId: versionId,
+    checkpointId: task.id,
+    createdAt: new Date().toISOString(),
+    decision: "ACCEPT_AND_PROCEED",
+    finishedAt: new Date().toISOString(),
+    findings: [],
+    id: `review-${task.id}`,
+    reviewerSpecialistVersion: "test",
+    reviewLevel: "quick",
+    sessionId: task.sessionId,
+    status: "completed",
+    toolCallId: task.toolCallId,
+  };
+}
+
+test("restart recovery re-queues an in-progress task and runs it", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-restart-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer restart");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  const report = await store.createArtifactVersion({
+    content: { hash: "5".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const checkpointMessageId = randomUUID();
+  await store.createReviewerAuditTask({
+    artifactVersionIds: [report.version.id],
+    checkpointMessageId,
+    createdAt: new Date().toISOString(),
+    feedbackPolicy: "record",
+    id: randomUUID(),
+    inputFingerprint: "restart-fingerprint",
+    origin: "manual",
+    reviewLevel: "quick",
+    sessionId: session.id,
+    startedAt: new Date().toISOString(),
+    status: "running",
+    toolCallId: `manual-review:${checkpointMessageId}`,
+  });
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolveGate) => { release = resolveGate; });
+  let started = false;
+  let executions = 0;
+  const coordinator = new ReviewerAuditCoordinator(store, {
+    run: async (task: ReviewerAuditTask) => {
+      started = true;
+      executions += 1;
+      await gate;
+      return [completedReview(task, report.version.id, report.artifact.id, report.artifact.logicalName)];
+    },
+  });
+  await coordinator.resume();
+  await waitFor(async () => started);
+  const requeued = (await store.listReviewerAuditTasks(session.id))[0]!;
+  assert.equal(requeued.errorSummary, "Reviewer service restarted; audit re-queued safely.");
+  release();
+  await waitFor(async () => (await store.listReviewerAuditTasks(session.id))[0]?.status === "completed");
+  assert.equal(executions, 1, "the recovered task runs exactly once");
+  assert.equal((await store.listReviewerAuditTasks(session.id))[0]?.reviewIds?.length, 1);
+});
+
+test("restart recovery leaves a task queued until its saved notBefore time", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-restart-notbefore-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer restart notBefore");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  const report = await store.createArtifactVersion({
+    content: { hash: "6".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const checkpointMessageId = randomUUID();
+  await store.createReviewerAuditTask({
+    artifactVersionIds: [report.version.id],
+    checkpointMessageId,
+    createdAt: new Date().toISOString(),
+    feedbackPolicy: "record",
+    id: randomUUID(),
+    inputFingerprint: "restart-notbefore-fingerprint",
+    notBefore: new Date(Date.now() + 60_000).toISOString(),
+    origin: "artifact_registered",
+    reviewLevel: "quick",
+    sessionId: session.id,
+    status: "running",
+    toolCallId: `automatic-review:${checkpointMessageId}`,
+  });
+  let executions = 0;
+  const coordinator = new ReviewerAuditCoordinator(store, {
+    run: async () => { executions += 1; return []; },
+  });
+  await coordinator.resume();
+  await new Promise((resolveWait) => setTimeout(resolveWait, 80));
+  const task = (await store.listReviewerAuditTasks(session.id))[0]!;
+  assert.equal(executions, 0, "the persisted quiet window is not skipped by the restart");
+  assert.equal(task.status, "queued");
+  assert.equal(task.errorSummary, "Reviewer service restarted; audit re-queued safely.");
+  await coordinator.cancelSession(session.id);
+});
+
+test("restart recovery settles a skipped task whose card was already published", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-restart-skipped-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer restart skipped");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  const report = await store.createArtifactVersion({
+    content: { hash: "7".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const checkpointMessageId = randomUUID();
+  const toolCallId = `automatic-review:${checkpointMessageId}`;
+  await store.appendReviewerCheckpointMessage(session.id, checkpointMessageId, toolCallId);
+  await store.createReviewerAuditTask({
+    artifactVersionIds: [report.version.id],
+    checkpointMessageId,
+    checkpointPublishedAt: new Date().toISOString(),
+    createdAt: new Date().toISOString(),
+    feedbackPolicy: "record",
+    id: randomUUID(),
+    inputFingerprint: "restart-skipped-fingerprint",
+    origin: "artifact_registered",
+    reviewLevel: "quick",
+    sessionId: session.id,
+    skipReason: "specialist_disabled",
+    status: "skipped",
+    toolCallId,
+  });
+  let executions = 0;
+  const coordinator = new ReviewerAuditCoordinator(store, { run: async () => { executions += 1; return []; } });
+  await coordinator.resume();
+  assert.equal(executions, 0);
+  const message = (await store.getSessionDetail(session.id))?.messages.find((item) => item.id === checkpointMessageId);
+  assert.equal(message?.reviewerCheckpoint?.status, "skipped");
+  assert.equal(message?.reviewerCheckpoint?.skipReason, "specialist_disabled");
+  assert.match(message?.content ?? "", /Reviewer Specialist is off/u);
+});
+
+test("a read-only evidence Session never queues an automatic audit", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-read-only-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer read-only");
+  const session = await store.createSession(project.id, "Imported snapshot", {}, {}, { allowUnconfiguredModel: true });
+  const report = await store.createArtifactVersion({
+    content: { hash: "8".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  await store.setResearchSnapshots([{
+    sessionId: session.id,
+    snapshot: {
+      createdAt: new Date().toISOString(),
+      operationId: randomUUID(),
+      packageChecksum: "0".repeat(64),
+      role: "imported_snapshot",
+      sessionIds: [session.id],
+      state: "importing",
+    } as never,
+  }]);
+  let executions = 0;
+  const coordinator = new ReviewerAuditCoordinator(store, { run: async () => { executions += 1; return []; } }, { quickBatchQuietMs: 0 });
+  const task = await coordinator.enqueueArtifactVersion({
+    artifactVersionId: report.version.id, contentHash: report.version.content.hash, mediaType: report.version.mediaType, sessionId: session.id,
+  });
+  assert.equal(task, undefined);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 40));
+  assert.deepEqual(await store.listReviewerAuditTasks(session.id), []);
+  assert.equal(executions, 0);
+});
+
+test("a drain that resumes after its Session is deleted exits silently", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-deleted-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer deleted");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  const report = await store.createArtifactVersion({
+    content: { hash: "9".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolveGate) => { release = resolveGate; });
+  let started = false;
+  const coordinator = new ReviewerAuditCoordinator(store, {
+    run: async () => {
+      started = true;
+      await gate;
+      return [];
+    },
+  }, { quickBatchQuietMs: 0 });
+  const task = await coordinator.enqueueArtifactVersion({
+    artifactVersionId: report.version.id, contentHash: report.version.content.hash, mediaType: report.version.mediaType, sessionId: session.id,
+  });
+  assert.ok(task);
+  await waitFor(async () => started);
+  await store.deleteSession(session.id, session.id);
+  release();
+  // A rejection escaping here would fail this test as an unhandled rejection;
+  // the coordinator is expected to treat the deleted Session as lifecycle churn.
+  await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+  assert.equal(store.getSession(session.id), undefined);
+});
+
+test("enqueueManual reviews current-Session revisions of an Artifact created in another Session", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-cross-session-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Cross session");
+  const prior = await store.createSession(project.id, "Prior", {}, {}, { allowUnconfiguredModel: true });
+  const current = await store.createSession(project.id, "Current", {}, {}, { allowUnconfiguredModel: true });
+  const v1 = await store.createArtifactVersion({
+    content: { hash: "1".repeat(64), size: 10 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: prior.id, sourcePath: "report.md",
+  });
+  const v2 = await store.createArtifactVersion({
+    artifactId: v1.artifact.id, baseVersionId: v1.version.id,
+    content: { hash: "2".repeat(64), size: 20 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: current.id, sourcePath: "report.md",
+  });
+  const reviewed: string[][] = [];
+  const coordinator = new ReviewerAuditCoordinator(store, {
+    run: async (task) => {
+      reviewed.push(task.artifactVersionIds);
+      return [];
+    },
+  }, { quickBatchQuietMs: 0 });
+  context.after(() => coordinator.close());
+  await coordinator.enqueueManual(current.id, randomUUID());
+  await waitFor(async () => reviewed.length === 1);
+  assert.deepEqual(reviewed[0], [v2.version.id]);
 });

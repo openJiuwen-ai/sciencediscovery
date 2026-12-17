@@ -67,7 +67,7 @@ Run knowledge discovery and evidence extraction, then integrate findings into a 
 
 1. Decompose the knowledge objective into sub-tasks, each scoped to exactly one sub-agent. **Each sub-agent supports multiple parallel instances** — the plan decides how to partition the work across them:
    - **Search sub-tasks** for `literature-searcher` — partition the source space along one or more axes: by database (PubMed, arXiv, clinical trials registry), by query variant, by time window, by source type (peer-reviewed, preprints, conference proceedings). Multiple search sub-tasks can run in parallel.
-   - **Extract sub-tasks** for `evidence-extractor` — partition the search results along one or more axes: by source cluster, by aspect (methods, results, limitations), by relevance tier. Multiple extract sub-tasks can run in parallel once their upstream search completes.
+   - **Extract sub-tasks** for `evidence-extractor` — partition the search results along one or more axes: by source cluster, by aspect (methods, results, limitations), by relevance tier. When there are 2+ search sub-tasks or >= 12 candidate sources, **always dispatch 2+ `evidence-extractor` instances in parallel** (paired 1:1 with each searcher or split by source batch) as soon as each upstream search completes, rather than funneling all sources into one sequential extractor.
 2. Map chained-input references (e.g., evidence-extractor needs literature-searcher's output before it can start). Chaining flows: search → extract (extract waits for search to finish).
 3. Schedule the sub-tasks:
    - **Independent sub-tasks** (no shared inputs) → run in parallel
@@ -85,6 +85,8 @@ Run knowledge discovery and evidence extraction, then integrate findings into a 
 - Chained-input references are complete (no sub-task depends on an output that hasn't been planned)
 - Independent sub-tasks are dispatched in parallel; chained sub-tasks wait for their upstream
 - The plan covers the full knowledge objective or explicitly excludes parts with rationale
+- Define the required evidence coverage before dispatch (subquestions, conditions/populations, time horizons, source types and contradictions to resolve). Preserve user-requested source minima and systematic-search requirements; otherwise use source counts as planning estimates, not per-branch quotas or caps. Stop when required cells have suitable evidence or a documented search gap and further sources would duplicate existing coverage. Expand only for a named gap.
+- Give parallel searches distinct coverage cells and identify overlap explicitly; a second database often indexes the same papers. Do not turn an inferred source target into a new acceptance minimum. Preserve all required specialist roles, but do not multiply search branches just to fill a quota.
 
 #### Step 2.2 — Dispatch literature-searcher
 
@@ -112,7 +114,7 @@ Run knowledge discovery and evidence extraction, then integrate findings into a 
    [academic_paper, preprint, report, clinical_study, etc.]
 
    ### Minimum Sources  *(optional)*
-   [number, default 5]
+   [number, default 5; keep focused on evidence coverage rather than inflating to large fixed quotas per branch]
 
    ### Scope Constraints  *(optional)*
    [additional inclusion/exclusion criteria]
@@ -170,6 +172,8 @@ Run knowledge discovery and evidence extraction, then integrate findings into a 
 
 #### Step 2.4 — Integrate the Knowledge Summary
 
+Keep the summary concise and pointer-based: stitch sub-agent findings into `knowledge_summary.md` by referencing workspace data paths (`literature_sources.json`, `evidence.json`) rather than copying raw tables or long abstracts, so downstream handoffs stay fast.
+
 Stitch sub-agent outputs into a single Knowledge Summary(see summary format below) according to the following rules:
    1. **Schema rule** — all required sections present, no placeholder text
    2. **Content rule** — addresses the scoped objective, no off-topic content, no new claims outside the knowledge domain, provenance for every finding
@@ -201,6 +205,8 @@ Run computational analysis through an evaluate-and-revise loop, then finalize th
 #### Step 3.1 — Dispatch code-engineer (round 1)
 
 1. Launch code-engineer via the `task` tool, setting `specialistId=builtin-code-engineer`, with the analysis sub-task brief (see input format below) — inputs are passed in the task prompt directly
+   - Derive deliverables from the user's request. For a small descriptive task, prefer input data, one reproducible script, compact structured results and a short generated summary. Do not add figures, sensitivity analyses, a full Markdown rendering of every table, or extra statistics unless requested or needed to establish correctness. Do not expand the task merely to satisfy a default output example.
+   - For grouping, require a small normalization/projection step plus `grouping_plan.json` and a successful `check_groups.py --require-dimensions` result BEFORE writing the full analysis. The plan must map metric, actual exposure/contrast, population, time horizon and units to checked fields (or justify a scientifically inapplicable dimension explicitly). Gene scope and ratio units alone are not enough. Check every grouping family, not just one selected table. Missing conditions remain gaps or separately reported rows; never invent equivalence to obtain a multi-observation group.
    - Input Format
 
    ```markdown
@@ -214,7 +220,7 @@ Run computational analysis through an evaluate-and-revise loop, then finalize th
    [required — conda env name, venv path, or uv environment identifier to execute under.]
 
    ### Evaluation Criteria  *(optional)*
-   [dimensions that matter (correctness, methodology, robustness, etc.)]
+   [dimensions that matter (correctness, methodology, robustness, etc.); when grouping observations, require locking and spot-checking grouping keys on representative rows — separating distinct exposures/interventions and distinct time horizons such as 5-year vs 10-year risk — before writing the full script]
 
    ### Knowledge Summary  *(optional — include only if dual-domain)*
    [Knowledge Summary from Step 2]
@@ -261,20 +267,21 @@ Run computational analysis through an evaluate-and-revise loop, then finalize th
    [criteria to apply to this round's result]
    ```
 
-2. Receive result-evaluator's output directly from the task result
+2. Deliver the code-engineer's code, data, results, execution log and generated analysis summary with explicit `inputSources`. Receive result-evaluator's output directly from the task result. Require the evaluator to identify the source task, snapshot ID and reviewed paths from `handoff.json`; missing or inconsistent files require correction before acceptance.
 3. Validate the output:
-   - **Decision present** — `decision` field is `ACCEPT_AND_PROCEED` or `REVISE_AND_RETRY`
+   - **Decision present** — use result-evaluator's `verdict` (`decision` is accepted for compatibility). Preserve `CONDITIONAL` and its limitations; do not silently promote it to unconditional acceptance.
    - **Revision guidance when REVISE** — if `REVISE_AND_RETRY`, revision guidance is present and actionable
 
    **On failure** — ask for re-emit (max 1 retry).
 
 #### Step 3.3 — Iterate or finalize
 
-1. If the decision is `ACCEPT_AND_PROCEED`:
+1. If the decision is `ACCEPT_AND_PROCEED` (or `CONDITIONAL` with its stated limitations retained):
    - go to Step 3.4
 2. If the decision is `REVISE_AND_RETRY` and the current round is below `max_engineer_evaluator_iterations`(default as 3):
    - Increment the round
    - Re-launch code-engineer via the `task` tool with the original objective + data description + evaluation criteria + revision guidance passed verbatim
+   - When supported, use `inputSources` with the preceding engineer task ID and explicit paths to its existing code, data, results and generated summary. Repair that package rather than rebuilding it from the original evidence alone.
 3. If the decision is `REVISE_AND_RETRY` and the cap is hit:
    - Finalize with the latest output from code-engineer and mark `[DATA INCOMPLETE — iteration cap]`
 
@@ -282,6 +289,7 @@ Run computational analysis through an evaluate-and-revise loop, then finalize th
 - revision guidance MUST be passed verbatim — no paraphrase, no summary, no omission
 - The evaluation criteria stay fixed across rounds
 - You must not add new scope, change the assignment, or inject new constraints beyond what revision guidance says
+- If a task stops before finishing publication, first call `subagent_files` with `operation="inspect"` and its task ID to discover retained paths and checkpoints. Prefer the saved successful package using `inputSources[].checkpointId` when current files were overwritten; otherwise inspect the retained current files. Dispatch a focused repair/validation/publication task with those explicit files. A checkpoint is not proof of success: inspect the saved execution log and results, fix genuine errors, and rerun only when needed. Missing files or unknown process outcomes require investigation, not an automatic replacement implementation. A publication-only repair is not another scientific evaluation round.
 
 #### Step 3.4 — Integrate the Analysis Summary
 
@@ -311,6 +319,9 @@ Stitch the accepted output from code-engineer into a single Analysis Summary (se
 **Requirements**:
 - Do Not change anything you recieved from code-engineer, you only need to integrate into the Summary format.
 - Save the integrated Analysis Summary as a readable file (e.g., `analysis_summary.md`).
+- Regenerate this summary from the accepted revision's actual results after every substantive revision. Check row/column counts, group counts, metric labels and file paths against that revision's generated summary and tables; do not reuse the previous round's summary. Keep the accepted engineer task ID and the exact supporting paths with the handoff.
+- Prefer the engineer's evaluated, generated summary directly when it already provides the required content. If integration introduces new wording or numbers, retain the evaluated summary as the source; integration alone does not confer evaluation approval.
+- Keep generated numeric results as the authoritative input to report tables. Do not manually transcribe a second copy of each statistic or country/cohort label into a coordinator summary; this loses values such as IQRs and can introduce factual errors. A compact result file should carry denominators, units, metric/contrast definitions and observation/source IDs next to the values.
 
 ### Step 5 — Report writing
 
@@ -319,6 +330,8 @@ Always dispatch the report-writer to produce outputs. If the user specified outp
 #### Step 5.1 — Dispatch report-writer
 
 1. Launch report-writer via the `task` tool, setting `specialistId=builtin-report-writer`, with the dispatch brief (see input format below) — inputs are passed in the task prompt directly
+   - Deliver actual inputs as tool arguments, not merely path names in prose. Use `inputSources` for the evaluated compact results and generated summary, pinned with `snapshotFromTaskId`, and explicit `inputPaths` for additional parent files. Put these same child-local paths in `brief.inputRequirements` so an incomplete handoff fails before the writer starts. Saying that supporting files exist in the parent/project workspace is not file delivery.
+   - For example, for an engineer package that produced `analysis_results.json` and `results_summary.md`, use `inputSources: [{subagentId: "<engineer-task>", snapshotFromTaskId: "<evaluator-task>", paths: ["analysis_results.json", "results_summary.md"]}]`, `inputPaths: ["knowledge_summary.md"]`, and `brief.inputRequirements: ["analysis_results.json", "results_summary.md", "knowledge_summary.md"]`. Substitute the actual produced/reviewed filenames; do not assume these names exist. After a repair, obtain the appropriate verification/version receipt rather than pinning changed files to the old evaluation.
    - Input Format
 
    ```markdown
@@ -329,7 +342,7 @@ Always dispatch the report-writer to produce outputs. If the user specified outp
    [required — conda env name, venv path, or uv environment identifier to execute under.]
 
    ### Format Expectation  *(optional — only if the user specified one)*
-   — file name, file format, file location, etc. that the user requested. Omit the section entirely if the user did not specify any.
+   — copy any user-requested file name, path, heading rule, and file format verbatim (never rename or add topic prefixes such as `<topic>_evidence_brief.md` when the user requested `evidence_brief.md`). Omit the section entirely if the user did not specify any.
 
    ### Constraints  *(optional — only if the user specified any)*
    — audience, length, language, etc. that the user requested. Omit the section entirely if the user did not specify any.
@@ -339,21 +352,33 @@ Always dispatch the report-writer to produce outputs. If the user specified outp
 
 **Requirements**:
 - The output files are produced by the report-writer, not by you
+- Do NOT invent, rename, or add prefixes to user-requested output filenames — forward the exact filename/path verbatim
+- Keep coordinator handoffs lightweight: pass workspace summary and data file paths (`knowledge_summary.md`, `analysis_summary.md`, `evidence/*.csv`) directly to downstream subagents instead of re-reading every supporting table and copying large excerpts into task prompts
+- For revised analyses, use `inputSources` to deliver matching data, code, results and generated summary from the accepted engineer task together. Set `snapshotFromTaskId` to the evaluator task ID to reuse exactly its delivered source version, rather than taking a fresh snapshot of the engineer's current files. Select only paths that evaluator received. Use explicit `inputPaths` for additional parent files such as the knowledge summary; do not also forward an older parent analysis summary. Check the evaluation verdict separately: snapshot provenance is not scientific acceptance. If snapshot reuse is unavailable, use the exact immutable artifact/version IDs reviewed by the evaluator, or request a corrected handoff; never silently substitute current files.
 - Do NOT impose your own format or scope preferences — only forward what the user requested (or nothing, if the user requested nothing)
+- Do not invent a word-count range, a requirement to cite every screened record, or a language constraint. Preserve the user's actual headings and requested language. Keep the report focused on the requested findings and cite the sources it uses; do not trigger a shortening loop solely to satisfy a coordinator-created bound.
 
 #### Step 5.2 — Validate the Reports
 
+Keep review responsibilities strictly separated across stages:
+- **Scientific method & statistical correctness** belong to Step 3.2 (`result-evaluator`).
+- **Deliverable format & deterministic signoff** use the designated checker. When the user configured a custom reviewer to call only `deliverable_check`, preserve that scope verbatim.
+- Follow the checker's declared input contract. If it requires full `report_text` and artifact/version identity, supply the exact full final text and IDs in the reviewer task; do not substitute a path or tell it to pass a filename. The scoped reviewer should call its MCP checker directly, without duplicating heading checks in shell commands. Supply only the final version after any required factual correction.
+- The report-writer checks numeric/source consistency against the evaluated tables and generated summary before publication. Do not dispatch an additional consistency-check subagent for this; the configured delivery reviewer remains scoped to its declared checker rules.
+- On report correction, recheck the changed claims and dependent passages against the same evaluated inputs; reopen scientific evaluation only if data, code or methods change. A deterministic `ok: true` certifies only the checker's stated rules, not numeric/source consistency.
+
 Run the validations on the report:
-   - **Match User's Requirements** - if user has specified required file name, file format
+   - **Match User's Requirements** — if the user specified an exact filename, path, or format, verify the declared artifact matches it verbatim before accepting
    - **Traceability** — every finding traces to a source role
    - **No new claims** — the report cites, formats, and synthesizes without introducing claims absent from the domain reports
    - **Contradictions surfaced** — inter-domain contradictions are listed verbatim, not silently resolved
 
    **On failure** — ask for re-emit (max 1 retry).
+- Do NOT edit or rewrite `report-writer`'s deliverable yourself once format/delivery validation passes (`ok: true`) — post-audit edits invalidate the audit and force a redundant re-audit round.
 
 ### Step 6 — Final delivery
 
-Deliver whatever the report-writer produced to the user, with:
+Keep the final reply concise (do not paste the entire report body into chat). Deliver whatever the report-writer produced to the user, with:
    - Which domains ran, which round finalized each
    - Any unresolved issues
    - The iteration trail (`accepted` / iteration cap / format error / kick-back retry)

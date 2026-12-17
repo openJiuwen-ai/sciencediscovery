@@ -97,3 +97,32 @@ test("the UI's language is sent to the adapter as JiuwenSwarm's", async () => {
   await setJiuwenSwarmLanguage({ adapterUrl: "http://a", fetch: fake }, "en");
   assert.deepEqual(calls, [{ url: "http://a/agent/language", body: JSON.stringify({ language: "en" }) }]);
 });
+
+test("skill import fallback reports partial failures and omitted answers without raw adapter errors", async () => {
+  const observed: unknown[] = [];
+  const imported = await importSkillsToJiuwenSwarm({ adapterUrl: "http://adapter.test", fetch: async () => Response.json({
+    skills: { good: { name: "sdk-good" }, bad: { error: "private diagnostic" }, extra: { name: "not-requested" } },
+  }) }, ["good", "bad", "missing"].map(id => ({ id, hash: "hash" })), "/snapshots", undefined, event => observed.push(event));
+  assert.deepEqual([...imported], [["good", "sdk-good"]]);
+  assert.deepEqual(observed, [
+    { skillId: "bad", stage: "available", reason: "import-failed" },
+    { skillId: "missing", stage: "available", reason: "missing-import-result" },
+  ]);
+  observed.length = 0;
+  await importSkillsToJiuwenSwarm({ adapterUrl: "http://adapter.test", fetch: async () => { throw new Error("private diagnostic"); } },
+    [{ id: "bad", hash: "hash" }], "/snapshots", undefined, event => observed.push(event));
+  assert.deepEqual(observed, [{ skillId: "bad", stage: "available", reason: "import-failed" }]);
+  const controller = new AbortController();
+  controller.abort();
+  observed.length = 0;
+  await importSkillsToJiuwenSwarm({ adapterUrl: "http://adapter.test", fetch: async () => { throw new Error("aborted"); } },
+    [{ id: "bad", hash: "hash" }], "/snapshots", controller.signal, event => observed.push(event));
+  assert.deepEqual(observed, []);
+});
+
+
+test("a failing fallback observer cannot turn an import failure into a thrown error", async () => {
+  const imported = await importSkillsToJiuwenSwarm({ adapterUrl: "http://adapter.test", fetch: async () => Response.json({ skills: {} }) },
+    [{ id: "missing", hash: "hash" }], "/snapshots", undefined, () => { throw new Error("observer failed"); });
+  assert.equal(imported.size, 0);
+});

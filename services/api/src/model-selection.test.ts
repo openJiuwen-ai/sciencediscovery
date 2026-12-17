@@ -39,7 +39,11 @@ async function fixture(context: TestContext) {
   const make = (name: string) => state.store.createModel({ name, model: name, baseUrl: "https://models.example.test/v1", apiToken: randomUUID() });
   const a = await make("A"), b = await make("B"), c = await make("C");
   const project = await state.store.createProject("Model selection");
-  const reopen = async () => { state.store.close(); state.store = new SessionStore(root); await state.store.load(); };
+  // [W34-①] The key is fully lazy: a reopened store does not resolve it
+  // during load(). The sync reads below (getModelApiToken et al.) need it,
+  // so reopen plays the http dispatcher's role and resolves first — the
+  // ready+10s prewarm does this in production.
+  const reopen = async () => { state.store.close(); state.store = new SessionStore(root); await state.store.load(); await state.store.ensureSecretKey(); };
   return { state, a, b, c, project, reopen, root };
 }
 

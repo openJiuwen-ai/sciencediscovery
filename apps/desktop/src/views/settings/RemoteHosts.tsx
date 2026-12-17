@@ -317,7 +317,7 @@ export function RunnerSection({ client, hosts, onConfirm, onReload, overview = f
             const live = connecting === host.id;
             const Main = overview ? "button" : "div";
             return (
-              <div className={`settings-card is-machine${untrusted ? " is-off" : ""}`} key={host.id}>
+              <div className={`settings-card is-machine remote-host-card${untrusted ? " is-off" : ""}`} key={host.id}>
                 <span className="settings-card-mark">
                   {(host.runnerName ?? host.id).slice(0, 1).toUpperCase()}
                 </span>
@@ -702,7 +702,7 @@ function AddHostForm({
   };
 
   return (
-    <div className="settings-card is-form">
+    <div className="settings-card is-form remote-host-form">
       <div aria-label={TEXT.settings.runtime.runner.kindLabel} className="seg-pills" role="group">
         <button aria-pressed={ssh} className={ssh ? "active" : ""} onClick={() => onKind("ssh")} type="button">
           {TEXT.settings.runtime.runner.kind.ssh}

@@ -291,3 +291,46 @@ describe("a report whose cited record was deleted", () => {
     });
   });
 });
+
+describe("which memory cards may be deleted", () => {
+  const cases: Array<[ComposerReference, MemoryGraphHit]> = [
+    [
+      { id: "sf-1", kind: "sourcefile", label: "sourcefile1" },
+      {
+        createdAt: "2026-10-01T10:00:00.000Z",
+        excerpt: "paper.pdf",
+        extra: { file_id: "sf-1", name: "paper.pdf" },
+        id: "sf-1",
+        label: "SourceFile",
+        sessionId: "session-1",
+      },
+    ],
+    [
+      { id: "db-1", kind: "dbrecord", label: "dbrecord1" },
+      {
+        createdAt: "2026-10-01T10:00:00.000Z",
+        excerpt: "BRCA1",
+        extra: { identifier: "db:BRCA1", title: "BRCA1 record" },
+        id: "db-1",
+        label: "DbRecord",
+        sessionId: "session-1",
+      },
+    ],
+  ];
+
+  for (const [reference, hit] of cases) {
+    it(`draws no delete action for a ${reference.kind} card`, async () => {
+      await withDocument(async () => {
+        const stub = new StubClient().reply({ hits: [hit], total: 1, truncated: false });
+        const view = await mount(stub.asClient(), reference, () => {});
+        try {
+          assert.equal(deleteButton(view), undefined,
+            `${reference.kind} is an input the graph does not own, so the card must not offer deletion`);
+          assert.equal(stub.calls.length, 1, "opening the card only reads the node");
+        } finally {
+          await act(async () => { view.unmount(); });
+        }
+      });
+    });
+  }
+});

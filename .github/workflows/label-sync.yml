@@ -1,0 +1,127 @@
+# Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Validates `.github/labels.json` on pull requests, automatically runs Phase 1
+# additive label sync when `.github/labels.json` is pushed to `main`, and
+# provides a dry-run-by-default manual trigger for Phase 2 open-issue migration
+# and deprecated-label retirement (RFC #2059).
+
+name: Label Taxonomy Sync
+
+on:
+  pull_request:
+    paths:
+      - ".github/labels.json"
+      - ".github/workflows/issue-source.yml"
+      - ".github/workflows/label-sync.yml"
+      - "scripts/sync-labels.mjs"
+      - "scripts/sync-labels.test.mjs"
+      - ".ci/issue-source.test.mjs"
+      - ".agents/skills/sciencediscovery-issue-triage/**"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/labels.json"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Operation mode (audit, sync, migrate, retire)"
+        required: true
+        default: "sync"
+        type: choice
+        options:
+          - audit
+          - sync
+          - migrate
+          - retire
+      state:
+        description: "Issue state scope for migrate mode (open or all)"
+        required: false
+        default: "open"
+        type: choice
+        options:
+          - open
+          - all
+      dry_run:
+        description: "Preview planned changes without writing to GitHub"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate label catalog and unit tests
+        run: |
+          node scripts/sync-labels.mjs --mode audit
+          node --test scripts/sync-labels.test.mjs .ci/issue-source.test.mjs .agents/skills/sciencediscovery-issue-triage/scripts/apply-triage.test.mjs
+
+  sync-on-main:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # Additive-only: creates missing labels and updates metadata. Removing a
+      # label from `.github/labels.json` never deletes it automatically; use
+      # `workflow_dispatch` with `mode: retire` and `dry_run: false` instead.
+      - name: Phase 1 additive label sync on main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node scripts/sync-labels.mjs --mode sync --apply
+
+  apply:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode != 'audit'
+    needs: audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run label sync/migration
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          FLAG="--dry-run"
+          if [ "${{ inputs.dry_run }}" = "false" ]; then
+            FLAG="--apply"
+          fi
+          STATE_ARG=""
+          if [ "${{ inputs.mode }}" = "migrate" ]; then
+            STATE_ARG="--state ${{ inputs.state || 'open' }}"
+          fi
+          node scripts/sync-labels.mjs --mode "${{ inputs.mode }}" $STATE_ARG "$FLAG"

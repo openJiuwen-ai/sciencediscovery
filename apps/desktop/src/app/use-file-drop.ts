@@ -17,8 +17,13 @@ import { useEffect, useRef, useState } from "react";
 import { carriesFiles } from "./upload.js";
 
 /** The surfaces a drop belongs to instead of the window: a modal dialog, the
- *  settings surface, and any element that declares itself modal. */
-const DIALOG_SURFACE = '.modal-backdrop, .config-backdrop, [aria-modal="true"]';
+ *  settings surface, and any element that declares itself modal.
+ *
+ *  Exported because it is the repository's one answer to "is this layer a
+ *  dialog": the search guard and its inert pass read the same rule, so a surface
+ *  that declares itself modal cannot be a dialog for one caller and background
+ *  for another (see `views/dialog-escape.ts`). */
+export const DIALOG_SURFACE = '.modal-backdrop, .config-backdrop, [aria-modal="true"]';
 
 /** Whether a drag or a drop happened on a dialog rather than on the page. */
 function insideDialog(target: EventTarget | null): boolean {

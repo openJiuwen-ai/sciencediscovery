@@ -7,7 +7,9 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
+import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { SessionStore } from "./store.js";
+import { writePackageTrajectory } from "./research-package-trajectory.js";
 import {
   DEFAULT_TRAJECTORY_MAX_EVENTS,
   MAX_TRAJECTORY_MAX_EVENTS,
@@ -105,4 +107,286 @@ test("a session inside its budget is unchanged, and carries no warning", async (
     [...bounded.index.entries].map((entry) => entry.id),
     [...unbounded.index.entries].map((entry) => entry.id),
   );
+});
+
+test("input rows align each request against the previous one of its Agent", async (context) => {
+  const { store, session } = await sessionWithRuns(context, 0, 0);
+  const agentId = `main:${session.id}`;
+  const version = new VersionStore(store.dataDir);
+  const refs = await RefStore.open(version);
+  const request = async (trajectoryId: string, turn: number, attempt: number, history: unknown[], legacyTrace = false) => {
+    const state = await version.putRecord("AgentStateSnapshot", { agentId, trajectoryId, turn, phase: "before" });
+    const modelContext = await version.putRecord("ModelContextSnapshot", {
+      boundary: "ProviderModelClient.invoke",
+      config: { model: "test-model", thinkingEffort: "high" },
+      input: { systemPrompt: "rules", history, tools: [] },
+    });
+    const compaction = legacyTrace
+      ? { summarizedMessages: 3, prunedToolResults: 1, reason: "message-count" }
+      : { summarizedMessages: 0, prunedToolResults: 0, reason: "none" };
+    const trace = legacyTrace ? { rendered: { compaction } } : { renderedContext: { compaction } };
+    return version.putRecord("ContextAssemblyRecord", { turn, state, modelContext, trace });
+  };
+  const user = (content: string) => ({ role: "user", content });
+  const assistant = (content: string) => ({ role: "assistant", content });
+  const first = await request("run-1", 0, 1, [user("q1")]);
+  const second = await request("run-1", 1, 1, [user("q1"), assistant("a1"), user("q2")]);
+  // Input-overflow recovery assembles again inside the same turn.
+  const recovery = await request("run-1", 1, 2, [user("q1"), user("q2")]);
+  // An older record keeps the legacy `rendered` key; both spellings must read.
+  const legacy = await request("run-2", 0, 1, [user("q1"), user("q3")], true);
+  await refs.commit(version, `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent("run-1")}`, null, first);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/0`, null, first);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/1`, null, second);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/1`, second, recovery);
+  await refs.commit(version, `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent("run-2")}`, null, legacy);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-2")}/0`, null, legacy);
+  refs.close();
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const ids = view.requests.map((entry) => entry.id);
+  assert.equal(ids.length, 4);
+  const initial = await view.inputRows([ids[0]!]);
+  assert.equal(initial.requests[0]!.first, true);
+  assert.equal(initial.requests[0]!.systemPrompt, "rules");
+  assert.equal(initial.requests[0]!.toolCount, 0);
+  assert.equal(initial.requests[0]!.messageCount, 1);
+  assert.deepEqual(initial.requests[0]!.requestConfig, { model: "test-model", thinkingEffort: "high" });
+  assert.deepEqual(initial.requests[0]!.rows, [{ kind: "user", text: "q1", position: 0 }]);
+  const next = await view.inputRows([ids[1]!]);
+  assert.equal(next.requests[0]!.first, undefined);
+  assert.equal(next.requests[0]!.systemChanged, false);
+  assert.deepEqual(next.requests[0]!.rows, [{ kind: "user", text: "q2", position: 2 }]);
+  const retried = await view.inputRows([ids[2]!]);
+  assert.equal(retried.requests[0]!.retry, true);
+  assert.equal(retried.requests[0]!.rows?.[0]?.kind, "trimmed");
+  assert.deepEqual((await view.modelInput(ids[1]!))?.compaction, {
+    summarizedMessages: 0, prunedToolResults: 0, reason: "none",
+  });
+  assert.deepEqual((await view.modelInput(ids[3]!))?.compaction, {
+    summarizedMessages: 3, prunedToolResults: 1, reason: "message-count",
+  }, "the legacy rendered key still yields the statistics");
+  const missing = await view.inputRows(["context:sha256:absent"]);
+  assert.deepEqual(missing.requests, [{ id: "context:sha256:absent", missing: true }]);
+});
+
+test("an unreadable snapshot answers missing without failing the batch", async (context) => {
+  const { store, session } = await sessionWithRuns(context, 0, 0);
+  const agentId = `main:${session.id}`;
+  const version = new VersionStore(store.dataDir);
+  const refs = await RefStore.open(version);
+  const record = async (turn: number, content: string) => {
+    const state = await version.putRecord("AgentStateSnapshot", { agentId, trajectoryId: "run-1", turn, phase: "before" });
+    const modelContext = await version.putRecord("ModelContextSnapshot", {
+      boundary: "ProviderModelClient.invoke",
+      input: { systemPrompt: "rules", history: [{ role: "user", content }], tools: [] },
+    });
+    const context = await version.putRecord("ContextAssemblyRecord", {
+      turn, state, modelContext, trace: { renderedContext: { compaction: { summarizedMessages: 0, prunedToolResults: 0, reason: "none" } } },
+    });
+    return { context, modelContext };
+  };
+  const first = await record(0, "q1");
+  const second = await record(1, "q2");
+  await refs.commit(version, `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent("run-1")}`, null, first.context);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/0`, null, first.context);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/1`, null, second.context);
+  refs.close();
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const ids = view.requests.map((entry) => entry.id);
+  // The view was built before the blob went away; the batch must survive it
+  // the way the index already tolerates a missing record.
+  await rm(resolve(store.dataDir, "versioning", "agent-state", "blobs", "sha256", second.modelContext.digest.slice(7)));
+  const rows = await view.inputRows([ids[1]!, ids[0]!]);
+  assert.equal(rows.requests[0]!.id, ids[1]);
+  assert.equal(rows.requests[0]!.missing, true);
+  assert.equal(rows.requests[0]!.agentId, agentId);
+  assert.deepEqual(rows.requests[1]!.rows, [{ kind: "user", text: "q1", position: 0 }]);
+});
+
+test("imported requests expose their recorded input and align in package order", async (context) => {
+  const { store, session } = await sessionWithRuns(context, 0, 0);
+  const agentId = `main:${session.id}`;
+  const entry = (id: string, contextId: string) => ({
+    id, agentId, kind: "output" as const, label: "Model response", timestamp: null, contextId,
+  });
+  const detail = (row: ReturnType<typeof entry>, turn: number, history: unknown[]) => ({
+    entry: row, value: {},
+    context: {
+      input: { systemPrompt: "imported rules", history, tools: [] }, blocks: [],
+      assembly: { turn, trace: { renderedContext: { compaction: { summarizedMessages: 0, prunedToolResults: 0, reason: "none" } } } },
+      state: {},
+    },
+  });
+  const firstEntry = entry("entry-1", "context:one");
+  const secondEntry = entry("entry-2", "context:two");
+  await writePackageTrajectory(store.dataDir, session.id, {
+    index: {
+      schemaVersion: 1, sessionId: session.id, capturedAt: new Date().toISOString(),
+      agents: [{ id: agentId, label: "Main Agent" }], entries: [firstEntry, secondEntry], warnings: [],
+    },
+    details: [
+      detail(firstEntry, 0, [{ role: "user", content: "imported q1" }]),
+      detail(secondEntry, 1, [
+        { role: "user", content: "imported q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "imported q2" },
+      ]),
+    ],
+    runIds: [],
+  });
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const rows = await view.inputRows(["context:two", "context:one"]);
+  assert.deepEqual(rows.requests[0]!.rows, [{ kind: "user", text: "imported q2", position: 2 }]);
+  assert.equal(rows.requests[1]!.first, true);
+  assert.equal(rows.requests[1]!.systemPrompt, "imported rules");
+  assert.deepEqual(rows.requests[1]!.rows, [{ kind: "user", text: "imported q1", position: 0 }]);
+});
+
+test("an unreadable predecessor is not reported as a first request", async (context) => {
+  const { store, session } = await sessionWithRuns(context, 0, 0);
+  const agentId = `main:${session.id}`;
+  const version = new VersionStore(store.dataDir);
+  const refs = await RefStore.open(version);
+  const record = async (turn: number, history: unknown[]) => {
+    const state = await version.putRecord("AgentStateSnapshot", { agentId, trajectoryId: "run-1", turn, phase: "before" });
+    const modelContext = await version.putRecord("ModelContextSnapshot", {
+      boundary: "ProviderModelClient.invoke", input: { systemPrompt: "rules", history, tools: [] },
+    });
+    const assembly = await version.putRecord("ContextAssemblyRecord", {
+      turn, state, modelContext, trace: { renderedContext: { compaction: { summarizedMessages: 0, prunedToolResults: 0, reason: "none" } } },
+    });
+    return { context: assembly, modelContext };
+  };
+  const first = await record(0, [{ role: "user", content: "q1" }]);
+  const second = await record(1, [
+    { role: "user", content: "q1" },
+    { role: "assistant", content: "a1" },
+    { role: "user", content: "q2" },
+  ]);
+  await refs.commit(version, `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent("run-1")}`, null, first.context);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/0`, null, first.context);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/1`, null, second.context);
+  refs.close();
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const ids = view.requests.map((entry) => entry.id);
+  await rm(resolve(store.dataDir, "versioning", "agent-state", "blobs", "sha256", first.modelContext.digest.slice(7)));
+  const card = (await view.inputRows([ids[1]!])).requests[0]!;
+  assert.equal(card.first, undefined, "a recorded predecessor means this is not the first request");
+  assert.equal(card.systemPrompt, undefined, "the first-only prompt is not attached");
+  assert.equal(card.unknownPrevious, true);
+  assert.deepEqual(card.rows, [], "nothing is re-listed as new");
+  assert.equal(card.total, 0);
+  assert.equal(card.messageCount, 3);
+  assert.equal(card.toolCount, 0);
+});
+/** One recorded model request in the producer's shape: the state names a
+ *  per-Agent trajectory, and an AgentRevision joins that trajectory to the
+ *  Session Run it executed (`requestExecutionId`). The two ids are distinct —
+ *  the request's `runId` is never the Session Run id. */
+async function recordRequest(input: {
+  agentId: string;
+  history: unknown[];
+  refs: RefStore;
+  runId: string;
+  trajectoryId: string;
+  turn: number;
+  version: VersionStore;
+}): Promise<void> {
+  const { agentId, history, refs, runId, trajectoryId, turn, version } = input;
+  const harness = await version.putRecord("HarnessBuild", { runtime: process.version });
+  const manifest = await version.putRecord("AgentManifest", { behavior: {}, harness });
+  const revision = await version.putRecord("AgentRevision", {
+    agentId, trajectoryId, requestExecutionId: runId, manifest, parentRevision: null,
+  });
+  const state = await version.putRecord("AgentStateSnapshot", { agentId, trajectoryId, turn, phase: "before", agentRevision: revision });
+  const modelContext = await version.putRecord("ModelContextSnapshot", {
+    boundary: "ProviderModelClient.invoke", input: { systemPrompt: "rules", history, tools: [] },
+  });
+  const assembly = await version.putRecord("ContextAssemblyRecord", {
+    turn, state, modelContext, trace: { renderedContext: { compaction: { summarizedMessages: 0, prunedToolResults: 0, reason: "none" } } },
+  });
+  await refs.commit(version, `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent(trajectoryId)}`, null, assembly);
+  await refs.commit(version, `attempts/${encodeURIComponent(trajectoryId)}/0`, null, assembly);
+}
+
+test("a client-sent turn's input row carries its origin, and a typed turn's does not", async (context) => {
+  // The transcript keeps a client continuation's text unchanged on purpose (the
+  // model must keep advancing the design). The ledger therefore cannot tell it
+  // from a person's turn by reading the text: the Run's own origin, joined
+  // through the revision's requestExecutionId, is what labels the row.
+  const { store, session } = await sessionWithRuns(context, 0, 0);
+  const agentId = `main:${session.id}`;
+  const settings = store.resolveRuntimeSettings(session.id).effective;
+  const typed = await store.createSessionRun({ prompt: "q1", sessionId: session.id, settingsSnapshot: settings });
+  const continuation = await store.createSessionRun({
+    prompt: "继续步骤 1/4。", sessionId: session.id, settingsSnapshot: settings, clientOrigin: "auto_continue",
+  });
+  const version = new VersionStore(store.dataDir);
+  const refs = await RefStore.open(version);
+  const user = (content: string) => ({ role: "user", content });
+  await recordRequest({ agentId, history: [user("q1")], refs, runId: typed.id, trajectoryId: "agent-run-1", turn: 0, version });
+  await recordRequest({
+    agentId,
+    history: [user("q1"), { role: "assistant", content: "a1" }, user("继续步骤 1/4。")],
+    refs,
+    runId: continuation.id,
+    trajectoryId: "agent-run-2",
+    turn: 1,
+    version,
+  });
+  refs.close();
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const typedRequest = view.requests.find((entry) => entry.requestExecutionId === typed.id);
+  const continuationRequest = view.requests.find((entry) => entry.requestExecutionId === continuation.id);
+  assert.ok(typedRequest, "the person's request names its Session Run");
+  assert.ok(continuationRequest, "the client's request names its Session Run");
+  assert.notEqual(continuationRequest.runId, continuation.id, "the request's runId is the per-Agent trajectory, not the Session Run");
+  assert.deepEqual((await view.inputRows([typedRequest.id])).requests[0]!.rows,
+    [{ kind: "user", text: "q1", position: 0 }]);
+  assert.deepEqual((await view.inputRows([continuationRequest.id])).requests[0]!.rows,
+    [{ clientOrigin: "auto_continue", kind: "user", text: "继续步骤 1/4。", position: 2 }]);
+});
+
+test("only the turn a first client request added carries the origin, not the whole history", async (context) => {
+  // With no readable predecessor `alignModelInput` reads the request's entire
+  // body as added, so a first request's delta can hold the reader's earlier
+  // messages too. Marking all of them would relabel typed words as the client's
+  // own — the same misclassification, in the other direction.
+  const { store, session } = await sessionWithRuns(context, 0, 0);
+  const agentId = `main:${session.id}`;
+  const settings = store.resolveRuntimeSettings(session.id).effective;
+  const continuation = await store.createSessionRun({
+    prompt: "继续步骤 1/4。", sessionId: session.id, settingsSnapshot: settings, clientOrigin: "auto_continue",
+  });
+  const version = new VersionStore(store.dataDir);
+  const refs = await RefStore.open(version);
+  await recordRequest({
+    agentId,
+    history: [
+      { role: "user", content: "q1" },
+      { role: "assistant", content: "a1" },
+      { role: "user", content: "继续步骤 1/4。" },
+    ],
+    refs,
+    runId: continuation.id,
+    trajectoryId: "agent-run-only",
+    turn: 0,
+    version,
+  });
+  refs.close();
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const request = view.requests.find((entry) => entry.requestExecutionId === continuation.id);
+  assert.ok(request, "the client's request names its Session Run");
+  const card = (await view.inputRows([request.id])).requests[0]!;
+  assert.equal(card.first, true, "the request has no readable predecessor");
+  assert.deepEqual(card.rows, [
+    { kind: "user", text: "q1", position: 0 },
+    { clientOrigin: "auto_continue", kind: "user", text: "继续步骤 1/4。", position: 2 },
+  ]);
 });

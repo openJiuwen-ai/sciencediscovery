@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   COLD_BACKEND_TIMEOUT_MS,
+  createLogDecoder,
   PROVISIONING_BACKEND_TIMEOUT_MS,
   killStackTree,
   nextPollDelayMs,
@@ -18,6 +19,22 @@ test("stack args pin the start-stack contract", () => {
   const { entry, args } = stackArgs("R");
   assert.ok(entry.replace(/\\/g, "/").endsWith("R/scripts/start-stack.mjs"));
   assert.deepEqual(args, ["--mode", "local", "--no-node-build"]);
+});
+
+// [W31-③] The dead-port precheck in main.ts (ensureBackend) must not regress
+// to a seconds-scale budget: a live loopback backend answers in single-digit
+// ms and a dead port refuses instantly, so anything above a couple of poll
+// intervals is pure cold-start waste (measured 1.05s per start before W31).
+// The budget literal lives in main.ts; this test reads the source so a quiet
+// bump fails here instead of silently taxing every launch.
+test("ensureBackend precheck budget stays in the fast-fail range", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { fileURLToPath } = await import("node:url");
+  const source = await readFile(fileURLToPath(new URL("../src/main.ts", import.meta.url)), "utf8");
+  const call = /waitHealthy\(endpoints\.health,\s*(\d+),\s*fetch\)/.exec(source);
+  assert.ok(call, "ensureBackend precheck call site not found");
+  const budget = Number(call[1]);
+  assert.ok(budget > 0 && budget <= 500, `precheck budget ${budget}ms exceeded the 500ms fast-fail ceiling`);
 });
 
 test("poll delay stays fast for the first minute, then doubles, caps at 5s, gives up past the max", () => {
@@ -241,4 +258,45 @@ test("stopExternalStack finds and kills a listener by its health port (F9)", asy
   await Promise.race([exited, new Promise<null>(r => setTimeout(() => r(null), 3000))]);
   assert.ok(exitSeen, "the external listener must be gone after stopExternalStack");
   assert.ok(logs.some(l => l.includes("killing stack tree")), "the kill went through killStackTree");
+});
+
+
+// --- Stack log decoding (#2173) ---------------------------------------------
+
+test("a split UTF-8 character does not become a replacement character", () => {
+  // One byte at a time is the worst case a pipe can produce: the decoder must
+  // hold an incomplete sequence until the next chunk completes it.
+  const source = "memory-graph 就绪，中文日志可读 🙂";
+  const bytes = Buffer.from(source, "utf8");
+  const decode = createLogDecoder("win32");
+  let text = "";
+  for (const byte of bytes) text += decode(Buffer.from([byte]));
+  assert.equal(text, source);
+  assert.doesNotMatch(text, /\uFFFD/);
+});
+
+test("a Windows GBK stream is decoded after the first invalid UTF-8 sequence", () => {
+  // "中文日志" in GBK/cp936 (the OEM code page on zh-CN Windows). Python's OEM
+  // stdio used to reach the failure panel as replacement characters.
+  const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xc8, 0xd5, 0xd6, 0xbe]);
+  const decode = createLogDecoder("win32");
+  assert.equal(decode(gbk), "中文日志");
+  // The chosen encoding sticks for the rest of that stream.
+  assert.equal(decode(Buffer.from([0xb4, 0xed, 0xce, 0xf3])), "错误");
+});
+
+test("a GBK stream split across chunks still decodes", () => {
+  const decode = createLogDecoder("win32");
+  assert.equal(decode(Buffer.from([0xd6])) + decode(Buffer.from([0xd0])), "中");
+});
+
+test("a valid UTF-8 stream on Windows stays UTF-8", () => {
+  const decode = createLogDecoder("win32");
+  assert.equal(decode(Buffer.from("中文日志", "utf8")), "中文日志");
+  assert.equal(decode(Buffer.from(" done", "utf8")), " done");
+});
+
+test("Linux and macOS keep the historical replacement fallback for invalid bytes", () => {
+  const decode = createLogDecoder("linux");
+  assert.match(decode(Buffer.from([0xff])), /\uFFFD/);
 });

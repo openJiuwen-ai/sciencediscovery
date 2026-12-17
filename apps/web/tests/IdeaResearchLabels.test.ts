@@ -26,6 +26,8 @@ test("uses the frozen template label for an assessor phase", () => {
 test("engine roles follow the reader's language while template labels stay frozen", () => {
   assert.equal(ideaResearchPhaseLabel(translateWith(en), research, "aggregate"), "Aggregating assessments");
   assert.equal(ideaResearchPhaseLabel(translateWith(en), research, "scientificValidity"), "科学合理性");
+  assert.equal(ideaResearchPhaseLabel(translateWith(en), research, "select_directions"), "Selecting research directions");
+  assert.equal(ideaResearchPhaseLabel(translateWith(zhCN), research, "select_directions"), "选择研究方向");
   // An unknown role renders as itself rather than as nothing.
   assert.equal(ideaResearchPhaseLabel(translateWith(en), research, "brand-new-role"), "brand-new-role");
 });

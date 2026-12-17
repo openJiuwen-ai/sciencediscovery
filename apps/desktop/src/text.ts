@@ -24,11 +24,16 @@
 
 import { LOCALE_STORAGE_KEY, readStoredText, writeStoredText } from "./state/storage.js";
 import { EN } from "./text/en.js";
-import { ZH, type Text } from "./text/zh.js";
+import { ZH, withV, type Text } from "./text/zh.js";
 
 export type Language = "zh-CN" | "en";
 
 const DICTIONARIES: Record<Language, Text> = { "zh-CN": ZH, en: EN };
+
+/** A version as the interface prints it (with a leading "v"). Both
+ *  dictionaries carry the same rule, because each builds its sentences from
+ *  the bare number the release feed carries. */
+export { withV };
 
 const DEFAULT_LANGUAGE: Language = "zh-CN";
 
@@ -153,6 +158,21 @@ export function formatStamp(value: string | number | Date): string {
 export function formatClock(value: string | number | Date = new Date()): string {
   const date = value instanceof Date ? value : new Date(value);
   return date.toLocaleTimeString(TEXT.languageTag, { hour: "2-digit", minute: "2-digit" });
+}
+
+/**
+ * A past instant as a row states it: `刚刚`, `12 分钟前`, `3 小时前`, then the
+ * date. Shared by the workspace list and the model test line so "last time"
+ * reads the same wherever it appears.
+ */
+export function formatRelativeTime(value: string | number | Date): string {
+  const time = value instanceof Date ? value.getTime() : typeof value === "number" ? value : Date.parse(value);
+  if (Number.isNaN(time)) return "";
+  const minutes = Math.round((Date.now() - time) / 60000);
+  if (minutes < 1) return TEXT.workspace.justNow;
+  if (minutes < 60) return TEXT.workspace.minutesAgo(minutes);
+  if (minutes < 60 * 24) return TEXT.workspace.hoursAgo(Math.round(minutes / 60));
+  return new Date(time).toLocaleDateString(TEXT.languageTag);
 }
 
 export type { Text };

@@ -15,6 +15,7 @@
 import { ApiRequestError, type ApiClient } from "../api/client.js";
 import { getGitSkillImportJob, getJiuwenSwarmSkills, setJiuwenSwarmSkillEnabledById, startGitSkillImportJob } from "../api/settings.js";
 import type { GitSkillImportJob, StartGitSkillImportJobRequest } from "../api/types.js";
+import { TEXT } from "../text.js";
 
 /** How often a running job is read. The import installs one package per step,
  *  so a second is frequent enough to move the banner and rare enough not to
@@ -35,10 +36,12 @@ export interface GitSkillImportEnableFailure {
   jobId: string;
   /** The first refusal, which is enough to say why the rest are off too. */
   message: string;
+  /** False when retrying cannot help, such as a package Hyperbot refuses to load. */
+  retryable: boolean;
 }
 
 export interface EnableOutcome {
-  failed: Array<{ id: string; message: string }>;
+  failed: Array<{ id: string; message: string; retryable: boolean }>;
 }
 
 type EnableListener = (failure: GitSkillImportEnableFailure | undefined) => void;
@@ -258,39 +261,54 @@ export async function resumeGitSkillImport(api: ApiClient): Promise<void> {
 async function runEnable(api: ApiClient, job: GitSkillImportJob): Promise<EnableOutcome> {
   const created = job.imported.filter((entry) => entry.created);
   if (created.length === 0) return { failed: [] };
+  let backend: "hyperbot" | "jiuwenswarm";
   try {
     const state = await getJiuwenSwarmSkills(api);
-    if (state.backend !== "jiuwenswarm") return { failed: [] };
+    if (state.backend !== "jiuwenswarm" && state.backend !== "hyperbot") return { failed: [] };
+    backend = state.backend;
   } catch (reason) {
     // Without the switch list there is no way to know these packages are on;
     // report them all so the retry says what it was for.
     const message = reason instanceof Error ? reason.message : "JiuwenSwarm is unreachable";
-    return { failed: created.map((entry) => ({ id: entry.id, message })) };
+    return { failed: created.map((entry) => ({ id: entry.id, message, retryable: true })) };
   }
   const failed: EnableOutcome["failed"] = [];
   for (const entry of created) {
     try {
       await setJiuwenSwarmSkillEnabledById(api, entry.id, true);
     } catch (reason) {
-      failed.push({ id: entry.id, message: reason instanceof Error ? reason.message : "Enable failed" });
+      // Hyperbot stages managed packages but skips one whose header breaks its
+      // catalog rules. The package stays stored, so retrying cannot help; say
+      // why it is not available instead of offering a permanent retry.
+      const unsupported = backend === "hyperbot" && reason instanceof ApiRequestError && reason.status === 404;
+      failed.push({
+        id: entry.id,
+        message: unsupported
+          ? TEXT.settings.skills.hyperbotUnsupported
+          : reason instanceof Error ? reason.message : "Enable failed",
+        retryable: !unsupported,
+      });
     }
   }
   return { failed };
 }
 
-/** Switch on the packages this job created, when JiuwenSwarm is the agent
- *  backend. The job store owns this rather than the settings pane: the pane
- *  may be closed by the time the import finishes. */
+/** Switch on the packages this job created, when the active backend loads
+ *  managed packages (JiuwenSwarm or Hyperbot). The job store owns this rather
+ *  than the settings pane: the pane may be closed by the time the import
+ *  finishes. */
 export function enableCreatedSkills(client: ApiClient, job: GitSkillImportJob): Promise<EnableOutcome> {
   const existing = enablePromises.get(job.id);
   if (existing) return existing;
   const promise = runEnable(client, job).then((outcome) => {
     if (outcome.failed.length > 0) {
-      failedEnableJobs.add(job.id);
+      const retryable = outcome.failed.some((entry) => entry.retryable);
+      if (retryable) failedEnableJobs.add(job.id);
       enableFailure = {
         count: outcome.failed.length,
         jobId: job.id,
         message: outcome.failed[0]!.message,
+        retryable,
       };
       // A package that stayed off needs the reader to see it. The finished
       // notice may leave by itself; this one waits to be dismissed.

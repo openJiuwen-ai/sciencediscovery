@@ -14,6 +14,9 @@ export interface PackageTrajectory {
   index: TrajectoryIndex;
   details: TrajectoryDetail[];
   runIds: string[];
+  /** Where `details` travel in a schema-2 package, in order; the record keeps the
+   *  pointers and the details are read back from those members before validation. */
+  detailsPaths?: string[];
   /** Import-only authority derived from verified objects; never accepted from package JSON. */
   access?: { agentAliases: Record<string, string>; refs: string[] };
 }

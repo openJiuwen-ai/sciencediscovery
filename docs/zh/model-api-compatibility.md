@@ -17,7 +17,7 @@ Gemini 原生协议和 Bedrock 原生协议不在本次范围内。
 结构错误或证据不足表示无法确定；模型未调用测试工具也不等于不支持工具。
 缺失或异常 usage 保持未知，不视为零用量或免费，不阻止任务完成和评测计分。
 
-每种协议基础请求、流式请求及两轮工具请求各有 10 秒上限，总计最多约 90 秒。
+每种协议基础请求、流式请求及两轮工具请求各用一个探测时限：优先取该模型自己的 `connectivityTimeoutMs`，其次取环境变量 `SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS`，都没有时为默认的 30 秒，取值范围 1–60 秒。整个顺序矩阵最多可达该时限的 9 倍，默认约 270 秒。
 基础输出 Chat/Messages 最多 8 token、Responses 最多 16 token，流式及工具每次最多 64 token，每个响应最多 64 KiB。
 推理模型可能耗尽小预算，无法确定的结果不代表模型不可用。
 检查不证明上游模型身份、质量或路由，也无法修复任意供应商错误。
@@ -29,7 +29,12 @@ Evolve/IdeaTree 保留内部非流式 Chat 接口；流式请求会明确报出�
 
 API 调用 `POST /api/models/:id/test` 需认证及 JSON 请求体
 `{"consent":true,"compatibility":true}`；省略 compatibility 只检查已选协议的基础能力。
-未同意时返回 400，不联系供应商。完整费用、限制、代理前缀和排错说明见
+未同意时返回 400，不联系供应商。结果保存在该 profile 的 `lastConnectivityTest` 上（成功与失败都存）：分类、消息、延迟、服务商状态、测试时间、测试的 `destination` 与探测时限，兼容性模式下还包括 `protocols`。消息只存探测自身写死的句子，不含服务商返回的文本；下次测试会替换它，编辑其它字段不会清空，profile 的 `updatedAt` 不变。`GET /api/models` 一并返回该字段，`DELETE /api/models/:id/test-result` 可清空（模型不存在时返回 404）。
+`POST /api/providers/test-connection` 对尚未保存的配置
+做同一基础检查：请求体带保存时会发送的提供方字段加 `model`，同样必须显式同意；它只在
+内存中合成候选 profile，返回同样的结果结构，不写也不缓存 provider 或 profile，因此测试后
+关闭添加模型表单或首次运行向导不会改变模型目录。
+完整费用、限制、代理前缀和排错说明见
 [英文说明](../en/model-api-compatibility.md)。
 
 普通 Agent/Swarm 的 `requestTimeoutMs` 仍仅限制响应头等待时间；持续输出的流不会因此
@@ -51,6 +56,9 @@ HTTP 200 的 Responses 失败响应若显式报告 `server_error`（code 或 typ
 结构异常仍是不可重试的 422。IdeaTree 对空白或截断阶段与异常 JSON 答复一样，只给一次
 纠正：会再问一次模型，这一次的已报告用量同样入账；第二次仍空白或截断时该阶段才失败，
 并在原因里写明阶段名。
+
+进化侧对流式调用沿用同一条「只纠正一次」规则：`model_stream_truncated` 的 422 重试一次，
+若第二次仍截断，则按**第二次响应自己的正文**判定失败。
 
 供应商行默认只检查已选协议，发送一次基础请求；可主动选择三协议矩阵，再次同意费用后
 最多发送 12 次请求。切换范围或保存配置不会自动调用。Responses 基础检查采用 16 token，

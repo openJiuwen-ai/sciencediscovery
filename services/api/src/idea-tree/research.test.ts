@@ -18,6 +18,8 @@ import assert from "node:assert/strict";
 
 import { createIdeaResearchClient } from "./research.js";
 import { RunTokenRegistry } from "../evolution/llm-proxy.js";
+import { normalizeIdeaTreeSettings } from "../store/settings.js";
+import { DEFAULT_IDEA_TREE_SETTINGS } from "@sciencediscovery/schema";
 
 const GLOBAL = {
   templateId: "scientific-hypothesis-general/v1",
@@ -79,6 +81,59 @@ test("with no override a research gets the deployment parameters unchanged", asy
   assert.deepEqual(payload.settings, GLOBAL);
 });
 
+/**
+ * I02 on the server side: the same boundary table the settings panel enforces
+ * (`apps/desktop/tests/idea-tree-settings.test.tsx`), applied to the contract
+ * this command actually reads — the store's own bound check, and the settings
+ * that leave for the engine.
+ *
+ * The two ends of each range have to survive verbatim, and a value outside the
+ * range has to be refused by the write path. What must never happen is the
+ * third outcome: a refused or absent entry silently becoming `null` (which the
+ * engine reads as unlimited) or the previous value being replaced by a clamp.
+ */
+const IDEA_TREE_BOUNDS = [
+  { field: "maxDepth", min: 1, max: 20 },
+  { field: "maxNodes", min: 2, max: 10_000 },
+  { field: "maxTokens", min: 1, max: Number.MAX_SAFE_INTEGER },
+] as const;
+
+test("the Idea Tree bounds hold on the server: both ends reach the engine, the rest is refused", async () => {
+  for (const { field, min, max } of IDEA_TREE_BOUNDS) {
+    for (const value of [min, max]) {
+      const stored = normalizeIdeaTreeSettings({ [field]: value } as never, DEFAULT_IDEA_TREE_SETTINGS);
+      assert.equal(stored[field], value, `${field}=${value} is stored verbatim`);
+      const payload = await createdPayload(storeWith({ [field]: value }));
+      assert.equal(payload.settings[field], value, `${field}=${value} is what the engine gets`);
+    }
+
+    for (const bad of [min - 1, max + 1, min + 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.throws(
+        () => normalizeIdeaTreeSettings({ [field]: bad } as never, DEFAULT_IDEA_TREE_SETTINGS),
+        new RegExp(field, "u"),
+        `${field}=${String(bad)} must be refused rather than stored`,
+      );
+    }
+
+    // Omitting the field keeps the stored value; it is neither clamped nor read
+    // as unlimited, and that is what the next research carries.
+    const omitted = normalizeIdeaTreeSettings({}, DEFAULT_IDEA_TREE_SETTINGS);
+    assert.equal(omitted[field], DEFAULT_IDEA_TREE_SETTINGS[field], `${field} keeps the stored value`);
+    const payload = await createdPayload(storeWith({ [field]: DEFAULT_IDEA_TREE_SETTINGS[field] }));
+    assert.equal(payload.settings[field], DEFAULT_IDEA_TREE_SETTINGS[field], `${field} reaches the engine unchanged`);
+  }
+
+  // A cleared box and a numeric string are not integers. Both are refused at the
+  // store, so neither can be read as 0 (a clamp) or as "unlimited".
+  // @ts-expect-error the empty string is the wrong type on purpose: this row asserts the store refuses it.
+  assert.throws(() => normalizeIdeaTreeSettings({ maxDepth: "" }, DEFAULT_IDEA_TREE_SETTINGS), /maxDepth/u);
+  // @ts-expect-error a numeric string is the wrong type on purpose: this row asserts the store refuses it.
+  assert.throws(() => normalizeIdeaTreeSettings({ maxNodes: "12" }, DEFAULT_IDEA_TREE_SETTINGS), /maxNodes/u);
+  // An explicit `null` token cap stays the one documented way to remove the cap;
+  // it is an intent, not an invalid number, and it is never produced by `""`.
+  assert.equal(normalizeIdeaTreeSettings({ maxTokens: null }, DEFAULT_IDEA_TREE_SETTINGS).maxTokens, null);
+});
+
 function researchView(status: string, id = "research-1") {
   return {
     research: {
@@ -89,6 +144,73 @@ function researchView(status: string, id = "research-1") {
     graph: { edges: [], nodes: [], objective: "Compare treatments", revision: 0, treeId: id, updatedAt: "" },
   };
 }
+
+test("an imported research is written through the engine without requiring a writable Session", async () => {
+  // An import restores research into an imported read-only snapshot by design, so
+  // the import path must not go through `assertSessionWritable` like a user command.
+  const sent: any[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+    sent.push(JSON.parse(init.body));
+    return { ok: true, json: async () => researchView("completed") } as never;
+  }) as never;
+  let writableChecks = 0;
+  const client = createIdeaResearchClient({
+    url: "http://127.0.0.1:1",
+    apiOrigin: "http://127.0.0.1:2",
+    store: {
+      getSession: () => ({ id: "s1", projectId: "p1" }),
+      assertSessionWritable: () => { writableChecks += 1; throw new Error("Session is read-only"); },
+    } as never,
+    tokens: { issue: () => "t", revoke: () => undefined } as never,
+  });
+  try {
+    const view = researchView("completed");
+    await client.restore("s1", {
+      research: { ...view.research, id: "research-imported" },
+      graph: { ...view.graph, treeId: "research-imported" },
+    });
+    assert.equal(writableChecks, 0, "the import is not a user command and must not require a writable Session");
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].operation, "import");
+    assert.equal(sent[0].projectId, "p1");
+    assert.equal(sent[0].sessionId, "s1");
+    assert.equal(sent[0].snapshot.research.id, "research-imported");
+  } finally {
+    client.close();
+    globalThis.fetch = original;
+  }
+});
+
+test("research revisions are a read-only stat query", async () => {
+  // The preview needs the revision digest on a Session that may be read-only;
+  // this operation never starts or changes a research.
+  const sent: Array<{ operation: string; sessionId: string }> = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+    sent.push(JSON.parse(init.body));
+    return { ok: true, json: async () => ({ items: [{ id: "research-1", size: 10, mtimeNs: "1", ctimeNs: "1" }] }) } as never;
+  }) as never;
+  let writableChecks = 0;
+  const client = createIdeaResearchClient({
+    url: "http://127.0.0.1:1",
+    apiOrigin: "http://127.0.0.1:2",
+    store: {
+      getSession: () => ({ id: "s1", projectId: "p1" }),
+      assertSessionWritable: () => { writableChecks += 1; throw new Error("Session is read-only"); },
+    } as never,
+    tokens: { issue: () => "t", revoke: () => undefined } as never,
+  });
+  try {
+    const result = await client.command("s1", "revisions");
+    assert.equal(writableChecks, 0);
+    assert.deepEqual(sent.map((payload) => [payload.operation, payload.sessionId]), [["revisions", "s1"]]);
+    assert.equal(result.items[0].id, "research-1");
+  } finally {
+    client.close();
+    globalThis.fetch = original;
+  }
+});
 
 /** Send one continue and keep the engine payloads and issued model grants. */
 async function continueAttempt(status: string) {

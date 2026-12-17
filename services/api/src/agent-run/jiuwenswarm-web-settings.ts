@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { blockedWebContentReason } from "@sciencediscovery/data-source";
 import type { WebKeyProvider, WebSettings } from "@sciencediscovery/schema";
 
 import type { JiuwenSwarmAgentConfig } from "./jiuwenswarm-agent.js";
@@ -43,6 +44,7 @@ export async function syncWebSettingsToJiuwenSwarm(
   config: Pick<JiuwenSwarmAgentConfig, "adapterToken" | "adapterUrl" | "fetch">,
   settings: WebSettings,
   key: (provider: WebKeyProvider) => string | undefined,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; error?: string }> {
   // The adapter has received provider keys and can echo them in any failure.
   // Only application-owned diagnostics may cross into logs or public results.
@@ -58,6 +60,7 @@ export async function syncWebSettingsToJiuwenSwarm(
         ...(config.adapterToken ? { authorization: `Bearer ${config.adapterToken}` } : {}),
       },
       body: JSON.stringify({ values: jiuwenSwarmWebConfig(settings, key) }),
+      signal,
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
@@ -65,6 +68,7 @@ export async function syncWebSettingsToJiuwenSwarm(
     }
     return { ok: true };
   } catch {
+    if (signal?.aborted) return { ok: false };
     return failed("Web settings synchronization failed");
   }
 }
@@ -103,6 +107,7 @@ export function jiuwenSwarmWebResult(toolName: string, args: Record<string, unkn
     return urls.length ? { kind: "search", toolName, rows: urls.map((url) => ({ url })) } : undefined;
   }
   if (toolName === "fetch_webpage") {
+    if (blockedWebContentReason(output)) return undefined;
     const url = typeof args.url === "string" ? args.url : undefined;
     return url ? { kind: "fetch", toolName, url, content: output } : undefined;
   }

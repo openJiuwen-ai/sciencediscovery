@@ -15,15 +15,19 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, readFile, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdtemp, mkdir, rm, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { promisify } from "node:util";
 import type { TestContext } from "node:test";
 import type { ShellExecutionRequest, DirectExecutionCapability, ManagedExecution, ExecutionLogPage, ExecutionOwner, RunnerExecutionCapability } from "@sciencediscovery/schema";
 import { createExecutionSignature, EXECUTION_SIGNATURE_HEADER, EXECUTION_TIMESTAMP_HEADER } from "./request-auth.js";
 import type { AddressInfo } from "node:net";
 import { startRunnerServer } from "./server.js";
-import { directExecutionCapability, executeDirectShell, type ExecutorConfig } from "./executor.js";
+import { directExecutionCapability, directExecutionWorkspace, executeDirectShell, type ExecutorConfig } from "./executor.js";
+
+const execFileAsync = promisify(execFile);
 
 async function fixture(t: TestContext) {
   const dataDir = await mkdtemp(resolve(tmpdir(), "direct-shell-"));
@@ -34,9 +38,36 @@ async function fixture(t: TestContext) {
   const config: ExecutorConfig = { dataDir, bwrapPath: "/missing-bwrap", execTimeoutMs: 2000, maxWorkspaceBytes: 1000000, maxOutputBytes: 10000 };
   const request: ShellExecutionRequest = { agentId: "main", code: "printf hello > result.txt; python3 -c 'print(6 * 7)'", executionId: "execution-1", workspaceRoot,
     permissionEpoch: { id: "epoch", sessionId: "session", createdAt: new Date().toISOString(), environmentRevisionId: "", mounts: [{ source: "workspace", mode: "read-write" }], networkPolicy: "none", reason: "test", secretRefs: [] },
-    directAuthorization: { authorizationId: "consent", runId: "run", agentId: "main", target: capability.target, account: capability.account, cwd: "", workspaceRoot } };
+    directAuthorization: { authorizationId: "consent", runId: "run", agentId: "main", target: capability.target, account: capability.account, cwd: ".", workspaceRoot } };
   return { config, request, workspaceRoot };
 }
+
+test("direct execution reports a same-size edit whose mtime was restored by touch -r", async t => {
+  const { config, request, workspaceRoot } = await fixture(t);
+  const edited = resolve(workspaceRoot, "edited.txt");
+  const stamp = resolve(workspaceRoot, "stamp");
+  await writeFile(edited, "AAAA");
+  await writeFile(stamp, "");
+  await execFileAsync("touch", ["-r", edited, stamp]);
+  request.code = "printf BBBB > edited.txt; touch -r stamp edited.txt";
+
+  const result = await executeDirectShell(config, request, new AbortController().signal);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(await readFile(edited, "utf8"), "BBBB");
+  assert.deepEqual(result.modifiedFiles, ["edited.txt"]);
+});
+
+test("direct execution reports a symlink created by the run without dereferencing its target", async t => {
+  const { config, request, workspaceRoot } = await fixture(t);
+  await writeFile(resolve(workspaceRoot, "target.txt"), "0123456789");
+  request.code = "ln -s target.txt linkfile";
+
+  const result = await executeDirectShell(config, request, new AbortController().signal);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.deepEqual(result.createdFiles, ["linkfile"]);
+  assert.deepEqual(result.modifiedFiles, []);
+  assert.equal(await readFile(resolve(workspaceRoot, "linkfile"), "utf8"), "0123456789");
+});
 
 test("explicit direct shell and Python work with missing sandbox and retain output/artifacts/scope", async t => {
   const { config, request, workspaceRoot } = await fixture(t);
@@ -69,6 +100,28 @@ for (const scope of ["missing", "target", "account", "agentId", "workspaceRoot",
     await assert.rejects(readFile(resolve(workspaceRoot, "result.txt")), { code: "ENOENT" });
   });
 }
+
+test("the direct workspace root has one canonical cwd form shared by the request and the authorization", async t => {
+  const { config, request, workspaceRoot } = await fixture(t);
+  // An empty value and the root traversal resolve to the same directory, and
+  // "." is the form the approval card shows; storing it keeps them identical.
+  const canonicalRoot = await realpath(workspaceRoot);
+  assert.deepEqual(await directExecutionWorkspace(config, workspaceRoot, ""), { workspaceRoot: canonicalRoot, cwd: "." });
+  assert.deepEqual(await directExecutionWorkspace(config, workspaceRoot, "./"), { workspaceRoot: canonicalRoot, cwd: "." });
+  await mkdir(resolve(canonicalRoot, "sub"), { recursive: true });
+  assert.equal((await directExecutionWorkspace(config, workspaceRoot, "sub")).cwd, "sub");
+  // The authorization now carries "." and a request that omits cwd (the root)
+  // still matches it exactly.
+  assert.equal(request.directAuthorization!.cwd, ".");
+  request.code = "printf ROOT_OK";
+  const result = await executeDirectShell(config, request, new AbortController().signal);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "ROOT_OK");
+  assert.equal(result.workingDirectory, canonicalRoot);
+  // A different relative directory is still refused, not silently re-rooted.
+  await assert.rejects(executeDirectShell(config, { ...request, cwd: "sub", executionId: "execution-2" }, new AbortController().signal),
+    /requires current target\/account authorization/);
+});
 
 test("direct execution cancellation before dispatch has no side effects", async t => {
   const { config, request, workspaceRoot } = await fixture(t);
@@ -138,7 +191,7 @@ test("direct HTTP capability validates local roots, rejects ambiguous identity a
   const unscoped = await f.json<DirectExecutionCapability>("/direct-execution-capability");
   assert.equal(unscoped.available, true); assert.equal(unscoped.workspaceRoot, undefined);
   const local = await f.json<DirectExecutionCapability>(`/direct-execution-capability?${new URLSearchParams({ workspaceRoot: f.workspaceRoot })}`);
-  assert.equal(local.workspaceRoot, f.workspaceRoot); assert.equal(local.cwd, "");
+  assert.equal(local.workspaceRoot, f.workspaceRoot); assert.equal(local.cwd, ".");
   await assert.rejects(f.json(`/direct-execution-capability?${new URLSearchParams({ workspaceRoot: f.workspaceRoot, runnerWorkspaceKey: "session/main" })}`), /Choose one/);
   await writeFile(resolve(f.remoteRoot, "file.txt"), "not a directory");
   await assert.rejects(f.client.directExecutionCapability(undefined, { runnerWorkspaceKey: "session/main", cwd: "file.txt" }), /inside the approved workspace/);

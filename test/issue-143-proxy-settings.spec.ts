@@ -19,7 +19,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("issue-143-proxy-settings.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@status:reviewed", "@sandbox:bubblewrap"] }, () => {
+test.describe("issue-143-proxy-settings.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@status:reviewed", "@sandbox:bubblewrap"] }, () => {
 
 const screenshotDirectory = process.env.E2E_SCREENSHOT_DIR ?? "screenshots";
 

@@ -1,12 +1,15 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, mkdir, open, readdir, readFile, readlink, rm, type FileHandle } from "node:fs/promises";
 import { dirname, resolve, toNamespacedPath } from "node:path";
+import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 
+import { fileContentStream, hashOpenFile } from "./file-hasher.js";
 // [windows-desktop] Windows cannot fsync a directory handle (EPERM), so
 // directory durability goes through the platform facade (posix: fsync, win32: no-op).
 import { syncDirectory } from "./platform/index.js";
@@ -23,28 +26,99 @@ export type AgentStateRef = ObjectRef<"agent-state">;
 export const RECORD_MEDIA_TYPE = "application/vnd.sciencediscovery.record.v1+json";
 const hash = (bytes: Uint8Array | string): string => createHash("sha256").update(bytes).digest("hex");
 
-/** RFC 8785: ECMAScript numbers, UTF-16 key ordering, no Unicode normalization. */
-export function canonicalize(value: unknown): string {
+interface EncodeJcsOptions {
+  jsonWire?: boolean;
+  kind?: string;
+  deps?: Map<string, ObjectRef>;
+}
+
+function encodeJcs(value: unknown, options: EncodeJcsOptions = {}): string {
   const active = new Set<object>();
-  const encode = (v: unknown): string => {
+  const pathKeys: string[] = [];
+  const { jsonWire = false, kind = "record", deps } = options;
+
+  const formatPath = () => pathKeys.length ? `$.${pathKeys.join(".")}` : "$";
+
+  const unwrapJson = (v: unknown, key?: string): unknown => {
+    if (!jsonWire || v === null || typeof v !== "object") return v;
+    const candidate = v as { toJSON?: (k?: string) => unknown };
+    if (typeof candidate.toJSON === "function") return candidate.toJSON(key);
+    return v;
+  };
+
+  const encode = (raw: unknown, key?: string): string => {
+    const v = unwrapJson(raw, key);
     if (v === null || typeof v === "boolean") return JSON.stringify(v);
     if (typeof v === "string") {
       if (!v.isWellFormed()) throw new Error("JCS rejects lone surrogates");
       return JSON.stringify(v);
     }
-    if (typeof v === "number" && Number.isFinite(v)) return JSON.stringify(v);
-    if (typeof v !== "object" || !v) throw new Error("JCS requires JSON values");
+    if (typeof v === "number") {
+      if (Number.isFinite(v)) return JSON.stringify(v);
+      if (jsonWire) return "null";
+      throw new Error("JCS requires JSON values");
+    }
+    if (typeof v !== "object" || !v) {
+      if (jsonWire) return "null";
+      throw new Error("JCS requires JSON values");
+    }
     if (active.has(v)) throw new Error("JCS rejects cycles");
     active.add(v);
     try {
-      if (Array.isArray(v)) return `[${Array.from(v, encode).join(",")}]`;
-      if (Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null) {
+      if (Array.isArray(v)) {
+        const parts: string[] = new Array(v.length);
+        for (let i = 0; i < v.length; i++) {
+          if (deps) pathKeys.push(String(i));
+          const element = v[i];
+          if (jsonWire && (element === undefined || typeof element === "function" || typeof element === "symbol")) {
+            parts[i] = "null";
+          } else {
+            parts[i] = encode(element, String(i));
+          }
+          if (deps) pathKeys.pop();
+        }
+        return `[${parts.join(",")}]`;
+      }
+      if (!jsonWire && Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null) {
         throw new Error("JCS requires plain objects");
       }
-      return `{${Object.keys(v).sort().map((key) => `${encode(key)}:${encode((v as Record<string, unknown>)[key])}`).join(",")}}`;
+      const record = v as Record<string, unknown>;
+      if (deps && "pool" in record && "digest" in record) {
+        const ref = record as unknown as ObjectRef;
+        try { assertRef(ref); } catch (error) {
+          throw new Error(`Invalid or cross-pool reference in ${kind} at ${formatPath()} (pool=${String(ref.pool).slice(0, 40)}, digestLength=${String(ref.digest).length}, size=${ref.size}, mediaType=${String(ref.mediaType).slice(0, 80)})`, { cause: error });
+        }
+        deps.set(canonicalize(ref), ref);
+      }
+      const keys = Object.keys(record).sort();
+      const parts: string[] = [];
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i]!;
+        if (!k.isWellFormed()) throw new Error("JCS rejects lone surrogates");
+        const rawChild = record[k];
+        if (jsonWire) {
+          if (rawChild === undefined || typeof rawChild === "function" || typeof rawChild === "symbol") continue;
+          const resolved = unwrapJson(rawChild, k);
+          if (resolved === undefined || typeof resolved === "function" || typeof resolved === "symbol") continue;
+          if (deps) pathKeys.push(k);
+          parts.push(`${JSON.stringify(k)}:${encode(resolved, k)}`);
+          if (deps) pathKeys.pop();
+        } else {
+          if (deps) pathKeys.push(k);
+          parts.push(`${JSON.stringify(k)}:${encode(rawChild, k)}`);
+          if (deps) pathKeys.pop();
+        }
+      }
+      return `{${parts.join(",")}}`;
     } finally { active.delete(v); }
   };
+
   return encode(value);
+}
+
+/** RFC 8785: ECMAScript numbers, UTF-16 key ordering, no Unicode normalization. */
+export function canonicalize(value: unknown): string {
+  return encodeJcs(value);
 }
 
 export function assertRef(ref: ObjectRef, pool?: Pool): void {
@@ -88,6 +162,7 @@ interface ObjectIdentity {
 
 /** Stored-object identity; mediaType only decides whether the bytes are parsed as a record. */
 const admissionKey = (ref: ObjectRef): string => `${ref.pool}:${ref.digest}:${ref.size}`;
+const snapshotMetricsStorage = new AsyncLocalStorage<SnapshotWorkspaceMetrics>();
 
 /** Each pool is a standalone OCI image layout. Live refs are owned by SQLite, not index.json. */
 export class VersionStore {
@@ -125,7 +200,7 @@ export class VersionStore {
       const source = await this.unchangedWorkspaceBytes(file, before, cached.ref);
       if (source) { this.workspaceFiles.set(key, { source, ref: cached.ref }); return cached.ref; }
     }
-    const ref = await this.publishWorkspaceFile(file);
+    const ref = await this.publishWorkspaceFile(file, before.size);
     const after = await file.stat({ bigint: true });
     if (!this.sameIdentity(before, after)) throw new Error("Workspace changed during snapshot");
     this.workspaceFiles.set(key, { source: after, ref });
@@ -141,22 +216,27 @@ export class VersionStore {
    * digest decides now: a present object is verified once per instance, an
    * absent one is copied from a second pass over the same handle.
    */
-  private async publishWorkspaceFile(file: FileHandle): Promise<DataRef> {
+  private async publishWorkspaceFile(file: FileHandle, sizeHint: bigint): Promise<DataRef> {
     await this.initialize();
-    const digest = createHash("sha256");
-    let size = 0;
-    for await (const chunk of file.createReadStream({ autoClose: false, start: 0 })) {
-      const bytes = chunk as Buffer; digest.update(bytes); size += bytes.length;
+    const metrics = snapshotMetricsStorage.getStore();
+    const hashStarted = performance.now();
+    const { hex, size, usedWorker } = await hashOpenFile(file, sizeHint);
+    if (metrics) {
+      metrics.bytesHashed += size;
+      metrics.hashMs += performance.now() - hashStarted;
+      if (usedWorker) metrics.workerHashedFiles++;
     }
-    const ref: DataRef = { pool: "data", digest: `sha256:${digest.digest("hex")}`, size, mediaType: "application/octet-stream" };
+    const ref: DataRef = { pool: "data", digest: `sha256:${hex}`, size, mediaType: "application/octet-stream" };
     if (await this.objectExists(ref)) {
       if (!this.admitted.has(admissionKey(ref))) {
         await this.verifyRef(ref);
+        if (metrics) metrics.reverifiedObjects++;
         this.admitted.set(admissionKey(ref), false); // verified here as a non-record; `checked` revokes it on any integrity failure
       }
       return ref;
     }
     await this.publishWorkspaceObject(file, ref);
+    if (metrics) metrics.bytesCopied += size;
     return ref;
   }
 
@@ -170,7 +250,7 @@ export class VersionStore {
       const output = await open(temporary, "wx", 0o600);
       try {
         const digest = createHash("sha256");
-        for await (const chunk of file.createReadStream({ autoClose: false, start: 0 })) {
+        for await (const chunk of fileContentStream(file, ref.size)) {
           const bytes = chunk as Buffer;
           digest.update(bytes);
           await output.writeFile(bytes);
@@ -203,11 +283,15 @@ export class VersionStore {
    * this instance already verified is admitted instead of read a second time.
    */
   private async unchangedWorkspaceBytes(file: FileHandle, before: ObjectIdentity, ref: DataRef): Promise<ObjectIdentity | undefined> {
-    const digest = createHash("sha256"); let size = 0;
-    for await (const chunk of file.createReadStream({ autoClose: false, start: 0 })) {
-      const bytes = chunk as Buffer; digest.update(bytes); size += bytes.length;
+    const metrics = snapshotMetricsStorage.getStore();
+    const hashStarted = performance.now();
+    const { hex, size, usedWorker } = await hashOpenFile(file, before.size);
+    if (metrics) {
+      metrics.bytesHashed += size;
+      metrics.hashMs += performance.now() - hashStarted;
+      if (usedWorker) metrics.workerHashedFiles++;
     }
-    if (size !== ref.size || digest.digest("hex") !== ref.digest.slice(7)) return undefined;
+    if (size !== ref.size || hex !== ref.digest.slice(7)) return undefined;
     const key = admissionKey(ref);
     if (this.admitted.has(key)) {
       // An object can disappear under a live process (restore, cleanup of the same dataDir, disk
@@ -215,11 +299,13 @@ export class VersionStore {
       // keeps the republish path self-healing for a cost that is noise next to the source re-hash.
       await this.dropIfVanished(ref);
       if (!this.admitted.has(key)) return undefined;
+      if (metrics) metrics.cacheHits++;
     } else {
       try { await this.verifyRef(ref); } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         return undefined;
       }
+      if (metrics) metrics.reverifiedObjects++;
       this.admitted.set(key, false); // verified here as a non-record; `checked` revokes it on any integrity failure
     }
     const after = await file.stat({ bigint: true });
@@ -338,13 +424,12 @@ export class VersionStore {
   async verifyRef(ref: ObjectRef): Promise<void> {
     return this.checked(ref, async () => {
       const file = await open(this.objectPath(ref), "r");
-      const digest = createHash("sha256"); let size = 0;
+      let hex: string;
+      let size: number;
       try {
-        for await (const chunk of file.createReadStream({ autoClose: false })) {
-          const bytes = chunk as Buffer; size += bytes.length; digest.update(bytes);
-        }
+        ({ hex, size } = await hashOpenFile(file, ref.size));
       } finally { await file.close(); }
-      if (size !== ref.size || digest.digest("hex") !== ref.digest.slice(7)) throw new Error("Object integrity failure");
+      if (size !== ref.size || hex !== ref.digest.slice(7)) throw new Error("Object integrity failure");
     });
   }
 
@@ -381,24 +466,25 @@ export class VersionStore {
   }
 
   async putRecord<T>(kind: string, value: T, dependencies: ObjectRef[] = []): Promise<AgentStateRef> {
+    return this.writeRecord(kind, value, dependencies, false);
+  }
+
+  /** Persist a record using JSON wire semantics (omitting undefined properties,
+   *  calling `.toJSON()`, coercing non-finite numbers to null) in one pass. */
+  async putJsonRecord<T>(kind: string, value: T, dependencies: ObjectRef[] = []): Promise<AgentStateRef> {
+    return this.writeRecord(kind, value, dependencies, true);
+  }
+
+  private async writeRecord<T>(kind: string, value: T, dependencies: ObjectRef[], jsonWire: boolean): Promise<AgentStateRef> {
     for (const ref of dependencies) assertRef(ref);
     // Dependencies embedded in values cannot silently escape closure validation.
     const found = new Map<string, ObjectRef>();
-    const visit = (v: unknown, path = "$"): void => {
-      if (!v || typeof v !== "object") return;
-      if ("pool" in v && "digest" in v) {
-        const ref = v as ObjectRef;
-        try { assertRef(ref); } catch (error) {
-          throw new Error(`Invalid or cross-pool reference in ${kind} at ${path} (pool=${String(ref.pool).slice(0, 40)}, digestLength=${String(ref.digest).length}, size=${ref.size}, mediaType=${String(ref.mediaType).slice(0, 80)})`, { cause: error });
-        }
-        found.set(canonicalize(ref), ref);
-      } else for (const [key, child] of Object.entries(v)) visit(child, `${path}.${key}`);
-    };
-    canonicalize(value); // reject cycles before traversing
-    visit(value);
+    const encodedValue = encodeJcs(value, { jsonWire, kind, deps: found });
     for (const ref of dependencies) found.set(canonicalize(ref), ref);
-    const record: RecordObject<T> = { schemaVersion: 1, kind, value, dependencies: [...found.values()].sort((a, b) => canonicalize(a) < canonicalize(b) ? -1 : canonicalize(a) > canonicalize(b) ? 1 : 0) };
-    return this.put("agent-state", canonicalize(record), RECORD_MEDIA_TYPE);
+    const sortedDeps = [...found.keys()].sort();
+    if (!kind.isWellFormed()) throw new Error("JCS rejects lone surrogates");
+    const encodedRecord = `{"dependencies":[${sortedDeps.join(",")}],"kind":${JSON.stringify(kind)},"schemaVersion":1,"value":${encodedValue}}`;
+    return this.put("agent-state", encodedRecord, RECORD_MEDIA_TYPE);
   }
 
   async readRecord<T = unknown>(ref: AgentStateRef, kind?: string): Promise<RecordObject<T>> {
@@ -484,53 +570,137 @@ export interface WorkspaceTree { entries: TreeEntry[] }
  *  recorded in the tree as `excluded`, never silently dropped. */
 export const DEFAULT_WORKSPACE_SNAPSHOT_EXCLUDE: readonly string[] = ["deps", "node_modules", ".venv", "__pycache__"];
 
+export interface SnapshotWorkspaceMetrics {
+  files: number;
+  directories: number;
+  symlinks: number;
+  excluded: number;
+  bytesHashed: number;
+  bytesCopied: number;
+  cacheHits: number;
+  reverifiedObjects: number;
+  workerHashedFiles: number;
+  totalMs: number;
+  hashMs: number;
+  treePutMs: number;
+}
+
 export interface SnapshotWorkspaceOptions {
   /** Directory basenames to skip at any depth and record as `excluded` entries. */
   exclude?: readonly string[];
+  /** Optional non-intrusive timing and throughput counters for diagnostics. */
+  onMetrics?: (metrics: SnapshotWorkspaceMetrics) => void;
+}
+
+const sharedStores = new Map<string, VersionStore>();
+
+/** Process-scoped store cache so consecutive runs and subagents reuse verified
+ *  object admissions and source-file identities for the same data directory. */
+export function sharedVersionStore(dataDir: string): VersionStore {
+  const key = resolve(dataDir);
+  let store = sharedStores.get(key);
+  if (!store) {
+    store = new VersionStore(key);
+    sharedStores.set(key, store);
+  }
+  return store;
 }
 
 /** Caller must settle workspace writers first. Never follow symlinks, including raw-byte names. */
 export async function snapshotWorkspace(store: VersionStore, root: string, options: SnapshotWorkspaceOptions = {}): Promise<AgentStateRef> {
+  const startedAt = performance.now();
+  const metrics: SnapshotWorkspaceMetrics = {
+    files: 0, directories: 0, symlinks: 0, excluded: 0,
+    bytesHashed: 0, bytesCopied: 0, cacheHits: 0, reverifiedObjects: 0, workerHashedFiles: 0,
+    totalMs: 0, hashMs: 0, treePutMs: 0,
+  };
   const exclude = new Set(options.exclude ?? DEFAULT_WORKSPACE_SNAPSHOT_EXCLUDE);
+  const concurrency = 4;
+  // Bound descriptors and read buffers across nested directories, not per
+  // directory. Every file still goes through full content verification.
+  let readers = 0;
+  const waiting: Array<() => void> = [];
+  let failure: { error: unknown } | undefined;
+  const withReader = async <T>(operation: () => Promise<T>): Promise<T> => {
+    if (readers === concurrency) await new Promise<void>(resolve => waiting.push(resolve));
+    else readers++;
+    try {
+      if (failure) throw failure.error;
+      return await operation();
+    } finally {
+      const next = waiting.shift();
+      if (next) next(); else readers--;
+    }
+  };
   const scan = async (path: Buffer): Promise<AgentStateRef> => {
     const before = await lstat(path, { bigint: true });
     if (!before.isDirectory()) throw new Error("Workspace root must be a directory, not a symlink");
+    metrics.directories++;
     const names = (await readdir(path, { encoding: "buffer" })).sort(Buffer.compare);
-    const entries: TreeEntry[] = [];
-    for (const name of names) {
+    const entries: TreeEntry[] = new Array(names.length);
+    const readEntry = async (name: Buffer): Promise<TreeEntry> => {
       const child = Buffer.concat([path, Buffer.from("/"), name]);
       const info = await lstat(child, { bigint: true });
       const encoded = name.toString("base64url");
       if (info.isDirectory() && exclude.has(name.toString("utf8"))) {
         // Excluded directories are neither traversed nor stability-checked:
         // the whole point is to stop paying their per-file cost.
-        entries.push({ name: encoded, type: "excluded" });
-        continue;
+        metrics.excluded++;
+        return { name: encoded, type: "excluded" };
       }
+      let entry: TreeEntry;
       if (info.isSymbolicLink()) {
-        entries.push({ name: encoded, type: "symlink", target: (await readlink(child, { encoding: "buffer" })).toString("base64url") });
+        metrics.symlinks++;
+        entry = { name: encoded, type: "symlink", target: (await readlink(child, { encoding: "buffer" })).toString("base64url") };
       } else if (info.isDirectory()) {
-        entries.push({ name: encoded, type: "directory", tree: await scan(child) });
+        entry = { name: encoded, type: "directory", tree: await scan(child) };
       } else if (info.isFile()) {
-        const file = await open(child, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-        let content: DataRef;
-        try {
-          const opened = await file.stat({ bigint: true });
-          if (!opened.isFile() || opened.ino !== info.ino || opened.dev !== info.dev) throw new Error("Workspace changed during snapshot");
-          content = await store.putWorkspaceFile(child, file);
-          const after = await file.stat({ bigint: true });
-          if (opened.size !== after.size || opened.mtimeNs !== after.mtimeNs || opened.ctimeNs !== after.ctimeNs) throw new Error("Workspace changed during snapshot");
-        } finally { await file.close(); }
-        entries.push({ name: encoded, type: "file", executable: Number(info.mode & 0o111n), content });
+        metrics.files++;
+        const content = await withReader(async () => {
+          const file = await open(child, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          try {
+            const opened = await file.stat({ bigint: true });
+            if (!opened.isFile() || opened.ino !== info.ino || opened.dev !== info.dev) throw new Error("Workspace changed during snapshot");
+            const content = await store.putWorkspaceFile(child, file);
+            const after = await file.stat({ bigint: true });
+            if (opened.size !== after.size || opened.mtimeNs !== after.mtimeNs || opened.ctimeNs !== after.ctimeNs) throw new Error("Workspace changed during snapshot");
+            return content;
+          } finally { await file.close(); }
+        });
+        entry = { name: encoded, type: "file", executable: Number(info.mode & 0o111n), content };
       } else throw new Error("Workspace snapshot rejects FIFO, socket and device files");
       const after = await lstat(child, { bigint: true });
       if (info.ino !== after.ino || info.dev !== after.dev || info.ctimeNs !== after.ctimeNs) throw new Error("Workspace changed during snapshot");
-    }
+      return entry;
+    };
+    let next = 0;
+    // Drain every started reader on failure before the caller releases its
+    // workspace lease. Stable indices keep byte-order tree identities intact.
+    await Promise.all(Array.from({ length: Math.min(concurrency, names.length) }, async () => {
+      while (!failure) {
+        const index = next++;
+        const name = names[index];
+        if (!name) return;
+        try { entries[index] = await readEntry(name); }
+        catch (error) { failure ??= { error }; }
+      }
+    }));
+    if (failure) throw failure.error;
     const after = await lstat(path, { bigint: true });
     if (before.ino !== after.ino || before.ctimeNs !== after.ctimeNs) throw new Error("Workspace changed during snapshot");
-    return store.putRecord("WorkspaceTree", { entries } satisfies WorkspaceTree);
+    const treeStarted = performance.now();
+    const treeRef = await store.putRecord("WorkspaceTree", { entries } satisfies WorkspaceTree);
+    metrics.treePutMs += performance.now() - treeStarted;
+    return treeRef;
   };
-  return scan(Buffer.from(resolve(root)));
+  return snapshotMetricsStorage.run(metrics, async () => {
+    try {
+      return await scan(Buffer.from(resolve(root)));
+    } finally {
+      metrics.totalMs = performance.now() - startedAt;
+      options.onMetrics?.(metrics);
+    }
+  });
 }
 
 export class RefConflictError extends Error {}

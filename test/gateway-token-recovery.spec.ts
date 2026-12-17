@@ -18,7 +18,7 @@ import { test } from "./helpers/e2e.ts";
 import { BROWSER_TOKEN_STORAGE_KEY, requireApiToken } from "./e2e-auth.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
-test.describe("gateway-token-recovery.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@status:reviewed", "@sandbox:bubblewrap"] }, () => {
+test.describe("gateway-token-recovery.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@status:reviewed", "@sandbox:bubblewrap"] }, () => {
 
 /**
  * Recovering from a rejected access token.

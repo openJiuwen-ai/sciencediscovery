@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,10 +35,24 @@ import {
   type WorkspaceUploadLimits,
 } from "../workspace-upload.js";
 
+/** The packaged application's build identity, as the desktop shell forwards it
+ *  through `SD_BUILD_*`. Every string is optional because an old payload can
+ *  lack fields; `platform` comes from this process's own platform. */
+export interface ApiBuildIdentity {
+  appVersion?: string;
+  repoCommit?: string;
+  builtAt?: string;
+  platform: string;
+}
+
 export interface ServerConfig {
   authToken: string;
   /** How `authToken` was obtained; startup output only echoes a managed token. */
   authTokenSource?: BootstrapTokenSource;
+  /** Present only when the desktop shell started this process with at least
+   *  one `SD_BUILD_*` variable (see `packagedEnv()`). A server or browser-only
+   *  dev stack omits it, and `/health` then omits `build` too. */
+  build?: ApiBuildIdentity;
   /** Account service used to verify the bearer on the loopback token route.
    *  Empty means the route fails closed instead of handing out the token. */
   accountsBaseUrl?: string;
@@ -49,6 +64,13 @@ export interface ServerConfig {
   modelCatalogPath: string;
   paperPythonPath: string;
   paperWorkerPath: string;
+  /**
+   * [D3 P2-2] Frozen rail: when a sd-services onedir exists, the paper
+   * worker spawns as `<exe> paper <pdf> <out>` (the dispatcher's paper
+   * entry runs the loose-file worker). Undefined keeps the venv rail
+   * (`pythonPath + workerPath`), which P3-3 retires after P4's window.
+   */
+  paperFrozenCommand?: { exe: string; args: string[] };
   port: number;
   /**
    * The port users open when another process owns the public one (the JiuwenSwarm adapter sits in front of
@@ -57,6 +79,9 @@ export interface ServerConfig {
   publicPort?: number;
   runnerToken: string;
   runnerUrl: string;
+  /** Origin of the Skill hub the Skill marketplace reads. Empty or absent
+   *  means no marketplace: its routes answer `SKILL_HUB_DISABLED`. */
+  skillHubBaseUrl?: string;
   sshConfigPath: string;
   staticDir: string;
   /**
@@ -220,9 +245,27 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
   // installation generated on its first start", never a value an attacker could
   // guess from the source tree.
   const authToken = resolveBootstrapToken(dataDir, AUTH_TOKEN_FILE, env.SCIENCE_AGENT_AUTH_TOKEN);
+  // [About] The shell's packagedEnv() passes the payload's identity here. An
+  // empty variable is "not injected" (a visible `SD_BUILD_COMMIT=""` must not
+  // become an empty commit field), and the whole record is omitted when no
+  // field was supplied.
+  const buildAppVersion = env.SD_BUILD_APP_VERSION?.trim() || undefined;
+  const buildRepoCommit = env.SD_BUILD_COMMIT?.trim() || undefined;
+  const buildAt = env.SD_BUILD_AT?.trim() || undefined;
+  const build: ApiBuildIdentity | undefined = buildAppVersion !== undefined
+    || buildRepoCommit !== undefined
+    || buildAt !== undefined
+    ? {
+        ...(buildAppVersion !== undefined ? { appVersion: buildAppVersion } : {}),
+        ...(buildRepoCommit !== undefined ? { repoCommit: buildRepoCommit } : {}),
+        ...(buildAt !== undefined ? { builtAt: buildAt } : {}),
+        platform: process.platform,
+      }
+    : undefined;
   return {
     authToken: authToken.token,
     authTokenSource: authToken.source,
+    ...(build !== undefined ? { build } : {}),
     accountsBaseUrl: (env.SCIENCE_AGENT_ACCOUNTS_URL ?? "").trim().replace(/\/+$/u, ""),
     dataDir,
     gatewayIdleTimeoutMs,
@@ -237,6 +280,42 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       ? resolve(repositoryRoot, env.SCIENCE_AGENT_PAPER_PYTHON_PATH.trim())
       : resolve(dataDir, "envs/paper/bin/python"),
     paperWorkerPath: resolve(repositoryRoot, env.SCIENCE_AGENT_PAPER_WORKER_PATH?.trim() || "services/paper/paper_worker.py"),
+    // [D3 P2-2] frozen rail: an explicit env override wins when the file is
+    // actually runnable, else a sd-services onedir under the data dir (the
+    // P2-5 assemble layout) is used when present. SD_SD_SERVICES_FREEZE=0
+    // forces the venv rail (verification window). [PR #1806 review] the
+    // explicit override is now existence-checked: the shell's env values are
+    // platform-spelled (win32 `.exe`, darwin bare Mach-O), and a mismatched
+    // value used to reach PaperService as a spawn target that does not
+    // exist — a first-use failure, not a config choice. resolveMcpPython
+    // applies the same runnableFile guard to the same env var.
+    ...(() => {
+      // [PR #1806 review] runnableFile — not bare existsSync — so a payload
+      // file that lost its execute bit degrades to the next rail instead
+      // of reaching PaperService as a spawn target that will fail. The
+      // probe spelling is per-platform: the launcher is `.exe` on win32,
+      // the bare Mach-O name on darwin (frozenExeName in bootstrap.ts).
+      const runnableFile = (file: string): boolean => {
+        try {
+          const stat = statSync(file);
+          if (!stat.isFile()) return false;
+          return process.platform === "win32" || (stat.mode & 0o111) !== 0;
+        } catch {
+          return false;
+        }
+      };
+      const explicit = env.SCIENCE_AGENT_SD_SERVICES_EXE?.trim();
+      if (explicit) {
+        const exe = resolve(repositoryRoot, explicit);
+        if (runnableFile(exe)) return { paperFrozenCommand: { exe, args: ["paper"] } };
+        // Unrunnable explicit value: fall through to the data-dir rail so
+        // a stale env (e.g. a pre-fix shell) degrades instead of failing
+        // the first paper dispatch.
+      }
+      if (env.SD_SD_SERVICES_FREEZE === "0") return {};
+      const frozenExe = resolve(dataDir, "frozen", "sd-services", "sd-services", process.platform === "win32" ? "sd-services.exe" : "sd-services");
+      return runnableFile(frozenExe) ? { paperFrozenCommand: { exe: frozenExe, args: ["paper"] } } : {};
+    })(),
     port,
     ...(publicPort !== undefined ? { publicPort } : {}),
     permissionWaitTimeoutMs,
@@ -245,6 +324,7 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     runnerMaxWorkspaceBytes,
     runnerToken: env.SCIENCE_AGENT_RUNNER_TOKEN?.trim() || "sciencediscovery-runner-local",
     runnerUrl: env.SCIENCE_AGENT_RUNNER_URL?.trim().replace(/\/$/, "") || "http://127.0.0.1:4311",
+    skillHubBaseUrl: (env.SCIENCE_AGENT_SKILL_HUB_URL ?? "").trim().replace(/\/+$/u, ""),
     sampleSession: parseBooleanFlag(env.SCIENCE_AGENT_SAMPLE_SESSION, true),
     sshConfigPath: resolve(env.SCIENCE_AGENT_SSH_CONFIG_PATH?.trim() || resolve(homedir(), ".ssh/config")),
     staticDir: resolve(repositoryRoot, env.SCIENCE_AGENT_WEB_DIR?.trim() || "apps/desktop/dist"),

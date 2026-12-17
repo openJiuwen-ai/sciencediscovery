@@ -1,0 +1,94 @@
+// Copyright (C) 2026 Huawei Technologies Co., Ltd
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  linuxHyperbotPlatform,
+  patchWindowsWorkerShutdown,
+  isAbsoluteFileDependency,
+  removeWorkerTestFiles,
+  scrubHyperbotBuildMetadata,
+} from "./bundle-hyperbot.mjs";
+
+test("Windows Worker waits for parent stdin closure without add_reader", () => {
+  const source = "    loop = asyncio.get_running_loop()\n    parent_pipe = sys.stdin.fileno()";
+  const patched = patchWindowsWorkerShutdown(source);
+  assert.match(patched, /if os\.name == "nt":\n        .*\n        await asyncio\.to_thread\(sys\.stdin\.buffer\.read, 1\)/);
+  assert.match(patched, /    loop = asyncio\.get_running_loop\(\)\n    parent_pipe = sys\.stdin\.fileno\(\)/);
+  assert.match(patchWindowsWorkerShutdown(source.replaceAll("\n", "\r\n")), /await asyncio\.to_thread\(sys\.stdin\.buffer\.read, 1\)\r\n/);
+  assert.throws(() => patchWindowsWorkerShutdown("changed upstream"), /hook changed/);
+});
+
+test("linuxHyperbotPlatform maps binary-release arches onto Node distribution keys", () => {
+  assert.equal(linuxHyperbotPlatform("x86_64"), "linux-x64");
+  assert.equal(linuxHyperbotPlatform("amd64"), "linux-x64");
+  assert.equal(linuxHyperbotPlatform("aarch64"), "linux-arm64");
+  assert.equal(linuxHyperbotPlatform("arm64"), "linux-arm64");
+  assert.throws(() => linuxHyperbotPlatform("ppc64"), /Unsupported Linux Hyperbot architecture/);
+});
+
+test("isAbsoluteFileDependency detects pnpm-injected absolute file: specs", () => {
+  assert.equal(isAbsoluteFileDependency(
+    "@hyperbot/core@file:///tmp/cache/build-x/source/packages/core"), true);
+  assert.equal(isAbsoluteFileDependency("file:///home/runner/work/repo/packages/core"), true);
+  assert.equal(isAbsoluteFileDependency("file://C:/Users/builder/packages/core"), true);
+  assert.equal(isAbsoluteFileDependency("file:///C:/Users/builder/packages/core"), true);
+  assert.equal(isAbsoluteFileDependency("file:../packages/core"), false);
+  assert.equal(isAbsoluteFileDependency("workspace:*"), false);
+  assert.equal(isAbsoluteFileDependency("0.0.1"), false);
+  assert.equal(isAbsoluteFileDependency(1), false);
+});
+
+test("packaged Worker trim removes scientific wheel test trees and keeps runtime data", async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "hyperbot-worker-packages-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const discarded = ["numpy/_core/tests/fixture.npy", "pandas/tests/io/sample.csv", "matplotlib/tests/plot.png"];
+  const retained = ["numpy/testing/__init__.py", "numpy.libs/blas.dll", "pandas/_libs/parser.pyd",
+    "matplotlib/mpl-data/fonts/font.ttf", "numpy-1.0.dist-info/METADATA", "some_plugin/tests/data.json"];
+  for (const path of [...discarded, ...retained]) {
+    const parts = path.split("/");
+    mkdirSync(join(root, ...parts.slice(0, -1)), { recursive: true });
+    writeFileSync(join(root, ...parts), "fixture");
+  }
+
+  await removeWorkerTestFiles(root);
+
+  for (const path of discarded) assert.equal(existsSync(join(root, path)), false, path);
+  for (const path of retained) assert.equal(readFileSync(join(root, path), "utf8"), "fixture", path);
+});
+
+test("scrubHyperbotBuildMetadata rewrites absolute file: deps and drops direct_url.json", async () => {
+  const root = mkdtempSync(join(tmpdir(), "hyperbot-scrub-"));
+  try {
+    const server = join(root, "server");
+    const core = join(server, "node_modules", "@hyperbot", "core");
+    mkdirSync(core, { recursive: true });
+    writeFileSync(join(core, "package.json"), `${JSON.stringify({ name: "@hyperbot/core", version: "0.0.1" }, null, 2)}\n`);
+    writeFileSync(join(server, "package.json"), `${JSON.stringify({
+      name: "@hyperbot/server",
+      version: "0.0.1",
+      dependencies: {
+        "@hyperbot/core": "@hyperbot/core@file:///tmp/cache/build-x/source/packages/core",
+        "left-pad": "1.3.0",
+      },
+    }, null, 2)}\n`);
+    const distInfo = join(root, "worker", "site-packages", "demo-1.0.dist-info");
+    mkdirSync(distInfo, { recursive: true });
+    writeFileSync(join(distInfo, "direct_url.json"), '{"url":"file:///tmp/cache/demo.whl"}\n');
+    writeFileSync(join(distInfo, "METADATA"), "Name: demo\n");
+
+    await scrubHyperbotBuildMetadata(root);
+
+    const deps = JSON.parse(readFileSync(join(server, "package.json"), "utf8")).dependencies;
+    assert.equal(deps["@hyperbot/core"], "0.0.1");
+    assert.equal(deps["left-pad"], "1.3.0");
+    assert.equal(existsSync(join(distInfo, "direct_url.json")), false);
+    assert.equal(existsSync(join(distInfo, "METADATA")), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -1,18 +1,20 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { readResearchPackageBlob, ResearchPackageDownloadStalledError } from "../api/research-package-stream.js";
 import { ApiRequestError, isAbortError, type ApiClient } from "../api/client.js";
 import type { Project, SessionDetail } from "../api/types.js";
-import { cancelExport, importPackage, inspectPackage, openExportStream, packagePreview, readCopy, readExport, ResearchPackageDownloadStartTimeoutError, startCopy, startExport, type CopyOperation, type ExportOperation, type PackageInspection, type PackagePreview } from "../api/research-package.js";
+import { cancelExport, importPackage, inspectPackage, openExportStream, packagePreview, packagePreviewPair, readCopy, readExport, ResearchPackageDownloadStartTimeoutError, startCopy, startExport, type CopyOperation, type ExportOperation, type PackageInspection, type PackagePreview, type PackagePreviewPair } from "../api/research-package.js";
 import { canStreamExport, exportHistoryBridge, exportShellBridge, writeExportStream, type ExportHistoryRow } from "../app/export-bridge.js";
+import { exportTimestamp, scrubExportName } from "../app/export-name.js";
 import { ExportHistoryList } from "./ExportHistoryList.js";
 import { getSession } from "../api/sessions.js";
 import { formatBytes } from "../app/format-bytes.js";
 import { TEXT } from "../text.js";
 import { untitled } from "../app/session-order.js";
-import { claimsEscape } from "./dialog-escape.js";
+import { useTopmostEscapeWhileOpen } from "./use-dialog-escape.js";
 import { copyPollStep } from "./research-package-copy-poll.js";
 import { exportPollStep } from "./research-package-poll.js";
 import { omissionRows } from "./research-package-omissions.js";
@@ -25,6 +27,26 @@ import "../styles/research-package.css";
  */
 const downloadBytesOf = (value?: PackagePreview) => value?.downloadBytes ?? value?.estimatedBytes;
 
+/** The dialog is mounted on the body, like every other dialog of this app.
+ *
+ *  It is opened from the session column, which stays usable while the
+ *  workspace panel covers the conversation; a dialog drawn inside `<main>`
+ *  would inherit that column's `inert` during the panel's full screen and
+ *  paint above the panel without being usable (review 2026-12-04, F2). The
+ *  node is returned as it is where there is no document, so a static render
+ *  still reaches it. */
+function withBodyPortal(node: ReactNode): ReactNode {
+  // Portals need a real body. The unit tests render without one (a document
+  // stub with listeners only), so a missing `document.body` falls back to
+  // inline markup instead of throwing.
+  return typeof document === "undefined" || document.body === undefined
+    ? node
+    : createPortal(node, document.body);
+}
+
+/** The two export profiles the dialog offers, in card order. */
+const profileValues = ["necessary", "complete"] as const;
+
 export interface PackageRequest {
   kind: "export" | "import" | "branch"; projectId?: string; sessionId?: string; messageId?: string;
 }
@@ -32,17 +54,13 @@ export interface PackageRequest {
 /** Default "save as" name — the session title plus a local timestamp — so the
  *  native dialog opens with a sensible, editable filename. */
 export function suggestedExportName(detail: SessionDetail): string {
-  const scrub = (value: string) => value.trim().replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").slice(0, 120);
-  const title = scrub(detail.title ?? "");
+  const title = scrubExportName(detail.title ?? "");
   // An unused session carries the sentinel "Untitled session" (#1398 review F2),
   // so the fallback has to cover it as well as a blank title. The label goes
   // through the same scrub as a real title: a translation with a colon or a
   // slash must not compose a filename the save dialog rejects.
-  const name = untitled(title) ? scrub(TEXT.researchPackage.untitledSession) : title;
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
-  return `${name}_${stamp}.sdresearch`;
+  const name = untitled(title) ? scrubExportName(TEXT.researchPackage.untitledSession) : title;
+  return `${name}_${exportTimestamp()}.sdresearch`;
 }
 
 interface ExportRecord {
@@ -72,6 +90,49 @@ interface ExportRecord {
    *  exporting session by the time the write lands. */
   sessionId?: string;
   sessionTitle?: string;
+  /** The preview's compressed download estimate, kept so a polled byte count can
+   *  become a fraction while the writer is still packing (#2174). */
+  expectedBytes?: number;
+}
+
+/** What the running row says. The task itself only knows "queued"/"running";
+ *  a record that has left packaging is saving the finished archive. */
+export function exportStageLabel(record: Pick<ExportRecord, "phase" | "task">, t: typeof TEXT.researchPackage): string {
+  if (record.phase === "saving") return t.exportSaving;
+  if (record.task.status === "queued") return t.exportStageQueued;
+  return t.exportStagePackaging;
+}
+
+/** Determinate only when both halves exist. A missing estimate leaves the
+ *  indicator indeterminate instead of inventing a denominator. */
+export function exportPercent(record: Pick<ExportRecord, "phase" | "task" | "expectedBytes">): number | undefined {
+  if (record.phase === "saving") return 100;
+  const total = record.expectedBytes;
+  if (total === undefined || total <= 0) return undefined;
+  const written = record.task.bytesWritten;
+  if (written === undefined) return undefined;
+  // The estimate is not the final size, so the bar must not claim completion
+  // while the server still reports the task as running.
+  return Math.min(99, Math.max(0, Math.round((written / total) * 100)));
+}
+
+/** The one determinate indicator, shared by the toast and the dialog's list so
+ *  both read the same fraction (#2174). */
+function ExportProgressBar({ record }: { record: Pick<ExportRecord, "phase" | "task" | "expectedBytes"> }) {
+  const percent = exportPercent(record);
+  if (percent === undefined) return null;
+  const stage = exportStageLabel(record, TEXT.researchPackage);
+  return <div
+    aria-label={record.task.filename}
+    aria-valuemax={100}
+    aria-valuemin={0}
+    aria-valuenow={percent}
+    aria-valuetext={`${percent}% · ${stage}`}
+    className="research-export-progress-track"
+    role="progressbar"
+  >
+    <div className="research-export-progress-fill" style={{ width: `${percent}%` }} />
+  </div>;
 }
 
 const EXPORT_STATUS_REQUEST_TIMEOUT_MS = 15_000;
@@ -169,6 +230,11 @@ export function taskErrorMessage(error?: string): string | undefined {
   const t = TEXT.researchPackage;
   const trimmed = error.trim();
   if (/exceeds the archive size limit/i.test(error)) return t.packageTooLarge;
+  // The two sentences that reach here: the upload refusal from `inspect`/`import`
+  // ("This file is not a valid research package: one of its metadata entries is over
+  // the size limit.") and the export task's writer refusal ("A research package
+  // cannot carry records.json larger than 64 MiB ...").
+  if (/one of its metadata entries is over the size limit|cannot carry records\.json larger than/i.test(error)) return t.packageMetadataTooLarge;
   if (/^(Export task not found|Completed export not found)$/i.test(trimmed)) return t.taskMissing;
   if (/导出文件已过期|export (file )?(has )?expired/i.test(error)) return t.taskExpired;
   if (/服务重启时导出尚未完成/i.test(error)) return t.taskRestarted;
@@ -210,11 +276,15 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   // Keyed by revision + size + selection: a new selection has to be confirmed
   // again, even when the reported size happens to be unchanged.
   const [acknowledgedLimitKey, setAcknowledgedLimitKey] = useState<string>();
-  const [profiles, setProfiles] = useState<Record<string, PackagePreview>>({});
+  /** Every profile's preview from the one paired request: the two cards and the
+   *  default selection's size line read the same measurement (#1629). */
+  const [pair, setPair] = useState<PackagePreviewPair>();
   const [files, setFiles] = useState<string[]>();
   /** True while a preview for the current selection is in flight: the file list
    *  stays mounted and only the size line reports the recalculation (#1057). */
   const [estimating, setEstimating] = useState(false);
+  /** The scope was deleted while the dialog was open: no preview will ever arrive. */
+  const [scopeGone, setScopeGone] = useState(false);
   /** The level/options the last preview described. Only a change there may
    *  reset the list, because only then does the list itself change. */
   const previewScope = useRef("");
@@ -233,6 +303,10 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   /** Whether a dialog is on screen, for a callback that settles after it left. */
   const dialogRef = useRef(dialog);
   dialogRef.current = dialog;
+  /** The selection the pair request belongs to: `undefined` is the default scope,
+   *  an array is a custom file selection with its own preview request. */
+  const filesRef = useRef(files);
+  filesRef.current = files;
   /**
    * Closing is the user abandoning what the dialog was doing. Whatever it was
    * still holding — an inspection that failed, a preview that never came back —
@@ -267,6 +341,16 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const requestId = useRef(crypto.randomUUID());
   const copying = useRef(false);
   const busyRef = useRef(false);
+  // Escape belongs to the dialog stack while this dialog is open: the surface
+  // it is opened over — the panel's full screen — stands back, and the key
+  // closes this dialog only.
+  useTopmostEscapeWhileOpen(() => {
+    // A dialog appended after this one in the document — one that has not
+    // joined the stack yet — still owns the key.
+    const panel = document.querySelector<HTMLElement>(".research-package-dialog");
+    if ([...document.querySelectorAll('[role="dialog"]')].at(-1) !== panel) return;
+    if (!busyRef.current) close();
+  }, dialog !== undefined);
   const exportsRef = useRef<ExportRecord[]>([]);
   const flashTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
   const flashSeq = useRef(0);
@@ -427,7 +511,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     if (!request) return;
     let active = true;
     setImportProjectId(""); setInspectedProject(undefined);
-    setDialog(request.kind); setDetail(undefined); setPreview(undefined); setPreviewSelection(undefined); setEstimating(false); previewScope.current = ""; setProfiles({}); setError(""); setFiles(undefined); setFile(undefined); setInspection(undefined); setLevel("necessary"); setGraph(false); setAcknowledgedLimitKey(undefined); setMessageId(request.messageId ?? "");
+    setDialog(request.kind); setDetail(undefined); setPreview(undefined); setPreviewSelection(undefined); setEstimating(false); previewScope.current = ""; setPair(undefined); setScopeGone(false); setError(""); setFiles(undefined); setFile(undefined); setInspection(undefined); setLevel("necessary"); setGraph(false); setAcknowledgedLimitKey(undefined); setMessageId(request.messageId ?? "");
     // Every open starts a fresh bounded wait: a stalled preview from the previous
     // open must not greet the user as already exhausted (#1235 review 2, F11).
     pendingTries.current = 0; pendingScope.current = ""; setPreviewStalled(false);
@@ -442,7 +526,6 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     panel?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), select")?.focus();
     const onKey = (event: KeyboardEvent) => {
       if ([...document.querySelectorAll('[role="dialog"]')].at(-1) !== panel) return;
-      if (claimsEscape(event)) { event.preventDefault(); if (!busyRef.current) close(); }
       if (event.key !== "Tab" || !panel) return;
       const items = [...panel.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled), summary")];
       const first = items[0], last = items.at(-1);
@@ -461,28 +544,72 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   useEffect(() => {
     if (dialog !== "export" || !detail || !projectId) return;
     let active = true;
-    // Each card waits through its own bounded number of pending answers and
-    // keeps exactly one timer, so a permanently pending preview stops asking
-    // instead of outliving the selected preview's budget (#1440 F2). The manual
-    // retry bumps previewNonce, which restarts both cards with a fresh budget.
-    const timers = new Map<string, ReturnType<typeof setTimeout>>();
-    const tries = new Map<string, number>([["necessary", 0], ["complete", 0]]);
-    const load = (value: string) => {
-      void packagePreview(client, projectId, detail.id, value, false, false).then(result => {
-        if (active) setProfiles(current => ({ ...current, [value]: result }));
+    // One request feeds the cards and the default selection's size line. The pair
+    // is a single measurement on one revision, so the numbers the dialog compares
+    // were produced by the same rule; two independent requests sampled different
+    // record bytes and could even land on different revisions (#1629).
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let tries = 0;
+    const load = () => {
+      // The wait belongs to the default selection's line; a custom file selection
+      // has its own request and budget below.
+      if (filesRef.current === undefined) { setEstimating(true); setPreviewStalled(false); }
+      void packagePreviewPair(client, projectId, detail.id).then(result => {
+        if (!active) return;
+        setPair(result);
+        if (filesRef.current === undefined) { setEstimating(false); setPreviewStalled(false); }
       }).catch(reason => {
-        if (!active || reason?.code !== "EXPORT_PREVIEW_PENDING") return;
-        const tried = (tries.get(value) ?? 0) + 1;
-        tries.set(value, tried);
-        if (tried >= PREVIEW_PENDING_LIMIT) return;
-        timers.set(value, setTimeout(() => load(value), PREVIEW_PENDING_RETRY_MS));
+        if (!active) return;
+        if (reason?.code === "EXPORT_PREVIEW_PENDING") {
+          // The paired request waits through a bounded number of pending answers and
+          // keeps exactly one timer, so a permanently pending preview stops asking
+          // instead of outliving the selected preview's budget (#1440 F2). The manual
+          // retry bumps previewNonce, which restarts it with a fresh budget.
+          tries += 1;
+          if (tries >= PREVIEW_PENDING_LIMIT) {
+            if (filesRef.current === undefined) { setPreviewStalled(true); setEstimating(false); }
+            return;
+          }
+          timer = setTimeout(load, PREVIEW_PENDING_RETRY_MS);
+          return;
+        }
+        if (filesRef.current !== undefined) return;
+        // The default selection has no other preview to fall back to, so report the
+        // failure the same way the selection preview used to.
+        setEstimating(false);
+        if (reason?.status === 404 || reason?.code === "EXPORT_PREVIEW_RESOURCE_DELETED") {
+          // A deleted scope is final: drop what the dialog was showing so no stale
+          // pair authorizes an export, and stop promising a size (#1629 review 2).
+          setScopeGone(true); setPair(undefined); setPreview(undefined); setPreviewSelection(undefined);
+          setError(t.sourceUnavailable);
+        } else { setError(t.estimateFailed); setEstimateError(String(reason?.message ?? reason)); }
       });
     };
-    for (const value of ["necessary", "complete"]) load(value);
-    return () => { active = false; for (const timer of timers.values()) clearTimeout(timer); };
+    load();
+    return () => { active = false; clearTimeout(timer); };
   }, [client, dialog, detail?.id, projectId, previewNonce]);
   useEffect(() => {
+    if (dialog !== "export" || !detail) return;
+    // A custom file selection is previewed by its own request below. Without one the
+    // visible estimate is the paired profile for the current level and graph toggle,
+    // so the line and the card never quote two numbers for one scope (#1629).
+    if (files !== undefined) return;
+    const paired = level === "necessary" ? pair?.necessary
+      : graph ? pair?.completeWithMemoryGraph : pair?.complete;
+    if (!paired) return;
+    // The pair already describes this level/options scope, so a later file tick
+    // must not blank the list as if the scope itself had changed (#1057).
+    previewScope.current = `${level}|${graph}`;
+    setPreview(paired);
+    setPreviewSelection(previewSelectionKey(detail.id, level, graph, undefined));
+    setEstimating(false);
+    setPreviewStalled(false);
+  }, [dialog, detail, pair, level, graph, files]);
+  useEffect(() => {
     if (dialog !== "export" || !detail || !projectId) return;
+    // The paired answer owns the default selection; only a custom file selection
+    // needs its own preview request (and its own pending budget).
+    if (files === undefined) return;
     let active = true; let timer: ReturnType<typeof setTimeout>;
     // Ticking a workspace file must not blank the dialog: the list stays mounted and
     // only the size line says it is recalculating (#1057). The pending budget is
@@ -558,7 +685,11 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       const message = reason instanceof Error ? reason.message : String(reason);
       const tooLarge = code === "RESEARCH_PACKAGE_TOO_LARGE" || code === "PAYLOAD_TOO_LARGE"
         || message === "Research package exceeds the archive size limit";
-      setError(tooLarge ? t.packageTooLarge : message);
+      // The code is the branch key for both reachable paths; the sentence test
+      // only covers a caller that lost the code on the way.
+      const metadataTooLarge = code === "RESEARCH_PACKAGE_METADATA_TOO_LARGE"
+        || /one of its metadata entries is over the size limit|cannot carry records\.json larger than/i.test(message);
+      setError(metadataTooLarge ? t.packageMetadataTooLarge : tooLarge ? t.packageTooLarge : message);
     }
     finally { busyRef.current = false; setBusy(false); }
   }
@@ -643,6 +774,15 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   // matches what the server refuses on instead of re-deriving an estimate.
   const limitBytes = preview?.maxBytes;
   const archiveBytes = preview?.archiveBytes ?? preview?.estimatedBytes;
+  // The two cards answer "is complete bigger than necessary?", so they may only be
+  // read together when both parts of the paired answer carry the same defined
+  // revision — and when that revision is still the one the visible selection
+  // describes. A mismatch means the evidence moved (import then re-export), and
+  // sizes measured on two revisions are not comparable (#1629).
+  const pairRevision = pair?.revision ?? pair?.necessary?.revision;
+  const cardsComparable = pairRevision !== undefined
+    && pair?.necessary?.revision === pairRevision && pair?.complete?.revision === pairRevision
+    && (preview?.revision === undefined || preview.revision === pairRevision);
   const overLimit = limitBytes !== undefined && archiveBytes !== undefined && archiveBytes > limitBytes;
   const selectionKey = previewSelectionKey(detail?.id ?? "", level, graph, files);
   const previewMatchesSelection = preview !== undefined && previewSelection === selectionKey;
@@ -658,33 +798,42 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const importOmissions = inspection
     ? omissionRows(inspection.manifest.omissions, t.omissionText)
     : [];
+  // A copy whose package declared an immutable payload it did not carry may still
+  // be continued, so `canContinue` stays true — but the panel must not read as a
+  // clean import: it names what is missing instead (#1532).
+  const missingEvidence = activeDetail?.researchSnapshot?.continuationDowngraded === true
+    ? omissionRows(activeDetail.researchSnapshot.missingImmutableEvidence ?? [], t.omissionText)
+    : [];
   return <>
-    {readOnly ? <div className="research-package-resume"><div><strong>{t.readOnlyTitle}</strong><p className="research-package-notice">{canContinue ? t.readOnly : t.continueUnavailable}</p></div><button className="primary-button" disabled={!canContinue || busy || copy?.state === "copying"} onClick={() => void copyResearch()} type="button">{t.continue}</button></div> : null}
+    {readOnly ? <div className="research-package-resume"><div><strong>{t.readOnlyTitle}</strong><p className="research-package-notice">{canContinue ? t.readOnly : t.continueUnavailable}</p>{missingEvidence.length ? <div className="research-package-degraded" role="status"><p className="research-package-notice">{t.continuationDowngraded(missingEvidence.length)}</p><ul aria-label={t.continuationDowngraded(missingEvidence.length)} className="research-package-degraded-list" tabIndex={0}>{missingEvidence.map((row) => <li key={row.key} title={row.hint}>{row.label}</li>)}</ul></div> : null}</div><button className="primary-button" disabled={!canContinue || busy || copy?.state === "copying"} onClick={() => void copyResearch()} type="button">{t.continue}</button></div> : null}
     {branch ? <div className="research-package-source">{t.contextFrom} <button aria-label={t.source} onClick={() => onOpen(branch.sourceSessionId)} type="button">{sourceTitle ?? t.source}</button></div> : null}
     {copyStatusLine(copy, t) !== undefined ? <div className="research-package-status" role="status">{copyStatusLine(copy, t)}</div> : null}
     {activeExports.length > 0 || flashQueue.length ? <div className="research-toast-stack">
-      {activeExports.length > 0 ? <div className="research-toast is-neutral research-export-progress" role="status"><span aria-hidden="true" className="spinner" /><button className="research-package-progress-toggle" onClick={() => setProgressExpanded(value => !value)} type="button">{t.exportsInProgress(activeExports.length)}</button>{progressExpanded ? <ul className="research-package-progress-list">{activeExports.map(record => <li key={record.id}><span>{record.task.filename}</span>{canCancel(record) ? <button onClick={() => void cancelOne(record)} type="button">{TEXT.menu.cancel}</button> : null}</li>)}</ul> : null}</div> : null}
+      {activeExports.length > 0 ? <div className="research-toast is-neutral research-export-progress" role="status"><span aria-hidden="true" className="spinner" /><div className="research-export-summary"><button className="research-package-progress-toggle" onClick={() => setProgressExpanded(value => !value)} type="button">{t.exportsInProgress(activeExports.length)}</button>{activeExports.length === 1 ? <><span className="research-export-stage">{exportStageLabel(activeExports[0]!, t)}</span><ExportProgressBar record={activeExports[0]!} /></> : null}</div>{progressExpanded ? <ul className="research-package-progress-list">{activeExports.map(record => <li key={record.id}><span>{record.task.filename}</span><span className="research-export-stage">{exportPercent(record) !== undefined ? `${exportPercent(record)}% · ${exportStageLabel(record, t)}` : exportStageLabel(record, t)}</span>{canCancel(record) ? <button onClick={() => void cancelOne(record)} type="button">{TEXT.menu.cancel}</button> : null}</li>)}</ul> : null}</div> : null}
       {flashQueue.map(flash => <div className={`research-toast is-${flash.tone}`} key={flash.id} role="status">
       <span aria-hidden="true" className="research-toast-icon">{flash.tone === "success" ? <svg fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><path d="M4 12.5l5 5L20 6.5" /></svg> : flash.tone === "error" ? <svg fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><path d="M6 6l12 12M18 6L6 18" /></svg> : <svg fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.5v.5" /></svg>}</span>
       <span className="research-toast-text">{flash.message}</span>
       {flash.savedToken ? <button className="research-toast-action" onClick={() => void openLocation(flash.savedToken!)} type="button">{t.openLocation}</button> : null}
-      <button aria-label={t.close} className="research-toast-close" onClick={() => dismissFlash(flash.id)} type="button">×</button>
+      <button aria-label={TEXT.toast.dismiss} className="research-toast-close" onClick={() => dismissFlash(flash.id)} type="button">×</button>
     </div>)}</div> : null}
     {!dialog && (error || exportNotice) ? <p role="alert" className="research-package-error">{error || exportNotice}</p> : null}
-    {dialog ? <div className="modal-backdrop" onClick={() => !busy && close()}><section className={`modal-panel research-package-dialog${dialog === "import" ? " is-import" : ""}`} role="dialog" aria-modal="true" aria-labelledby="research-package-title" onClick={event => event.stopPropagation()}>
-      <header className="modal-header"><h2 id="research-package-title">{dialog === "export" ? t.export : dialog === "import" ? t.import : t.branch}</h2><div className="research-dialog-tools"><button className="modal-close" aria-label={t.close} disabled={busy} onClick={() => close()} type="button">×</button></div></header>
+    {dialog ? withBodyPortal(<div className="modal-backdrop" onClick={() => !busy && close()}><section className={`modal-panel research-package-dialog${dialog === "import" ? " is-import" : ""}`} role="dialog" aria-modal="true" aria-labelledby="research-package-title" onClick={event => event.stopPropagation()}>
+      <header className="modal-header"><h2 id="research-package-title">{dialog === "export" ? t.export : dialog === "import" ? t.import : t.branch}</h2><div className="research-dialog-tools"><button className="modal-close" aria-label={TEXT.dialog.close} disabled={busy} onClick={() => close()} type="button">×</button></div></header>
       <div className="modal-body">
         {dialog === "export" ? <>
           <p className="research-dialog-lede">{t.evidenceOnly}</p>
           <p className="research-field-label">{t.exportTypes}</p>
-          <div className="research-package-profiles">{["necessary", "complete"].map(value => <button key={value} aria-pressed={level === value} className={level === value ? "is-selected" : ""} onClick={() => { setLevel(value); setFiles(undefined); if (value !== "complete") { setGraph(false); } }} type="button">
-            <span className="research-profile-heading"><span className="research-profile-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">{value === "necessary" ? <><path d="M7 3h7l4 4v14H7zM14 3v5h4M10 12h5M10 16h5" /></> : <><rect x="4" y="6" width="16" height="15" rx="2" /><path d="M8 6V3h8v3M4 11h16M10 15h4" /></>}</svg></span><strong>{value === "necessary" ? t.necessary : t.complete}</strong></span>
-            <span className="research-profile-badges">{(value === "necessary"
-              ? [t.badgeConversation, t.badgeCurrentFiles, t.badgeDependencies]
-              : [t.badgeConversation, t.badgeFileVersions, t.badgeHistory]).map(badge => <span className="research-badge" key={badge}>{badge}</span>)}</span>
-            <span className="research-profile-description">{value === "necessary" ? t.necessaryHint : t.completeHint}</span>
-            <span className="research-package-size"><span>{t.estimate}</span><b>{profiles[value] ? formatBytes(downloadBytesOf(profiles[value])!) : "—"}</b></span>
-          </button>)}</div>
+          <div className="research-package-profiles">{profileValues.map(value => {
+            const card = value === "necessary" ? pair?.necessary : pair?.complete;
+            return <button key={value} aria-pressed={level === value} className={level === value ? "is-selected" : ""} onClick={() => { setLevel(value); setFiles(undefined); if (value !== "complete") { setGraph(false); } }} type="button">
+              <span className="research-profile-heading"><span className="research-profile-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">{value === "necessary" ? <><path d="M7 3h7l4 4v14H7zM14 3v5h4M10 12h5M10 16h5" /></> : <><rect x="4" y="6" width="16" height="15" rx="2" /><path d="M8 6V3h8v3M4 11h16M10 15h4" /></>}</svg></span><strong>{value === "necessary" ? t.necessary : t.complete}</strong></span>
+              <span className="research-profile-badges">{(value === "necessary"
+                ? [t.badgeConversation, t.badgeCurrentFiles, t.badgeDependencies]
+                : [t.badgeConversation, t.badgeFileVersions, t.badgeHistory]).map(badge => <span className="research-badge" key={badge}>{badge}</span>)}</span>
+              <span className="research-profile-description">{value === "necessary" ? t.necessaryHint : t.completeHint}</span>
+              <span className="research-package-size"><span>{t.estimate}</span><b>{cardsComparable && card ? formatBytes(downloadBytesOf(card)!) : "—"}</b></span>
+            </button>;
+          })}</div>
           {level === "complete" ? <>
             <p className="research-field-label">{t.otherContent}</p>
             <div className="research-package-options">
@@ -694,7 +843,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
           {estimating ? <p className="research-package-notice">{t.recalculating}</p> : null}
           {estimating && !preview ? <p className="research-package-status" role="status"><span aria-hidden="true" className="spinner" />{t.previewRetrying}</p> : null}
           {previewStalled ? <div className="research-package-pending" role="status"><p>{t.pendingLong}</p><button className="secondary-button" onClick={() => { pendingTries.current = 0; setPreviewStalled(false); setEstimating(true); setPreviewNonce(value => value + 1); }} type="button">{t.retryPreview}</button></div> : null}
-          <p className="research-package-selected-size">{preview ? <>{t.estimateDownload} <b>{formatBytes(downloadBytesOf(preview)!)}</b> · {t.estimateUncompressed} <b>{formatBytes(preview.estimatedBytes)}</b>{estimating ? ` · ${t.recalculating}` : null}</> : t.calculating}</p>
+          <p className="research-package-selected-size">{preview ? <>{t.estimateDownload} <b>{formatBytes(downloadBytesOf(preview)!)}</b> · {t.estimateUncompressed} <b>{formatBytes(preview.estimatedBytes)}</b>{estimating ? ` · ${t.recalculating}` : null}</> : scopeGone ? "—" : t.calculating}</p>
           {preview?.downloadBytes !== undefined ? <p className="research-package-notice">{t.downloadNote}</p> : null}
           {limitBytes !== undefined ? <p className="research-package-notice">{t.sizeLimit(formatLimit(limitBytes))}</p> : null}
           {blockedByLimit ? <div role="alert" className="research-package-limit">
@@ -710,7 +859,13 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
             <div className="research-file-grid">{preview.files.map(item => <label key={item.path} title={item.path}><input type="checkbox" checked={files ? files.includes(item.path) : item.selected !== false} onChange={event => { const selected = files ?? preview.files.filter(row => row.selected !== false).map(row => row.path); setFiles(event.target.checked ? [...selected, item.path] : selected.filter(path => path !== item.path)); }} /><span title={item.path}>{item.path}</span></label>)}</div>
           </details> : null}
           {excludedWorkspaceFiles > 0 ? <p className="research-package-notice">{t.omissionsSummary(excludedWorkspaceFiles)}</p> : null}
-          {sessionHistory.length > 0 || finishedExports.some(record => record.phase !== "saved") ? <div className="research-package-saved"><h3>{t.savedExports}</h3>
+          {sessionHistory.length > 0 || activeExports.length > 0 || finishedExports.some(record => record.phase !== "saved") ? <div className="research-package-saved"><h3>{t.exportRecords}</h3>
+            {activeExports.map(record => <div className="research-package-saved-row is-active" key={record.id}>
+              <span>{record.task.filename}</span>
+              <span className="research-export-stage">{exportPercent(record) !== undefined ? `${exportPercent(record)}% · ${exportStageLabel(record, t)}` : exportStageLabel(record, t)}</span>
+              {canCancel(record) ? <button onClick={() => void cancelOne(record)} type="button">{TEXT.menu.cancel}</button> : null}
+              <ExportProgressBar record={record} />
+            </div>)}
             {historyBridge ? <ExportHistoryList locale={TEXT.languageTag} onForget={record => void forgetHistory(record)} onReveal={record => void revealHistory(record)} rows={sessionHistory} /> : null}
             {finishedExports.filter(record => record.phase !== "saved").map(record => <div className="research-package-saved-row" key={record.id}><span>{record.filename}</span>{record.phase === "save-failed" ? <><span className="is-error">{record.error ?? t.exportSaveFailed}</span>{record.rawError ? <details className="research-package-raw"><summary>{t.detailsRaw}</summary><code>{record.rawError}</code></details> : null}<button onClick={() => retrySave(record)} type="button">{t.retrySave}</button></> : null}{record.phase === "pack-failed" ? <><span className="is-error">{record.error ?? t.failed}</span>{record.rawError && record.rawError !== record.error ? <details className="research-package-raw"><summary>{t.detailsRaw}</summary><code>{record.rawError}</code></details> : null}</> : null}</div>)}
             {historyBridge ? null : finishedExports.filter(record => record.phase === "saved" && record.savedToken).map(record => <div className="research-package-saved-row" key={record.id}><span>{record.filename}</span><button onClick={() => void openLocation(record.savedToken!)} type="button">{t.openLocation}</button></div>)}
@@ -753,7 +908,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
           {estimateError && error === t.estimateFailed ? <details className="research-package-raw"><summary>{t.detailsRaw}</summary><code>{estimateError}</code></details> : null}
         </div> : null}
       </div>
-      <footer className="modal-footer"><button className="secondary-button" disabled={busy} onClick={() => close()} type="button">{dialog === "branch" ? t.close : t.cancelAction}</button><button className="primary-button" disabled={busy || (dialog === "export" ? !preview?.revision || estimating || blockedByLimit || !previewMatchesSelection : dialog === "import" ? !inspection : !messageId || !detail || isEvidenceSessionReadOnly(detail) || copy?.state === "copying")} type="button" onClick={() => {
+      <footer className="modal-footer"><button aria-label={dialog === "branch" ? t.closeBranch : undefined} className="secondary-button" disabled={busy} onClick={() => close()} type="button">{dialog === "branch" ? t.close : t.cancelAction}</button><button className="primary-button" disabled={busy || (dialog === "export" ? !preview?.revision || estimating || blockedByLimit || !previewMatchesSelection : dialog === "import" ? !inspection : !messageId || !detail || isEvidenceSessionReadOnly(detail) || copy?.state === "copying")} type="button" onClick={() => {
         if (dialog === "branch") void copyResearch(messageId);
         else if (dialog === "export" && detail && projectId && preview?.revision) void perform(async () => {
           // Choose the destination first; cancelling the dialog aborts the
@@ -767,7 +922,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
             destinationToken = picked.token;
           }
           const task = await startExport(client, projectId, { sessionId: detail.id, revision: preview.revision!, level, includeFullTrajectory: false, includeFullMemoryGraph: level === "complete" && graph, filePaths: files, allowOverCap: overLimitAcknowledged });
-          const record: ExportRecord = { id: task.id, project: projectId, filename: task.filename, destinationToken, phase: "packaging", task, failures: 0, error: taskErrorMessage(task.error), level: level as "necessary" | "complete", sessionId: request?.sessionId ?? detail?.id, sessionTitle: detail?.title };
+          const record: ExportRecord = { id: task.id, project: projectId, filename: task.filename, destinationToken, phase: "packaging", task, failures: 0, error: taskErrorMessage(task.error), level: level as "necessary" | "complete", sessionId: request?.sessionId ?? detail?.id, sessionTitle: detail?.title, expectedBytes: preview?.downloadBytes };
           setExports(current => [...current, record]); setDialog(undefined);
           // startExport normally returns `queued`; a terminal answer still has
           // to be settled immediately instead of waiting for a poll that never
@@ -776,8 +931,14 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
           else if (task.status === "failed") { const message = taskErrorMessage(task.error); patchExport(task.id, { phase: "pack-failed", error: message ?? t.failed, rawError: task.error }); pushFlash("error", message ?? t.failed); }
           else if (task.status === "canceled") { patchExport(task.id, { phase: "canceled" }); pushFlash("neutral", t.exportCanceled); }
         });
-        else if (file && projectId) void perform(async () => { const result = await importPackage(client, projectId, file, inspectedProject === projectId ? inspection?.packageChecksum : undefined); await onRefresh(); setDialog(undefined); const source = result.importedSessionIds[0]; if (source) onOpen(source); });
+        else if (file && projectId) void perform(async () => { const result = await importPackage(client, projectId, file, inspectedProject === projectId ? inspection?.packageChecksum : undefined); await onRefresh(); setDialog(undefined); const source = result.importedSessionIds[0]; if (source) onOpen(source);
+          // A dialog that just closes is indistinguishable from an import that
+          // did nothing (#1626). Say which of the two happened: the original
+          // session was opened because the package is already here, or the
+          // restored sessions were created.
+          pushFlash("success", result.alreadyImported ? t.importedAlreadyInProject
+            : result.importedSessionIds.length > 1 ? t.importedSessionCount(result.importedSessionIds.length) : t.importedSuccess); });
       }}>{busy ? t.working : dialog === "export" ? t.startExport : dialog === "import" ? t.confirmImport : t.branch}</button></footer>
-    </section></div> : null}
+    </section></div>) : null}
   </>;
 }

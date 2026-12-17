@@ -38,9 +38,11 @@ export async function publishWorkspaceFile(input: {
 }): Promise<{ transferId: string; bytes: number; sha256: string }> {
   let published = false;
   const operation = async () => { const result = await publishUnlocked(input); published = true; return result; };
+  const versions = input.versions;
+  const coordinationDataDir = input.versions?.dataDir;
   try {
-    return await (input.versions ? withWorkspaceMutation(input.versions, input.root, operation, { kind: "workspace-copy" }, input.signal)
-      : withWorkspaceLease(input.root, operation, input.signal));
+    return await (versions ? withWorkspaceMutation(versions, input.root, operation, { kind: "workspace-copy" }, input.signal)
+      : withWorkspaceLease(input.root, operation, input.signal, undefined, coordinationDataDir));
   } catch (error) {
     if (published) throw Object.assign(new Error("File was published but its version receipt failed; inspect storage before retrying", { cause: error }), { code: "PUBLICATION_UNCONFIRMED" });
     throw error;
@@ -112,7 +114,7 @@ export async function copyWorkspaceFile(input: {
   versions?: VersionStore;
 }) {
   const roots = [input.sourceRoot, input.targetRoot];
-  const copy = () => withWorkspaceLeases(roots, () => copyUnlocked(input), input.signal);
+  const copy = () => withWorkspaceLeases(roots, () => copyUnlocked(input), input.signal, input.versions?.dataDir);
   return input.versions ? withWorkspaceAdmissions(input.versions, roots, copy, input.signal) : copy();
 }
 

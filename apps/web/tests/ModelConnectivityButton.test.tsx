@@ -91,7 +91,7 @@ test("model test button spins, shows a result, and can be clicked again", async 
   assert.equal(testingButton.findByType("svg").props.className, "spin");
 
   await act(async () => { resolveFirst?.(success); });
-  assert.equal(buttonText(renderer!), "基础检查通过 · 42 ms");
+  assert.equal(buttonText(renderer!), "连接成功 · 42 ms");
   assert.match(renderer!.root.findByType("button").props.title, /不验证完整会话执行路径、思考或工具调用/);
   assert.equal(renderer!.root.findByType("button").props.disabled, false);
 
@@ -139,7 +139,7 @@ test("saving a changed profile clears its previous test result", async () => {
     renderer!.root.findByType("button").props.onClick();
     await Promise.resolve();
   });
-  assert.equal(buttonText(renderer!), "基础检查通过 · 42 ms");
+  assert.equal(buttonText(renderer!), "连接成功 · 42 ms");
   await act(async () => { renderer!.update(view(testModel, "version-2")); });
   assert.equal(buttonText(renderer!), "测试");
   assert.equal(renderer!.root.findByType("input").props.checked, false);
@@ -241,20 +241,20 @@ test('selected-protocol insufficient evidence stays inconclusive', async () => {
   }
 });
 
-for (const locale of ['zh-CN', 'en'] as const) test(`a successful basic probe is presented as a qualified basic check, never an unqualified readiness claim (${locale})`, async () => {
+for (const locale of ['zh-CN', 'en'] as const) test(`a successful basic probe is presented as a qualified connectivity check, never an unqualified readiness claim (${locale})`, async () => {
   let renderer: ReactTestRenderer;
   await act(async () => { renderer = create(view(async () => success, 'v1', false, locale)); });
   await acceptProbeCost(renderer!);
   await act(async () => { renderer!.root.findByType('button').props.onClick(); await Promise.resolve(); });
   const label = buttonText(renderer!);
   const detail = renderer!.root.findByType('button').props.title as string;
-  assert.match(label, locale === 'zh-CN' ? /基础检查通过/ : /Basic check passed/);
+  assert.match(label, locale === 'zh-CN' ? /连接成功/ : /Connected/);
   assert.match(detail, locale === 'zh-CN' ? /不验证完整会话执行路径、思考或工具调用/ : /does not verify the full session run path, thinking, or tool use/);
   assert.doesNotMatch(label, locale === 'zh-CN' ? /^可用/ : /^Ready\b/);
-  assert.doesNotMatch(detail, locale === 'zh-CN' ? /连接成功，耗时/ : /^Connection succeeded/);
-  // The caveat is visible text, not tooltip-only (issue #824 review).
+  // The caveat is visible text, not tooltip-only (issue #824 review); #1535
+  // keeps that disclosure while the label states connectivity.
   const rendered = JSON.stringify(renderer!.toJSON());
-  assert.match(rendered, locale === 'zh-CN' ? /仅基础检查：一次最小请求/ : /Basic check only: one minimal request/);
+  assert.match(rendered, locale === 'zh-CN' ? /只验证连通性：一次最小请求/ : /Connectivity only: one minimal request/);
   await act(async () => renderer!.unmount());
 });
 

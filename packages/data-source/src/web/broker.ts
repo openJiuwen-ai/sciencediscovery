@@ -18,11 +18,14 @@ import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import {
+  FREE_SEARCH_FALLBACK,
   FREE_SEARCH_ORDER,
+  FREE_SEARCH_RACE,
   PAID_SEARCH_ORDER,
   toolGraphType,
 } from "@sciencediscovery/schema";
 import type {
+  FreeSearchEngine,
   WebAttemptStatus,
   WebError,
   WebFetchProvider,
@@ -41,6 +44,7 @@ import type { MemoryGraphSink } from "@sciencediscovery/memory";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
 import { proxyEnvOverlay, type ProxyEnvironment } from "../proxy/index.js";
 import { WebCache, webCacheKey } from "./cache.js";
+import { blockedWebContentReason } from "./content-quality.js";
 import { NativeWebProviderClient, WebProviderError, isPaidSearchProvider } from "./native/index.js";
 
 /** Secrets and settings boundary consumed by governed web providers. */
@@ -64,6 +68,11 @@ export interface WebCallContext {
 }
 
 const TRANSIENT = new Set(["rate-limited", "timeout", "server-error", "transport-error"]);
+
+/** Each free engine's own deadline; the tool-call budget still bounds the whole search. */
+const FREE_ENGINE_TIMEOUT_MS = 10_000;
+/** Stop asking Keenable for this long after it reports the per-IP allowance exhausted. */
+const KEENABLE_COOLDOWN_MS = 5 * 60 * 1_000;
 const ERROR_CODES: Partial<Record<WebAttemptStatus, WebError["code"]>> = {
   "insufficient-balance": "INSUFFICIENT_BALANCE",
   "missing-credentials": "MISSING_CREDENTIALS",
@@ -95,6 +104,16 @@ function status(value: string | undefined): WebAttemptStatus {
   return allowed.has(value as WebAttemptStatus) ? value as WebAttemptStatus : "semantic-error";
 }
 
+/**
+ * Whether an attempt's message already tells the caller what to do next.
+ * The URL guard and other contract checks now carry their own explanation
+ * and route; appending the generic retry advice to those would bury it and
+ * contradict a message that says retrying the same call will keep failing (#2406).
+ */
+function hasActionableGuidance(message: string): boolean {
+  return /resolved to .+\(blocked by rule:|is a loopback host name|use run_shell \+ curl/u.test(message);
+}
+
 function invocationError(attempt: WebInvocationAttempt): WebError {
   const message = attempt.errorMessage || `Web provider failed: ${attempt.status}`;
   const noResults = attempt.status === "semantic-error" && /no (?:search )?results? found/i.test(message);
@@ -114,7 +133,7 @@ function invocationError(attempt: WebInvocationAttempt): WebError {
       : code === "UNAUTHORIZED"
         ? " Ask the user to configure a valid API key in global Web settings."
         : code === "INVALID_INPUT"
-          ? " Correct the tool arguments and retry."
+          ? (hasActionableGuidance(message) ? "" : " Correct the tool arguments and retry.")
           : "";
   return {
     code,
@@ -134,6 +153,8 @@ export class WebBroker {
   private readonly database: DatabaseSync;
   private readonly memoryGraphSink: Pick<MemoryGraphSink, "observeToolCall"> | undefined;
   private readonly proxyEnvironment: ProxyEnvironment;
+  /** Keenable is skipped until this time after a rate-limited answer. */
+  private keenableCooldownUntil = 0;
 
   constructor(
     dataDir: string,
@@ -253,7 +274,7 @@ export class WebBroker {
     invocation: WebInvocation,
     context: WebCallContext,
   ): Promise<void> {
-    if (!this.memoryGraphSink) return;
+    if (!this.memoryGraphSink || blockedWebContentReason(content)) return;
     try {
       const graphType = toolGraphType("web_fetch");
       if (graphType === undefined) return;
@@ -295,6 +316,7 @@ export class WebBroker {
    */
   async recordExternalResult(result: ExternalWebResult, context: WebCallContext): Promise<void> {
     if (!this.memoryGraphSink) return;
+    if (result.kind === "fetch" && blockedWebContentReason(result.content)) return;
     try {
       if (result.kind === "search") {
         const graphType = toolGraphType("web_search");
@@ -396,6 +418,7 @@ export class WebBroker {
     request: string,
     settings: WebSettingsDetails,
     signal?: AbortSignal,
+    timeoutMs?: number,
   ) {
     const tier: "free" | "paid" = operation === "search" && !isPaidSearchProvider(provider)
       ? "free"
@@ -448,6 +471,7 @@ export class WebBroker {
         ...(resolved.mode === "direct" ? {} : { proxy: resolved }),
         request,
         signal,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
       });
       const common = { provider, proxyMode, proxyUsed, tier } as const;
       return {
@@ -566,7 +590,8 @@ export class WebBroker {
     }
 
     let success: { content: string; engine: WebSearchProvider } | undefined;
-    for (const engine of candidates) {
+    // Paid providers are tried in order; the free tier then races its engines and falls back.
+    for (const engine of candidates.filter((candidate) => isPaidSearchProvider(candidate))) {
       const result = await this.invokeProvider("search", engine, query, settings, signal);
       invocation.attempts.push(...result.attempts);
       if (result.attempts.at(-1)?.status === "succeeded") {
@@ -575,6 +600,9 @@ export class WebBroker {
       }
       // A cancelled run must not keep walking the remaining engines.
       if (signal?.aborted) break;
+    }
+    if (!success && !signal?.aborted) {
+      success = await this.searchFree(candidates.filter((candidate) => !isPaidSearchProvider(candidate)), query, settings, invocation, signal);
     }
 
     if (!success) {
@@ -602,8 +630,82 @@ export class WebBroker {
       .filter((provider) => settings.paidSearchProviders.includes(provider))
       .filter((provider) => provider !== "deepseek" || settings.deepseekEnabled === true)
       .filter((provider) => Boolean(this.store.getWebProviderApiKey(provider)));
-    const free = FREE_SEARCH_ORDER.filter((engine) => settings.freeSearchEngines[engine]);
+    const now = Date.now();
+    const free = FREE_SEARCH_ORDER
+      .filter((engine) => settings.freeSearchEngines[engine])
+      // Keenable's public endpoint limits per egress address; after a 429 it is skipped for a while.
+      .filter((engine) => engine !== "keenable" || now >= this.keenableCooldownUntil);
     return [...paid, ...free];
+  }
+
+  /**
+   * The free tier: the race engines run concurrently and the first usable answer wins; the fallback engines are
+   * tried in order only when the race yields nothing. Each engine has its own deadline, so a hung engine cannot
+   * hold the call for the provider default.
+   */
+  private async searchFree(
+    engines: FreeSearchEngine[],
+    query: string,
+    settings: WebSettingsDetails,
+    invocation: WebInvocation,
+    signal?: AbortSignal,
+  ): Promise<{ content: string; engine: WebSearchProvider } | undefined> {
+    const raced = engines.filter((engine) => FREE_SEARCH_RACE.includes(engine));
+    if (raced.length) {
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      let winner: { content: string; engine: WebSearchProvider } | undefined;
+      const pending = new Map(raced.map((engine) => [engine,
+        this.invokeProvider("search", engine, query, settings, controller.signal, FREE_ENGINE_TIMEOUT_MS)
+          .then((result) => ({ engine, result }))]));
+      try {
+        while (pending.size && !winner) {
+          const settled = await Promise.race(pending.values());
+          pending.delete(settled.engine);
+          invocation.attempts.push(...settled.result.attempts);
+          if (settled.result.attempts.at(-1)?.status === "succeeded") {
+            winner = { content: settled.result.content, engine: settled.engine };
+          }
+          if (signal?.aborted) break;
+        }
+        if (winner) controller.abort();
+        // The other engine's request is cancelled now; wait for it so its attempt is audited too.
+        for (const settled of await Promise.allSettled(pending.values())) {
+          if (settled.status === "fulfilled") invocation.attempts.push(...settled.value.result.attempts);
+        }
+      } finally {
+        signal?.removeEventListener("abort", abort);
+      }
+      this.noteKeenableCooldown(invocation);
+      if (winner) return winner;
+      if (signal?.aborted) return undefined;
+    }
+    for (const engine of engines.filter((engine) => FREE_SEARCH_FALLBACK.includes(engine))) {
+      const result = await this.invokeProvider("search", engine, query, settings, signal, FREE_ENGINE_TIMEOUT_MS);
+      invocation.attempts.push(...result.attempts);
+      this.noteKeenableCooldown(invocation);
+      if (result.attempts.at(-1)?.status === "succeeded") return { content: result.content, engine };
+      if (signal?.aborted) break;
+    }
+    return undefined;
+  }
+
+  /** Skip Keenable after its per-IP allowance reports rate limiting. */
+  private noteKeenableCooldown(invocation: WebInvocation): void {
+    if (invocation.attempts.some((attempt) => attempt.provider === "keenable" && attempt.status === "rate-limited")) {
+      this.keenableCooldownUntil = Date.now() + KEENABLE_COOLDOWN_MS;
+    }
+  }
+
+  private assertFetchedContent(content: string, invocation: WebInvocation): void {
+    const reason = blockedWebContentReason(content);
+    if (!reason) return;
+    invocation.status = "failed";
+    invocation.error = { code: "FETCH_FAILED", retryable: false,
+      upstreamCode: "WEB_CONTENT_BLOCKED", message: `Page content unavailable: ${reason}; an access/error page is not source text.` };
+    this.save(invocation);
+    throw new WebInvocationError(invocation.error.message, invocation);
   }
 
   async fetch(
@@ -660,6 +762,7 @@ export class WebBroker {
       const cached = this.cache.get(key);
       if (cached) {
         invocation.cacheHit = true;
+        this.assertFetchedContent(cached.content, invocation);
         invocation.casObjectId = cached.snapshot.hash;
         invocation.status = "succeeded";
         invocation.attempts.push({
@@ -685,6 +788,7 @@ export class WebBroker {
       this.save(invocation);
       throw new WebInvocationError(invocation.error.message, invocation);
     }
+    this.assertFetchedContent(result.content, invocation);
     const snapshot = await this.cas.put(result.content);
     invocation.casObjectId = snapshot.hash;
     invocation.status = "succeeded";

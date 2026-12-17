@@ -13,7 +13,7 @@
 // limitations under the License.
 
 /**
- * The strip under an assistant turn that says which files that turn wrote
+ * The turn's declared artifacts, drawn as cards under the assistant turn
  * (#1252).
  *
  * The artifacts themselves live in the right panel, grouped by Session. That
@@ -27,6 +27,12 @@
  * page. A card says "a file", carries the kind in its icon, and two of them fit
  * beside each other in the transcript's column.
  *
+ * A card names its file first and says what is in it second: the file's path,
+ * then the sentence the model wrote when it declared the artifact, or the
+ * file's kind, version and size where it wrote none. The cards carry no heading
+ * of their own — the file list above them says what the turn wrote, and these
+ * are what it chose to hand over.
+ *
  * Opening one is the panel's own gesture, not the dialog's: the reader who
  * presses a file wants to read it in the place they already read files, with its
  * versions and its neighbours beside it.
@@ -39,6 +45,8 @@
 import { memo } from "react";
 
 import type { ScientificArtifactKind } from "@sciencediscovery/schema";
+
+import type { FileKind } from "../app/turn-files.js";
 
 import { formatBytes } from "../app/format-bytes.js";
 import type { TurnArtifact, TurnArtifacts } from "../app/turn-artifacts.js";
@@ -58,7 +66,7 @@ export interface TurnArtifactStripProps {
  * icons. They answer "what sort of thing is this" before the label is read,
  * which is the reason a card is not just a filename in a box.
  */
-function KindIcon({ kind }: { kind: ScientificArtifactKind }) {
+export function KindIcon({ kind }: { kind: ScientificArtifactKind | FileKind }) {
   const paths = (() => {
     switch (kind) {
       case "figure":
@@ -75,6 +83,8 @@ function KindIcon({ kind }: { kind: ScientificArtifactKind }) {
         return <><path d="M17 5.5h-6.5l4 6-4 6H17" /><path d="M6 5.5h2.5M6 17.5h2.5" /></>;
       case "json":
         return <><path d="M9 4.5c-2 0-2.5 1-2.5 3v2c0 2-1 2.5-2 2.5 1 0 2 .5 2 2.5v2c0 2 .5 3 2.5 3" /><path d="M15 4.5c2 0 2.5 1 2.5 3v2c0 2 1 2.5 2 2.5-1 0-2 .5-2 2.5v2c0 2-.5 3-2.5 3" /></>;
+      case "script":
+        return <><rect height="16" rx="2.5" width="18" x="3" y="4" /><path d="m9 9.5-2.5 2.5L9 14.5M15 9.5l2.5 2.5L15 14.5" /></>;
       case "report":
       case "markdown":
         return <><path d="M14 3.5H7.5A1.5 1.5 0 0 0 6 5v14a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 18 19V7.5z" /><path d="M14 3.5V8h4" /><path d="M9 12h6M9 15.5h4" /></>;
@@ -100,6 +110,14 @@ function KindIcon({ kind }: { kind: ScientificArtifactKind }) {
   );
 }
 
+/** The file a version was declared from, without a leading `./`: the path as
+ *  the reader finds it in the workspace. A declaration that gave its artifact a
+ *  name of its own still names the file here. */
+function fileName(row: TurnArtifact): string {
+  const source = row.version.sourcePath?.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").trim();
+  return source !== undefined && source !== "" ? source : row.artifact.name;
+}
+
 /**
  * One file. The whole card is the way in — there is no small control beside it
  * to aim at — and it opens the panel at exactly the version printed here, so the
@@ -107,8 +125,12 @@ function KindIcon({ kind }: { kind: ScientificArtifactKind }) {
  */
 function Card({ onPreviewArtifact, row }: { onPreviewArtifact?: (row: TurnArtifact) => void; row: TurnArtifact }) {
   const t = TEXT.turnArtifacts;
-  const name = row.artifact.title?.trim() || row.artifact.name;
+  // A title someone gave the artifact stands in for its file's name.
+  const name = row.artifact.title?.trim() || fileName(row);
   const meta = [t.kinds[row.artifact.kind], t.version(row.version.version), formatBytes(row.version.content.size)].join(" · ");
+  // The sentence the model wrote when it declared the file says more about it
+  // than its kind and size do; where it wrote none, the facts stand.
+  const description = row.artifact.description?.trim() || meta;
   return (
     <button
       aria-label={`${name} · ${meta}`}
@@ -125,7 +147,7 @@ function Card({ onPreviewArtifact, row }: { onPreviewArtifact?: (row: TurnArtifa
         <span className="turn-artifact-name">{name}</span>
         <span className="turn-artifact-meta">
           {row.updated ? <span className="turn-artifact-badge">{t.updated}</span> : null}
-          <span className="turn-artifact-facts">{meta}</span>
+          <span className="turn-artifact-facts">{description}</span>
         </span>
       </span>
     </button>
@@ -141,7 +163,6 @@ export const TurnArtifactStrip = memo(function TurnArtifactStrip({
   const t = TEXT.turnArtifacts;
   return (
     <section aria-label={t.title} className="turn-artifacts">
-      <p className="turn-artifacts-title">{t.title}</p>
       <ul className="turn-artifacts-list">
         {artifacts.visible.map((row) => (
           <li key={row.artifact.id}>

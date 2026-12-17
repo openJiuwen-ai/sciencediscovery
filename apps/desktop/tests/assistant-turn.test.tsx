@@ -25,6 +25,7 @@ import type { Subagent } from "../src/api/types.js";
 import { emptyRunStream, type AssistantTurn, type RunStreamState } from "../src/run-stream/model.js";
 import { setLanguage } from "../src/text.js";
 import { AssistantTurns, WORKSPACE_LISTING_BOUND } from "../src/views/AssistantTurn.js";
+import { subscribeFeedbackOpen, type FeedbackSeed } from "../src/feedback/open.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -39,13 +40,15 @@ function turn(overrides: Partial<AssistantTurn> = {}): AssistantTurn {
 
 function render(
   run: Partial<RunStreamState>,
-  options: { onPublishArtifact?: (path: string, runId: string) => Promise<void> } = {},
+  options: { onAboutUpdateCheck?: () => void; onOpenSettings?: (group: string) => void; onPublishArtifact?: (path: string, runId: string) => Promise<void> } = {},
   usage?: React.ReactNode,
 ): string {
   return renderToStaticMarkup(
     <AssistantTurns
       client={client}
+      onAboutUpdateCheck={options.onAboutUpdateCheck}
       onDecide={() => Promise.resolve()}
+      onOpenSettings={options.onOpenSettings}
       onPublishArtifact={options.onPublishArtifact}
       run={{ ...emptyRunStream(), modelName: "m", runId: "r1", ...run }}
       sessionId="s1"
@@ -53,6 +56,59 @@ function render(
     />,
   );
 }
+
+it("a completed turn renders the stored full answer even when the stream retained only part of it", () => {
+  const run = {
+    turns: [turn({
+      responses: [{ content: "The first sentence.", responseId: "answer", settled: true, truncated: true }],
+    })],
+    finalContent: "The first sentence. The conclusion was saved.",
+  };
+  const completed = render({ ...run, terminal: true });
+  assert.match(completed, /The conclusion was saved\./u);
+  assert.doesNotMatch(completed, /truncated/iu);
+  assert.doesNotMatch(render({ ...run, terminal: false }), /The conclusion was saved\./u);
+});
+
+it("a completed turn renders finalContent across empty-answer, dropped-delta replay, swarm, and reconnect shapes", () => {
+  // 1. Run that ends without a streamed answer.
+  const noAnswer = render({
+    finalContent: "The run completed without a text response.",
+    terminal: true,
+    turns: [turn()],
+  });
+  assert.match(noAnswer, /The run completed without a text response\./u);
+
+  // 2. Replayed run whose early deltas were dropped.
+  const replayed = render({
+    finalContent: "Opening context. Surviving tail.",
+    terminal: true,
+    turns: [turn({
+      responses: [{ content: "Surviving tail.", responseId: "answer", settled: true, truncated: true }],
+    })],
+  });
+  assert.match(replayed, /Opening context\. Surviving tail\./u);
+
+  // 3. Swarm / subagent reply.
+  const swarmReply = render({
+    finalContent: "Subagent literature-check: Full synthesized swarm answer.",
+    terminal: true,
+    turns: [turn({
+      responses: [{ content: "Partial swarm", responseId: "answer", settled: true, truncated: false }],
+    })],
+  });
+  assert.match(swarmReply, /Full synthesized swarm answer\./u);
+
+  // 4. Stream resumed after reconnect.
+  const resumed = render({
+    finalContent: "Before disconnect. After reconnect.",
+    terminal: true,
+    turns: [turn({
+      responses: [{ content: "After reconnect.", responseId: "answer", settled: true, truncated: true }],
+    })],
+  });
+  assert.match(resumed, /Before disconnect\. After reconnect\./u);
+});
 
 function spinners(html: string): number {
   return (html.match(/class="spinner"/gu) ?? []).length;
@@ -130,12 +186,15 @@ describe("a run folds into one line", () => {
     turn: 1,
   };
 
-  it("says 正在规划下一步 while it is still going, and keeps the answer in view", () => {
+  it("says 正在规划下一步 while it is still going, and draws no reply under it", () => {
     const html = render({ turns: [turn(answered)] });
     assert.match(html, /正在规划下一步/);
-    // The line stands in for the run; the answer it produced is beside it, not
-    // inside it. Both matter: one is the summary, the other is the point.
-    assert.ok(html.indexOf("正在规划下一步") < html.indexOf("the answer"));
+    // While the run is going, the line is the whole entry: a reply that has
+    // streamed so far waits inside the fold, so it can neither appear under the
+    // line nor be pulled back when another invocation starts.
+    const fold = html.indexOf('<details class="msg-collapse run-fold"');
+    assert.ok(fold !== -1);
+    assert.ok(html.indexOf("the answer") < closesAt(html, fold), "the reply is inside the fold");
     assert.equal(html.match(/class="msg-collapse run-fold"/gu)?.length, 1);
   });
 
@@ -251,6 +310,22 @@ describe("a run folds into one line", () => {
     assert.equal((html.match(/>用时 /gu) ?? []).length, 1);
   });
 
+  it("places the duration before the answer with and without thinking", () => {
+    const response = { content: "你好！", responseId: "a", settled: true, truncated: false };
+    for (const thinking of ["", "a thought"]) {
+      const html = render({
+        finishedAt: 7_000,
+        startedAt: 0,
+        status: "completed",
+        terminal: true,
+        turns: [turn({ responses: [response], thinking })],
+      });
+      assert.ok(html.indexOf("已完成 7 秒") < html.indexOf("你好！"), `duration follows the answer when thinking=${JSON.stringify(thinking)}`);
+      assert.equal((html.match(/>已完成 7 秒</gu) ?? []).length, 1);
+      assert.equal(html.includes('class="msg-collapse run-fold"'), thinking !== "");
+    }
+  });
+
   it("falls back to the status word when the run has no measured span", () => {
     // A record written before the times existed still has to say something.
     const html = render({ status: "completed", terminal: true, turns: [turn(answered)] });
@@ -349,17 +424,19 @@ describe("a run folds into one line", () => {
     assert.match(html, /run_shell/);
     assert.match(html, /等待权限确认/);
     assert.doesNotMatch(html, /工具正在运行/);
+    // The announced state has to be the wait too, not only the visible note.
+    assert.match(html, /aria-label="[^"]*等待权限确认/);
     // One fold line plus one tool-card note: the same long sentence must not be
     // repeated across the card's summary and body. The fold's tooltip copy is an
     // attribute, not a third rendered body.
     assert.equal((html.match(/>等待权限确认/gu) ?? []).length, 2);
   });
 
-  it("folds the previous turn's sentence away while the next turn is only thinking", () => {
+  it("keeps an earlier turn's sentence inside the fold while the next turn is only thinking", () => {
     // The model opens a turn with its reasoning, and the turn before it may
-    // still hold the sentence that introduced a tool call. Showing that as the
-    // run's answer for as long as the tool runs — and then pulling it back into
-    // the fold — is a transcript that changes its mind in front of the reader.
+    // still hold the sentence that introduced a tool call. Only the newest
+    // turn's reply may stand under the fold; that sentence is work the run has
+    // moved past, so it belongs inside the fold with the rest of the run.
     const html = render({
       turns: [
         turn({
@@ -375,6 +452,34 @@ describe("a run folds into one line", () => {
     assert.ok(fold < sentence && sentence < closesAt(html, fold), "the sentence is inside the fold");
     assert.equal(html.match(/let me check the file/gu)?.length, 1, "and not also outside it");
     assert.match(html, /正在规划下一步/);
+  });
+
+  it("draws a reply under the fold only once the run has ended, and only its last one", () => {
+    // A running turn is its line alone. Once it ends, the newest turn's reply
+    // stands under the line and every earlier reply stays inside the fold, so
+    // neither is drawn twice.
+    const turns = [
+      turn({
+        responses: [{ content: "let me check the file", responseId: "a", settled: true, truncated: false }],
+        turn: 1,
+      }),
+      turn({
+        responses: [{ content: "the answer", responseId: "b", settled: false, truncated: false }],
+        thinking: "reading the file",
+        turn: 2,
+      }),
+    ];
+    const running = render({ turns });
+    const runningFold = running.indexOf('<details class="msg-collapse run-fold"');
+    assert.ok(runningFold !== -1);
+    assert.ok(running.indexOf("the answer") < closesAt(running, runningFold), "nothing is drawn while it runs");
+
+    const html = render({ terminal: true, turns });
+    const fold = html.indexOf('<details class="msg-collapse run-fold"');
+    assert.ok(fold !== -1);
+    assert.ok(html.indexOf("let me check the file") < closesAt(html, fold), "the old sentence is in the fold");
+    assert.ok(html.indexOf("the answer") > closesAt(html, fold), "the last reply is outside it");
+    assert.equal(html.match(/let me check the file/gu)?.length, 1);
   });
 
   it("draws one stream rather than one section per turn", () => {
@@ -603,7 +708,7 @@ describe("a stopped run ends on a hairline, not a notice", () => {
     });
     assert.doesNotMatch(html, /run-fold/u);
     assert.match(html, /class="run-duration"/u);
-    assert.match(html, /用时 32 分 32 秒/u);
+    assert.match(html, /已完成 32 分 32 秒/u);
   });
 
   it("gives a stopped run its own span as well", () => {
@@ -1069,7 +1174,7 @@ describe("an answer's citations become chips", () => {
 describe("a Full access sandbox network grant is visible without a card", () => {
   it("names the runner and every approved host after replay", () => {
     const html = render({
-      autoAuthorizedNetworks: [{
+      autoAuthorizedActions: [{
         agentId: "main",
         authorizationId: "authorization-1",
         executionId: "r1",
@@ -1085,5 +1190,195 @@ describe("a Full access sandbox network grant is visible without a card", () => 
     assert.match(html, /eutils\.ncbi\.nlm\.nih\.gov:443/u);
     assert.match(html, /Retrieve requested PubMed records/u);
     assert.match(html, /仅本次执行/u);
+  });
+});
+
+describe("Auto approvals are one summary line", () => {
+  it("counts the actions and names each reason when expanded", () => {
+    const html = render({
+      autoAuthorizedActions: [
+        {
+          action: "code",
+          agentId: "main",
+          authorizationId: "authorization-auto-1",
+          command: "ls",
+          executionId: "r1",
+          reason: "The command only reads files in the session workspace.",
+        },
+        {
+          action: "connector",
+          agentId: "main",
+          authorizationId: "authorization-auto-2",
+          executionId: "r1",
+          reason: "Web search reads public results and does not change local files.",
+        },
+      ],
+      terminal: true,
+      turns: [turn({ responses: [{ content: "done", responseId: "a", settled: true, truncated: false }] })],
+    });
+    assert.match(html, /class="status-strip auto-approved-strip"/u);
+    assert.match(html, /自动审批已放行 2 次/u);
+    assert.match(html, /运行本地代码 · ls：The command only reads files/u);
+    assert.match(html, /使用连接器：Web search reads public results/u);
+  });
+
+  it("clips a long multi-line command to one line so the reason stays visible", () => {
+    const html = render({
+      autoAuthorizedActions: [{
+        action: "code",
+        agentId: "main",
+        authorizationId: "authorization-auto-long",
+        command: `ls\n${"y".repeat(200)}`,
+        executionId: "r1",
+        reason: "The command only reads files in the session workspace.",
+      }],
+      terminal: true,
+      turns: [turn({ responses: [{ content: "done", responseId: "a", settled: true, truncated: false }] })],
+    });
+    // The newline became a space, the command stopped at 120 characters and
+    // the reason is still on the same row.
+    assert.match(html, /运行本地代码 · ls y{117}…：The command only reads files/u);
+  });
+});
+
+describe("unknown run events explain themselves and offer a next step", () => {
+  const base = {
+    terminal: true,
+    turns: [turn({ responses: [{ content: "done", responseId: "a", settled: true, truncated: false }] })],
+  };
+  const onOpenSettings = () => undefined;
+
+  it("shows the upgrade guidance and keeps the types behind the details disclosure", () => {
+    const html = render({
+      ...base,
+      unknownEventKinds: [{ count: 1, firstSequence: 12, lastSequence: 12, type: "run.steered" }],
+      unknownEvents: 1,
+    }, { onOpenSettings });
+    assert.match(html, /class="run-failure unknown-events-card"/u);
+    assert.doesNotMatch(html, /class="status-strip unknown-events-strip"/u);
+    assert.match(html, /当前版本跳过 1 个不支持的事件。/u);
+    assert.match(html, /这可能是因为服务端版本较新，请升级桌面端后重试；如果升级后仍未解决，请提交反馈。/u);
+    assert.match(html, /<button[^>]*>检查更新<\/button>/u);
+    assert.match(html, /<button[^>]*>提交反馈<\/button>/u);
+    assert.match(html, /<summary>查看事件详情<\/summary>/u);
+    assert.match(html, /<code>run\.steered<\/code>/u);
+    assert.match(html, /× 1/u);
+    assert.match(html, /首次 #12/u);
+  });
+
+  it("summarizes multiple types and lists each count and span", () => {
+    const html = render({
+      ...base,
+      unknownEventKinds: [
+        { count: 2, firstSequence: 12, lastSequence: 18, type: "run.steered" },
+        { count: 1, firstSequence: 15, lastSequence: 15, type: "run.steer.applied" },
+      ],
+      unknownEvents: 3,
+    }, { onOpenSettings });
+    assert.match(html, /当前版本跳过 3 个不支持的事件（2 种类型）。/u);
+    assert.match(html, /run\.steered/u);
+    assert.match(html, /× 2/u);
+    assert.match(html, /首次 #12 · 最近 #18/u);
+    assert.match(html, /run\.steer\.applied/u);
+  });
+
+  it("renders the English copy after a language switch", () => {
+    setLanguage("en");
+    try {
+      const html = render({
+        ...base,
+        unknownEventKinds: [{ count: 1, type: "run.steered" }],
+        unknownEvents: 1,
+      }, { onOpenSettings });
+      assert.match(html, /This version skipped 1 unsupported event\./u);
+      assert.match(html, /This usually means the server is newer\./u);
+      assert.match(html, /Check for updates/u);
+      assert.match(html, /Send feedback/u);
+    } finally {
+      setLanguage("zh-CN");
+    }
+  });
+
+  it("opens About for updates and seeds the feedback dialog with the event summary", async () => {
+    const settings: string[] = [];
+    const seeds: Array<FeedbackSeed | undefined> = [];
+    const unsubscribe = subscribeFeedbackOpen((seed) => seeds.push(seed));
+    let view!: ReactTestRenderer;
+    try {
+      await act(async () => {
+        view = create(
+          <AssistantTurns
+            client={client}
+            onDecide={() => Promise.resolve()}
+            onOpenSettings={(group) => settings.push(group)}
+            run={{
+              ...emptyRunStream(),
+              ...base,
+              modelName: "m",
+              runId: "run-42",
+              unknownEventKinds: [{ count: 2, firstSequence: 12, lastSequence: 18, type: "run.steered" }],
+              unknownEvents: 2,
+            }}
+            sessionId="s1"
+          />,
+        );
+      });
+      const button = (label: string) =>
+        view.root.findAllByType("button").find((node) => node.children.includes(label));
+      await act(async () => { button("检查更新")!.props.onClick(); });
+      assert.deepEqual(settings, ["about"]);
+      await act(async () => { button("提交反馈")!.props.onClick(); });
+      assert.equal(seeds.length, 1);
+      assert.equal(seeds[0]?.kind, "bug");
+      assert.match(seeds[0]?.body ?? "", /当前版本跳过 2 个不支持的事件/u);
+      assert.match(seeds[0]?.diagnostics ?? "", /unknownEvents: 2/u);
+      assert.match(seeds[0]?.diagnostics ?? "", /runId: run-42/u);
+      assert.match(seeds[0]?.diagnostics ?? "", /run\.steered × 2 \(首次 #12 · 最近 #18\)/u);
+    } finally {
+      unsubscribe();
+      await act(async () => { view.unmount(); });
+    }
+  });
+
+  it("localizes unnamed events and accounts for entries beyond the type cap", () => {
+    const html = render({
+      ...base,
+      unknownEventKinds: [{ count: 1, type: "" }],
+      unknownEvents: 3,
+    }, { onOpenSettings });
+    assert.match(html, /<code>未命名事件<\/code>/u);
+    assert.match(html, /另有 2 个其它类型的事件/u);
+  });
+
+  it("starts About's update check directly when the callback is available", async () => {
+    const settings: string[] = [];
+    const checks: string[] = [];
+    let view!: ReactTestRenderer;
+    try {
+      await act(async () => {
+        view = create(
+          <AssistantTurns
+            client={client}
+            onAboutUpdateCheck={() => checks.push("check")}
+            onDecide={() => Promise.resolve()}
+            onOpenSettings={(group) => settings.push(group)}
+            run={{
+              ...emptyRunStream(),
+              ...base,
+              modelName: "m",
+              unknownEventKinds: [{ count: 1, type: "run.steered" }],
+              unknownEvents: 1,
+            }}
+            sessionId="s1"
+          />,
+        );
+      });
+      const update = view.root.findAllByType("button").find((node) => node.children.includes("检查更新"));
+      await act(async () => { update!.props.onClick(); });
+      assert.deepEqual(checks, ["check"]);
+      assert.deepEqual(settings, [], "the direct check path does not need the navigation fallback");
+    } finally {
+      await act(async () => { view.unmount(); });
+    }
   });
 });

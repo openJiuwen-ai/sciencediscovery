@@ -49,6 +49,7 @@ import { saveSkillPackage } from "../../app/skill-export.js";
 import { skillMark } from "../../app/slash.js";
 import { useLoaded } from "../../app/use-loaded.js";
 import { TEXT } from "../../text.js";
+import { useTabs } from "../use-tabs.js";
 import { SkillAddMenu } from "./SkillAddMenu.js";
 import { SkillDialog } from "./SkillDialog.js";
 import { SkillToasts, type SkillToastItem } from "./SkillToasts.js";
@@ -86,7 +87,10 @@ type SkillView =
  *  handoff draws them, so the page behind them keeps its scroll and its rows. */
 type SkillDialogKind = "git" | "upload";
 
+type SkillBackend = "jiuwenswarm" | "hyperbot" | "native" | "unavailable";
+
 interface SkillPage {
+  backend: SkillBackend;
   switchesAvailable: boolean;
   switchError?: string;
   native: boolean;
@@ -96,6 +100,8 @@ interface SkillPage {
   installedNames: Record<string, string>;
   jiuwenSwarmSkills: JiuwenSwarmSkill[];
   skills: SkillDescriptor[];
+  /** Catalog ids Hyperbot stages and can switch. Absent on other backends. */
+  hyperbotSwitchable?: ReadonlySet<string>;
 }
 
 /** One row a bulk switch covers: its stable key, the target to send, and the
@@ -138,10 +144,18 @@ function serverValue(page: SkillPage, key: string): boolean | undefined {
  * only if the action needs it there. A bundled package that failed to load has
  * no package to switch, so it is not a bulk target.
  */
-function skillRow(skill: SkillDescriptor | JiuwenSwarmSkill, installedNames: Record<string, string>): SkillRow | undefined {
-  if ("id" in skill && skill.loadFailure !== undefined) return undefined;
-  return "id" in skill
-    ? {
+function skillRow(
+  skill: SkillDescriptor | JiuwenSwarmSkill,
+  installedNames: Record<string, string>,
+  hyperbotSwitchable?: ReadonlySet<string>,
+): SkillRow | undefined {
+  if ("id" in skill) {
+    if (skill.loadFailure !== undefined) return undefined;
+    // Hyperbot stages its bundled root and managed packages: a catalog
+    // package it does not list has no switch there, so a bulk action must not
+    // target it.
+    if (hyperbotSwitchable && !hyperbotSwitchable.has(skill.id)) return undefined;
+    return {
       key: catalogKey(skill.id),
       name: skill.name,
       skillId: skill.id,
@@ -149,8 +163,9 @@ function skillRow(skill: SkillDescriptor | JiuwenSwarmSkill, installedNames: Rec
         skillId: skill.id,
         ...(installedNames[skill.id] === undefined ? {} : { name: installedNames[skill.id] }),
       },
-    }
-    : { key: jiuwenKey(skill.name), name: skill.name, target: { name: skill.name } };
+    };
+  }
+  return { key: jiuwenKey(skill.name), name: skill.name, target: { name: skill.name } };
 }
 
 /** The rows a bulk action may write: the visible ones, minus any bundled
@@ -158,7 +173,7 @@ function skillRow(skill: SkillDescriptor | JiuwenSwarmSkill, installedNames: Rec
  *  import into JiuwenSwarm, so it is never part of "enable everything". */
 function bulkTargets(page: SkillPage, scope: SkillScope, term: string): SkillRow[] {
   return visibleRows(page, scope, term).flatMap((row) => {
-    const target = skillRow(row.skill, page.installedNames ?? {});
+    const target = skillRow(row.skill, page.installedNames ?? {}, page.hyperbotSwitchable);
     return target === undefined ? [] : [target];
   });
 }
@@ -237,10 +252,10 @@ function subviewCopy(view: Exclude<SkillView, { kind: "list" }>): { description:
 /**
  * 设置 › 技能.
  *
- * The enabled set is read from JiuwenSwarm's own skill store: it is the global
- * authority for whether a skill is available, and it applies to every project.
- * ScienceDiscovery only installs or removes the skill package; the switch lives
- * in JiuwenSwarm.
+ * The enabled set is read from the active backend's own skill store
+ * (JiuwenSwarm's or Hyperbot's): it is the global authority for whether a
+ * skill is available, and it applies to every project. ScienceDiscovery only
+ * installs or removes the skill package; the switch lives in the backend.
  *
  * The pane draws its own header because 添加技能 changes what is below it: the
  * title row travels with the page it names, so a sub-page never sits under a
@@ -257,6 +272,13 @@ export function SkillsSettings({ client, onConfirm }: Props) {
   const [notice, setNotice] = useState<string>();
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<SkillScope>("all");
+  const scopeTabs = useTabs({
+    idBase: "skill",
+    onChange: setScope,
+    sharedPanelId: "skill-list-panel",
+    value: scope,
+    values: ["all", "mine", "official"] as const,
+  });
   const [exportStatus, setExportStatus] = useState<{
     error?: boolean;
     id: string;
@@ -317,18 +339,24 @@ export function SkillsSettings({ client, onConfirm }: Props) {
     ]);
     if (catalog.status === "rejected") throw catalog.reason;
     const jiuwenSwarm = state.status === "fulfilled" ? state.value : undefined;
+    const backend: SkillBackend = jiuwenSwarm?.backend ?? "unavailable";
+    const backendSkills = jiuwenSwarm?.skills ?? [];
     return {
+      backend,
       enabled: catalog.value.flatMap((skill) => {
-        const installed = jiuwenSwarm?.skills.find((entry) => entry.skillId === skill.id);
+        const installed = backendSkills.find((entry) => entry.skillId === skill.id);
         return (installed ? installed.enabled : skill.source === "built-in") ? [skill.id] : [];
       }),
-      installedNames: Object.fromEntries((jiuwenSwarm?.skills ?? []).flatMap((skill) => (
+      installedNames: Object.fromEntries(backendSkills.flatMap((skill) => (
         skill.skillId === undefined ? [] : [[skill.skillId, skill.name]]
       ))),
-      jiuwenSwarmSkills: jiuwenSwarm?.skills.filter((skill) => skill.source !== "sciencediscovery") ?? [],
-      native: jiuwenSwarm?.backend === "native",
+      jiuwenSwarmSkills: backendSkills.filter((skill) => skill.source !== "sciencediscovery"),
+      native: backend === "native",
       skills: catalog.value,
-      switchesAvailable: jiuwenSwarm?.backend === "jiuwenswarm",
+      switchesAvailable: backend === "jiuwenswarm" || backend === "hyperbot",
+      ...(backend === "hyperbot" ? {
+        hyperbotSwitchable: new Set(backendSkills.flatMap((skill) => skill.skillId === undefined ? [] : [skill.skillId])),
+      } : {}),
       ...(state.status === "rejected" ? {
         switchError: state.reason instanceof Error ? state.reason.message : TEXT.settings.saveFailed,
       } : {}),
@@ -515,8 +543,9 @@ export function SkillsSettings({ client, onConfirm }: Props) {
   };
 
   /**
-   * Enable a skill that was just installed, when JiuwenSwarm is available —
-   * a new package is useless to a session until it is switched on.
+   * Enable a skill that was just installed, when the active backend loads
+   * managed packages — a new package is useless to a session until it is
+   * switched on.
    *
    * An *update* of a skill that was already installed is left alone: the user
    * may have switched it off on purpose, and re-enabling it would undo that
@@ -532,8 +561,22 @@ export function SkillsSettings({ client, onConfirm }: Props) {
     try {
       const page = loaded.value;
       const wasInstalled = page?.skills.some((entry) => entry.id === skill.id) ?? false;
-      if (page?.switchesAvailable) {
-        if (!wasInstalled) await setJiuwenSwarmSkillEnabledById(client, skill.id, true);
+      if (page?.backend === "jiuwenswarm" || page?.backend === "hyperbot") {
+        if (!wasInstalled) {
+          try {
+            await setJiuwenSwarmSkillEnabledById(client, skill.id, true);
+          } catch (reason) {
+            // Hyperbot stages managed packages too, but skips one whose
+            // header breaks its catalog rules. The package stays stored; say
+            // why it is not available instead of reporting a generic failure.
+            if (page.backend === "hyperbot" && reason instanceof ApiRequestError && reason.status === 404) {
+              problem = TEXT.settings.skills.hyperbotUnsupported;
+              setFailure(problem);
+            } else {
+              throw reason;
+            }
+          }
+        }
       } else if (!page?.native && !wasInstalled) {
         problem = page?.switchError ?? TEXT.settings.saveFailed;
         setFailure(problem);
@@ -591,9 +634,13 @@ export function SkillsSettings({ client, onConfirm }: Props) {
         message: TEXT.settings.skills.backgroundImportEnableFailed(target.imported.length, problem.count),
         detail: problem.message,
         onClose: () => dismissGitSkillImportJob(),
-        onRetry: () => {
-          void retryEnableCreatedSkills(client, target).then(() => loaded.reload());
-        },
+        ...(problem.retryable
+          ? {
+            onRetry: () => {
+              void retryEnableCreatedSkills(client, target).then(() => loaded.reload());
+            },
+          }
+          : {}),
       });
     };
     if (job.status === "queued" || job.status === "running") {
@@ -734,17 +781,16 @@ export function SkillsSettings({ client, onConfirm }: Props) {
           <div className="settings-catalog-toolbar skill-toolbar">
             {page ? (
               <div
+                {...scopeTabs.tabListProps}
                 aria-label={TEXT.settings.skills.tabs.label}
                 id="skill-tabs"
                 role="tablist"
               >
                 {(["all", "mine", "official"] as const).map((tab) => (
                   <button
-                    aria-controls="skill-list-panel"
-                    aria-selected={scope === tab}
+                    {...scopeTabs.tabProps(tab)}
                     key={tab}
                     onClick={() => setScope(tab)}
-                    role="tab"
                     type="button"
                   >
                     {TEXT.settings.skills.tabs[tab](counts[tab])}
@@ -801,6 +847,11 @@ export function SkillsSettings({ client, onConfirm }: Props) {
             const renderCatalog = (skill: SkillDescriptor) => {
               const key = catalogKey(skill.id);
               const on = intent[key] ?? page.enabled.includes(skill.id);
+              // Under Hyperbot only the skills it stages (bundled root and
+              // managed packages) have a switch. A catalog package it skips
+              // stays manageable here but cannot be switched there.
+              const switchable = page.backend !== "hyperbot"
+                || page.hyperbotSwitchable?.has(skill.id) === true;
               // A bundled package the loader skipped has no package behind it:
               // switching, opening or exporting it would only reach a route that
               // answers 404. Show why the row is there instead.
@@ -837,12 +888,14 @@ export function SkillsSettings({ client, onConfirm }: Props) {
                       <span className="skill-card-tag">{tagFor(skill)}</span>
                     </button>
                     <div className="settings-card-actions">
-                      <Switch
-                        disabled={busy || !page.switchesAvailable || bulkPending || pending.has(key)}
-                        label={TEXT.settings.skills.toggle(skill.name)}
-                        onChange={(next) => void toggle(key, skill, next)}
-                        value={on}
-                      />
+                      {switchable ? (
+                        <Switch
+                          disabled={busy || !page.switchesAvailable || bulkPending || pending.has(key)}
+                          label={TEXT.settings.skills.toggle(skill.name)}
+                          onChange={(next) => void toggle(key, skill, next)}
+                          value={on}
+                        />
+                      ) : null}
                       <SkillRowMenu
                         canDelete={skill.source === "managed"}
                         canEdit={skill.source === "managed" && !skill.readOnly}
@@ -853,6 +906,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
                     </div>
                   </div>
                   <p className="skill-card-desc">{skill.description}</p>
+                  {!switchable ? <p className="row-note">{TEXT.settings.skills.hyperbotUnsupported}</p> : null}
                   {exportStatus?.id === skill.id ? (
                     <span
                       className={`skill-export-status${exportStatus.error ? " is-error" : ""}`}
@@ -901,7 +955,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
                 </div> : null}
                 {failure ? <small className="row-note is-error" role="alert">{failure}</small> : null}
                 {notice ? <small className="row-note" role="status">{notice}</small> : null}
-                <div aria-labelledby="skill-tabs" id="skill-list-panel" role="tabpanel">
+                <div {...scopeTabs.panelProps(scope)}>
                   {emptyMessage === undefined ? (
                     <div className="settings-list skill-grid">
                       {rows.map((row) => (
@@ -983,7 +1037,8 @@ export function SkillsSettings({ client, onConfirm }: Props) {
           onToggle={(skill, next) => void toggle(catalogKey(skill.id), skill, next)}
           pending={busy || bulkPending || pending.has(catalogKey(view.id))}
           skillId={view.id}
-          switchesAvailable={loaded.value?.switchesAvailable ?? false}
+          switchesAvailable={(loaded.value?.switchesAvailable ?? false)
+            && (loaded.value?.backend !== "hyperbot" || loaded.value?.hyperbotSwitchable?.has(view.id) === true)}
         />
       ) : null}
 

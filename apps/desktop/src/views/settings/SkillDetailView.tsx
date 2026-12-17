@@ -21,6 +21,7 @@ import { MarkdownProse } from "../../MarkdownProse.js";
 import { skillMark } from "../../app/slash.js";
 import { useLoaded } from "../../app/use-loaded.js";
 import { TEXT } from "../../text.js";
+import { useTabs } from "../use-tabs.js";
 import { LoadGate, Switch } from "./rows.js";
 import { SkillRowMenu } from "./SkillRowMenu.js";
 import { fileTree, packagePaths, resolvePackageLink, validPackagePath, type TreeNode } from "./skill-files.js";
@@ -132,6 +133,12 @@ export function SkillDetailView({
   switchesAvailable,
 }: Props) {
   const [tab, setTab] = useState<"basic" | "files">(initialTab ?? "basic");
+  const detailTabs = useTabs({
+    idBase: "skill-detail",
+    onChange: setTab,
+    value: tab,
+    values: ["basic", "files"] as const,
+  });
   const [selected, setSelected] = useState("SKILL.md");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [contents, setContents] = useState<Record<string, string | { error: string }>>({});
@@ -226,7 +233,9 @@ export function SkillDetailView({
           // the root is tried second rather than refusing a real file.
           const path = [resolvePackageLink(href, selected), resolvePackageLink(href, "SKILL.md")]
             .find((candidate) => candidate !== undefined && filePaths.has(candidate));
-          if (path === undefined) return false;
+          // Keep unresolved package links inert. A browser fallback would open
+          // the Desktop origin in a new tab, even for a path outside the skill.
+          if (path === undefined) return !/^(?:$|#|\/\/|[a-z][a-z0-9+.-]*:)/iu.test(href.trim());
           setTab("files");
           setSelected(path);
           return true;
@@ -408,21 +417,19 @@ export function SkillDetailView({
               </div>
             </header>
 
-            <div className="skill-detail-tabs" role="tablist">
+            <div {...detailTabs.tabListProps} className="skill-detail-tabs" role="tablist">
               <button
-                aria-selected={tab === "basic"}
+                {...detailTabs.tabProps("basic")}
                 className={`skill-detail-tab${tab === "basic" ? " is-active" : ""}`}
                 onClick={() => setTab("basic")}
-                role="tab"
                 type="button"
               >
                 {TEXT.settings.skills.tabs.basic}
               </button>
               <button
-                aria-selected={tab === "files"}
+                {...detailTabs.tabProps("files")}
                 className={`skill-detail-tab${tab === "files" ? " is-active" : ""}`}
                 onClick={() => setTab("files")}
-                role="tab"
                 type="button"
               >
                 {TEXT.settings.skills.tabs.files}
@@ -430,7 +437,7 @@ export function SkillDetailView({
             </div>
 
             {tab === "basic" ? (
-              <article className="skill-detail-doc text">
+              <article {...detailTabs.panelProps("basic")} className="skill-detail-doc text">
                 {skill.instructions.trim() === "" ? (
                   <p className="skill-detail-description">{skill.description}</p>
                 ) : (
@@ -446,7 +453,7 @@ export function SkillDetailView({
                 )}
               </article>
             ) : (
-              <div className="skill-files-layout">
+              <div {...detailTabs.panelProps("files")} className="skill-files-layout">
                 <nav aria-label={TEXT.settings.skills.fileTree.list} className="skill-file-tree">
                   <h4 className="skill-file-tree-title">{TEXT.settings.skills.fileTree.list}</h4>
                   <ul className="skill-file-tree-list">{tree.map((node) => renderNode(node, 0))}</ul>

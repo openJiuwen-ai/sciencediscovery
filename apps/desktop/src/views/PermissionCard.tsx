@@ -40,6 +40,7 @@ const DECISIONS: Array<{ decision: PermissionDecision; label: () => string; tone
  */
 export function PermissionCard({
   busy,
+  count,
   interactive,
   onDecision,
   request,
@@ -47,21 +48,27 @@ export function PermissionCard({
   /** A decision for this request, or for a sibling an `allow_matching` answer
    *  would cover, is already in flight. */
   busy: boolean;
+  /** Where this ask sits in the turn's own sequence, 1-based. Only the second
+   *  and later asks say so: a first card is not news, and a repeated one is the
+   *  thing the reader could not tell apart (#1599). */
+  count?: number;
   interactive: boolean;
   onDecision: (request: PermissionRequest, decision: PermissionDecision) => void;
   request: PermissionRequest;
 }) {
-  if (request.state !== "pending") return null;
+  if (request.state !== "pending" && request.state !== "expired") return null;
+  // An expired question keeps its card but answers to nothing: the wait ran out,
+  // the run that asked is gone, and the server refuses a late decision. The card
+  // stays as the record that the question was asked (#1765).
+  const expired = request.state === "expired";
+  const asked = count === undefined || count < 2 ? undefined : TEXT.permission.requestCount(count);
   return (
-    <article className="permission-card">
+    <article className={expired ? "permission-card permission-card-expired" : "permission-card"}>
       <div className="permission-body">
-        <span className="permission-eyebrow">{TEXT.permission.required}</span>
-        {/* The sentence comes from the request's structured description, composed
-            in the language in force; a direct-host command keeps its newlines. */}
-        <h4 style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{formatPermissionRequest(request)}</h4>
-        <code>{request.resource}</code>
         <details className="permission-details">
-          <summary>{TEXT.permission.details}</summary>
+          <summary className="permission-eyebrow" title={TEXT.permission.details}>
+            {expired ? TEXT.permission.expiredEyebrow : TEXT.permission.authorizationTitle}
+          </summary>
           <dl>
             <dt>{TEXT.permission.action}</dt>
             <dd>
@@ -83,12 +90,22 @@ export function PermissionCard({
             )}
           </dl>
         </details>
+        {/* The sentence comes from the request's structured description, composed
+            in the language in force; a direct-host command keeps its newlines. */}
+        <h4 style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
+          {asked === undefined ? null : <span className="permission-count">{asked}</span>}
+          {formatPermissionRequest(request)}
+        </h4>
+        <code>{request.resource}</code>
+        {expired ? (
+          <p className="permission-wait">{TEXT.permission.expiredNote}</p>
+        ) : null}
       </div>
       <div className="permission-actions">
         {DECISIONS.map((entry) => (
           <button
             className={`${entry.tone}-button`}
-            disabled={busy || !interactive}
+            disabled={expired || busy || !interactive}
             key={entry.decision}
             onClick={() => onDecision(request, entry.decision)}
             type="button"
@@ -98,5 +115,35 @@ export function PermissionCard({
         ))}
       </div>
     </article>
+  );
+}
+
+/**
+ * The refusals this turn already made, as one folded line.
+ *
+ * A decided card used to disappear, so the transcript kept no record of how many
+ * times the reader had said no, and the next ask looked exactly like the first
+ * one (#1599). This line is the record, not another question: on the native
+ * permission-runtime path a capability refused for the turn is refused by the
+ * engine from then on — until a later allow in the same run starts it clean
+ * (`packages/governance/src/permission-runtime.ts`) — so no card comes back for
+ * it there and nothing here offers the three buttons again. A JiuwenSwarm
+ * approval question reaches the store directly and does not enter that record, so
+ * whether it asks again is JiuwenSwarm's own rule.
+ */
+export function RefusedPermissionRow({ requests }: { requests: PermissionRequest[] }) {
+  if (requests.length === 0) return null;
+  return (
+    <details className="permission-refused">
+      <summary>{TEXT.permission.refusedThisTurn(requests.length)}</summary>
+      <ul className="permission-refused-list">
+        {requests.map((request) => (
+          <li key={request.id}>
+            {formatPermissionRequest(request)}
+            <code>{request.resource}</code>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }

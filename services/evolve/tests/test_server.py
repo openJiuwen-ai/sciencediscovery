@@ -471,3 +471,174 @@ def test_an_unrecognised_stop_cause_still_stops_and_is_a_user_stop():
         assert normalize_cause(cause) == cause
     for unknown in ("", "   ", "budget_exhausted", "nonsense"):
         assert normalize_cause(unknown) == USER
+
+
+# --- run lifecycle ------------------------------------------------------------
+
+
+def test_a_duplicate_search_id_is_refused_while_the_first_run_is_in_flight(
+    client: TestClient,
+) -> None:
+    """One search is one stream; two would append to the same event log and
+    update the same tree, so the second request has to be answered rather than
+    started. Once the first is over the id is free again."""
+    import threading
+
+    module = importlib.import_module("sciencediscovery_evolve.server")
+    ready = threading.Event()
+    release = threading.Event()
+
+    class _Waiting:
+        name = "waiting-duplicate"
+        requires_sandbox = False
+
+        def run(self, spec, emit, should_stop) -> None:
+            ready.set()
+            release.wait(5)
+            emit({"bestNodeIndex": None, "candidates": 0, "status": "succeeded",
+                  "type": "search_finished"})
+
+    module.ENGINES[_Waiting.name] = _Waiting()
+    payload = {
+        "search_id": "run-duplicate", "scorecard_hash": "sha256:card",
+        "engine": _Waiting.name, "expansions": 1,
+    }
+    driver = threading.Thread(target=lambda: client.post("/runs", json=payload), daemon=True)
+    try:
+        driver.start()
+        assert ready.wait(5), "the first run never started"
+
+        duplicate = client.post("/runs", json=payload)
+        assert duplicate.status_code == 409
+        assert duplicate.json()["detail"]["code"] == "already_running"
+
+        release.set()
+        driver.join(5)
+        assert not driver.is_alive()
+        assert "run-duplicate" not in module._running
+
+        # The slot is a liveness record, not a lock on the id: once the first
+        # stream is done the same search id can start again.
+        reuse = client.post("/runs", json=payload)
+        assert reuse.status_code == 200
+        assert read_records(reuse)[-1]["event"]["type"] == "search_finished"
+    finally:
+        release.set()
+        driver.join(5)
+        module.ENGINES.pop(_Waiting.name, None)
+
+
+def test_stopping_a_run_clears_its_in_flight_registration(client: TestClient) -> None:
+    """A stopped stream must leave nothing behind: a leaked gate would make the
+    next run of that search id answer 409 forever."""
+    import threading
+
+    module = importlib.import_module("sciencediscovery_evolve.server")
+    ready = threading.Event()
+
+    class _Waiting:
+        name = "waiting-stop-clears"
+        requires_sandbox = False
+
+        def run(self, spec, emit, should_stop) -> None:
+            ready.set()
+            while not should_stop():
+                time.sleep(0.01)
+            emit({"bestNodeIndex": None, "candidates": 0, "status": "stopped",
+                  "type": "search_finished"})
+
+    module.ENGINES[_Waiting.name] = _Waiting()
+    try:
+        driver = threading.Thread(target=lambda: client.post("/runs", json={
+            "search_id": "run-stop-clears", "scorecard_hash": "sha256:card",
+            "engine": _Waiting.name, "expansions": 1,
+        }), daemon=True)
+        driver.start()
+        assert ready.wait(5), "the run never started"
+        assert "run-stop-clears" in module._running
+
+        assert client.post("/runs/run-stop-clears/stop").json() == {"stopped": True}
+        driver.join(5)
+        assert not driver.is_alive()
+        assert module._running == {}
+    finally:
+        module.ENGINES.pop(_Waiting.name, None)
+
+
+def test_an_engine_failure_ends_the_stream_with_a_failed_finish(client: TestClient) -> None:
+    """An engine that dies mid-run still has to close the stream. Without a
+    terminal event the API cannot tell "died" from "still running", and the run
+    would sit active forever."""
+    module = importlib.import_module("sciencediscovery_evolve.server")
+
+    class _Exploding:
+        name = "exploding"
+        requires_sandbox = False
+
+        def run(self, spec, emit, should_stop) -> None:
+            raise RuntimeError("cannot expand: disk on fire")
+
+    module.ENGINES[_Exploding.name] = _Exploding()
+    try:
+        response = client.post("/runs", json={
+            "search_id": "run-exploding", "scorecard_hash": "sha256:card",
+            "engine": _Exploding.name, "expansions": 1,
+        })
+        assert response.status_code == 200
+        records = read_records(response)
+    finally:
+        module.ENGINES.pop(_Exploding.name, None)
+
+    events = [record["event"] for record in records]
+    assert [event["type"] for event in events[-2:]] == ["log", "search_finished"]
+    assert events[-2]["level"] == "error"
+    assert "engine failed" in events[-2]["message"]
+    assert "disk on fire" in events[-2]["message"]
+    assert events[-1]["status"] == "failed"
+    assert "run-exploding" not in module._running
+
+
+def test_a_client_disconnect_stops_the_run_as_a_disconnect(client: TestClient) -> None:
+    """Closing the stream is the control plane hanging up, not a budget stop.
+
+    The cause matters to the engine: a disconnect must not authorize the bounded
+    held-out evaluation a budget stop is allowed. The generator's ``finally`` is
+    the one place that can tell the two apart after the fact.
+    """
+    from sciencediscovery_evolve.cancellation import DISCONNECT
+
+    module = importlib.import_module("sciencediscovery_evolve.server")
+    seen: dict = {}
+
+    class _Forever:
+        name = "forever"
+        requires_sandbox = False
+
+        def run(self, spec, emit, should_stop) -> None:
+            emit({"algorithm": spec.algorithm, "scorecardHash": spec.scorecard_hash,
+                  "type": "search_started"})
+            while not should_stop():
+                time.sleep(0.01)
+            seen["cause"] = should_stop.cause
+
+    gate = module.StopGate()
+    spec = module._spec_of(module.RunRequest(
+        search_id="run-disconnect", scorecard_hash="sha256:card",
+        engine=_Forever.name, expansions=1,
+    ))
+    module._running["run-disconnect"] = gate
+    stream = module._run_events(_Forever(), spec, gate)
+    try:
+        first = next(stream)
+        assert first["event"]["type"] == "search_started"
+        assert "run-disconnect" in module._running
+
+        # What the ASGI server does when the client goes away mid-stream.
+        stream.close()
+    finally:
+        stream.close()
+        module._running.pop("run-disconnect", None)
+
+    assert gate.cause == DISCONNECT
+    assert seen["cause"] == DISCONNECT
+    assert "run-disconnect" not in module._running

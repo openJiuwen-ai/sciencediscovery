@@ -11,11 +11,11 @@ import { createPlan, fileDigest, subplan, verifyResults } from '../test/support/
 import { hostPlatform, hostArch } from '../test/support/tagged/environment.mjs';
 import { realShards } from '../test/support/tagged/execution.mjs';
 import { PROVIDER_FAULT, detectProviderFault, detectProviderFaultFromErrors, isProviderFaultOnlyWorkerFailure } from '../test/support/tagged/provider-fault.mjs';
-import { retryableCaseFailures, retryFailed, retryReportMissing, shouldRetryFailedCases } from '../test/support/tagged/retry.mjs';
+import { retryableCaseFailures, retryFailed, retryProblem, retryReportMissing, shouldRetryFailedCases } from '../test/support/tagged/retry.mjs';
 import TaggedReporter from '../test/support/tagged/playwright-reporter.mjs';
 import { reconcile } from './real-report.mjs';
 
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const target = { os: hostPlatform(process.platform), arch: hostArch(process.arch) };
 
@@ -94,6 +94,16 @@ test('a gateway 500 with the gateway own codes is a provider fault, not a produc
   assert.equal(detectProviderFault('No available channel for model deepseek-v4-flash').code, 'provider-unavailable');
 });
 
+test('a missing model route requires gateway evidence', () => {
+  const unavailable = { code: 'provider-unavailable', status: null };
+  assert.deepEqual(detectProviderFault('Model request failed with status 422: {"error":{"message":"model not found: deepseek-flash"}}'), unavailable);
+  assert.deepEqual(detectProviderFault('[181001] model call failed: model not found: deepseek-flash'), unavailable);
+  assert.deepEqual(detectProviderFault('Model HTTP 422: {"error":{"type":"invalid_model_error"}}'), unavailable);
+  assert.equal(detectProviderFault('GET /api/models/saved-model -> 404: {"error":"Model not found"}'), null);
+  assert.equal(detectProviderFault('Model request failed with status 422: {"error":"Invalid model message history"}'), null);
+  assert.equal(detectProviderFault('Expected: "Model request failed with status 422: invalid_model_error"\nReceived: "ready"'), null);
+});
+
 test('an unauthorized, rate-limited or semantic failure is never a transient gateway fault', () => {
   assert.equal(detectProviderFault(UNAUTHORIZED), null);
   assert.equal(detectProviderFault(RATE_LIMITED), null);
@@ -117,6 +127,16 @@ test('an assertion beside a gateway outage does not hide the outage', () => {
   // gateway text recorded beside it.
   assert.equal(detectProviderFaultFromErrors([GATEWAY_500, DELIVERY_MISS]), null);
   assert.equal(detectProviderFaultFromErrors([]), null);
+});
+
+
+test('an NGHTTP2 mid-stream reset classifies as provider-transport', () => {
+  // Same class as ECONNRESET: provider answered 200, streamed, then the HTTP/2
+  // session died (Release CI research-33/34: NGHTTP2_INTERNAL_ERROR).
+  const nghttp2 = '[181001] model call failed, reason: openAI API async stream error: '
+    + 'Stream closed with error code NGHTTP2_INTERNAL_ERROR';
+  assert.deepEqual(detectProviderFault(nghttp2), { code: 'provider-transport', status: null });
+  assert.deepEqual(detectProviderFaultFromErrors([nghttp2]), { code: 'provider-transport', status: null });
 });
 
 test('a stream that broke after a 200 classifies at case level too', () => {
@@ -304,6 +324,21 @@ test('the reporter records a live-model gateway fault apart from a product failu
   assert.equal(verdict.failed, 0);
   assert.equal(verdict.passed, 0);
   assert.equal(verdict.providerFaults, 1);
+});
+
+test('a live model routing error with an appended assertion still fails the real E2E gate', t => {
+  const error = 'Model request failed with status 422: {"error":{"message":"model not found: deepseek-flash","type":"invalid_model_error"}}'
+    + '\nexpect(received).toBe(expected) // Object.is equality\nExpected: true\nReceived: false';
+  const { plan, written } = report(t, {
+    title: 'missing provider model route', tags: realCaseTags, status: 'failed', errors: [error], duration: 700,
+  });
+  assert.equal(written.results[0].outcome, PROVIDER_FAULT);
+  assert.deepEqual(written.results[0].errors, [error]);
+  const verdict = verifyResults(plan, written.results);
+  assert.equal(verdict.status, PROVIDER_FAULT);
+  assert.equal(verdict.exitCode, 1);
+  assert.equal(verdict.providerFaults, 1);
+  assert.equal(verdict.passed, 0);
 });
 
 test('a live-model case that carries the assertion block with the 503 counts as a fault', t => {
@@ -582,6 +617,40 @@ test('the shared-plan summary does not report a faulted layer as green', t => {
   assert.match(recovered.stdout, /passed after retry/);
   assert.match(recovered.stdout, /\| 1 \| 0 \| 0 \|/);
 });
+test('a retry that reported its cases is not a provider fault, whatever its exit code', () => {
+  // #1695: Playwright exits 1 for a failing case, and the retry wrote a report
+  // that already carries that FAIL. Reading the exit code alone labelled the
+  // case PROVIDER_FAULT_RETRY_FAILED, and the suite report printed it as a
+  // provider fault for a run that had no provider fault at all.
+  assert.equal(retryProblem({ code: 1, reported: { results: [{ outcome: 'FAIL' }], errors: [] } }), undefined);
+  assert.equal(retryProblem({ code: 1, reported: { results: [{ outcome: PROVIDER_FAULT }], errors: [] } }), undefined);
+  assert.equal(retryProblem({ code: 0, reported: { results: [{ outcome: 'PASS' }], errors: [] } }), undefined);
+  // What the exit code can still be: every retried case passed, none was
+  // reported, or nothing was written at all.
+  assert.equal(retryProblem({ code: 2, reported: { results: [{ outcome: 'PASS' }], errors: ['global error'] } }), retryFailed(2));
+  assert.equal(retryProblem({ code: 1, reported: { results: [], errors: ['no case ran'] } }), retryFailed(1));
+  assert.equal(retryProblem({ code: 1, reported: undefined }), retryFailed(1));
+  assert.equal(retryProblem({ code: 0, reported: undefined }), retryReportMissing);
+});
+
+test('the retry audit reads the report the retry actually writes, not a verdict', (t) => {
+  // The reporter writes `{ results, errors }` and returns its verdict to
+  // Playwright, so a rule keyed on `reported.status` could never fire. A global
+  // error is the case it was meant for: the report says every case passed and
+  // the process still exits non-zero.
+  const passedThenFailed = report(t, {
+    title: 'a case passed while the process failed', tags: realCaseTags, status: 'passed', errors: ['worker crashed after the last case'], duration: 1_000,
+  }).written;
+  assert.equal(passedThenFailed.status, undefined, 'the report gained a verdict the audit was told to read');
+  assert.deepEqual(passedThenFailed.results.map(result => result.outcome), ['PASS']);
+  assert.equal(retryProblem({ code: 1, reported: passedThenFailed }), retryFailed(1));
+
+  const caseFailed = report(t, {
+    title: 'a case failed in the retry', tags: realCaseTags, status: 'failed', errors: [], duration: 1_000,
+  }).written;
+  assert.equal(retryProblem({ code: 1, reported: caseFailed }), undefined, 'a reported FAIL became a provider fault again');
+});
+
 test('every executed failure is eligible for one complete retry', () => {
   const transport = { outcome: PROVIDER_FAULT, providerFault: { code: 'provider-transport', status: null } };
   const serverError = { outcome: PROVIDER_FAULT, providerFault: { code: 'provider-server-error', status: 503 } };

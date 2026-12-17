@@ -18,7 +18,7 @@
  * The dialog is handed the runtime status the app read earlier; the bug was
  * trusting it. A sidecar that died between the app start and opening
  * 新建程序演进实验 still read as 就绪, so the "runtime cannot run the search"
- * banner was gone and 开始设计 was enabled — a design turn paid for a runtime
+ * banner was gone and 填入输入框 was enabled — a design turn paid for a runtime
  * that could not execute it. Opening the form now re-reads the status, which is
  * what makes a dead runtime block the button.
  *
@@ -112,7 +112,7 @@ async function open(renderer: ReactTestRenderer, api: ApiClient): Promise<void> 
   });
 }
 
-test("opening the dialog re-reads the runtime, so a sidecar that died since the app started blocks 开始设计", async () => {
+test("opening the dialog re-reads the runtime, so a sidecar that died since the app started blocks 填入输入框", async () => {
   // The app read `ready` at start; the sidecar died before the form opened. The
   // second answer is what the user must see.
   const api = client([
@@ -129,7 +129,7 @@ test("opening the dialog re-reads the runtime, so a sidecar that died since the 
   const submit = findSubmit(renderer);
   assert.equal(text(submit), TEXT.evolve.create.send);
   assert.equal(submit.props.disabled, true,
-    "开始设计 cannot start a design on a runtime that is not ready");
+    "填入输入框 cannot start a design on a runtime that is not ready");
 
   await act(async () => {
     renderer.unmount();

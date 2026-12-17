@@ -14,7 +14,7 @@ export function documentationOnly(paths) {
       (path.startsWith('.agents/skills/') && path.endsWith('.md'))));
 }
 
-// Unknown/missing history must preserve the full profile. Disabling rename
+// Distinguish unknown history from a valid empty diff. Disabling rename
 // detection lists both the deleted old path and the added new path.
 export function changedPaths(eventName, event, { enabled = true, git = args =>
   execFileSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }) } = {}) {
@@ -28,7 +28,8 @@ export function changedPaths(eventName, event, { enabled = true, git = args =>
   try {
     const range = eventName === 'pull_request' ? [`${base}...${head}`] : [base, head];
     const output = git(['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', ...range, '--']);
-    if (!output || !output.endsWith('\0')) return null;
+    if (output === '') return [];
+    if (!output.endsWith('\0')) return null;
     const paths = output.slice(0, -1).split('\0');
     return paths.every(Boolean) ? paths : null;
   } catch {

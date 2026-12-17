@@ -147,16 +147,22 @@ export class AgentNotifications {
 
   unread(owner: ExecutionOwner, limit = 100): AgentNotification[] {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("Notification page must contain 1-100 entries");
+    return this.readUnread(owner, limit);
+  }
+
+  private readUnread(owner: ExecutionOwner, limit: number, executionIds?: readonly string[]): AgentNotification[] {
     return this.db.prepare(`SELECT * FROM agent_notifications WHERE session = ? AND agent = ? AND read_at IS NULL
-      ORDER BY created, id LIMIT ?`).all(owner.sessionId, owner.agentId, limit).map((row) => ({
+      ${executionIds ? "AND kind = 'execution' AND source IN (SELECT value FROM json_each(?))" : ""}
+      ORDER BY created, id LIMIT ?`).all(owner.sessionId, owner.agentId,
+        ...(executionIds ? [JSON.stringify(executionIds)] : []), limit).map((row) => ({
         id: String(row.id), sessionId: String(row.session), agentId: String(row.agent),
         kind: row.kind as AgentNotification["kind"], sourceId: String(row.source), message: String(row.message), createdAt: Number(row.created),
       }));
   }
 
-  prepareDelivery(owner: ExecutionOwner): NotificationBatch | undefined {
+  prepareDelivery(owner: ExecutionOwner, executionIds?: readonly string[]): NotificationBatch | undefined {
     if (!this.canWakeAgent(owner)) return undefined;
-    const notifications = this.unread(owner);
+    const notifications = executionIds ? this.readUnread(owner, -1, executionIds) : this.unread(owner);
     return notifications.length ? { ...owner, epoch: this.gate(owner.sessionId).epoch, agentEpoch: this.agentGate(owner).epoch, notifications } : undefined;
   }
 

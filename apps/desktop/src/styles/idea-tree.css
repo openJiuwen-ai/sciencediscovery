@@ -1,13 +1,482 @@
-/* Idea Tree: the session's research card, the task panel, the tree and one node's
- * detail. Colours, radii and borders come from the shared tokens so the surface
- * matches the rest of the desktop client rather than inventing its own. */
+/* Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
-/* The Idea Tree surfaces ride at the foot of the transcript, so they inherit
- * the message column's width instead of carrying page-level padding: this slot
- * is inside `.messages`, beside the Evolve cards, and its own horizontal
- * padding would narrow the cards relative to both. The negative top margin
- * gives back the last message's bottom margin, exactly as `.evolve-runs` does,
- * so the block reads as one row step below the prose. */
+/* Idea Tree (研究思路树): complete visual redesign matching the desktop handoff
+ * across all surfaces:
+ * 1. Override parameters dialog (.modal-panel.idea-tree-card)
+ * 2. Settings page (.idea-settings-page)
+ * 3. In-conversation research cards (.idea-run-card)
+ * 4. Task panel header, status strip, metrics grid, tabs, legend (.idea-panel)
+ * 5. Interactive tree canvas, direction pills, 5-state candidate cards (.idea-tree*)
+ * 6. Right slide-over node detail drawer (.idea-node-detail)
+ */
+
+/* ── 1. Parameters override dialog (弹窗.png) ───────────────────────────────── */
+
+.modal-panel.idea-tree-card {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, calc(100vw - 40px));
+  max-height: min(820px, calc(100vh - 48px));
+  height: auto;
+  border-radius: 16px;
+}
+
+.idea-tree-card .modal-header {
+  padding: 24px 28px 6px;
+  border-bottom: 0;
+}
+
+.idea-tree-card .modal-header h2 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 26px;
+}
+
+.idea-tree-card .evolve-create-body {
+  flex: 0 1 auto;
+  gap: 16px;
+  overflow-y: auto;
+  padding: 4px 28px 0;
+}
+
+.idea-tree-card .evolve-create-confirm-hint {
+  margin: 0;
+  padding-left: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+}
+
+.idea-override-pinned {
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  background: var(--primary-softer);
+  color: var(--primary-strong);
+  font-size: 12px;
+}
+
+.idea-override-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.idea-override-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.idea-override-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.idea-override-label {
+  color: var(--text-strong);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.idea-override-global {
+  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.idea-override-global.is-overridden {
+  color: var(--primary-strong);
+  font-weight: 500;
+}
+
+.idea-override-hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.idea-override-field .list-select.is-bare {
+  flex: 0 0 auto;
+  width: 100%;
+  height: auto;
+}
+
+.idea-override-field .list-select-trigger {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: 13.5px;
+}
+
+.idea-override-input {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: 13.5px;
+  text-align: left;
+}
+
+.idea-override-input:focus-visible {
+  border-color: var(--primary);
+  box-shadow: var(--shadow-glow);
+}
+
+/* Score direction two-card radio group */
+.idea-direction-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.idea-direction-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.idea-direction-card:hover {
+  border-color: #bdbdbd;
+  background: var(--surface-subtle);
+}
+
+.idea-direction-card.is-selected {
+  border: 1.5px solid var(--primary);
+  background: #f5f9ff;
+}
+
+.idea-direction-card-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-strong);
+  font-size: 13.5px;
+  line-height: 20px;
+}
+
+.idea-direction-card-head strong {
+  font-weight: 600;
+}
+
+.idea-direction-card-desc {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+/* Exploration intensity 3-stop slider */
+.idea-intensity-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.idea-intensity-track-wrap {
+  position: relative;
+  height: 20px;
+  display: flex;
+  align-items: center;
+}
+
+.idea-intensity-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 6px;
+  border-radius: 999px;
+  background: #e6ebf2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.idea-intensity-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.12s ease;
+}
+
+.idea-intensity-range {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  appearance: none;
+  cursor: pointer;
+}
+
+.idea-intensity-range:focus-visible {
+  box-shadow: none;
+}
+
+.idea-intensity-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid #cfd8e3;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+}
+
+.idea-intensity-range:focus-visible::-webkit-slider-thumb {
+  border-color: var(--primary);
+  box-shadow: var(--shadow-glow);
+}
+
+.idea-intensity-range::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid #cfd8e3;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+}
+
+.idea-intensity-stops {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.idea-intensity-stop {
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.idea-intensity-stop.is-active {
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
+.idea-tree-card .modal-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  flex: 0 0 auto;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 16px 0 22px;
+  border-top: 0;
+  background: var(--surface);
+}
+
+.idea-tree-card .modal-footer button {
+  min-width: 78px;
+  height: 34px;
+  padding: 0 20px;
+  border-radius: 999px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.idea-tree-card .modal-footer .evolve-create-cancel {
+  border: 1px solid #d4d4d4;
+  background: var(--surface);
+  color: var(--text-strong);
+}
+
+.idea-tree-card .modal-footer .evolve-create-cancel:hover:not(:disabled) {
+  background: var(--surface-soft);
+}
+
+.idea-tree-card .modal-footer .evolve-create-submit {
+  border: 1px solid #191919;
+  background: #191919;
+  color: #ffffff;
+}
+
+.idea-tree-card .modal-footer .evolve-create-submit:hover:not(:disabled) {
+  background: #000000;
+  border-color: #000000;
+}
+
+/* ── 2. Settings page (设置.png) ────────────────────────────────────────────── */
+
+.idea-settings-page .settings-section.is-row-panel {
+  margin-bottom: 24px;
+}
+
+.idea-settings-page .settings-section.is-row-panel > h3 {
+  margin: 0 0 12px;
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.idea-settings-page .settings-section.is-row-panel > .settings-row {
+  padding: 16px 20px;
+  border: 0;
+  background: #fafafa;
+}
+
+.idea-settings-page .settings-section.is-row-panel > .settings-row:not(.settings-row + .settings-row) {
+  border-radius: 12px 12px 0 0;
+}
+
+.idea-settings-page .settings-section.is-row-panel > .settings-row:not(:has(+ .settings-row)) {
+  border-radius: 0 0 12px 12px;
+}
+
+.idea-settings-page .settings-section.is-row-panel > .settings-row:not(.settings-row + .settings-row):not(:has(+ .settings-row)) {
+  border-radius: 12px;
+}
+
+.idea-settings-page .settings-section.is-row-panel > .settings-row + .settings-row {
+  border-top: 1px solid #efefef;
+}
+
+.idea-settings-page .row-control {
+  flex: 0 0 auto;
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+}
+
+.idea-settings-page .list-select.is-bare,
+.idea-settings-page .idea-settings-input {
+  flex: 0 0 auto;
+  width: 240px;
+  height: auto;
+}
+
+.idea-settings-page .list-select-trigger,
+.idea-settings-page .idea-settings-input {
+  height: 36px;
+  border: 1px solid #dedede;
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--text-strong);
+  font-size: 13px;
+}
+
+.idea-settings-page .idea-settings-input {
+  padding: 0 12px;
+  text-align: left;
+}
+
+.idea-settings-page .idea-prompt-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.idea-prompt-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  width: 100%;
+}
+
+.idea-prompt-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.idea-prompt-textarea-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.idea-prompt-textarea {
+  width: 100%;
+  min-height: 112px;
+  padding: 12px 14px 28px;
+  border: 1px solid #dedede;
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--text-strong);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 20px;
+  resize: vertical;
+}
+
+.idea-prompt-counter {
+  position: absolute;
+  right: 14px;
+  bottom: 8px;
+  color: var(--muted-light);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.idea-prompt-counter.is-error { color: var(--danger); }
+
+.idea-prompt-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.idea-prompt-save-btn {
+  min-width: 68px;
+  height: 30px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: #191919;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.idea-prompt-save-btn:hover:not(:disabled) {
+  background: #000000;
+}
+
+.idea-prompt-save-btn:disabled {
+  background: #eeeeee;
+  color: #b5b5b5;
+  cursor: not-allowed;
+}
+
+/* ── 3. In-conversation research cards (会话中任务交互条目.png) ─────────────── */
+
 .idea-tree-slot {
   display: flex;
   flex-direction: column;
@@ -21,9 +490,6 @@
   gap: 8px;
 }
 
-/* A list that could not be read is said at the foot of the transcript, after
- * the cards: an empty column would otherwise read as "nothing was ever
- * started". */
 .idea-notice {
   margin: 0;
   padding: 8px 12px;
@@ -34,8 +500,6 @@
   font-size: 12px;
 }
 
-/* The legacy card's mark: a hollow square, so it reads as an old recording
- * rather than as a live research. */
 .idea-legacy-dot {
   display: block;
   width: 10px;
@@ -44,35 +508,221 @@
   border-radius: 2px;
 }
 
-/* 结束 asks first: the two buttons and their sentence share the footer. */
-.idea-panel-confirm {
-  margin-right: auto;
-  align-self: center;
-  color: var(--warning);
-  font-size: 12px;
+.evolve-run-card.idea-run-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 64px;
+  height: auto;
+  padding: 10px 14px;
+  border: 1px solid #f0f0f0;
+  border-radius: 12px;
+  background: #f8f9fa;
 }
 
-/* ── the task panel ────────────────────────────────────────────────────────── */
+.evolve-run-card.idea-run-card:hover {
+  border-color: #e0e3e8;
+  background: #f3f5f8;
+}
 
-/* The panel is a column of the shell, not an overlay: it has no width of its
- * own, no backdrop and no height of its own. It fills the task tab. */
+.idea-run-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  text-align: left;
+}
+
+.idea-run-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: #ebebed;
+  color: #191919;
+}
+
+.idea-run-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: #8c8c8c;
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.idea-run-elapsed {
+  color: #8c8c8c;
+}
+
+.idea-run-failure-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: #e0393e;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.idea-run-failure-line svg {
+  flex: 0 0 auto;
+}
+
+.idea-run-failure-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.idea-run-retry-link {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: #1476ff;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.idea-run-retry-link:hover:not(:disabled) {
+  background: #eef5ff;
+  text-decoration: underline;
+}
+
+.idea-run-retry-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Status pills matching 会话中任务交互条目.png */
+.evolve-run-state.idea-run-state {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.evolve-run-state.idea-run-state.is-good {
+  background: #e6f7ec;
+  color: #18a058;
+}
+
+.evolve-run-state.idea-run-state.is-live {
+  background: #e3f5f8;
+  color: #0b96a8;
+}
+
+.evolve-run-state.idea-run-state.is-bad {
+  background: #ffe8e8;
+  color: #e0393e;
+}
+
+.evolve-run-state.idea-run-state.is-warn {
+  background: var(--warning-soft);
+  color: var(--warning-strong);
+}
+
+.evolve-run-state.idea-run-state.is-quiet {
+  background: #eeeeee;
+  color: #666666;
+}
+
+/* ── 4. Task panel (任务卡片-树.png, 任务卡片-任务概述.png, 全屏树.png) ──────── */
+
 .idea-panel {
+  position: relative;
   flex: 1 1 auto;
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-height: 0;
   min-width: 0;
-  padding: 12px 12px 14px;
-  overflow: hidden;
+  padding: 0 20px 16px;
+  background: #ffffff;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .idea-panel-header {
+  position: relative;
+  z-index: 396;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-height: 52px;
+  margin: 0 -20px;
+  padding: 10px 20px;
+  border-bottom: 1px solid #f0f0f0;
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.idea-panel-title-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.idea-panel-title {
+  overflow: hidden;
+  color: #191919;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.idea-panel-title-sep {
+  color: #e0e0e0;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.idea-panel-type-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #8c8c8c;
+  font-size: 12.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.idea-panel-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.idea-task-fullscreen {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.idea-task-fullscreen:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-subtle);
+}
+
+.idea-task-fullscreen[aria-pressed="true"] {
+  border-color: #1968f0;
+  background: #eef4ff;
+  color: #1968f0;
 }
 
 .idea-panel-header h2 {
@@ -89,12 +739,319 @@
   color: var(--muted);
 }
 
-.idea-panel-progress {
+/* Status banner row: left status heading, right phase pills + elapsed clock */
+.idea-panel-status-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-top: 4px;
+  flex-shrink: 0;
+}
+
+.idea-panel-status-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #191919;
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.idea-panel-status-heading strong {
+  font-weight: 600;
+}
+
+.idea-panel-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.idea-panel-status-icon.is-good {
+  color: #22a06b;
+}
+
+.idea-panel-status-icon.is-live {
+  color: #0b96a8;
+  animation: evolve-spin 1.6s linear infinite;
+}
+
+.idea-panel-status-icon.is-bad {
+  color: #e0393e;
+}
+
+.idea-panel-status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+
+.idea-panel-progress-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.idea-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f5f6f8;
+  color: #595959;
+  font-size: 11.5px;
+  line-height: 17px;
+}
+
+.idea-progress-pill.is-status {
+  background: #eef4ff;
+  color: #1968f0;
+  font-weight: 500;
+}
+
+.idea-panel-elapsed {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #8c8c8c;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* Metrics overview bar (4 cells on tree tab, 5 cells on overview tab) */
+.idea-panel-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  border: 1px solid #eeeeee;
+  border-radius: 12px;
+  background: #ffffff;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.idea-metric-cell {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 18px;
+}
+
+.idea-metric-cell + .idea-metric-cell {
+  border-left: 1px solid #f0f0f0;
+}
+
+.idea-metric-label {
+  color: #8c8c8c;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.idea-metric-value {
+  color: #191919;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Tabs + legend row */
+.idea-panel-tabs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding-top: 2px;
+  flex-shrink: 0;
+}
+
+.idea-panel-tabs {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.idea-panel-tab {
+  position: relative;
+  padding: 4px 0 8px;
+  color: #666666;
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+.idea-panel-tab:hover {
+  color: #191919;
+}
+
+.idea-panel-tab.is-active {
+  color: #191919;
+  font-weight: 600;
+}
+
+.idea-panel-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: #191919;
+}
+
+.idea-panel-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  color: #8c8c8c;
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.idea-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.idea-legend-shape.is-direction {
+  width: 16px;
+  height: 9px;
+  border: 1px solid #c6dafc;
+  border-radius: 999px;
+  background: #f0f6ff;
+}
+
+.idea-legend-shape.is-candidate {
+  width: 12px;
+  height: 12px;
+  border: 1px solid #d4dcf0;
+  border-radius: 3px;
+  background: #f4f7ff;
+}
+
+.idea-legend-sep {
+  width: 1px;
+  height: 11px;
+  background: #e2e2e2;
+}
+
+.idea-legend-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.idea-legend-dot.is-recommended { background: #18a058; }
+.idea-legend-dot.is-normal { background: #3b82f6; }
+.idea-legend-dot.is-error { background: #e0393e; }
+.idea-legend-dot.is-pending { background: #c4c9d4; }
+
+/* Objective strip + overview tab */
+.idea-panel-objective-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  flex-shrink: 0;
+}
+
+.idea-panel-objective {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 21px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+}
+
+.idea-panel-objective.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  max-height: min(50vh, 420px);
+  overflow-y: auto;
+}
+
+.idea-panel-objective-toggle {
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+.idea-panel-objective:focus-visible {
+  outline: 2px solid var(--primary-strong);
+  outline-offset: 2px;
+}
+
+.idea-overview-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 6px 0 16px;
+}
+
+.idea-overview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.idea-overview-head h3 {
+  margin: 0;
+  color: #191919;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.idea-overview-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #8c8c8c;
+  font-size: 12px;
+}
+
+.idea-overview-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.idea-overview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.idea-overview-section h4 {
+  margin: 0;
+  color: #191919;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
 }
 
 .idea-panel-reason {
@@ -103,21 +1060,71 @@
   color: var(--muted);
 }
 
-/* The drawing scrolls by itself and the detail scrolls under it, so a deep tree
- * never pushes the controls off the bottom of the column. */
+.idea-panel-reason-detail {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.idea-panel-pending {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .idea-panel-body {
-  flex: 1;
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.idea-panel-stage {
+  position: relative;
+  flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  overflow: auto;
+  min-width: 0;
 }
 
 .idea-panel-actions {
+  position: relative;
+  z-index: 396;
   display: flex;
   gap: 8px;
   justify-content: flex-end;
+  align-items: center;
+  flex-shrink: 0;
+  padding-top: 8px;
+  background: #ffffff;
+}
+
+.idea-panel-actions:empty {
+  display: none;
+}
+
+.idea-panel-actions .is-danger {
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.idea-panel-actions .primary-button.is-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+.idea-panel-confirm {
+  margin-right: auto;
+  align-self: center;
+  color: var(--warning);
+  font-size: 12px;
 }
 
 .idea-panel-error,
@@ -144,16 +1151,11 @@
   font-size: 12px;
 }
 
-/* ── the tree ──────────────────────────────────────────────────────────────── */
+/* ── 5. Tree canvas & node cards (节点设计说明.png) ─────────────────────────── */
 
-/* The zoom bar is a sibling of the scroller, not a child of it: `sticky` pins a
- * box on one axis only, so a bar inside a horizontally scrolling drawing leaves
- * the viewport the moment the reader pans to read a wide branch — which the
- * zoom itself causes. Anchored to this wrapper instead, the bar keeps the
- * tree's top-right corner on both axes, at any scale. */
 .idea-tree-shell {
   position: relative;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
   display: flex;
   min-height: 0;
 }
@@ -161,18 +1163,15 @@
 .idea-tree {
   position: relative;
   flex: 1 1 auto;
-  min-height: 120px;
-  max-height: clamp(280px, 52vh, 620px);
-  padding: 4px;
+  min-height: 260px;
+  padding: 8px;
   overflow: auto;
-  border-radius: var(--radius-m);
-  background-color: var(--surface-subtle);
-  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
-  background-size: 14px 14px;
+  border-radius: 12px;
+  background-color: #f7f9fc;
+  background-image: radial-gradient(#d8dee9 1px, transparent 1px);
+  background-size: 16px 16px;
 }
 
-/* The grab cursor is the only hint that the drawing can be dragged, so it
- * appears exactly when there is something to drag. */
 .idea-tree.is-pannable {
   cursor: grab;
 }
@@ -185,72 +1184,66 @@
   user-select: none;
 }
 
-/* The tree takes focus for its keyboard zoom, so it has to show that it has. */
 .idea-tree:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: -2px;
 }
 
-/* The zoom controls sit above the drawing and stay there while it scrolls, so
- * they are reachable at any scale without taking a corner of the tree itself.
- * Out of the scroller's flow: it cannot move them in either direction. */
+/* Floating top-right zoom pill: [🔍+] [50%] [🔍-] | [⌖] */
 .idea-tree-zoom {
   position: absolute;
-  top: 10px;
-  right: 14px;
-  z-index: 2;
+  top: 12px;
+  right: 16px;
+  z-index: 3;
   display: flex;
   width: fit-content;
   align-items: center;
   gap: 2px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-m);
-  background: var(--surface);
-  padding: 2px;
+  padding: 4px 6px;
+  border: 1px solid #e8ebf0;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
 }
 
-.idea-tree-zoom-button {
-  width: 24px;
-  height: 22px;
+.idea-tree-zoom-button,
+.idea-tree-zoom-fit {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 0;
   border-radius: 6px;
   background: none;
-  color: var(--text-secondary);
+  color: #595959;
   cursor: pointer;
-  font-size: 13px;
-  line-height: 1;
 }
 
-.idea-tree-zoom-button:hover:not(:disabled) {
-  background: var(--surface-subtle);
-  color: var(--text);
+.idea-tree-zoom-button:hover:not(:disabled),
+.idea-tree-zoom-fit:hover {
+  background: #f3f5f8;
+  color: #191919;
 }
 
 .idea-tree-zoom-button:disabled {
   cursor: default;
-  opacity: 0.4;
+  opacity: 0.35;
 }
 
 .idea-tree-zoom-level {
   min-width: 38px;
-  color: var(--muted);
-  font-size: 11px;
+  color: #4d4d4d;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
 
-.idea-tree-zoom-fit {
-  border: 0;
-  border-left: 1px solid var(--border);
-  background: none;
-  padding: 0 7px;
-  color: var(--muted);
-  cursor: pointer;
-  font-size: 11px;
-}
-
-.idea-tree-zoom-fit:hover {
-  color: var(--text);
+.idea-tree-zoom-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: #e6e8ec;
 }
 
 .idea-tree-zoom :focus-visible {
@@ -264,8 +1257,6 @@
   overflow: hidden;
 }
 
-/* The plane is drawn at the layout's own size and scaled to the column; the fit
- * box around it takes the scaled size so the scrollbars follow the drawing. */
 .idea-tree-plane {
   position: relative;
   transform-origin: top left;
@@ -279,176 +1270,827 @@
 
 .idea-tree-edge {
   fill: none;
-  stroke: var(--border-strong);
-  stroke-width: 1.1;
+  stroke: #d3d8e2;
+  stroke-width: 1.25;
+  transition: opacity 0.16s ease, stroke 0.16s ease;
 }
 
-/* A pruned branch is one the engine stopped following; the line says so before
- * the node's own badge does. */
 .idea-tree-edge.is-pruned {
   stroke-dasharray: 4 4;
-  opacity: 0.75;
+}
+
+.idea-tree-edge.is-on-path {
+  stroke: #7a8699;
+  stroke-width: 1.5;
+}
+
+.idea-tree-edge.is-dimmed {
+  opacity: 0.25;
 }
 
 .idea-tree-arrowhead {
-  fill: var(--border-strong);
+  stroke: #c4cbd8;
+}
+
+.idea-tree-arrowhead.is-active {
+  stroke: #7a8699;
 }
 
 .idea-tree-empty {
   margin: 0;
-  padding: 12px;
+  padding: 20px 14px;
   color: var(--muted);
   font-size: 13px;
 }
 
-/* One node is a small card: the hypothesis is what identifies it, so the node
- * carries text, not only a score. Direction and candidate differ by shape and
- * tint because the engine treats them differently. */
+/* Base node button */
 .idea-tree-node-button {
   position: absolute;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
   overflow: hidden;
   text-align: left;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-m);
-  background: var(--surface);
-  box-shadow: var(--shadow-1);
-  color: var(--text);
+  background: #ffffff;
+  color: #191919;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.16s ease;
 }
 
-.idea-tree-node-button:hover {
-  border-color: var(--primary-border-soft);
+.idea-tree-node-button.is-dimmed {
+  opacity: 0.3;
 }
 
+/* Ancestor nodes along the selected node's path to root stay highlighted */
+.idea-tree-node-button.is-ancestor {
+  border-color: #c7d4e8;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.08);
+}
+
+/* Direction pill node (max-width 232px, height 40px) */
 .idea-tree-node-button.is-kind-direction {
-  border-radius: var(--radius-l);
-  background: var(--primary-softer);
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 0 10px;
+  border: 1px solid #e4e8f0;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
 }
 
+.idea-tree-node-button.is-kind-direction:hover {
+  border-color: #93c5fd;
+  background: #fbfdff;
+}
+
+.idea-tree-node-button.is-kind-direction.is-ancestor {
+  border-color: #cbd8ec;
+  background: #ffffff;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
+}
+
+.idea-tree-node-button.is-kind-direction.is-selected {
+  border: 1.5px solid #2563eb;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.idea-dir-icon {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #eaf2ff;
+  color: #2563eb;
+}
+
+.idea-dir-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #191919;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 18px;
+}
+
+/* Candidate card node (width 180px, 5 states) */
 .idea-tree-node-button.is-kind-candidate {
-  border-radius: var(--radius-m);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid #e6e9f0;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
 }
 
-.idea-tree-node-button.is-selected {
-  border-color: var(--primary-border-soft);
-  box-shadow: var(--shadow-glow);
+.idea-tree-node-button.is-kind-candidate:hover {
+  border-color: #93c5fd;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.1);
 }
 
-.idea-tree-node-button.is-search-pruned {
-  opacity: 0.85;
+.idea-tree-node-button.is-kind-candidate.is-selected {
+  border: 1.5px solid #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
-.idea-tree-node-button.is-running {
-  border-color: var(--primary-border-soft);
-}
-
-.idea-tree-node-button.is-failed {
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
-}
-
+/* Header tint per candidate state */
 .idea-tree-node-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted);
+  height: 28px;
+  padding: 0 10px;
+  background: #eef3ff;
+  color: #374151;
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
 }
 
 .idea-tree-kind {
-  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #374151;
+}
+
+/* State 2: Recommended (green) */
+.idea-tree-node-button.is-recommended .idea-tree-node-head {
+  background: #dff6e9;
+}
+
+.idea-tree-node-button.is-recommended:hover {
+  border-color: #6ee7b7;
+}
+
+.idea-tree-node-button.is-recommended.is-selected {
+  border: 1.5px solid #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.14);
+}
+
+/* State 3: Failed / Retry (red) */
+.idea-tree-node-button.is-failed-card .idea-tree-node-head {
+  background: #fde4e4;
+}
+
+.idea-tree-node-button.is-failed-card:hover {
+  border-color: #fca5a5;
+}
+
+.idea-tree-node-button.is-failed-card.is-selected {
+  border: 1.5px solid #dc2626;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14);
+}
+
+/* State 4: Pending (gray) */
+.idea-tree-node-button.is-pending-card .idea-tree-node-head {
+  background: #ededee;
+}
+
+.idea-tree-node-button.is-pending-card:hover {
+  border-color: #cbd5e1;
+}
+
+.idea-tree-node-button.is-pending-card.is-selected {
+  border: 1.5px solid #475569;
+  box-shadow: 0 0 0 3px rgba(71, 85, 105, 0.12);
+}
+
+/* State 5: Running (blue-gray + spinner) */
+.idea-tree-node-button.is-running-card .idea-tree-node-head {
+  background: #eaf1fb;
+}
+
+.idea-tree-node-button.is-running-card.is-selected {
+  border: 1.5px solid #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.idea-tree-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.idea-tree-badge.is-recommended {
+  color: #16a34a;
+}
+
+.idea-tree-badge.is-retry {
+  color: #595959;
+  font-weight: 500;
+}
+
+.idea-tree-node-spinner {
+  display: inline-flex;
+  color: #4b5563;
+  animation: evolve-spin 1.4s linear infinite;
 }
 
 .idea-tree-pruned {
   margin-left: auto;
   color: var(--insight-strong);
-  letter-spacing: 0;
+  font-size: 10.5px;
+}
+
+.idea-tree-card-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 7px 10px 8px;
+  min-height: 0;
 }
 
 .idea-tree-hypothesis {
   display: -webkit-box;
   overflow: hidden;
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 16px;
-  color: var(--text);
+  color: #262626;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+  word-break: break-word;
+}
+
+.idea-tree-hypothesis.is-muted {
+  color: #8c8c8c;
 }
 
 .idea-tree-node-foot {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  align-items: baseline;
+  gap: 4px;
   margin-top: auto;
-  font-size: 10px;
-  color: var(--muted);
-}
-
-.idea-tree-dot {
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--border-strong);
-}
-
-.idea-tree-dot.is-live {
-  background: var(--primary);
-  animation: evolvePulse 1.6s ease-out infinite;
 }
 
 .idea-tree-node-score {
-  margin-left: auto;
-  font-size: 11px;
+  color: #191919;
+  font-size: 15px;
   font-weight: 600;
-  color: var(--text-secondary);
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
 
-/* ── one node's detail ─────────────────────────────────────────────────────── */
+.idea-tree-node-button.is-pending-card .idea-tree-node-score,
+.idea-tree-node-button.is-running-card .idea-tree-node-score,
+.idea-tree-node-button.is-failed-card .idea-tree-node-score {
+  color: #8c8c8c;
+}
+
+.idea-tree-node-score-label {
+  color: #8c8c8c;
+  font-size: 11px;
+  line-height: 14px;
+}
+
+/* ── 6. Slide-over node detail drawer (节点详情-打开位置.png & 详细.png) ──────── */
+
+/* Span the full panel height below the panel header (and workspace tab head
+ * when docked) so header controls (全屏 / 关闭) stay unobstructed and clickable.
+ * When lifecycle controls (暂停 / 继续 / 结束) are shown at the panel foot,
+ * stop just above the footer bar as well. */
+.idea-drawer-overlay {
+  position: fixed;
+  top: calc(var(--d-head, 68px) + 58px);
+  right: 0;
+  bottom: 0;
+  z-index: 395;
+  width: min(440px, 46vw);
+  display: flex;
+  pointer-events: none;
+}
+
+.idea-panel.is-fullscreen .idea-drawer-overlay {
+  top: 52px;
+}
+
+.idea-panel.has-footer-actions .idea-drawer-overlay {
+  bottom: 64px;
+}
 
 .idea-node-detail {
-  flex: 0 0 auto;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-soft);
+  pointer-events: auto;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid #eeeeee;
+  border-radius: 0;
+  background: #ffffff;
+  box-shadow: -8px 0 28px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
 }
 
-.idea-node-detail h3 {
-  margin: 0 0 6px;
-  font-size: 13px;
-  color: var(--text-heading);
+.idea-drawer-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 24px 12px;
+  flex-shrink: 0;
 }
 
-.idea-node-hypothesis {
-  margin: 0 0 8px;
-  font-size: 13px;
-  color: var(--text);
+.idea-drawer-title-group {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.idea-node-detail dl {
+.idea-drawer-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.idea-node-detail h3.idea-node-hypothesis {
   margin: 0;
-  display: grid;
-  grid-template-columns: 88px minmax(0, 1fr);
-  gap: 6px 10px;
+  color: #191919;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 22px;
+  word-break: break-word;
+}
+
+.idea-drawer-recommended {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #16a34a;
   font-size: 12px;
+  font-weight: 400;
 }
 
-.idea-node-detail dt {
-  color: var(--muted);
+.idea-drawer-subtitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: #8c8c8c;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
 }
 
-.idea-node-detail dd {
-  margin: 0;
-  color: var(--text-secondary);
+.idea-drawer-status-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #666666;
+}
+
+.idea-drawer-ring {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 2px solid #9ca3af;
+}
+
+.idea-drawer-status-dot.is-done .idea-drawer-ring {
+  border-color: #22a06b;
+}
+
+.idea-drawer-status-dot.is-failed .idea-drawer-ring,
+.idea-drawer-status-dot.is-needs_retry .idea-drawer-ring {
+  border-color: #e0393e;
+}
+
+.idea-drawer-status-dot.is-running svg {
+  color: #4b5563;
+  animation: evolve-spin 1.4s linear infinite;
+}
+
+.idea-drawer-sub-sep {
+  color: #e0e0e0;
+}
+
+.idea-drawer-close {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  color: #666666;
+  font-size: 19px;
+  line-height: 1;
+}
+
+.idea-drawer-close:hover {
+  background: var(--surface-hover);
+  color: #191919;
+}
+
+.idea-drawer-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Error banner in failed candidate drawer */
+.idea-drawer-error-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff0f0;
+  color: #b91c1c;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.idea-drawer-error-icon {
+  flex: 0 0 auto;
+  color: #e0393e;
+  margin-top: 1px;
+}
+
+.idea-drawer-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.idea-drawer-retry-btn {
+  flex: 0 0 auto;
+  color: #1476ff;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.idea-drawer-retry-btn:hover {
+  text-decoration: underline;
+}
+
+/* Score & Priority metric cards */
+.idea-drawer-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.idea-drawer-metrics.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.idea-drawer-metric {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: 10px;
+}
+
+.idea-drawer-metric.is-green {
+  background: #eaf8ee;
+}
+
+.idea-drawer-metric.is-blue {
+  background: #eff5ff;
+}
+
+.idea-drawer-metric.is-purple {
+  background: #f5effe;
+}
+
+.idea-drawer-metric.is-neutral {
+  background: #f5f6f8;
+}
+
+.idea-drawer-metric-icon {
+  grid-row: 1 / span 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  color: #191919;
+}
+
+.idea-drawer-metric-value {
+  color: #191919;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+.idea-drawer-metric-label {
+  color: #777777;
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 16px;
+}
+
+/* Exploration status box */
+.idea-drawer-explore-box {
+  border-radius: 10px;
+  background: #f5f6f8;
+  padding: 12px 14px;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 18px;
+}
+
+.idea-drawer-explore-row,
+.idea-drawer-explore-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+}
+
+.idea-drawer-explore-label {
+  color: #191919;
+  font-weight: 400;
+  flex-shrink: 0;
+}
+
+.idea-drawer-explore-val {
+  color: #595959;
+  font-weight: 400;
+  flex: 1 1 auto;
+}
+
+.idea-drawer-prune-body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #e6e8ec;
+  color: #4d4d4d;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+.idea-drawer-prune-heading {
+  margin-bottom: 4px;
+  color: #666666;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.idea-drawer-prose-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.idea-drawer-markdown {
+  width: 100%;
+  color: #4d4d4d;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 22px;
   overflow-wrap: anywhere;
 }
 
-.idea-node-detail ul {
+.idea-drawer-markdown.idea-drawer-description {
+  color: #333333;
+}
+
+.idea-drawer-markdown.is-clamped {
+  position: relative;
+  max-height: 112px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, #000 62%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 62%, transparent 100%);
+}
+
+.idea-drawer-markdown > :first-child {
+  margin-top: 0;
+}
+
+.idea-drawer-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.idea-drawer-markdown p {
+  margin: 0 0 8px;
+}
+
+.idea-drawer-markdown h1,
+.idea-drawer-markdown h2,
+.idea-drawer-markdown h3,
+.idea-drawer-markdown h4 {
+  margin: 12px 0 6px;
+  color: #191919;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.idea-drawer-markdown ul,
+.idea-drawer-markdown ol {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.idea-drawer-markdown li {
+  margin: 3px 0;
+}
+
+.idea-drawer-markdown strong {
+  color: #191919;
+  font-weight: 500;
+}
+
+.idea-drawer-markdown code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #f3f4f6;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.idea-drawer-fold-toggle {
+  padding: 0;
+  color: #1476ff;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+}
+
+.idea-drawer-fold-toggle:hover {
+  text-decoration: underline;
+}
+
+.idea-drawer-assess-head {
+  margin-bottom: 4px;
+  color: #191919;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+/* Collapsible stages list */
+.idea-drawer-stages {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid #f0f0f0;
+}
+
+.idea-drawer-section {
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.idea-drawer-section-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 0;
+  text-align: left;
+}
+
+.idea-drawer-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #191919;
+  font-size: 13.5px;
+  font-weight: 400;
+}
+
+.idea-drawer-section-icon {
+  display: inline-flex;
+  color: #333333;
+}
+
+.idea-drawer-section-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #8c8c8c;
+  font-size: 12px;
+}
+
+.idea-chevron {
+  transition: transform 0.14s ease;
+}
+
+.idea-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.idea-drawer-section-body {
+  padding: 0 0 14px;
+}
+
+.idea-drawer-empty-stage {
   margin: 0;
-  padding-left: 16px;
+  color: #999999;
+  font-size: 12.5px;
+}
+
+.idea-drawer-stage-prose {
+  margin: 0;
+  color: #4d4d4d;
+  font-size: 13px;
+  line-height: 21px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.idea-drawer-artifact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.idea-drawer-artifact-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #eceef2;
+  border-radius: 10px;
+  background: #fafafa;
+  color: #191919;
+  font-size: 13px;
+}
+
+.idea-drawer-artifact-icon {
+  display: inline-flex;
+  color: #2563eb;
+}
+
+.idea-drawer-artifact-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.idea-drawer-assessments {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.idea-drawer-assessments li {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f8f9fb;
+}
+
+.idea-drawer-assess-score {
+  color: #1968f0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Fullscreen mode (#1645) ──────────────────────────────────────────────── */
+
+.idea-panel.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 390;
+  background: var(--surface);
+}
+
+.workspace-panel:has(.idea-panel.is-fullscreen) {
+  display: flex !important;
+  position: fixed;
+  inset: 0;
+  z-index: 389;
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+
+.idea-panel.is-fullscreen .idea-tree-shell {
+  flex: 1 1 auto;
+  min-height: 120px;
+}
+
+.idea-panel.is-fullscreen .idea-tree {
+  min-height: 120px;
+  max-height: none;
 }

@@ -106,6 +106,37 @@
   overflow-wrap: anywhere;
 }
 
+/* A notice about fewer attempts is not a failure: a run that still succeeded
+   keeps the neutral hint tone, and the card wraps to hold it (#1669 review). */
+.evolve-run-notice {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--text-hint);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.evolve-run-card.has-evolve-notice {
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-height: 60px;
+  height: auto;
+  padding: 8px 16px;
+}
+
+.evolve-run-card.has-evolve-notice .evolve-run-open {
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.evolve-dropped-reasons {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--text-hint);
+  font-size: 12px;
+}
+
 .evolve-run-retry {
   flex: 0 0 auto;
   height: 28px;
@@ -412,7 +443,7 @@
 }
 
 /* The fields are what scroll; the footer is outside this box. A short window
-   used to put 开始设计 below the fold, which made the form's one action the
+   used to put 填入输入框 below the fold, which made the form's one action the
    last thing a reader could find. */
 .evolve-create-scroll {
   flex: 1 1 auto;
@@ -1634,6 +1665,16 @@
  * neither passed nor failed, so it claims neither colour. */
 .evolve-node-gate.is-unknown { background: #eef0f4; color: #7d879c; }
 
+/* 未评估 is not 失败: a hollow marker and muted score say "never measured"
+   without borrowing the error colour. */
+.evolve-node-row.is-cancelled .evolve-node-dot {
+  width: 6px;
+  height: 6px;
+  background: #fff;
+  border: 1px solid #a3adbb;
+}
+.evolve-node-row.is-cancelled .evolve-node-score { color: #6b7a90; font-weight: 500; }
+
 .evolve-node-name {
   flex: 1;
   min-width: 0;
@@ -1913,12 +1954,15 @@
 .evolve-tree-node.is-quiet .evolve-tree-disc { fill: #e9edf5; }
 .evolve-tree-node.is-significant .evolve-tree-disc { fill: #dce8fb; }
 .evolve-tree-node.is-failed .evolve-tree-disc { fill: #ffe0e4; }
+.evolve-tree-node.is-cancelled .evolve-tree-disc { fill: #f3f5f8; stroke: #a3adbb; stroke-dasharray: 3 2; }
 .evolve-tree-node.is-best .evolve-tree-disc { fill: #1968f0; }
 /* A folded CDR candidate the gate refused: amber, not the grey of a node
  * nobody scored, and never the blue the search's own picks wear. */
 .evolve-tree-node.is-gate-failed .evolve-tree-disc { fill: #ffe9b5; }
 .evolve-tree-node.is-gate-failed .evolve-tree-id { fill: #8a5a00; }
 .evolve-tree-node.is-gate-failed .evolve-tree-score { fill: #5c3d00; }
+
+.evolve-tree-status { fill: #6b7a90; font-size: 10px; font-weight: 500; }
 
 .evolve-tree-id { fill: #7d879c; font-size: 11px; }
 .evolve-tree-score { fill: #14233f; font-size: 16px; font-weight: 600; }
@@ -2132,6 +2176,28 @@
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* A candidate the search stopped before measuring is not a failure: the panel
+   says so in a neutral tone, and the engine's own sentence stays behind
+   原始信息 instead of wearing the failure colour. */
+.evolve-drawer-error.is-not-evaluated h3 { color: #6b7a90; }
+.evolve-drawer-not-evaluated {
+  margin: 0;
+  color: #333;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.evolve-drawer-raw { margin-top: 8px; }
+.evolve-drawer-raw summary {
+  color: #6b7a90;
+  cursor: pointer;
+  font-size: 12px;
+}
+.evolve-drawer-raw pre {
+  margin-top: 6px;
+  background: #f4f6f9;
+  color: #4b5563;
 }
 
 .evolve-drawer-source header {
@@ -2430,13 +2496,15 @@
 
 .evolve-checkpoint-confirm:hover:not(:disabled) { background: #000; border-color: #000; }
 
-.evolve-checkpoint-adjust {
+.evolve-checkpoint-adjust,
+.evolve-checkpoint-cancel {
   border: 1px solid #595959;
   background: var(--surface);
   color: var(--text-strong);
 }
 
-.evolve-checkpoint-adjust:hover:not(:disabled) { background: var(--surface-subtle); }
+.evolve-checkpoint-adjust:hover:not(:disabled),
+.evolve-checkpoint-cancel:hover:not(:disabled) { background: var(--surface-subtle); }
 
 /* 需要调整 writes the change in the card, under a label, so the change is
    described where the step is. */

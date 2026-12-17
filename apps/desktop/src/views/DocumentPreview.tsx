@@ -16,6 +16,7 @@ import { lazy, Suspense, useMemo, useState } from "react";
 
 import type { ComposerReference } from "../api/types.js";
 import { bytesOfDataUrl } from "../app/document-payload.js";
+import type { WorkspaceMedia } from "../app/workspace-media.js";
 import type { PreviewSlot } from "../app/use-workspace.js";
 import { detectStructureFormat } from "../molecular.js";
 import { documentKind, delimitedSeparator } from "../app/preview-kind.js";
@@ -24,6 +25,8 @@ import { numericColumns, parseDelimited, type Table } from "../app/table-data.js
 import { readWorkbook } from "../app/xlsx.js";
 import { Markdown } from "../Markdown.js";
 import { TEXT } from "../text.js";
+import { FileDiffView } from "./FileDiffView.js";
+import { tabsProps } from "./use-tabs.js";
 
 /** Loaded on the first structure that is opened. Mol* is an order of magnitude
  *  larger than the rest of the app together, and most sessions never show one. */
@@ -36,6 +39,10 @@ interface Props {
    *  surface simply omit it, and their aliases stay plain text. */
   onReferenceClick?: (reference: ComposerReference, sessionId?: string) => void;
   slot: PreviewSlot;
+  /** The authenticated media a document's own Session can read. Looked up by
+   *  `slot.sessionId`, not the Session open beside the panel: the artifact list
+   *  shows every Session's output. Absent where the preview has no workspace. */
+  workspaceMediaFor?: (sessionId?: string) => WorkspaceMedia | undefined;
 }
 
 function previewName(label: string, path: string): string {
@@ -161,14 +168,28 @@ function WorkbookView({ dataUrl, name }: { dataUrl: string; name: string }) {
   return (
     <div className="data-view">
       {sheets.length > 1 ? (
-        <div aria-label={`${name} ${TEXT.workspace.worksheets}`} className="sheet-tabs" role="tablist">
+        <div
+          {...tabsProps({
+            idBase: `sheet-${name.replace(/[^A-Za-z0-9_-]+/gu, "-")}`,
+            onChange: (value: string) => setActive(Number(value)),
+            value: String(shown),
+            values: sheets.map((_, index) => String(index)),
+          }).tabListProps}
+          aria-label={`${name} ${TEXT.workspace.worksheets}`}
+          className="sheet-tabs"
+          role="tablist"
+        >
           {sheets.map((item, index) => (
             <button
-              aria-selected={index === shown}
+              {...tabsProps({
+                idBase: `sheet-${name.replace(/[^A-Za-z0-9_-]+/gu, "-")}`,
+                onChange: (value: string) => setActive(Number(value)),
+                value: String(shown),
+                values: sheets.map((_, i) => String(i)),
+              }).tabProps(String(index))}
               className={`sheet-tab${index === shown ? " is-active" : ""}`}
               key={item.name}
               onClick={() => setActive(index)}
-              role="tab"
               type="button"
             >
               {item.name}
@@ -176,7 +197,20 @@ function WorkbookView({ dataUrl, name }: { dataUrl: string; name: string }) {
           ))}
         </div>
       ) : null}
-      <DataTable table={sheet.table} />
+      <div
+        {...(sheets.length > 1
+          ? tabsProps({
+            idBase: `sheet-${name.replace(/[^A-Za-z0-9_-]+/gu, "-")}`,
+            onChange: (value: string) => setActive(Number(value)),
+            value: String(shown),
+            values: sheets.map((_, index) => String(index)),
+          }).panelProps(String(shown))
+          // One sheet draws no tablist, so it must not draw a tabpanel either:
+          // there would be no tab to label it.
+          : {})}
+      >
+        <DataTable table={sheet.table} />
+      </div>
     </div>
   );
 }
@@ -228,7 +262,7 @@ function PdfView({ name, src }: { name: string; src: string }) {
  * that is drawn. A document this build cannot draw says so rather than showing
  * the bytes it was given as if they were text.
  */
-export function DocumentPreview({ expanded, onExpand, onReferenceClick, slot }: Props) {
+export function DocumentPreview({ expanded, onExpand, onReferenceClick, slot, workspaceMediaFor }: Props) {
   const name = previewName(slot.label, slot.path);
   const content = slot.content ?? "";
   // The callbacks below are created before the early returns so their identity
@@ -242,11 +276,22 @@ export function DocumentPreview({ expanded, onExpand, onReferenceClick, slot }: 
     [onReferenceClick, slot.sessionId],
   );
   const format = useMemo(() => detectStructureFormat({ content, name }), [content, name]);
+  // The document's own Session decides which workspace its images come from;
+  // a tab opened from another Session's artifacts must not read the open one.
+  const workspaceMedia = useMemo(
+    () => workspaceMediaFor?.(slot.sessionId),
+    [slot.sessionId, workspaceMediaFor],
+  );
 
   if (slot.loading) return <div className="doc-placeholder"><span className="spinner" /></div>;
   if (slot.error !== undefined) return <div className="panel-empty">{slot.error}</div>;
 
   if (slot.tooLarge === true) return <div className="doc-placeholder">{TEXT.workspace.tooLarge}</div>;
+  if (slot.diffMode === true) {
+    return slot.diff === undefined
+      ? <div className="doc-placeholder">{TEXT.workspace.unsupported}</div>
+      : <FileDiffView diff={slot.diff} />;
+  }
   const kind = documentKind(name, slot.mediaType);
   // A container or a legacy office file this build cannot draw is not shown as
   // its bytes: the tab says there is no renderer and leaves the download.
@@ -269,7 +314,12 @@ export function DocumentPreview({ expanded, onExpand, onReferenceClick, slot }: 
   if (kind === "markdown") {
     return (
       <div className="text">
-        <Markdown onReferenceClick={markdownClick} references={slot.references}>
+        <Markdown
+          documentPath={slot.path === "" ? undefined : slot.path}
+          onReferenceClick={markdownClick}
+          references={slot.references}
+          workspaceMedia={workspaceMedia}
+        >
           {content}
         </Markdown>
       </div>

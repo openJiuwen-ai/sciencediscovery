@@ -36,16 +36,20 @@ on:
     inputs:
       profile:
         type: choice
-        options: [pr, merge, daily, release]
+        options: [pr, merge, release]
         default: pr
       backend:
+        description: "Agent test backend. Distribution packages default to Hyperbot."
         type: choice
-        options: [jiuwenswarm, legacy]
-        default: jiuwenswarm
+        options: [hyperbot, jiuwenswarm, legacy]
+        default: hyperbot
+      e2e-model:
+        description: "Optional generator model for this Real E2E run"
+        type: string
       max-parallel:
-        description: "Real E2E workers for this manual run (allowed: 1, 2, 4)"
+        description: "Real E2E workers for this manual run (allowed: 1, 2, 4, 8)"
         type: choice
-        options: ['1', '2', '4']
+        options: ['1', '2', '4', '8']
         default: '2'
   workflow_call:
     inputs:
@@ -68,15 +72,32 @@ on:
         type: string
         default: pr
       package-platform:
-        description: "Package targets: linux-windows, macos or all"
+        description: "Package targets: linux-windows, macos, macos-signed (Developer ID sign + notarize, needs repo secrets) or all (includes macos-signed)"
         type: string
         default: linux-windows
-      backend:
-        description: "Independent E2E backend; legacy selects the native loop"
+      macos-signed:
+        description: >-
+          Sign, notarize and staple the macOS desktop installer (needs the
+          SD_MAC_* repo secrets and adds ~35-45 min). Off by default: the
+          ad-hoc DMG needs no credentials. Only a profile that builds a desktop
+          installer can act on it (daily, release), so a pull_request or
+          merge_group run ignores it. The package profile keeps selecting the
+          signed chain through package-platform instead.
+        type: boolean
+        default: false
+      package-backend:
+        description: "Agent backend for distribution packages: jiuwenswarm or hyperbot"
         type: string
         default: ""
+      backend:
+        description: "E2E backend: jiuwenswarm, legacy (native), or hyperbot (requires prepared deployment)"
+        type: string
+        default: ""
+      e2e-model:
+        description: "Optional generator model for this Real E2E run"
+        type: string
       max-parallel:
-        description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4)"
+        description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4, 8)"
         type: number
         default: 2
 
@@ -84,7 +105,7 @@ on:
 # same branch. The release profile has its own group per event so manual L5
 # runs stay separate from other CI profiles and tag-triggered release gates.
 concurrency:
-  group: ci-${{ inputs.profile == 'release' && format('release-{0}-', github.event_name) || '' }}${{ github.workflow }}-${{ github.ref }}${{ inputs.profile == 'package' && format('-package-{0}', inputs['package-platform'] || 'linux-windows') || '' }}
+  group: ci-${{ inputs.profile == 'release' && format('release-{0}-', github.event_name) || '' }}${{ github.workflow }}-${{ github.ref }}${{ inputs.profile == 'package' && format('-package-{0}-{1}', inputs['package-platform'] || 'linux-windows', inputs['package-backend']) || '' }}
   cancel-in-progress: ${{ inputs.profile != 'release' }}
 
 permissions:
@@ -98,24 +119,38 @@ jobs:
   # Routing must survive a failing L1 check so L4/L5 can still collect real evidence.
   policy:
     name: Select CI policy
-    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
-    timeout-minutes: 5
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) && github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login && github.actor == github.event.pull_request.user.login && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'pr' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'merge' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || '"ubuntu-latest"') }}
+    # A cold self-hosted runner must download and cache the pinned Node runtime
+    # before policy can run; allow time for the release asset on either architecture.
+    timeout-minutes: 15
     outputs:
       profile: ${{ steps.policy.outputs.profile }}
       backend: ${{ steps.policy.outputs.backend }}
       mocked: ${{ steps.policy.outputs.mocked }}
       web_ui_st_specs: ${{ steps.policy.outputs.web_ui_st_specs }}
       desktop_specs: ${{ steps.policy.outputs.desktop_specs }}
+      desktop_ui_st: ${{ steps.policy.outputs.desktop_ui_st }}
+      desktop_system: ${{ steps.policy.outputs.desktop_system }}
+      st_paths: ${{ steps.policy.outputs.st_paths }}
+      st_suites: ${{ steps.policy.outputs.st_suites }}
       real: ${{ steps.policy.outputs.real }}
       test_layers: ${{ steps.policy.outputs.test_layers }}
       binary: ${{ steps.policy.outputs.binary }}
       distribution: ${{ steps.policy.outputs.distribution }}
+      docker: ${{ steps.policy.outputs.docker }}
       windows_desktop: ${{ steps.policy.outputs.windows_desktop }}
       macos_desktop: ${{ steps.policy.outputs.macos_desktop }}
       package_platform: ${{ steps.policy.outputs.package_platform }}
+      macos_signed: ${{ steps.policy.outputs.macos_signed }}
       docs_only: ${{ steps.policy.outputs.docs_only }}
       self_hosted_merge_queue: ${{ steps.policy.outputs.self_hosted_merge_queue }}
+      self_hosted_pr: ${{ steps.policy.outputs.self_hosted_pr }}
+      # Either of the two above: the job runs on a self-hosted runner and uses
+      # its local /ci-cache instead of the remote GitHub Actions caches.
+      self_hosted: ${{ steps.policy.outputs.self_hosted }}
       ut_runner: ${{ steps.policy.outputs.ut_runner }}
+      light_runner: ${{ steps.policy.outputs.light_runner }}
+      target_arch: ${{ steps.policy.outputs.target_arch }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -127,8 +162,11 @@ jobs:
         env:
           CI_REQUESTED_PROFILE: ${{ inputs.profile || 'pr' }}
           CI_REQUESTED_PACKAGE_PLATFORM: ${{ inputs['package-platform'] }}
-          CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'jiuwenswarm' }}
+          CI_REQUESTED_MACOS_SIGN: ${{ inputs['macos-signed'] }}
+          CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'hyperbot' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
+          CI_SELF_HOSTED_MANUAL: ${{ vars.CI_SELF_HOSTED_MANUAL }}
+          CI_RUNNER_ARCH: ${{ runner.arch }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
           CI_DIFF_ENABLED: ${{ !contains(toJSON(inputs), '"profile"') }}
@@ -137,7 +175,7 @@ jobs:
   l1:
     name: L1 (static checks)
     needs: policy
-    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -147,12 +185,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
       - name: Run the frozen L1 slice
         if: ${{ needs.policy.outputs.docs_only != 'true' }}
         env:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
-        run: pnpm ci:l1
+          CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
+        run: pnpm ci:l1 -- --target-arch "$CI_TARGET_ARCH"
       - name: Enforce changed-path test evidence
         if: ${{ needs.policy.outputs.docs_only != 'true' }}
         env:
@@ -180,12 +219,19 @@ jobs:
           path: .ci-results
           include-hidden-files: true
           if-no-files-found: warn
+      - name: Upload vendored Hyperbot component SBOM
+        if: ${{ needs.policy.outputs.docs_only != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-vendor-sbom
+          path: vendor/hyperbot/hyperbot.cdx.json
+          if-no-files-found: error
 
   e2e-plan:
     name: Freeze mocked E2E matrix
     needs: [policy, l1]
     if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
@@ -194,18 +240,22 @@ jobs:
       CI_PROFILE: ${{ needs.policy.outputs.profile }}
       CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
       CI_SELF_HOSTED_MERGE_QUEUE: ${{ needs.policy.outputs.self_hosted_merge_queue }}
+      CI_SELF_HOSTED_PR: ${{ needs.policy.outputs.self_hosted_pr }}
+      CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
-      - run: node test/support/tagged/shared.mjs list --profile "$CI_PROFILE" --slice e2e --output .ci-mocked-plan
+      - run: node test/support/tagged/shared.mjs list --profile "$CI_PROFILE" --slice e2e --target-arch "$CI_TARGET_ARCH" --output .ci-mocked-plan
       - id: matrix
+        env:
+          CI_RUNNER_ARCH: ${{ runner.arch }}
         run: node .ci/mocked-matrix.mjs .ci-mocked-plan/plan.json
       - uses: actions/upload-artifact@v4
         if: always()
@@ -238,6 +288,7 @@ jobs:
     with:
       profile: ${{ needs.policy.outputs.profile }}
       backend: ${{ needs.policy.outputs.backend }}
+      e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 2)) }}
 
   real-scheduled:
@@ -251,7 +302,42 @@ jobs:
     with:
       profile: ${{ needs.policy.outputs.profile }}
       backend: ${{ needs.policy.outputs.backend }}
+      e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 2)) }}
+
+  st-real:
+    name: Real model ST
+    needs: [policy, l1]
+    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && github.event_name != 'pull_request' && (needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'release') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: nightly-research
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - name: Run the real-model agent loop and workspace tool
+        env:
+          CI_ALLOW_REAL: "1"
+          CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
+          CI_RUNTIME_DIR: ${{ runner.temp }}/real-st
+          SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
+          SCIENCE_AGENT_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
+          SCIENCE_AGENT_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
+          SCIENCE_AGENT_LLM_API_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
+        run: pnpm ci:st:real
+      - name: Upload real-model ST evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: st-real-results
+          path: .ci-results/st-real
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
 
   ut:
     needs: [policy, l1]
@@ -259,6 +345,8 @@ jobs:
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 60
+    env:
+      CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
     steps:
       - uses: actions/checkout@v4
 
@@ -267,11 +355,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
+          enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
 
       # ut-runner executes real bubblewrap. Ubuntu 24.04 runners ship an
       # AppArmor policy that denies unprivileged user namespaces, which the
@@ -294,7 +382,7 @@ jobs:
       # missing (about 1.5 GB with its virtualenv), starts one instance and one
       # adapter for those tests, and stops them afterwards.
       - name: Cache the JiuwenSwarm install
-        if: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
+        if: ${{ needs.policy.outputs.self_hosted != 'true' }}
         uses: actions/cache@v4
         with:
           path: |
@@ -303,7 +391,7 @@ jobs:
           key: jiuwenswarm-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
 
       - name: Use local JiuwenSwarm cache
-        if: ${{ needs.policy.outputs.self_hosted_merge_queue == 'true' }}
+        if: ${{ needs.policy.outputs.self_hosted == 'true' }}
         env:
           CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
         run: bash .ci/use-local-swarm-cache.sh
@@ -318,7 +406,7 @@ jobs:
         env:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-runtime
-        run: pnpm ci:ut -- --profile ${{ needs.policy.outputs.profile }} ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
+        run: pnpm ci:ut -- --profile ${{ needs.policy.outputs.profile }} --target-arch "${{ needs.policy.outputs.target_arch }}" ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
 
       - name: Verify release plan stability
         if: ${{ success() && needs.policy.outputs.profile == 'release' }}
@@ -336,12 +424,12 @@ jobs:
         if: ${{ always() && needs.policy.outputs.profile != 'pr' }}
         run: node .ci/run-combination-journeys.mjs
       - name: Verify production Runner restart and resume
-        if: ${{ success() && needs.policy.outputs.profile == 'daily' }}
+        if: ${{ success() && needs.policy.outputs.profile != 'pr' }}
         env:
           E2E_REPORT_DIR: ${{ github.workspace }}/.ci-results/runner-restart
         run: node test/recovery-runner-journey.mjs
       - name: Verify remote sandbox approval and artifact provenance
-        if: ${{ success() && needs.policy.outputs.profile == 'daily' }}
+        if: ${{ success() && needs.policy.outputs.profile != 'pr' }}
         env:
           E2E_REPORT_DIR: ${{ github.workspace }}/.ci-results/runner-remote-artifact
         run: node test/api/runner-location-journey.mjs --governed-only
@@ -400,7 +488,7 @@ jobs:
     # nothing to report. Version tag pushes opt out of coverage.
     needs: [policy, ut, st]
     if: ${{ !cancelled() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && !inputs['skip-coverage'] }}
-    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -477,9 +565,13 @@ jobs:
     needs: [policy, l1]
     name: ST
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    # Same pool as UT: self-hosted only for opted-in merge_group runs.
+    # Same selected architecture as UT for opted-in self-hosted runs.
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
-    timeout-minutes: 30
+    # Swarm-required STs each hold one JiuwenSwarm instance of their own, so
+    # they run concurrently; scheduled and manual full plans run the full suite.
+    timeout-minutes: 90
+    env:
+      CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
     steps:
       - uses: actions/checkout@v4
 
@@ -488,11 +580,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
+          enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
 
       - name: Provision sandbox for the installed Evolve task journey
         run: |
@@ -521,7 +613,7 @@ jobs:
       # Self-hosted runners keep the verified archive in their persistent local
       # cache instead (BINARY_CACHE_DIR below), so no cross-region transfer.
       - name: Cache the pinned CPython archive
-        if: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
+        if: ${{ needs.policy.outputs.self_hosted != 'true' }}
         uses: actions/cache@v4
         with:
           # Same path as BINARY_CACHE_DIR on Run ST.
@@ -537,18 +629,20 @@ jobs:
       # the loop executes, exactly as it does for UT.
       - name: Run ST
         env:
+          CI_ST_WORKERS: ${{ needs.policy.outputs.self_hosted == 'true' && '6' || '2' }}
+          CI_ST_PATHS: ${{ needs.policy.outputs.st_paths }}
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-runtime
           # Where the cache step above restores the verified archive, and where
           # fetch-runtime.mjs looks for it before touching the network. Self-hosted
           # runners use their persistent /ci-cache volume instead.
-          BINARY_CACHE_DIR: ${{ needs.policy.outputs.self_hosted_merge_queue == 'true' && '/ci-cache/binary-cache' || format('{0}/binary-cache', runner.temp) }}
+          BINARY_CACHE_DIR: ${{ needs.policy.outputs.self_hosted == 'true' && '/ci-cache/binary-cache' || format('{0}/binary-cache', runner.temp) }}
           # A cache miss must not sit on a trickle: 128 KB/s is the floor at
           # which the pinned 34 MB archive finishes inside this job's budget,
           # and a slower read now fails in seconds with one readable line
           # instead of being killed by the journey's own 300 s cap (#1026).
           BINARY_DOWNLOAD_MIN_BYTES_PER_SECOND: "131072"
-        run: pnpm ci:st -- --profile ${{ needs.policy.outputs.profile }} ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
+        run: pnpm ci:st -- --profile ${{ needs.policy.outputs.profile }} --target-arch "${{ needs.policy.outputs.target_arch }}" ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
 
       - name: Report the shared plan
         if: always()
@@ -596,6 +690,9 @@ jobs:
       CI_WEB_UI_ST_SPECS: ${{ needs.policy.outputs.web_ui_st_specs }}
       CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
       CI_E2E_LOCAL_CONCURRENCY: ${{ matrix.local_concurrency }}
+      CI_TARGET_ARCH: ${{ matrix.target_arch }}
+      SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime-e2e/hyperbot-home
+      SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime-e2e/hyperbot-home/.venv/bin/python
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -605,12 +702,15 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          # Hyperbot's headless build requires Node 24.
+          node-version: ${{ needs.policy.outputs.backend == 'hyperbot' && '24.22.3' || '22.19.0' }}
           cache: ${{ !matrix.self_hosted && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: ${{ !matrix.self_hosted }}
+          python-version: "3.12"
+
 
       # Mocked journeys start the product stack, whose Runner executes
       # bubblewrap, and Chromium's own sandbox needs the same capability.
@@ -638,9 +738,10 @@ jobs:
       # Agent turns run on JiuwenSwarm (Python 3.12, about 1.5 GB with its
       # virtualenv), which run-e2e.sh installs when missing. Keyed on the script
       # and compatibility patches, so a new pin or patch set installs afresh; uv's managed
-      # Python is kept too, since the virtualenv points into it.
+      # Python is kept too, since the virtualenv points into it. Skipped on the
+      # Hyperbot path — that backend does not start JiuwenSwarm.
       - name: Cache the JiuwenSwarm install
-        if: ${{ !matrix.self_hosted }}
+        if: ${{ !matrix.self_hosted && needs.policy.outputs.backend != 'hyperbot' }}
         uses: actions/cache@v4
         with:
           path: |
@@ -649,10 +750,27 @@ jobs:
           key: jiuwenswarm-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
 
       - name: Use local JiuwenSwarm cache
-        if: ${{ matrix.self_hosted }}
+        if: ${{ matrix.self_hosted && needs.policy.outputs.backend != 'hyperbot' }}
         env:
           CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
         run: bash .ci/use-local-swarm-cache.sh
+
+      - name: Resolve the official Hyperbot pin
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
+        id: hyperbot-pin
+        run: echo "revision=$(node .ci/hyperbot-revision.mjs)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out pinned Hyperbot backend
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ThinkFlowLab/hyperbot
+          ref: ${{ steps.hyperbot-pin.outputs.revision }}
+          path: hyperbot
+
+      - name: Build Hyperbot Worker and server
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
+        run: bash .ci/provision-hyperbot-e2e.sh
 
       # The `category:e2e` slice. The layer still drives run-e2e.sh, which owns
       # the whole lifecycle: it generates an ephemeral token, starts and stops
@@ -667,7 +785,15 @@ jobs:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-e2e
           E2E_COMMIT_SHA: ${{ github.sha }}
-        run: pnpm ci:e2e -- --profile ${{ needs.policy.outputs.profile }} --shard ${{ matrix.shard }}
+        run: pnpm ci:e2e -- --profile ${{ needs.policy.outputs.profile }} --target-arch "$CI_TARGET_ARCH" --shard ${{ matrix.shard }}
+
+      - name: Hyperbot direct execution and recovery
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' && matrix.shard == 'governed' }}
+        run: |
+          set -o pipefail
+          mkdir -p .ci-results
+          node test/api/direct-execution-journey.mjs --hyperbot --hyperbot-recovery --local-only 2>&1 \
+            | tee .ci-results/hyperbot-direct-execution.log
 
       # Playwright exits 0 on skips and produces no results.json at all when
       # the stack never came up, so neither its exit code nor its report can be
@@ -710,11 +836,102 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  st-legacy:
+    name: ${{ matrix.name }}
+    needs: [policy, l1]
+    if: ${{ success() && needs.policy.outputs.st_suites != '[]' && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
+    timeout-minutes: 45
+    env:
+      CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.policy.outputs.st_suites) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
+      - uses: astral-sh/setup-uv@v6
+        if: matrix.suite == 'api-reviewer'
+        with:
+          enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
+      - name: Use local JiuwenSwarm cache
+        if: ${{ needs.policy.outputs.self_hosted == 'true' && matrix.suite == 'api-reviewer' }}
+        env:
+          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+        run: bash .ci/use-local-swarm-cache.sh
+      - run: pnpm install --frozen-lockfile
+      - name: Provision Bubblewrap for the Runner suite
+        if: matrix.suite == 'agent-runner'
+        run: |
+          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          bwrap --ro-bind / / --dev /dev true
+      - name: Build Linux workspace dependencies
+        if: matrix.suite != 'data-ci'
+        run: pnpm build
+      - name: Run the ST suite
+        env:
+          ST_SUITE: ${{ matrix.suite }}
+          CI_ST_CASE_IDS: ${{ matrix.ids }}
+          ST_RESULTS: ${{ github.workspace }}/.ci-results/st-legacy
+        run: |
+          mkdir -p "$ST_RESULTS"
+          export ST_RESULT_FILE="$ST_RESULTS/report.json"
+          case "$ST_SUITE" in
+            api-reviewer) node test/api/run_st_api_reviewer.mjs --report-dir "$ST_RESULTS" ;;
+            agent-runner) node --import tsx --test services/runner/test/agent-runner-st.legacy.ts ;;
+            research-mcp) node --import tsx --test .ci/st-research-mcp.legacy.mjs ;;
+            data-ci) node --import tsx --test .ci/st-data-ci.legacy.mjs ;;
+            *) echo "Unknown ST suite: $ST_SUITE" >&2; exit 1 ;;
+          esac | tee "$ST_RESULTS/run.log"
+      - name: Verify the suite results
+        env:
+          ST_SUITE: ${{ matrix.suite }}
+          CI_ST_CASE_IDS: ${{ matrix.ids }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { filterStIds } from './.ci/st-selection.mjs';
+          const assignments = JSON.parse(readFileSync('test/st-case-registry/st-branch-map.json', 'utf8'));
+          const report = JSON.parse(readFileSync('.ci-results/st-legacy/report.json', 'utf8'));
+          const expected = filterStIds(Object.keys(assignments).filter(id => assignments[id] === process.env.ST_SUITE)).sort();
+          assert.ok(expected.length > 0, 'the suite must have registered identities');
+          assert.deepEqual(report.results.map(row => row.id).sort(), expected);
+          const fixtureOnly = report.results.filter(row => process.env.ST_SUITE === 'data-ci'
+            && row.status === 'NOT_IMPLEMENTED' && row.evidence === 'fixture-only');
+          const failed = report.results.filter(row => row.status !== 'PASS' && !fixtureOnly.includes(row));
+          assert.deepEqual(failed.map(({ id, status }) => ({ id, status })), []);
+          console.log(`${process.env.ST_SUITE}: ${expected.length - fixtureOnly.length} case IDs with passing drivers; ${fixtureOnly.length} fixture-only IDs without product evidence`);
+          NODE
+      - name: Upload ST evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: st-${{ matrix.suite }}-results
+          path: |
+            .ci-results/st-legacy/run.log
+            .ci-results/st-legacy/report.json
+            .ci-results/st-legacy/report.md
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+
   desktop-mocked:
     name: Desktop UI-ST and mocked E2E
     needs: [policy, l1]
-    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.desktop_specs != 'none' }}
-    # Same pool as UT: self-hosted only for opted-in merge_group runs.
+    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
+    # Same pool as UT: self-hosted only for opted-in merge_group runs and
+    # trusted pull requests (see pullRequestTrust in .ci/tier-policy.mjs).
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 60
     env:
@@ -725,7 +942,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
@@ -734,7 +951,7 @@ jobs:
         run: pnpm --filter "@sciencediscovery/desktop^..." build
       - name: Install Chromium
         env:
-          SELF_HOSTED: ${{ needs.policy.outputs.self_hosted_merge_queue }}
+          SELF_HOSTED: ${{ needs.policy.outputs.self_hosted }}
         run: |
           # Self-hosted runner images already carry Chromium's system libraries
           # and grant no sudo; they only need the pinned browser, which their
@@ -745,11 +962,12 @@ jobs:
             .e2e/node_modules/.bin/playwright install --with-deps chromium
           fi
       - name: Run deterministic UI-ST
-        if: ${{ needs.policy.outputs.profile != 'pr' }}
+        if: ${{ needs.policy.outputs.desktop_ui_st == 'true' }}
         env:
           CI: "1"
         run: node .ci/run-desktop-e2e.mjs ui-st
       - name: Run selected Desktop mocked specs
+        if: ${{ needs.policy.outputs.desktop_specs != 'none' }}
         env:
           CI: "1"
           CI_DESKTOP_SPECS: ${{ needs.policy.outputs.desktop_specs }}
@@ -765,6 +983,78 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14
+  desktop-system:
+    name: Desktop System Chromium ST (${{ matrix.slice }})
+    needs: [policy, l1]
+    if: ${{ success() && needs.policy.outputs.desktop_system != '[]' && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.policy.outputs.desktop_system) }}
+    env:
+      CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
+      CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
+      - name: Use local JiuwenSwarm cache
+        if: ${{ needs.policy.outputs.self_hosted == 'true' }}
+        env:
+          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+        run: bash .ci/use-local-swarm-cache.sh
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node test/sync-e2e.mjs --write
+      - run: npm ci --prefix .e2e
+      - run: ln -s ../../../.e2e/node_modules apps/desktop/e2e/node_modules
+      - name: Provision the Desktop Evolve runtime
+        if: matrix.slice == 'main'
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/services/evolve/.venv
+        run: uv sync --project services/evolve --locked --extra candidates
+      - name: Provision Desktop browser and Runner fixtures
+        run: |
+          if [[ "${{ needs.policy.outputs.self_hosted }}" != 'true' ]]; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap xvfb xauth openbox
+          fi
+          for dependency in bwrap xvfb-run xauth openbox; do
+            command -v "$dependency" >/dev/null || { echo "Missing Desktop fixture dependency: $dependency" >&2; exit 1; }
+          done
+          if ! bwrap --ro-bind / / --dev /dev true; then
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+            bwrap --ro-bind / / --dev /dev true
+          fi
+          .e2e/node_modules/.bin/playwright install ${{ needs.policy.outputs.self_hosted != 'true' && '--with-deps' || '' }} chromium
+          node scripts/fetch-managed-micromamba.mjs --arch ${{ needs.policy.outputs.target_arch == 'arm64' && 'arm64' || 'x64' }} --output "$RUNNER_TEMP/st-micromamba"
+      - name: Run Desktop System Chromium ST
+        env:
+          ROUND2_MICROMAMBA: ${{ runner.temp }}/st-micromamba
+          CI_DESKTOP_SYSTEM_SLICE: ${{ matrix.slice }}
+          CI_DESKTOP_SYSTEM_CONCURRENCY: ${{ matrix.slice == 'main' && needs.policy.outputs.self_hosted == 'true' && '4' || '1' }}
+          CI_RUNTIME_DIR: ${{ runner.temp }}/desktop-system
+          CI_DESKTOP_SPECS: ${{ matrix.specs }}
+        run: node .ci/run-desktop-e2e.mjs round2-system
+      - name: Upload Desktop System Chromium evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-system-results-${{ matrix.slice }}
+          path: .ci-results
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+
   # The single-file release binaries, each built on its own architecture.
   #
   # The script can cross build, but the four-entry smoke gate can only boot an
@@ -778,12 +1068,18 @@ jobs:
     name: Binary release (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    permissions:
+      # T3.2 two-strike: gh run list/download of THIS workflow's previous
+      # perf-metrics artifact (the trend chain carrier). Read-only.
+      actions: read
+      contents: read
     env:
       # Vite inlines import.meta.env at build time; without it the bundled UI
       # resolves the accounts base URL to an empty string and sign-in calls the
       # local API instead of the account service. Scoped to this job so test
       # jobs never inherit a production endpoint.
       VITE_ACCOUNTS_API: https://sciencediscovery.openjiuwen.com/accounts
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
     strategy:
       # One architecture failing must not cancel the other: which of the two
       # broke is the first thing worth knowing.
@@ -829,12 +1125,30 @@ jobs:
       - name: Build the native Linux binary
         env:
           RELEASE_VERSION: ${{ inputs.release-version }}
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
         run: |
-          arguments=(--arch "${{ matrix.arch }}" --output dist/binary-release)
+          arguments=(--backend "$SD_PACKAGE_BACKEND" --arch "${{ matrix.arch }}" --output dist/binary-release)
           if [[ -n "${RELEASE_VERSION}" ]]; then
             arguments+=(--version "${RELEASE_VERSION}")
           fi
+          if [[ "$SD_PACKAGE_BACKEND" == hyperbot ]]; then
+            arguments+=(--keep-payload)
+          fi
           bash scripts/package-binary-release.sh "${arguments[@]}"
+          if [[ "$SD_PACKAGE_BACKEND" == hyperbot ]]; then
+            payload="dist/binary-release/.payload-${{ matrix.arch }}"
+            cp "$payload/hyperbot/dependencies.json" "$RUNNER_TEMP/hyperbot-dependencies.json"
+            rm -rf -- "$payload"
+          fi
+
+      - name: Upload the Linux Hyperbot runtime inventory
+        if: ${{ (inputs['package-backend'] || 'hyperbot') == 'hyperbot' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-runtime-inventory-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/hyperbot-dependencies.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Report the artifacts
         if: always()
@@ -852,10 +1166,307 @@ jobs:
         if: ${{ always() && (needs.policy.outputs.profile != 'package' || success()) }}
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ needs.policy.outputs.profile == 'package' && format('package-linux-{0}-{1}', matrix.arch, github.sha) || format('binary-release-{0}', matrix.arch) }}
+          name: ${{ needs.policy.outputs.profile == 'package' && format('package-linux-{0}-{1}-{2}', inputs['package-backend'], matrix.arch, github.sha) || format('binary-release-{0}', matrix.arch) }}
           path: dist/binary-release
           if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
           retention-days: 7
+
+      # The artifact above also holds VERSION and SHA256SUMS. This second copy
+      # is the binary alone, uploaded without zipping, so the Artifacts list
+      # names the binary itself and the download needs no unpacking. archive:
+      # false takes one file only and uses its name as the artifact name; the
+      # name carries the version, or the commit when no version was given, so
+      # it cannot be spelled out here. Same condition as the step above.
+      - name: Upload the binary as a single file
+        if: ${{ always() && (needs.policy.outputs.profile != 'package' || success()) }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }}
+          archive: false
+          if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
+          retention-days: 7
+
+      # Linux ships one executable rather than an Electron desktop installer,
+      # so there is no installer package to weigh and no install wizard to
+      # time. What the user actually experiences is the download size, the
+      # explicit unpack, and whether Ctrl-C leaves anything behind — this
+      # collector measures those three and files them in the D3 shape the
+      # trend chain and the report already ingest.
+      - name: Linux binary metrics collection (D4/D5/D7, ${{ matrix.arch }})
+        env:
+          SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          set -euo pipefail
+          BINARY="$(ls dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }} | head -1)"
+          node application/scripts/perf-linux-binary-metrics.mjs --binary "$BINARY"
+
+      # ⑤ first chat: drive ONE real conversation through the packaged binary
+      # and judge the api domain's eight segments plus the end-to-end window.
+      #
+      # DAILY AND PACKAGE, PROPOSED on PR #2475 — the package half is a new
+      # tier call awaiting a maintainer's sign-off. The three D1 metrics above
+      # are second-scale file operations; this step launches the whole stack
+      # (payload unpack, gateway provisioning, a real agent run) and is the one
+      # part of the job measured in minutes. A PR that only touches application
+      # code should not pay for it before the numbers have ever been seen on
+      # real runners — the first daily runs are also what make the budgets
+      # honest, and a gate that fails on an uncalibrated budget teaches people
+      # to ignore it.
+      #
+      # `package` is in this condition because a packaging run is the tier
+      # that produces the artifact people actually download, and its
+      # perf-metrics are the ones a release reads. With `package` excluded, a
+      # package run shipped Linux binaries whose ⑤ window was never measured
+      # on that run at all: on run 48940230413 both Linux arches skipped this
+      # step, so the artifacts carried perf-1/2/6 and no perf-5, while macOS
+      # in the same run did carry perf-5-first-chat-mac.json — macOS runs its
+      # smoke inside build-mac-from-scratch.sh, which is not profile-gated.
+      # The trend chain's final gates line read `1-installer-size,
+      # 2-install-duration, 6-uninstall-residue` with no 5-first-chat.
+      #
+      # Widening to `package` is a NEW tier call, not an implementation of
+      # #2377's daily-only one, and it is not this PR's to make: the
+      # `needs-human` label on #2475 is that call still being open. What
+      # whoever takes it has to weigh is the cost, named here so the comment
+      # does not read as a fait accompli: a first chat that never terminates
+      # reds `binary`, which skips windows-desktop (needs [policy, l1, binary])
+      # and fails the gate job reported as `package-gate`, so that dispatch
+      # builds no Windows installer and publishes nothing. The Linux binaries
+      # survive — both upload steps run ahead of this one — and a re-dispatch
+      # recovers the rest. Against that: only a manual `package` dispatch pays
+      # it (profile is forced to `pr` for pull_request and `merge` for
+      # merge_group), --hang-only ignores the regression band so this cannot
+      # red on an uncalibrated budget, and without it a package run could be
+      # green AND carry no first-chat record, with nothing to notice.
+      #
+      # This widens WHICH TIERS RUN the step, not WHAT the step judges. The
+      # arguments, the budgets and the verdict logic are untouched.
+      #
+      # The `release` profile is deliberately NOT in this condition. It is a
+      # separate tier from `daily` and `package` (tier-policy.mjs lists them
+      # separately); it was excluded from #2377's daily-only scope and is not
+      # part of the `package` proposal either, so widening here would ship an
+      # unagreed gate into the release path. Release wants this at least as
+      # much as they do, so it is a question to settle once real daily and
+      # package numbers exist — not a silent default.
+      #
+      # --hang-only: this runner has no baseline measured on ITS hardware, so
+      # only the absolute hang layer is judged here. Say what that means for
+      # the regression layer rather than crediting it to the chain: with
+      # --hang-only, judgeComponent rewrites every non-hang row to `ok`
+      # (lib/perf-verdict.mjs), and the chain only strikes on `regression`,
+      # so a ⑤ regression is reported `ok` and never escalated. On Linux the
+      # ⑤ regression band is NOT enforced — only the 180s hang line is.
+      # Closing that needs baselines measured on the CI machine itself
+      # (README-perf-budget.md's build-machine rule), which is its own change
+      # and not a silent default.
+      #
+      # The step name leads with the platform, for the same reason the two
+      # Linux steps above do: the Windows D7 ordering guard locates its own
+      # chain step with a prefix indexOf over this whole file, so a Linux step
+      # sharing a name prefix would be read in its place.
+      - name: Linux first-chat smoke + api gate (D2, ${{ matrix.arch }})
+        if: ${{ needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'package' }}
+        env:
+          SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          set -euo pipefail
+          BINARY="$(ls dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }} | head -1)"
+          bash application/scripts/perf-smoke-linux.sh "$BINARY" --hang-only
+
+      # T3.2 two-strike escalation (L-C3 noise rule): a single run over a
+      # regression line only warns; the SECOND consecutive run over the same
+      # line fails. The chain state is the previous run's perf-metrics
+      # artifact — downloaded here, compared, re-chained into this run's
+      # artifact below. A missing previous artifact (first run on the branch)
+      # or an unmeasured run just starts a fresh chain.
+      # PR events: runs match by the PR's head branch (GITHUB_HEAD_REF);
+      # branch pushes match GITHUB_REF_NAME.
+      #
+      # The step name leads with the platform on purpose: the Windows and
+      # macOS jobs name their chain step "Two-strike escalation + trend chain",
+      # and the Windows D7 ordering guard locates its own step with a prefix
+      # indexOf over this whole file. A Linux step that merely appended a
+      # suffix would still be the first prefix match, so the guard would read
+      # a step from another job.
+      - name: Linux two-strike escalation + trend chain (${{ matrix.arch }})
+        if: always() # chain the trend even when a gate red-ed this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+          SD_PERF_RUN_ID: ${{ github.run_id }}
+          SD_PERF_SHA: ${{ github.sha }}
+          SD_PERF_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$SD_PERF_JSON_DIR" ]; then
+            echo "perf-metrics dir missing — collector never ran (build failed upstream?); no trend to chain"
+            exit 0
+          fi
+          BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          PREV_DIR=""
+          # Find the previous run that ACTUALLY carries a perf-metrics
+          # artifact for this architecture. Four traps handled here:
+          #  (1) the binary job runs under every profile including pr, so a
+          #      run with no artifact (docs-only, draft, skipped) must be
+          #      walked past, not treated as "fresh chain".
+          #  (2) package.yml reaches this same ci.yml through `uses:` and
+          #      uploads the SAME perf-metrics-linux-* artifact name, so a
+          #      Package run on this branch would be picked up as "the previous
+          #      run" and its chain read as this chain's history. package.yml is
+          #      simply not one of the workflow files queried below.
+          #  (3) matching by branch name alone lets two forks sharing a
+          #      head-branch name share one chain — and a fork branch called
+          #      `main` would match the base repo's own main runs. Filtered on
+          #      head_repository, compared against THIS run's own head repo
+          #      (not GITHUB_REPOSITORY): a fork PR's run lives in the base
+          #      repository while its head is the fork, so comparing against
+          #      the base name would drop every fork PR's chain.
+          #  (4) the candidates come from per-WORKFLOW run lists, one query per
+          #      workflow file that can RUN this job. ci.yml is reached by
+          #      package.yml, nightly.yml and release.yml through `uses:`, and a
+          #      reusable workflow's run is recorded under the CALLER — so
+          #      ci.yml's own list answers to CI, nightly.yml's to Nightly and
+          #      release.yml's to Release. Two earlier shapes were wrong:
+          #        - one global list filtered by name: the name filter runs
+          #          AFTER the page is cut, so unrelated workflows on the same
+          #          branch (Issue Source runs on every issue event — 24 of the
+          #          30 most recent `main` runs) fill a 30-run page and push
+          #          the Nightly run off it. The chain then restarts silently
+          #          and the series a future regression band needs never
+          #          accumulates.
+          #        - allowlisting "CI" only: ci.yml has no `push` trigger, so on
+          #          `main` no CI-named run can exist at all.
+          #      Querying each workflow file removes the flood at its source
+          #      instead of filtering after the fact — an Issue Source run
+          #      cannot appear in any of the three lists, so it cannot consume a
+          #      slot. The remaining bound is 100 runs PER WORKFLOW (Nightly is
+          #      a few per day), not 100 runs shared with every other workflow
+          #      on the branch.
+          #      Adding a new caller of ci.yml means adding its workflow file
+          #      here; a run reached through a caller that is not listed simply
+          #      does not chain.
+          #      The artifact probe below still walks past any listed run that
+          #      carries no such artifact (docs-only, draft, skipped).
+          # The architecture is part of the pattern: the two binaries are
+          # different machines and must not read each other's chain.
+          PREV_RUN_ID=""
+          if command -v gh >/dev/null 2>&1; then
+            # The REST list, not `gh run list`: it is the only one of the two
+            # that returns head_repository with the run list.
+            #
+            # `-f` under `-X GET` URL-encodes the branch. Interpolating it into
+            # the query string does not, and a branch name containing `#` or
+            # `%` then breaks the request outright.
+            #
+            # An unreadable head repository is a hard stop, not a fallback.
+            # Continuing without it would drop the fork guard and silently
+            # restore the behaviour this block exists to remove — a chain that
+            # reads another fork's history while reporting a clean verdict.
+            if ! HEAD_REPO="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+              --jq '.head_repository.full_name // ""' 2>/dev/null)" || [ -z "$HEAD_REPO" ]; then
+              echo "could not read this run's head repository — the trend chain cannot be scoped to this fork" >&2
+              exit 1
+            fi
+            # "<epoch> <id>" per candidate, merged across the three lists and
+            # sorted newest first. Merging by creation time is what makes the
+            # per-workflow queries equivalent to one ordered history: a Release
+            # run and a Nightly run on the same branch must be ranked against
+            # each other, not visited workflow by workflow.
+            #
+            # A list that cannot be read is a hard stop for the same reason the
+            # head-repository read is: dropping it would silently truncate the
+            # chain to the workflows that did answer, and a build could report a
+            # fresh chain while a usable previous run sits in the one that
+            # failed. An EMPTY list is not a failure — a branch with no Release
+            # runs yet answers with total_count 0.
+            CANDIDATES=""
+            for WORKFLOW in ci.yml nightly.yml release.yml; do
+              LIST="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/runs" \
+                -f branch="${BRANCH}" -f status=completed -f per_page=100 \
+                --jq "[.workflow_runs[]
+                       | select(.id != ${GITHUB_RUN_ID})
+                       | select(.head_repository.full_name == \"${HEAD_REPO}\")
+                       | \"\(.created_at) \(.id)\"] | .[]" 2>/dev/null)" || {
+                echo "could not list completed ${WORKFLOW} runs for ${BRANCH} — the trend chain would be truncated" >&2
+                exit 1
+              }
+              CANDIDATES="${CANDIDATES}${LIST}"$'\n'
+            done
+            for RID in $(printf '%s' "$CANDIDATES" | LC_ALL=C sort -r | awk '{print $2}'); do
+              # Same rule as the two reads above: a probe that cannot answer is
+              # a hard stop, not a "this run has no artifact". Swallowing the
+              # failure here would let a rate limit or a 403 halfway through
+              # the walk end as a fresh chain, and the build would report a
+              # clean first-run verdict while a usable previous run sits
+              # further down the list. The exposure grows with the candidate
+              # count, which is now up to 300 rather than 30.
+              #
+              # gh's own stderr is left in the log on purpose: a hard stop that
+              # reds a build has to say whether it was a rate limit, a 403 or a
+              # 404, otherwise the next reader cannot tell a transient API
+              # failure from a real chain break.
+              if ! HAS_ARTIFACT="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RID}/artifacts?per_page=100" \
+                   --jq 'any(.artifacts[]; .name | startswith("perf-metrics-linux-${{ matrix.sea_dir }}"))')"; then
+                echo "could not read artifacts of run ${RID} — the trend chain would be truncated" >&2
+                exit 1
+              fi
+              if [ "$HAS_ARTIFACT" = "true" ]; then
+                PREV_RUN_ID="$RID"
+                break
+              fi
+            done
+          fi
+          if [ -n "$PREV_RUN_ID" ]; then
+            echo "previous run with perf-metrics artifact: ${PREV_RUN_ID} — fetching it"
+            mkdir -p /tmp/perf-prev
+            # name is sha-suffixed (not knowable here); match by pattern.
+            # gh extracts each artifact into <dest>/<artifact-name>/, so the
+            # chain file lands one level down — locate it explicitly.
+            #
+            # Same rule as the four reads above, and it matters more here: the
+            # probe has just proven this run carries the artifact, so a failed
+            # fetch is a fetch failure, not an absent artifact. Falling back to
+            # "fresh chain" would state something the probe already disproved,
+            # and a transient 5xx or rate limit at download time would quietly
+            # turn a chained verdict into a first-run one — losing both the real
+            # reason and gh's own error. gh's stderr stays in the log for the
+            # same reason it does above: a hard stop has to name the cause.
+            if ! gh run download -R "${GITHUB_REPOSITORY}" "${PREV_RUN_ID}" \
+                 -p "perf-metrics-linux-${{ matrix.sea_dir }}-*" -D /tmp/perf-prev; then
+              echo "could not fetch the chain from run ${PREV_RUN_ID} — refusing to report a fresh chain" >&2
+              exit 1
+            fi
+            # Either convention's carrier is enough to locate the dir —
+            # perf-two-strike.mjs picks between them itself.
+            TREND="$(find /tmp/perf-prev \( -name 'perf-history-linux.json' -o -name 'trend.json' \) -type f 2>/dev/null | head -1 || true)"
+            if [ -n "$TREND" ]; then
+              PREV_DIR="$(dirname "$TREND")"
+            else
+              # The download succeeded, so the artifact is present and this is a
+              # real answer rather than a masked failure: an older run uploaded
+              # the artifact before the gate wrote a chain file into it.
+              echo "previous run has no chain file (older than this gate) — fresh chain"
+            fi
+          else
+            echo "no previous completed run with a perf-metrics artifact on branch ${BRANCH} — fresh chain"
+          fi
+          node application/scripts/perf-two-strike.mjs \
+            --current "$SD_PERF_JSON_DIR" ${PREV_DIR:+--previous "$PREV_DIR"}
+
+      # D3 collection: the collector and the chain filed their JSON under
+      # perf-metrics/ — upload it always (failure evidence matters more than
+      # success).
+      - name: Upload perf metrics (D3)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-metrics-linux-${{ matrix.sea_dir }}-${{ github.sha }}
+          path: perf-metrics/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Stage Runner SEA for the Windows desktop package
         run: |
@@ -882,14 +1493,18 @@ jobs:
   # comes out actually serves.
   docker:
     needs: [policy, l1]
-    if: ${{ needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.policy.outputs.distribution == 'true' }}
+    if: ${{ needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.policy.outputs.docker == 'true' }}
     name: Docker image
+    # Always GitHub-hosted, also for trusted pull requests: the job needs the
+    # Docker daemon, sudo sysctl and a fixed host port, and handing PR code a
+    # Docker socket on a self-hosted machine is root on that machine.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       # The documented default. Kept in a variable so the same commands can be
       # replayed against a spare port on a machine that already runs a stack.
       SD_PORT: "4310"
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
     steps:
       - uses: actions/checkout@v4
 
@@ -975,6 +1590,7 @@ jobs:
           # and report the bubblewrap sandbox.
           health_json="${RUNNER_TEMP}/health.json"
           jq -e '.status == "ok"' "$health_json" >/dev/null || fail "API status is not ok"
+          jq -e '.agentExecutor == "jiuwenswarm"' "$health_json" >/dev/null || fail "Docker did not start its default JiuwenSwarm backend"
           jq -e '.runner.status == "ok"' "$health_json" >/dev/null || fail "runner status is not ok"
           jq -e '.runner.sandbox == "bubblewrap"' "$health_json" >/dev/null || fail "runner does not report the bubblewrap sandbox"
 
@@ -1063,11 +1679,17 @@ jobs:
     name: Windows desktop installer
     runs-on: windows-latest
     timeout-minutes: 120
+    permissions:
+      # T3.2 two-strike: gh run list/download of THIS workflow's previous
+      # perf-metrics artifact (the trend chain carrier). Read-only.
+      actions: read
+      contents: read
     defaults:
       run:
         shell: pwsh
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
       # The packager copies the base interpreter behind the shared venv.
       # Use the same uv-managed Windows distribution as the local installer.
       UV_MANAGED_PYTHON: "1"
@@ -1138,6 +1760,56 @@ jobs:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\.sciencediscovery-data\envs\sd-services
         run: uv sync --locked --extra candidates
 
+      # assemble-backend.mjs §5.5b runs PyInstaller from THIS environment to
+      # build the frozen sd-services onedir, but uv.lock has no PyInstaller
+      # entry (the root workspace is virtual), so the sync above never installs
+      # it. The local packaging script installs it in its `data` stage; this job
+      # provisions the environment itself and starts the script at `dist`, so
+      # that stage never runs here. Without this step the build failed at §5.5b
+      # with "No module named PyInstaller" whenever the packaging cache was
+      # rebuilt (package.yml run 48034708234). Same pinned pair as the script's
+      # `data` stage and as the macOS provisioning (#2156).
+      #
+      # The probe compares VERSIONS, not presence. A restored cache can hold a
+      # different PyInstaller, and "the module imports" would accept it: the
+      # job would then freeze with a version no pin names, changing the payload
+      # without any lock or cache-key change. `uv pip install` with `==` also
+      # replaces a mismatched version, so one install branch covers "absent" and
+      # "wrong version" and the cache stays reusable.
+      - name: Install the freeze build tool into the shared Python environment
+        shell: pwsh
+        run: |
+          $python = Join-Path $env:GITHUB_WORKSPACE '.sciencediscovery-data\envs\sd-services\Scripts\python.exe'
+          $want = '6.20.0'
+          $hooksWant = '2026.4'
+          # `&` returns an ARRAY when the child prints more than one line, and an
+          # array on the left of -eq filters instead of comparing, so keep the
+          # first line only. An empty value matches no pin, so a failed import
+          # falls through to the install branch on its own.
+          $have = (& $python -c 'import PyInstaller; print(PyInstaller.__version__)' 2>$null | Select-Object -First 1)
+          $hooksHave = (& $python -c 'import sys, importlib.metadata as m; print(m.version(sys.argv[1]))' pyinstaller-hooks-contrib 2>$null | Select-Object -First 1)
+          if ("$have" -eq $want -and "$hooksHave" -eq $hooksWant) {
+            Write-Host "PyInstaller $have + hooks-contrib $hooksHave already match the pins"
+          } else {
+            Write-Host "found '$have' / '$hooksHave'; installing pyinstaller==$want pyinstaller-hooks-contrib==$hooksWant"
+            uv pip install --python $python "pyinstaller==$want" "pyinstaller-hooks-contrib==$hooksWant"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          # The build itself must see the pinned pair, whatever the probe said.
+          # The two checks below hand Python its package names and pins as plain
+          # arguments after the code, so the Python code carries no quote at all.
+          # That is deliberate: this shell passes a double quote inside a native
+          # argument differently between Windows PowerShell and pwsh, and a quote
+          # lost on the way surfaces as a Python SyntaxError. (No `--` before the
+          # arguments: python keeps it in sys.argv and shifts everything.)
+          $probe = 'import sys, importlib.metadata as m; sys.exit(0 if (m.version(sys.argv[1]), m.version(sys.argv[2])) == (sys.argv[3], sys.argv[4]) else 1)'
+          & $python -c $probe PyInstaller pyinstaller-hooks-contrib $want $hooksWant 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "the sd-services environment does not hold pyinstaller==$want and pyinstaller-hooks-contrib==$hooksWant after this step"
+            exit 1
+          }
+          Write-Host "verified pyinstaller==$want pyinstaller-hooks-contrib==$hooksWant in the sd-services environment"
+
       # The custom-script per-call deadline is a Windows-shaped defect: no
       # SIGALRM, `direct` execution, and a daemon thread whose wait timeout is
       # not a stop (#1437). No PR gate runs Python on Windows, so the focused
@@ -1149,7 +1821,9 @@ jobs:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\.sciencediscovery-data\envs\sd-services
         run: uv run --frozen --no-sync pytest services/evolve/tests/test_evaluator_support.py -q
 
+      # Only the explicit JiuwenSwarm installer needs its runtime staged.
       - name: Install the pinned JiuwenSwarm runtime
+        if: ${{ inputs['package-backend'] == 'jiuwenswarm' }}
         run: node scripts/jiuwenswarm.mjs setup
 
       - name: Fetch the pinned Windows micromamba
@@ -1176,6 +1850,7 @@ jobs:
         # Linux-built SEA assets, and uses the same entry point as local builds.
         env:
           SD_LOG: ${{ runner.temp }}/windows-package.log
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
         shell: bash
         run: bash scripts/package-sd-windows.sh dist --force
 
@@ -1198,13 +1873,298 @@ jobs:
           Write-Host "Bundled Python build: $expectedBuild"
           Write-Host "Installer: $($installers[0].Name) ($($installers[0].Length) bytes)"
 
+      - name: Upload the Windows Hyperbot runtime inventory
+        if: ${{ (inputs['package-backend'] || 'hyperbot') == 'hyperbot' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-runtime-inventory-windows-x64
+          path: application/build/resources/backend/hyperbot/dependencies.json
+          if-no-files-found: error
+          retention-days: 7
+
+      # D4/D5/D7 (six-metric guard, Windows side): installer size + payload
+      # composition, silent-install duration, and post-uninstall residue.
+      # All gates emit D3-unified JSON rows; SD_PERF_MACHINE tags every row.
+      # D3 collection: each gate files its JSON under perf-metrics/ (the
+      # job-level env), uploaded at the end of the job.
+      - name: Size gate (D4) — installer + payload composition
+        env:
+          SD_PERF_MACHINE: windows-latest-x64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          $installer = (Get-ChildItem -Path 'application/release/ScienceDiscovery-*-win-x64-setup.exe' -File)[0].FullName
+          $manifest = Join-Path $env:GITHUB_WORKSPACE 'application/build/resources/version.json'
+          node application/scripts/perf-1-installer-size.mjs $installer $manifest --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install duration gate (D5) — wizard-driven install, installer-timed — and verify the installed Hyperbot
+        env:
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
+          SD_PERF_MACHINE: windows-latest-x64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          $installer = (Get-ChildItem -Path 'application/release/ScienceDiscovery-*-win-x64-setup.exe' -File)[0].FullName
+          # The install root is SHORT AND FIXED (D:\ProgramData\SD, owner's
+          # instruction 2026-12-15). The old %TEMP%\sd-install-gate.<guid> root
+          # was 66 characters and installer.nsh's SD_INSTALL_ROOT_MAX guard
+          # refused it, so the run measured nothing.
+          #
+          # It is resolved HERE and handed to every later step through
+          # GITHUB_ENV, so the smoke and the residue check read the SAME path
+          # instead of each re-deriving it by a %TEMP% prefix scan (which could
+          # only ever pick "the newest tree", i.e. a guess).
+          $drive = if (Test-Path 'D:\') { 'D:' } else { $env:SystemDrive }
+          $installDir = Join-Path ($drive + '\ProgramData') 'SD'
+          New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+          "SD_INSTALL_DIR=$installDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-2-install-duration-win.ps1 -Installer $installer -InstallDir $installDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:SD_PACKAGE_BACKEND -eq 'hyperbot') {
+            node application/scripts/verify-packaged-hyperbot.mjs (Join-Path $installDir 'resources')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      # D6/D7 (six-metric guard, Windows side): ③ cold start, ④ warm start
+      # and ⑤ first chat — the three session metrics the macOS job has always
+      # measured inside build-mac.sh step 6 and the Windows job never ran.
+      # The smoke launches the app the D5 step just installed and judges its
+      # shell.log/api.log delta; perf-gate.mjs files ③④⑤ (one file per
+      # metric) plus the residue scan-targets hand-off.
+      #
+      # --hang-only: the runner has no baseline measured on ITS hardware, so
+      # only the absolute hang layer is judged (same reason as the macOS job).
+      #
+      # continue-on-error: a red smoke must not cost us the installer. This
+      # step runs BEFORE the upload steps below, and a plain failure would
+      # skip them and discard a build that already passed build/verify/D4/D5
+      # (#2234's exact shape). continue-on-error lets the uploads run.
+      #
+      # It does NOT make the job green: continue-on-error only stops the
+      # STEP from failing the job, so a final step at the end of this job
+      # re-raises the smoke's outcome and reds the job. Without that step
+      # the smoke verdict would be swallowed entirely.
+      - name: Perf smoke (③④⑤) — launch the installed app and judge
+        id: perf-smoke
+        continue-on-error: true
+        env:
+          SD_PERF_MACHINE: windows-latest-x64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+          # the judged log delta is evidence — keep it next to the metrics
+          SD_SMOKE_LOG_OUT: ${{ github.workspace }}/perf-metrics/smoke-shell.log
+        shell: pwsh
+        run: |
+          # -ExePath is deliberately omitted: the smoke resolves the install
+          # root itself, from SD_INSTALL_DIR (the D5 step published it through
+          # GITHUB_ENV) or the same D:\ProgramData\SD default the gate uses.
+          # The search is recursive because NSIS appends "\ScienceDiscovery" to
+          # a root that does not already contain the product name.
+          pwsh -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-smoke-win.ps1 -GateArgs '--hang-only'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Publication sits BEFORE the residue sweep on purpose: build, verify,
+      # D4 and D5 are the checks that decide whether the installer is
+      # trustworthy, so once they passed the artifact is uploaded and a D7
+      # failure still reds the job without discarding a verified installer
+      # (#2234). Deliberately no `if: always()`: that would also upload when
+      # the build or the verification failed, publishing an unverified exe
+      # under the release-facing artifact name. The smoke above is
+      # continue-on-error precisely so it cannot suppress these uploads.
       - name: Upload the Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-x64-{0}', github.sha) || 'windows-desktop-installer' }}
-          path: application/release/ScienceDiscovery-*-win-x64-setup.exe
+          name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-{0}-x64-{1}', inputs['package-backend'], github.sha) || 'windows-desktop-installer' }}
+          # The update feed rides with the installer: electron-updater fetches
+          # latest.yml first, and without it checkForUpdates() rejects before
+          # any version is compared — the client shows nothing at all (#1873).
+          # The .blockmap is what makes the download differential instead of a
+          # full 524 MiB pull. package-sd-windows.sh gates their presence
+          # before this step runs; listing them here is what actually puts
+          # them in the release (#1873).
+          path: |
+            application/release/ScienceDiscovery-*-win-x64-setup.exe
+            application/release/ScienceDiscovery-*-win-x64-setup.exe.blockmap
+            application/release/latest.yml
           if-no-files-found: error
           retention-days: 7
+
+      # The artifact above is a zip that holds the installer. This second copy
+      # is uploaded without zipping, so the Artifacts list names the setup.exe
+      # itself and the download is the installer, not an archive to unpack.
+      # archive: false takes one file only and uses its name as the artifact
+      # name, so the glob must resolve to the single installer the build made.
+      # The zipped artifact stays: package.yml collects it by the `package-*`
+      # prefix when publishing, and this one must not match that pattern.
+      - name: Upload the Windows installer as a single file
+        uses: actions/upload-artifact@v7
+        with:
+          path: application/release/ScienceDiscovery-*-win-x64-setup.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Uninstall residue check (D7) — processes, ports, footprint
+        env:
+          SD_PERF_MACHINE: windows-latest-x64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          # Two sweeps, both by reference:
+          #  (a) the D5 step's install dir — uninstall it via the NSIS
+          #      uninstaller, then judge what it left behind;
+          #  (b) the smoke's throwaway app copy + dataDir — already wiped by
+          #      the smoke's own cleanup, so a leaked process keeps the
+          #      deleted path in its argv and a failed wizard restore keeps
+          #      it in wizard-state.json. That is the mac chain's shape and
+          #      the only way to see session residue.
+          # The install dir comes from the D5 step's GITHUB_ENV hand-off
+          # (SD_INSTALL_DIR). The old %TEMP%\sd-install-gate.* prefix scan is
+          # gone with the throwaway root: with a FIXED root there is nothing to
+          # rediscover, and "newest wins" was a guess about which run the tree
+          # belonged to.
+          $target = if ($env:SD_INSTALL_DIR) { $env:SD_INSTALL_DIR } else { '' }
+          if (-not $target) {
+            Write-Host "no SD_INSTALL_DIR in the environment (install gate skipped?) — sweeping only the smoke hand-off, if any"
+          } else {
+            $uninst = Get-ChildItem -Path $target -Recurse -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($uninst) {
+              Start-Process -FilePath $uninst.FullName -ArgumentList '/S' -Wait
+              # NSIS relaunches: the parent exits while the child still
+              # deletes. Poll (bounded, 60 x 2 s) until the tree is actually
+              # clean - the dir is gone, OR it holds no entry at all and no
+              # live process still references it. Polling on Test-Path alone
+              # always burned the whole 120 s, because the uninstaller cannot
+              # delete the directory that contains its own exe (#2234); the
+              # live-process half keeps a still-deleting uninstaller from
+              # being read as residue (F16 race half). A stuck uninstaller
+              # falls through the bound and the sweep reports the leftovers.
+              for ($i = 0; $i -lt 60; $i++) {
+                $gone = -not (Test-Path -LiteralPath $target)
+                $entries = 0
+                if (-not $gone) {
+                  $entries = @(Get-ChildItem -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue).Count
+                }
+                $live = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                  Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($target) }).Count
+                if ($gone -or ($entries -eq 0 -and $live -eq 0)) { break }
+                Start-Sleep -Seconds 2
+              }
+            } else {
+              Remove-Item -Recurse -Force $target -ErrorAction SilentlyContinue
+            }
+            # Env-var hand-off (F16 self-match half): the dir in argv would
+            # put the path in the checker's own command line — S6.1 sweeps
+            # command lines containing the path and would flag the checker
+            # itself on every run.
+            $env:SD_INSTALL_DIR_RESIDUE = $target
+          }
+          # The smoke's hand-off rides a FILE path (never the swept paths
+          # themselves, same F16 reason). It carries {appCopy, dataDir}; the
+          # checker adds both to its sweep refs alongside the install dir.
+          $pathsFile = Join-Path $env:SD_PERF_JSON_DIR 'perf-6-residue-scan-targets-win.json'
+          $hasPaths = Test-Path -LiteralPath $pathsFile
+          if ($hasPaths) {
+            Write-Host "smoke hand-off found — sweeping its throwaway paths by reference too"
+          } else {
+            Write-Host "no smoke hand-off (smoke skipped or died before its hand-off) — reduced coverage"
+          }
+          if (-not $target -and -not $hasPaths) {
+            Write-Host "nothing to sweep — residue check skipped"
+            exit 0
+          }
+          $checkerArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'application/scripts/perf-6-uninstall-residue-win.ps1')
+          if ($hasPaths) { $checkerArgs += @('-PathsFrom', $pathsFile) }
+          powershell @checkerArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # T3.2 two-strike escalation — the Windows twin of the macos-desktop
+      # step above (same perf-history chain, pattern perf-metrics-windows-*).
+      - name: Two-strike escalation + trend chain
+        if: always() # chain the trend even when a gate red-ed this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SD_PERF_RUN_ID: ${{ github.run_id }}
+          SD_PERF_SHA: ${{ github.sha }}
+          SD_PERF_BRANCH: ${{ github.ref_name }}
+        run: |
+          $metricsDir = "$env:GITHUB_WORKSPACE/perf-metrics"
+          if (-not (Test-Path $metricsDir)) {
+            Write-Host "perf-metrics dir missing — gates never ran (build failed upstream?); no trend to chain"
+            exit 0
+          }
+          $branch = if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }
+          $prevDir = ""
+          # Find the previous run that ACTUALLY carries a perf-metrics
+          # artifact — the desktop jobs run only under daily/release
+          # profiles, reached via nightly.yml's workflow_call (runs that
+          # answer to the NIGHTLY workflow name, invisible to -w ci.yml),
+          # and a run with no artifact (PR/merge push on ci.yml) must be
+          # walked past, not treated as "fresh chain". -R scoping is the
+          # fork guard (same-repo heads only).
+          $prevRunId = $null
+          $prevRunJson = gh run list -R $env:GITHUB_REPOSITORY -b $branch --status completed --limit 15 --json databaseId 2>$null
+          if ($prevRunJson) {
+            $runs = @($prevRunJson | ConvertFrom-Json | Where-Object { $_.databaseId -ne [int64]$env:GITHUB_RUN_ID })
+            foreach ($r in $runs) {
+              $artCount = gh api "repos/$($env:GITHUB_REPOSITORY)/actions/runs/$($r.databaseId)/artifacts?per_page=100" --jq 'any(.artifacts[]; .name | startswith("perf-metrics-windows"))' 2>$null
+              if ("$artCount" -match 'true') { $prevRunId = $r.databaseId; break }
+            }
+          }
+          if ($prevRunId) {
+            Write-Host "previous run with perf-metrics artifact: $prevRunId — fetching it"
+            New-Item -ItemType Directory -Force -Path "$env:TEMP/perf-prev" | Out-Null
+            gh run download -R $env:GITHUB_REPOSITORY $prevRunId -p "perf-metrics-windows-x64-*" -D "$env:TEMP/perf-prev" 2>$null
+            $downloadRc = $LASTEXITCODE
+            # gh extracts each artifact into <dest>/<artifact-name>/, so the
+            # history file lands one level down — locate it explicitly.
+            # The file was renamed trend.json -> perf-history-<platform>.json.
+            # Artifacts still inside the 14-day retention window carry the OLD
+            # name, so try the new one first and fall back to the legacy one;
+            # a chain that only looks for the new name silently resets to
+            # "fresh chain" for two weeks and stops catching second strikes.
+            $hist = $null
+            if ($downloadRc -eq 0) {
+              $hist = Get-ChildItem "$env:TEMP/perf-prev" -Filter 'perf-history-*.json' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+              if (-not $hist) {
+                $hist = Get-ChildItem "$env:TEMP/perf-prev" -Filter 'trend.json' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+              }
+            }
+            if ($hist) {
+              $prevDir = $hist.DirectoryName
+            } else {
+              Write-Host "no perf-metrics artifact on the previous run — fresh chain"
+            }
+          } else {
+            Write-Host "no previous completed run with a perf-metrics artifact on branch $branch — fresh chain"
+          }
+          $args_ = @("application/scripts/perf-two-strike.mjs", "--current", "$env:GITHUB_WORKSPACE/perf-metrics")
+          if ($prevDir) { $args_ += @("--previous", $prevDir) }
+          node @args_
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # D3 collection: all gates filed their JSON under perf-metrics/ —
+      # upload it always (failure evidence matters more than success).
+      - name: Upload perf metrics (D3)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-metrics-windows-x64-${{ github.sha }}
+          path: perf-metrics/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Re-raise the smoke verdict. The smoke step runs with
+      # continue-on-error (so a red smoke cannot suppress the installer
+      # upload above), and continue-on-error marks a failing step as
+      # job-successful — the verdict would otherwise be swallowed and the
+      # job would go green on a hung cold start. This step is what makes
+      # the job red. `outcome` (not `conclusion`) is the raw result:
+      # continue-on-error rewrites conclusion to success, outcome keeps
+      # the real one. A skipped smoke (build failed upstream) is not a
+      # failure and is left alone.
+      - name: Enforce the perf smoke verdict
+        if: always() && steps.perf-smoke.outcome == 'failure'
+        run: |
+          Write-Host "perf smoke failed (outcome=${{ steps.perf-smoke.outcome }}) — reding the job"
+          exit 1
 
       - name: Upload Windows packaging diagnostics
         if: failure() || cancelled()
@@ -1224,11 +2184,40 @@ jobs:
     needs: [policy, l1]
     if: ${{ needs.policy.outputs.macos_desktop == 'true' }}
     runs-on: macos-15
-    timeout-minutes: 120
+    # Measured shape of the signed chain (runs 48252302465, 47790056039,
+    # 47843509654): the useful work is ~30 min in total — assemble/build,
+    # ~3 min .app signing + re-seal, ~10 min notarization wait, staple and
+    # the DMG/blockmap carriers. The 120 cap was NOT hit by a slow codesign
+    # pass: the job printed one line at DMG signing and sat idle for 83 min
+    # until cancelled, because codesign deadlocked on the temporary signing
+    # keychain's 300 s auto-lock (build-mac.sh step 5b, fixed in #2304).
+    # 240 keeps headroom for runner variance, not for a slower payload.
+    timeout-minutes: 240
+    permissions:
+      # T3.2 two-strike: gh run list/download of THIS workflow's previous
+      # perf-metrics artifact (the trend chain carrier). Read-only.
+      actions: read
+      contents: read
     env:
       UV_MANAGED_PYTHON: "1"
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      SD_MAC_SIGN: "0"
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
+      SD_MAC_SIGN: ${{ needs.policy.outputs.macos_signed == 'true' && '1' || '0' }}
+      # Signed + notarized mode (package profile, package-platform:
+      # macos-signed or all). Credentials are repo secrets — a fork PR cannot
+      # read them, and CSC_IDENTITY_AUTO_DISCOVERY=false keeps the job
+      # from ever picking up a stray runner identity: SD_MAC_SIGN=1
+      # dies loudly on a missing SD_MAC_IDENTITY instead of silently
+      # signing as someone else. The p12 and p8 travel base64-encoded and
+      # are materialized to runner temp files below (job-level env cannot
+      # reference the runner context, so their paths are exported via
+      # GITHUB_ENV there); build-mac.sh imports the p12 into a temporary
+      # keychain (trap-EXIT deleted, never persisted) and notarizes via
+      # the p8 API key.
+      SD_MAC_IDENTITY: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_IDENTITY || '' }}
+      SD_MAC_P12_PASS: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_P12_PASS || '' }}
+      SD_MAC_KEY_ID: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_KEY_ID || '' }}
+      SD_MAC_ISSUER_ID: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_ISSUER_ID || '' }}
       # Compiled into apps/web and apps/desktop by the root `pnpm build`.
       VITE_ACCOUNTS_API: https://sciencediscovery.openjiuwen.com/accounts
       # Perf timing gate (P3-1): launch the packed .app after packaging and
@@ -1240,6 +2229,13 @@ jobs:
       SD_PERF_SMOKE: "1"
       SD_PERF_SMOKE_ARGS: "--hang-only"
       SD_SMOKE_LOG_OUT: ${{ github.workspace }}/perf-smoke-shell.log
+      # D3 machine tag: every gate's --json rows carry it so trend artifacts
+      # and baselines stay machine-relative (build-machine-baseline rule).
+      SD_PERF_MACHINE: macos-15-arm64
+      # D3 collection: every gate files its JSON here; the artifact upload
+      # below concatenates them into the perf-metrics artifact (machine-
+      # tagged, one file per gate kind: sessions/size/install/uninstall).
+      SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1260,17 +2256,205 @@ jobs:
           version: "0.13.7"
           enable-cache: true
 
-      - name: Prepare inputs, build and verify the macOS installer
-        # Use the same provisioning and packaging entry point as local builds.
-        run: bash application/scripts/build-mac-from-scratch.sh
+      - name: Materialize the signing secrets (signed mode only)
+        # p12: base64 secret -> runner temp file. p8: written via heredoc so
+        # the API key never appears in a command line or the action log
+        # (bash 3.2-safe: printf with a quoted heredoc, no mapfile).
+        if: ${{ needs.policy.outputs.macos_signed == 'true' }}
+        env:
+          SD_MAC_P12_B64: ${{ secrets.SD_MAC_P12 }}
+          SD_MAC_P8_B64: ${{ secrets.SD_MAC_P8 }}
+        run: |
+          base64 --decode <<<"$SD_MAC_P12_B64" > "$RUNNER_TEMP/sd-developer-id.p12"
+          printf '%s' "$SD_MAC_P8_B64" | base64 --decode > "$RUNNER_TEMP/sd-notary.p8"
+          test -s "$RUNNER_TEMP/sd-developer-id.p12" || { echo "SD_MAC_P12 secret is empty or not base64"; exit 1; }
+          test -s "$RUNNER_TEMP/sd-notary.p8" || { echo "SD_MAC_P8 secret is empty or not base64"; exit 1; }
+          # The temporary keychain lives in the build step (build-mac.sh owns
+          # create/import/partition/delete via trap EXIT); pass the material.
+          echo "SD_MAC_P12=$RUNNER_TEMP/sd-developer-id.p12" >> "$GITHUB_ENV"
+          echo "SD_MAC_P8=$RUNNER_TEMP/sd-notary.p8" >> "$GITHUB_ENV"
+          # String secrets: blank when unset (the wrapper preflights these
+          # too, but dying HERE names the secret before the 30-90 min
+          # provisioning — F2's cheap-path guarantee).
+          [ -n "${SD_MAC_IDENTITY:-}" ]  || { echo "SD_MAC_IDENTITY secret is not configured"; exit 1; }
+          [ -n "${SD_MAC_KEY_ID:-}" ]    || { echo "SD_MAC_KEY_ID secret is not configured"; exit 1; }
+          [ -n "${SD_MAC_ISSUER_ID:-}" ] || { echo "SD_MAC_ISSUER_ID secret is not configured"; exit 1; }
 
+      - name: Prepare inputs, build and verify the macOS installer
+        # Same entry point as local builds. Provision + packaging in one
+        # script for the ad-hoc smoke mode. The signed mode uses the
+        # signed-from-scratch wrapper — same provisioning (FROM_SCRATCH_SKIP_BUILD)
+        # + build-mac.sh's SD_MAC_SIGN=1 gate (Developer ID sign + notarize +
+        # staple + spctl on DMG and .app), plus its step-0 material preflight,
+        # so a blank identity/notary secret dies in the first minute, not
+        # after the provisioning spend (F2).
+        env:
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
+        # build-mac.sh step 6 (perf smoke, two rounds: first + warm session)
+        # and step 7 (size + install gates) run inside, gated by
+        # SD_PERF_SMOKE=1 above; a hang anywhere fails this step.
+        run: |
+          if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
+            bash application/scripts/build-mac-signed-from-scratch.sh
+          else
+            bash application/scripts/build-mac-from-scratch.sh
+          fi
+
+      - name: Upload the macOS Hyperbot runtime inventory
+        if: ${{ (inputs['package-backend'] || 'hyperbot') == 'hyperbot' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-runtime-inventory-macos-arm64
+          path: application/build/resources/backend/hyperbot/dependencies.json
+          if-no-files-found: error
+          retention-days: 7
+
+      # Publication sits BEFORE the residue sweep on purpose: build + verify
+      # (inside the step above, which also runs the perf smoke, the size and
+      # the install gates) are what decide whether this installer is
+      # trustworthy, so once they passed the artifacts are uploaded and a D7
+      # failure still reds the job without discarding a verified installer
+      # (#2396, the macOS twin of #2234). Deliberately no `if: always()`:
+      # that would also upload when the build or the verification failed,
+      # publishing an unverified .app under the release-facing name.
       - name: Upload the macOS installer
         uses: actions/upload-artifact@v4
         with:
-          name: package-macos-arm64-${{ github.sha }}
-          path: application/release/ScienceDiscovery-*-mac-arm64.dmg
+          name: ${{ needs.policy.outputs.profile == 'package' && format('package-macos-{0}-arm64-{1}', inputs['package-backend'] || 'hyperbot', github.sha) || format('package-macos-arm64-{0}', github.sha) }}
+          path: |
+            application/release/ScienceDiscovery-*-mac-arm64.dmg
+            application/release/ScienceDiscovery-*-mac-arm64.zip
+            application/release/latest-mac.yml
+            application/release/ScienceDiscovery-*-mac-arm64.zip.blockmap
           if-no-files-found: error
           retention-days: 7
+
+      - name: Upload the macOS uninstaller
+        # Uploaded in every mode, not just signed: the uninstaller is a
+        # release asset (build-mac.sh 5f F4 — a release must ship it), and a
+        # tag-push release is ad-hoc yet still publishes `uninstall-mac.command`.
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-macos-uninstaller-${{ github.sha }}
+          path: application/scripts/uninstall-mac.command
+          if-no-files-found: error
+          retention-days: 7
+
+      # D7 (S6): uninstall-residue sweep — the smoke persisted its throwaway
+      # .app/dataDir paths into perf-metrics/perf-6-residue-scan-targets-mac.json
+      # (its EXIT trap wipes the dirs themselves first). Residue is judged BY
+      # REFERENCE: a leaked process keeps the deleted path in its argv, a failed
+      # wizard-state restore keeps it on disk — so the check must sweep the
+      # throwaway paths, not the packed release .app (no surviving process
+      # can reference that). Fall back to the release .app only when the
+      # smoke did not hand off paths (older flow / smoke skipped).
+      - name: Uninstall residue check (processes, ports, data footprint)
+        env:
+          SD_PERF_MACHINE: macos-15-arm64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          PATHS="$SD_PERF_JSON_DIR/perf-6-residue-scan-targets-mac.json"
+          if [ -f "$PATHS" ]; then
+            bash application/scripts/perf-6-uninstall-residue-mac.sh --paths-from "$PATHS" --json
+          elif [ -d "application/release/mac-arm64/ScienceDiscovery.app" ]; then
+            echo "no residue-scan-targets hand-off — sweeping the packed .app (reduced coverage)"
+            bash application/scripts/perf-6-uninstall-residue-mac.sh --app "application/release/mac-arm64/ScienceDiscovery.app" --json
+          else
+            echo "no packed .app found — smoke did not run; residue check skipped (build step would have failed first)"
+          fi
+
+      # T3.2 two-strike escalation (L-C3 noise rule): a single run over a
+      # regression line only warns; the SECOND consecutive run over the same
+      # line fails. The chain state is the previous run's perf-metrics
+      # artifact (perf-history-*.json) — downloaded here, compared, re-chained into
+      # this run's artifact below. A missing previous artifact (first run
+      # on the branch) or an unmeasured run just starts a fresh chain.
+      # PR events: runs match by the PR's head branch (GITHUB_HEAD_REF);
+      # branch pushes match GITHUB_REF_NAME.
+      - name: Two-strike escalation + trend chain
+        if: always() # chain the trend even when a gate red-ed this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SD_PERF_RUN_ID: ${{ github.run_id }}
+          SD_PERF_SHA: ${{ github.sha }}
+          SD_PERF_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$SD_PERF_JSON_DIR" ]; then
+            echo "perf-metrics dir missing — gates never ran (build failed upstream?); no trend to chain"
+            exit 0
+          fi
+          BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          PREV_DIR=""
+          # Find the previous run that ACTUALLY carries a perf-metrics
+          # artifact. Two traps fixed here:
+          #  (1) the desktop jobs run only under daily/release profiles,
+          #      which reach this workflow via nightly.yml's workflow_call —
+          #      those runs answer to the NIGHTLY workflow name, so
+          #      filtering -w ci.yml misses them; a run with no artifact
+          #      (PR/merge push on ci.yml) must be walked past, not
+          #      treated as "fresh chain".
+          #  (2) matching by branch name alone lets two forks sharing a
+          #      head-branch name share one chain — but runs listed by
+          #      -R <this repo> only ever carry this repo's head, so the
+          #      repo scoping IS the fork guard.
+          # gh run list walks newest-first; probe each candidate for the
+          # artifact and stop at the first that has it.
+          PREV_RUN_ID=""
+          if command -v gh >/dev/null 2>&1; then
+            CANDIDATES="$(gh run list -R "${GITHUB_REPOSITORY}" -b "${BRANCH}" \
+              --status completed --limit 15 --json databaseId \
+              --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID})] | .[].databaseId" 2>/dev/null || true)"
+            for RID in ${CANDIDATES}; do
+              if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RID}/artifacts?per_page=100" \
+                   --jq 'any(.artifacts[]; .name | startswith("perf-metrics-macos"))' 2>/dev/null \
+                   | grep -q 'true'; then
+                PREV_RUN_ID="$RID"
+                break
+              fi
+            done
+          fi
+          if [ -n "$PREV_RUN_ID" ]; then
+            echo "previous run with perf-metrics artifact: ${PREV_RUN_ID} — fetching it"
+            mkdir -p /tmp/perf-prev
+            # name is sha-suffixed (not knowable here); match by pattern.
+            # gh extracts each artifact into <dest>/<artifact-name>/, so the
+            # history file lands one level down — locate it explicitly.
+            # Renamed trend.json -> perf-history-<platform>.json; artifacts
+            # inside the 14-day retention window still carry the OLD name, so
+            # try the new one first and fall back — a chain that only looks
+            # for the new name silently resets to "fresh chain" for two weeks
+            # and stops catching second strikes.
+            if gh run download -R "${GITHUB_REPOSITORY}" "${PREV_RUN_ID}" \
+                 -p "perf-metrics-macos-arm64-*" -D /tmp/perf-prev 2>/dev/null; then
+              TREND="$(find /tmp/perf-prev -name 'perf-history-*.json' -type f 2>/dev/null | head -1 || true)"
+              if [ -z "$TREND" ]; then
+                TREND="$(find /tmp/perf-prev -name 'trend.json' -type f 2>/dev/null | head -1 || true)"
+              fi
+              if [ -n "$TREND" ]; then
+                PREV_DIR="$(dirname "$TREND")"
+              else
+                echo "previous run has no history file (older than T3.2) — fresh chain"
+              fi
+            else
+              echo "no perf-metrics artifact on the previous run — fresh chain"
+            fi
+          else
+            echo "no previous completed run with a perf-metrics artifact on branch ${BRANCH} — fresh chain"
+          fi
+          node application/scripts/perf-two-strike.mjs \
+            --current "$SD_PERF_JSON_DIR" ${PREV_DIR:+--previous "$PREV_DIR"}
+
+      # D3 collection: all gates filed their JSON under perf-metrics/ —
+      # upload it always (failure evidence matters more than success).
+      - name: Upload perf metrics (D3)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-metrics-macos-arm64-${{ github.sha }}
+          path: perf-metrics/
+          if-no-files-found: warn
+          retention-days: 14
 
       # P3-2 first-collection: the runner's own measured first-run log, one
       # artifact per run. Baselines are refreshed from release-run logs on
@@ -1289,9 +2473,9 @@ jobs:
     # Keep the required check name for PR and queue events. Manual package
     # runs report a distinct check even if the policy fails to resolve inputs.
     name: ${{ inputs.profile == 'package' && github.event_name != 'pull_request' && github.event_name != 'merge_group' && 'package-gate' || 'merge-gate' }}
-    needs: [policy, l1, ut, st, e2e-plan, e2e, desktop-mocked, real-merge, real-scheduled, binary, docker, windows-desktop, macos-desktop]
+    needs: [policy, l1, ut, st, st-legacy, st-real, e2e-plan, e2e, desktop-mocked, desktop-system, real-merge, real-scheduled, binary, docker, windows-desktop, macos-desktop]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -1309,7 +2493,7 @@ jobs:
           pattern: mocked-e2e-results-*
           path: .ci-mocked-results
       - uses: actions/download-artifact@v4
-        if: ${{ always() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.desktop_specs != 'none' }}
+        if: ${{ always() && needs.policy.result == 'success' && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
         with:
           name: desktop-mocked-results
           path: .ci-results/desktop-evidence
@@ -1322,12 +2506,14 @@ jobs:
           mkdir -p .ci-results
           node .ci/combination-browser-evidence.mjs .ci-mocked-plan/plan.json .ci-results/e2e/tagged/summary.json > .ci-results/combination-browser-evidence.json
       - name: Reconcile Desktop UI-ST and mocked results
-        if: ${{ always() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.desktop_specs != 'none' }}
+        if: ${{ always() && needs.policy.result == 'success' && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
         env:
-          CI_PROFILE: ${{ needs.policy.outputs.profile }}
+          CI_DESKTOP_UI_ST: ${{ needs.policy.outputs.desktop_ui_st }}
+          CI_DESKTOP_SPECS: ${{ needs.policy.outputs.desktop_specs }}
         run: |
-          modes=(mocked)
-          if [[ "$CI_PROFILE" != pr ]]; then modes+=(ui-st); fi
+          modes=()
+          if [[ "$CI_DESKTOP_SPECS" != none ]]; then modes+=(mocked); fi
+          if [[ "$CI_DESKTOP_UI_ST" == true ]]; then modes+=(ui-st); fi
           node .ci/desktop-report.mjs .ci-results/desktop-evidence "${modes[@]}"
       - name: Upload combined E2E results
         if: ${{ always() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' }}

@@ -67,7 +67,7 @@ test("DeepSeek search → fetch evidence, settings guards, fallback and classifi
   const resources: string[] = [];
   const permission = { getEpoch: () => ({ id: "epoch" }), requirePrivilege: async (input: { resource: string }) => { resources.push(input.resource); return { id: "allow" }; } } as unknown as AgentPermissionRuntime;
   const tools = createWebWorkspaceTools({ broker, permission, context: { forceRefresh: false, projectId: "p", sessionId: "s", turnId: "t" } });
-  const settings = await store.updateWebSettings({ deepseekEnabled: true, paidSearchProviders: ["deepseek"], fetchProvider: "deepseek", proxyPolicy: "none", freeSearchEngines: { bing: false, duckduckgo: false, "brave-html": false }, providerApiKeys: { deepseek: "local-test-key" } });
+  const settings = await store.updateWebSettings({ deepseekEnabled: true, paidSearchProviders: ["deepseek"], fetchProvider: "deepseek", proxyPolicy: "none", freeSearchEngines: { bing: false, duckduckgo: false, "brave-html": false, keenable: false }, providerApiKeys: { deepseek: "local-test-key" } });
   assert.equal(JSON.stringify(settings).includes("local-test-key"), false);
   const db = new DatabaseSync(resolve(directory, "catalog.sqlite"), { readOnly: true });
   const secret = db.prepare("SELECT encrypted_token FROM web_provider_secrets WHERE provider = 'deepseek'").get() as { encrypted_token: string };
@@ -120,7 +120,7 @@ test("DeepSeek search → fetch evidence, settings guards, fallback and classifi
     if (httpStatus !== 404 && httpStatus !== 403) await assert.rejects(tools.webSearch(`http-search-${httpStatus}`, `case ${httpStatus}`), (error: unknown) => error instanceof WebInvocationError && error.invocation.error?.code === code);
   }
   status = 200; empty = true;
-  await store.updateWebSettings({ freeSearchEngines: { bing: false, duckduckgo: true, "brave-html": false } });
+  await store.updateWebSettings({ freeSearchEngines: { bing: false, duckduckgo: true, "brave-html": false, keenable: false } });
   const fallback = await tools.webSearch("empty-fallback", "no match") as { content: string; invocation: { attempts: Array<{ status: string }> } };
   assert.match(fallback.content, /Free result/);
   assert.equal(fallback.invocation.attempts[0]!.status, "no-results");

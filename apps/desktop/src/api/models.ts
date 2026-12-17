@@ -23,14 +23,39 @@ import type {
   ProviderModelList,
   ProviderModelPreview,
   RuntimeSettingsOverrides,
+  TestModelConnectionRequest,
 } from "./types.js";
+import type { ModelThinkingEffort, ModelThinkingMode } from "@sciencediscovery/schema";
+
+/** The packaged build's identity, as `resources/version.json` records it.
+ *  Every field is optional because a payload assembled without git metadata
+ *  (or an older payload) legitimately carries fewer of them; an absent field
+ *  is "unknown", never a made-up value. */
+export interface BuildIdentity {
+  appVersion?: string;
+  repoCommit?: string;
+  builtAt?: string;
+  platform?: string;
+}
 
 /** `GET /health` and `GET /api/health` share one handler ahead of the `/api/`
  *  token gate. An unauthenticated 200 is liveness only (`service`/`liveness`);
- *  deployment details (including `runner` and `status`) are present only when
- *  the request carries a valid bearer token. A 200 never means "you are
- *  authenticated". */
+ *  deployment details (including `runner`, `status` and `build`) are present
+ *  only when the request carries a valid bearer token. A 200 never means "you
+ *  are authenticated". */
 export interface HealthReport {
+  /** The loop the stack runs, when this caller may read the detail. */
+  agentExecutor?: string;
+  /** Present only for an authenticated caller whose stack was started by the
+   *  desktop shell with `SD_BUILD_*` set. A browser-only stack omits it. */
+  build?: BuildIdentity;
+  /** Whether the Hyperbot connection is usable. Present only on the Hyperbot
+   *  backend; its absence means another backend is running. */
+  hyperbotConfigured?: boolean;
+  /** Stable identifiers of the connection fields still absent. */
+  hyperbotMissing?: string[];
+  /** A malformed connection file, so the guide can show what to fix. */
+  hyperbotError?: string;
   liveness?: string;
   memoryGraph?: string;
   // Present only for authenticated callers. The runner's own health body
@@ -72,17 +97,27 @@ export function listModels(client: ApiClient): Promise<ModelProfile[]> {
 export function updateModel(
   client: ApiClient,
   profile: ModelProfile,
-  change: { model: string; name: string },
+  change: {
+    connectivityTimeoutMs?: number;
+    model: string;
+    name: string;
+    /** The model-level default (#2139). Omitted keeps what the profile stores;
+     *  the service narrows a value the variant does not accept, so the settings
+     *  row renders the answer, not what was posted. */
+    thinkingEffort?: ModelThinkingEffort;
+    thinkingMode?: ModelThinkingMode;
+  },
 ): Promise<ModelProfile> {
   return client.request<ModelProfile>(`/api/models/${encodeURIComponent(profile.id)}`, {
     body: JSON.stringify({
       apiProtocol: profile.apiProtocol,
       apiVariant: profile.apiVariant,
       baseUrl: profile.baseUrl,
+      ...(change.connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs: change.connectivityTimeoutMs } : {}),
       model: change.model,
       name: change.name,
-      thinkingEffort: profile.thinkingEffort,
-      thinkingMode: profile.thinkingMode,
+      thinkingEffort: change.thinkingEffort ?? profile.thinkingEffort,
+      thinkingMode: change.thinkingMode ?? profile.thinkingMode,
       vision: profile.vision,
     }),
     method: "PUT",
@@ -127,13 +162,36 @@ export function previewProviderModels(
   });
 }
 
+/**
+ * Probe the values typed into the add-model form without saving them.
+ *
+ * `POST /api/providers/test-connection` builds a profile from `body` plus the
+ * candidate `model` and asks the endpoint the same question a saved profile's
+ * test would, but writes neither the provider nor the profile. A dialog closed
+ * after a test therefore leaves the catalog exactly as it was, and the probe
+ * can never rotate the key of a provider the reader has not saved. `consent`
+ * is always true: every call site is a button the user pressed, which is the
+ * consent the route requires.
+ */
+export function testDraftModelConnection(
+  client: ApiClient,
+  body: CreateModelProviderRequest & { connectivityTimeoutMs?: number },
+  model: string,
+): Promise<ModelConnectivityTestResult> {
+  const request: TestModelConnectionRequest = { ...body, consent: true, model };
+  return client.request<ModelConnectivityTestResult>("/api/providers/test-connection", {
+    body: JSON.stringify(request),
+    method: "POST",
+  });
+}
+
 /** Add one model to a saved provider. Only `model` is required — connection
  *  fields belong to the provider, which is what keeps a hand-typed model on
  *  the same wire contract as a discovered one. */
 export function addProviderModel(
   client: ApiClient,
   providerId: string,
-  body: { label?: string; model: string; vision?: boolean },
+  body: { connectivityTimeoutMs?: number; label?: string; model: string; vision?: boolean },
 ): Promise<ModelProfile> {
   return client.request<ModelProfile>(`/api/providers/${encodeURIComponent(providerId)}/models`, {
     body: JSON.stringify(body),
@@ -176,11 +234,24 @@ export function testModel(
   client: ApiClient,
   modelId: string,
   compatibility = false,
+  connectivityTimeoutMs?: number,
 ): Promise<ModelConnectivityTestResult> {
   return client.request<ModelConnectivityTestResult>(
     `/api/models/${encodeURIComponent(modelId)}/test`,
-    { body: JSON.stringify({ compatibility, consent: true }), method: "POST" },
+    {
+      body: JSON.stringify({
+        compatibility,
+        ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
+        consent: true,
+      }),
+      method: "POST",
+    },
   );
+}
+
+/** Forget the last probe result without running another one. */
+export function clearModelTestResult(client: ApiClient, modelId: string): Promise<{ cleared: boolean }> {
+  return client.request(`/api/models/${encodeURIComponent(modelId)}/test-result`, { method: "DELETE" });
 }
 
 export function getSettings(client: ApiClient): Promise<GlobalSettings> {

@@ -37,6 +37,7 @@
  */
 import { useEffect, useState } from "react";
 
+import type { BuildIdentity } from "../api/models.js";
 import { TEXT } from "../text.js";
 
 export interface JiuwenReadiness {
@@ -49,6 +50,12 @@ export interface JiuwenReadiness {
 interface SdShellJiuwen {
   onJiuwenState?: (cb: (state: JiuwenReadiness) => void) => () => void;
   getJiuwenState?: () => Promise<JiuwenReadiness | null>;
+  /** The packaged build's identity, read by the main process from
+   *  `resources/version.json` (with `app.getVersion()` as the dev fallback).
+   *  Absent in a plain browser and in a shell whose preload predates this
+   *  field; the About page then falls back to `/health` and finally says it
+   *  has no identity. */
+  build?: () => Promise<BuildIdentity | null>;
   /** Takeover marker: the shell already ran its data-directory wizard
    *  and the startup flow before loading this SPA (constant true from the
    *  preload; absent in a plain browser). */
@@ -69,6 +76,64 @@ interface SdShellJiuwen {
    *  verdicts to null because the row's group is darwin-only (review F14).
    *  Absent in a plain browser and in builds whose preload predates U5c. */
   seatbeltStatus?: () => Promise<SeatbeltStatusPayload | null>;
+  /** Open an http(s) URL in the system browser. The shell validates the
+   *  scheme itself and answers false when it cannot open the URL. Absent in
+   *  a plain browser and in a shell whose preload predates this field. */
+  openExternal?: (url: string) => Promise<boolean>;
+  /** External Project folders: a native picker and "open in file manager".
+   *  The main process keeps the chosen path and only reveals the data dir or
+   *  folders it handed out; a plain browser has neither. */
+  projectFolders?: {
+    pick: () => Promise<{ path: string } | null>;
+    open: (path: string) => Promise<{ ok: boolean; reason?: string; message?: string }>;
+  };
+  /** [SD-PERF] One-way notice: the loading page is gone and the first real
+   *  screen is drawn. The shell owns the clock and shell.log; the renderer
+   *  only says it happened, and WHICH screen it was — the two usable boot
+   *  states answer two different measurements, and a log line that says only
+   *  "painted" cannot tell the owner's two hand-timed cold starts apart
+   *  (18 s to the model-config page, 15.04 s to the chat UI). Absent in a
+   *  plain browser and in a shell whose preload predates this field — the
+   *  metric then reads as missing, never as fast. */
+  reportUiPainted?: (screen: "setup" | "ready") => void;
+}
+
+export interface ProjectFolderBridge {
+  open: (path: string) => Promise<{ ok: boolean; reason?: string; message?: string }>;
+  pick: () => Promise<{ path: string } | null>;
+}
+
+/** The shell's folder helpers, or `undefined` in a plain browser. */
+export function projectFolderBridge(): ProjectFolderBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  const bridge = (window as typeof window & { sdShell?: SdShellJiuwen }).sdShell?.projectFolders;
+  return bridge && typeof bridge.pick === "function" && typeof bridge.open === "function" ? bridge : undefined;
+}
+
+function openExternalBridge(): ((url: string) => Promise<boolean>) | undefined {
+  if (typeof window === "undefined") return undefined;
+  const open = (window as typeof window & { sdShell?: SdShellJiuwen }).sdShell?.openExternal;
+  return typeof open === "function" ? open : undefined;
+}
+
+/** True when the shell can open links in the system browser. */
+export function canOpenExternalInShell(): boolean {
+  return openExternalBridge() !== undefined;
+}
+
+/**
+ * Hand an http(s) URL to the shell. The return value means **handed over**,
+ * not "opened": the main process answers asynchronously and may still refuse
+ * the URL. The caller must then not open a window itself, and keeps its own
+ * visible fallback for a refusal (copy-all in the feedback failure view, the
+ * authorization link in the MCP row). The decision is synchronous on purpose:
+ * a popup opened after an `await` is blocked by the browser.
+ */
+export function delegateExternalToShell(url: string): boolean {
+  const open = openExternalBridge();
+  if (!open) return false;
+  void open(url).catch(() => undefined);
+  return true;
 }
 
 /** [U5c] The normalized verdict the settings row renders from. [F18]
@@ -182,6 +247,39 @@ export function wizardIntroHandled(): boolean {
   if (typeof window === "undefined") return false;
   const shell = (window as typeof window & { sdShell?: SdShellJiuwen }).sdShell;
   return shell?.wizardIntroDone === true;
+}
+
+/**
+ * [SD-PERF] Tell the shell the loading page is gone and the first real screen
+ * is drawn — the moment a user would call "the app is open".
+ *
+ * Only the renderer can know it. `loadUi-loadURL` is stamped before the
+ * navigation starts, and `AGENT-READY` answers a different question (is the
+ * agent cluster reachable) from a poll that runs in parallel with the UI load.
+ * So neither existing event marks this boundary, which is why a launch measured
+ * to `AGENT-READY` counted seconds the user already spent looking at a working
+ * interface.
+ *
+ * `screen` says WHICH of the two usable boot states was painted, because they
+ * are the ends of two different hand-timed spans: `setup` is the
+ * model-configuration page a no-user-data cold start lands on (the owner times
+ * 18 s from the 「下一步」 click to that page), `ready` is the workspace a
+ * start with data lands on (15.04 s from 「正在准备工作环境」). A line that
+ * recorded only "painted" would leave the two indistinguishable in shell.log.
+ * The shell whitelists the value before it reaches the log, so an older preload
+ * that ignores the argument and a newer renderer that sends it can coexist.
+ *
+ * One-way and best-effort, exactly like `reportLocale`: the shell owns the
+ * clock and shell.log, this only says it happened. No bridge (plain browser,
+ * or a shell whose preload predates the field) is a silent no-op — the metric
+ * then reads as missing, never as fast. Never throws: a perf notice must not
+ * be able to take the app down.
+ */
+export function reportUiPainted(screen: "setup" | "ready"): void {
+  if (typeof window === "undefined") return;
+  const report = (window as typeof window & { sdShell?: SdShellJiuwen }).sdShell?.reportUiPainted;
+  if (typeof report !== "function") return;
+  try { report(screen); } catch { /* perf mirror: nothing here may break the app */ }
 }
 
 const POLL_AFTER_MS = 5_000;

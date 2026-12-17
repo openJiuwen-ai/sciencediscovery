@@ -1,0 +1,1687 @@
+{
+  "schemaVersion": 1,
+  "branch": "api-reviewer",
+  "description": "API/Reviewer system-test identity manifest",
+  "cases": [
+    {
+      "id": "M-API-001",
+      "scenario": "configuration request · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-002",
+      "scenario": "configuration request · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-003",
+      "scenario": "evolve API · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-004",
+      "scenario": "evolve API · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-005",
+      "scenario": "idea API · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-006",
+      "scenario": "idea API · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-007",
+      "scenario": "memory API · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-008",
+      "scenario": "memory API · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-009",
+      "scenario": "reviewer API · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-010",
+      "scenario": "reviewer API · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-011",
+      "scenario": "usage API · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-012",
+      "scenario": "usage API · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-013",
+      "scenario": "workbench search · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-014",
+      "scenario": "workbench search · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-015",
+      "scenario": "research package API · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-016",
+      "scenario": "research package API · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-017",
+      "scenario": "static resource · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-018",
+      "scenario": "static resource · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-019",
+      "scenario": "unknown route · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-020",
+      "scenario": "unknown route · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-021",
+      "scenario": "method mismatch · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-022",
+      "scenario": "method mismatch · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-023",
+      "scenario": "malformed path · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-024",
+      "scenario": "malformed path · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-025",
+      "scenario": "auth missing · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-026",
+      "scenario": "auth missing · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-027",
+      "scenario": "auth invalid · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-028",
+      "scenario": "auth invalid · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-029",
+      "scenario": "auth expired · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-030",
+      "scenario": "auth expired · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-031",
+      "scenario": "body malformed · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-032",
+      "scenario": "body malformed · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-033",
+      "scenario": "body oversized · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-034",
+      "scenario": "body oversized · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-035",
+      "scenario": "content type · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-036",
+      "scenario": "content type · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-037",
+      "scenario": "error shape · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-038",
+      "scenario": "error shape · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-039",
+      "scenario": "timeout · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-040",
+      "scenario": "timeout · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-041",
+      "scenario": "abort · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-042",
+      "scenario": "abort · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-043",
+      "scenario": "retry · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-044",
+      "scenario": "retry · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-045",
+      "scenario": "diagnostics · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-046",
+      "scenario": "diagnostics · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-047",
+      "scenario": "agent activity · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-048",
+      "scenario": "agent activity · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-049",
+      "scenario": "search final · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-050",
+      "scenario": "search final · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-051",
+      "scenario": "usage export · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-052",
+      "scenario": "usage export · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-053",
+      "scenario": "web usage · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-054",
+      "scenario": "web usage · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-055",
+      "scenario": "remote key files · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-056",
+      "scenario": "remote key files · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-057",
+      "scenario": "ssh config · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-058",
+      "scenario": "ssh config · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-059",
+      "scenario": "execution readiness · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-060",
+      "scenario": "execution readiness · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-061",
+      "scenario": "execution blocks · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-062",
+      "scenario": "execution blocks · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-063",
+      "scenario": "runner probe · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-064",
+      "scenario": "runner probe · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-065",
+      "scenario": "runner connect · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-066",
+      "scenario": "runner connect · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-067",
+      "scenario": "runner disconnect · 成功最终状态",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-068",
+      "scenario": "runner disconnect · 错误/边界路径",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-069",
+      "scenario": "configuration request · 成功最终状态 · 独立状态矩阵 1",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-070",
+      "scenario": "configuration request · 错误/边界路径 · 独立状态矩阵 2",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-071",
+      "scenario": "evolve API · 成功最终状态 · 独立状态矩阵 3",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-072",
+      "scenario": "evolve API · 错误/边界路径 · 独立状态矩阵 4",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-073",
+      "scenario": "idea API · 成功最终状态 · 独立状态矩阵 5",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-074",
+      "scenario": "idea API · 错误/边界路径 · 独立状态矩阵 6",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-075",
+      "scenario": "memory API · 成功最终状态 · 独立状态矩阵 7",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-076",
+      "scenario": "memory API · 错误/边界路径 · 独立状态矩阵 8",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-077",
+      "scenario": "reviewer API · 成功最终状态 · 独立状态矩阵 9",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-078",
+      "scenario": "reviewer API · 错误/边界路径 · 独立状态矩阵 10",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-079",
+      "scenario": "usage API · 成功最终状态 · 独立状态矩阵 11",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-080",
+      "scenario": "usage API · 错误/边界路径 · 独立状态矩阵 12",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-081",
+      "scenario": "workbench search · 成功最终状态 · 独立状态矩阵 13",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-082",
+      "scenario": "workbench search · 错误/边界路径 · 独立状态矩阵 14",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-083",
+      "scenario": "research package API · 成功最终状态 · 独立状态矩阵 15",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-084",
+      "scenario": "research package API · 错误/边界路径 · 独立状态矩阵 16",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-085",
+      "scenario": "static resource · 成功最终状态 · 独立状态矩阵 17",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-086",
+      "scenario": "static resource · 错误/边界路径 · 独立状态矩阵 18",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-087",
+      "scenario": "unknown route · 成功最终状态 · 独立状态矩阵 19",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-088",
+      "scenario": "unknown route · 错误/边界路径 · 独立状态矩阵 20",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-089",
+      "scenario": "method mismatch · 成功最终状态 · 独立状态矩阵 21",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-090",
+      "scenario": "method mismatch · 错误/边界路径 · 独立状态矩阵 22",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-091",
+      "scenario": "malformed path · 成功最终状态 · 独立状态矩阵 23",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-092",
+      "scenario": "malformed path · 错误/边界路径 · 独立状态矩阵 24",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-093",
+      "scenario": "auth missing · 成功最终状态 · 独立状态矩阵 25",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-094",
+      "scenario": "auth missing · 错误/边界路径 · 独立状态矩阵 26",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-095",
+      "scenario": "auth invalid · 成功最终状态 · 独立状态矩阵 27",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-096",
+      "scenario": "auth invalid · 错误/边界路径 · 独立状态矩阵 28",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-097",
+      "scenario": "auth expired · 成功最终状态 · 独立状态矩阵 29",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-098",
+      "scenario": "auth expired · 错误/边界路径 · 独立状态矩阵 30",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-099",
+      "scenario": "body malformed · 成功最终状态 · 独立状态矩阵 31",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-100",
+      "scenario": "body malformed · 错误/边界路径 · 独立状态矩阵 32",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-101",
+      "scenario": "body oversized · 成功最终状态 · 独立状态矩阵 33",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-102",
+      "scenario": "body oversized · 错误/边界路径 · 独立状态矩阵 34",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-103",
+      "scenario": "content type · 成功最终状态 · 独立状态矩阵 35",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-104",
+      "scenario": "content type · 错误/边界路径 · 独立状态矩阵 36",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-105",
+      "scenario": "error shape · 成功最终状态 · 独立状态矩阵 37",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-106",
+      "scenario": "error shape · 错误/边界路径 · 独立状态矩阵 38",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-107",
+      "scenario": "timeout · 成功最终状态 · 独立状态矩阵 39",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-108",
+      "scenario": "timeout · 错误/边界路径 · 独立状态矩阵 40",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-109",
+      "scenario": "abort · 成功最终状态 · 独立状态矩阵 41",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-110",
+      "scenario": "abort · 错误/边界路径 · 独立状态矩阵 42",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-111",
+      "scenario": "retry · 成功最终状态 · 独立状态矩阵 43",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-112",
+      "scenario": "retry · 错误/边界路径 · 独立状态矩阵 44",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-113",
+      "scenario": "diagnostics · 成功最终状态 · 独立状态矩阵 45",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-114",
+      "scenario": "diagnostics · 错误/边界路径 · 独立状态矩阵 46",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-115",
+      "scenario": "agent activity · 成功最终状态 · 独立状态矩阵 47",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-116",
+      "scenario": "agent activity · 错误/边界路径 · 独立状态矩阵 48",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-117",
+      "scenario": "search final · 成功最终状态 · 独立状态矩阵 49",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-118",
+      "scenario": "search final · 错误/边界路径 · 独立状态矩阵 50",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-119",
+      "scenario": "usage export · 成功最终状态 · 独立状态矩阵 51",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "M-API-120",
+      "scenario": "usage export · 错误/边界路径 · 独立状态矩阵 52",
+      "anchor": "`apps/desktop/src/api; services/api/src/http/index.ts`",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-001",
+      "scenario": "全局 Reviewer settings GET 返回持久化启用状态",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-002",
+      "scenario": "全局 Reviewer settings PUT 启用后新任务可入队",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-003",
+      "scenario": "全局 Reviewer settings PUT 禁用后已排队任务在 admission 处跳过",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-004",
+      "scenario": "Session Reviewer settings GET/PUT 的 level 与 automaticReviewEnabled reload 一致",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-005",
+      "scenario": "手动 Quick review 仅使用显式报告 Artifact",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-006",
+      "scenario": "手动 Deep review 聚合当前每个 Artifact 最新版本",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-007",
+      "scenario": "自动报告注册只接受 markdown/html/json 等报告媒介类型",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-008",
+      "scenario": "自动注册忽略用户上传、代码、数据和日志 Artifact",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-009",
+      "scenario": "同一 source Run 的连续版本合并到一个 queued task",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-010",
+      "scenario": "不同 source Run 的同级别任务保持隔离",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-011",
+      "scenario": "Quick review cooldown 在 quiet window 前不启动",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-012",
+      "scenario": "Deep review cooldown 在冷却期前不启动",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-013",
+      "scenario": "Lead Agent 忙碌时自动 Reviewer 延迟并在空闲后唤醒",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-014",
+      "scenario": "手动 Reviewer 不被自动 Reviewer 阻塞",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-015",
+      "scenario": "自动任务 fingerprint 相同的重复注册保持幂等",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-016",
+      "scenario": "自动任务 fingerprint 不同的版本替换只保留最新版本",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-017",
+      "scenario": "nested subagent Artifact 解析到冻结 root Run",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-018",
+      "scenario": "unknown parent/cyclic ancestry 回退到 session 规则且不伪造 source Run",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-019",
+      "scenario": "source Run 删除后自动任务失败并写 checkpoint error",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-020",
+      "scenario": "无 eligible report Artifact 的任务进入 superseded/completed 终态",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-021",
+      "scenario": "global specialist disabled 任务 skipReason 为 specialist_disabled",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-022",
+      "scenario": "session automaticReviewEnabled=false 任务 skipReason 为 automatic_review_disabled",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-023",
+      "scenario": "Reviewer checkpoint 发布与 task 状态持久化原子可观察",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-024",
+      "scenario": "checkpoint 写入失败时 task 为 failed 且可重试",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-025",
+      "scenario": "feedback 持久化失败时不把 task 标成 completed",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-026",
+      "scenario": "Reviewer cancel 只取消 Reviewer，不取消 lead Agent Run",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-027",
+      "scenario": "取消 queued task 不启动 executor",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-028",
+      "scenario": "取消 running task 传播 AbortSignal 并写 failed checkpoint",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-029",
+      "scenario": "Stop 与 disabled skip 竞态由 cancellation 胜出",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-030",
+      "scenario": "服务重启后 running task 安全重排为 queued",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-031",
+      "scenario": "服务重启后 skipped checkpoint 重新 reconcile",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-032",
+      "scenario": "late executor callback 不能覆盖 terminal task",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-033",
+      "scenario": "已完成 task 的 late cancel 为安全 no-op",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-034",
+      "scenario": "当前 Artifact version 的 review 标记 current",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-035",
+      "scenario": "新版本写入后旧 review 标记 stale",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-036",
+      "scenario": "不同 Artifact 新版本不影响旧 review staleness",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-037",
+      "scenario": "run-scoped deliverable requirement 只约束所属 run",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-038",
+      "scenario": "cancelled/failed subagent 的 deliverable 不进入要求集合",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-039",
+      "scenario": "非法绝对路径、URL、目录穿越的 deliverable 被拒绝",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-040",
+      "scenario": "session fallback deliverable 只在 run 无 subagent 时使用",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-041",
+      "scenario": "paper DOI/PMID/PMCID/URL 归一化匹配同一来源",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-042",
+      "scenario": "Paper CAS provenance paperId 不匹配时拒绝读取",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-043",
+      "scenario": "Paper fulltext 与 table cell 截断上限生效",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-REV-044",
+      "scenario": "Computation evidence 未 pin version 时拒绝 E4 证据",
+      "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-001",
+      "scenario": "GET /api/health 在 store 尚未 ready 时仍返回健康语义",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-002",
+      "scenario": "POST /api/bootstrap/local-token 只允许本机 bootstrap",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-003",
+      "scenario": "所有 /api 路由缺失 Authorization 返回 401",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-004",
+      "scenario": "所有 /api 路由错误 token 返回 401",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-005",
+      "scenario": "过期 bootstrap token 不能访问业务路由",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-006",
+      "scenario": "非法 percent-encoded path 返回稳定 400/404",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-007",
+      "scenario": "未知 API route 返回统一错误结构",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-008",
+      "scenario": "method mismatch 不落入静态资源 fallback",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-009",
+      "scenario": "malformed JSON body 返回 400 且不改变 store",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-010",
+      "scenario": "非 object body 被拒绝且不创建资源",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-011",
+      "scenario": "超大 body 被拒绝并关闭读取",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-012",
+      "scenario": "错误响应包含稳定 code/message/requestId",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-013",
+      "scenario": "跨项目 project id 访问 session 返回 404/403",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-014",
+      "scenario": "跨 session run id 读取被拒绝",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-015",
+      "scenario": "跨 session artifact version content 被拒绝",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-016",
+      "scenario": "跨 session file upload 被拒绝",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-017",
+      "scenario": "删除 project 前 deletion-impact 与实际级联一致",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-018",
+      "scenario": "删除 session 前 deletion-impact 与实际级联一致",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-019",
+      "scenario": "删除 archived session 的写请求被拒绝",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-020",
+      "scenario": "evidence/read-only session 的写路由统一拒绝",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-021",
+      "scenario": "POST /api/projects 重复名称的冲突和存储状态一致",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-022",
+      "scenario": "PATCH project title/description 后 GET reload 一致",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-023",
+      "scenario": "POST session 后 settings snapshot 与 effective runtime 一致",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-024",
+      "scenario": "POST messages 空内容、超长内容和非法字段分别拒绝",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-025",
+      "scenario": "POST messages 重放相同 request body 的幂等/重复语义明确",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-026",
+      "scenario": "run create 的未知 session、非对象 body、超限 prompt 均拒绝",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-027",
+      "scenario": "run cancel queued/blocked/running/terminal 状态矩阵",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-028",
+      "scenario": "run events JSON replay 与 SSE replay 字节/顺序一致",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-029",
+      "scenario": "run stream after 参数非法时返回稳定错误",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-030",
+      "scenario": "workspace upload path traversal/absolute/symlink 被拒绝",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-031",
+      "scenario": "workspace file GET 只读到当前 session 的文件",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-032",
+      "scenario": "artifact version content 下载校验 hash/size",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-033",
+      "scenario": "artifact provenance 缺失 source run 时返回显式 unavailable",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-034",
+      "scenario": "artifact diff 跨 artifact id 被拒绝",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-035",
+      "scenario": "reviewer audit task list 只返回当前 session",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-036",
+      "scenario": "review feedback list 与 task reviewIds 一致",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-037",
+      "scenario": "manual reviewer route 在 disabled/empty artifact/active task 情况下分别返回终态",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-038",
+      "scenario": "GET/PUT /api/settings 的 ETag/reload 一致",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-039",
+      "scenario": "provider credential 写入失败时 settings 事务回滚",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-040",
+      "scenario": "remote-host credentials 不回显 secret",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-041",
+      "scenario": "runner probe/connect/disconnect 状态与 store 一致",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-042",
+      "scenario": "permission epoch 变化后旧 grant 不能继续授权",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-043",
+      "scenario": "permission decision deny 不产生 Runner token",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-044",
+      "scenario": "permission decision allow once 只消费一次",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-045",
+      "scenario": "permission grant delete 立即阻断后续 tool",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-046",
+      "scenario": "GET /api/usage/analytics 与 session usage 汇总一致",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-047",
+      "scenario": "usage export cancel/timeout 不留下半成品",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-048",
+      "scenario": "GET /api/cas/:hash 不存在、hash 非法、权限不足分别处理",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-API-049",
+      "scenario": "服务异常统一映射 400/401/403/404/409/500/503，不泄漏内部堆栈",
+      "anchor": "services/api/src/http/index.ts; services/api/src/http/{auth.ts,body.ts,error-classification.ts,response.ts,path-params.ts}; services/api/src/store.ts",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-001",
+      "scenario": "configuration preflight 读取 effective settings 而非 raw settings",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-002",
+      "scenario": "configuration request revision 冲突返回 409 且不写入",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-003",
+      "scenario": "preview digest 变化阻断 stale decision",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-004",
+      "scenario": "decision dismiss 不写 credential/config",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-005",
+      "scenario": "decision cancel 停止 live wait 和 worker",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-006",
+      "scenario": "apply 成功后 effective runtime reload 一致",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-007",
+      "scenario": "apply 失败回滚 repository、secret 和 outbox",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-008",
+      "scenario": "provider connection 保存/测试/删除状态闭合",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-009",
+      "scenario": "provider credential 新增/替换/清除不回显 secret",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-010",
+      "scenario": "provider key removal 失败保留原密文",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-011",
+      "scenario": "provider proxy 选择与 runtime endpoint 一致",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-012",
+      "scenario": "model destination 选择与 provider/model 绑定一致",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-013",
+      "scenario": "model catalog refresh 失败不清空旧 catalog",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-014",
+      "scenario": "connector discovery 变化不会覆盖用户显式配置",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-015",
+      "scenario": "connector reversal 恢复 inherited 字段",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-016",
+      "scenario": "MCP availability adapter 在 source unavailable 时阻断 apply",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-017",
+      "scenario": "MCP delete adapter 清除 server 与 runtime cache",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-018",
+      "scenario": "MCP metadata adapter 更新 revision 并失效 cache",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-019",
+      "scenario": "memory enable adapter 写入 disabled/enabled 状态",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-020",
+      "scenario": "reviewer enable adapter global/session 状态一致",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-021",
+      "scenario": "runner adapter connect/disconnect 与 execution readiness 一致",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-022",
+      "scenario": "runtime crash 在 activation 中止写入并可恢复",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-023",
+      "scenario": "shared wait safety 同一 request 不重复 apply",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-024",
+      "scenario": "external commit worker 重启后 outbox 只提交一次",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-025",
+      "scenario": "proxy resource adapter 回滚临时资源",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-026",
+      "scenario": "environment source normalization 去重且保序",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-027",
+      "scenario": "quota settings 超限拒绝并保留旧值",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-028",
+      "scenario": "timeout settings unlimited/最小值/最大值边界",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-029",
+      "scenario": "native activation 与 HTTP activation 结果一致",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-030",
+      "scenario": "web credential adapter 仅作兼容映射不绕过权限",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-031",
+      "scenario": "configuration store restart 恢复 request terminal state",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "B-CFG-032",
+      "scenario": "connector credential 加密文件损坏时 fail closed",
+      "anchor": "services/api/src/configuration/{framework.ts,request-service.ts,repository.ts,activation-coordinator.ts,operation-worker.ts,credential-bridge.ts,external-commit.ts,domain-adapters.ts,runner-adapter.ts,reviewer-enable-adapter.ts,mcp-availability-adapter.ts,validation.ts,settings-confirmation.ts}",
+      "kind": "local"
+    },
+    {
+      "id": "APIJ-002",
+      "scenario": "configuration-continuation-copy",
+      "anchor": "test/api/configuration-continuation-copy.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-003",
+      "scenario": "configuration-idea-tree-template",
+      "anchor": "test/api/configuration-idea-tree-template.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-004",
+      "scenario": "configuration-json-viewer",
+      "anchor": "test/api/configuration-json-viewer.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-005",
+      "scenario": "configuration-latest-activity-browser",
+      "anchor": "test/api/configuration-latest-activity-browser.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-006",
+      "scenario": "configuration-mcp-availability",
+      "anchor": "test/api/configuration-mcp-availability.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-007",
+      "scenario": "configuration-mcp-delete",
+      "anchor": "test/api/configuration-mcp-delete.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-008",
+      "scenario": "configuration-mcp-header-credential",
+      "anchor": "test/api/configuration-mcp-header-credential.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-009",
+      "scenario": "configuration-mcp-metadata",
+      "anchor": "test/api/configuration-mcp-metadata.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-010",
+      "scenario": "configuration-mcp-proxy",
+      "anchor": "test/api/configuration-mcp-proxy.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-011",
+      "scenario": "configuration-mcp-remove-env",
+      "anchor": "test/api/configuration-mcp-remove-env.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-012",
+      "scenario": "configuration-mcp-remove-header",
+      "anchor": "test/api/configuration-mcp-remove-header.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-013",
+      "scenario": "configuration-mcp-timeout",
+      "anchor": "test/api/configuration-mcp-timeout.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-014",
+      "scenario": "configuration-memory-toggle",
+      "anchor": "test/api/configuration-memory-toggle.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-015",
+      "scenario": "configuration-model-api-identity",
+      "anchor": "test/api/configuration-model-api-identity.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-016",
+      "scenario": "configuration-on-demand",
+      "anchor": "test/api/configuration-on-demand.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-017",
+      "scenario": "configuration-package-sources",
+      "anchor": "test/api/configuration-package-sources.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-018",
+      "scenario": "configuration-provider-connection",
+      "anchor": "test/api/configuration-provider-connection.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-019",
+      "scenario": "configuration-provider-credential",
+      "anchor": "test/api/configuration-provider-credential.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-020",
+      "scenario": "configuration-provider-key-removal",
+      "anchor": "test/api/configuration-provider-key-removal.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-021",
+      "scenario": "configuration-provider-proxy",
+      "anchor": "test/api/configuration-provider-proxy.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-022",
+      "scenario": "configuration-proxy-resources",
+      "anchor": "test/api/configuration-proxy-resources.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-023",
+      "scenario": "configuration-reviewer-global",
+      "anchor": "test/api/configuration-reviewer-global.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-024",
+      "scenario": "configuration-runner-assignment",
+      "anchor": "test/api/configuration-runner-assignment.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-025",
+      "scenario": "configuration-settings-inherit",
+      "anchor": "test/api/configuration-settings-inherit.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-026",
+      "scenario": "configuration-web-credentials-browser",
+      "anchor": "test/api/configuration-web-credentials-browser.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-027",
+      "scenario": "configuration-web-credentials",
+      "anchor": "test/api/configuration-web-credentials.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-028",
+      "scenario": "configuration-web-settings",
+      "anchor": "test/api/configuration-web-settings.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-029",
+      "scenario": "connection-update-atomicity",
+      "anchor": "test/api/connection-update-atomicity.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-030",
+      "scenario": "conversational-settings-review",
+      "anchor": "test/api/conversational-settings-review.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-037",
+      "scenario": "jiuwen-configuration-on-demand",
+      "anchor": "test/api/jiuwen-configuration-on-demand.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-038",
+      "scenario": "manual-model-connection-review",
+      "anchor": "test/api/manual-model-connection-review.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-044",
+      "scenario": "plugin-settings-journey",
+      "anchor": "test/api/plugin-settings-journey.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-045",
+      "scenario": "project-update-atomicity",
+      "anchor": "test/api/project-update-atomicity.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-046",
+      "scenario": "provider-model-cache-race",
+      "anchor": "test/api/provider-model-cache-race.mjs",
+      "kind": "external"
+    },
+    {
+      "id": "APIJ-055",
+      "scenario": "web-sync-redaction",
+      "anchor": "test/api/web-sync-redaction.mjs",
+      "kind": "external"
+    }
+  ]
+}

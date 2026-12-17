@@ -13,9 +13,10 @@
 // limitations under the License.
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 
 import type { ProxyDefaultPolicy, ProxyServerKind } from "@sciencediscovery/schema";
 
@@ -57,6 +58,49 @@ test("resolveProxyPolicy handles inherit, none, custom, environment, and system"
       url: "http://system.example.test:3128",
     });
   } finally {
+    setSystemProxyReaderForTest(undefined);
+  }
+});
+
+test("system proxy policy reads Windows manual proxy settings and caches the result", (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  let output = "";
+  const read = t.mock.method(childProcess, "execFileSync", (command: unknown, args: unknown) => {
+    assert.equal(command, "reg.exe");
+    assert.deepEqual(args, ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"]);
+    return output;
+  });
+  syncBuiltinESMExports();
+  const resolve = () => resolveProxyPolicy("proxy:system", registry());
+  try {
+    for (const [settings, url] of [
+      ["ProxyServer    REG_SZ    proxy.test:8080", "http://proxy.test:8080"],
+      ["ProxyServer    REG_SZ    http=plain.test:8080; HTTPS=secure.test:8443", "http://secure.test:8443"],
+      ["ProxyServer    REG_SZ    socks=127.0.0.1:1080", "socks5://127.0.0.1:1080"],
+    ]) {
+      setSystemProxyReaderForTest(undefined);
+      output = `    ProxyEnable    REG_DWORD    0x1\r\n    ${settings}\r\n`;
+      assert.deepEqual(resolve(), { mode: "url", url });
+      assert.deepEqual(resolve(), { mode: "url", url });
+    }
+    assert.equal(read.mock.callCount(), 3);
+
+    setSystemProxyReaderForTest(undefined);
+    output = "    ProxyEnable    REG_DWORD    0x0\r\n    ProxyServer    REG_SZ    proxy.test:8080";
+    assert.deepEqual(resolve(), { mode: "direct" });
+
+    setSystemProxyReaderForTest(undefined);
+    output += "\r\n    AutoConfigURL    REG_SZ    https://proxy.test/config.pac";
+    assert.throws(resolve, /proxy setup scripts \(PAC\) are not supported/);
+
+    setSystemProxyReaderForTest(undefined);
+    output = "    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    proxy.test:99999";
+    assert.throws(resolve, /Windows manual proxy address is invalid/);
+  } finally {
+    read.mock.restore();
+    syncBuiltinESMExports();
+    Object.defineProperty(process, "platform", platform);
     setSystemProxyReaderForTest(undefined);
   }
 });

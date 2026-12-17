@@ -330,6 +330,25 @@ test("Quick computation review stops promptly when cancellation happens during g
   );
 });
 
+test("Quick computation review marks a provenance query that outlives five seconds as inconclusive", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const pending = quickComputationReview(
+      version(),
+      async () => new Promise<MemoryGraphTraceResult>(() => {}),
+    );
+    context.mock.timers.tick(5_000);
+    const result = await pending;
+    // A graph that stops answering is a limitation of the check, never a
+    // finding against the Artifact.
+    assert.deepEqual(result.findings, []);
+    assert.equal(result.inconclusive, true);
+    assert.equal(result.provenanceRef, "artifact-1#v3");
+  } finally {
+    context.mock.timers.reset();
+  }
+});
+
 const evidenceContent = Buffer.from("Claim [ev1], repeated [EV1], and another source [ev2].");
 
 test("Quick computation review extracts unique case-insensitive Evidence aliases", () => {

@@ -6,6 +6,15 @@ import { canonical, validatePlan } from "../test/support/tagged/plan.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
+// Specs that carry `capability: swarm-task` are dropped from hyperbot plans in
+// test/support/tagged/shared.mjs because they exercise JiuwenSwarm-only subagents.
+const SWARM_TASK_ONLY_BROWSER_SPECS = new Set(["test/swarm-specialist-mcp-mocked.spec.ts"]);
+
+function requiredBrowserSpecs(productBrowserSpecs, backend) {
+  if (backend !== "hyperbot") return productBrowserSpecs;
+  return productBrowserSpecs.filter((source) => !SWARM_TASK_ONLY_BROWSER_SPECS.has(source));
+}
+
 export function reconcileCombinationBrowserEvidence(journeys, plan, results) {
   const byKey = new Map();
   for (const result of results) {
@@ -13,8 +22,9 @@ export function reconcileCombinationBrowserEvidence(journeys, plan, results) {
     matches.push(result);
     byKey.set(result.key, matches);
   }
+  const backend = plan.execution?.backend;
   const evidence = journeys.map(({ id, productBrowserSpecs }) => {
-    const specs = productBrowserSpecs.map((source) => {
+    const specs = requiredBrowserSpecs(productBrowserSpecs, backend).map((source) => {
       const cases = plan.entries.filter((entry) => entry.runner === "playwright" && entry.source === source).map(({ key, target, backend }) => {
         const matches = byKey.get(key) ?? [];
         if (matches.length > 1) return { key, outcome: "DUPLICATE" };
@@ -37,9 +47,9 @@ export function reconcileCombinationBrowserEvidence(journeys, plan, results) {
   };
 }
 
-export async function combinationBrowserEntries(entries) {
+export async function combinationBrowserEntries(entries, backend) {
   const journeys = await loadCombinationJourneys(root);
-  const sources = new Set(journeys.flatMap(({ productBrowserSpecs }) => productBrowserSpecs));
+  const sources = new Set(journeys.flatMap(({ productBrowserSpecs }) => requiredBrowserSpecs(productBrowserSpecs, backend)));
   const selected = entries.filter((entry) => entry.runner === "playwright" && sources.has(entry.source));
   for (const source of sources) {
     if (!selected.some((entry) => entry.source === source)) throw new Error(`COMBINATION_BROWSER_CASE_MISSING: ${source}`);

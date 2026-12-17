@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import {
   existsSync,
   mkdirSync,
@@ -49,6 +50,8 @@ export interface NpuBrokerConfig {
 
 interface PersistedNpuCatalog {
   jobs: NpuJob[];
+  /** A previous Runner died without joining a host process. Never age this fence out. */
+  unverifiedProcesses?: boolean;
 }
 
 interface RunningProcess {
@@ -149,6 +152,7 @@ export class HostNpuJobBroker {
   private readonly workloads: ConfiguredNpuWorkload[];
   private jobs = new Map<string, NpuJob>();
   private queueTail = Promise.resolve();
+  private unverifiedProcesses = false;
 
   constructor(private readonly config: NpuBrokerConfig) {
     this.catalogPath = resolve(config.dataDir, "npu-jobs", "jobs.json");
@@ -192,6 +196,11 @@ export class HostNpuJobBroker {
 
   async submit(input: CreateNpuJobRequest): Promise<NpuJob> {
     this.assertEnabled();
+    if (this.unverifiedProcesses) {
+      throw new Error(
+        `NPU_BROKER_PROCESSES_UNCONFIRMED: a previous Runner left unverified host workloads; verify those host processes have exited, then clear the fence via POST /npu/jobs/fence/clear (persisted in ${this.catalogPath})`,
+      );
+    }
     const workload = this.workload(input.workloadId);
     const sessionId = this.nonEmpty(input.sessionId, "sessionId");
     const environmentRevisionId = input.environmentRevisionId?.trim() || "";
@@ -307,13 +316,23 @@ export class HostNpuJobBroker {
       const running: RunningProcess = { child, requestedCancellation: false };
       this.running.set(job.id, running);
 
-      child.stdout.on("data", (chunk: Buffer) => this.appendJobOutput(job, "stdout", chunk));
-      child.stderr.on("data", (chunk: Buffer) => this.appendJobOutput(job, "stderr", chunk));
+      // A pipe can end a chunk inside a multi-byte code point. One decoder per
+      // stream keeps the unfinished tail until the next chunk completes it (#2215).
+      const decoders = { stderr: new StringDecoder("utf8"), stdout: new StringDecoder("utf8") };
+      child.stdout.on("data", (chunk: Buffer) => this.appendJobOutput(job, "stdout", decoders.stdout.write(chunk)));
+      child.stderr.on("data", (chunk: Buffer) => this.appendJobOutput(job, "stderr", decoders.stderr.write(chunk)));
       child.once("error", reject);
-      child.once("close", (code) => resolveSpawn({
-        cancelled: running.requestedCancellation,
-        exitCode: code,
-      }));
+      child.once("close", (code) => {
+        // A stream that ends inside a code point leaves one replacement character.
+        for (const stream of ["stderr", "stdout"] as const) {
+          const rest = decoders[stream].end();
+          if (rest) this.appendJobOutput(job, stream, rest);
+        }
+        resolveSpawn({
+          cancelled: running.requestedCancellation,
+          exitCode: code,
+        });
+      });
     });
   }
 
@@ -331,10 +350,11 @@ export class HostNpuJobBroker {
     running.child.kill(signal);
   }
 
-  private appendJobOutput(job: NpuJob, stream: "stderr" | "stdout", chunk: Buffer): void {
+  /** `text` is output already decoded for its stream by `spawnWorkload`. */
+  private appendJobOutput(job: NpuJob, stream: "stderr" | "stdout", text: string): void {
     const other = stream === "stdout" ? job.logs.stderr : job.logs.stdout;
     const otherStreamBytes = Buffer.byteLength(other);
-    const appended = appendBounded(job.logs[stream], chunk, this.maxOutputBytes, otherStreamBytes);
+    const appended = appendBounded(job.logs[stream], text, this.maxOutputBytes, otherStreamBytes);
     job.logs[stream] = appended.text;
     job.logs.truncated ||= appended.truncated;
     job.updatedAt = new Date().toISOString();
@@ -587,6 +607,10 @@ export class HostNpuJobBroker {
     let changed = false;
     for (const job of this.jobs.values()) {
       if (job.state === "queued" || job.state === "running") {
+        // These host children are detached from the Runner and may survive its
+        // crash. No PID/exit evidence was retained that can prove a safe join.
+        // The broker has a single shared device queue, so fence that queue.
+        if (job.state === "running") this.unverifiedProcesses = true;
         this.finish(job, "interrupted", "Runner restarted before the NPU job completed");
         changed = true;
       }
@@ -656,6 +680,18 @@ export class HostNpuJobBroker {
     return trimmed;
   }
 
+  clearProcessFence(): { cleared: boolean; unverifiedProcesses: boolean; catalogPath: string } {
+    this.assertEnabled();
+    const cleared = this.unverifiedProcesses;
+    this.unverifiedProcesses = false;
+    if (cleared) this.persistCatalog();
+    return {
+      cleared,
+      unverifiedProcesses: this.unverifiedProcesses,
+      catalogPath: this.catalogPath,
+    };
+  }
+
   private assertEnabled(): void {
     if (!this.config.enabled) throw new Error("NPU Broker is disabled");
   }
@@ -665,6 +701,7 @@ export class HostNpuJobBroker {
     try {
       const catalog = JSON.parse(readFileSync(this.catalogPath, "utf8")) as PersistedNpuCatalog;
       this.jobs = new Map((catalog.jobs ?? []).map((job) => [job.id, job]));
+      this.unverifiedProcesses = catalog.unverifiedProcesses === true;
     } catch {
       this.jobs = new Map();
     }
@@ -673,7 +710,8 @@ export class HostNpuJobBroker {
   private persistCatalog(): void {
     mkdirSync(dirname(this.catalogPath), { recursive: true });
     const temporaryPath = `${this.catalogPath}.${process.pid}.tmp`;
-    writeFileSync(temporaryPath, `${JSON.stringify({ jobs: this.listJobs(undefined, { includeLogs: true }) } satisfies PersistedNpuCatalog, null, 2)}\n`);
+    writeFileSync(temporaryPath, `${JSON.stringify({ jobs: this.listJobs(undefined, { includeLogs: true }),
+      ...(this.unverifiedProcesses ? { unverifiedProcesses: true } : {}) } satisfies PersistedNpuCatalog, null, 2)}\n`);
     renameSync(temporaryPath, this.catalogPath);
   }
 }

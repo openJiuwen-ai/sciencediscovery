@@ -12,6 +12,9 @@
 **/__pycache__
 **/*.pyc
 
+# CI Hyperbot pin checkout (actions/checkout path: hyperbot); never ship it.
+hyperbot/
+
 # Runtime state and credentials. The data directory is bind-mounted at run time
 # instead; `.sciencediscovery-data/` is the repository default and `data/` is the
 # former one, still excluded so an un-migrated checkout cannot ship its tokens

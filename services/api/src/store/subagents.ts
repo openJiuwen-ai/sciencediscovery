@@ -62,12 +62,19 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
   } catch {
     brief = undefined;
   }
+  let inputSources: SubagentInput["inputSources"];
+  try { inputSources = normalizeSubagentInputSources(rawInput?.inputSources); } catch { inputSources = undefined; }
+  let analysisFields: ReturnType<typeof normalizeSubagentAnalysisFields> = {};
+  let invalidAnalysisFields = false;
+  try { analysisFields = normalizeSubagentAnalysisFields(rawInput); } catch { invalidAnalysisFields = true; }
   const input: SubagentInput = {
+    ...analysisFields,
     ...(brief ? { brief } : {}),
     description,
     ...(Array.isArray(rawInput?.inputPaths)
       ? { inputPaths: rawInput.inputPaths.filter((item): item is string => typeof item === "string") }
       : {}),
+    ...(inputSources?.length ? { inputSources } : {}),
     prompt,
     ...(specialistId ? { specialistId } : {}),
     subagentType: typeof rawInput?.subagentType === "string" ? rawInput.subagentType : "general-purpose",
@@ -75,7 +82,7 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
       ? { tools: rawInput.tools.filter((tool): tool is string => typeof tool === "string") }
       : rawInput?.tools === null ? { tools: null } : {}),
   };
-  const persistedStatus = ["cancelled", "completed", "failed", "running", "timed_out"].includes(String(value.status))
+  const persistedStatus = invalidAnalysisFields ? "failed" : ["cancelled", "completed", "failed", "running", "timed_out"].includes(String(value.status))
     ? value.status as Subagent["status"]
     : "failed";
   const interrupted = persistedStatus === "running";
@@ -83,7 +90,7 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
   const status: Subagent["status"] = interrupted ? "failed" : persistedStatus;
   const error = typeof value.error === "string"
     ? value.error
-    : interrupted ? SUBAGENT_RESTART_LOAD_PLACEHOLDER_ERROR : undefined;
+    : invalidAnalysisFields ? "Invalid retained analysis preflight fields" : interrupted ? SUBAGENT_RESTART_LOAD_PLACEHOLDER_ERROR : undefined;
   // A record left `running` by a dead API never reported an outcome, and neither
   // did one an earlier build already closed for the same reason: both carry a
   // placeholder status that a later continuation is allowed to replace.
@@ -92,15 +99,27 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
     || (error !== undefined && INTERRUPTION_PLACEHOLDER_ERRORS.has(error));
   const finishedAt = typeof value.finishedAt === "string" ? value.finishedAt : recoveredAt;
   const rawHandoff = isRecord(value.handoff) ? value.handoff : undefined;
+  const parentSnapshot = normalizeParentSnapshot(rawHandoff?.parentSnapshot);
+  const bundle = rawHandoff?.analysisBundle;
+  const analysisBundle = isRecord(bundle) && typeof bundle.checkpointId === "string" && /^[a-f0-9-]{36}$/.test(bundle.checkpointId)
+    && typeof bundle.digest === "string" && /^sha256:[a-f0-9]{64}$/.test(bundle.digest)
+    && Array.isArray(bundle.paths) && bundle.paths.length > 0 && bundle.paths.length <= 50
+    && bundle.paths.every((path): path is string => typeof path === "string" && path.length > 0 && path.length <= 2000)
+    ? { checkpointId: bundle.checkpointId, digest: bundle.digest, paths: [...bundle.paths] } : undefined;
   const handoff = rawHandoff
     && Array.isArray(rawHandoff.inputPaths)
     && typeof rawHandoff.manifestPath === "string"
     && typeof rawHandoff.privateWorkspacePath === "string"
     ? {
+        ...(analysisBundle ? { analysisBundle } : {}),
+        ...(parentSnapshot ? { parentSnapshot } : {}),
         inputPaths: rawHandoff.inputPaths.filter((item): item is string => typeof item === "string"),
         manifestPath: rawHandoff.manifestPath,
         privateWorkspacePath: rawHandoff.privateWorkspacePath,
         ...(typeof rawHandoff.workspaceId === "string" ? { workspaceId: rawHandoff.workspaceId } : {}),
+        ...(Array.isArray(rawHandoff.sourceSnapshots) ? {
+          sourceSnapshots: rawHandoff.sourceSnapshots.flatMap(normalizeSourceSnapshot),
+        } : {}),
         ...(Array.isArray(rawHandoff.skippedInputPaths) ? {
           skippedInputPaths: rawHandoff.skippedInputPaths.flatMap((item) => {
             if (!isRecord(item) || typeof item.path !== "string" || typeof item.reason !== "string") return [];
@@ -195,4 +214,73 @@ export function normalizeSubagentInputPaths(value: unknown): string[] | undefine
   }))];
   if (paths.length > 50) throw new Error("Subagent handoff supports at most 50 input paths");
   return paths.length ? paths : undefined;
+}
+
+export function normalizeSubagentInputSources(value: unknown): SubagentInput["inputSources"] {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 8) throw new Error("Subagent input sources must contain at most 8 tasks");
+  let count = 0;
+  const ids = new Set<string>();
+  return value.map((source) => {
+    if (!isRecord(source) || typeof source.subagentId !== "string" || !source.subagentId.trim()
+      || source.subagentId.length > 128) throw new Error("Subagent input source requires a task ID");
+    const subagentId = source.subagentId.trim();
+    if (ids.has(subagentId)) throw new Error("Duplicate subagent input source");
+    ids.add(subagentId);
+    const paths = normalizeSubagentInputPaths(source.paths);
+    if (!paths?.length) throw new Error("Subagent input source requires explicit file paths");
+    count += paths.length;
+    if (count > 50) throw new Error("Subagent input sources support at most 50 files");
+    const snapshotFromTaskId = source.snapshotFromTaskId;
+    if (snapshotFromTaskId !== undefined && (typeof snapshotFromTaskId !== "string"
+      || !snapshotFromTaskId.trim() || snapshotFromTaskId.length > 128)) {
+      throw new Error("Snapshot source requires a finished task ID");
+    }
+    const checkpointId = source.checkpointId;
+    if (checkpointId !== undefined && (typeof checkpointId !== "string" || !checkpointId.trim() || checkpointId.length > 128)) {
+      throw new Error("Checkpoint source requires a checkpoint ID");
+    }
+    if (checkpointId !== undefined && snapshotFromTaskId !== undefined) throw new Error("Choose either a checkpoint or a snapshot task");
+    return { subagentId, paths, ...(typeof snapshotFromTaskId === "string" ? { snapshotFromTaskId: snapshotFromTaskId.trim() } : {}),
+      ...(typeof checkpointId === "string" ? { checkpointId: checkpointId.trim() } : {}) };
+  });
+}
+
+export function normalizeSubagentAnalysisFields(value: unknown): Pick<SubagentInput, "analysisPhase" | "planTaskId" | "planReviewTaskId" | "inputSnapshotFromTaskId"> {
+  if (!isRecord(value)) return {};
+  const phase = value.analysisPhase;
+  if (phase !== undefined && phase !== "plan" && phase !== "review-plan" && phase !== "implement") throw new Error("Invalid analysisPhase");
+  const result: Pick<SubagentInput, "analysisPhase" | "planTaskId" | "planReviewTaskId" | "inputSnapshotFromTaskId"> = phase === undefined ? {} : { analysisPhase: phase };
+  for (const name of ["planTaskId", "planReviewTaskId", "inputSnapshotFromTaskId"] as const) {
+    const id = value[name];
+    if (id === undefined) continue;
+    if (typeof id !== "string" || !id.trim() || id.length > 128) throw new Error(`Invalid ${name}`);
+    result[name] = id.trim();
+  }
+  return result;
+}
+
+/** Persisted receipts are host metadata; malformed entries cannot grant snapshot access. */
+function normalizeParentSnapshot(value: unknown): NonNullable<Subagent["handoff"]>["parentSnapshot"] {
+  if (!isRecord(value) || typeof value.workspaceId !== "string" || !value.workspaceId || !isRecord(value.snapshot)
+    || value.snapshot.pool !== "agent-state" || !isSnapshotDigest(value.snapshot.digest)
+    || typeof value.snapshot.size !== "number" || !Number.isSafeInteger(value.snapshot.size) || value.snapshot.size < 0
+    || typeof value.snapshot.mediaType !== "string" || !Array.isArray(value.paths)
+    || !value.paths.length || !value.paths.every((path): path is string => typeof path === "string" && !!path)) return undefined;
+  return { workspaceId: value.workspaceId, paths: value.paths,
+    snapshot: { pool: "agent-state", digest: value.snapshot.digest,
+      size: value.snapshot.size, mediaType: value.snapshot.mediaType },
+    ...(typeof value.snapshotFromTaskId === "string" ? { snapshotFromTaskId: value.snapshotFromTaskId } : {}) };
+}
+
+function normalizeSourceSnapshot(value: unknown): NonNullable<NonNullable<Subagent["handoff"]>["sourceSnapshots"]> {
+  if (!isRecord(value) || typeof value.subagentId !== "string" || !value.subagentId) return [];
+  const receipt = normalizeParentSnapshot(value);
+  if (!receipt) return [];
+  return [{ ...receipt, subagentId: value.subagentId,
+    ...(typeof value.checkpointId === "string" ? { checkpointId: value.checkpointId } : {}) }];
+}
+
+function isSnapshotDigest(value: unknown): value is `sha256:${string}` {
+  return typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
 }

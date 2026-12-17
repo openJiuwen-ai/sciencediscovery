@@ -3,8 +3,9 @@ import { requireRealEnv, requireRealStack, test } from "./helpers/e2e.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, openProjectSession } from "./helpers/journeys.ts";
 import { getIdeaResearchView, listIdeaResearches } from "./helpers/idea-research-api.ts";
+import { realModelApiVariant, realModelThinking } from "./helpers/real-model-thinking.ts";
 
-test.describe("Idea Tree real research", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"] }, () => {
+test.describe("Idea Tree real research", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"] }, () => {
   test.use({ locale: "zh-CN" });
 
   /**
@@ -73,7 +74,19 @@ test.describe("Idea Tree real research", { tag: ["@isolation:global", "@category
         // then `blocked` after 40s and never created a research at all, so the
         // case failed on a card no one could press. Every other real journey on
         // this stack asks for the same mode for the same reason.
-        fixture = await createProjectAndSession(page, { approvalMode: "always_allow", model: { apiToken: real.E2E_LLM_TOKEN, baseUrl: real.E2E_LLM_BASE_URL, model: real.E2E_LLM_MODEL, name: `Idea Tree real ${Date.now()}` }, projectName: `Idea Tree real ${Date.now()}`, sessionTitle: "Catalyst research" });
+        fixture = await createProjectAndSession(page, {
+          approvalMode: "always_allow",
+          model: {
+            apiToken: real.E2E_LLM_TOKEN,
+            baseUrl: real.E2E_LLM_BASE_URL,
+            model: real.E2E_LLM_MODEL,
+            name: `Idea Tree real ${Date.now()}`,
+            apiVariant: realModelApiVariant(),
+            ...realModelThinking(),
+          },
+          projectName: `Idea Tree real ${Date.now()}`,
+          sessionTitle: "Catalyst research",
+        });
         // Session scope, not the deployment: the override dies with this Session
         // and no restore step can be skipped by a killed worker.
         const settings = await page.request.patch(`${apiBaseUrl()}/api/sessions/${fixture.session.id}`, { headers, data: { ideaTreeOverride: { templateId: "water-treatment-materials/v1", explorationIntensity: "quick" } } });

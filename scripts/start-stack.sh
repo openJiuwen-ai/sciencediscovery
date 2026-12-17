@@ -18,17 +18,17 @@
 # its prebuilt image and bind-mounted runtime paths. Both modes reuse the same
 # process ordering, health waits, and shutdown handling.
 #
-# Agent turns run on JiuwenSwarm by default in every deployment mode. In local
-# mode, install it once with `scripts/jiuwenswarm.sh setup` before starting.
+# Local mode defaults to Hyperbot. The existing Docker image defaults to
+# its bundled JiuwenSwarm runtime.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/start-stack.sh --mode local [--no-jiuwenswarm] [--no-build] [--no-node-build]
+Usage: ./scripts/start-stack.sh --mode local [--jiuwenswarm | --no-jiuwenswarm | --hyperbot] [--no-build] [--no-node-build]
        ./scripts/start-stack.sh --mode docker [--no-jiuwenswarm] [--no-build]
 
   --mode local    read .env, optionally install/build, and use data/envs
-                  (JiuwenSwarm by default; --no-jiuwenswarm opts out)
+                  (Hyperbot by default)
   --mode docker   use the prebuilt image environments and container checks
                   (JiuwenSwarm by default, since the image always bakes it
                   in; --no-jiuwenswarm opts out)
@@ -36,7 +36,7 @@ Usage: ./scripts/start-stack.sh --mode local [--no-jiuwenswarm] [--no-build] [--
   --no-node-build skip only the Node install/build; still provision the Python
                   service environments, whose editable installs record absolute
                   paths and cannot be prepared elsewhere
-  --jiuwenswarm   run agent turns on JiuwenSwarm (already the default):
+  --jiuwenswarm   run agent turns on JiuwenSwarm:
                   puts the adapter in front of the API
                   (SCIENCE_AGENT_ADAPTER=1), selects the executor
                   (SCIENCE_AGENT_EXECUTOR=jiuwenswarm) and starts the
@@ -48,6 +48,7 @@ Usage: ./scripts/start-stack.sh --mode local [--no-jiuwenswarm] [--no-build] [--
   --no-jiuwenswarm
                   run agent turns on the native loop instead in either mode.
                   Also settable as SCIENCE_AGENT_EXECUTOR=native.
+  --hyperbot      use an external Hyperbot headless service (local default).
 
 Environment:
   SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS
@@ -104,6 +105,10 @@ while [[ "$#" -gt 0 ]]; do
       backend_option=native
       shift
       ;;
+    --hyperbot)
+      backend_option=hyperbot
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -121,6 +126,10 @@ if [[ "$mode" != "local" && "$mode" != "docker" ]]; then
   usage >&2
   exit 2
 fi
+if [[ "$mode" == "docker" && "$backend_option" == "hyperbot" ]]; then
+  echo "--hyperbot requires --mode local." >&2
+  exit 2
+fi
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repository_root="$(cd -- "$script_dir/.." && pwd)"
@@ -129,7 +138,11 @@ cd "$repository_root"
 
 configure_backend() {
   configure_swarm_environment
-  local selected="${backend_option:-${SCIENCE_AGENT_EXECUTOR:-jiuwenswarm}}"
+  local default_backend=hyperbot
+  if [[ "$mode" == "docker" ]]; then
+    default_backend=jiuwenswarm
+  fi
+  local selected="${backend_option:-${SCIENCE_AGENT_EXECUTOR:-$default_backend}}"
   case "$selected" in
     jiuwenswarm)
       use_jiuwenswarm=1
@@ -139,7 +152,12 @@ configure_backend() {
       use_jiuwenswarm=0
       unset SCIENCE_AGENT_ADAPTER SCIENCE_AGENT_EXECUTOR
       ;;
-    *) echo "SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or native, got $selected." >&2; exit 2 ;;
+    hyperbot)
+      use_jiuwenswarm=0
+      unset SCIENCE_AGENT_ADAPTER
+      export SCIENCE_AGENT_EXECUTOR=hyperbot
+      ;;
+    *) echo "SCIENCE_AGENT_EXECUTOR must be jiuwenswarm, native, or hyperbot, got $selected." >&2; exit 2 ;;
   esac
 }
 
@@ -297,6 +315,86 @@ configure_endpoints() {
 # after uv_sync_project has returned, when a local would be out of scope.
 stack_lockfile_target=""
 stack_lockfile_backup=""
+stack_lockfile_mutex=""
+
+# Cross-process mutex over the backup/restore window. Every launcher in one
+# checkout shares the single workspace-root uv.lock and its one fixed backup
+# path, so two stacks syncing against a mirror at once either collide on the
+# backup (cp: File exists) or snapshot a lockfile the other has already
+# dirtied. A mkdir lock is portable (macOS has no flock) and its pid file lets a
+# waiter break the lock of a process that was killed outright. The .mjs twin
+# uses the same directory and pid file, so the two launchers exclude each other.
+
+# True when the process recorded in a lock directory's pid file is alive.
+# kill -0 fails with EPERM for a live process owned by another user, so fall
+# back to ps -p before declaring the owner dead.
+stack_lock_owner_is_alive() { # <pid>
+  local owner="$1"
+  kill -0 "$owner" 2>/dev/null && return 0
+  ps -p "$owner" >/dev/null 2>&1
+}
+
+# True when a mkdir lock directory (the mutex or its .reclaim guard) is
+# abandoned: its recorded owner is dead, or it has no pid file yet (creator
+# died between mkdir and write) and is older than a minute — the same one-minute
+# fallback the .mjs twin uses. A directory that no longer exists is not stale.
+stack_lockfile_mutex_is_stale() { # <mutex-or-reclaim-dir>
+  local dir="$1" owner
+  owner="$(cat "$dir/pid" 2>/dev/null || true)"
+  if [[ -n "$owner" ]]; then
+    ! stack_lock_owner_is_alive "$owner"
+    return $?
+  fi
+  [[ -d "$dir" && -z "$(find "$dir" -maxdepth 0 -mmin -1 2>/dev/null)" ]]
+}
+
+try_break_stale_stack_lockfile_mutex() { # <mutex-dir>
+  local dir="$1" reclaim="${1}.reclaim"
+  if ! mkdir "$reclaim" 2>/dev/null; then
+    # Judge another breaker by its recorded pid, not by age: an .mjs holder
+    # that is slow but alive must not be evicted, a dead one is cleared at once.
+    if stack_lockfile_mutex_is_stale "$reclaim"; then
+      rm -rf "$reclaim"
+    fi
+    return 1
+  fi
+  printf '%s\n' "$$" > "$reclaim/pid"
+  # Re-check inside .reclaim so a waiter that raced past the outer check
+  # cannot delete a fresh lock just created by the winner.
+  if stack_lockfile_mutex_is_stale "$dir"; then
+    rm -rf "$dir"
+    rm -rf "$reclaim"
+    return 0
+  fi
+  rm -rf "$reclaim"
+  return 1
+}
+
+acquire_stack_lockfile_mutex() { # <mutex-dir>
+  local dir="$1" waited=0 limit="${SCIENCE_STACK_LOCK_TIMEOUT_SECONDS:-900}"
+  until mkdir "$dir" 2>/dev/null; do
+    if stack_lockfile_mutex_is_stale "$dir" && try_break_stale_stack_lockfile_mutex "$dir"; then
+      continue
+    fi
+    if (( waited >= limit )); then
+      echo "ERROR: timed out waiting for another stack to finish syncing against $dir" >&2
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  printf '%s\n' "$$" > "$dir/pid"
+  stack_lockfile_mutex="$dir"
+}
+
+release_stack_lockfile_mutex() {
+  if [[ -n "$stack_lockfile_mutex" ]]; then
+    if [[ "$(cat "$stack_lockfile_mutex/pid" 2>/dev/null || true)" == "$$" ]]; then
+      rm -rf "$stack_lockfile_mutex"
+    fi
+    stack_lockfile_mutex=""
+  fi
+}
 
 restore_stack_lockfile() {
   trap - EXIT INT TERM
@@ -308,6 +406,8 @@ restore_stack_lockfile() {
     fi
   fi
   stack_lockfile_backup=""
+  # Released only after the restore, so a waiter never snapshots a dirty lock.
+  release_stack_lockfile_mutex
 }
 
 # INT/TERM need the restore AND an exit. A trap on INT does not terminate the
@@ -320,6 +420,23 @@ interrupt_stack_lockfile() { # <signal>
   restore_stack_lockfile
   [[ "$1" == TERM ]] && exit 143
   exit 130
+}
+
+# True when SCIENCE_AGENT_PYPI_INDEX names a mirror, i.e. something other than
+# the official index uv.lock already records. Pointing at the official index
+# (CI sets it on hosted runners) re-resolves nothing, so `--locked` still holds
+# and the lockfile never needs a backup. Backing it up anyway made concurrent
+# stacks sharing one checkout race on the fixed uv.lock.stack-backup path: the
+# second `cp` hit an existing file and, under set -e, killed that stack.
+# Keep the literal in step with package_indexes.pypi_simple in
+# config/external-urls.json.
+stack_pypi_index_is_mirror() {
+  local index="${SCIENCE_AGENT_PYPI_INDEX:-}"
+  index="${index#"${index%%[![:space:]]*}"}"
+  index="${index%"${index##*[![:space:]]}"}"
+  while [[ "$index" == */ ]]; do index="${index%/}"; done
+  index="$(printf '%s' "$index" | tr '[:upper:]' '[:lower:]')"
+  [[ -n "$index" && "$index" != "https://pypi.org/simple" ]]
 }
 
 # Sync one uv project into its service environment. With a custom PyPI index
@@ -338,13 +455,22 @@ interrupt_stack_lockfile() { # <signal>
 # same trap over the same pair of paths.
 uv_sync_project() { # <project-dir> <env-dir> <locked: 0|1>
   local project_dir="$1" env_dir="$2" locked="$3"
-  if [[ -n "${SCIENCE_AGENT_PYPI_INDEX:-}" ]]; then
+  if stack_pypi_index_is_mirror; then
     stack_lockfile_target="$repository_root/uv.lock"
-    stack_lockfile_backup="$repository_root/uv.lock.stack-backup"
-    cp "$stack_lockfile_target" "$stack_lockfile_backup"
+    local backup="$repository_root/uv.lock.stack-backup"
     trap restore_stack_lockfile EXIT
     trap 'interrupt_stack_lockfile INT' INT
     trap 'interrupt_stack_lockfile TERM' TERM
+    acquire_stack_lockfile_mutex "$repository_root/uv.lock.stack-lock" || return 1
+    # Holding the mutex, any backup still on disk belongs to a dead run: put the
+    # pristine lock back before snapshotting, or its dirt becomes the baseline.
+    if [[ -f "$backup" ]]; then
+      cp "$backup" "$stack_lockfile_target" && rm -f "$backup"
+    fi
+    # Published only now: the EXIT trap restores whatever this names, and until
+    # the mutex is held that file may be another live stack's backup.
+    stack_lockfile_backup="$backup"
+    cp "$stack_lockfile_target" "$stack_lockfile_backup"
     local sync_failed=0
     (cd "$project_dir" && UV_PROJECT_ENVIRONMENT="$env_dir" uv sync) || sync_failed=1
     restore_stack_lockfile
@@ -357,7 +483,7 @@ uv_sync_project() { # <project-dir> <env-dir> <locked: 0|1>
 }
 
 prepare_local() {
-  if [[ -f .env ]]; then
+  if [[ -f .env && "${SCIENCE_DISCOVERY_IGNORE_DOTENV:-}" != 1 ]]; then
     set -a
     # shellcheck disable=SC1091
     source .env
@@ -431,6 +557,7 @@ prepare_local() {
 
   data_dir="$(absolute_from_repository "${SCIENCE_DISCOVERY_DATA_DIR:-.sciencediscovery-data}")"
   migrate_legacy_data_dir "$data_dir"
+  export SCIENCE_AGENT_DATA_DIR="$data_dir"
   local envs_dir="$data_dir/envs"
 
   if [[ "$no_build" -eq 0 ]]; then
@@ -533,7 +660,7 @@ prepare_local() {
   # ScienceDiscovery managed scientific environment revision.
   local passthrough value
   for passthrough in SCIENCE_AGENT_PROVISIONER_PATH \
-                     SCIENCE_AGENT_PACKAGE_CACHE_DIR SCIENCE_AGENT_SCIENTIFIC_CHANNELS \
+                     SCIENCE_AGENT_PACKAGE_CACHE_DIR SCIENCE_AGENT_PYPI_INDEX SCIENCE_AGENT_SCIENTIFIC_CHANNELS \
                      SCIENCE_AGENT_KERNEL_IDLE_MS SCIENCE_AGENT_EXEC_TIMEOUT_MS \
                      SCIENCE_AGENT_NPU_BROKER SCIENCE_AGENT_NPU_WORKLOAD_CONFIG \
                      SCIENCE_AGENT_NPU_PYTHON \

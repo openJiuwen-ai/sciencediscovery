@@ -24,8 +24,10 @@
  */
 
 import { useLocale } from "../i18n/LocaleProvider.js";
+import type { MessageKey } from "../i18n/messages.js";
 
 import type { EvolveCandidateView } from "./model.js";
+import { verdictOf } from "./model.js";
 
 export interface CandidateStreamProps {
   candidates: readonly EvolveCandidateView[];
@@ -42,55 +44,54 @@ export function CandidateStream({ candidates, onSelect, selectedIndex }: Candida
     {expansions.length === 0
       ? <p className="evolve-chart-empty">{t("evolve.stream.empty")}</p>
       : <ul className="evolve-stream-list">
-        {expansions.map((candidate) => <li key={candidate.nodeIndex}>
-          <button
-            aria-current={candidate.nodeIndex === selectedIndex}
-            className={`evolve-stream-row${candidate.nodeIndex === selectedIndex ? " is-selected" : ""}`}
-            onClick={() => onSelect(candidate.nodeIndex)}
-            type="button"
-          >
-            <span className="evolve-stream-index">#{candidate.nodeIndex}</span>
-            <span className="evolve-stream-parent">
-              {t("evolve.stream.parent")} #{candidate.parentIndex}
-            </span>
-            <span className="evolve-stream-summary">
-              {candidate.changeSummary || candidate.error || "—"}
-            </span>
-            <span className="evolve-stream-score">
-              {candidate.score === null ? "—" : candidate.score.toFixed(4)}
-            </span>
-            <span className={`evolve-stream-verdict evolve-verdict-${verdictOf(candidate)}`}>
-              {verdictLabel(candidate, t)}
-            </span>
-          </button>
-        </li>)}
+        {expansions.map((candidate) => {
+          const verdict = verdictOf(candidate);
+          // For a candidate the search never measured, `error` is the engine's
+          // sentence, not a summary. The verdict column already says 未评估, so
+          // the summary stays neutral instead of printing the raw sentence or
+          // repeating the verdict. A real change summary is always kept.
+          const summary = candidate.changeSummary
+            || (verdict === "cancelled" ? "—" : candidate.error || "—");
+          return <li key={candidate.nodeIndex}>
+            <button
+              aria-current={candidate.nodeIndex === selectedIndex}
+              className={`evolve-stream-row${candidate.nodeIndex === selectedIndex ? " is-selected" : ""}`}
+              onClick={() => onSelect(candidate.nodeIndex)}
+              type="button"
+            >
+              <span className="evolve-stream-index">#{candidate.nodeIndex}</span>
+              <span className="evolve-stream-parent">
+                {t("evolve.stream.parent")} #{candidate.parentIndex}
+              </span>
+              <span className="evolve-stream-summary">{summary}</span>
+              <span className="evolve-stream-score">
+                {candidate.score === null ? "—" : candidate.score.toFixed(4)}
+              </span>
+              <span className={`evolve-stream-verdict evolve-verdict-${verdict}`}>
+                {verdictLabel(candidate, t)}
+              </span>
+            </button>
+          </li>;
+        })}
       </ul>}
   </div>;
 }
 
-/** Exported: which of the five outcomes a row is showing is the whole point of
- *  the block, and it is worth pinning without a DOM. */
-export function verdictOf(candidate: EvolveCandidateView): string {
-  if (candidate.accepted) return "accepted";
-  // Before `valid`: a cancelled candidate is invalid too, and "did not run" is
-  // the wrong story for one the search never got to measure.
-  if (candidate.category === "cancelled") return "cancelled";
-  if (!candidate.valid) return candidate.category === "constraint-violated" ? "violated" : "failed";
-  return candidate.category === "constraint-violated" ? "violated" : "rejected";
-}
-
+/** The five outcomes a row can show come from `verdictOf` in the model, so the
+ *  stream, the table and the drawer cannot disagree about what happened. This
+ *  is only the wording for one of them. */
 function verdictLabel(
   candidate: EvolveCandidateView,
-  t: (key: never) => string,
+  t: (key: MessageKey) => string,
 ): string {
   const verdict = verdictOf(candidate);
-  if (verdict === "accepted") return t("evolve.stream.accepted" as never);
+  if (verdict === "accepted") return t("evolve.stream.accepted");
   if (verdict === "violated") {
     // The constraint's own id, when there is one: "too slow" and "too big" send
     // the user to different edits, and "constraint" tells them neither.
-    return candidate.rejectedBy ?? t("evolve.refusal.constraint-violated" as never);
+    return candidate.rejectedBy ?? t("evolve.refusal.constraint-violated");
   }
-  if (verdict === "failed") return t("evolve.refusal.candidate-failed" as never);
-  if (verdict === "cancelled") return t("evolve.refusal.cancelled" as never);
-  return t("evolve.refusal.below-threshold" as never);
+  if (verdict === "failed") return t("evolve.refusal.candidate-failed");
+  if (verdict === "cancelled") return t("evolve.refusal.cancelled");
+  return t("evolve.refusal.below-threshold");
 }

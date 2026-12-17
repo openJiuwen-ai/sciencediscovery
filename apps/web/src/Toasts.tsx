@@ -19,6 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AlertCircleIcon, CheckIcon, CloseIcon, InfoIcon } from "./icons.js";
 import { useLocale } from "./i18n/index.js";
+import { streamCauseKeyFromDiagnostic } from "./run-failure.js";
 
 export type ToastTone = "error" | "info" | "success";
 
@@ -120,7 +121,15 @@ export function ToastViewport({
   if (!toasts.length) return null;
   return (
     <div aria-live="polite" className="toast-viewport" role="status">
-      {toasts.map((toast) => (
+      {toasts.map((toast) => {
+        // The producer writes a stable English token; this sentence is translated
+        // through the viewport's own locale context, so a Chinese interface never
+        // shows the raw token instead of an explanation, and a language switch
+        // repaints it immediately rather than one render late. The original text
+        // stays below it for the record.
+        const streamCauseKey = toast.technicalDetail ? streamCauseKeyFromDiagnostic(toast.technicalDetail) : undefined;
+        const streamCause = streamCauseKey === undefined ? undefined : t(streamCauseKey);
+        return (
         <div className={`toast ${toast.tone}`} key={toast.id}>
           <span className="toast-icon"><ToastToneIcon tone={toast.tone} /></span>
           <div className="toast-body">
@@ -128,13 +137,15 @@ export function ToastViewport({
             {toast.detail ? <small title={toast.detail}>{toast.detail}</small> : null}
             {toast.technicalDetail ? <details className="toast-technical-details">
               <summary>{t("runFailure.technicalDetails")}</summary>
+              {streamCause === undefined ? null : <p className="toast-stream-cause">{streamCause}</p>}
               <pre>{toast.technicalDetail}</pre>
             </details> : null}
             {toast.tone === "error" ? <ErrorDiagnosticActions title={toast.title} detail={[toast.detail, toast.technicalDetail].filter(Boolean).join("\n\n")} ids={toast.diagnostics} /> : null}
           </div>
           <button aria-label={t("common.dismiss")} className="icon-button" onClick={() => onDismiss(toast.id)} title={t("common.dismiss")} type="button"><CloseIcon size={13} /></button>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

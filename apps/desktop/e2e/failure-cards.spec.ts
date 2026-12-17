@@ -439,3 +439,266 @@ test("tool results localize runner, egress and proxy diagnostics without changin
     await cards.nth(0).scrollIntoViewIfNeeded();
   });
 });
+/**
+ * #2090 I07: a stream gap must refetch the whole research instead of dropping
+ * nodes, an older frame still queued behind the gap must not rewind the tree,
+ * and a reload must show the current persisted state.
+ *
+ * Everything is page-local: the research list and `get` answer from memory, and
+ * the events route writes a short SSE body whose first frame is whole and whose
+ * second one is a delta the held tree is too old for (a lost frame). The client
+ * is expected to ask for `get` once, keep every node it already had, ignore the
+ * stale frame that follows, and keep the four nodes when the stream closes.
+ */
+test("a stream gap refetches instead of losing nodes and a stale frame cannot rewind it", async ({ page }) => {
+  const session = makeSession({ title: "流断开的想法树", messages: [{ content: "研究一下膜通量衰减", createdAt: CREATED_AT, id: "message-user", role: "user" }, { content: "研究已在后台启动，打开卡片即可看树。", createdAt: CREATED_AT, id: "message-assistant", role: "assistant" }] });
+  await installMockApi(page, { sessions: [session] });
+  await page.addInitScript(({ key, token }) => {
+    localStorage.setItem(key, token);
+    if (localStorage.getItem("sciencediscovery-desktop:locale") === null) {
+      localStorage.setItem("sciencediscovery-desktop:locale", "zh-CN");
+    }
+  }, { key: TOKEN_STORAGE_KEY, token: randomUUID() });
+
+  await page.route(`**/api/sessions/${session.id}/configuration-requests`, route => route.fulfill({
+    body: JSON.stringify({ items: [] }), contentType: "application/json", status: 200,
+  }));
+
+  const OBJECTIVE = "评估不同预处理工艺对水处理膜通量衰减的影响并给出最优参数组合";
+  const ideaNode = (id: string, depth: number, parentId: string | null, childrenIds: string[], hypothesis: string) => ({
+    activeExecutionId: null, artifactRefs: [], attemptCount: 0, childrenIds, completedResultHandle: null,
+    createdAt: CREATED_AT, depth, hypothesis, id, insight: null, lastExecutionId: null, parentId,
+    priority: 1, pruneReason: null, result: null, score: 0.62, searchStatus: "active", status: "done",
+    updatedAt: CREATED_AT,
+  });
+  const root = ideaNode("node-1", 0, null, ["node-2"], "提高膜的亲水性可以减缓通量衰减");
+  const second = ideaNode("node-2", 1, "node-1", ["node-3"], "亲水改性提高表面能");
+  const third = ideaNode("node-3", 2, "node-2", [], "接枝聚合物刷降低污染");
+  const fourth = ideaNode("node-4", 2, "node-2", [], "控制接枝密度避免堵孔");
+  const fifth = ideaNode("node-5", 3, "node-4", [], "优化清洗周期");
+  const research = (status: string) => ({
+    batch: [], batchCompleted: 0, currentNodeId: "node-1", id: "research-1", modelId: "model-1",
+    objective: OBJECTIVE, phase: "building_tree", reason: null, round: 1,
+    settings: {
+      candidatesPerRound: 2, maxActiveDirections: 2, maxDepth: 3, maxNodes: 20, maxRounds: 3,
+      maxSearchRounds: 2, maxTokens: null, pruneThreshold: 0.2,
+    },
+    status, tokens: 1200, usageKnown: true,
+  });
+  const view = (revision: number, nodes: unknown[], status: string) => ({
+    graph: { edges: [], nodes, objective: OBJECTIVE, revision, treeId: "tree-1", updatedAt: CREATED_AT },
+    research: research(status),
+  });
+
+  let gets = 0;
+  let current = view(1, [root, second, third], "running");
+  await page.route((url) => url.pathname === `/api/sessions/${session.id}/idea-tree/research`, async route => {
+    if (route.request().method() === "POST") {
+      const body = JSON.parse(route.request().postData() ?? "{}") as { operation?: string };
+      if (body.operation !== "get") return route.fulfill({ body: "{}", contentType: "application/json", status: 200 });
+      gets += 1;
+      // The first read is what the card opens on; the second one is the gap
+      // refetch, which must return the state the delta was written against.
+      if (gets === 2) current = view(4, [root, second, third, fourth], "running");
+      return route.fulfill({ body: JSON.stringify(current), contentType: "application/json", status: 200 });
+    }
+    return route.fulfill({
+      body: JSON.stringify({ items: [{ research: current.research }] }), contentType: "application/json", status: 200,
+    });
+  });
+
+  const frame = (payload: unknown) => `data: ${JSON.stringify(payload)}\n\n`;
+  const sse = [
+    // Whole tree at revision 1: this is the base the subscription builds.
+    frame({ research: research("running"), graph: {
+      edges: [], full: true, nodes: [root, second, third], objective: OBJECTIVE, revision: 1, treeId: "tree-1", updatedAt: CREATED_AT,
+    } }),
+    // A delta written for revision 4 while the client holds revision 1: the
+    // frames between them were lost, so the client must refetch rather than
+    // draw a tree with a hole.
+    frame({ research: research("running"), graph: {
+      edges: [], full: false, nodes: [fourth], objective: OBJECTIVE, revision: 4, since: 4, treeId: "tree-1", updatedAt: CREATED_AT,
+    } }),
+    // An older frame still queued behind the gap. Applying it would drop the
+    // two newer nodes and flip the tree back to an earlier state.
+    frame({ research: research("running"), graph: {
+      edges: [], full: false, nodes: [root, { ...second, hypothesis: "旧帧里的亲水说明" }, { ...third, hypothesis: "旧帧里的接枝说明" }], objective: OBJECTIVE, revision: 2, since: 2, treeId: "tree-1", updatedAt: CREATED_AT,
+    } }),
+    // The stream's resting frame: the research is paused, so the panel stops
+    // following and the stream closes.
+    frame({ research: research("paused"), graph: {
+      edges: [], full: false, nodes: [], objective: OBJECTIVE, revision: 4, since: 4, treeId: "tree-1", updatedAt: CREATED_AT,
+    } }),
+  ].join("");
+  await page.route(`**/api/sessions/${session.id}/idea-tree/research/research-1/events`, route => route.fulfill({
+    body: sse, contentType: "text/event-stream", status: 200,
+  }));
+
+  const openTree = async () => {
+    await page.goto("/");
+    const project = page.locator(".side-project-toggle").filter({ hasText: "默认项目" });
+    await expect(project).toBeVisible();
+    if (await project.getAttribute("aria-expanded") === "false") await project.click();
+    const group = page.locator(".side-project").filter({ has: project }).locator("..");
+    await group.locator(".side-session").filter({ hasText: session.title }).click();
+    await page.locator(".idea-run-card").click();
+    await expect(page.locator(".idea-panel")).toBeVisible();
+  };
+
+  await openTree();
+
+  const nodes = page.locator(".idea-panel .idea-tree-node-button");
+  // Three from the whole frame plus the one the gap refetch restored: the
+  // refetch wins over the hole, and the older queued frame is ignored.
+  await expect(nodes).toHaveCount(4);
+  for (const title of [
+    "提高膜的亲水性可以减缓通量衰减", "亲水改性提高表面能", "接枝聚合物刷降低污染", "控制接枝密度避免堵孔",
+  ]) {
+    await expect(page.locator(`.idea-panel .idea-tree-node-button[title="${title}"]`)).toBeVisible();
+  }
+  // The stale frame carried an older title for the third node; the newer one is still on screen.
+  await expect(page.locator('.idea-panel .idea-tree-node-button[title="旧帧里的接枝说明"]')).toHaveCount(0);
+  expect(gets).toBe(2);
+
+  // Reload: the stream is gone, so the panel reads the persisted state. It is
+  // one revision further on and carries a node the live view never saw.
+  current = view(6, [root, second, third, fourth, fifth], "paused");
+  await openTree();
+  await expect(nodes).toHaveCount(5);
+  await expect(page.locator('.idea-panel .idea-tree-node-button[title="优化清洗周期"]')).toBeVisible();
+  await expect(page.locator('.idea-panel .idea-tree-node-button[title="接枝聚合物刷降低污染"]')).toBeVisible();
+});
+
+
+
+
+test("an incomplete Hyperbot connection opens its own settings pane", async ({ page, journey }) => {
+  const raw = "Hyperbot connection is incomplete: SCIENCEDISCOVERY_HYPERBOT_URL is missing";
+  let turn = 0;
+  const session = makeSession({ title: "未配置的 Hyperbot" });
+  const runs: ReplayRecord[] = [];
+  const mock = await installMockApi(page, {
+    sessions: [session],
+    runsBySession: { [session.id]: runs },
+    // This build's executor is Hyperbot, so the settings directory lists its
+    // connection page.
+    healthExtra: { hyperbotConfigured: false, hyperbotMissing: ["url", "token"] },
+  });
+  await page.addInitScript(({ key, token }) => {
+    localStorage.setItem(key, token);
+    if (localStorage.getItem("sciencediscovery-desktop:locale") === null) {
+      localStorage.setItem("sciencediscovery-desktop:locale", "zh-CN");
+    }
+  }, { key: TOKEN_STORAGE_KEY, token: randomUUID() });
+  await page.route(`**/api/sessions/${session.id}/configuration-requests`, route => route.fulfill({
+    body: JSON.stringify({ items: [] }), contentType: "application/json", status: 200,
+  }));
+  await page.route(`**/api/sessions/${session.id}/idea-tree/research`, route => route.fulfill({
+    body: JSON.stringify({ items: [] }), contentType: "application/json", status: 200,
+  }));
+  await page.route(`**/api/sessions/${session.id}/idea-tree/graph*`, route => route.fulfill({
+    body: JSON.stringify({ graph: null, hasIdeaTreeRun: false, treeIds: [] }), contentType: "application/json", status: 200,
+  }));
+  // The pane must be the real pane, not the mock's "not mocked" error: an
+  // incomplete connection is exactly the state this failure class describes.
+  await page.route("**/api/hyperbot/connection", route => route.fulfill({
+    body: JSON.stringify({ enabled: true, configured: false, missing: ["url", "token"], source: null, hasToken: false, hasGatewayToken: false }),
+    contentType: "application/json", status: 200,
+  }));
+  // The build runs on Hyperbot and its connection is incomplete, so the run
+  // fails before any model call. The stable code is what names the pane.
+  await page.route(`**/api/sessions/${session.id}/messages`, async route => {
+    turn++;
+    const { content } = route.request().postDataJSON() as { content: string };
+    const user = { id: `user-${turn}`, role: "user", content, createdAt: CREATED_AT };
+    const run = {
+      id: `run-${turn}`, sessionId: session.id, userMessageId: user.id,
+      createdAt: CREATED_AT, finishedAt: CREATED_AT, prompt: content, queueOrder: turn, status: "failed",
+    };
+    const events = [
+      { run: { ...run, status: "running" }, type: "run.queued" },
+      { model: { name: "Hyperbot" }, runId: run.id, settings: {}, type: "run.started" },
+      { error: raw, errorCode: "hyperbot-unconfigured", type: "run.failed" },
+      { run, status: run.status, type: "run.status" },
+    ];
+    const stored = mock.state.sessions[0];
+    if (!stored) throw new Error("Mock Session is missing");
+    stored.messages = [...(stored.messages ?? []), user];
+    runs.push({ run, events });
+    await route.fulfill({
+      body: events.map((event, index) => `id: ${index + 1}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+      contentType: "text/event-stream", status: 200,
+    });
+  });
+
+  const cards = page.locator(".run-failure");
+  const openSession = async () => {
+    await page.goto("/");
+    // A Hyperbot build whose connection is incomplete opens its setup guide
+    // first; this scenario continues past it to the workspace. Wait for either
+    // surface so the health response cannot swap the page under the check.
+    const skipGuide = page.locator(".boot-actions .secondary-button");
+    const project = page.locator(".side-project-toggle").filter({ hasText: "默认项目" });
+    await expect.poll(async () => (await skipGuide.count()) + (await project.count())).toBeGreaterThan(0);
+    if (await skipGuide.count() > 0) await skipGuide.click();
+    await expect(project).toBeVisible();
+    if (await project.getAttribute("aria-expanded") === "false") await project.click();
+    const group = page.locator(".side-project").filter({ has: project }).locator("..");
+    await group.locator(".side-session").filter({ hasText: session.title }).click();
+    await expect(page.locator("#composer-textarea")).toBeEnabled();
+  };
+
+  journey.scenario({
+    goal: "Hyperbot 连接不完整时，失败卡片说明原因，并直接打开对应的 Hyperbot 连接设置页。",
+    preconditions: ["Desktop Vite 页面", "每页独立的内存 API/SSE mock，无真实后端或模型", "Hyperbot 后端缺少连接信息"],
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openSession();
+
+  await journey.step("中文界面读懂未配置的 Hyperbot", "卡片标题和正文用中文说明 Hyperbot 连接不完整，并给出 设置 › Hyperbot 连接 的入口。", async () => {
+    await page.locator("#composer-textarea").fill("Summarize the last experiment");
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    await expect(cards).toHaveCount(1);
+    await expect(cards.locator("h3")).toHaveText("Hyperbot 还未配置");
+    await expect(cards.locator(".run-failure-summary")).toContainText("设置 › Hyperbot 连接");
+    await expect(cards.getByRole("button", { name: "去设置 › Hyperbot 连接", exact: true })).toBeVisible();
+    await expect(cards.locator("pre")).toBeHidden();
+  });
+
+  await journey.step("中文界面打开 Hyperbot 连接设置", "点击入口后设置对话框直接停在 Hyperbot 连接页。", async () => {
+    await cards.getByRole("button", { name: "去设置 › Hyperbot 连接", exact: true }).click();
+    const settings = page.locator(".config-panel");
+    await expect(settings).toBeVisible();
+    await expect(settings.locator("#settings-nav-option-hyperbot")).toHaveAttribute("aria-current", "page");
+    await expect(settings.locator(".settings-detail-header h3")).toHaveText("Hyperbot 连接");
+    // The pane itself reads its connection state; the nav entry alone is not
+    // enough to say the control landed on a usable page.
+    await expect(settings).not.toContainText("not mocked");
+    await expect(settings.getByText("未配置", { exact: true })).toBeVisible();
+    await expect(settings.getByRole("button", { name: "保存", exact: true })).toBeVisible();
+    // Leave the dialog open: the step's frame is the evidence that the control
+    // landed on this pane.
+  });
+
+  await journey.step("英文界面重放同一失败", "切换界面语言并重新打开会话后，同一历史失败卡片用英文说明原因，入口仍然可点。", async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".config-panel")).toHaveCount(0);
+    await page.evaluate(() => localStorage.setItem("sciencediscovery-desktop:locale", "en"));
+    await openSession();
+    await expect(cards).toHaveCount(1);
+    await expect(cards.locator("h3")).toHaveText("Hyperbot is not configured");
+    await expect(cards.locator(".run-failure-summary")).toContainText("Settings › Hyperbot connection");
+    await expect(cards.getByRole("button", { name: "Open Settings › Hyperbot connection", exact: true })).toBeVisible();
+  });
+
+  await journey.step("英文界面打开 Hyperbot 连接设置", "英文界面点击入口后同样停在 Hyperbot connection 页。", async () => {
+    await cards.getByRole("button", { name: "Open Settings › Hyperbot connection", exact: true }).click();
+    const settings = page.locator(".config-panel");
+    await expect(settings).toBeVisible();
+    await expect(settings.locator("#settings-nav-option-hyperbot")).toHaveAttribute("aria-current", "page");
+    await expect(settings.locator(".settings-detail-header h3")).toHaveText("Hyperbot connection");
+    await expect(settings).not.toContainText("not mocked");
+    await expect(settings.getByText("Not configured", { exact: true })).toBeVisible();
+    await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeVisible();
+  });
+});

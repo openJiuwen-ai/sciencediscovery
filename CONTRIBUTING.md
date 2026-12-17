@@ -322,13 +322,62 @@ mirror: nothing runs there.
 | L1 | Every PR, including drafts, on open, update, reopen and ready for review: light static/catalog/document checks |
 | L2 / `pr` | Non-draft PR opened, updated, reopened or marked ready for review, after L1: hermetic UT/ST and Linux binary/Docker distribution gates; no E2E |
 | L3 / `merge` | Reviewed PR enters merge queue: rerun L1/UT/ST on group SHA, mocked E2E and basic real APIs; Linux binary, Windows desktop, macOS desktop and Docker jobs are skipped |
-| L4 / `daily` | Nightly at 16:00 UTC: L3 plus Linux binary, Windows desktop installer, macOS ARM64 DMG/ZIP and Docker distribution gates and all ten previously eligible nightly cases (17 real cases total) |
-| L5 / `release` | Version tag push, manual **Release** dispatch, or manual **CI** dispatch with `profile=release`. Runs L4 gates plus the active public BiomniBench-DA cases, with no historical baseline gate |
+| L4 / `daily` | Nightly at 00:00 UTC+8 or manual **Nightly** dispatch: L3 plus Linux external ST, Linux binary, Windows desktop installer, macOS ARM64 DMG/ZIP (signed and notarized on the scheduled night; ad-hoc unless the dispatch sets `sign-macos`) and Docker distribution gates and all ten previously eligible nightly cases (17 real cases total) |
+| L5 / `release` | Version tag push or manual **Release** dispatch. Runs L4 gates plus the active public BiomniBench-DA cases, with no historical baseline gate. The macOS DMG is signed when a dispatch sets `sign-macos`, and the version is mirrored to GitCode when it sets `push-to-gitcode`; a tag push does neither by itself |
 | `package` | Manual Package workflow: L1 and builds for `linux-windows`, `macos`, or `all`; the `package-gate` check covers the selected builds |
 
-`nightly.yml`, `release.yml`, and `package.yml` reuse `ci.yml`. The stable required
-check for PRs and merge groups is `merge-gate`. Queue success merges automatically,
+`nightly.yml`, `release.yml`, and `package.yml` reuse `ci.yml`. Nightly and Release
+also require the three groups in `external-st.yml`. The stable required
+check for PRs and merge groups is `merge-gate`. All three mirror their packaged
+binaries to gitcode.com through `publish-gitcode.yml`, but only two of them write
+the daily table: a Package dispatch does it when it names `gitcode-tag: daily`, a
+scheduled Nightly always does it, and a Nightly dispatch does it when
+`push-to-gitcode` is set — in every case only after the gate and the external
+ST both passed. Both can write one date's release and an upload replaces a
+same-name asset, so the release of a date holds whichever of the two published
+last: both write the plain `ScienceDiscovery-<date>-<platform>` names and no
+caller prefixes them. That is deliberate — the nightly is the daily build nobody
+had to ask for, and a Package dispatch is the hand-run that puts a fixed build in
+place of a night's bad one.
+
+Release is the third caller and never touches that table. A **Release** dispatch
+with `push-to-gitcode` set, and every version tag push, publish the version the
+gate built into a release tagged with that version, named
+`v<version> Release Note`, with assets named
+`ScienceDiscovery-<version>-<platform>`; the uploader proves every artifact
+records that one version before it renames anything, and the job only runs after
+the gate and the external ST both passed. On a dispatch, `push-to-gitcode` starts
+off and must be ticked; a version tag push turns it on by itself. A version tag
+push creates the GitHub draft Release and its note; a Release dispatch at a
+version tag with `sign-macos` ticked publishes that GitHub release and its note
+as well (see the macOS update feed below). A dispatch whose `publish` is skipped
+never creates or edits the GitHub Release Note.
+
+A Nightly signs its macOS DMG on the schedule and on a dispatch that sets
+`sign-macos`; a Release dispatch signs when `sign-macos` is set (the L5 gate
+builds the installer for both, so the signed chain is one input away). Only an
+ad-hoc signed DMG publishes as `-mac-arm64-unsigned.dmg`, so the download table
+never shows an unsigned build under the signed name. A version tag push does not
+sign: signing stays a dispatch input. Queue
+success merges automatically,
 without Environment approval or a final approval job.
+
+A Nightly that mirrored, and a Release run with `push-to-gitcode` on (a version
+tag push, or a dispatch that ticked it), then archive the same four packages to
+Huawei Cloud OBS through `publish-obs.yml` —
+`daily/<date>/` and `release/<version>/`, each file under the name the release
+itself publishes plus a `.sha256` sidecar — and point the release notes at OBS:
+every row of the Daily Builds table on gitcode.com and GitHub whose package is
+readable from OBS, and the four-row download table of a version's note. Whenever
+`publish` ran — a version tag push, or a signed version-tag dispatch — that note
+is the GitHub release `publish` created or replaced, so `publish-obs` waits for
+it and updates both hosts; a dispatch whose `publish` was skipped passes no
+GitHub tag and updates only the GitCode note. A link is written only after an anonymous HEAD answered 200 for
+it, so a
+date that is not in OBS keeps its GitCode link; `.ci/obs-backfill.mjs` copies the
+dates already published so the whole table can move. OBS is never pruned by CI.
+Repository settings are in
+[.ci/README.md](.ci/README.md#obs-archive-repository-setup).
 
 The `policy` job also enforces one content rule, and it is the only thing that
 can fail a pull request before L1: a change to `application/package.json`'s
@@ -340,10 +389,12 @@ the version at all.
 
 Configure branch rules and scoped Environments as
 specified in [.ci/README.md](.ci/README.md#merge-queue-and-credentials-repository-setup).
-Both manual L5 entries record and report UT/ST coverage. A version tag
-push skips coverage, and a passing gate creates the draft Release and its
-assets. A person with write access reviews and publishes the draft from the
-Releases page.
+Manual **Release** dispatch runs the full L5 gate. Manual **CI** dispatch with
+`profile=release` runs the reusable L5 jobs and leaves the separate Linux
+external ST groups to the Release workflow. Both dispatches report UT/ST
+coverage from the reusable workflow. A passing version tag run creates the
+draft Release and its assets and skips coverage. A person with write access
+reviews and publishes the draft from the Releases page.
 
 Backend selection (`--backend jiuwenswarm|legacy`, or `CI_E2E_BACKEND`) is
 independent of tiers and case selection. Native real ST and adapter live UT
@@ -397,15 +448,18 @@ a reviewer nothing. A change pushed unexercised spends eleven minutes of CI and
 somebody's attention discovering what the local run would have said:
 
 ```bash
+export CI_RESULTS_DIR=.tmp/ci-results
 pnpm ci:l1
 pnpm ci:ut
 pnpm ci:st
 pnpm ci:e2e
+pnpm ci:summary
 ```
 
 `pnpm test:shared` is those four in one process, on the same plan. Either way,
-report the numbers each slice's `summary.json` gives — `planned`, `executed`,
-`passed` — not "tests pass".
+`pnpm ci:summary` prints the per-slice table the pull request body needs —
+`planned`, `executed`, `passed`, `failed`, `skipped` — so report those numbers,
+not "tests pass".
 
 Which tests a CI profile takes is stated once, as dimensions rather than as a
 selector string, in

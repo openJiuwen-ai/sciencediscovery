@@ -21,6 +21,7 @@ import { neutralizeUntrustedTags } from "@sciencediscovery/tools";
 export const MCP_MODEL_RESULT_MAX_BYTES = 48 * 1024;
 // Reserve room for the registry's full-result reference and recovery instruction.
 const MCP_VIEW_BUDGET = MCP_MODEL_RESULT_MAX_BYTES - 1_024;
+const LITERATURE_SEARCH_VIEW_BUDGET = 28 * 1024 - 1_024;
 // The retained copy exists so read_tool_output can page the complete safe
 // result back in, and it costs a whole second copy of the provider result on
 // every lossy call: a full JSON serialization plus the stored text. Measured on
@@ -45,6 +46,18 @@ const CANDIDATE_KEYS = new Set(["id", "logicalName", "kind", "format", "mimeType
 // sources shed the duplicate payload first. Structured sources keep the generic
 // order because there structuredData is the result itself.
 const LITERATURE_SOURCE_IDS = new Set(["arxiv", "pubmed", "europe-pmc", "biorxiv", "medrxiv"]);
+const LITERATURE_OMITTED_STRUCTURED_KEYS = new Set([
+  "title", "abstract", "abstractText", "authors", "authorString", "authorList", "authorIdList", "affiliation",
+  "history", "references", "meshHeadingList", "chemicalList", "grantsList", "keywordList",
+  "fullTextUrlList", "fullTextIdList", "commentCorrectionList", "subsetList", "dataLinksTagsList",
+  "tmAccessionTypeList", "jatsxml", "articleids", "journalInfo", "pubTypeList",
+]);
+// A view can be truncated because records were dropped, because a payload was
+// cut, or because fields *inside* records were shortened. Only the first two
+// can be recovered by asking for less; the third cannot, and telling the model
+// to refine the query for it is advice that recovers nothing (#1891).
+const FIELD_ONLY_INSTRUCTION = "No record was omitted; long fields (author lists, abstracts) were shortened to fit the model-view budget.";
+const FIELD_ONLY_RECOVERY = " The complete result is in _retainedOutput; read it with read_tool_output.";
 
 type JsonObject = Record<string, unknown>;
 
@@ -83,7 +96,48 @@ function citationText(record: JsonObject): string | undefined {
   return undefined;
 }
 
-function compactRecord(record: JsonObject, state: ProjectionState, abstractMaxBytes = MCP_MODEL_STRING_MAX_BYTES): JsonObject {
+function compactLiteratureStructuredData(value: unknown, state: ProjectionState): unknown {
+  const raw = object(value);
+  if (!raw || !Object.keys(raw).some((key) => LITERATURE_OMITTED_STRUCTURED_KEYS.has(key))) {
+    return compactUnknown(value, state);
+  }
+  state.lossy = true;
+  const compacted: JsonObject = {};
+  for (const [key, item] of Object.entries(raw)) {
+    if (!LITERATURE_OMITTED_STRUCTURED_KEYS.has(key)) compacted[key] = item;
+  }
+  if (Array.isArray(raw.articleids)) {
+    for (const entry of raw.articleids) {
+      const idObj = object(entry);
+      if (!idObj || typeof idObj.value !== "string" || !idObj.value) continue;
+      if (idObj.idtype === "doi" && compacted.doi === undefined) compacted.doi = idObj.value;
+      if (idObj.idtype === "pmc" && compacted.pmcid === undefined) compacted.pmcid = idObj.value;
+    }
+  }
+  const journalInfo = object(raw.journalInfo);
+  const journal = object(journalInfo?.journal);
+  if (compacted.journalTitle === undefined && typeof journal?.title === "string" && journal.title) {
+    compacted.journalTitle = journal.title;
+  }
+  if (compacted.volume === undefined && compacted.journalVolume === undefined && journalInfo?.volume !== undefined) {
+    compacted.volume = journalInfo.volume;
+  }
+  if (compacted.issue === undefined && journalInfo?.issue !== undefined) {
+    compacted.issue = journalInfo.issue;
+  }
+  const pubTypeList = object(raw.pubTypeList);
+  if (compacted.pubType === undefined && pubTypeList?.pubType !== undefined) {
+    compacted.pubType = pubTypeList.pubType;
+  }
+  return compactUnknown(compacted, state);
+}
+
+function compactRecord(
+  record: JsonObject,
+  state: ProjectionState,
+  abstractMaxBytes = MCP_MODEL_STRING_MAX_BYTES,
+  compactLiteraturePayload = false,
+): JsonObject {
   const rawAuthors = Array.isArray(record.authors)
     ? record.authors.filter((author): author is string => typeof author === "string")
     : [];
@@ -106,7 +160,13 @@ function compactRecord(record: JsonObject, state: ProjectionState, abstractMaxBy
       || entry.url !== primary.url || citationText({ primaryCitation: entry }) !== citationText(record);
   })) state.lossy = true;
   return {
-    ...(record.structuredData !== undefined ? { structuredData: compactUnknown(record.structuredData, state) } : {}),
+    ...(record.structuredData !== undefined
+      ? {
+        structuredData: compactLiteraturePayload
+          ? compactLiteratureStructuredData(record.structuredData, state)
+          : compactUnknown(record.structuredData, state),
+      }
+      : {}),
     ...(record.crossReferences !== undefined ? { crossReferences: compactUnknown(record.crossReferences, state) } : {}),
     id: record.identifier,
     title: typeof record.title === "string" ? truncateUtf8(record.title, 1_000).text : record.title,
@@ -169,7 +229,13 @@ function artifactView(result: JsonObject, sourceId: string, toolId: string, stat
   };
 }
 
-function fitEvidenceView(view: JsonObject, recordsKey: "papers" | "records", state: ProjectionState, duplicatePayloadFirst = false): JsonObject {
+function fitEvidenceView(
+  view: JsonObject,
+  recordsKey: "papers" | "records",
+  state: ProjectionState,
+  duplicatePayloadFirst = false,
+  budgetBytes = MCP_VIEW_BUDGET,
+): JsonObject {
   const records = view[recordsKey] as JsonObject[];
   let omitted = 0;
   let payloadTruncated = false;
@@ -187,7 +253,7 @@ function fitEvidenceView(view: JsonObject, recordsKey: "papers" | "records", sta
     payloadTruncated = true;
     return true;
   };
-  while (utf8Bytes(view) > MCP_VIEW_BUDGET) {
+  while (utf8Bytes(view) > budgetBytes - 256) {
     state.lossy = true;
     if (duplicatePayloadFirst && reduceLargestPayload(["structuredData"])) continue;
     const withAbstract = records
@@ -224,15 +290,24 @@ function fitEvidenceView(view: JsonObject, recordsKey: "papers" | "records", sta
   if (recordsTruncated || payloadTruncated) view.truncated = true;
   if (view.truncated === true) {
     const detail = view.sourceId === "arxiv" ? " Use get_paper with an arXiv identifier when a full abstract is needed." : "";
-    view.instruction = view.hasMore === true
-      ? `Use nextOffset to request the next result page.${detail}`
-      : `Refine the query or lower the result limit.${detail}`;
     if (payloadTruncated) {
       view.instruction = "Some evidence was omitted to fit the model-view budget. See _retainedOutput for recovery availability and instructions."
         + (view.hasMore === true ? " Use nextOffset to request the next result page." : "");
+    } else if (omitted) {
+      view.instruction = view.hasMore === true
+        ? `Use nextOffset to request the next result page.${detail}`
+        : `Refine the query or lower the result limit.${detail}`;
+    } else {
+      // Every record is still here and only fields inside them were shortened.
+      // Record-level advice ("refine the query or lower the limit") cannot
+      // recover a shortened author list, so this case names what actually
+      // happened; the recovery path is appended once the retained copy is known
+      // (#1891).
+      view.instruction = FIELD_ONLY_INSTRUCTION;
+      if (view.hasMore === true) view.instruction += " Use nextOffset to request the next result page.";
     }
   }
-  if (utf8Bytes(view) <= MCP_VIEW_BUDGET) return view;
+  if (utf8Bytes(view) <= budgetBytes) return view;
   return {
     sourceId: view.sourceId,
     toolId: view.toolId,
@@ -262,13 +337,19 @@ function evidenceView(result: JsonObject, sourceId: string, toolId: string, stat
     returned: object(result.data)?.returned ?? recordObjects.length,
     warnings: uniqueStrings(result.warnings, recordWarnings),
     ...(result.data !== undefined ? { data: compactUnknown(result.data, state) } : {}),
-    [recordsKey]: recordObjects.map((record) => compactRecord(record, state, sourceId === "arxiv" && toolId === "get_paper" ? 24_000 : undefined)),
+    [recordsKey]: recordObjects.map((record) => compactRecord(
+      record,
+      state,
+      sourceId === "arxiv" && toolId === "get_paper" ? 24_000 : undefined,
+      LITERATURE_SOURCE_IDS.has(sourceId),
+    )),
   };
   if (view.hasMore === true && !view.instruction) {
     view.instruction = "Use nextOffset to request the next result page.";
   }
   if (Object.keys(result).some(key => !RESULT_ENVELOPE_KEYS.has(key))) state.lossy = true;
-  return fitEvidenceView(view, recordsKey, state, LITERATURE_SOURCE_IDS.has(sourceId));
+  const isLiteratureSearch = LITERATURE_SOURCE_IDS.has(sourceId) && toolId.includes("search");
+  return fitEvidenceView(view, recordsKey, state, LITERATURE_SOURCE_IDS.has(sourceId), isLiteratureSearch ? LITERATURE_SEARCH_VIEW_BUDGET : MCP_VIEW_BUDGET);
 }
 
 function compactUnknown(value: unknown, state: ProjectionState, depth = 0): unknown {
@@ -304,6 +385,14 @@ export function mcpModelResultView(result: unknown, sourceId: string, toolId: st
   // Serialize only when real business information was omitted. A depth/cycle
   // marker is not a complete result and must never receive a recovery ref.
   const retention = state.lossy && !safety.incomplete ? mcpRetainedContent(safe) : {};
+  // Field-level reduction is the one truncated shape whose full content is
+  // recoverable from the retained copy, so name that path here — but only when
+  // a copy was actually stored, rather than promising a ref that is not there.
+  if (typeof view.instruction === "string"
+    && view.instruction.startsWith(FIELD_ONLY_INSTRUCTION)
+    && retention.content !== undefined) {
+    view.instruction = view.instruction.replace(FIELD_ONLY_INSTRUCTION, FIELD_ONLY_INSTRUCTION + FIELD_ONLY_RECOVERY);
+  }
   if (state.lossy && retention.content === undefined) {
     view._retainedOutput = { instruction: retention.tooLarge
       ? `Content was omitted; the full result could not be stored for re-reading because it is larger than the ${MCP_RETENTION_MAX_BYTES / (1024 * 1024)} MiB retention budget. Re-run with a narrower request or explicit pagination.`

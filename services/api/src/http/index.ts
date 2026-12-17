@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { handlePlatformCompletion } from "./platform-completion.js";
 import { diagnosticIds, diagnosticLogPaths, errorDiagnosticSnapshot } from "./error-diagnostics.js";
 import { decodePathParam } from "./path-params.js";
 import { isLoopbackHost, verifyAccountAccessToken } from "./account-verification.js";
@@ -29,16 +30,33 @@ import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import { explicitConnectorEnableTarget } from "../configuration/explicit-connector.js";
 import { handlePluginRequest } from "../plugins/http.js";
 import { researchPackagePlugin } from "@sciencediscovery/research-package/plugin";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, createResearchPackageAsync, RESEARCH_PACKAGE_UNPACK_BUDGET_CODE, importResearchPackageStreamed, researchPackageUploadBytes, writeResearchPackage, type ImportedResearchPackage } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, createResearchPackageAsync, RESEARCH_PACKAGE_UNPACK_BUDGET_CODE, importResearchPackageStreamed, researchPackageMetadataTooLargeMessage, researchPackageUploadBytes, writeResearchPackage, type ImportedResearchPackage } from "@sciencediscovery/research-package";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { CasStore, VersionStore, withWorkspaceMutation } from "@sciencediscovery/cas";
 import { sessionTrajectory, trajectoryMaxEvents } from "../trajectory.js";
-import { jiuwenSwarmConfigFromEnv, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
+import { jiuwenSwarmConfigFromEnv, jiuwenSwarmWebBackend, webSettingsBackends, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
+import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
+import { hyperbotConfigFromEnv } from "../agent-run/hyperbot-agent.js";
+import { currentHyperbotConnection, resolveHyperbotConnection, writeHyperbotConnection } from "../agent-run/hyperbot-connection.js";
+import { recoverHyperbotRuns } from "../agent-run/hyperbot-run-recovery.js";
+import { handleHyperbotModelGateway } from "../agent-run/hyperbot-model-gateway.js";
+import { handleHyperbotSearchGateway } from "./hyperbot-search.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, setJiuwenSwarmLanguage, setJiuwenSwarmSkillEnabled, setJiuwenSwarmSkillsEnabled } from "../agent-run/jiuwenswarm-skills.js";
+import {
+  HyperbotSkillNotFoundError,
+  forgetHyperbotSkillSwitch,
+  hyperbotSkillsRoot,
+  hyperbotSkillsStatePath,
+  listHyperbotSkills,
+  setHyperbotSkillEnabled as setHyperbotSkillEnabledByName,
+  setHyperbotSkillSwitches,
+  switchHyperbotSkills,
+} from "../agent-run/hyperbot-skills.js";
 import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-settings.js";
+import { drainRecordingWork } from "../agent-run/recording-wait.js";
 import { dirname, join, resolve } from "node:path";
 import { listSshKeyFiles } from "../ssh-key-files.js";
 
@@ -116,7 +134,7 @@ function cacheInspectedResearchPackage(projectId: string, checksum: string,
 
 import {
   buildWorkspaceSystemPrompt,
-  type WorkspaceAgentOptions,
+  type CreditBackedWorkspaceOptions,
   WORKSPACE_SYSTEM_PROMPT_VERSION,
 } from "@sciencediscovery/workspace";
 import type { AgentConfig } from "@sciencediscovery/model";
@@ -136,14 +154,17 @@ import {
   type CreateProviderModelRequest,
   type ModelFactOverrides,
   type ModelProvider,
+  type ModelProfile,
   type ProviderModelEntry,
   type ProviderModelList,
   type ProviderModelPreview,
   type RemoteModelFacts,
+  type TestModelConnectionRequest,
   type UpdateModelProviderRequest,
 } from "@sciencediscovery/schema";
 import { createMainAgentProfile, createSubagentProfile, resolveSubagentConfig } from "@sciencediscovery/orchestration";
 import { findWindowsReservedDeviceSegment, normalizeWorkspaceRelativePath, resolveWorkspaceFile } from "@sciencediscovery/workspace";
+import { stopEvolveRunsForSessions } from "../evolution/deletion.js";
 import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
@@ -152,11 +173,13 @@ import {
   handleRetryRun as handleEvolveRetryRun,
   handleRunEvents as handleEvolveRunEvents,
   handleStopRun as handleEvolveStopRun,
+  importedSnapshotSessions,
 } from "../evolution/routes.js";
 import type {
   ArtifactCandidate,
   AnalyzePaperVisionRequest,
   CancelRunResult,
+  ChatMessage,
   ConfirmSkillReviewDraftRequest,
   ComposerReference,
   MemoryGraphEdgeType,
@@ -258,10 +281,11 @@ import {
   isIdeaTreeExecutorSkill,
 } from "@sciencediscovery/idea-tree";
 
-import { SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
+import { isDeliveredRun, SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
+import { ExternalWorkspaceError } from "../store/external-workspace.js";
 import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
-import { normalizeApiToken } from "../store/secrets.js";
+import { ModelSecretKeyError, modelSecretKey, normalizeApiToken, warmModelSecretKey } from "../store/secrets.js";
 import { remoteWorkspaceKey, syncRemoteWorkspace } from "../remote-runner.js";
 import { normalizeRemoteHostEndpoint } from "../store/remote-hosts.js";
 import {
@@ -273,12 +297,14 @@ import {
 } from "../store/ssh-config.js";
 import { ideaTreeSkillDeletionReferences } from "../idea-tree/deletion-impact.js";
 import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
+import { CommandRefused } from "../idea-tree/research.js";
 import { resolveEnvironmentInstallRequest } from "../environment-sources.js";
 import {
   inferMediaType,
   parseConflictPolicy,
   readMultipartUploads,
   uploadWorkspaceParts,
+  WORKSPACE_UPLOAD_HEADERS_MALFORMED_CODE,
 } from "../workspace-upload.js";
 import { sandboxNetworkRevision } from "../store/sandbox-network.js";
 import {
@@ -294,7 +320,7 @@ import { createMemoryWatch } from "../memory-watch.js";
 import { heapBudget } from "../heap-budget.js";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 import { createPromptManifest } from "../prompt-manifest.js";
-import { createMcpWorkspaceTools } from "@sciencediscovery/artifact-manager";
+import { ArtifactDownloadCommitInProgressError, createMcpWorkspaceTools } from "@sciencediscovery/artifact-manager";
 import { createWebWorkspaceTools } from "@sciencediscovery/data-source";
 import {
   BUNDLED_SKILL_IDS,
@@ -305,7 +331,10 @@ import {
 } from "@sciencediscovery/specialist";
 import { SkillLibraryCatalog, SkillLibraryCatalogError } from "../skill-library-catalog.js";
 import { ModelCatalogStore } from "../model-catalog.js";
+import { SkillHubClient } from "../skill-marketplace/hub-client.js";
+import { SkillMarketplace, SkillMarketplaceError, skillMarketplaceErrorStatus } from "../skill-marketplace/service.js";
 import { handleSkillLibraryRequest, skillLibraryErrorStatus } from "./skill-libraries.js";
+import { handleSkillMarketplaceRequest } from "./skill-marketplace.js";
 import {
   createEvidenceReferenceTracer,
   isReviewerReportCandidate,
@@ -335,6 +364,8 @@ import {
   toolSummary,
   workspaceFileProvenance,
 } from "../artifacts/index.js";
+import { sessionExecutionRuns } from "../execution-lines.js";
+import { runFileDiff } from "../run-file-diff.js";
 import {
   advanceResolvedPermissionRequests,
   startApprovedRemoteJob,
@@ -378,25 +409,28 @@ import {
   emptyMatch,
   emptyTrace,
   ensureConfigurationContinuation,
+  forgetSessionDisclosures,
   getActiveSessionRun,
   publishApprovalModeChange,
   publishResolvedPermissions,
   scheduleSessionRuns,
   sessionHasActiveRun,
   sessionHasActiveRunExceptConfigurationWait,
+  steerSessionRun,
   streamAgentRun,
   streamStoredRunEvents,
 } from "../runs/index.js";
 import { syncScientificEnvironmentCatalog } from "../scientific-environment-catalog.js";
 import { NotificationDispatcher } from "../notification-dispatch.js";
 import { manageRunnerEnvironment, runnerWorkspaceBindings, runnerTarget } from "../runner-management.js";
-import { ModelConnectivityTestCoordinator, modelConnectivityTimeoutMs, testModelConnectivity } from "../model-connectivity.js";
+import { ModelConnectivityTestCoordinator, draftModelVariant, resolveModelConnectivityTimeoutMs, resolvedConnectivityEndpoint, testModelConnectivity } from "../model-connectivity.js";
 import { modelDestination } from "../configuration/model-destination.js";
 import { configurationConnectorReadinessReason } from "../configuration/connector-directory.js";
 import { configurationFramework } from "../configuration/framework.js";
 import { handleConfigurationHttp } from "../configuration/http.js";
 import { prepareNativeConnectorActivation } from "../configuration/native-activation.js";
 import { digest as configurationDigest } from "../configuration/validation.js";
+import { seedSampleSession } from "../sample-session/index.js";
 import {
   createPlatformServices,
   initializePlatformServices,
@@ -405,7 +439,7 @@ import {
 
 export { aggregateToolText } from "../artifacts/index.js";
 export { waitForPermissionDecision } from "../permissions/index.js";
-export { prepareSubagentHandoff } from "../subagents/index.js";
+export { prepareSubagentHandoff, MAX_SUBAGENT_HANDOFF_FILE_BYTES, MAX_SUBAGENT_HANDOFF_TOTAL_BYTES } from "../subagents/index.js";
 export { loadServerConfig, type ServerConfig } from "../bootstrap/config.js";
 export * from "../runs/index.js";
 
@@ -432,6 +466,57 @@ function closeHttpServer(server: Server): Promise<void> {
       else resolveClose();
     });
   });
+}
+
+/**
+ * [W34-①] Routes whose handlers read or write encrypted credentials
+ * (model tokens, provider keys, proxy URLs, memory-graph password, remote
+ * host credentials, runtime subagent keys). The dispatcher resolves the
+ * DPAPI model-secret key before these routes run, so the synchronous
+ * decrypt/encrypt helpers never see an unresolved key. Conservative on
+ * purpose: a route that only *lists* hosts or models is included when its
+ * handler touches `getModelApiToken`/`remoteHostSecret`-style reads — an
+ * extra route here costs nothing (the key resolution is memoized), a
+ * missing one costs a 500.
+ *
+ * [F5] `/api/sessions` joins the list: the session-scoped synchronous
+ * credential readers — configuration-requests' `model.select` verify and
+ * `prepareNativeConnectorActivation` (`configuration/domain-adapters.ts`,
+ * `configuration/native-activation.ts`), idea-tree research start
+ * (`idea-tree/research.ts`), evolve draft, run start — all read
+ * `getModelApiToken` and none matched a prefix. One prefix covers them
+ * all; the per-reader `ensureSecretKey()` calls stay as belt-and-braces.
+ * Consequence, stated rather than discovered: with an unreadable key,
+ * session-scoped requests answer the forwarded `MODEL_SECRET_KEY_UNREADABLE`
+ * diagnosis instead of a generic 500 — that is what the guard is for.
+ *
+ * The breadth carries a first-request cost, stated because it is a
+ * boot-latency trade, not only a routing detail: the first request under
+ * this prefix pays the one-time key resolution (the DPAPI unwrap, ~0.4s
+ * bare / 2-5s inside the startup contention window on Windows) even when
+ * the request itself reads no credential — a plain session list right
+ * after boot can be the payer. It is memoized for the process lifetime,
+ * and the ready+10s background prewarm usually wins the race, so the
+ * interactive price is paid at most once; the alternative — enumerating
+ * per-reader subroutes — is exactly the shape that let five readers drift
+ * outside the list before F5.
+ */
+const SECRET_SURFACE_PATH_PREFIXES = [
+  "/api/sessions",
+  "/api/models",
+  "/api/providers",
+  "/api/settings",
+  "/api/proxy",
+  "/api/web",
+  "/api/memory",
+  "/api/remote-hosts",
+  "/api/runners",
+] as const;
+const SECRET_SURFACE_SUBSTRING = "/runtime-input"; // configureCodex / configureRuntime POSTs match /api/sessions/:id/runtime-input/:kind
+
+function secretSurfaceRoute(pathname: string): boolean {
+  if (pathname.includes(SECRET_SURFACE_SUBSTRING)) return true;
+  return SECRET_SURFACE_PATH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
 
 export function closeApiServer(server: Server): Promise<void> {
@@ -503,6 +588,8 @@ const SPECIALIST_REJECTIONS: ReadonlyArray<readonly [string | RegExp, 400 | 404]
   ["Specialist description must be 1-500 characters", 400],
   ["Specialist instructions must be 1-20000 characters", 400],
   ["Specialist prompt examples must contain at most 10 nonempty strings of 1-1000 characters", 400],
+  ["Specialist allowedTools must contain at most 128 exact tool names", 400],
+  ["Specialist allowedTools requires native runtime", 400],
   ["Specialist name already exists", 400],
   [/^Specialist (?:skills|connectors) are unavailable: /, 400],
   ["Built-in specialists are read-only; only their enabled flag can be toggled", 400],
@@ -661,6 +748,19 @@ class StartupUnavailableError extends Error {
 }
 
 export function createApiServer(config = loadServerConfig(), dependencies: ApiServerDependencies = {}): Server {
+  const agentExecutor = configuredAgentExecutor(process.env, { dataDir: config.dataDir, repositoryRoot }).name;
+  // The connection may come from the settings file the desktop writes. A
+  // malformed file is reported through health instead of thrown: the API must
+  // start so the guide can explain what to fix (#2173).
+  const startupHyperbotConnection = agentExecutor === "hyperbot"
+    ? resolveHyperbotConnection({ dataDir: config.dataDir, repositoryRoot })
+    : undefined;
+  const hyperbot = agentExecutor === "hyperbot" && !startupHyperbotConnection?.error
+    ? hyperbotConfigFromEnv(startupHyperbotConnection?.env)
+    : undefined;
+  // Hyperbot selected but its connection settings are absent: the service still
+  // starts (health 200, so the shell reaches AGENT-READY); runs fail later.
+  const hyperbotUnconfigured = agentExecutor === "hyperbot" && !hyperbot;
   // The bundled Skill packages are read once from this root. Tests point it at
   // a temporary tree so a malformed built-in can be reproduced without editing
   // the checkout; production keeps the checkout it is running from.
@@ -697,6 +797,20 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   /** How much room a package operation has. The test seam lets a case report a
    *  short volume without filling one; production measures `dataDir`'s. */
   const skillLibraryCatalog = new SkillLibraryCatalog(config.dataDir);
+  /** The Skill marketplace reads the hub and keeps the last good catalog under
+   *  the data directory. Its proxy policy is read per request, like every other
+   *  outbound caller's, so a setting changed in between applies to the next one. */
+  const skillHubBaseUrl = config.skillHubBaseUrl ?? "";
+  const skillMarketplace = new SkillMarketplace({
+    baseUrl: skillHubBaseUrl,
+    cachePath: resolve(config.dataDir, "skill-marketplace", "catalog.json"),
+    client: new SkillHubClient({ baseUrl: skillHubBaseUrl, resolveProxy: () => store.resolveProxy() }),
+    installedSkills: () => skillCatalog.list(),
+    installPackage: async (bytes, options) => {
+      const { detail, status } = await skillCatalog.installPackage(bytes, options);
+      return { skill: detail, status };
+    },
+  });
   const modelConnectivityTests = new ModelConnectivityTestCoordinator();
   /** Availability plus the isolation a run would actually get.
    *
@@ -740,8 +854,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         tools: server.tools.filter(tool => selectedTools.get(server.id)?.has(tool.name)).sort((a, b) => a.name.localeCompare(b.name)) })).sort((a, b) => a.id.localeCompare(b.id)) ?? [],
     });
     });
+    const swarmConfig = agentExecutor === "jiuwenswarm" ? jiuwenSwarmConfigFromEnv() : undefined;
     return configurationFramework(store, {
-    nativeExecutor: !jiuwenSwarmConfigFromEnv(),
+    executor: agentExecutor,
+    nativeExecutor: agentExecutor === "native",
+    webBackend: jiuwenSwarmWebBackend(swarmConfig),
     mcpMetadata: platform.customMcpServers,
     mcpTimeout: platform.customMcpServers,
     mcpHeaderRemoval: platform.customMcpServers,
@@ -749,7 +866,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     mcpHeaderCredential: platform.customMcpServers,
     mcpAvailability: platform.customMcpServers,
     mcpDeletion: platform.customMcpServers,
-    jiuwenLiveWait: Boolean(jiuwenSwarmConfigFromEnv()),
+    liveToolWait: agentExecutor === "jiuwenswarm" || Boolean(hyperbot?.toolCatalog),
     connectors: () => mcpRegistry.listManifests().map(manifest => {
       const status = mcpCatalog.getStatus(manifest.id);
       return { id: manifest.id, name: mcpConnectorManifest(manifest).displayName ?? manifest.id,
@@ -766,7 +883,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     },
     activate: (record, receipt) => prepareNativeConnectorActivation({ store, record, receipt, registry: mcpRegistry, catalog: mcpCatalog }),
     resume: async (sessionId, requestId) => {
-      if (jiuwenSwarmConfigFromEnv()) throw new Error("Jiuwen configuration resumes only its live tool call");
+      if (agentExecutor !== "native") throw new Error("This executor resumes configuration through its live tool call");
       const continuation = await ensureConfigurationContinuation(store, sessionId, requestId);
       if (continuation?.status === "queued") scheduleSessionRuns(
         store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
@@ -793,9 +910,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   const teardownSessionKernels = async (
     sessionId: string,
     reason: string,
+    signal?: AbortSignal,
   ): Promise<{ count: number; reason: string } | undefined> => {
     try {
-      return await runnerClient.teardownKernels(sessionId, reason);
+      return await runnerClient.teardownKernels(sessionId, reason, signal);
     } catch (error) {
       runLog.warn("session_kernel_teardown_failed", {
         errorMessage: shortErrorMessage(error),
@@ -904,8 +1022,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         .map((versionId) => store.getArtifactVersion(task.sessionId, versionId))
         .filter((version): version is NonNullable<typeof version> => {
           const artifact = version ? store.getArtifact(task.sessionId, version.artifactId) : undefined;
-          return Boolean(version && artifact && artifact.createdInSessionId === task.sessionId
-            && version.sessionId === task.sessionId && isReviewerReportCandidate(artifact, version));
+          return Boolean(version && artifact && version.sessionId === task.sessionId
+            && isReviewerReportCandidate(artifact, version));
         });
       // An automatic task may outlive a superseded/deleted Artifact. It is a
       // normal race in an asynchronous workspace, not a Reviewer failure.
@@ -943,7 +1061,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         };
         const reviewerSkills = runtimeSettings.plugins?.skill?.enabled === false ? [] : skillCatalog.resolve(["citation-reviewer", "computation-reviewer", "literature-searcher"]);
         const reviewerConnectorIds = filterEnabledMcpSources(runtimeSettings.enabledConnectorIds, runtimeSettings.plugins);
-        const reviewerWorkspace: WorkspaceAgentOptions = {
+        const reviewerWorkspace: CreditBackedWorkspaceOptions = {
           pluginSettings: structuredClone(runtimeSettings.plugins),
           config: {
             apiToken,
@@ -958,6 +1076,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             ...(roleThinking(selectedModel, store.listProviders(), runtimeSettings.reviewThinkingEffort)
               ?? { thinkingEffort: selectedModel.thinkingEffort, thinkingMode: selectedModel.thinkingMode }),
           },
+          // The credits model authenticates with the account access token, which
+          // the desktop rotates on a timer. Read it when each review subagent
+          // starts so a long deep review does not fail on its first token.
+          resolveModelToken: () => store.getModelApiToken(selectedModel.id),
+          ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
           enabledConnectorIds: reviewerConnectorIds,
           executePython: async () => { throw new Error("Reviewer Specialist cannot execute code"); },
           executeShell: async () => { throw new Error("Reviewer Specialist cannot execute code"); },
@@ -1050,7 +1173,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         });
         if (task.origin === "artifact_registered" && !result.reviews.length) return { skipped: true };
         await store.updateReviewerCheckpointMessage(task.sessionId, task.checkpointMessageId, {
-          content: reviewerCheckpointPromptContent(result.reviews), status: "completed",
+          content: reviewerCheckpointPromptContent(result.reviews), status: "running",
         });
         return result.reviews;
       } catch (error) {
@@ -1064,7 +1187,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     },
   }, {
     isMainAgentBusy: async (sessionId) => (await store.listSessionRuns(sessionId))
-      .some((run) => run.status === "queued" || run.status === "running"),
+      .some((run) => (run.status === "queued" || run.status === "running") && !isDeliveredRun(run)),
   });
   provenanceRecorder.setArtifactRegisteredHandler(async ({ mediaType, sessionId, version }) => {
     await reviewerAuditCoordinator.enqueueArtifactVersion({
@@ -1145,21 +1268,34 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // The catalog is installed before the store loads: saved thinking values are
   // narrowed against it while model profiles are read, so a later install
   // would constrain them against an empty catalog.
-  const ready = modelCatalog.load()
-    .then(() => skillLibraryCatalog.load())
-    .then(() => store.setConfigurationSkillLibrarySource(() => skillLibraryCatalog.list()))
-    .then(() => skillLibraryCatalog.seedBuiltInSkillLibrary(bundledSkillsRoot))
-    .then(() => initializePlatformServices(platform, config, skillLibraryCatalog))
-    .then(() => conversationalConfiguration().service.recoverPendingVerifications())
-    .then(() => store.plugins.bindAssets(async (settings) => {
+  // [W33-0] Per-step timing on the ready chain: the 13th package's install
+  // logs showed a ~5.09s dark segment between `service_started` and the first
+  // `framework_component_*` line (12th package: 326ms for the same span),
+  // with zero log lines inside — the steps below were the only candidates.
+  // Each step now logs its own durationMs so the next boot pinpoints the
+  // slow one. Purely observational: same order, same semantics, same errors.
+  const readyStep = <T>(name: string, run: () => Promise<T>): Promise<T> => {
+    const startedAt = Date.now();
+    return run().then(
+      (value) => { apiLog.info("ready_step", { step: name, durationMs: Date.now() - startedAt }); return value; },
+      (error) => { apiLog.info("ready_step", { step: name, durationMs: Date.now() - startedAt, failed: true }); throw error; },
+    );
+  };
+  const ready = readyStep("model_catalog_load", () => modelCatalog.load())
+    .then(() => readyStep("skill_library_load", () => skillLibraryCatalog.load()))
+    .then(() => readyStep("set_configuration_skill_source", async () => { store.setConfigurationSkillLibrarySource(() => skillLibraryCatalog.list()); }))
+    .then(() => readyStep("seed_built_in_skill_library", () => skillLibraryCatalog.seedBuiltInSkillLibrary(bundledSkillsRoot)))
+    .then(() => readyStep("initialize_platform_services", () => initializePlatformServices(platform, config, skillLibraryCatalog)))
+    .then(() => readyStep("recover_pending_verifications", () => conversationalConfiguration().service.recoverPendingVerifications()))
+    .then(() => readyStep("bind_assets", async () => { store.plugins.bindAssets(async (settings) => {
       const refs = await skillLibraryCatalog.resolveEnabledRefs(settings.enabledSkillLibraries);
       const skills = skillCatalog.resolve(settings.enabledSkillIds ?? []).map(({id,hash,revision,version}) => ({id,hash,revision:revision ?? null,version}));
       return {settings:{...settings,enabledSkillLibraries:settings.enabledSkillLibraries?.map((mount) => ({
         ...mount,versionId:refs.find((ref) => ref.libraryId===mount.libraryId && (!mount.versionId || mount.versionId==="head" || ref.versionId===mount.versionId))!.versionId,
       }))},assets:{skills,libraries:refs}};
-    }))
-    .then(() => recoverContinuations())
-    .then(() => reviewerAuditCoordinator.resume())
+    }); }))
+    .then(() => readyStep("recover_continuations", () => recoverContinuations()))
+    .then(() => readyStep("reviewer_audit_resume", () => reviewerAuditCoordinator.resume()))
     .then(() => undefined)
     // Initialization is the process's own work, not something the caller sent.
     // Tag a failed component so a request that waits here answers "service
@@ -1172,27 +1308,135 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // With the JiuwenSwarm backend its web search is configured from the web settings: pushed once the store has
   // loaded (a few tries, the adapter may still be starting) and again on every change.
   const jiuwenSwarm = jiuwenSwarmConfigFromEnv();
+  /** Hyperbot's own staged skill catalog and the switch state its host extension reads. */
+  const hyperbotSkillsOptions = () => {
+    const catalog = skillCatalog.list();
+    return {
+      catalogIds: new Set(catalog.map((skill) => skill.id)),
+      // Managed packages live in the catalog root; the Hyperbot extension
+      // stages them from the same directory through its dynamic skill source.
+      managedSkills: catalog.flatMap((skill) => (
+        skill.source === "managed" && skill.loadFailure === undefined
+          ? [{ id: skill.id, currentRevision: skill.currentRevision }]
+          : []
+      )),
+      managedSkillsRoot: join(config.dataDir, "skills"),
+      skillsRoot: hyperbotSkillsRoot(bundledSkillsRoot),
+      statePath: hyperbotSkillsStatePath(config.dataDir),
+    };
+  };
   store.setSkillSelectionAvailable(!jiuwenSwarm || jiuwenSwarm.skillSelection === "desktop");
-  const webBackend = jiuwenSwarm ? "jiuwenswarm" as const : "native" as const;
+  // The Web implementation can be the product's own even when JiuwenSwarm runs the loop. The Web pages read
+  // `webBackend`; `backend` stays the executor signal that skills, specialists and the UI language follow.
+  const webBackends = hyperbot || hyperbotUnconfigured
+    ? { backend: "hyperbot" as const, webBackend: "hyperbot" as const, hyperbotSearchGateway: hyperbot?.mode === "gateway" }
+    : webSettingsBackends(jiuwenSwarm);
   // The UI's language as JiuwenSwarm's; remembered so that each page load does not rewrite JiuwenSwarm's config.
   let jiuwenSwarmLanguage: "en" | "zh" | undefined;
-  const syncJiuwenSwarmWeb = async () => jiuwenSwarm
-    ? await syncWebSettingsToJiuwenSwarm(jiuwenSwarm, store.getWebSettings(), (provider) => store.getWebProviderApiKey(provider))
+  const syncJiuwenSwarmWeb = async (signal?: AbortSignal) => jiuwenSwarm
+    ? await syncWebSettingsToJiuwenSwarm(jiuwenSwarm, store.getWebSettings(), (provider) => store.getWebProviderApiKey(provider), signal)
     : { ok: true };
   // Up to 5 retries, 3s apart: with one JiuwenSwarm+adapter shared by every process that starts an API
   // server (scripts/with-jiuwenswarm.sh), a server that is closed well inside that 15s window — as a
   // short-lived test server is — would otherwise leave this loop running against a server that no longer
   // exists, one more concurrent caller hammering the shared adapter for no reason. Tied to the server's
   // own close event below, not a bare setTimeout chain.
+  // [rc3 field fix] The flat 5x3s window races the stack's own startup: the
+  // adapter answers as soon as IT is up, but JiuwenSwarm's gateway (whose
+  // config.set the adapter forwards to) lands ~13s+ later on a cold start,
+  // so the whole retry budget expired on HTTP 502 before the target endpoint
+  // existed - the install log showed exactly five sync failures inside the
+  // startup window, then silence. Widen to a two-phase ladder: fast attempts
+  // first (adapter still warming), then slow ones spanning the gateway's
+  // cold-start tail. Still bounded and abortable so a test server that
+  // closes early kills the chain.
+  const WEB_SYNC_RETRY_DELAYS_MS = [3_000, 3_000, 5_000, 10_000, 20_000];
   const jiuwenSwarmWebSyncAbort = new AbortController();
-  if (jiuwenSwarm) {
-    void ready.then(async () => {
-      for (let attempt = 0; attempt < 5 && !jiuwenSwarmWebSyncAbort.signal.aborted; attempt += 1) {
-        if ((await syncJiuwenSwarmWeb()).ok) return;
-        await delay(3_000, undefined, { signal: jiuwenSwarmWebSyncAbort.signal }).catch(() => undefined);
-      }
-    }).catch(() => undefined);
-  }
+  // Boot companions that outlive a short-lived server's first request: the
+  // delayed model-secret-key warm, the first MCP catalog refresh and the
+  // sample-session seed. A test server can be closed well inside their delay,
+  // and all three write into the data directory when they wake up (the refresh
+  // connects through the MCP gateway, which logs into `logs/`; the key warm may
+  // create its key file; the seed writes a sample session). Teardown aborts
+  // this before it waits for them, and then joins every handle — including the
+  // warm and the seed when the abort arrives after they already started — so
+  // `closeApiServer()` really means "this process is done writing here" (#2365).
+  const bootWorkAbort = new AbortController();
+  const bootModelSecretKeyWarmDelayMs = dependencies.bootModelSecretKeyWarmDelayMs ?? 10_000;
+  const bootCatalogRefreshDelayMs = dependencies.bootCatalogRefreshDelayMs ?? 2_000;
+  const resolveBootModelSecretKey = dependencies.bootModelSecretKey ?? modelSecretKey;
+  // [W33-1] The model-secret key is now resolved lazily ([W33-1] in
+  // store.ts / custom-servers.ts: fresh installs skip the DPAPI unwrap —
+  // a powershell.exe child measured ~5s inside the startup contention
+  // window — until ciphertext exists). Warm it in the background once the
+  // boot settles, so the first interactive credential write finds it ready
+  // instead of paying the spawn on a request. Best-effort: a failure here
+  // surfaces only when real usage hits the same memoized promise, and
+  // short-lived test servers simply never reach the 10s delay.
+  // This handle is what makes the close a drain: `bootWorkAbort` can stop a warm
+  // that has not started yet, but a warm already inside `modelSecretKey()` when
+  // the abort fires still writes its key file, so teardown awaits this promise.
+  const bootModelSecretKeyWarm = ready.then(async () => {
+    await delay(bootModelSecretKeyWarmDelayMs, undefined, { signal: bootWorkAbort.signal }).catch(() => undefined);
+    // Aborted: a closing server must not start a key-file write of its own.
+    if (bootWorkAbort.signal.aborted) return;
+    await resolveBootModelSecretKey(resolve(config.dataDir, "model-secrets.key")).catch(() => undefined);
+  }).catch(() => undefined);
+  // [W37-②] Two boot-window companions now wait for `ready` instead of
+  // firing inside initialize_platform_services. E1's three-arm attribution
+  // (lab, r19 tree, 2026-12-01) measured initialize_platform_services at
+  // 10795ms with both active, 4546ms with the MCP spawn neutered, and 104ms
+  // with the seed off — the step's own code is ~100ms; everything else was
+  // the two companions' cold-start IO (three sd-services.exe children under
+  // Defender's first scan + the seed's DPAPI powershell.exe chain) starving
+  // the remaining store work in the same window. Waiting for `ready` (plus
+  // a short settle delay so the health check answers first) moves both
+  // costs outside the boot contention window. Failure semantics are
+  // unchanged: the same warn lines fire on failure, the seed's store writes
+  // stay serialized on the settingsMutationQueue, and a mid-seed failure
+  // still rolls back for the next start to retry.
+  // The seed is fire-and-forget on the boot path (W37-1: awaiting it here parked
+  // seconds of DPAPI resolution inside the health gate), but its handle is kept
+  // so teardown can join it: a close during the seed's own writes waits for them.
+  let sampleSessionSeed: Promise<unknown> | undefined;
+  const catalogBootRefresh = ready.then(async () => {
+    await delay(bootCatalogRefreshDelayMs, undefined, { signal: bootWorkAbort.signal }).catch(() => undefined);
+    // Teardown aborts this hook and then awaits it, so a closed server neither
+    // starts a catalog refresh nor opens gateway connections after the close
+    // (#2365: the refresh used to connect and log into the data directory while
+    // the caller was already removing it).
+    if (bootWorkAbort.signal.aborted) return;
+    // [W37-② regression, CFG-T31] Await the refresh before any recovery that
+    // compares resource versions: the configuration outbox tick starts as
+    // soon as the catalog's first refresh lands (see catalogBootRefresh below),
+    // and its isCurrent gate digests the catalog snapshot — an un-refreshed
+    // catalog made every crash recovery look like a connectorCatalog baseline
+    // change, suppressing the activation permanently (one verdict, no retry).
+    // A failed refresh resolves (not rejects) so the tick still starts and
+    // recovery runs exactly as it did pre-W37-②.
+    await mcpCatalog.refresh().catch((error) => {
+      apiLog.warn("mcp_catalog_startup_failed", { errorMessage: shortErrorMessage(error) });
+      console.warn("MCP catalog was unavailable during API startup:", error);
+    });
+    if (config.sampleSession) {
+      // Do not start the seed after teardown aborted: it writes like the other
+      // companions. A seed that had already started is joined by its handle
+      // below, so the abort never loses a write that is in flight.
+      if (bootWorkAbort.signal.aborted) return;
+      sampleSessionSeed = seedSampleSession(store).catch((error: unknown) => {
+        apiLog.warn("sample_session_failed", { reason: shortErrorMessage(error) });
+      });
+    }
+  }).catch(() => undefined);
+  const swarmWebBootSync = jiuwenSwarm ? ready.then(async () => {
+    for (const retryDelay of WEB_SYNC_RETRY_DELAYS_MS) {
+      if (jiuwenSwarmWebSyncAbort.signal.aborted || (await syncJiuwenSwarmWeb(jiuwenSwarmWebSyncAbort.signal)).ok) return;
+      await delay(retryDelay, undefined, { signal: jiuwenSwarmWebSyncAbort.signal });
+    }
+  }).catch(() => undefined) : undefined;
+  const hyperbotBootRecovery = hyperbot ? ready.then(() => {
+    if (!bootWorkAbort.signal.aborted) return recoverHyperbotRuns(config.dataDir, hyperbot, bootWorkAbort.signal);
+  }).catch(() => apiLog.warn("hyperbot_run_recovery_failed", {})) : undefined;
 
   /**
    * Register or re-probe one execution machine.
@@ -1353,6 +1597,25 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     const requestPath = (request.url ?? "/").split("?", 1)[0] || "/";
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
+      // [W34-①] Secret-surface routes resolve the DPAPI model-secret key
+      // BEFORE dispatch. The 14th package measured 5371ms when the key
+      // resolved inside session_store during boot (data dir with one
+      // model_secrets row); now the boot path never resolves it, so these
+      // routes pay the one-time memoized cost at first interactive use
+      // instead — and the ready+10s background prewarm usually wins the
+      // race, making even this a no-op. Reads need the key for decryption
+      // (getModelApiToken and friends throw when it is unresolved); writes
+      // call ensureSecretKey themselves, but the dispatcher-side guard
+      // covers synchronous writer entry points (configureCodex et al.).
+      if (secretSurfaceRoute(url.pathname)) {
+        // [F5] A resolution failure must not be swallowed: "the stored key
+        // cannot be decrypted; it may belong to a different Windows account"
+        // is a diagnosis the caller can act on, and eating it here let the
+        // handler 500 with a generic message. Re-throw so the dispatcher's
+        // catch logs the real cause (the unclassified branch records the
+        // message) and the 500 branch below forwards the diagnosis.
+        await store.ensureSecretKey();
+      }
       // The desktop shell has already authenticated the person through HUAWEI
       // ID. Its local control plane still needs the internal bearer token, but
       // asking a person to copy that token is a setup step, not a security
@@ -1427,7 +1690,32 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           maxWorkspaceBytes: quotas.runnerMaxWorkspaceBytes,
         };
         const sandboxNetworkSettings = store.getSandboxNetworkSettings();
+        // Read the connection per request: a save from the settings page must
+        // show up here without restarting the stack.
+        const hyperbotConnection = agentExecutor === "hyperbot"
+          ? currentHyperbotConnection({ dataDir: config.dataDir, enabled: true }).status
+          : undefined;
+        // Read the live connection: saving a gateway connection must enable
+        // steering for the next message without a restart, and a fixed route
+        // must keep the desktop from offering an action the API would reject.
+        const steerSupported = agentExecutor === "jiuwenswarm"
+          || (agentExecutor === "hyperbot" && (() => {
+            try {
+              return hyperbotConfigFromEnv(resolveHyperbotConnection({ dataDir: config.dataDir, env: process.env }).env)?.mode === "gateway";
+            } catch { return false; }
+          })());
         sendJson(response, 200, {
+          agentExecutor,
+          steerSupported,
+          ...(hyperbotConnection ? {
+            hyperbotConfigured: hyperbotConnection.configured,
+            ...(hyperbotConnection.missing.length ? { hyperbotMissing: hyperbotConnection.missing } : {}),
+            ...(hyperbotConnection.error ? { hyperbotError: hyperbotConnection.error } : {}),
+          } : {}),
+          // [About] The packaged shell's build identity, when it injected one.
+          // Omitted entirely otherwise — a browser-started stack has no
+          // payload to describe, and an empty object would claim otherwise.
+          ...(config.build !== undefined ? { build: config.build } : {}),
           memoryGraph,
           milestone: "M4",
           sandboxNetwork: {
@@ -1448,6 +1736,18 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       await ready;
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      // Read the connection here as well as at startup: a gateway connection
+      // saved from the settings page must be usable by the next message without
+      // restarting the stack (#2173).
+      const liveHyperbot = agentExecutor === "hyperbot"
+        ? (() => {
+          try {
+            return hyperbotConfigFromEnv(resolveHyperbotConnection({ dataDir: config.dataDir, env: process.env }).env);
+          } catch { return undefined; }
+        })()
+        : undefined;
+      if (liveHyperbot?.mode === "gateway" && await handleHyperbotSearchGateway(request, response, url, liveHyperbot.gatewayToken, store)) return;
       // Authenticated by a run-scoped token rather than the user's, so it sits
       // ahead of the `/api/` gate. It is not open: an invalid or expired run
       // token is a 401, and the token grants this endpoint and nothing else.
@@ -1471,6 +1771,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (await handleMcpOAuthCallback(request, response, url, platform.customMcpServers)) return;
       if (url.pathname.startsWith("/api/") && !isAuthorized(request, config.authToken)) {
         sendError(response, 401, "Unauthorized");
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/internal/llm/default/v1/chat/completions") {
+        await handlePlatformCompletion(request, response, store);
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/error-diagnostics") {
@@ -1559,8 +1863,16 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (url.searchParams.get("scope") === "custom" && selectedIds.size === 0) return sendError(response, 400, "Select at least one Prompt for a custom conversation export");
         const format = url.searchParams.get("format");
         if (format !== "markdown" && format !== "pdf") return sendError(response, 400, "Unsupported conversation export format");
-        const visible = allMessages.filter((message) => !message.kind || message.kind === "message");
-        if (url.searchParams.get("scope") === "custom" && !visible.some((message) => selectedIds.has(message.id) && message.role === "user")) return sendError(response, 400, "No selected Prompt exists in this conversation");
+        // The transcript's own rows: what a person asked, and the turns the
+        // client sent itself to carry an unattended evolve design forward. A
+        // client continuation is not a Prompt — it is not selectable as one and
+        // must not become the Session's research goal — but dropping it here
+        // would leave the answer it produced attached to nothing, so it is
+        // exported under its own heading instead.
+        const visible = allMessages.filter((message) => !message.kind || message.kind === "message"
+          || message.kind === "auto_continue_notice");
+        if (url.searchParams.get("scope") === "custom" && !visible.some((message) => selectedIds.has(message.id)
+          && message.role === "user" && (!message.kind || message.kind === "message"))) return sendError(response, 400, "No selected Prompt exists in this conversation");
         let messages = visible;
         if (selectedIds.size) {
           const selectedIndexes = visible.flatMap((message, index) => selectedIds.has(message.id) ? [index] : []);
@@ -1572,10 +1884,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
           messages = visible.filter((_message, index) => included.has(index));
         }
-        const markdown = `# ${session.title}\n\n${messages.map((message) => `## ${message.role === "assistant" ? "Assistant" : "User"}\n\n_${message.createdAt}_\n\n${message.content}`).join("\n\n---\n\n")}\n`;
+        const heading = (message: ChatMessage) => message.kind === "auto_continue_notice"
+          ? "Client (auto-continue)"
+          : message.role === "assistant" ? "Assistant" : "User";
+        const markdown = `# ${session.title}\n\n${messages.map((message) => `## ${heading(message)}\n\n_${message.createdAt}_\n\n${message.content}`).join("\n\n---\n\n")}\n`;
         if (format === "pdf") {
           const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-          const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escape(session.title)}</title><style>@page{size:A4;margin:18mm}body{font:11pt/1.6 system-ui,sans-serif;color:#20252b}pre{white-space:pre-wrap;overflow-wrap:anywhere}h1,h2{break-after:avoid}article{break-inside:auto;border-bottom:1px solid #ddd;padding:12px 0}</style></head><body><h1>${escape(session.title)}</h1>${messages.map((message) => `<article><h2>${message.role === "assistant" ? "Assistant" : "User"}</h2><small>${escape(message.createdAt)}</small><pre>${escape(message.content)}</pre></article>`).join("")}<script>window.addEventListener('load',()=>window.print())</script></body></html>`;
+          const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escape(session.title)}</title><style>@page{size:A4;margin:18mm}body{font:11pt/1.6 system-ui,sans-serif;color:#20252b}pre{white-space:pre-wrap;overflow-wrap:anywhere}h1,h2{break-after:avoid}article{break-inside:auto;border-bottom:1px solid #ddd;padding:12px 0}</style></head><body><h1>${escape(session.title)}</h1>${messages.map((message) => `<article><h2>${escape(heading(message))}</h2><small>${escape(message.createdAt)}</small><pre>${escape(message.content)}</pre></article>`).join("")}<script>window.addEventListener('load',()=>window.print())</script></body></html>`;
           response.writeHead(200, { "cache-control": "no-store", "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff" });
           response.end(html);
         } else {
@@ -1618,6 +1933,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
               body.filePaths ? new Set(body.filePaths as string[]) : undefined,
               body.level === "complete" && body.includeFullTrajectory === true,
               body.level === "complete" && body.includeFullMemoryGraph === true);
+            // Refused before a byte is written: `records.json` over the importer's
+            // metadata bound makes a package this build cannot reopen, and no cap
+            // acknowledgement can make it readable (#1539).
+            if ((sized.recordsBytes ?? 0) > RESEARCH_PACKAGE_MAX_METADATA_BYTES)
+              return sendError(response, 413, researchPackageMetadataTooLargeMessage(sized.recordsBytes ?? 0,
+                body.level === "complete" && body.includeFullTrajectory === true),
+                RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
             try {
@@ -1732,6 +2054,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           try {
             sized = await previewResearchPackage(projectId, sessionId, level, selectedFiles,
               includeFullTrajectory, includeFullMemoryGraph);
+            // Refused before a byte is written: `records.json` over the importer's
+            // metadata bound makes a package this build cannot reopen, and no cap
+            // acknowledgement can make it readable (#1539).
+            if ((sized.recordsBytes ?? 0) > RESEARCH_PACKAGE_MAX_METADATA_BYTES)
+              return sendError(response, 413, researchPackageMetadataTooLargeMessage(sized.recordsBytes ?? 0,
+                level === "complete" && includeFullTrajectory),
+                RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
             // The archive streams straight into the response: with the 5 GiB default the old
@@ -1754,6 +2083,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
           const input = await buildResearchPackageInput(projectId, sessionId, level, selectedFiles, undefined, undefined,
             includeFullTrajectory, includeFullMemoryGraph, undefined, { streamObjects: true });
+          // The members only exist once the records are split, and one detail that cannot
+          // be split can make a member the importer refuses. Nothing is committed yet, so
+          // answer 413 here instead of writing a 200 and then truncating the body (#1539).
+          const oversizedMember = (input.trajectoryMembers ?? []).find((member) => member.byteLength > RESEARCH_PACKAGE_MAX_METADATA_BYTES);
+          if (oversizedMember) {
+            return sendError(response, 413,
+              `The full trajectory has one detail of ${Math.ceil(oversizedMember.byteLength / (1024 * 1024))} MiB, larger than the ${Math.ceil(RESEARCH_PACKAGE_MAX_METADATA_BYTES / (1024 * 1024))} MiB a package member may hold, so this export cannot complete. Export again with the full trajectory turned off, or choose the necessary export level.`,
+              RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
+          }
           const packageFileName = ((sessionId ? store.getSession(sessionId)?.title : undefined) || input.source.title || projectId).trim().replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").slice(0, 120) || "科研会话";
           response.writeHead(200, {
             "cache-control": "no-store",
@@ -1895,6 +2233,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return sendError(response, 405, "Unsupported research package operation");
       }
       if (await handleCustomMcpRequest(request, response, url, platform.customMcpServers, () => readJson(request), { broker: mcpBroker, registry: mcpRegistry, store })) return;
+      if (url.pathname === "/api/mcp/llm-wiki/settings") {
+        if (request.method === "GET") { sendJson(response, 200, platform.customMcpServers.wikiSettings()); return; }
+        if (request.method === "PUT") {
+          try { sendJson(response, 200, await platform.customMcpServers.saveWikiSettings(await readJson(request))); }
+          catch (error) { sendError(response, 400, error instanceof Error ? error.message : String(error)); }
+          return;
+        }
+      }
       if (request.method === "GET" && url.pathname === "/api/mcp/sources") {
         sendJson(response, 200, mcpRegistry.listManifests().map((manifest) => ({
           manifest,
@@ -1903,8 +2249,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/mcp/sources/reload") {
+        // [W31-④] reloadIfChanged: the shell's first-chat warmup fires this
+        // right after boot, and an unconditional reload reset the connections
+        // the boot refresh had just established (three stdio child processes
+        // re-spawned for nothing). Real configuration changes still rebuild.
         sendJson(response, 200, {
-          catalog: await mcpCatalog.reload(),
+          catalog: await mcpCatalog.reloadIfChanged(),
           sources: mcpCatalog.listStatuses(),
         });
         return;
@@ -2009,10 +2359,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       const artifactJobActionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/mcp\/artifact-jobs\/([^/]+)\/(cancel|retry)$/);
       if (artifactJobActionMatch && request.method === "POST") {
-        const job = artifactJobActionMatch[3] === "cancel"
-          ? await artifactManager.cancel(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!)
-          : await artifactManager.retry(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!);
-        sendJson(response, 200, job);
+        try {
+          const job = artifactJobActionMatch[3] === "cancel"
+            ? await artifactManager.cancel(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!)
+            : await artifactManager.retry(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!);
+          sendJson(response, 200, job);
+        } catch (error) {
+          if (!(error instanceof ArtifactDownloadCommitInProgressError)) throw error;
+          sendError(response, 409, error.message, "ARTIFACT_DOWNLOAD_COMMITTING");
+        }
         return;
       }
       const artifactExtractionJobsMatch = url.pathname.match(
@@ -2043,6 +2398,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       if (request.method === "GET" && url.pathname === "/api/search") {
         sendJson(response, 200, await searchWorkbench(store, url.searchParams.get("q") ?? "", {
+          cas: provenanceRecorder.cas,
           limit: Number(url.searchParams.get("limit") ?? 250),
           offset: Number(url.searchParams.get("offset") ?? 0),
         }));
@@ -2159,13 +2515,44 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       if (url.pathname === "/api/web/settings" && request.method === "GET") {
-        sendJson(response, 200, { ...store.getWebSettings(), backend: webBackend });
+        sendJson(response, 200, { ...store.getWebSettings(), ...webBackends });
         return;
       }
       if (url.pathname === "/api/web/settings" && request.method === "PUT") {
         const updated = await store.updateWebSettings(await readJson<UpdateWebSettingsRequest>(request));
         await syncJiuwenSwarmWeb();
-        sendJson(response, 200, { ...updated, backend: webBackend });
+        sendJson(response, 200, { ...updated, ...webBackends });
+        return;
+      }
+      // Hyperbot connection settings. The Windows and Linux packages connect to
+      // an external headless Hyperbot service, and these routes are how the
+      // product writes that connection into the data directory instead of
+      // asking a normal installer user to set environment variables (#2173).
+      // GET never returns the token or gateway token.
+      if (url.pathname === "/api/hyperbot/connection" && request.method === "GET") {
+        sendJson(response, 200, currentHyperbotConnection({
+          dataDir: config.dataDir,
+          enabled: agentExecutor === "hyperbot",
+        }).status);
+        return;
+      }
+      if (url.pathname === "/api/hyperbot/connection" && request.method === "PUT") {
+        if (agentExecutor !== "hyperbot") {
+          throw new ApiStatusError(409, "Hyperbot connection settings apply only when the Hyperbot backend is selected");
+        }
+        const body = await readJson<Record<string, unknown>>(request);
+        if (body === null || typeof body !== "object" || Array.isArray(body)) {
+          throw new ApiStatusError(400, "Hyperbot connection settings must be an object");
+        }
+        try {
+          await writeHyperbotConnection({ dataDir: config.dataDir, patch: body as Parameters<typeof writeHyperbotConnection>[0]["patch"] });
+        } catch (error) {
+          throw new ApiStatusError(400, error instanceof Error ? error.message : String(error));
+        }
+        sendJson(response, 200, currentHyperbotConnection({
+          dataDir: config.dataDir,
+          enabled: true,
+        }).status);
         return;
       }
       if (url.pathname === "/api/jiuwenswarm/language" && request.method === "PUT") {
@@ -2187,9 +2574,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 200, { applied: true, backend: "jiuwenswarm", language });
         return;
       }
-      // With the JiuwenSwarm backend, skills are JiuwenSwarm's: what it has installed, and one on/off switch per skill.
+      // Skills belong to the active backend: JiuwenSwarm's installed catalog,
+      // or the skills Hyperbot stages from its own root. Both expose one on/off
+      // switch per skill.
       if (url.pathname === "/api/jiuwenswarm/skills" && request.method === "GET") {
         if (!jiuwenSwarm) {
+          if (agentExecutor === "hyperbot") {
+            sendJson(response, 200, { backend: "hyperbot", skills: await listHyperbotSkills(hyperbotSkillsOptions()) });
+            return;
+          }
           sendJson(response, 200, { backend: "native", skills: [] });
           return;
         }
@@ -2207,7 +2600,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // because the by-name route below is one path segment wide and a skill may
       // itself be named `state`.
       if (url.pathname === "/api/jiuwenswarm/skills-batch" && request.method === "PUT") {
-        if (!jiuwenSwarm) throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched only when JiuwenSwarm or Hyperbot is the agent backend");
         const body = await readJson<{ enabled?: unknown; targets?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         if (!Array.isArray(body.targets) || body.targets.length > 1000) {
@@ -2237,41 +2630,52 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         });
         sendJson(response, 200, {
           enabled: body.enabled,
-          results: await switchJiuwenSwarmSkills({
-            bundledSkillIds: BUNDLED_SKILL_IDS,
-            config: jiuwenSwarm,
-            enabled: body.enabled,
-            resolveSkill: (id) => {
-              const snapshot = skillCatalog.resolve([id])[0];
-              // `resolve` throws its own `Skill not found: <id>`, so this only
-              // keeps the row's message named instead of a TypeError if a
-              // catalog ever answers an empty list. The throw stays inside the
-              // per-target try, which is what turns it into a result row.
-              if (!snapshot) throw new Error(`Skill not found: ${id}`);
-              return snapshot;
-            },
-            targets,
-          }),
+          results: jiuwenSwarm
+            ? await switchJiuwenSwarmSkills({
+              bundledSkillIds: BUNDLED_SKILL_IDS,
+              config: jiuwenSwarm,
+              enabled: body.enabled,
+              resolveSkill: (id) => {
+                const snapshot = skillCatalog.resolve([id])[0];
+                // `resolve` throws its own `Skill not found: <id>`, so this only
+                // keeps the row's message named instead of a TypeError if a
+                // catalog ever answers an empty list. The throw stays inside the
+                // per-target try, which is what turns it into a result row.
+                if (!snapshot) throw new Error(`Skill not found: ${id}`);
+                return snapshot;
+              },
+              targets,
+            })
+            : await switchHyperbotSkills({ ...hyperbotSkillsOptions(), enabled: body.enabled, targets }),
         });
         return;
       }
       const jiuwenSwarmSkillMatch = url.pathname.match(/^\/api\/jiuwenswarm\/skills\/([^/]+)$/);
       if (jiuwenSwarmSkillMatch && request.method === "PUT") {
-        if (!jiuwenSwarm) throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched only when JiuwenSwarm or Hyperbot is the agent backend");
         const body = await readJson<{ enabled?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         const name = decodePathParam(jiuwenSwarmSkillMatch[1]!, "name");
-        try {
-          await setJiuwenSwarmSkillEnabled(jiuwenSwarm, name, body.enabled);
-        } catch (error) {
-          throw new ApiStatusError(502, error instanceof Error ? error.message : String(error));
+        if (jiuwenSwarm) {
+          try {
+            await setJiuwenSwarmSkillEnabled(jiuwenSwarm, name, body.enabled);
+          } catch (error) {
+            throw new ApiStatusError(502, error instanceof Error ? error.message : String(error));
+          }
+        } else {
+          try {
+            await setHyperbotSkillEnabledByName({ ...hyperbotSkillsOptions(), enabled: body.enabled, name });
+          } catch (error) {
+            if (error instanceof HyperbotSkillNotFoundError) throw new ApiStatusError(404, error.message);
+            throw error;
+          }
         }
         sendJson(response, 200, { enabled: body.enabled, name });
         return;
       }
       const jiuwenSwarmSkillByIdMatch = url.pathname.match(/^\/api\/jiuwenswarm\/skills-by-id\/([^/]+)$/);
       if (jiuwenSwarmSkillByIdMatch && request.method === "PUT") {
-        if (!jiuwenSwarm) throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched only when JiuwenSwarm or Hyperbot is the agent backend");
         const body = await readJson<{ enabled?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         const skillId = decodePathParam(jiuwenSwarmSkillByIdMatch[1]!, "skillId");
@@ -2287,6 +2691,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           snapshot = resolved;
         } catch (error) {
           throw new ApiStatusError(404, error instanceof Error ? error.message : String(error));
+        }
+        if (!jiuwenSwarm) {
+          const options = hyperbotSkillsOptions();
+          const skills = await listHyperbotSkills(options);
+          const existing = skills.find((skill) => skill.skillId === skillId);
+          if (!existing) throw new ApiStatusError(404, `Skill not found: ${skillId}`);
+          await setHyperbotSkillSwitches(options.statePath, [{ name: existing.name, enabled: body.enabled }]);
+          sendJson(response, 200, { enabled: body.enabled, name: existing.name, skillId });
+          return;
         }
         let existingName: string | undefined;
         try {
@@ -2346,7 +2759,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           const password = store.getMemoryGraphNeo4jPassword();
           if (password) {
             mgLog.info("GET /api/memory/settings: auto-repushing stored password (health=%s)", health);
-            await memoryGraphClient.pushNeo4jPassword(password).catch((error: unknown) => {
+            await memoryGraphClient.pushNeo4jPassword(password, { httpUri: details.neo4jHttp, user: details.neo4jUser }).catch((error: unknown) => {
               mgLog.warn("GET /api/memory/settings: auto-repush failed (non-fatal): %s",
                 error instanceof Error ? error.message : String(error));
             });
@@ -2467,7 +2880,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
 
       if (request.method === "GET" && url.pathname === "/api/models") {
-        sendJson(response, 200, store.listModels());
+        // The stored limit is the model's own value; what a test waits for also
+        // depends on the deployment. Report the resolved limit beside it, or a
+        // client can only assume the product default and show a number the next
+        // test will not use (#1750).
+        sendJson(response, 200, store.listModels().map((profile) => ({
+          ...profile,
+          effectiveConnectivityTimeoutMs: resolveModelConnectivityTimeoutMs({ profileMs: profile.connectivityTimeoutMs }),
+        })));
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/runners") {
@@ -2744,6 +3164,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (url.pathname.startsWith("/api/skill-libraries") || url.pathname.startsWith("/api/skill-library-proposals")) {
         if (await handleSkillLibraryRequest({ catalog: skillLibraryCatalog, request, response, url })) return;
       }
+      if (url.pathname.startsWith("/api/skill-marketplace/")) {
+        if (await handleSkillMarketplaceRequest({
+          marketplace: skillMarketplace, request, response, url,
+          // The same step every other import takes: a Skill the catalog did not
+          // hold a moment ago becomes one a Project can select.
+          onInstalled: () => store.setAvailableSkillIds(skillCatalog.ids()),
+        })) return;
+      }
       if (request.method === "GET" && url.pathname === "/api/skill-review-drafts") {
         sendJson(response, 200, skillCatalog.listReviewDrafts());
         return;
@@ -2764,53 +3192,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           throw new SkillLibraryCatalogError("SKILL_LIBRARY_VALIDATION", "Built-in Skill Library is read-only");
         }
         const published = await skillCatalog.publishReviewDraft(draftId, body, async (prepared) => {
-          let library = skillLibraryCatalog.get(libraryId);
-          if (!library) {
+          if (!skillLibraryCatalog.get(libraryId)) {
             if (requestedLibraryId && libraryId !== DEFAULT_WRITABLE_SKILL_LIBRARY_ID) {
               throw new SkillLibraryCatalogError("SKILL_LIBRARY_NOT_FOUND", `Skill library not found: ${libraryId}`);
             }
-            library = await skillLibraryCatalog.create({ id: libraryId, name: "Project Skills" });
+            await skillLibraryCatalog.create({ id: libraryId, name: "Project Skills" });
           }
-          const commit = await skillLibraryCatalog.commitVersion(libraryId, {
-            author: {
-              ...(prepared.provenance.sessionId ? { id: prepared.provenance.sessionId } : {}),
-              kind: "user",
-              name: "Reviewed Skill draft",
-            },
-            baseVersionId: library.headVersionId,
-            evaluation: {
-              review: {
-                draftId,
-                source: prepared.provenance.source,
-                ...(prepared.provenance.sessionId ? { sessionId: prepared.provenance.sessionId } : {}),
-                ...(body.sourceVersionId ? { sourceVersionId: body.sourceVersionId } : {}),
-              },
-            },
-            operations: [{
-              package: {
-                files: [...prepared.files].map(([path, bytes]) => ({
-                  content: bytes.toString("base64"),
-                  encoding: "base64" as const,
-                  path,
-                })),
-              },
-              type: "upsert",
-            }],
-          });
-          if (commit.conflicts.length || !commit.version) {
-            throw new SkillLibraryCatalogError(
-              "SKILL_LIBRARY_CONFLICT",
-              commit.conflicts.map((conflict) => conflict.message).join(" ") || "Skill Library version was not created",
-            );
-          }
-          const skill = commit.version.skills.find((candidate) => candidate.id === prepared.detail.id);
-          if (!skill) throw new Error(`Published Skill is missing from library version: ${prepared.detail.id}`);
-          return {
-            contentHash: commit.version.contentHash,
-            libraryId,
-            skillId: skill.id,
-            versionId: commit.version.id,
-          };
+          return await skillLibraryCatalog.publishReviewedDraft(libraryId, draftId, prepared, body.sourceVersionId);
         });
         // The publication also installed the package into the catalog; that set is
         // what `resolveRuntimeSettings` resolves `all` mode from and what a run
@@ -2921,9 +3309,23 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
       }
       if (request.method === "POST" && url.pathname === "/api/skills/import-git/inspect") {
-        sendJson(response, 200, await skillCatalog.inspectGitRepository(
-          await readJson<InspectGitSkillRepositoryRequest>(request),
-        ));
+        // The dialog's 取消 closes this request; the clone and the fetches
+        // behind it stop with it rather than running to completion for a
+        // reader who is no longer there.
+        const stop = new AbortController();
+        response.once("close", () => {
+          if (!response.writableEnded) stop.abort();
+        });
+        try {
+          sendJson(response, 200, await skillCatalog.inspectGitRepository(
+            await readJson<InspectGitSkillRepositoryRequest>(request),
+            { signal: stop.signal },
+          ));
+        } catch (error) {
+          // Nobody is waiting for an answer to a request they closed.
+          if ((error as { name?: unknown } | undefined)?.name === "AbortError") return;
+          throw error;
+        }
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/skills/import-git/review") {
@@ -3077,10 +3479,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
         await skillCatalog.delete(skillId);
         store.setAvailableSkillIds(skillCatalog.ids());
+        // A deleted package id starts again at revision 1 if recreated; do not
+        // let a new package inherit the old one's disabled switch.
+        await forgetHyperbotSkillSwitch(hyperbotSkillsStatePath(config.dataDir), skillId);
         sendJson(response, 200, { deleted: skillId });
         return;
       }
-      const runnerManagement = url.pathname.match(/^\/api\/(?:remote-hosts|runners)\/([^/]+)\/(environment-setup|environment-revisions|environments(?:\/[^/]+(?:\/(?:install|uninstall))?)?|workspaces(?:\/[^/]+(?:\/files)?)?)$/);
+      const runnerManagement = url.pathname.match(/^\/api\/(?:remote-hosts|runners)\/([^/]+)\/(environment-setup|environment-revisions|environments(?:\/(?:validate-external|[^/]+(?:\/(?:install|uninstall|authorization))?))?|workspaces(?:\/[^/]+(?:\/files)?)?)$/);
       if (runnerManagement) {
         const hostId = decodePathParam(runnerManagement[1]!, "hostId");
         const host = store.getRemoteHost(hostId);
@@ -3114,7 +3519,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           sendJson(response, 200, { deleted: true });
           return;
         }
-        const body = request.method === "POST" ? await readJson(request) : undefined;
+        const body = request.method === "POST" || (request.method === "PUT" && operation.endsWith("/authorization"))
+          ? await readJson(request) : undefined;
         const result = await manageRunnerEnvironment(target, store, operation, request.method ?? "GET", body);
         // Mirroring the built-in catalog lists the Runner's environments, which the Runner
         // refuses until its setup reaches ready. Setup queries exist to report the states
@@ -3145,11 +3551,49 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 200, setup);
         return;
       }
+      if (request.method === "GET" && url.pathname === "/api/environments/default") {
+        sendJson(response, 200, { environmentId: store.getDefaultExternalEnvironmentId() ?? null });
+        return;
+      }
+      if (request.method === "PUT" && url.pathname === "/api/environments/default") {
+        const body = await readJsonValue<{ environmentId?: unknown }>(request);
+        if (body?.environmentId !== undefined && body.environmentId !== null
+          && typeof body.environmentId !== "string") {
+          return sendError(response, 400, "environmentId must be a string or null");
+        }
+        const environmentId = typeof body?.environmentId === "string" && body.environmentId.trim()
+          ? body.environmentId.trim()
+          : undefined;
+        if (environmentId) {
+          const environment = store.listEnvironments().find((candidate) => candidate.id === environmentId);
+          if (!environment || environment.kind !== "external") {
+            return sendError(response, 400, "Default environment must be an external environment");
+          }
+          if (environment.status !== undefined && environment.status !== "ready") {
+            return sendError(response, 400, `Environment ${environmentId} is ${environment.status}`);
+          }
+        }
+        await store.setDefaultExternalEnvironmentId(environmentId);
+        sendJson(response, 200, { environmentId: environmentId ?? null });
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/environments") {
         const health = await runnerClient.health();
-        if (!health.scientificEnvs?.available) return sendError(response, 503, health.scientificEnvs?.unavailableReason ?? "Scientific environments are unavailable");
+        // External environments are usable before the managed starter is ready;
+        // only refuse when neither route is available.
+        if (!health.scientificEnvs?.available && !health.scientificEnvs?.external?.supported) {
+          return sendError(response, 503, health.scientificEnvs?.unavailableReason ?? "Scientific environments are unavailable");
+        }
         await syncScientificEnvironmentCatalog(store, runnerClient, provenanceRecorder);
         sendJson(response, 200, store.listEnvironments());
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/environments/validate-external") {
+        const body = await readJsonValue<{ interpreterPath?: unknown }>(request);
+        if (typeof body?.interpreterPath !== "string" || !body.interpreterPath.trim()) {
+          return sendError(response, 400, "interpreterPath is required");
+        }
+        sendJson(response, 200, await runnerClient.validateExternalEnvironment(body.interpreterPath));
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/environments") {
@@ -3157,6 +3601,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const environment = await runnerClient.createEnvironment(body);
         await syncScientificEnvironmentCatalog(store, runnerClient, provenanceRecorder);
         sendJson(response, 201, environment);
+        return;
+      }
+      const environmentAuthorizationMatch = url.pathname.match(/^\/api\/environments\/([^/]+)\/authorization$/);
+      if (environmentAuthorizationMatch && request.method === "PUT") {
+        const body = await readJsonValue<{ authorized?: unknown }>(request);
+        if (typeof body?.authorized !== "boolean") return sendError(response, 400, "authorized must be a boolean");
+        const environmentId = decodePathParam(environmentAuthorizationMatch[1]!, "environmentId");
+        sendJson(response, 200, await runnerClient.setExternalEnvironmentAuthorization(environmentId, body.authorized));
         return;
       }
       const environmentInstallMatch = url.pathname.match(/^\/api\/environments\/([^/]+)\/install$/);
@@ -3199,6 +3651,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (environmentMatch && request.method === "DELETE") {
         const environmentId = decodePathParam(environmentMatch[1]!, "environmentId");
         await runnerClient.deleteEnvironment(environmentId);
+        if (store.getDefaultExternalEnvironmentId() === environmentId) {
+          await store.setDefaultExternalEnvironmentId(undefined);
+        }
         await syncScientificEnvironmentCatalog(store, runnerClient, provenanceRecorder);
         sendJson(response, 200, { deleted: environmentId });
         return;
@@ -3217,7 +3672,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // Store edits mutate the saved object. Keep the approved revision frozen
         // for every dispatch, including later compatibility-matrix requests.
         const profile = { ...savedProfile };
-        let consent: { consent?: boolean; compatibility?: boolean; expectedDestination?: unknown };
+        let consent: { consent?: boolean; compatibility?: boolean; connectivityTimeoutMs?: number; expectedDestination?: unknown };
         try {
           consent = await readJson<typeof consent>(request);
         } catch (error) {
@@ -3226,13 +3681,19 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
         if (!consent || typeof consent !== "object" || Array.isArray(consent)) return sendError(response, 400, "Model checks require JSON consent");
         if (consent.consent !== true) return sendError(response, 400, "Explicit consent is required: model checks may consume paid tokens");
+        if (consent.connectivityTimeoutMs !== undefined && (typeof consent.connectivityTimeoutMs !== "number" || !Number.isFinite(consent.connectivityTimeoutMs))) return sendError(response, 400, "The connectivity timeout must be a number of milliseconds");
         const frozenDestination = modelDestination(profile).endpointTarget;
         const destinationMatches = matchesManualModelDestination(profile, consent.expectedDestination);
         if (consent.expectedDestination !== undefined && !destinationMatches) return sendError(response, 409, "The model destination or revision changed. Reopen the model settings before testing again.");
-        const tested = await modelConnectivityTests.run(`${modelId}:${profile.updatedAt}:${consent.compatibility === true}`, () => testModelConnectivity({
+        const timeoutMs = resolveModelConnectivityTimeoutMs({ requestMs: consent.connectivityTimeoutMs, profileMs: profile.connectivityTimeoutMs });
+        // The limit is part of the identity of the run: the result names the
+        // limit it was measured under, so two overlapping tests with different
+        // limits must not share one probe and then store their own deadline
+        // beside it. Requests with the same limit still coalesce.
+        const tested = await modelConnectivityTests.run(`${modelId}:${profile.updatedAt}:${consent.compatibility === true}:${timeoutMs}`, () => testModelConnectivity({
           compatibility: consent.compatibility === true,
           allowMissingToken: store.modelAllowsMissingToken(profile),
-          timeoutMs: modelConnectivityTimeoutMs(),
+          timeoutMs,
 
           apiToken: store.getModelApiToken(modelId),
           profile,
@@ -3242,7 +3703,31 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           },
           resolveProxy: () => resolveProxyForUrl(store.resolveProxy(profile.proxyPolicy), profile.baseUrl),
         }));
+        // Keep success and failure alike, and write before answering: a returned
+        // result that was never stored is the state the row would later
+        // contradict. If the catalog write itself fails, the probe is already
+        // paid for and is still the answer the reader waited for: warn and
+        // return it, because the record is diagnostic and the next test
+        // rewrites it.
+        try {
+          await store.recordModelConnectivityTest(modelId, {
+            ...tested,
+            destination: { ...resolvedConnectivityEndpoint(profile), baseUrl: profile.baseUrl },
+            timeoutMs,
+          });
+        } catch (error) {
+          apiLog.warn("model_connectivity_record_failed", { errorMessage: shortErrorMessage(error), modelId });
+        }
         sendJson(response, 200, tested);
+        return;
+      }
+
+      const modelTestResultMatch = url.pathname.match(/^\/api\/models\/([^/]+)\/test-result$/);
+      if (modelTestResultMatch && request.method === "DELETE") {
+        const modelId = decodePathParam(modelTestResultMatch[1]!, "modelId");
+        if (!store.getModel(modelId)) return sendError(response, 404, "Model not found");
+        await store.clearModelConnectivityTest(modelId);
+        sendJson(response, 200, { cleared: true });
         return;
       }
 
@@ -3267,7 +3752,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         try {
           // The catalog is a plain HTTPS download, so it follows the global
           // default proxy rather than any single provider's policy.
-          sendJson(response, 200, await modelCatalog.refresh(store.resolveProxy("inherit")));
+          sendJson(response, 200, await modelCatalog.refresh(await store.resolveDefaultProxy()));
         } catch (error) {
           if (error instanceof ModelCatalogFetchError) {
             // The previously installed snapshot is still in place; say what
@@ -3285,6 +3770,75 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (request.method === "POST" && url.pathname === "/api/providers") {
         const body = await readJson<CreateModelProviderRequest>(request);
         sendJson(response, 201, await store.createProvider(body));
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/providers/test-connection") {
+        // 测试连接 in the add-model form and the first-run wizard probes the
+        // values typed there. Build the candidate profile in memory and ask the
+        // endpoint directly: unlike `POST /api/models/:id/test` this route has
+        // no saved profile and never creates one, so closing the dialog (取消,
+        // X, Escape, 返回上一步) cannot leave a provider or a model behind or
+        // rotate the key of a provider the reader never saved.
+        const body = await readJson<TestModelConnectionRequest>(request);
+        if (body.consent !== true) return sendError(response, 400, "Explicit consent is required: model checks may consume paid tokens");
+        // This is public API surface, so a malformed body is the caller's error,
+        // not an unclassified runtime fault. Check every field the route (or the
+        // validator and token normalizer it calls) reads before using it: a
+        // non-string `name` used to reach `cleanLabel(...).trim()` and a
+        // non-string `model` used to reach `body.model.trim()`, both answering
+        // 500 for input that the save path rejects as a client error.
+        const stringFields = ["apiProtocol", "apiToken", "apiVariant", "baseUrl", "modelDiscovery", "name", "presetId", "proxyPolicy"] as const;
+        if (stringFields.some((field) => body[field] !== undefined && typeof body[field] !== "string")
+          || (body.tokenOptional !== undefined && typeof body.tokenOptional !== "boolean")) {
+          throw new ApiStatusError(400, "The draft connection fields are malformed");
+        }
+        if (body.connectivityTimeoutMs !== undefined && (typeof body.connectivityTimeoutMs !== "number" || !Number.isFinite(body.connectivityTimeoutMs))) {
+          throw new ApiStatusError(400, "The connectivity timeout must be a number of milliseconds");
+        }
+        if (typeof body.model !== "string") throw new ApiStatusError(400, "The model ID must be a string");
+        const model = body.model.trim();
+        if (model === "") return sendError(response, 400, "Enter a model ID before testing the connection");
+        // The same bound the save path enforces (`materializeProviderModel`): a
+        // draft the reader could never save must not be probed.
+        if (model.length > 512) throw new ApiStatusError(400, "The model ID is too long");
+        let candidate: ReturnType<typeof validateLiveProvider>;
+        let apiToken: ReturnType<typeof normalizeApiToken>;
+        try {
+          candidate = validateLiveProvider(body);
+          apiToken = normalizeApiToken(body.apiToken);
+        } catch (error) {
+          // Everything `validateLiveProvider` rejects here is a caller field
+          // (unknown preset, invalid URL or protocol, unknown discovery), as is
+          // an empty or over-long token. Keep that a 400 with its reason.
+          throw new ApiStatusError(400, error instanceof Error ? error.message : "The draft connection is invalid");
+        }
+        const proxyPolicy = body.proxyPolicy ?? "inherit";
+        // A saved profile takes its wire variant from the model catalog when
+        // that catalog declares one for this model (`materializeProviderModel`),
+        // not from the provider/preset. Resolve the probe the same way, or a
+        // passing probe could describe a different request than the profile the
+        // 保存 shortcut then trusts it to verify.
+        const apiVariant = draftModelVariant(candidate.apiProtocol, candidate.apiVariant, model, candidate.presetId);
+        const profile: ModelProfile = {
+          apiProtocol: candidate.apiProtocol,
+          apiVariant,
+          baseUrl: candidate.baseUrl,
+          createdAt: "",
+          hasApiToken: apiToken !== undefined,
+          id: "draft-model-connection",
+          model,
+          name: candidate.name,
+          proxyPolicy,
+          updatedAt: "",
+          vision: false,
+        };
+        sendJson(response, 200, await testModelConnectivity({
+          ...(apiToken ? { apiToken } : {}),
+          allowMissingToken: body.tokenOptional === true,
+          profile,
+          resolveProxy: () => resolveProxyForUrl(store.resolveProxy(proxyPolicy), candidate.baseUrl),
+          timeoutMs: resolveModelConnectivityTimeoutMs({ requestMs: body.connectivityTimeoutMs }),
+        }));
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/providers/preview-models") {
@@ -3361,6 +3915,17 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             if (error instanceof ModelDiscoveryError) {
               // Surface the upstream failure honestly; the UI keeps manual
               // model entry available as the fallback path.
+              //
+              // A rejected credential is different from every other upstream
+              // failure: a client that holds a refreshable account session can
+              // rotate the token, write it back to the provider and retry once.
+              // The stable code is what lets it tell that case apart, exactly
+              // as RUNNER_AUTH_FAILED marks a rejected service credential. The
+              // preview route deliberately keeps the plain 502: it lists an
+              // unsaved draft, which has no stored session to refresh.
+              if (error.statusCode === 401) {
+                throw new ApiStatusError(502, error.message, "PROVIDER_CREDENTIAL_REJECTED");
+              }
               throw new ApiStatusError(502, error.message);
             }
             throw error;
@@ -3380,6 +3945,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const provider = store.getProvider(providerId);
         if (!provider) throw new ApiStatusError(404, "Provider not found");
         const body = await readJson<Partial<CreateProviderModelRequest>>(request);
+        if (body.connectivityTimeoutMs !== undefined && (typeof body.connectivityTimeoutMs !== "number" || !Number.isFinite(body.connectivityTimeoutMs))) {
+          throw new ApiStatusError(400, "The connectivity timeout must be a number of milliseconds");
+        }
         const modelId = body.model?.trim() ?? "";
         // Seed the profile from the best facts available: explicit request,
         // then the live listing, then the curated catalog. A model typed by
@@ -3391,6 +3959,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const vision = body.vision ?? remote?.vision ?? catalog?.vision;
         const label = body.label ?? remote?.displayName ?? catalog?.label;
         sendJson(response, 201, await store.materializeProviderModel(providerId, modelId, {
+          ...(body.connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs: body.connectivityTimeoutMs } : {}),
           ...(body.facts !== undefined ? { facts: body.facts } : {}),
           ...(label !== undefined ? { label } : {}),
           ...(body.setGlobalDefault === false ? { setGlobalDefault: false } : {}),
@@ -3407,7 +3976,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       if (request.method === "POST" && url.pathname === "/api/projects") {
         const body = await readJson<CreateProjectRequest>(request);
-        const project = await store.createProject(body.name ?? "", body.settingsOverrides, body.remoteRunnerHostIds, body.runnerIds, body.description);
+        const externalRoot = typeof body.externalRoot === "string" ? body.externalRoot.trim() : undefined;
+        if (body.workspaceKind === "external" && !externalRoot) {
+          throw new SessionStoreHttpError("An external workspace Project needs a folder", 400);
+        }
+        if (body.workspaceKind !== "external" && externalRoot) {
+          throw new SessionStoreHttpError("A managed Project does not take an external folder", 400);
+        }
+        const project = await store.createProject(body.name ?? "", body.settingsOverrides, body.remoteRunnerHostIds, body.runnerIds, body.description,
+          body.workspaceKind === "external" ? externalRoot : undefined);
         try {
           const firstSession = await store.createSession(
             project.id,
@@ -3421,6 +3998,35 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           await store.deleteProject(project.id, project.id);
           throw error;
         }
+        return;
+      }
+
+      const projectWorkspaceMatch = url.pathname.match(/^\/api\/projects\/([^/]+)\/workspace$/);
+      if (projectWorkspaceMatch && request.method === "GET") {
+        sendJson(response, 200, await store.projectWorkspaceStatus(projectWorkspaceMatch[1]!));
+        return;
+      }
+      if (projectWorkspaceMatch && request.method === "PUT") {
+        const projectId = projectWorkspaceMatch[1]!;
+        const body = await readJson<{ externalRoot?: unknown }>(request);
+        // A run or a live kernel is bound to the old folder. Refuse while a run
+        // is active, and stop the Project's persistent kernels/shells before
+        // the catalog starts naming another folder.
+        await store.assertProjectWorkspaceChangeAllowed(projectId);
+        const recordedFolder = await store.projectWorkspaceStatus(projectId);
+        for (const session of store.listSessions(projectId, "all")) {
+          try {
+            await runnerClient.teardownKernels(session.id, "The external workspace folder changed; persistent kernels and shell sessions were stopped");
+          } catch (error) {
+            // A missing folder can be replaced even when the Runner is
+            // unreachable; a healthy folder changes only after its kernels and
+            // shells were actually stopped.
+            if (recordedFolder.exists && recordedFolder.writable) {
+              throw new SessionStoreHttpError(`Could not stop the Project's persistent kernels and shell sessions; retry when the Runner is reachable (${error instanceof Error ? error.message : String(error)})`, 409, "PROJECT_WORKSPACE_BUSY");
+            }
+          }
+        }
+        sendJson(response, 200, await store.updateProjectExternalRoot(projectId, body.externalRoot));
         return;
       }
 
@@ -3492,12 +4098,22 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
         }
         const body = await readJson<DeleteResourceRequest>(request);
-        const health = await runnerClient.health().catch(() => undefined);
-        if (health?.scientificEnvs?.available) {
-          for (const sessionId of impact.sessionIds) {
-            await runnerClient.teardownKernels(sessionId, "Project was deleted; persistent memory was lost");
-          }
+        // Refuse a mismatch before the sweep: stopping a search is irreversible,
+        // and a delete that the store will reject must not end one.
+        if ((body.confirmationId ?? "") !== projectMatch[1]!) {
+          return sendError(response, 400, "Project deletion confirmation does not match the target");
         }
+        // The 409 guard above only sees conversation runs. A live evolution
+        // search under these Sessions would outlive the records it was started
+        // for and keep spending, so stop it before anything is removed. The
+        // memory-graph mirror is fire-and-forget, so records still arriving
+        // from a stopping sidecar can briefly re-create nodes after cleanup;
+        // that residue is known, and the spend is what this sweep ends.
+        await stopEvolveRunsForSessions(evolutionStore, evolveOrchestrator, impact.sessionIds,
+          "the Project was deleted; this search was stopped");
+        const teardownDeadline = AbortSignal.timeout(5_000);
+        await Promise.all(impact.sessionIds.map(sessionId =>
+          teardownSessionKernels(sessionId, "Project was deleted; persistent memory was lost", teardownDeadline)));
         await store.deleteProject(projectMatch[1]!, body.confirmationId ?? "");
         exportPreviews.cancel(projectMatch[1]!);
         void Promise.all(impact.sessionIds.map(sid => ideaResearch.cleanup(projectMatch[1]!, sid))).catch(error => {
@@ -3524,7 +4140,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (state !== "active" && state !== "archived" && state !== "all") {
           return sendError(response, 400, "Session state must be active, archived, or all");
         }
-        sendJson(response, 200, store.listSessions(projectSessions[1]!, state as SessionListState));
+        const sessions = store.listSessions(projectSessions[1]!, state as SessionListState);
+        // One join for the whole page: a per-row run read here would turn every
+        // sidebar refresh into an N+1 against session-runs.
+        const activeRuns = await store.listActiveSessionRuns(sessions.map((session) => session.id));
+        sendJson(response, 200, sessions.map((session) => {
+          const activeRun = activeRuns.get(session.id);
+          return activeRun === undefined ? session : { ...session, activeRun };
+        }));
         return;
       }
       if (projectSessions && request.method === "POST") {
@@ -3546,6 +4169,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           {
             approvalMode: body.approvalMode,
             autoApplyLowRiskConfiguration: body.autoApplyLowRiskConfiguration,
+            runnerRecovery: body.runnerRecovery,
             reviewCriteria: body.reviewCriteria,
             reviewMode: body.reviewMode,
             remoteRunnerHostIds: body.remoteRunnerHostIds,
@@ -3663,6 +4287,42 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         ));
         return;
       }
+      const sessionEnvironmentMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/environment$/);
+      if (sessionEnvironmentMatch && request.method === "PUT") {
+        const sessionId = sessionEnvironmentMatch[1]!;
+        const body = await readJsonValue<{ mode?: unknown; environmentId?: unknown }>(request);
+        const mode = body?.mode;
+        if (mode !== "inherit" && mode !== "managed" && mode !== "external") {
+          return sendError(response, 400, "mode must be inherit, managed, or external");
+        }
+        if (mode === "external" && (typeof body.environmentId !== "string" || !body.environmentId.trim())) {
+          return sendError(response, 400, "environmentId is required for mode=external");
+        }
+        const selection: import("@sciencediscovery/schema").SessionEnvironmentSelection = mode === "external"
+          ? { environmentId: String(body.environmentId).trim(), mode }
+          : { mode };
+        if (await sessionHasActiveRun(store, sessionId)) {
+          return sendError(response, 409, "Cannot change the Session environment during an active run");
+        }
+        try {
+          const previous = store.getSessionSettings(sessionId).effective.externalEnvironmentId;
+          const settings = await store.setSessionEnvironment(sessionId, selection);
+          // A persistent kernel belongs to the previous environment; the next
+          // execution must build a new one rather than silently keep the old
+          // one. Re-selecting the effective value changes nothing, so the
+          // kernel keeps its memory. Teardown is best-effort after the write:
+          // the selection is already stored, and a failed teardown must not
+          // report the write as rejected.
+          if (settings.effective.externalEnvironmentId !== previous) {
+            await teardownSessionKernels(sessionId, "Environment selection changed; persistent memory was lost");
+          }
+          sendJson(response, 200, settings);
+        } catch (error) {
+          const status = error instanceof SessionStoreHttpError ? error.statusCode : 400;
+          return sendError(response, status, error instanceof Error ? error.message : "Environment selection rejected");
+        }
+        return;
+      }
       const sessionThinkingControlsMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/thinking-controls$/);
       if (sessionThinkingControlsMatch && request.method === "GET") {
         if (!store.getSession(sessionThinkingControlsMatch[1]!)) return sendError(response, 404, "Session not found");
@@ -3692,9 +4352,20 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (isArchive) {
           await teardownSessionKernels(sessionArchiveMatch[1]!, "Session was archived; persistent memory was lost");
         }
-        const updated = isArchive
-          ? await store.archiveSession(sessionArchiveMatch[1]!)
-          : await store.restoreSession(sessionArchiveMatch[1]!);
+        const sessionId = sessionArchiveMatch[1]!;
+        if (!isArchive) conversationalConfiguration().cancelArchivedRequests(sessionId);
+        const updated = isArchive ? await store.archiveSession(sessionId) : await store.restoreSession(sessionId);
+        if (isArchive) {
+          // Archiving has already committed. Configuration cleanup must not
+          // turn that successful user action into a misleading HTTP 500.
+          try {
+            conversationalConfiguration().cancelArchivedRequests(sessionId);
+          } catch (error) {
+            runLog.warn("archive_configuration_cancel_failed", {
+              sessionId, errorMessage: shortErrorMessage(error),
+            });
+          }
+        }
         sendJson(response, 200, updated);
         return;
       }
@@ -3843,6 +4514,18 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           return sendError(response, 409, "Cannot delete a Session during an active run");
         }
         const body = await readJson<DeleteResourceRequest>(request);
+        // Refuse a mismatch before the sweep: stopping a search is
+        // irreversible, and a delete the store will reject must not end one.
+        if ((body.confirmationId ?? "") !== sessionMatch[1]!) {
+          return sendError(response, 400, "Session deletion confirmation does not match the target");
+        }
+        // The 409 guard only sees conversation runs. A live evolution search
+        // owned by this Session is stopped before the record it belongs to
+        // disappears, or the sidecar keeps spending where nobody can see it.
+        // The graph mirror is fire-and-forget, so a late record can briefly
+        // re-create nodes after cleanup; that residue is known.
+        await stopEvolveRunsForSessions(evolutionStore, evolveOrchestrator, [sessionMatch[1]!],
+          "the Session was deleted; this search was stopped");
         const ideaTreeState = (await store.listSessionRuns(sessionMatch[1]!))
           .some((run) => run.settingsSnapshot.ideaTreeEnabled)
           ? ideaTreeRepository(sessionMatch[1]!)
@@ -3856,6 +4539,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         await reviewerAuditCoordinator.cancelSession(sessionMatch[1]!);
         const researchProjectId = store.getSession(sessionMatch[1]!)!.projectId;
         await store.deleteSession(sessionMatch[1]!, body.confirmationId ?? "");
+        forgetSessionDisclosures(sessionMatch[1]!);
         exportPreviews.cancel(researchProjectId, sessionMatch[1]!);
         void ideaResearch.cleanup(researchProjectId, sessionMatch[1]!).catch(error => {
           console.warn("Could not clean up deleted Session research:", error);
@@ -4219,24 +4903,32 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           maxRequestBytes: quotas.uploadMaxRequestBytes,
           maxWorkspaceBytes: quotas.runnerMaxWorkspaceBytes,
         };
-        const parts = await readMultipartUploads(request, uploadLimits.maxRequestBytes);
-        const result: WorkspaceUploadResult = await withWorkspaceMutation(new VersionStore(store.dataDir), store.workspacePath(sessionId), () => uploadWorkspaceParts({
-          assertArtifactPath: (path) => store.assertArtifactNameAvailable(sessionId, path),
-          conflict,
-          limits: uploadLimits,
-          listFiles: () => listWorkspaceFiles(store, sessionId),
-          parts,
-          registerArtifact: async (path) => {
-            await provenanceRecorder.registerWorkspaceArtifact({
-              origin: "user_upload",
-              originMeta: { uploadedFilename: path },
-              path,
-              sessionId,
-              workspaceRoot: store.workspacePath(sessionId),
-            });
-          },
-          workspaceRoot: store.workspacePath(sessionId),
-        }), { kind: "user-upload" });
+        // The parts are spooled to disk as they arrive, so an upload's size never
+        // decides how much memory the request takes; the spool is dropped once
+        // the parts are placed or refused.
+        const batch = await readMultipartUploads(request, uploadLimits, store.dataDir);
+        let result: WorkspaceUploadResult;
+        try {
+          result = await withWorkspaceMutation(new VersionStore(store.dataDir), store.workspacePath(sessionId), () => uploadWorkspaceParts({
+            assertArtifactPath: (path) => store.assertArtifactNameAvailable(sessionId, path),
+            conflict,
+            limits: uploadLimits,
+            listFiles: () => listWorkspaceFiles(store, sessionId),
+            parts: batch.parts,
+            registerArtifact: async (path) => {
+              await provenanceRecorder.registerWorkspaceArtifact({
+                origin: "user_upload",
+                originMeta: { uploadedFilename: path },
+                path,
+                sessionId,
+                workspaceRoot: store.workspacePath(sessionId),
+              });
+            },
+            workspaceRoot: store.workspacePath(sessionId),
+          }), { kind: "user-upload" });
+        } finally {
+          await batch.dispose();
+        }
         // Mirror each uploaded file into a SourceFile node + feeds edge to the
         // session's ResearchGoal. Fire-and-forget: a degraded/unreachable graph
         // never fails the upload (the sink swallows). Only non-failed entries
@@ -4259,7 +4951,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
 
-      const trajectoryMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/trajectory(?:\/(detail|export))?$/);
+      const trajectoryMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/trajectory(?:\/(detail|export|input-rows))?$/);
       if (trajectoryMatch && request.method === "GET") {
         const sessionId = decodePathParam(trajectoryMatch[1]!, "sessionId");
         if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
@@ -4270,6 +4962,17 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (trajectoryMatch[2] === "detail") {
           const detail = await view.detail(url.searchParams.get("id") ?? "");
           return detail ? sendJson(response, 200, detail) : sendError(response, 404, "Trajectory entry not found");
+        }
+        if (trajectoryMatch[2] === "input-rows") {
+          // A batch of requests, deduplicated in request order. The cap keeps
+          // one read bounded; the client asks for its visible window only.
+          const ids = [...new Set(url.searchParams.getAll("ids")
+            .flatMap((value) => value.split(","))
+            .map((value) => value.trim())
+            .filter((value) => value.length > 0))];
+          if (ids.length === 0) return sendError(response, 400, "ids is required");
+          if (ids.length > 40) return sendError(response, 400, "at most 40 ids per request");
+          return sendJson(response, 200, await view.inputRows(ids));
         }
         if (trajectoryMatch[2] === "export") {
           response.writeHead(200, { "Content-Type": "application/x-ndjson", "Content-Disposition": "attachment; filename=trajectory.ndjson" });
@@ -4291,6 +4994,27 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (sessionRunsMatch && request.method === "GET") {
         if (!store.getSession(sessionRunsMatch[1]!)) return sendError(response, 404, "Session not found");
         sendJson(response, 200, await store.listSessionRuns(sessionRunsMatch[1]!));
+        return;
+      }
+      // The queue card's drag-to-reorder endpoint: the body is the complete
+      // ordering of the still-queued runs, and the store rewrites queueOrder
+      // under the same barrier that assigns it on insert. Non-queued runs in
+      // the list, or a list that no longer matches the queue, are refused —
+      // the drag raced the scheduler, and the queue list is the truth.
+      const sessionRunsOrderMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/queue-order$/);
+      if (sessionRunsOrderMatch && request.method === "PUT") {
+        const sessionId = decodePathParam(sessionRunsOrderMatch[1]!, "sessionId");
+        store.assertSessionWritable(sessionId);
+        const body = await readJson<{ orderedRunIds?: unknown }>(request);
+        if (!Array.isArray(body.orderedRunIds) || body.orderedRunIds.some((id) => typeof id !== "string")) {
+          return sendError(response, 400, "Body must be { orderedRunIds: string[] }.");
+        }
+        // No local catch (F21): the store's queue-mismatch refusal is a typed
+        // `SessionStoreHttpError(409)` the outer handler answers, and every
+        // other failure — an ENOSPC on the runs file, a corrupt array read —
+        // reaches the outer classification it already gives the neighbouring
+        // runs routes, instead of being laundered into a 409 conflict.
+        sendJson(response, 200, await store.reorderSessionRunQueue(sessionId, body.orderedRunIds as string[]));
         return;
       }
       if (sessionRunsMatch && request.method === "POST") {
@@ -4388,6 +5112,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
         const existing = await readWorkspaceEvolveDirection(store, sessionId);
         if (existing) return sendJson(response, 200, existing);
+        // [F5] getModelApiToken below reads synchronously and throws when the
+        // key has not resolved yet; this route matches no secret-surface
+        // prefix, so resolve where the read happens.
+        await store.ensureSecretKey();
         const model = store.getModel(store.resolveRuntimeSettings(sessionId).effective.modelId);
         const apiToken = model && store.getModelApiToken(model.id);
         if (!model || !apiToken) return sendError(response, 409, "Configure a model for this session to generate a draft.");
@@ -4398,7 +5126,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
 
       if (url.pathname === "/api/evolve/runs" && request.method === "GET") {
-        await handleEvolveListRuns(response, evolutionStore, url.searchParams.get("sessionId"));
+        await handleEvolveListRuns(response, evolutionStore, url.searchParams.get("sessionId"),
+          importedSnapshotSessions(store));
         return;
       }
 
@@ -4487,7 +5216,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (!Number.isFinite(after) || after < 0) return sendError(response, 400, "after must be a non-negative number");
         const wantsSse = /\btext\/event-stream\b/.test(request.headers.accept ?? "");
         if (wantsSse) {
-          await streamStoredRunEvents(response, store, sessionId, runId, Math.floor(after), true);
+          // `statusOnly` keeps the sidebar's background watchers from replaying
+          // a long turn just to learn its terminal state, without adding a new
+          // events endpoint or subscription channel.
+          const statusOnly = url.searchParams.get("statusOnly") === "1";
+          await streamStoredRunEvents(response, store, sessionId, runId, Math.floor(after), true, statusOnly);
         } else {
           if (!await store.getSessionRun(sessionId, runId)) return sendError(response, 404, "Run not found");
           sendJson(response, 200, await store.listSessionRunEvents(sessionId, runId, Math.floor(after)));
@@ -4503,6 +5236,39 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (!Number.isFinite(after) || after < 0) return sendError(response, 400, "after must be a non-negative number");
         if (!await store.getSessionRun(sessionId, runId)) return sendError(response, 404, "Run not found");
         sendJson(response, 200, await store.listRunStreamEvents(sessionId, runId, runStreamEventsMatch[3]!, Math.floor(after)));
+        return;
+      }
+
+      const sessionRunSteerMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/steer$/);
+      if (sessionRunSteerMatch && request.method === "POST") {
+        const body = await readJson<{ message?: unknown }>(request);
+        sendJson(response, 202, {
+          message: await steerSessionRun(store, sessionRunSteerMatch[1]!, sessionRunSteerMatch[2]!, body.message),
+        });
+        return;
+      }
+
+      // The queue row's ↑ key and the waiting line's 撤回 key, on one path.
+      //
+      // POST asks for the message to enter the conversation at the running
+      // answer's next turn boundary. Nothing is aborted and nothing is
+      // reordered: the run keeps its status and its queueOrder until it is
+      // actually handed over, so a withdrawal is just the DELETE below and the
+      // row is exactly where it was. Both answer with the run as it now
+      // stands, which is what the press needs to know — `status` still
+      // `queued` means the message is waiting, anything else means it went in.
+      const sessionRunDeliverMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/deliver$/);
+      if (sessionRunDeliverMatch && (request.method === "POST" || request.method === "DELETE")) {
+        const sessionId = decodePathParam(sessionRunDeliverMatch[1]!, "sessionId");
+        const runId = decodePathParam(sessionRunDeliverMatch[2]!, "runId");
+        store.assertSessionWritable(sessionId);
+        sendJson(
+          response,
+          200,
+          request.method === "POST"
+            ? await store.requestSessionRunDelivery(sessionId, runId)
+            : await store.withdrawSessionRunDelivery(sessionId, runId),
+        );
         return;
       }
 
@@ -4714,7 +5480,29 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
           sendJson(response, 200, result);
         }
-        catch (error) { sendError(response, 400, error instanceof Error ? error.message : String(error)); }
+        catch (error) {
+          // A refusal the engine answered keeps its own 4xx status. Flattening every
+          // failure to 400 made the spent-round refusal indistinguishable from the
+          // route's validation errors, so it also carries a stable code and the
+          // numbers the client needs to explain it.
+          if (error instanceof CommandRefused) {
+            // The sidecar's 401/403 is about the API's internal credential, not the
+            // reader's session: forwarding it as 401 would make the desktop clear
+            // the user's token and sign them out. Keep the engine's other 4xx.
+            if (error.status === 401 || error.status === 403) {
+              sendError(response, 502, "The Evolve service rejected the API's internal credentials; check the Evolve internal token configuration.");
+              return;
+            }
+            const { maxRounds, round } = error.details ?? {};
+            if (typeof maxRounds === "number" && typeof round === "number") {
+              sendError(response, error.status, error.message, "IDEA_RESEARCH_ROUND_BUDGET_SPENT", { maxRounds, round });
+            } else {
+              sendError(response, error.status, error.message);
+            }
+            return;
+          }
+          sendError(response, 400, error instanceof Error ? error.message : String(error));
+        }
         return;
       }
       const ideaTreeGraphMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/idea-tree\/graph$/);
@@ -5038,7 +5826,19 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       const executionRunsMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/execution-runs$/);
       if (executionRunsMatch && request.method === "GET") {
         if (!store.getSession(executionRunsMatch[1]!)) return sendError(response, 404, "Session not found");
-        sendJson(response, 200, await store.listExecutionRuns(executionRunsMatch[1]!));
+        const runs = await store.listExecutionRuns(executionRunsMatch[1]!);
+        sendJson(response, 200, await sessionExecutionRuns(store, provenanceRecorder, runs));
+        return;
+      }
+
+      const runFileDiffMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/file-diff$/);
+      if (runFileDiffMatch && request.method === "GET") {
+        if (!store.getSession(runFileDiffMatch[1]!)) return sendError(response, 404, "Session not found");
+        const path = url.searchParams.get("path") ?? "";
+        if (path === "") return sendError(response, 400, "path is required");
+        const diff = await runFileDiff(store, provenanceRecorder, runFileDiffMatch[1]!, runFileDiffMatch[2]!, path);
+        if (diff === undefined) return sendError(response, 404, "File change not found");
+        sendJson(response, 200, diff);
         return;
       }
 
@@ -5262,11 +6062,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       const code = (error as NodeJS.ErrnoException).code;
       const message = error instanceof Error ? error.message : "Request failed";
       const skillLibraryStatus = skillLibraryErrorStatus(error);
+      const skillMarketplaceFailure = error instanceof SkillMarketplaceError ? error : undefined;
       // A `.sdresearch` upload the parser refused is the caller's file: the
       // status and the sentence the dialog shows follow that file, not the
       // generic 500 an unclassified fault gets (#1540).
       const packageRefusal = researchPackageRefusal(error, requestPath);
       if (error instanceof ApiStatusError) sendError(response, error.statusCode, message, error.code, error.details);
+      else if (error instanceof ExternalWorkspaceError) sendError(response, error.statusCode, message, error.code);
       else if (error instanceof StartupUnavailableError) {
         // The reason is logged for an operator; the caller gets the state, not
         // an initialization error (a validation message here used to answer 400).
@@ -5309,12 +6111,24 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       else if (code === RESEARCH_PACKAGE_TOO_LARGE_CODE || message === RESEARCH_PACKAGE_TOO_LARGE_MESSAGE)
         sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, RESEARCH_PACKAGE_TOO_LARGE_CODE);
+      else if (code === RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE)
+        // The message already names the bound and both ways under it, so it is
+        // passed through rather than replaced with a generic sentence.
+        sendError(response, 413, message, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
       else if (packageRefusal !== undefined)
         sendError(response, packageRefusal.status, packageRefusal.message, packageRefusal.code);
       else if (code === "CONFLICT") sendError(response, 409, message);
       else if (code === "UNSUPPORTED_MEDIA_TYPE") sendError(response, 415, message);
       else if (code === "SKILL_NOT_FOUND") sendError(response, 404, message);
+      // The marketplace's own refusals carry their status and their code: the
+      // client shows a different remedy for each one.
+      else if (skillMarketplaceFailure) sendError(response, skillMarketplaceErrorStatus(skillMarketplaceFailure)!, message, skillMarketplaceFailure.code);
       else if (code === "SKILL_CONFLICT" || code === "SKILL_READ_ONLY") sendError(response, 409, message);
+      // A package that is not the hub release it claims means the hub changed
+      // what it serves under the same listing. The reader's remedy is to
+      // refresh and look again, which is the conflict answer; the code lets a
+      // client offer that remedy rather than reading the prose.
+      else if (code === "SKILL_HUB_CONTENT_CHANGED") sendError(response, 409, message, "SKILL_HUB_CONTENT_CHANGED");
       // A package the caller handed over is wrong, whatever wording the
       // validator chose: the code is the stable signal, not its prose.
       else if (code === "SKILL_VALIDATION") sendError(response, 400, message);
@@ -5325,11 +6139,17 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // later edit could reword. Only the validation is tagged: a catalog write
       // failure in the same save keeps its 500 and the log line below.
       else if (code === "INVALID_SANDBOX_NETWORK_SETTINGS") sendError(response, 400, message);
+      else if (code === "INVALID_IDEA_TREE_SETTINGS") sendError(response, 400, message);
       // A refused upload name is the caller's own input, whatever the wording of
       // the guard that refused it: `sanitizeUploadFilename` tags every branch with
       // this code, so the status follows the code rather than the prose of a
       // message a later edit could reword.
       else if (code === "INVALID_UPLOAD_PATH") sendError(response, 400, message);
+      // A part whose header block passes the reader's ceiling is refused by a
+      // bound this server once accepted bodies past, so the caller crossing it
+      // is client input: 400 with the refusal's own wording, matched by the
+      // code so a wording edit cannot turn it back into a server fault.
+      else if (code === WORKSPACE_UPLOAD_HEADERS_MALFORMED_CODE) sendError(response, 400, message);
       else if (/^(Project|Session|Proxy server|Provider|Model) not found(?:: .+)?$/.test(message)) sendError(response, 404, message);
       else if (/^(Execution|Transfer|Timer|Subagent) not found: .+$/.test(message)) sendError(response, 404, message);
       else if (message === "Session is archived and read-only") sendError(response, 409, message);
@@ -5340,8 +6160,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       else if (error instanceof RunnerHttpError
         && [400, 404, 409].includes(error.statusCode)
-        && ((request.method === "POST" && /^\/api\/environments(?:\/[^/]+\/(?:install|uninstall))?$/.test(requestPath))
-          || (request.method === "DELETE" && /^\/api\/environments\/[^/]+$/.test(requestPath)))) {
+        && (requestPath.endsWith("/environments/validate-external")
+          || requestPath.endsWith("/authorization")
+          || (request.method === "POST" && /^\/api\/environments(?:\/[^/]+\/(?:install|uninstall))?$/.test(requestPath))
+          || (request.method === "POST" && /^\/api\/(?:runners|remote-hosts)\/[^/]+\/environments(?:\/[^/]+\/(?:install|uninstall))?$/.test(requestPath))
+          || (request.method === "DELETE" && /^\/api\/environments\/[^/]+$/.test(requestPath))
+          || (request.method === "DELETE" && /^\/api\/(?:runners|remote-hosts)\/[^/]+\/environments\/[^/]+$/.test(requestPath)))) {
         sendError(response, error.statusCode, message);
       }
       // A path segment that is not valid percent-encoding is the caller's own
@@ -5349,6 +6173,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // `unclassified_request_error` line describing a client mistake as a
       // server fault.
       else if (code === "MALFORMED_PATH_PARAM") sendError(response, 400, message);
+      // [F5] A stored model-secret key that cannot be unwrapped (copied from
+      // another account/machine) is an operator-actionable diagnosis, not an
+      // internal fault to hide behind "Internal server error": forward the
+      // sentence so the person on the other side can act on it. Matched by the
+      // error's code, not its prose — a wording change in store/secrets.ts
+      // must not silently turn this diagnosis back into a generic 500.
+      else if (error instanceof ModelSecretKeyError) {
+        sendError(response, 500, message, "MODEL_SECRET_KEY_UNREADABLE");
+      }
       else if (isKnownClientInputError(error)) sendError(response, 400, message);
       else {
         apiLog.error("unclassified_request_error", {
@@ -5368,13 +6201,28 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   let resolveClosed!: () => void;
   const closed = new Promise<void>((resolveClose) => { resolveClosed = resolveClose; });
   const cleanup = () => cleanupPromise ??= (async () => {
+    reviewerAuditCoordinator.close();
+    bootWorkAbort.abort();
+    jiuwenSwarmWebSyncAbort.abort();
     // Startup may still be opening stores when a short-lived test server is
     // closed. Wait for that work to settle before closing the store; otherwise
     // its async writers can access a data directory after the caller removes it.
     await ready.catch(() => undefined);
+    // Cancel the boot companions before waiting for them: the order is "cancel
+    // the external waits, then drain". Aborting first is what keeps a companion
+    // from starting its work while teardown is running: `catalogBootRefresh`
+    // from opening gateway connections, the warm from creating a key file.
+    await catalogBootRefresh;
+    // Then join what the abort cannot cancel: a key resolution or a seed that
+    // had already started when the abort fired. Awaiting them is what keeps
+    // their writes out of the window between this close returning and the
+    // caller removing the directory (#2365).
+    await bootModelSecretKeyWarm;
+    await sampleSessionSeed;
+    await swarmWebBootSync;
+    await hyperbotBootRecovery;
     await exportPreviews.close();
     await packageExports.close();
-    jiuwenSwarmWebSyncAbort.abort();
     // Deletions answer from the catalog and reclaim files afterwards; leaving
     // them mid-flight would hand the next start a journal to finish.
     await store.whenDeletionsSettle();
@@ -5390,6 +6238,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       apiLog.warn("mcp_shutdown_failed", { errorMessage: shortErrorMessage(error) });
     }
   })().finally(async () => {
+    // A cancelled run may already have returned its terminal event while its
+    // uncancellable CAS/trajectory writes still run. Join their owner promises
+    // before draining the Store queues or closing the database they use.
+    await drainRecordingWork(config.dataDir);
+    // Recording can enqueue graph mirrors. Stop their retry/batch timers and
+    // join outstanding requests and failure logs before the directory is free.
+    await memoryGraphSink.close();
     // Array writes are write-temp-then-rename, and closing the store does not
     // stop them (they never touch SQLite). Drain them last, after every other
     // teardown step above has had its chance to write, so a caller removing the
@@ -5496,18 +6351,23 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
     } finally { configurationBusy = false; }
   };
-  void ready.then(() => {
+  void (async () => {
+    // [W37-② regression, CFG-T31] The recovery tick must not start before the
+    // catalog's first refresh: settle() digests the catalog snapshot in its
+    // isCurrent gate, and an empty (un-refreshed) catalog suppresses crash
+    // recovery permanently. catalogBootRefresh is the same ready.then hook
+    // that performs the first refresh; awaiting it delays the first tick by
+    // exactly the refresh, while a failed refresh still unblocks the tick
+    // (recovery then behaves as it did pre-W37-②).
+    await catalogBootRefresh;
     if (configurationClosed) return;
     configurationTimer = setInterval(() => {
       void processConfigurationTimers().catch((error) => apiLog.warn("configuration_timer_failed", { errorMessage: shortErrorMessage(error) }));
     }, 1_000);
     configurationTimer.unref();
     void processConfigurationTimers().catch((error) => apiLog.warn("configuration_timer_failed", { errorMessage: shortErrorMessage(error) }));
-  }).catch(() => undefined);
+  })().catch(() => undefined);
   server.once("close", () => { configurationClosed = true; clearInterval(configurationTimer); });
-  server.on("close", () => {
-    store.close();
-  });
   patchEphemeralCallback(server);
   return server;
 }
@@ -5520,6 +6380,15 @@ export async function startApiServer(config = loadServerConfig()): Promise<Serve
   // SIGTERM handling or the memory watch (#1105 F1).
   const budget = heapBudget();
   const trajectoryEvents = trajectoryMaxEvents();
+  // [W33-1] The early warmModelSecretKey() prefetch from [W31-①] is GONE:
+  // measurements on the 13th package showed the powershell.exe DPAPI spawn
+  // costs ~5s inside the startup CPU-contention window no matter where it
+  // is issued (as a prefetch it parked the cost on ready-chain fs calls —
+  // skill_library_load's mkdir queued 5012ms behind it; without it, the
+  // same 5s fell on the first memo consumer). The key is now lazy
+  // ([W33-1] in store.ts / custom-servers.ts: fresh installs skip it until
+  // ciphertext exists) and warms in the background after the boot settles
+  // (the ready.then hook above), outside the contention window entirely.
   const server = createApiServer(config);
   await new Promise<void>((resolveListen, reject) => {
     server.once("error", reject);

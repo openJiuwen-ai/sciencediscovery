@@ -16,7 +16,7 @@ import { expect } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
 import { cleanupJourney, createProjectAndSession, openProjectSession, scriptedModel } from "./helpers/journeys.ts";
 
-test.describe("Evolve initialization", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock"] }, () => {
+test.describe("Evolve initialization", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock"] }, () => {
   for (const locale of ["en", "zh-CN"] as const) {
     /**
      * E2E-META

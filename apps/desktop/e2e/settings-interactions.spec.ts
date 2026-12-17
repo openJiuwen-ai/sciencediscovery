@@ -129,7 +129,13 @@ async function openSettings(page: Page, group: string, settingsLabel = "设置")
   await page.getByRole("button", { name: settingsLabel, exact: true }).click();
   const dialog = page.getByRole("dialog", { name: settingsLabel });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: group, exact: true }).click();
+  const capability = group === "MCP 服务器" || group === "MCP servers" ? "MCP"
+    : group === "技能" || group === "Skills" || group === "专家" || group === "Specialists" ? group : null;
+  if (capability !== null) {
+    await page.locator(".rail").getByRole("button", { name: capability, exact: true }).click();
+  } else {
+    await dialog.getByRole("button", { name: group, exact: true }).click();
+  }
   return dialog;
 }
 
@@ -149,6 +155,22 @@ function lastWriteCall(mock: Mock, method: string, path: string | RegExp) {
   );
   const call = [...mock.calls].reverse().find((entry) => entry.method === method && match(entry));
   return call?.body === undefined ? undefined : JSON.parse(call.body) as Record<string, unknown>;
+}
+
+/** The writes that would leave a provider or a model behind.
+ *
+ *  The draft probe and the model listing are POSTs under `/api/providers` that
+ *  save nothing, so they are not writes here: what a closed dialog must not
+ *  leave is a provider record, a provider update or a profile. Asserting on
+ *  the recorded calls — rather than only on the visible rows — is what catches
+ *  a write that the catalog refresh happens to hide. */
+function providerOrModelWrites(mock: Mock) {
+  return mock.calls.filter((call) => {
+    if (call.method === "GET") return false;
+    if (call.path === "/api/providers") return true;
+    if (call.path === "/api/providers/preview-models" || call.path === "/api/providers/test-connection") return false;
+    return /^\/api\/providers\/[^/]+(\/models)?$/u.test(call.path);
+  });
 }
 
 test.beforeEach(async ({ page }) => {
@@ -438,7 +460,7 @@ for (const locale of [
     await page.setViewportSize({ width: 1600, height: 900 });
     const dialog = await openSettings(page, locale.skills, locale.settings);
     for (const group of [locale.skills, locale.specialists, locale.mcp]) {
-      await dialog.getByRole("button", { name: group, exact: true }).click();
+      await page.locator(".rail").getByRole("button", { name: group === "MCP 服务器" || group === "MCP servers" ? "MCP" : group, exact: true }).click();
       const toolbar = dialog.locator(".settings-catalog-toolbar");
       await expect(toolbar).toBeVisible();
 
@@ -786,6 +808,194 @@ test.describe("MCP 服务器", () => {
     await expect(dialog.locator(".settings-card").filter({ hasText: "检索服务" })).toHaveCount(0);
     expect(mock.calls.some((call) => call.method === "DELETE" && call.path === "/api/mcp/servers/mcp-1")).toBe(true);
   });
+
+  test("the explanation mark is the same control inside the MCP dialog (review 2026-11-30)", async ({ page }) => {
+    // The add/edit dialog renders the same `Row` primitive, but under
+    // `.mcp-config-modal > .settings-card`, with no `.settings-section`
+    // ancestor. The mark's rules therefore have to be scoped to every Row, or
+    // this dialog gets a bare default button and an inline explanation.
+    await installMockApi(page);
+    const settings = await openSettings(page, "MCP 服务器");
+    await settings.getByRole("button", { name: "新增 MCP 服务器", exact: true }).click();
+    await settings.getByRole("menuitem", { name: "手动填写", exact: true }).click();
+    const form = page.getByRole("dialog", { name: "新增 MCP 服务器" });
+    await form.getByLabel("传输方式").selectOption("stdio");
+
+    const row = form.locator(".settings-row").filter({ hasText: "参数" });
+    const mark = row.locator(".row-hint-affordance");
+    await expect(mark).toBeVisible();
+    const markStyle = await mark.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { borderRadius: style.borderRadius, cursor: style.cursor, height: style.height, width: style.width };
+    });
+    expect(markStyle).toEqual({ borderRadius: "50%", cursor: "help", height: "15px", width: "15px" });
+
+    await mark.hover();
+    const tooltip = form.getByRole("tooltip");
+    await expect(tooltip).toBeVisible();
+    const tooltipStyle = await tooltip.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { fontSize: style.fontSize, position: style.position };
+    });
+    expect(tooltipStyle).toEqual({ fontSize: "11px", position: "absolute" });
+    await expect(tooltip).toContainText("每行一个参数。");
+  });
+});
+
+
+test.describe("a row's explanation opens where it can be read", () => {
+  /** Presses at the text's first padding pixel and drags across it. The padding
+   *  edge is the discriminating end: an overlay that stops at the content box
+   *  still takes the press there, and the selection comes back empty. */
+  async function dragAcross(page: Page, tip: Locator): Promise<{ selected: string; sentence: string }> {
+    const sentence = ((await tip.textContent()) ?? "").trim();
+    const box = await tip.boundingBox();
+    if (box === null) throw new Error("the text has no box");
+    const across = box.y + box.height / 2;
+    await page.mouse.move(box.x + 4, across);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 4, across, { steps: 8 });
+    await page.mouse.up();
+    const selected = await page.evaluate(() => window.getSelection()?.toString().trim() ?? "");
+    return { selected, sentence };
+  }
+
+  test("a mark at the bottom of the pane flips its text above the mark", async ({ page }) => {
+    // #1646 review F1/F3: at 1280x720 the 超时 pane is not scrollable and its
+    // last mark still has room below, so the flip branch was never executed.
+    // At 1280x520 it is: the lowest mark (执行超时) opens its text above itself.
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
+    await installMockApi(page, { models: MODELS });
+    await page.setViewportSize({ width: 1280, height: 520 });
+    const dialog = await openSettings(page, "超时");
+
+    const marks = dialog.locator(".row-hint-affordance");
+    const count = await marks.count();
+    expect(count, "the page carries hinted rows").toBeGreaterThan(0);
+    const last = marks.nth(count - 1);
+    // The page height is not a contract: after this page opted into the shared
+    // row panel (#2401) it got shorter, and at 520px the last mark regained room
+    // below itself. Put the mark at the pane's bottom deterministically: scroll
+    // to the end, then shrink the window while the mark still has room under it.
+    const pane = dialog.locator(".settings-group-detail");
+    // At 1280x520 the last mark is already visible; only the room below it has
+    // to go. Scrolling to the end is wrong here — the trailing content (bottom
+    // padding, meta line) moves the mark up with it. Shrink the window until
+    // the mark has no room under it, then hover.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const mark = await last.boundingBox();
+      const box = await pane.boundingBox();
+      const viewport = page.viewportSize();
+      if (mark === null || box === null || viewport === null) break;
+      const room = box.y + box.height - (mark.y + mark.height);
+      if (room <= 8) break;
+      await page.setViewportSize({
+        width: viewport.width,
+        height: Math.max(320, viewport.height - Math.ceil(room) + 4),
+      });
+    }
+    const markBox = await last.boundingBox();
+    if (markBox === null) throw new Error("the mark has no box");
+
+    await last.hover();
+    const tip = dialog.getByRole("tooltip");
+    await expect(tip).toHaveCount(1);
+    await expect(tip, "the text flipped above the mark").toHaveClass(/is-above/u);
+    const tipBox = await tip.boundingBox();
+    if (tipBox === null) throw new Error("the tooltip has no box");
+    expect(tipBox.y + tipBox.height, "the text ends above the mark").toBeLessThanOrEqual(markBox.y);
+
+    const paneBox = await pane.boundingBox();
+    if (paneBox === null) throw new Error("the pane has no box");
+    expect(tipBox.y, "and it starts inside the pane").toBeGreaterThanOrEqual(paneBox.y);
+  });
+
+  test("the pointer can travel from the mark into the text, in both directions", async ({ page }) => {
+    // #1646 review F2: hover content has to be hoverable (WCAG 2.2 SC 1.4.13).
+    // A single mouse.move jumps the gap; a real pointer crosses it in steps, and
+    // that is what used to close the text. The text is ~183px wide, so aiming at
+    // its first 40px is the easiest path there is: a strip that only met the
+    // mark still lost the pointer that went past the mark's side on the way to
+    // the middle or the far side of the text, which is why all three are walked
+    // here, with the text below the mark and with it flipped above.
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
+    await installMockApi(page, { models: MODELS });
+
+    type Box = { height: number; width: number; x: number; y: number };
+    const aims: { at: (text: Box) => number; name: string }[] = [
+      { at: (text) => text.x + 40, name: "the near side" },
+      { at: (text) => text.x + text.width / 2, name: "the middle" },
+      { at: (text) => text.x + text.width - 4, name: "the far side" },
+    ];
+
+    for (const viewport of [{ width: 1280, height: 720 }, { width: 1280, height: 520 }]) {
+      await page.setViewportSize(viewport);
+      const dialog = await openSettings(page, "超时");
+      const marks = dialog.locator(".row-hint-affordance");
+      for (const aim of aims) {
+        const last = marks.nth((await marks.count()) - 1);
+        await last.hover();
+        const tip = dialog.getByRole("tooltip");
+        await expect(tip).toHaveCount(1);
+        const markBox = await last.boundingBox();
+        const tipBox = await tip.boundingBox();
+        if (markBox === null || tipBox === null) throw new Error("expected boxes");
+        const from = { x: markBox.x + markBox.width / 2, y: markBox.y + markBox.height / 2 };
+        const to = { x: aim.at(tipBox), y: tipBox.y + tipBox.height / 2 };
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.move(to.x, to.y, { steps: 25 });
+        await expect(
+          dialog.getByRole("tooltip"),
+          `the pointer reached ${aim.name} of the text at ${viewport.height}px`,
+        ).toHaveCount(1);
+
+        // Escape closes the text and leaves the pane open.
+        await page.keyboard.press("Escape");
+        await expect(dialog.getByRole("tooltip")).toHaveCount(0);
+        await expect(dialog, "Escape closed the settings dialog instead of the text").toBeVisible();
+      }
+    }
+  });
+
+  test("the sentence can be dragged over and copied once it is open", async ({ page }) => {
+    // The hover region exists so the pointer can reach the sentence to read,
+    // select and copy it (#1646 review F5). A strip that reaches the text's own
+    // box takes the press that starts the selection, which is why the drag
+    // starts at the padding edge and not further in.
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
+    await installMockApi(page, { models: MODELS });
+    const dialog = await openSettings(page, "超时");
+    const marks = dialog.locator(".row-hint-affordance");
+    const last = marks.nth((await marks.count()) - 1);
+    await last.hover();
+    const tip = dialog.getByRole("tooltip");
+    await expect(tip).toHaveCount(1);
+    expect(((await tip.textContent()) ?? "").trim().length, "the open text carries no sentence").toBeGreaterThan(4);
+
+    const { selected, sentence } = await dragAcross(page, tip);
+    expect(selected, "dragging across the sentence selected nothing").not.toBe("");
+    expect(sentence, "the selection is not part of the sentence the drag crossed").toContain(selected);
+    await expect(tip, "the drag closed the text it was selecting").toHaveCount(1);
+  });
+
+  test("the sentence can still be selected after the text was opened by a click", async ({ page }) => {
+    // A click leaves focus on the mark, so the press that starts the selection
+    // blurs it; a blur that closes the text deletes the sentence under the
+    // pointer (#1646 review F2).
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
+    await installMockApi(page, { models: MODELS });
+    const dialog = await openSettings(page, "超时");
+    const marks = dialog.locator(".row-hint-affordance");
+    const last = marks.nth((await marks.count()) - 1);
+    await last.click();
+    const tip = dialog.getByRole("tooltip");
+    await expect(tip, "the click did not open the text").toHaveCount(1);
+
+    const { selected, sentence } = await dragAcross(page, tip);
+    expect(selected, "the click-opened text could not be selected").not.toBe("");
+    expect(sentence, "the selection is not part of the sentence the drag crossed").toContain(selected);
+    await expect(tip, "the press on the sentence closed the text it was selecting").toHaveCount(1);
+  });
 });
 
 test.describe("超时", () => {
@@ -801,11 +1011,19 @@ test.describe("超时", () => {
     const { dialog, mock } = await openTimeouts(page);
 
     // The rule the service enforces is on the field the reader edits, so a
-    // refused pair is not the first time they hear about it.
-    await expect(dialog.getByText(/两者都设置时，单轮时限不短于网关空闲时限/u)).toBeVisible();
+    // refused pair is not the first time they hear about it — but since #1638
+    // it is the row's explanation, opened from the "!" mark, not a line painted
+    // under the field.
+    await dialog.locator(".settings-row").filter({ hasText: "单轮超时" })
+      .locator(".row-hint-affordance").hover();
+    await expect(dialog.getByRole("tooltip")).toContainText(/两者都设置时，单轮时限不短于网关空闲时限/u);
+    await page.mouse.move(4, 4);
+    await expect(dialog.getByRole("tooltip")).toHaveCount(0);
 
     const idle = dialog.getByRole("spinbutton", { name: "网关空闲超时" });
-    await expect(idle).toHaveValue("240");
+    // The shipped default (#1821: fifteen minutes), as the fixture reports it
+    // for a data directory that never saved a setting, shown in seconds.
+    await expect(idle).toHaveValue("900");
     // Nothing is written while the field still has focus: the value on screen
     // is a draft until the reader leaves it.
     await idle.fill("90");
@@ -925,11 +1143,42 @@ test.describe("超时", () => {
     await expect(dialog.locator(".row-note.is-error")).toHaveCount(0);
   });
 
+  test("a click or Space keeps the explanation focus or hover opened (review 2026-11-30)", async ({ page }) => {
+    const { dialog } = await openTimeouts(page);
+    const row = dialog.locator(".settings-row").filter({ hasText: "单轮超时" });
+    const mark = row.locator(".row-hint-affordance");
+    const tooltip = dialog.getByRole("tooltip");
+
+    // Hover opens it; the first click used to toggle it shut while the pointer
+    // was still on the mark, because mouseenter does not fire again.
+    await mark.hover();
+    await expect(tooltip).toBeVisible();
+    await mark.click();
+    await expect(tooltip).toBeVisible();
+
+    await page.mouse.move(4, 4);
+    await expect(tooltip).toHaveCount(0);
+
+    // Keyboard: focus opens it, and Space (a click on a focused button) must
+    // keep it, not remove the sentence the reader just asked for. Blur first:
+    // the click above already focused the mark, and focusing an element that
+    // already has focus fires no event.
+    await mark.blur();
+    await mark.focus();
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press("Space");
+    await expect(tooltip).toBeVisible();
+
+    // Escape stays the one way to close it without moving focus.
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toHaveCount(0);
+  });
+
   for (const locale of [
     { id: "zh-CN", group: "超时", idle: "网关空闲超时", rule: "两者都设置时，单轮时限不短于网关空闲时限", saved: "已保存", settings: "设置", turn: "单轮超时", unlimited: "不限" },
     { id: "en", group: "Timeouts", idle: "Gateway idle timeout", rule: "When both are set, the turn limit is at least the idle limit", saved: "Saved", settings: "Settings", turn: "Turn timeout", unlimited: "Unlimited" },
   ] as const) {
-    test(`the ordering note keeps its own line and leaves the hint its width (${locale.id})`, async ({ page }) => {
+    test(`the ordering note keeps its own line, and the rule opens from the row's mark (${locale.id})`, async ({ page }) => {
       await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, locale.id]);
       const mock = await installMockApi(page, {
         models: MODELS,
@@ -937,7 +1186,17 @@ test.describe("超时", () => {
       });
       await page.setViewportSize({ width: 1280, height: 900 });
       const dialog = await openSettings(page, locale.group, locale.settings);
-      await expect(dialog.getByText(locale.rule)).toBeVisible();
+      // #1638: the rule is the row's explanation, not an always-visible line.
+      // It opens from the "!" beside the label, and closes again.
+      const labelledRow = dialog.locator(".settings-row").filter({ hasText: locale.turn });
+      await expect(labelledRow.locator(".row-title small")).toHaveCount(0);
+      const mark = labelledRow.locator(".row-hint-affordance");
+      await expect(mark).toHaveCount(1);
+      await expect(dialog.getByText(locale.rule)).toHaveCount(0);
+      await mark.hover();
+      await expect(dialog.getByRole("tooltip")).toContainText(locale.rule);
+      await page.mouse.move(4, 4);
+      await expect(dialog.getByRole("tooltip")).toHaveCount(0);
 
       // The turn limit starts unlimited; turning it off seeds the idle limit,
       // and a shorter value produces the note under the row.
@@ -950,29 +1209,21 @@ test.describe("超时", () => {
       await expect(turn).toHaveAttribute("aria-invalid", "true");
 
       const row = dialog.locator(".settings-row").filter({ hasText: locale.turn });
-      const hint = row.locator(".row-title small");
+      const title = row.locator(".row-title");
       const note = row.locator(".row-note.is-error");
       await expect(note).toBeVisible();
       expect(writeCall(mock, "PUT", "/api/timeout-settings")).toMatchObject({ gatewayTurnTimeoutMs: 120_000 });
 
       for (const width of [1280, 960]) {
         await page.setViewportSize({ width, height: 900 });
-        const [hintBox, noteBox] = await Promise.all([hint.boundingBox(), note.boundingBox()]);
-        if (hintBox === null || noteBox === null) {
-          throw new Error(`${locale.id}@${width}: expected hint and note boxes`);
+        const [titleBox, noteBox] = await Promise.all([title.boundingBox(), note.boundingBox()]);
+        if (titleBox === null || noteBox === null) {
+          throw new Error(`${locale.id}@${width}: expected label and note boxes`);
         }
-        // The hint column keeps a readable width instead of collapsing to the
-        // note's max-content width.
-        expect(hintBox.width, `${locale.id}@${width}: hint squeezed`).toBeGreaterThan(120);
-        // The note is a line under the row, not text across the hint.
-        expect(noteBox.y, `${locale.id}@${width}: note is not under the hint`).toBeGreaterThanOrEqual(
-          hintBox.y + hintBox.height - 1,
+        // The note is a line under the row's label, not text across it.
+        expect(noteBox.y, `${locale.id}@${width}: note is not under the label`).toBeGreaterThanOrEqual(
+          titleBox.y + titleBox.height - 1,
         );
-        const overlaps = hintBox.x < noteBox.x + noteBox.width
-          && noteBox.x < hintBox.x + hintBox.width
-          && hintBox.y < noteBox.y + noteBox.height
-          && noteBox.y < hintBox.y + hintBox.height;
-        expect(overlaps, `${locale.id}@${width}: note overlaps the hint`).toBe(false);
         // And the row itself does not overflow horizontally.
         const overflow = await row.evaluate((element) => element.scrollWidth - element.clientWidth);
         expect(overflow, `${locale.id}@${width}: row overflows`).toBeLessThanOrEqual(1);
@@ -1029,7 +1280,7 @@ test.describe("设置对话框", () => {
     // The surface covers the whole window, so there is no corner of backdrop
     // left to click and no close control of its own: the rail's 会话 is the
     // pointer's way out, and Escape the keyboard's.
-    await expect(dialog.getByRole("button", { name: "关闭设置" })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "关闭" })).toHaveCount(0);
     await page.getByRole("button", { name: "会话", exact: true }).click();
     await expect(dialog).toBeHidden();
   });
@@ -1055,7 +1306,7 @@ test.describe("设置对话框", () => {
     // second way out of a dialog that already has two.
     await expect(dialog.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
     await expect(dialog.getByRole("button", { name: "保存并关闭" })).toHaveCount(0);
-    await expect(dialog.getByRole("button", { name: "关闭设置" })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "关闭" })).toHaveCount(0);
 
     // Every pane has already written what the reader did, so leaving needs no
     // confirmation step of its own.
@@ -1232,7 +1483,7 @@ test.describe("技能", () => {
     await page.reload();
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const reopened = page.getByRole("dialog", { name: "设置" });
-    await reopened.getByRole("button", { name: "技能", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "技能", exact: true }).click();
     await expect(reopened.getByRole("switch", { name: "启用或停用「分子绘图」" })).toHaveAttribute("aria-checked", "false");
   });
 
@@ -1299,8 +1550,8 @@ test.describe("技能", () => {
       await route.fallback();
     });
 
-    await dialog.getByRole("button", { name: "专家", exact: true }).click();
-    await dialog.getByRole("button", { name: "技能", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "专家", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "技能", exact: true }).click();
 
     // The last answer is painted at once; the loading frame a returning user
     // used to read as "the app is slow" is not drawn.
@@ -1330,8 +1581,8 @@ test.describe("技能", () => {
     await page.route("**/api/skills", (route) =>
       route.fulfill({ body: JSON.stringify({ error: "service unavailable" }), contentType: "application/json", status: 503 }));
 
-    await dialog.getByRole("button", { name: "专家", exact: true }).click();
-    await dialog.getByRole("button", { name: "技能", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "专家", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "技能", exact: true }).click();
 
     await expect(dialog.getByRole("button", { name: "重试" })).toBeVisible();
     await expect(card).toBeVisible();
@@ -1406,18 +1657,196 @@ test.describe("模型", () => {
     await modal.getByLabel("API key").fill("sk-test");
     await modal.getByPlaceholder("例如 deepseek-chat").fill("deepseek-chat");
     await modal.getByRole("button", { name: "测试连接" }).click();
-    await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过（12 ms）");
+    await expect(modal.locator(".test-result")).toContainText("✓ 连接成功（12 ms）");
+
+    // The passing probe tested the draft, not a saved profile: it wrote
+    // nothing, and it carried the values typed into the form.
+    expect(providerOrModelWrites(mock)).toEqual([]);
+    expect(writeCall(mock, "POST", "/api/providers/test-connection")).toMatchObject({
+      baseUrl: "https://gateway.example/v1",
+      model: "deepseek-chat",
+    });
 
     await modal.getByRole("button", { name: "保存", exact: true }).click();
     await expect(modal).toBeHidden();
     await expect(dialog.locator(".model-row").filter({ hasText: "deepseek-chat" })).toBeVisible();
     await expect(dialog.locator(".model-row").filter({ hasText: "deepseek-chat" })).toContainText("主模型");
 
-    expect(mock.calls.some((call) => call.method === "POST" && call.path === "/api/providers")).toBe(true);
+    // 保存 still writes the profile the draft probe did not, and the probe is
+    // not repeated: the shortcut trusts the draft answer rather than
+    // `verified.profile.id`, which no longer exists.
+    expect(mock.calls.filter((call) => call.method === "POST" && /^\/api\/models\/[^/]+\/test$/u.test(call.path))).toEqual([]);
+    expect(
+      mock.calls.some((call) => call.method === "POST" && call.path === "/api/providers"),
+    ).toBe(true);
     expect(
       mock.calls.some((call) => call.method === "POST" && /^\/api\/providers\/[^/]+\/models$/u.test(call.path)),
     ).toBe(true);
     expect(writeCall(mock, "PUT", "/api/settings")).toMatchObject({ modelId: "model-2" });
+  });
+
+  test("a reused provider keeps its proxy policy in the draft probe and the save", async ({ page }) => {
+    const mock = await installMockApi(page, {
+      models: MODELS,
+      providers: [{
+        baseUrl: "https://gateway.example/v1",
+        hasApiToken: true,
+        id: "provider-proxy",
+        name: "Existing gateway",
+        proxyPolicy: "none",
+        tokenOptional: false,
+      }],
+    });
+    const dialog = await openSettings(page, "模型");
+
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("https://gateway.example/v1");
+    await modal.getByLabel("API key").fill("sk-test");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("proxy-model");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+    await expect(modal.locator(".test-result")).toContainText("✓ 连接成功");
+
+    // The probe must resolve the route the reused provider already saves. The
+    // form's body used to omit proxyPolicy, so the probe resolved "inherit"
+    // while the save kept the provider's "none".
+    expect(writeCall(mock, "POST", "/api/providers/test-connection")).toMatchObject({
+      proxyPolicy: "none",
+    });
+
+    await modal.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(modal).toBeHidden();
+
+    // 保存 reuses that provider with the same policy, and the passing draft
+    // means the shortcut sends no saved-profile test.
+    expect(writeCall(mock, "PUT", "/api/providers/provider-proxy")).toMatchObject({
+      proxyPolicy: "none",
+    });
+    expect(mock.calls.some((call) => call.method === "POST" && /^\/api\/models\/[^/]+\/test$/u.test(call.path))).toBe(false);
+    expect(mock.state.providers[0]).toMatchObject({ id: "provider-proxy", proxyPolicy: "none" });
+  });
+
+  test("测试连接 probes the draft, so 取消 leaves no provider or model behind", async ({ page }) => {
+    const mock = await installMockApi(page, {
+      modelTest: { category: "network", message: "Could not connect to model provider", ok: false },
+      models: MODELS,
+    });
+    const dialog = await openSettings(page, "模型");
+    const modelsBefore = mock.state.models.map((entry) => entry.id);
+
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("http://127.0.0.1:9/v1");
+    await modal.getByLabel("API key").fill("sk-ghost");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("probe-cancel");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+    await expect(modal.locator(".test-result")).toContainText("Could not connect to model provider");
+
+    // The failed probe still carried the typed values, which is the only
+    // reason this journey proves anything: a button that did nothing would
+    // also produce no write.
+    //
+    // 取消 is a close, and the form now holds edits, so it asks first (#1837).
+    // 继续编辑 has to hand the draft back exactly as it was typed, and only
+    // 放弃 may throw it away.
+    await modal.getByRole("button", { name: "取消", exact: true }).click();
+    const question = page.getByRole("dialog", { name: "放弃未保存的修改？" });
+    await expect(question).toBeVisible();
+    await expect(modal).toBeVisible();
+    await question.locator(".confirm-footer").getByRole("button", { name: "继续编辑", exact: true }).click();
+    await expect(question).toBeHidden();
+    await expect(modal.getByPlaceholder("例如 deepseek-chat")).toHaveValue("probe-cancel");
+    await expect(modal.getByLabel("基础URL")).toHaveValue("http://127.0.0.1:9/v1");
+
+    await modal.getByRole("button", { name: "取消", exact: true }).click();
+    await question.locator(".confirm-footer").getByRole("button", { name: "放弃", exact: true }).click();
+    await expect(modal).toBeHidden();
+    expect(providerOrModelWrites(mock)).toEqual([]);
+    expect(writeCall(mock, "POST", "/api/providers/test-connection")).toMatchObject({
+      baseUrl: "http://127.0.0.1:9/v1",
+      model: "probe-cancel",
+    });
+    expect(mock.state.models.map((entry) => entry.id)).toEqual(modelsBefore);
+    expect(mock.state.providers).toEqual([]);
+    await expect(dialog.locator(".model-row").filter({ hasText: "probe-cancel" })).toHaveCount(0);
+  });
+
+  test("测试连接 then X or Escape leaves no provider or model behind", async ({ page }) => {
+    const mock = await installMockApi(page, { models: MODELS });
+    const dialog = await openSettings(page, "模型");
+
+    const openAndProbe = async (model: string) => {
+      await dialog.getByRole("button", { name: "添加模型" }).click();
+      const modal = page.getByRole("dialog", { name: "添加模型" });
+      await modal.getByLabel("基础URL").fill("https://probe.example/v1");
+      await modal.getByLabel("API key").fill("sk-ghost");
+      await modal.getByPlaceholder("例如 deepseek-chat").fill(model);
+      await modal.getByRole("button", { name: "测试连接" }).click();
+      await expect(modal.locator(".test-result")).toContainText("✓ 连接成功");
+      return modal;
+    };
+
+    // The × is the same close, so it asks too, and 放弃 is what closes.
+    const question = page.getByRole("dialog", { name: "放弃未保存的修改？" });
+    const withX = await openAndProbe("probe-x");
+    await withX.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(question).toBeVisible();
+    await question.locator(".confirm-footer").getByRole("button", { name: "放弃", exact: true }).click();
+    await expect(withX).toBeHidden();
+    expect(providerOrModelWrites(mock)).toEqual([]);
+
+    // Escape with the form in front asks the question; a second Escape answers
+    // the question and leaves the form, and its draft, where they were.
+    const withEscape = await openAndProbe("probe-escape");
+    await page.keyboard.press("Escape");
+    await expect(question).toBeVisible();
+    await expect(withEscape).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(question).toBeHidden();
+    await expect(withEscape).toBeVisible();
+    await expect(withEscape.getByPlaceholder("例如 deepseek-chat")).toHaveValue("probe-escape");
+    await page.keyboard.press("Escape");
+    await expect(question).toBeVisible();
+    await question.locator(".confirm-footer").getByRole("button", { name: "放弃", exact: true }).click();
+    await expect(withEscape).toBeHidden();
+    expect(providerOrModelWrites(mock)).toEqual([]);
+
+    // Both probes went to the draft route, and the catalog still has the one
+    // model it started with.
+    expect(mock.calls.filter((call) => call.path === "/api/providers/test-connection")).toHaveLength(2);
+    expect(mock.state.models).toHaveLength(1);
+    expect(mock.state.providers).toEqual([]);
+  });
+
+  test("a save that fails after a passing probe keeps the form open with the reason", async ({ page }) => {
+    const mock = await installMockApi(page, {
+      fail: { method: "POST", message: "provider store is unavailable", path: "/api/providers", status: 503 },
+      models: MODELS,
+    });
+    const dialog = await openSettings(page, "模型");
+
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("https://gateway.example/v1");
+    await modal.getByLabel("API key").fill("sk-test");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("deepseek-chat");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+    await expect(modal.locator(".test-result")).toContainText("✓ 连接成功");
+
+    await modal.getByRole("button", { name: "保存", exact: true }).click();
+
+    // The reader sees why the save did not land, the form stays open so the
+    // values are not lost, and no default was written for a profile that does
+    // not exist. The primary line is the localized 保存失败 sentence; the
+    // server's English sentence is the smaller detail underneath it.
+    await expect(modal).toBeVisible();
+    const failure = modal.locator(".test-result");
+    await expect(failure).toContainText("保存失败");
+    await expect(failure).toContainText("provider store is unavailable");
+    const lines = (await failure.innerText()).trim().split(/\n+/u);
+    expect(lines[0]).toBe("保存失败，请重试。");
+    expect(lines.slice(1).join(" ")).toContain("provider store is unavailable");
+    expect(mock.calls.some((call) => call.method === "PUT" && call.path === "/api/settings")).toBe(false);
   });
 
   test("a fetched model list opens over the dialog and scrolls to every entry", async ({ page }) => {
@@ -1570,6 +1999,10 @@ test.describe("模型", () => {
         .locator(".test-result.is-fail > div")
         .evaluate((node) => getComputedStyle(node, "::before").content),
     ).toBe('"✕ "');
+    // An explicit 保存 of a failing configuration keeps the record it wrote:
+    // correcting the form updates that profile instead of starting over.
+    expect(mock.state.providers).toHaveLength(1);
+    expect(mock.state.models.map((entry) => entry.model)).toEqual(["qwen-max", "bad-model"]);
     expect(mock.calls.some((call) => call.method === "PUT" && call.path === "/api/settings")).toBe(false);
   });
 

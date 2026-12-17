@@ -45,6 +45,8 @@ function render(
   over: {
     error?: string;
     kind?: SearchKindFilter;
+    moreBusy?: boolean;
+    onMore?: () => void;
     query?: string;
     results?: ReturnType<typeof answer>;
   } = {},
@@ -53,8 +55,10 @@ function render(
     <SearchDialog
       error={over.error}
       kind={over.kind ?? "all"}
+      moreBusy={over.moreBusy ?? false}
       onClose={noop}
       onKind={noop}
+      onMore={over.onMore ?? noop}
       onPick={noop}
       onQuery={noop}
       onRetry={noop}
@@ -178,7 +182,8 @@ test("a Session found by its message text shows the matching line on its own row
   assert.equal(searchDetail(hit("session", "a", "2026-01-01T00:00:00.000Z", { projectName: "材料", snippet: "…crystal…" })), "材料",
     "the Project line does not absorb the snippet");
   assert.equal(searchSnippet(hit("session", "a", "2026-01-01T00:00:00.000Z", { snippet: "…crystal…" })), "…crystal…");
-  assert.equal(searchSnippet(hit("artifact", "f", "2026-01-01T00:00:00.000Z", { projectName: "材料", snippet: "ignored" })), undefined);
+  assert.equal(searchSnippet(hit("artifact", "f", "2026-01-01T00:00:00.000Z", { projectName: "材料", snippet: "…crystal…" })), "…crystal…",
+    "an artifact found by its body carries its matching line, like a Session");
   const plain = render({ results: answer([hit("artifact", "figure.png", "2026-01-04T00:00:00.000Z", { projectName: "材料" })]) });
   assert.doesNotMatch(plain, /search-hit-snippet/u, "a hit without a snippet keeps the old two-line row");
 });
@@ -201,4 +206,100 @@ test("the hint and empty state say message text is searched, in both languages",
     setLanguage("zh-CN");
   }
   assert.equal(getLanguage(), "zh-CN");
+});
+
+test("a truncated result set says so and offers the next page", () => {
+  // #1729: the route already counts the whole match set; the dialog used to
+  // drop those fields and let the first page look complete.
+  const list = [hit("session", "会话一", "2026-01-01T00:00:00.000Z")];
+  const html = render({ results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /search-panel-more/, "the footer row is drawn");
+  assert.match(html, /已显示 1 条，共 300 条/);
+  assert.match(html, /加载更多/);
+});
+
+test("a complete result set has no footer row", () => {
+  const html = render({ results: answer([hit("session", "会话一", "2026-01-01T00:00:00.000Z")]) });
+  assert.doesNotMatch(html, /search-panel-more/);
+  assert.doesNotMatch(html, /加载更多/);
+});
+
+test("the next-page button is disabled while a page is on its way", () => {
+  const list = [hit("session", "会话一", "2026-01-01T00:00:00.000Z")];
+  const html = render({ moreBusy: true, results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /class="search-panel-more-button" disabled=""/);
+});
+
+test("under a kind filter the row says only that more exist", () => {
+  // The totals describe every kind, so printing them under 项目 would contradict
+  // the rows on screen (#1729's acceptance asks the two to agree).
+  const list = [hit("project", "膜分离项目", "2026-01-01T00:00:00.000Z")];
+  const html = render({ kind: "project", results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /还有更多结果/);
+  assert.doesNotMatch(html, /已显示 1 条/);
+});
+
+test("a kind with no hit on the loaded page keeps the way to the next one", () => {
+  // #1729's F9: while pages remain, "nothing matches" would be a claim about the
+  // whole query — this kind simply has no hit inside what was loaded.
+  const list = [hit("project", "膜分离项目", "2026-01-01T00:00:00.000Z")];
+  const html = render({ kind: "session", results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /还有更多结果/);
+  assert.doesNotMatch(html, /没有匹配/);
+  assert.match(html, /search-panel-more/);
+  assert.match(html, /加载更多/);
+});
+
+test("a kind with no hit and nothing left does show the empty state", () => {
+  const list = [hit("project", "膜分离项目", "2026-01-01T00:00:00.000Z")];
+  const html = render({ kind: "session", results: answer(list) });
+  assert.match(html, /没有匹配/);
+  assert.doesNotMatch(html, /search-panel-more/);
+});
+
+test("an artifact found by its body shows the line, and a name hit says why it has none", () => {
+  // F/G (#1687): the line under an artifact is the same row a Session hit gets,
+  // and a hit whose body could not be searched explains the absence instead of
+  // leaving a name with nothing under it.
+  const content = render({
+    query: "membrane",
+    results: answer([hit("artifact", "notes.md", "2026-01-02T00:00:00.000Z", {
+      projectName: "材料",
+      sessionTitle: "本周实验",
+      snippet: "membrane pressure rose 8%",
+    })]),
+  });
+  assert.match(content, /class="search-hit-snippet">membrane pressure rose 8%/u, "the body's line rides under the name");
+
+  const binary = render({
+    query: "membrane",
+    results: answer([hit("artifact", "membrane-pressure.pdf", "2026-01-02T00:00:00.000Z", { contentUnsearchable: "binary" })]),
+  });
+  assert.match(binary, /class="search-hit-note">内容不可检索（二进制文件）/u, "the reason block A gave is the reason printed");
+  assert.doesNotMatch(binary, /search-hit-snippet/u, "a name hit has no matching line to show");
+
+  for (const [reason, words] of [["too_large", /内容不可检索（超过 2 MB）/u], ["not_text", /内容不可检索（非文本文件）/u]] as const) {
+    const markup = render({
+      query: "membrane",
+      results: answer([hit("artifact", "f", "2026-01-02T00:00:00.000Z", { contentUnsearchable: reason })]),
+    });
+    assert.match(markup, words, `${reason} has its own words`);
+  }
+
+  const searchable = render({
+    query: "membrane",
+    results: answer([hit("artifact", "notes.md", "2026-01-02T00:00:00.000Z", { projectName: "材料" })]),
+  });
+  assert.doesNotMatch(searchable, /search-hit-note/u, "a row that never said anything about its body stays quiet");
+
+  setLanguage("en");
+  try {
+    const english = render({
+      query: "membrane",
+      results: answer([hit("artifact", "f", "2026-01-02T00:00:00.000Z", { contentUnsearchable: "too_large" })]),
+    });
+    assert.match(english, /Content not searchable \(over 2 MB\)/u);
+  } finally {
+    setLanguage("zh-CN");
+  }
 });

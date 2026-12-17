@@ -178,17 +178,34 @@ test("a selection over the ceiling says so and keeps the first 20", async ({ pag
   await expect(page.locator(".attach-card").last().locator(".attach-name")).toHaveText("file-20.csv");
 });
 
-test("sending the turn clears the cards, and only the cards", async ({ page }) => {
+test("sending a turn includes its workspace attachment and clears the tray", async ({ page }) => {
   const mock = await installMockApi(page, { sessions: [] });
   await page.goto("/");
 
-  await choose(page, ["data.csv"]);
-  await expect(page.locator(".attach-card.is-uploaded")).toHaveCount(1);
+  await test.step("Upload files and keep only the image attached to the turn", async () => {
+    await choose(page, ["截图.png", "data.csv"]);
+    await expect(page.locator(".attach-card.is-uploaded")).toHaveCount(2);
+    await page.getByRole("button", { name: "移除 data.csv" }).click();
+  });
 
-  await page.locator("#composer-textarea").fill("用这份数据画一张图");
-  await page.locator("#composer-textarea").press("Enter");
+  await test.step("Send a question that refers to the image without naming it", async () => {
+    const request = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/messages"));
+    await page.locator("#composer-textarea").fill("这个呢？");
+    await page.locator("#composer-textarea").press("Enter");
+    expect((await request).postDataJSON()).toEqual({
+      content: "这个呢？",
+      references: [{ id: "截图.png", kind: "workspace_file", label: "截图.png" }],
+    });
+    await expect(page.locator(".message.user")).toContainText("这个呢？");
+    await expect(page.locator(".attach-card")).toHaveCount(0);
+    expect(mock.state.files).toHaveLength(2);
+  });
 
-  await expect(page.locator(".message.user")).toContainText("用这份数据画一张图");
-  await expect(page.locator(".attach-card")).toHaveCount(0);
-  expect(mock.state.files).toHaveLength(1);
+  await test.step("Send a follow-up with no attachments in the tray", async () => {
+    const request = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/messages"));
+    await page.locator("#composer-textarea").fill("继续");
+    await page.locator("#composer-textarea").press("Enter");
+    expect((await request).postDataJSON()).toEqual({ content: "继续" });
+    await expect(page.locator(".message.user").last()).toContainText("继续");
+  });
 });

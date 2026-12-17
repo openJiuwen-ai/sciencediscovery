@@ -3,15 +3,328 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { shellFailureDiagnostic } from "./shell-diagnostics.js";
+import { shellFailureDiagnostic, createShimWarningStreamFilter, stripShimCacheWarnings } from "./shell-diagnostics.js";
+
+const AVAILABLE = "Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH";
+const DIRECT = "Use an available command or a Python equivalent instead of retrying the same command unchanged";
+const WINDOWS = "On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.";
 
 test("command-not-found failures carry bounded recovery guidance", () => {
   assert.deepEqual(shellFailureDiagnostic(127, "/usr/bin/bash: line 2: head: command not found\n"), {
     code: "COMMAND_NOT_FOUND",
     command: "head",
-    instruction: "Inspect check_runner shell.utilities and use an available command or Python equivalent; do not retry the same command unchanged.",
+    instruction: `${AVAILABLE}. ${WINDOWS}`,
   });
   assert.equal(shellFailureDiagnostic(1, "head: command not found\n"), undefined);
   assert.equal(shellFailureDiagnostic(127, "script selected exit 127\n"), undefined);
   assert.equal(shellFailureDiagnostic(127, "bad command; rm -rf workspace: command not found\n"), undefined);
+});
+
+test("only a Seatbelt execution is told that /sbin tools resolve by name", () => {
+  // Seatbelt is the only provider whose PATH reaches /sbin (#2072).
+  assert.equal(
+    shellFailureDiagnostic(127, "/bin/bash: line 3: md5: command not found\n", "seatbelt")?.instruction,
+    `${AVAILABLE}, and on macOS /sbin tools such as md5 resolve by name. ${WINDOWS}`,
+  );
+  // A Bubblewrap sandbox has no /sbin. Told that md5 resolves by name, the
+  // model would retry the command that just failed.
+  for (const sandbox of ["bubblewrap", undefined] as const) {
+    assert.equal(
+      shellFailureDiagnostic(127, "/bin/bash: line 3: md5: command not found\n", sandbox)?.instruction,
+      `${AVAILABLE}. ${WINDOWS}`,
+      `sandbox=${String(sandbox)}`,
+    );
+  }
+});
+
+test("a direct execution is not told which tools are on a sandbox PATH", () => {
+  // Windows managed Bash, the POSIX host shell and the direct shell all run
+  // without a sandbox, so there is no sandbox PATH for python3 and cksum to be
+  // on. The direct shell keeps PATH=/usr/bin:/bin even on macOS, so the /sbin
+  // clause is left out as well.
+  assert.equal(
+    shellFailureDiagnostic(127, "/bin/bash: line 1: md5: command not found\n", "none")?.instruction,
+    `${DIRECT}. ${WINDOWS}`,
+  );
+});
+
+// The exact wording Xcode's shims print inside a Seatbelt sandbox (#1799). Two
+// lines per invocation, one per developer-directory lookup.
+const XCRUN_CACHE =
+  "python3: error: couldn't create cache file '/var/folders/qk/x0000000000/T/xcrun_db-abc123' (errno=Operation not permitted)\n"
+  + "python3: error: couldn't create cache file '/var/folders/qk/x0000000/T/xcrun_db-def456' (errno=Operation not permitted)\n";
+
+test("shim cache warnings are removed from stderr, and a successful command explains nothing", () => {
+  assert.equal(stripShimCacheWarnings(XCRUN_CACHE), "");
+  assert.equal(
+    stripShimCacheWarnings(`${XCRUN_CACHE}hello\n`),
+    "hello\n",
+    "the program's own output survives the strip",
+  );
+  // The cache is read-only on purpose, so this line is now routine. A command
+  // that succeeded has not failed at anything, and an explanation would point
+  // at a line the model never saw: `stderr` above is empty.
+  assert.equal(
+    shellFailureDiagnostic(0, XCRUN_CACHE, "seatbelt"),
+    undefined,
+    "a successful command must not be handed a diagnostic for stripped stderr",
+  );
+});
+
+test("a failing command is still told about the shim cache it could not write", () => {
+  // The line stays worth explaining when the exit code is non-zero, because
+  // then the model does have a failure to account for.
+  assert.deepEqual(
+    shellFailureDiagnostic(1, XCRUN_CACHE, "seatbelt"),
+    {
+      code: "SANDBOX_XCRUN_CACHE_DENIED",
+      path: "/var/folders/qk/x0000000000/T/xcrun_db-abc123",
+      instruction: "The sandbox stopped the Xcode tool shims from writing their developer-directory cache. That cache is only an optimization, so judge the command by its exit code rather than by this line. For image or scientific work use run_python, which runs the managed environment.",
+    },
+  );
+});
+
+test("the replace form of the failure is recognized too", () => {
+  // Observed when only the temp file is writable: the shim cannot rename over
+  // the cache entry, so `create` becomes `replace`.
+  const stderr =
+    "git: error: couldn't replace cache file '/var/folders/qk/x/T/xcrun_db' with newly written file '/var/folders/qk/x/T/xcrun_db-zzz' (errno=Operation not permitted)\n";
+  assert.equal(stripShimCacheWarnings(stderr), "");
+  assert.equal(shellFailureDiagnostic(1, stderr, "seatbelt")?.code, "SANDBOX_XCRUN_CACHE_DENIED");
+});
+
+// `run_python` and `run_r` reach the same shims as `run_shell`, but only the
+// shell path used to call the strip (#2058). These cases pin the shared filter
+// the streamed log and the result now both use, whatever execution kind
+// produced the bytes.
+test("a streamed stderr loses the shim warnings even when they straddle chunks", () => {
+  const filter = createShimWarningStreamFilter();
+  const warning = "python3: error: couldn't create cache file '/var/folders/qk/x/T/xcrun_db-abc' (errno=Operation not permitted)\n";
+  // Split inside the path, where a per-chunk regex would match neither half.
+  const cut = warning.indexOf("/xcrun_db") + 4;
+  assert.equal(filter.write("stderr", warning.slice(0, cut)), "", "a partial line is held back, not emitted");
+  assert.equal(filter.write("stderr", warning.slice(cut)), "");
+  assert.equal(filter.flush(), "");
+});
+
+test("the streamed filter keeps the program's own stderr lines verbatim", () => {
+  const filter = createShimWarningStreamFilter();
+  const warning = "python3: error: couldn't create cache file '/var/folders/qk/x/T/xcrun_db-abc' (errno=Operation not permitted)\n";
+  const emitted = filter.write("stderr", `${warning}Traceback (most recent call last):\n  File "x.py", line 1\n`);
+  assert.equal(emitted, 'Traceback (most recent call last):\n  File "x.py", line 1\n',
+    "whole lines pass through, and nothing is trimmed or collapsed");
+  assert.equal(filter.write("stderr", "ValueError: boom\n"), "ValueError: boom\n");
+  assert.equal(filter.flush(), "");
+});
+
+test("a trailing partial line is released by flush, and only then", () => {
+  const filter = createShimWarningStreamFilter();
+  assert.equal(filter.write("stderr", "half a line"), "");
+  assert.equal(filter.flush(), "half a line");
+  assert.equal(filter.flush(), "", "flush is idempotent");
+});
+
+test("stdout is never filtered: the warning shape only appears on stderr", () => {
+  const filter = createShimWarningStreamFilter();
+  const line = "couldn't create cache file '/var/folders/qk/x/T/xcrun_db-abc' (errno=Operation not permitted)\n";
+  assert.equal(filter.write("stdout", line), line);
+});
+
+test("a near-miss cache line survives the streamed filter too", () => {
+  // Same rule as the whole-string strip: only the shim's own `xcrun_db` cache
+  // is dropped, so another tool's cache complaint keeps its stderr.
+  const filter = createShimWarningStreamFilter();
+  const nearMiss = "mytool: error: couldn't create cache file '/tmp/other-db' (errno=Operation not permitted)\n";
+  assert.equal(filter.write("stderr", nearMiss), nearMiss);
+});
+
+test("a sandbox write denial outside the shim cache names the path and the way out", () => {
+  const stderr = "bash: /var/folders/qk/x/T/report.csv: Operation not permitted\n";
+  // Seatbelt mounts nothing, so there is no /workspace to point the model at
+  // (#2071): the workspace is the directory the Shell starts in.
+  assert.deepEqual(shellFailureDiagnostic(1, stderr, "seatbelt"), {
+    code: "SANDBOX_WRITE_DENIED",
+    path: "/var/folders/qk/x/T/report.csv",
+    instruction: "The sandbox allows writes only inside the workspace and its private temp directory, and \"/var/folders/qk/x/T/report.csv\" is outside both. Write the result under the workspace (the directory the shell already starts in) instead of a system location, for example ./report.csv (a relative path resolves inside the workspace), and do not retry the same command unchanged.",
+  });
+  // Where the sandbox does mount the workspace, the logical path is still the
+  // name the model is given.
+  assert.deepEqual(shellFailureDiagnostic(1, stderr, "bubblewrap"), {
+    code: "SANDBOX_WRITE_DENIED",
+    path: "/var/folders/qk/x/T/report.csv",
+    instruction: "The sandbox allows writes only inside the workspace and its private temp directory, and \"/var/folders/qk/x/T/report.csv\" is outside both. Write the result under the workspace (the agent sees it as /workspace) instead of a system location, for example ./report.csv (a relative path resolves inside the workspace), and do not retry the same command unchanged.",
+  });
+});
+
+test("a curl output write refused by the sandbox is labelled as a sandbox write denial, not a network failure", () => {
+  const curl = "curl: (56) Failure writing output to destination, passed 1369 returned 4294967295\n";
+  for (const sandbox of ["seatbelt", "bubblewrap"] as const) {
+    const diagnostic = shellFailureDiagnostic(56, curl, sandbox, {
+      command: "curl -sS -o /opt/download.out https://example.test/file",
+      cwd: "/workspace",
+      writableRoots: ["/workspace"],
+    });
+    assert.equal(diagnostic?.code, "SANDBOX_WRITE_DENIED", `sandbox=${sandbox}`);
+    assert.equal(diagnostic?.path, "/opt/download.out");
+    assert.match(diagnostic?.instruction ?? "", /sandbox write denial, not a network failure/);
+    assert.match(diagnostic?.instruction ?? "", /-o \.\/download\.out/);
+  }
+  // curl's (23) write error is the same refusal with another code, and the
+  // wording differs across curl builds (the one observed inside Seatbelt says
+  // "client returned ERROR on write of N bytes").
+  const context = {
+    command: "curl -sS -o /opt/download.out https://example.test/file",
+    cwd: "/workspace",
+    writableRoots: ["/workspace"],
+  };
+  assert.equal(shellFailureDiagnostic(23, "curl: (23) Failure writing output to destination\n", "seatbelt", context)?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(shellFailureDiagnostic(23, "curl: (23) client returned ERROR on write of 12 bytes\n", "seatbelt", context)?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(shellFailureDiagnostic(23, "curl: (23) Failed writing body (0 != 1369)\n", "bubblewrap", context)?.code, "SANDBOX_WRITE_DENIED");
+});
+
+test("a curl output write is only a sandbox denial when a file target is outside the writable roots", () => {
+  const curl = "curl: (23) Failed writing body (0 != 1369)\n";
+  // A pipe reader closing early (`curl ... | head`) has no file target at all.
+  const pipe = shellFailureDiagnostic(23, curl, "seatbelt", {
+    command: "curl -sS https://example.test/file | head -c 100",
+    cwd: "/workspace",
+    writableRoots: ["/workspace"],
+  });
+  assert.equal(pipe?.code, "CURL_WRITE_FAILED");
+  assert.doesNotMatch(pipe?.instruction ?? "", /sandbox write denial/i);
+
+  // The destination is inside the writable roots, so the sandbox did not
+  // refuse it: the write failed locally (a directory, a full disk, ...).
+  const inside = shellFailureDiagnostic(23, curl, "seatbelt", {
+    command: "curl -sS -o ./download.out https://example.test/file",
+    cwd: "/workspace",
+    writableRoots: ["/workspace"],
+  });
+  assert.equal(inside?.code, "CURL_WRITE_FAILED");
+  assert.match(inside?.instruction ?? "", /inside the sandbox's writable roots/);
+  assert.doesNotMatch(inside?.instruction ?? "", /sandbox write denial/i);
+
+  // Bubblewrap mounts /tmp writable, so the same command is a local failure
+  // there instead of a sandbox denial.
+  const bubblewrapTmp = shellFailureDiagnostic(23, curl, "bubblewrap", {
+    command: "curl -sS -o /tmp/download.out https://example.test/file",
+    cwd: "/workspace",
+    writableRoots: ["/workspace", "/tmp"],
+  });
+  assert.equal(bubblewrapTmp?.code, "CURL_WRITE_FAILED");
+
+  // A variable in the destination cannot be resolved here, so the cause is
+  // reported as unconfirmed rather than blamed on the sandbox.
+  const unresolved = shellFailureDiagnostic(23, curl, "seatbelt", {
+    command: 'curl -sS -o "$TMPDIR/download.out" https://example.test/file',
+    cwd: "/workspace",
+    writableRoots: ["/workspace"],
+  });
+  assert.equal(unresolved?.code, "CURL_WRITE_FAILED");
+  assert.match(unresolved?.instruction ?? "", /not confirmed as a sandbox path denial/i);
+
+  // Without the command line the target is unknown too, so no sandbox denial
+  // is claimed.
+  assert.equal(shellFailureDiagnostic(23, curl, "seatbelt")?.code, "CURL_WRITE_FAILED");
+
+  // The genuine sandbox refusal keeps the sandbox-specific diagnosis.
+  const outside = shellFailureDiagnostic(23, curl, "seatbelt", {
+    command: "curl -sS -o /opt/download.out https://example.test/file",
+    cwd: "/workspace",
+    writableRoots: ["/workspace"],
+  });
+  assert.equal(outside?.code, "SANDBOX_WRITE_DENIED");
+  assert.match(outside?.instruction ?? "", /sandbox write denial, not a network failure/);
+});
+
+test("a curl write is not pinned to the wrong destination in a multi-command script or when options follow the URL", () => {
+  const curl = "curl: (23) Failed writing body (0 != 1369)\n";
+  const context = (command: string) => ({ command, cwd: "/workspace", writableRoots: ["/workspace"] });
+
+  // Two curl invocations: the failing one is not known, so the write cannot be
+  // blamed on the sandbox just because the first destination is in the workspace.
+  const multi = shellFailureDiagnostic(23, curl, "seatbelt", context("curl -sS -o ./a https://example.test/a && curl -sS -o /opt/b https://example.test/b"));
+  assert.equal(multi?.code, "CURL_WRITE_FAILED");
+  assert.match(multi?.instruction ?? "", /not confirmed as a sandbox path denial/i);
+
+  // A command after a single curl does not hide that curl's target.
+  const trailing = shellFailureDiagnostic(23, curl, "seatbelt", context("curl -sS -o /opt/b https://example.test/b && echo done"));
+  assert.equal(trailing?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(trailing?.path, "/opt/b");
+
+  // `-O --output-dir` after the URL resolves the destination the same way as
+  // before it (curl accepts options after the URL).
+  const ordered = shellFailureDiagnostic(23, curl, "seatbelt", context("curl -sS https://example.test/file -O --output-dir /opt"));
+  assert.equal(ordered?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(ordered?.path, "/opt/file");
+  const orderedInside = shellFailureDiagnostic(23, curl, "seatbelt", context("curl -sS https://example.test/file -O --output-dir ./out"));
+  assert.equal(orderedInside?.code, "CURL_WRITE_FAILED");
+  assert.match(orderedInside?.instruction ?? "", /inside the sandbox's writable roots/);
+
+  // `-O` without an output directory after the URL still writes into cwd.
+  const cwdOnly = shellFailureDiagnostic(23, curl, "seatbelt", context("curl -sS https://example.test/file -O"));
+  assert.equal(cwdOnly?.code, "CURL_WRITE_FAILED");
+  assert.match(cwdOnly?.instruction ?? "", /inside the sandbox's writable roots/);
+});
+
+test("curl failures outside a sandbox, unrelated curl errors and successful commands get no write denial", () => {
+  const curl = "curl: (56) Failure writing output to destination, passed 1369 returned 4294967295\n";
+  assert.equal(shellFailureDiagnostic(56, curl, "none"), undefined);
+  assert.equal(shellFailureDiagnostic(56, curl), undefined);
+  assert.equal(shellFailureDiagnostic(56, "curl: (6) Could not resolve host: example.test\n", "seatbelt"), undefined);
+  assert.equal(shellFailureDiagnostic(0, curl, "seatbelt"), undefined);
+});
+
+test("Bash's own name and position are not mistaken for the denied path", () => {
+  // Observed from a real Seatbelt run (#1799): Bash prefixes the offending
+  // command with its own path and the script position, so the last absolute
+  // path on the line is the operand — not `/bin/bash`.
+  const stderr =
+    "/bin/bash: line 3: /var/folders/68/8jsb2zgs1fl80k2gkj2_2cxr0000gn/T/d2-should-fail: Operation not permitted\n";
+  assert.equal(
+    shellFailureDiagnostic(1, stderr, "seatbelt")?.path,
+    "/var/folders/68/8jsb2zgs1fl80k2gkj2_2cxr0000gn/T/d2-should-fail",
+  );
+});
+
+test("a write denial is not blamed on a sandbox that was not used", () => {
+  assert.equal(
+    shellFailureDiagnostic(1, "bash: /var/folders/qk/x/T/report.csv: Operation not permitted\n", "none"),
+    undefined,
+    "direct execution has no sandbox to attribute the denial to",
+  );
+  assert.equal(
+    shellFailureDiagnostic(1, "bash: /var/folders/qk/x/T/report.csv: Operation not permitted\n"),
+    undefined,
+    "an unknown provider must not be guessed",
+  );
+});
+
+test("ordinary script errors produce no diagnostic", () => {
+  assert.equal(shellFailureDiagnostic(1, "Traceback (most recent call last):\nModuleNotFoundError: No module named 'PIL'\n", "seatbelt"), undefined);
+  assert.equal(shellFailureDiagnostic(2, "pytest: 3 failed\n", "seatbelt"), undefined);
+  assert.equal(shellFailureDiagnostic(0, "", "seatbelt"), undefined);
+});
+
+test("messages that merely mention the wording are left alone", () => {
+  // A program's own log line is only stripped when it reproduces the shim's
+  // exact sentence; a near-miss keeps its stderr intact.
+  const nearMiss = "mytool: error: couldn't create cache file '/tmp/other-db' (errno=Operation not permitted)\n";
+  assert.equal(stripShimCacheWarnings(nearMiss), nearMiss);
+  assert.equal(shellFailureDiagnostic(0, nearMiss, "seatbelt"), undefined);
+});
+
+test("a quoted rename failure names the destination, not the readable source", () => {
+  // Coreutils quotes the source first: "mv: cannot move '<src>' to '<dst>'".
+  // Naming the source would tell the model to rewrite a path it can already
+  // read, which is the retry loop the diagnostic exists to end.
+  const stderr =
+    "mv: cannot move '/workspace/out/a.csv' to '/var/folders/68/xx/T/a.csv': Operation not permitted\n";
+  assert.equal(shellFailureDiagnostic(1, stderr, "seatbelt")?.path, "/var/folders/68/xx/T/a.csv");
+});
+
+test("a quoted copy failure names the destination too", () => {
+  const stderr =
+    "cp: cannot create regular file '/private/var/folders/68/xx/T/b.csv': Operation not permitted\n";
+  assert.equal(shellFailureDiagnostic(1, stderr, "seatbelt")?.path, "/private/var/folders/68/xx/T/b.csv");
 });

@@ -100,7 +100,10 @@ class BlockReader {
    * mean the archive was cut mid-entry, which must not look like a clean end:
    * silently stopping there would leave a payload missing files.
    */
-  async read(length: number): Promise<Buffer | undefined> {
+  async read(length: number, writeBuffer?: Buffer): Promise<Buffer | undefined> {
+    if (writeBuffer && this.buffered.length < length) {
+      return this.readInto(writeBuffer.subarray(0, length));
+    }
     while (this.buffered.length < length) {
       const next = await this.source.next();
       if (next.done) {
@@ -117,6 +120,27 @@ class BlockReader {
     this.buffered = this.buffered.subarray(length);
     return taken;
   }
+
+  /** Fill a bounded file write buffer without concatenating earlier chunks. */
+  private async readInto(target: Buffer): Promise<Buffer | undefined> {
+    let offset = 0;
+    while (offset < target.length) {
+      if (this.buffered.length === 0) {
+        const next = await this.source.next();
+        if (next.done) {
+          if (offset > 0) {
+            throw new Error(`Truncated payload: ${offset} trailing bytes before a complete block`);
+          }
+          return undefined;
+        }
+        this.buffered = Buffer.from(next.value);
+      }
+      const copied = this.buffered.copy(target, offset);
+      this.buffered = this.buffered.subarray(copied);
+      offset += copied;
+    }
+    return target;
+  }
 }
 
 /** Extract a tar stream into `destination`, creating parent directories. */
@@ -128,6 +152,7 @@ export async function extractTar(source: Readable, destination: string): Promise
   let pendingLongName: string | undefined;
   let pendingLongLink: string | undefined;
   let consecutiveEmptyBlocks = 0;
+  let writeBuffer: Buffer | undefined;
 
   const ensureDirectory = async (path: string, mode?: number): Promise<void> => {
     if (createdDirectories.has(path)) return;
@@ -154,7 +179,8 @@ export async function extractTar(source: Readable, destination: string): Promise
       let remainingContent = size;
       while (remainingPadded > 0) {
         const take = Math.min(remainingPadded, COPY_CHUNK_BYTES);
-        const chunk = await reader.read(take);
+        writeBuffer ??= Buffer.allocUnsafe(COPY_CHUNK_BYTES);
+        const chunk = await reader.read(take, writeBuffer);
         if (!chunk) throw new Error(`Truncated payload while reading ${filePath}`);
         const content = chunk.subarray(0, Math.min(remainingContent, chunk.length));
         if (content.length > 0) await handle.write(content);

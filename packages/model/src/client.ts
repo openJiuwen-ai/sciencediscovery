@@ -129,6 +129,8 @@ export interface ModelWireDiagnostics {
   model: string;
   attempts: number;
   retries: number;
+  /** Actual allowlisted wire controls per dispatch, after compatibility stripping. */
+  wireRequests?: Array<{ parameters: Record<string, string | number | boolean>; removedFields: string[] }>;
   httpStatus?: number;
   /** Provider request ID from the response headers when it is present and safe. */
   upstreamRequestId?: string;
@@ -238,13 +240,19 @@ export function classifyModelWireError(error: unknown): ModelWireErrorClass {
   }
   const code = details.map(detail => detail.code ?? "").join(" ");
   if (/TIMEOUT|TIMEDOUT/i.test(code)) return "timeout";
-  if (/(?:^|\s)UND_ERR_/.test(code) || /(?:^|\s)(?:ECONN|EHOST|ENET|EAI_|EPIPE)/.test(code)) return "network";
+  // Mid-stream HTTP/2 resets from Node/undici (Release CI research-33/34:
+  // `Stream closed with error code NGHTTP2_INTERNAL_ERROR` / `ERR_HTTP2_*`)
+  // are the same class as UND_ERR_SOCKET / ECONNRESET: retryable transport.
+  if (/(?:^|\s)UND_ERR_/.test(code)
+    || /(?:^|\s)ERR_HTTP2_/.test(code)
+    || /(?:^|\s)NGHTTP2_/.test(code)
+    || /(?:^|\s)(?:ECONN|EHOST|ENET|EAI_|EPIPE)/.test(code)) return "network";
   const name = details.map(detail => detail.name ?? "").join(" ");
   const message = details.map(detail => detail.message).join(" ");
   if (name === "AbortError" || name === "TimeoutError" || /\baborted\b/i.test(message)) return "aborted";
   if (/timed? ?out/i.test(message)) return "timeout";
   if (/malformed|unparseable|JSON/i.test(message)) return "parse";
-  if (/model endpoint is unavailable|fetch failed|socket|connection|terminated/i.test(message)) return "network";
+  if (/model endpoint is unavailable|fetch failed|socket|connection|terminated|NGHTTP2_|ERR_HTTP2_|Stream closed with error code/i.test(message)) return "network";
   if (/model stream|model returned|chat completion|completion omitted|changed an already streamed/i.test(message)) return "invalid_response";
   return "unknown";
 }
@@ -286,10 +294,16 @@ export interface ModelClientPolicy {
   fetchImpl?: typeof fetch;
   /** Auxiliary completions may normalize a provider JSON response to a stream request. */
   acceptJsonResponse?: boolean;
+  /** The caller's token budget depends on the explicit thinking control reaching the provider. */
+  preserveThinkingControl?: boolean;
   maxRetries: number;
   maxTokens: number;
   requestTimeoutMs: number;
+  /** Grace period (ms) after a terminal completion record before treating a silent SSE tail as ended; 0 disables it. */
+  postCompletionIdleTimeoutMs?: number;
   maxResponseBytes?: number;
+  /** Optional wire limit for text/event-stream framing. JSON keeps maxResponseBytes. */
+  maxEventStreamBytes?: number;
   temperature?: number;
   topP?: number;
   thinking?: { type: string };
@@ -332,7 +346,7 @@ export function isModelInputTooLargeError(error: unknown): boolean {
   return CONTEXT_OVERFLOW_MARKERS.some((marker) => message.includes(marker));
 }
 
-export const DEFAULT_MODEL_MAX_TOKENS = 16_384;
+export const DEFAULT_MODEL_MAX_TOKENS = 65_536;
 
 export function resolveModelClientPolicy(env: NodeJS.ProcessEnv = process.env): ModelClientPolicy {
   // Mirrors the reserved minimal LLM config surface: request timeout and retry
@@ -401,7 +415,7 @@ export function modelEndpointIdentity(endpoint: ModelEndpoint): string {
   try { return new URL(endpoint.baseUrl).origin; } catch { return "invalid"; }
 }
 
-const UPSTREAM_REQUEST_ID_HEADERS = ["x-request-id", "request-id", "openai-request-id", "x-oneapi-request-id", "x-amzn-requestid"] as const;
+const UPSTREAM_REQUEST_ID_HEADERS = ["x-request-id", "request-id", "openai-request-id", "x-oneapi-request-id", "x-amzn-requestid", "cf-ray"] as const;
 
 function upstreamRequestIdOf(headers: Record<string, string | string[] | undefined>): string | undefined {
   for (const key of UPSTREAM_REQUEST_ID_HEADERS) {
@@ -428,6 +442,8 @@ class ModelWireRecorder {
   private firstRecordMs?: number;
   private attempts = 0;
   private readonly retryErrors: ModelWireErrorClass[] = [];
+  private readonly wireRequests: NonNullable<ModelWireDiagnostics["wireRequests"]> = [];
+  private readonly removedFields = new Set<string>();
   private httpStatus?: number;
   private upstreamRequestId?: string;
   private bytes = 0;
@@ -449,7 +465,34 @@ class ModelWireRecorder {
     this.model = endpoint.model.slice(0, 200);
   }
 
-  dispatch(): void {
+  removed(fields: Iterable<string>): void {
+    for (const field of fields) this.removedFields.add(field);
+  }
+
+  dispatch(body: string): void {
+    // Never retain arbitrary payload values: provider compatibility errors can
+    // echo prompts or credentials, and these diagnostics are persisted in CI.
+    const wire = JSON.parse(body);
+    const parameters: Record<string, string | number | boolean> = {};
+    for (const [key, value] of Object.entries({
+      max_tokens: wire.max_tokens,
+      max_output_tokens: wire.max_output_tokens,
+      "thinking.budget_tokens": wire.thinking?.budget_tokens,
+    })) {
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) parameters[key] = value;
+    }
+    for (const [key, value] of Object.entries({
+      "thinking.type": wire.thinking?.type,
+      reasoning_effort: wire.reasoning_effort,
+      "reasoning.effort": wire.reasoning?.effort,
+      "output_config.effort": wire.output_config?.effort,
+    })) {
+      if (typeof value === "string" && ["enabled", "disabled", "adaptive", "none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(value)) parameters[key] = value;
+    }
+    if (typeof wire.chat_template_kwargs?.enable_thinking === "boolean") {
+      parameters["chat_template_kwargs.enable_thinking"] = wire.chat_template_kwargs.enable_thinking;
+    }
+    this.wireRequests.push({ parameters, removedFields: [...this.removedFields] });
     this.attempts += 1;
     this.dispatchedMs = Date.now();
   }
@@ -512,6 +555,7 @@ class ModelWireRecorder {
       model: this.model,
       attempts: Math.max(1, this.attempts),
       retries: this.retryErrors.length,
+      wireRequests: this.wireRequests,
       ...(this.httpStatus === undefined ? {} : { httpStatus: this.httpStatus }),
       ...(this.upstreamRequestId === undefined ? {} : { upstreamRequestId: this.upstreamRequestId }),
       startedAt: iso(this.startedMs),
@@ -542,6 +586,52 @@ class ModelWireRecorder {
   }
 }
 
+const DEFAULT_POST_COMPLETION_IDLE_TIMEOUT_MS = 5_000;
+
+interface SseRecoveryState {
+  observed: boolean;
+  reason: string | undefined;
+  truncated: boolean;
+  parseErrors: number;
+}
+
+interface SseGraceOptions {
+  callerSignal: AbortSignal;
+  timeoutMs: number;
+  onTimeout: () => void;
+}
+
+function linkAbortSignal(signal: AbortSignal): { controller: AbortController; cleanup: () => void } {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(signal.reason);
+  if (signal.aborted) {
+    onAbort();
+  } else {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    controller,
+    cleanup: () => signal.removeEventListener("abort", onAbort),
+  };
+}
+
+function resolvePostCompletionIdleTimeoutMs(policy: ModelClientPolicy): number {
+  const configured = policy.postCompletionIdleTimeoutMs;
+  if (configured !== undefined) {
+    return Number.isFinite(configured) && configured >= 0 ? configured : DEFAULT_POST_COMPLETION_IDLE_TIMEOUT_MS;
+  }
+  return Number.isFinite(policy.requestTimeoutMs) && policy.requestTimeoutMs > 0
+    ? Math.min(DEFAULT_POST_COMPLETION_IDLE_TIMEOUT_MS, policy.requestTimeoutMs)
+    : DEFAULT_POST_COMPLETION_IDLE_TIMEOUT_MS;
+}
+
+function canStartPostCompletionGrace(state: SseRecoveryState): boolean {
+  return state.observed
+    && !state.truncated
+    && state.parseErrors === 0
+    && ["stop", "tool_calls", "function_call"].includes(state.reason ?? "");
+}
+
 async function* sseData(body: AsyncIterable<Uint8Array>, recorder: ModelWireRecorder, onProgress?: () => void): AsyncGenerator<string> {
   const decoder = new TextDecoder();
   let buffer = "";
@@ -555,36 +645,94 @@ async function* sseData(body: AsyncIterable<Uint8Array>, recorder: ModelWireReco
       buffer = buffer.slice(newline + 1);
       if (line.startsWith("data:")) {
         const payload = line.slice(5).trim();
-        if (payload && payload !== "[DONE]") { recorder.record(); yield payload; }
+        if (payload === "[DONE]") return;
+        if (payload) { recorder.record(); yield payload; }
       }
       newline = buffer.indexOf("\n");
     }
   }
   const last = buffer.trim();
-  if (last.startsWith("data:") && last.slice(5).trim() !== "[DONE]") { recorder.record(); yield last.slice(5).trim(); }
+  if (last.startsWith("data:")) {
+    const payload = last.slice(5).trim();
+    if (payload && payload !== "[DONE]") { recorder.record(); yield payload; }
+  }
 }
 
 /**
- * #1238: a gateway can reset the connection after the provider declared the turn
- * complete and before it writes `[DONE]`. The reader cannot know that on its own,
- * so each protocol hands over its live completion state: once a terminal record
- * was seen the turn is returned as parsed, and before that the transport error
- * still reaches the caller.
+ * #1238: a gateway can reset or stall the connection after the provider declared
+ * the turn complete and before it writes `[DONE]` or closes the socket. The
+ * reader cannot know that on its own, so each protocol hands over its live
+ * completion state: once a terminal record was seen, either a post-completion
+ * transport error or a silent tail beyond the grace timeout returns the parsed
+ * turn, while failures before completion still propagate.
  */
 async function* sseDataWithRecovery(
   body: AsyncIterable<Uint8Array>,
   recorder: ModelWireRecorder,
   onProgress: (() => void) | undefined,
-  completion: () => { observed: boolean; reason: string | undefined; truncated: boolean; parseErrors: number },
+  completion: () => SseRecoveryState,
   onRecovered: () => void,
+  grace?: SseGraceOptions,
 ): AsyncGenerator<string> {
+  const iterator = sseData(body, recorder, onProgress)[Symbol.asyncIterator]();
+  let timedOutAfterCompletion = false;
+  let finished = false;
   try {
-    yield* sseData(body, recorder, onProgress);
+    for (;;) {
+      const state = completion();
+      const timeoutMs = grace && grace.timeoutMs > 0 && canStartPostCompletionGrace(state)
+        ? grace.timeoutMs
+        : 0;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const pendingNext = iterator.next();
+      let stepPromise = pendingNext;
+      if (timeoutMs > 0) {
+        pendingNext.catch(() => {});
+        const timeoutPromise = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            if (grace?.callerSignal.aborted) {
+              reject(new Error("aborted"));
+              return;
+            }
+            timedOutAfterCompletion = true;
+            grace?.onTimeout();
+            reject(new Error("Model stream timed out after completion"));
+          }, timeoutMs);
+        });
+        stepPromise = Promise.race([pendingNext, timeoutPromise]);
+      }
+      let step: IteratorResult<string>;
+      try {
+        step = await stepPromise;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+      if (step.done) {
+        finished = true;
+        return;
+      }
+      yield step.value;
+    }
   } catch (error) {
     const state = completion();
-    if (!canRecoverAfterCompletion(error, state.reason, state.observed, state.truncated, state.parseErrors)) throw error;
+    const effectiveError = timedOutAfterCompletion && !grace?.callerSignal.aborted
+      ? new Error("Model stream timed out after completion")
+      : error;
+    if (!canRecoverAfterCompletion(effectiveError, state.reason, state.observed, state.truncated, state.parseErrors)) {
+      throw error;
+    }
     onRecovered();
     recorder.markRecoveredAfterCompletion();
+  } finally {
+    if (!finished) {
+      if (timedOutAfterCompletion) {
+        // The grace timer already aborted the underlying transport; do not
+        // hang teardown if a custom async iterable ignores the abort signal.
+        void Promise.resolve(iterator.return(undefined)).catch(() => {});
+      } else {
+        await iterator.return(undefined);
+      }
+    }
   }
 }
 
@@ -609,7 +757,7 @@ async function requestWithRetry(options: RequestOptions, recorder: ModelWireReco
     let retryAfterMs: number | undefined;
     let contentType: string | undefined;
     try {
-      recorder.dispatch();
+      recorder.dispatch(options.body);
       const init = {
         method: "POST",
         headers: options.headers,
@@ -657,7 +805,9 @@ async function requestWithRetry(options: RequestOptions, recorder: ModelWireReco
       throw new Error(`Model endpoint is unavailable: ${lastError.message}`);
     }
     if (statusCode >= 200 && statusCode < 300) {
-      const body = boundedModelBody(responseBody, dispatcher, options.policy.maxResponseBytes);
+      const isEventStream = /^text\/event-stream(?:\s*;|$)/i.test(contentType);
+      const cap = isEventStream ? options.policy.maxEventStreamBytes ?? options.policy.maxResponseBytes : options.policy.maxResponseBytes;
+      const body = boundedModelBody(responseBody, dispatcher, cap);
       if (options.policy.acceptJsonResponse && /^application\/(?:[\w.-]+\+)?json(?:\s*;|$)/i.test(contentType ?? "")) {
         const chunks: Uint8Array[] = [];
         for await (const chunk of body) {
@@ -702,12 +852,18 @@ async function requestWithRetry(options: RequestOptions, recorder: ModelWireReco
   throw lastError ?? new Error("Model request failed");
 }
 
+export class ModelResponseSizeError extends Error {
+  constructor(limit: number) {
+    super(`Model response exceeds the byte limit (${limit} bytes)`);
+  }
+}
+
 async function* boundedModelBody(body: AsyncIterable<Uint8Array>, dispatcher?: Dispatcher, cap = 16 * 1024 * 1024) {
   let bytes = 0;
   try {
     for await (const chunk of body) {
       bytes += chunk.byteLength;
-      if (bytes > cap) throw new Error("Model response exceeds the byte limit");
+      if (bytes > cap) throw new ModelResponseSizeError(cap);
       yield chunk;
     }
   } finally {
@@ -1072,9 +1228,10 @@ function rejectedFieldsFallback(request: ThinkingControlRequest, status: number 
   return { fallback, fields };
 }
 
-function withoutKnownRejectedFields(endpoint: ModelEndpoint, request: ThinkingControlRequest): ThinkingControlRequest {
-  const fields = rejectedFieldsByEndpoint.get(rejectedFieldEndpointKey(endpoint));
-  return (fields?.size ? withoutFields(request, [...fields]) : undefined) ?? request;
+function withoutKnownRejectedFields(endpoint: ModelEndpoint, request: ThinkingControlRequest, preserveThinkingControl: boolean): ThinkingControlRequest {
+  const known = rejectedFieldsByEndpoint.get(rejectedFieldEndpointKey(endpoint));
+  const fields = [...(known ?? [])].filter(field => !preserveThinkingControl || !thinkingControlFields.includes(field));
+  return (fields.length ? withoutFields(request, fields) : undefined) ?? request;
 }
 
 function rememberRejectedFields(endpoint: ModelEndpoint, fields: Iterable<string>): void {
@@ -1142,11 +1299,12 @@ function canRecoverAfterCompletion(
   truncated: boolean,
   parseErrors: number,
 ): boolean {
-  return completionObserved
-    && !truncated
-    && parseErrors === 0
-    && ["stop", "tool_calls", "function_call"].includes(completionReason ?? "")
-    && ["network", "timeout"].includes(classifyModelWireError(error));
+  return canStartPostCompletionGrace({
+    observed: completionObserved,
+    reason: completionReason,
+    truncated,
+    parseErrors,
+  }) && ["network", "timeout"].includes(classifyModelWireError(error));
 }
 
 async function streamOpenAiTurn(
@@ -1158,9 +1316,15 @@ async function streamOpenAiTurn(
   signal: AbortSignal,
   callbacks: ModelStreamCallbacks,
   recorder: ModelWireRecorder,
+  grace?: SseGraceOptions,
 ): Promise<ModelTurn> {
   const variant = endpointVariant(endpoint);
-  let request = withoutKnownRejectedFields(endpoint, createModelRequest(endpoint, systemPrompt, history, tools, policy, true));
+  const preserveThinkingControl = policy.preserveThinkingControl === true;
+  const original = createModelRequest(endpoint, systemPrompt, history, tools, policy, true);
+  let request = withoutKnownRejectedFields(endpoint, original, preserveThinkingControl);
+  const originalFields = JSON.parse(original.body);
+  const effectiveFields = JSON.parse(request.body);
+  recorder.removed(strippableFields.filter(field => field in originalFields && !(field in effectiveFields)));
   // A provider may report unknown fields one 400 at a time, so each 400 strips
   // only the fields it names and the request is reissued. The memory is written
   // once such a request actually succeeds: a fallback that itself fails (429,
@@ -1175,8 +1339,9 @@ async function streamOpenAiTurn(
     } catch (error) {
       lastError = error;
       const retry = retryWithoutRejectedFields(request, error);
-      if (!retry) throw error;
+      if (!retry || (preserveThinkingControl && [...retry.fields].some(field => thinkingControlFields.includes(field)))) throw error;
       for (const field of retry.fields) rejectedHere.add(field);
+      recorder.removed(retry.fields);
       recorder.retry("provider_http");
       request = retry.fallback;
     }
@@ -1199,91 +1364,90 @@ async function streamOpenAiTurn(
   const buffersInlineThinking = variant === "minimax" || variant === "ollama";
 
   const streamDiagnostics = { protocol: "openai-chat-completions" as const, unparseableSsePayloads: 0, toolCallDeltasWithoutIndex: 0 };
-  try {
-    for await (const payload of sseData(body, recorder, callbacks.onProgress)) {
-      let chunk: Record<string, unknown>;
-      try {
-        chunk = JSON.parse(payload) as Record<string, unknown>;
-      } catch {
-        streamDiagnostics.unparseableSsePayloads += 1;
-        recorder.parseError();
-        continue;
-      }
-      if (chunk.error) throw new Error(`Chat API error: ${streamErrorDetail(chunk.error, endpoint)}`);
-      const chunkUsage = normalizeUsage(chunk.usage, "openai-chat-completions");
-      if (chunkUsage) usage = chunkUsage;
-      const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
-      if (choices.length && isRecord(choices[0]) && typeof choices[0].finish_reason === "string") {
-        completionObserved = true;
-        completionReason = choices[0].finish_reason;
-        recorder.finishReason(completionReason);
-      }
-      // Read before the `delta` guard below: the chunk that carries
-      // `finish_reason` is the closing one, and it has no delta.
-      if (choices.length && isRecord(choices[0]) && choices[0].finish_reason === "length") {
-        truncated = true;
-        recorder.markTruncated();
-      }
-      const delta = choices.length && isRecord(choices[0]) && isRecord(choices[0].delta)
-        ? choices[0].delta
-        : undefined;
-      if (!delta) continue;
+  for await (const payload of sseDataWithRecovery(body, recorder, callbacks.onProgress, () => ({
+    observed: completionObserved,
+    reason: completionReason,
+    truncated,
+    parseErrors: streamDiagnostics.unparseableSsePayloads,
+  }), () => { recoveredAfterCompletion = true; }, grace)) {
+    let chunk: Record<string, unknown>;
+    try {
+      chunk = JSON.parse(payload) as Record<string, unknown>;
+    } catch {
+      streamDiagnostics.unparseableSsePayloads += 1;
+      recorder.parseError();
+      continue;
+    }
+    if (chunk.error) throw new Error(`Chat API error: ${streamErrorDetail(chunk.error, endpoint)}`);
+    const chunkUsage = normalizeUsage(chunk.usage, "openai-chat-completions");
+    if (chunkUsage) usage = chunkUsage;
+    const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+    if (choices.length && isRecord(choices[0]) && typeof choices[0].finish_reason === "string") {
+      completionObserved = true;
+      completionReason = choices[0].finish_reason;
+      recorder.finishReason(completionReason);
+    }
+    // Read before the `delta` guard below: the chunk that carries
+    // `finish_reason` is the closing one, and it has no delta.
+    if (choices.length && isRecord(choices[0]) && choices[0].finish_reason === "length") {
+      truncated = true;
+      recorder.markTruncated();
+    }
+    const delta = choices.length && isRecord(choices[0]) && isRecord(choices[0].delta)
+      ? choices[0].delta
+      : undefined;
+    if (!delta) continue;
 
-      if ((variant === "deepseek" || variant === "kimi-k3") && typeof delta.reasoning_content === "string") {
-        deepseekReasoning += delta.reasoning_content;
-        callbacks.onThinkingDelta?.(delta.reasoning_content);
-      } else if (variant === "qwen" && delta.reasoning !== undefined) {
-        if (typeof delta.reasoning === "string") {
-          qwenReasoning = `${typeof qwenReasoning === "string" ? qwenReasoning : ""}${delta.reasoning}`;
-        } else {
-          qwenReasoning = structuredClone(delta.reasoning);
-        }
-        const thought = reasoningText(delta.reasoning);
-        if (thought) callbacks.onThinkingDelta?.(thought);
-      } else if (variant === "minimax" && Array.isArray(delta.reasoning_details)) {
-        minimaxReasoning.push(...structuredClone(delta.reasoning_details));
-        const thought = reasoningText(delta.reasoning_details);
-        if (thought) callbacks.onThinkingDelta?.(thought);
-      } else if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
-        // A gateway that serves a reasoning model under the plain `openai`
-        // dialect still streams the thought in `reasoning_content` — Volcengine
-        // Ark, SiliconFlow and vLLM all do. Dropping it left the user watching an
-        // idle screen for the whole reasoning phase while the text was on the
-        // wire. Only display: the variants whose contract requires the thought to
-        // come back in the next request echo it in `assistantMessage` below, and
-        // an endpoint that never asked for it must not receive an unknown field.
-        callbacks.onThinkingDelta?.(delta.reasoning_content);
+    if ((variant === "deepseek" || variant === "kimi-k3") && typeof delta.reasoning_content === "string") {
+      deepseekReasoning += delta.reasoning_content;
+      callbacks.onThinkingDelta?.(delta.reasoning_content);
+    } else if (variant === "qwen" && delta.reasoning !== undefined) {
+      if (typeof delta.reasoning === "string") {
+        qwenReasoning = `${typeof qwenReasoning === "string" ? qwenReasoning : ""}${delta.reasoning}`;
+      } else {
+        qwenReasoning = structuredClone(delta.reasoning);
       }
+      const thought = reasoningText(delta.reasoning);
+      if (thought) callbacks.onThinkingDelta?.(thought);
+    } else if (variant === "minimax" && Array.isArray(delta.reasoning_details)) {
+      minimaxReasoning.push(...structuredClone(delta.reasoning_details));
+      const thought = reasoningText(delta.reasoning_details);
+      if (thought) callbacks.onThinkingDelta?.(thought);
+    } else if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
+      // A gateway that serves a reasoning model under the plain `openai`
+      // dialect still streams the thought in `reasoning_content` — Volcengine
+      // Ark, SiliconFlow and vLLM all do. Dropping it left the user watching an
+      // idle screen for the whole reasoning phase while the text was on the
+      // wire. Only display: the variants whose contract requires the thought to
+      // come back in the next request echo it in `assistantMessage` below, and
+      // an endpoint that never asked for it must not receive an unknown field.
+      callbacks.onThinkingDelta?.(delta.reasoning_content);
+    }
 
-      if (typeof delta.content === "string" && delta.content) {
-        text += delta.content;
-        if (!buffersInlineThinking) callbacks.onTextDelta?.(delta.content);
-      }
-      if (Array.isArray(delta.tool_calls)) {
-        for (const raw of delta.tool_calls) {
-          if (!isRecord(raw)) continue;
-          if (typeof raw.index !== "number") streamDiagnostics.toolCallDeltasWithoutIndex += 1;
-          const index = typeof raw.index === "number" ? raw.index : fragments.size;
-          const existing = fragments.get(index) ?? { function: { arguments: "", name: "" } };
-          for (const [key, value] of Object.entries(raw)) {
-            if (key === "index" || key === "function") continue;
-            if (value !== undefined && value !== null) existing[key] = value;
-          }
-          if (isRecord(raw.function)) {
-            const fn = existing.function ?? { arguments: "", name: "" };
-            if (typeof raw.function.name === "string" && raw.function.name) fn.name = raw.function.name;
-            if (typeof raw.function.arguments === "string") fn.arguments = (fn.arguments ?? "") + raw.function.arguments;
-            existing.function = fn;
-          }
-          fragments.set(index, existing);
-          emitTool(index, existing.id, existing.function?.name, existing.function?.arguments ?? "");
+    if (typeof delta.content === "string" && delta.content) {
+      text += delta.content;
+      if (!buffersInlineThinking) callbacks.onTextDelta?.(delta.content);
+    }
+    if (Array.isArray(delta.tool_calls)) {
+      for (const raw of delta.tool_calls) {
+        if (!isRecord(raw)) continue;
+        if (typeof raw.index !== "number") streamDiagnostics.toolCallDeltasWithoutIndex += 1;
+        const index = typeof raw.index === "number" ? raw.index : fragments.size;
+        const existing = fragments.get(index) ?? { function: { arguments: "", name: "" } };
+        for (const [key, value] of Object.entries(raw)) {
+          if (key === "index" || key === "function") continue;
+          if (value !== undefined && value !== null) existing[key] = value;
         }
+        if (isRecord(raw.function)) {
+          const fn = existing.function ?? { arguments: "", name: "" };
+          if (typeof raw.function.name === "string" && raw.function.name) fn.name = raw.function.name;
+          if (typeof raw.function.arguments === "string") fn.arguments = (fn.arguments ?? "") + raw.function.arguments;
+          existing.function = fn;
+        }
+        fragments.set(index, existing);
+        emitTool(index, existing.id, existing.function?.name, existing.function?.arguments ?? "");
       }
     }
-  } catch (error) {
-    if (!canRecoverAfterCompletion(error, completionReason, completionObserved, truncated, streamDiagnostics.unparseableSsePayloads)) throw error;
-    recoveredAfterCompletion = true;
-    recorder.markRecoveredAfterCompletion();
   }
 
   if (buffersInlineThinking) {
@@ -1389,6 +1553,7 @@ async function streamResponsesTurn(
   signal: AbortSignal,
   callbacks: ModelStreamCallbacks,
   recorder: ModelWireRecorder,
+  grace?: SseGraceOptions,
 ): Promise<ModelTurn> {
   const { body } = await requestWithRetry({
     ...createModelRequest(endpoint, systemPrompt, history, tools, policy, true),
@@ -1410,7 +1575,7 @@ async function streamResponsesTurn(
     reason: truncated ? "length" : "stop",
     truncated,
     parseErrors: streamDiagnostics.unparseableSsePayloads,
-  }), () => { recoveredAfterCompletion = true; })) {
+  }), () => { recoveredAfterCompletion = true; }, grace)) {
     let event: Record<string, unknown>;
     try {
       event = JSON.parse(payload) as Record<string, unknown>;
@@ -1579,6 +1744,7 @@ async function streamAnthropicTurn(
   signal: AbortSignal,
   callbacks: ModelStreamCallbacks,
   recorder: ModelWireRecorder,
+  grace?: SseGraceOptions,
 ): Promise<ModelTurn> {
   const { body } = await requestWithRetry({
     ...createModelRequest(endpoint, systemPrompt, history, tools, policy, true),
@@ -1603,7 +1769,7 @@ async function streamAnthropicTurn(
     reason: completionReason,
     truncated,
     parseErrors: streamDiagnostics.unparseableSsePayloads,
-  }), () => { recoveredAfterCompletion = true; })) {
+  }), () => { recoveredAfterCompletion = true; }, grace)) {
     let event: Record<string, unknown>;
     try {
       event = JSON.parse(payload) as Record<string, unknown>;
@@ -1807,22 +1973,30 @@ export async function streamModelTurn(
     return diagnostics;
   };
   let turn: ModelTurn;
+  const { controller, cleanup } = linkAbortSignal(signal);
+  const grace: SseGraceOptions = {
+    callerSignal: signal,
+    timeoutMs: resolvePostCompletionIdleTimeoutMs(policy),
+    onTimeout: () => controller.abort(),
+  };
   try {
     switch (protocol) {
       case "anthropic-messages":
-        turn = await streamAnthropicTurn(endpoint, systemPrompt, history, tools, policy, signal, observed, recorder);
+        turn = await streamAnthropicTurn(endpoint, systemPrompt, history, tools, policy, controller.signal, observed, recorder, grace);
         break;
       case "openai-responses":
-        turn = await streamResponsesTurn(endpoint, systemPrompt, history, tools, policy, signal, observed, recorder);
+        turn = await streamResponsesTurn(endpoint, systemPrompt, history, tools, policy, controller.signal, observed, recorder, grace);
         break;
       default:
-        turn = await streamOpenAiTurn(endpoint, systemPrompt, history, tools, policy, signal, observed, recorder);
+        turn = await streamOpenAiTurn(endpoint, systemPrompt, history, tools, policy, controller.signal, observed, recorder, grace);
         break;
     }
   } catch (error) {
     const diagnostics = emit(error instanceof ModelJsonResponse ? undefined : classifyModelWireError(error));
     if (typeof error === "object" && error !== null) wireDiagnosticsByError.set(error, diagnostics);
     throw error;
+  } finally {
+    cleanup();
   }
   // The transport's own success path is not always a served request: a caller
   // that rejects an empty terminal turn reports the classification on this one

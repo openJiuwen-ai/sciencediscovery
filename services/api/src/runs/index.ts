@@ -13,26 +13,37 @@ import { settingsConfirmationInstruction } from "../configuration/settings-confi
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { capabilityObservationEvent } from "../agent-run/capability-observations.js";
+
 import { setTimeout as runtimeDelay } from "node:timers/promises";
 import { ApiStatusError } from "../http/api-status-error.js";
 export { ApiStatusError };
 import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js";
 import { createNativeAgent } from "../native-agent/index.js";
+import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
+import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry, type SteerRefusal } from "./steer.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
-import { createSessionTitleTool, sessionTitleInstructions } from "./session-title-tool.js";
+import { createSessionTitleTool } from "./session-title-tool.js";
+import { autoAuthorizedEvent } from "./auto-authorized-event.js";
+import { assertReportCitationContract, unverifiedReportCitations } from "./report-citations.js";
+import { ReportReferenceBuffer } from "./report-references.js";
+import { WebPageEvidenceGate } from "./webpage-evidence.js";
+import { createRunEventPublisher } from "./run-event-publisher.js";
 import { materializeArtifact } from "../artifacts/materialize.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady, getConfigurationInteraction, listConfigurationInteractions } from "../configuration/interaction-wait.js";
 import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.js";
 import { nativeToolFingerprint, verifyNativeConfigurationToolAssembly } from "../configuration/native-activation.js";
 import { nativeApprovedRunConnectorIds, nativeConfigurationChoiceRecord, nativeRunOverlay, recordNativeChoiceCheckpoint, recordNativeRunChoiceContext } from "../configuration/native-choices.js";
 import { configurationFramework } from "../configuration/framework.js";
-import { activateJiuwenConnector } from "../configuration/jiuwen-activation.js";
+import { activateLiveConnector } from "../configuration/live-connector-activation.js";
 import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration/connector-directory.js";
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
-import { isEvidenceSessionReadOnly, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { effectivePermissionWaitMs, isEvidenceSessionReadOnly, isProvisionalSessionTitle, PermissionWaitExpiredError, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import type { ExternalPermissionWait } from "@sciencediscovery/schema";
+import { specialistToolAllowlist } from "../specialist-runtime/config.js";
 import { pluginEnabled } from "@sciencediscovery/plugin-sdk";
 import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import { versioningAuthorities } from "../agent-run/versioning-authorities.js";
@@ -50,6 +61,7 @@ import {
   DEFAULT_MAX_CONCURRENT_SUBAGENTS,
   DEFAULT_MAX_TOTAL_SUBAGENTS,
   subagentFinalText,
+  type CreditBackedWorkspaceOptions,
   type WorkspaceAgentOptions,
   WORKSPACE_SYSTEM_PROMPT_VERSION,
 } from "@sciencediscovery/workspace";
@@ -67,10 +79,12 @@ import type {
   ArtifactCandidate,
   AnalyzePaperVisionRequest,
   ApprovalMode,
+  ArtifactVersionMirror,
   CancelRunResult,
   ChatMessage,
   ComposerReference,
   DeclareChipEntry,
+  DeclareError,
   MemoryGraphEdgeType,
   MemoryGraphNodeLabel,
   MemoryGraphTraceResult,
@@ -103,10 +117,12 @@ import type {
   RuntimeSessionRun,
   RuntimeSettingsOverrides,
   RuntimeStatus,
+  ClientTurnOrigin,
   CreateSkillEvolutionRunRequest,
   SendMessageRequest,
   Session,
   SessionRun,
+  SessionRunEndedOn,
   SessionRunEvent,
   SessionRunStatus,
   SessionListState,
@@ -168,7 +184,7 @@ import { ideaTreeLeadInstructions, ideaTreeRoleInstructions } from "../idea-tree
 import { createIdeaTreeArtifactResolver } from "../idea-tree/artifact-resolver.js";
 import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 
-import { SessionStore, SessionStoreHttpError } from "../store.js";
+import { isAwaitingQueueSlot, isDeliveredRun, isSchedulableRun, SessionStore, SessionStoreHttpError } from "../store.js";
 import { RunnerClient } from "@sciencediscovery/executor";
 import { classifyRunFailure, runFailureMessage } from "../run-failure.js";
 import { runnerNpuBrokerEnabled } from "./runner-health.js";
@@ -181,6 +197,7 @@ import {
 } from "../artifact-dashboard.js";
 import { inferDomain, MemoryGraphClient, MemoryGraphSink, mgLog } from "@sciencediscovery/memory";
 import { runLog } from "../logging.js";
+import { sdPerfApi, sdPerfApiMark } from "../agent-run/sd-perf.js";
 import { createPromptManifest } from "../prompt-manifest.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { createBuiltinMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
@@ -198,13 +215,23 @@ import {
   type RuntimeSkillSnapshot,
 } from "@sciencediscovery/specialist";
 import { MAX_PAPER_PDF_BYTES, PaperService } from "../papers.js";
-import { closedModelContext } from "./model-context.js";
+import { closedInterruptedContext, closedModelContext } from "./model-context.js";
+import { collectForegroundExecutionDelivery } from "./subagent-foreground-executions.js";
 import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { effectiveModelTurns } from "@sciencediscovery/runtime-core";
 import { classifySubagentFailure } from "@sciencediscovery/specialist";
 import { jiuwenSwarmConfigFromEnv } from "../agent-run/jiuwenswarm-agent.js";
+import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable, type HyperbotAgentConfig } from "../agent-run/hyperbot-agent.js";
+import { resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
+import { assertPlanningEvidence, deliveredReferences, evidenceConflict, researchProgress } from "../agent-run/research-progress.js";
+import { assertDeliveryCheck, implementationFiles, prepareAnalysisDelivery, researchRoleContext, sealAnalysisBundle } from "../agent-run/analysis-delivery.js";
+import { createAnalysisDispatcher, createDispatchFailureGuard } from "../agent-run/analysis-dispatch.js";
+import { selectedWorkflowContract, workflowCompletionFeedback, workflowRunIds } from "../agent-run/workflow-contract.js";
+import { finalizeStructuredResult } from "../agent-run/structured-finalization.js";
+import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs } from "../agent-run/analysis-preflight.js";
+import { availableWorkflowProfiles, createWorkflowActivation, type WorkflowProfiles } from "../agent-run/workflow-profiles.js";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { EvolveRunProposal } from "@sciencediscovery/schema";
 import { startProposedRun, summariseRun } from "../evolution/proposal.js";
@@ -241,7 +268,9 @@ import {
   formatSubagentExecutionPrompt,
   isSubagentPrivateWorkspacePath,
   prepareSubagentHandoff,
-  validateSubagentStructuredResult,
+  createSubagentFilesTool,
+  assertSubagentRequiredInputs,
+  assertSubagentDispatchContract,
 } from "../subagents/index.js";
 import {
   messagePromptContent,
@@ -334,6 +363,16 @@ function completedToolEvidence(text: string): Pick<ToolTrace, "preview" | "paper
   return { preview, ...(paperCount !== undefined ? { paperCount } : {}) };
 }
 
+/** Whether a finished tool call is a failed step in the transcript. A Shell
+ * command that ran and exited non-zero reaches the model as a result, not a
+ * tool error (#2058), so `isError` alone would record it as completed. The
+ * transcript is the record of what the run did: the step failed, and
+ * `details.outcome` says it was the command rather than the execution. */
+function toolStepFailed(event: ToolExecutionEndRunEvent): boolean {
+  if (event.isError) return true;
+  return (event.result.details as { outcome?: unknown } | undefined)?.outcome === "command-failed";
+}
+
 export function buildCompletedToolTrace(event: ToolExecutionEndRunEvent, text = aggregateToolText(event.result)): ToolTrace {
   return {
     id: event.toolCallId,
@@ -342,7 +381,7 @@ export function buildCompletedToolTrace(event: ToolExecutionEndRunEvent, text = 
     ...(text !== undefined
       ? { outputChars: text.length, outputStream: toolOutputStreamId(event.toolCallId), ...completedToolEvidence(text) }
       : {}),
-    status: event.isError ? "failed" : "completed",
+    status: toolStepFailed(event) ? "failed" : "completed",
   };
 }
 
@@ -354,7 +393,7 @@ export function appendToolProgress(previous: string, chunk: string): string {
 
 export function buildSubagentToolStep(event: ToolExecutionEndRunEvent, runningStep?: SubagentStep): SubagentStep {
   return {
-    content: aggregateToolText(event.result) ?? (event.isError ? "Tool failed" : "Tool completed"),
+    content: aggregateToolText(event.result) ?? (toolStepFailed(event) ? "Tool failed" : "Tool completed"),
     ...(runningStep?.progress ? { progress: runningStep.progress } : {}),
     createdAt: runningStep?.createdAt ?? new Date().toISOString(),
     ...clonedDetailsEntry(event.result.details),
@@ -362,13 +401,13 @@ export function buildSubagentToolStep(event: ToolExecutionEndRunEvent, runningSt
     ...(runningStep ? { input: runningStep.input ?? runningStep.content } : {}),
     ...(runningStep?.args ? { args: structuredClone(runningStep.args) } : {}),
     kind: "tool",
-    status: event.isError ? "failed" : "completed",
+    status: toolStepFailed(event) ? "failed" : "completed",
     toolCallId: event.toolCallId,
     toolName: event.toolName,
   };
 }
 import { generateRefinedSessionTitle } from "../session-naming.js";
-import { notificationPrompt, runtimeNotice } from "../notification-dispatch.js";
+import { executionNoticesForToolResults, notificationPrompt, runtimeNotice } from "../notification-dispatch.js";
 import { reopenSubagentForContinuation, settleSubagentContinuation, SUBAGENT_RESTART_PLACEHOLDER_ERROR } from "../subagent-continuation.js";
 import type { NotificationBatch } from "../agent-notifications.js";
 
@@ -385,6 +424,31 @@ const SUBAGENT_PROGRESS_FLUSH_MS = 250;
  *  the snapshots in between are transient and never reach the run stream. */
 const SUBAGENT_STREAM_EMIT_MS = 250;
 const activeSessions = new Map<string, RuntimeSessionRun>();
+/**
+ * Session → agent → deferred tools whose schema a rejection already disclosed.
+ *
+ * Memory-only on purpose: an entry is a saved round trip, not a permission, so
+ * losing one after a restart costs a repeated rejection and nothing else. It
+ * lives outside the AgentRun because the run that pays for a disclosure and the
+ * run that benefits from it are different ones.
+ */
+const schemaDisclosures = new Map<string, Map<string, Set<string>>>();
+function disclosureLedger(sessionId: string) {
+  return {
+    disclosed: (agentId: string) => schemaDisclosures.get(sessionId)?.get(agentId) ?? new Set<string>(),
+    record: (agentId: string, toolName: string) => {
+      let byAgent = schemaDisclosures.get(sessionId);
+      if (!byAgent) schemaDisclosures.set(sessionId, byAgent = new Map());
+      let names = byAgent.get(agentId);
+      if (!names) byAgent.set(agentId, names = new Set());
+      names.add(toolName);
+    },
+  };
+}
+/** Drop a Session's disclosure memory; a deleted Session must not keep it. */
+export function forgetSessionDisclosures(sessionId: string): void {
+  schemaDisclosures.delete(sessionId);
+}
 const scheduledSessions = new Map<string, symbol>();
 // Live diagnostics survive reconnects while their durable write is unavailable.
 // They never claim that a terminal state has already reached disk.
@@ -392,6 +456,14 @@ const pendingRunInterruptions = new WeakMap<SessionStore, Map<string, SessionRun
 const activeRunAbortControllers = new Map<string, AbortController>();
 const activeSubagentAbortControllers = new Map<string, AbortController>();
 const cancelledRuns = new Set<string>();
+
+/** How often a running answer looks for queued messages the reader pressed ↑
+ *  on. This only bounds how long a press waits to be picked up — the message is
+ *  handed to the model at the next turn boundary, which may be seconds or
+ *  minutes later, and that wait is the feature. The read is one array scan of
+ *  the session's runs, so the interval is cheap enough to be short. */
+const QUEUED_DELIVERY_POLL_MS = 250;
+
 export const DEFAULT_SELF_EVOLUTION_LIBRARY_ID = DEFAULT_WRITABLE_SKILL_LIBRARY_ID;
 export const SKILL_EVOLUTION_PROMPT_MARKER = "[Skill self-evolution M1.6]";
 
@@ -531,6 +603,17 @@ export function firstUserAuthoredMessage(previousMessages: ChatMessage[], curren
     message.role === "user" && (message.kind === undefined || message.kind === "message"));
 }
 
+/** The client's own continuation origin a request may declare, or `undefined`.
+ *
+ *  Only the two evolve endings are accepted. An unknown value must not be able
+ *  to hide a typed message from the transcript — or turn a person's turn into a
+ *  client notice — so anything else is treated as a message a person wrote. */
+export function clientTurnOrigin(body: SendMessageRequest): ClientTurnOrigin | undefined {
+  return body.clientOrigin === "auto_continue" || body.clientOrigin === "auto_resume"
+    ? body.clientOrigin
+    : undefined;
+}
+
 function writeSse(response: ServerResponse, event: RunStreamEvent, sequence?: number): void {
   if (!response.destroyed && !response.writableEnded) {
     if (sequence !== undefined) response.write(`id: ${sequence}\n`);
@@ -615,6 +698,7 @@ export async function emitWorkspaceChanges(options: {
  * explicit version the LLM intended survives rather than falling back to latest).
  * A bare UUID with no suffix returns ``version: undefined``.
  */
+
 export function splitArtifactVersionSuffix(raw: string): { id: string; version: number | undefined } {
   const match = /^(.*)#v(\d+)$/i.exec(raw);
   if (match) {
@@ -623,6 +707,90 @@ export function splitArtifactVersionSuffix(raw: string): { id: string; version: 
     return Number.isFinite(version) ? { id, version } : { id: raw, version: undefined };
   }
   return { id: raw, version: undefined };
+}
+
+export interface ResolvedArtifactCitations {
+  aliases: Record<string, string>;
+  metadata: Record<string, ArtifactVersionMirror>;
+  versions: Record<string, number>;
+}
+
+/**
+ * Resolve every ``cites_artifact_aliases`` entry against the Project catalog.
+ *
+ * Artifact identity is Project-scoped, not Session-scoped: ``list_artifacts``
+ * already lists the whole Project, so a report in a newer Session may cite a
+ * version an earlier Session produced. Alongside the id/version, collect the
+ * version's authoritative catalog record. The memory graph is a mirror that can
+ * lag or miss a version entirely (fire-and-forget failure, a version with no
+ * execution run, a package import, or a local/Neo4j backend switch), and the
+ * sidecar rebuilds the node from this record before it writes the ``supports``
+ * edge.
+ *
+ * A missing catalog entry returns a tool error instead of reaching the
+ * sidecar, so the LLM is told the artifact does not exist rather than that it
+ * is "not mirrored" — and the instruction may safely point at
+ * ``list_artifacts``, which reads the same catalog.
+ */
+export function resolveArtifactCitations(
+  store: Pick<SessionStore, "getProjectArtifact" | "listProjectArtifactVersions">,
+  projectId: string,
+  aliases: Record<string, string>,
+): ResolvedArtifactCitations | { error: DeclareError } {
+  const resolved: ResolvedArtifactCitations = { aliases: {}, metadata: {}, versions: {} };
+  for (const [alias, rawArtifactId] of Object.entries(aliases)) {
+    if (!rawArtifactId) continue;
+    const { id: artifactId, version: suffixVersion } = splitArtifactVersionSuffix(rawArtifactId);
+    const artifact = store.getProjectArtifact(projectId, artifactId);
+    if (!artifact || artifact.deletedAt) {
+      return {
+        error: {
+          status: "error",
+          code: "artifact_version_not_found",
+          message: `artifact ${artifactId} is not in this Project`,
+          instruction: "list_artifacts lists this Project's artifacts; re-call declare_claim with an artifact_id it lists, or remove the [alias] token from the report.",
+        },
+      };
+    }
+    const versions = store.listProjectArtifactVersions(projectId, artifactId);
+    const latest = versions.at(-1);
+    // Prefer an explicit version the model encoded; fall back to the latest
+    // when it passed a bare id or an out-of-range suffix, so the cite pins a
+    // real version node instead of 422'ing on a typo.
+    const version = suffixVersion != null && suffixVersion >= 1 && suffixVersion <= (latest?.version ?? 0)
+      ? suffixVersion
+      : latest?.version;
+    const record = version == null ? undefined : versions.find((candidate) => candidate.version === version);
+    if (!record) {
+      return {
+        error: {
+          status: "error",
+          code: "artifact_version_not_found",
+          message: latest
+            ? `artifact ${artifactId} has no version ${suffixVersion ?? version} in this Project`
+            : `artifact ${artifactId} has no versions in this Project`,
+          instruction: "Use list_artifacts to find the version in the Project catalog, then re-call declare_claim with that version.",
+        },
+      };
+    }
+    resolved.aliases[alias] = artifactId;
+    resolved.versions[alias] = record.version;
+    resolved.metadata[alias] = {
+      artifactId,
+      version: record.version,
+      // The owning Session, not the declaring one: the chip card reads the
+      // version where it lives.
+      sessionId: record.sessionId,
+      projectId: record.projectId,
+      path: record.sourcePath ?? artifact.name,
+      logicalName: artifact.logicalName ?? artifact.name,
+      mediaType: record.mediaType,
+      contentHash: record.content.hash,
+      ...(record.turnId ? { turnId: record.turnId } : {}),
+      ...(record.executionRunIds.at(-1) ? { executionRunId: record.executionRunIds.at(-1) } : {}),
+    };
+  }
+  return resolved;
 }
 
 /**
@@ -680,7 +848,7 @@ export type EvolveRuntimeFactory = (context: EvolveTurnContext) => EvolveToolRun
 export interface EvolveTurnContext {
   thinkingMode?: EffectiveRuntimeSettings["thinkingMode"];
   thinkingEffort?: EffectiveRuntimeSettings["thinkingEffort"];
-  approvalMode?: "always_allow" | "ask_for_dangerous";
+  approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   /** Publishes `evolve_run.created` into the turn's event stream. */
   emit: RunEventSink;
   /** Pauses the agent's idle clock: the discrimination probe runs real
@@ -688,6 +856,19 @@ export interface EvolveTurnContext {
   beginExternalWait?: () => (() => void);
   modelId: string;
   sessionId: string;
+}
+
+/** A rejected steer stays in the transcript but not in the next run's prompt:
+ *  the client queues the same words, and replaying both would give the model
+ *  the instruction twice. */
+export function isSteerReplayable(message: ChatMessage): boolean {
+  return !(message.kind === "steer" && message.steerStatus === "rejected");
+}
+
+/** The stored messages a later run may replay. Both prompt and manifest
+ *  history go through this one filter, so the two cannot drift. */
+export function replayableMessages(messages: readonly ChatMessage[]): ChatMessage[] {
+  return messages.filter(isSteerReplayable);
 }
 
 /**
@@ -777,6 +958,31 @@ export function nativeConfigurationDecisionPrompt(store: SessionStore, sessionId
   return `${result} Any earlier tool result saying it is awaiting confirmation describes the past and is no longer current. Resume the original task from its committed checkpoint. Do not ask for this configuration need again (needKey=${record?.view.needKey ?? resume.requestId}) or repeat completed actions. If an external outcome is uncertain, ask the user. This is not a new user request.`;
 }
 
+type WebSearchSettings = Pick<ReturnType<SessionStore["getWebSettings"]>, "freeSearchEngines" | "paidSearchProviders" | "providers">;
+
+/** The product search the Session itself can execute: the Web connector supplies
+ *  the tool, and a free engine or a paid provider key is configured. */
+export function productWebSearchReady(webSearch: WorkspaceAgentOptions["webSearch"], settings: () => WebSearchSettings): boolean {
+  return typeof webSearch === "function" && (() => {
+    const web = settings();
+    return Object.values(web.freeSearchEngines).some(Boolean)
+      || web.paidSearchProviders.some(provider => web.providers.some(item => item.provider === provider && item.hasApiKey));
+  })();
+}
+
+/** The configuration record must describe the search this run can actually
+ *  execute: the Bot's native grant, the product tool, or both. */
+export async function webSearchReadyForRun(input: {
+  hyperbotConfig?: HyperbotAgentConfig;
+  webSearch: WorkspaceAgentOptions["webSearch"];
+  settings: () => WebSearchSettings;
+  nativeWebSearchAvailable?: typeof hyperbotWebSearchAvailable;
+}): Promise<boolean> {
+  const product = productWebSearchReady(input.webSearch, input.settings);
+  if (!input.hyperbotConfig) return product;
+  return (await (input.nativeWebSearchAvailable ?? hyperbotWebSearchAvailable)(input.hyperbotConfig)) || product;
+}
+
 async function executeAgentRun(
   store: SessionStore,
   runnerClient: RunnerClient,
@@ -816,6 +1022,17 @@ async function executeAgentRun(
   if (activeSessions.has(sessionId)) {
     throw new ApiStatusError(409, "A run is already active for this session");
   }
+  // The executor decides whether this run has anywhere to inject a steer.
+  // Registering the inbox is what makes the HTTP route accept one; without it
+  // the route reports the backend as unsupported instead of accepting a message
+  // that could never reach a model call.
+  const executor = configuredAgentExecutor(process.env, { dataDir: store.dataDir });
+  const steerInbox = executor.steerSupported
+    ? new SteerInbox((messages) => {
+      for (const message of messages) void emit({ type: "run.steer.applied", messageId: message.id });
+    })
+    : undefined;
+  if (steerInbox !== undefined) registerSteerInbox(runId, steerInbox);
   // Two different texts: `visibleContent` is what the user actually typed and is
   // the only thing the transcript records as theirs; `modelContent` re-attaches
   // the runtime records this turn carries. An automatic wake has no visible part.
@@ -826,10 +1043,17 @@ async function executeAgentRun(
   if (!modelContent) {
     throw new ApiStatusError(400, "Message content is required");
   }
+  // A client may declare that it sent this turn itself, and which of its own
+  // automatic continuations sent it. Only the two known origins are accepted: an
+  // unknown value must not be able to hide a typed message from the transcript,
+  // so anything else stays recorded as the person's own turn.
+  const clientOrigin = clientTurnOrigin(body);
   const session = store.getSession(sessionId);
   if (!session) {
     throw new ApiStatusError(404, "Session not found");
   }
+  // Pin the recovery policy for the entire run, including children created later.
+  const runnerRecovery = session.runnerRecovery;
   const persistedRun = await store.getSessionRun(sessionId, runId);
   if (persistedRun) settingsSnapshot = { ...settingsSnapshot, enabledConnectorIds: nativeApprovedRunConnectorIds(store, persistedRun) };
   const configurationResume = persistedRun?.configurationResume;
@@ -966,11 +1190,6 @@ async function executeAgentRun(
         sessionId,
       }, ideaTreeExecutor)
     : [];
-  const workflowInstructions = [
-    CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
-    ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
-    sessionTitleInstructions(session.title),
-  ].filter(Boolean).join("\n\n");
   let leaseHeartbeatQueue = Promise.resolve();
   let leaseHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
   const sessionSpecialist = store.getSpecialist(session.specialistId);
@@ -981,6 +1200,12 @@ async function executeAgentRun(
   if (!initialPermissionEpoch) {
     throw new ApiStatusError(500, "The session Permission Epoch is not available");
   }
+  // [F5] The synchronous getModelApiToken read below throws "Model credential
+  // storage is not initialized" when the key has not resolved yet (fresh
+  // store after a restart, first run before any secret-surface route touched
+  // the store). POST /api/sessions/:id/messages matches no secret-surface
+  // prefix, so resolve where the read happens.
+  await store.ensureSecretKey();
   const apiToken = store.getModelApiToken(selectedModel.id);
   if (!apiToken && !store.modelAllowsMissingToken(selectedModel)) {
     throw new ApiStatusError(400, "The selected model does not have a saved API token", "model-credential-missing");
@@ -1004,6 +1229,17 @@ async function executeAgentRun(
     throw new ApiStatusError(400, error instanceof Error ? error.message : "Composer references are invalid");
   }
   let activeSkills: RuntimeSkillSnapshot[];
+  let selectedContract: ReturnType<typeof selectedWorkflowContract>;
+  let workflowProfiles: WorkflowProfiles[];
+  let requiresWorkflowSelection = false;
+  const validateWorkflow = (contract: NonNullable<typeof selectedContract>) => {
+    for (const id of contract.required) {
+      const role = store.getSpecialist(id);
+      if (!role || role.enabled === false) throw new Error(`Workflow requires unavailable or disabled Specialist: ${id}`);
+      if (contract.analysisPreflight && [contract.analysisPreflight.engineerId, contract.analysisPreflight.reviewerId].includes(id)
+        && role.runtime && role.runtime.kind !== "native") throw new Error("Analysis preflight planning and review require native Specialists");
+    }
+  };
   const librarySkillIds = new Set<string>();
   try {
     // `/` attachments must stay inside the Session's effective skill set: in
@@ -1037,12 +1273,34 @@ async function executeAgentRun(
       ...manualSkills,
       ...librarySkills.filter((skill) => !manualSkillIds.has(skill.id)),
     ];
+    const contractSkillIds = new Set(settingsSnapshot.skillSelectionMode === "selected" ? activeSkills.map(skill => skill.id)
+      : [...composerReferences.filter(reference => reference.kind === "skill").map(reference => reference.id), ...librarySkillIds]);
+    selectedContract = selectedWorkflowContract(activeSkills, contractSkillIds);
+    workflowProfiles = availableWorkflowProfiles(activeSkills, contractSkillIds);
+    // Session whitelists describe availability, not the intent of every future user turn.
+    const requestedWorkflowIds = new Set([...composerReferences.filter(reference => reference.kind === "skill").map(reference => reference.id), ...librarySkillIds]);
+    requiresWorkflowSelection = workflowProfiles.some(workflow => requestedWorkflowIds.has(workflow.skillId));
+    if (selectedContract) validateWorkflow(selectedContract);
   } catch (error) {
     throw new ApiStatusError(400, error instanceof Error ? error.message : "The selected skills are not available");
   }
   const skillPackagesRoot = activeSkills.length
     ? store.skillPackagesPath(sessionId, skillPackageSetHash(activeSkills))
     : undefined;
+  const hasWorkflowCapabilities = Boolean(selectedContract || workflowProfiles.length);
+  const workflowRuns = hasWorkflowCapabilities ? await store.listSessionRuns(sessionId) : [];
+  const workflowScope = hasWorkflowCapabilities ? workflowRunIds(workflowRuns, runId) : new Set([runId]);
+  if (hasWorkflowCapabilities && continuation) {
+    for (const id of workflowRunIds(workflowRuns, continuation.parentTurnId)) workflowScope.add(id);
+  }
+  const retainedWorkflow = [...workflowScope].map(id => workflowRuns.find(run => run.id === id)?.workflowSelection).find(selection => selection !== undefined);
+  const workflowActivation = createWorkflowActivation({ available: workflowProfiles, base: selectedContract,
+    retained: retainedWorkflow, required: requiresWorkflowSelection, validate: validateWorkflow,
+    persist: async selection => { await store.updateSessionRun(sessionId, runId, { workflowSelection: selection }); },
+  });
+  let workflowContract = workflowActivation.contract;
+  const dispatchAnalysis = createAnalysisDispatcher();
+  const rejectDelivery = createDispatchFailureGuard();
   if (skillPackagesRoot) {
     await prepareSkillSandbox(skillPackagesRoot, store.workspacePath(sessionId), activeSkills);
   }
@@ -1060,11 +1318,31 @@ async function executeAgentRun(
     version,
   }));
   let scientificEnvironments: Environment[] | undefined;
-  if (runnerHealth?.scientificEnvs?.available) {
+  if (environmentToolsAvailable(runnerHealth)) {
     await syncScientificEnvironmentCatalog(store, runnerClient, provenanceRecorder);
     scientificEnvironments = store.listEnvironments();
   }
   const maxConcurrentSubagents = (checkpointExecutionSettings?.quotas ?? store.getQuotaSettings()).maxConcurrentSubagents ?? DEFAULT_MAX_CONCURRENT_SUBAGENTS;
+  const preflightProfiles = workflowProfiles.flatMap(workflow => workflow.profiles.flatMap(profile => {
+    const preflight = profile.contract.analysisPreflight;
+    return preflight ? [{ skillId: workflow.skillId, profileId: profile.id,
+      engineerId: preflight.engineerId, reviewerId: preflight.reviewerId }] : [];
+  }));
+  const workflowInstructions = [
+    CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
+    ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
+    ...(workflowProfiles.length ? ["For a requested team workflow, select only its needed profiles with the first task.workflow dispatch; repeat the declaration in an initial parallel batch. Follow the package descriptions. Availability does not activate a workflow, and ordinary standalone tasks do not need a team. Stages persist across continuations.",
+      ...(workflowActivation.selection ? [`Retained workflow stages: ${JSON.stringify(workflowActivation.selection)}`] : [])] : []),
+    ...(workflowContract ? [`Host-enforced workflow experts: ${JSON.stringify(workflowContract.required)}. Prerequisites: ${JSON.stringify(Object.fromEntries(workflowContract.after))}. Delegate these roles in prerequisite order; coordinator substitution does not satisfy completion. Reuse verified outputs and retained task files rather than rebuilding work.`] : []),
+    ...(workflowContract?.analysisPreflight || preflightProfiles.length ? [
+      "Under active analysis_preflight the host seals the engineer manifest and delivers the package to full evaluation, repair and reporting. Omit duplicate file sources. Follow analysis_handoff and disposition. Only ACCEPT authorizes reporting. REPAIR keeps the plan, REPLAN changes it, BLOCKED requires resolving a prerequisite.",
+    ] : []),
+    ...(workflowContract?.analysisPreflight
+      ? [`The active contract requires analysis_preflight: first task(specialistId="${workflowContract.analysisPreflight.engineerId}", analysisPhase="plan", <inputPaths and/or inputSources>) returns a read-only grouping proposal. Next task(specialistId="${workflowContract.analysisPreflight.reviewerId}", analysisPhase="review-plan", planTaskId=<plan task>) independently reviews scientific comparability. Only after ACCEPT with all checks PASS dispatch task(specialistId="${workflowContract.analysisPreflight.engineerId}", analysisPhase="implement", planReviewTaskId=<review task>). Evidence delivery is pinned automatically. Keep normal post-implementation result evaluation. Planning/review do not satisfy completed analysis roles; At most three schema-valid plan proposals and three failed planning tasks are allowed separately. Format-only repairs reuse the same task; they are not new scientific revisions. Use only declared specialistIds until required contributions finish.`]
+      : preflightProfiles.length
+        ? [`Profiles requiring analysis_preflight (${preflightProfiles.map(p => `${p.skillId}:${p.profileId} -> engineer=${p.engineerId}, reviewer=${p.reviewerId}`).join("; ")}): when activated, first call task(specialistId=<engineer>, analysisPhase="plan", <inputPaths and/or inputSources>) for a read-only JSON grouping plan, then task(specialistId=<reviewer>, analysisPhase="review-plan", planTaskId=<plan task>), and only after ACCEPT with all checks PASS call task(specialistId=<engineer>, analysisPhase="implement", planReviewTaskId=<review task>), followed by normal full evaluation. Do not skip review-plan or substitute general/unrelated specialists. Format-only repairs reuse the same task, separately from scientific plan revisions.`]
+        : []),
+  ].filter(Boolean).join("\n\n");
   const systemPrompt = buildWorkspaceSystemPrompt(
     runtimeSkills,
     Boolean(scientificEnvironments),
@@ -1072,6 +1350,7 @@ async function executeAgentRun(
       approvalMode: session.approvalMode,
       memoryGraphEnabled: memoryGraphSink.enabled,
       localRunnerAllowed: store.effectiveRunnerIds(sessionId).includes("local"),
+      managedEnvironmentsAvailable: runnerHealth?.scientificEnvs?.available === true,
       ...(allowedRemoteHosts.length ? { remoteRunners: allowedRemoteHosts.map((host) => `${host.id}: ${host.description || host.runnerName || host.alias}`) } : {}),
       ...(sessionSpecialist ? { specialist: { description: sessionSpecialist.description, instructions: sessionSpecialist.instructions, name: sessionSpecialist.name } } : {}),
       ...(enabledBuiltinSpecialists.length
@@ -1083,6 +1362,9 @@ async function executeAgentRun(
   );
   const skillLibraryRefs = body.skillLibraryRefs?.length ? structuredClone(body.skillLibraryRefs) : undefined;
   const runStartedAt = new Date().toISOString();
+  /** The `run.status` frame that carries the run's `userMessageId`, published
+   *  after `run.started` — see the block that fills it below. */
+  let userMessageFrame: { run: SessionRun; status: SessionRunStatus; type: "run.status" } | undefined;
   const assertRunActive = () => {
     if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
       throw new Error("Agent run cancelled");
@@ -1092,14 +1374,59 @@ async function executeAgentRun(
   const quotaSettings = checkpointExecutionSettings?.quotas ?? store.getQuotaSettings();
   // A turn the runtime woke on its own has no user-authored body, so it is
   // recorded as a wake notice rather than as something the researcher typed.
+  // The same holds for a turn the client sent to carry a design forward: it is
+  // stored with its own kind, so the transcript, the conversation export and the
+  // Session's research goal can all tell it from a message a person wrote.
+  //
+  // A queued run the reader pressed ↑ on has already had its message written:
+  // the running answer's collector (`collectPendingDeliveries`) appends it at
+  // the boundary and names it on the run (`userMessageId`), because the model
+  // has to read the message in the turn it was handed over for. That write is
+  // the message. Writing this run's own again here would put one sentence in
+  // the transcript twice — the same question above the answer that already
+  // answered it — and hand the model its own prompt a second time. The record
+  // is read back rather than reconstructed so the id, the timestamp and the
+  // references stay the ones the transcript already shows.
+  // The claim decides the message's id before anything is written, so a row
+  // written under it is this run's question whether or not the naming write
+  // ever landed. A collector that failed between the two leaves the run with a
+  // `deliveryMessageId` and no `userMessageId`, and the scheduler starting it
+  // here would append the same sentence a second time.
+  const deliveredRowId = persistedRun?.userMessageId ?? persistedRun?.deliveryMessageId;
+  const alreadyWritten = deliveredRowId !== undefined
+    ? (await store.readMessages(sessionId)).find((message) => message.id === deliveredRowId)
+    : undefined;
   const userMessage = configurationResume
     ? { id: persistedRun!.userMessageId!, role: "user" as const, content: "", createdAt: new Date().toISOString(),
       kind: "configuration_notice" as const, runtimeNotice: deliveredNotice }
-    : await store.appendMessage(sessionId, "user", visibleContent, undefined,
+    : alreadyWritten ?? (await store.appendMessage(sessionId, "user", visibleContent, undefined,
       composerReferences, body.annotationIds, configurationContinuation ? "configuration_notice"
-        : deliveredNotice && !visibleContent ? "wake_notice" : "message",
-      undefined, deliveredNotice);
-  if (!configurationResume && persistedRun) await store.updateSessionRun(sessionId, runId, { userMessageId: userMessage.id });
+        : deliveredNotice && !visibleContent ? "wake_notice"
+        : clientOrigin === undefined ? "message" : "auto_continue_notice",
+      undefined, deliveredNotice));
+  if (!configurationResume && persistedRun) {
+    // The queue hand-off drew the question as a leading row from the run's
+    // own `prompt` (W4), and the desktop drops that row exactly when the
+    // run snapshot names the persisted message (`userMessageId`). The
+    // write is what creates that name, but no event carried it — the
+    // next snapshot on the wire only comes with the next status change —
+    // so a reader whose message list refreshes first (settle, re-read) saw
+    // the server's row and the leading row side by side: the same question
+    // twice. One `run.status` frame with the re-read snapshot closes the
+    // window the moment the name exists.
+    //
+    // The frame rides after `run.started` below, not before it: the
+    // queued-run handshake (`run.queued`, the scheduler's `run.status`,
+    // `run.started`) is pinned by the wire contract, and a status frame
+    // ahead of `run.started` would spend the third slot this contract
+    // names. After the start the ordering is free — `userMessageId` still
+    // reaches the client in the same turn, before any model output.
+    userMessageFrame = {
+      run: await store.updateSessionRun(sessionId, runId, { userMessageId: userMessage.id }),
+      status: "running",
+      type: "run.status",
+    };
+  }
   // Re-send the session's first user-authored message on every run. The goal
   // id is deterministic, so this also backfills sessions whose first turn
   // occurred while ScienceMemory was disabled, without duplicating goals.
@@ -1114,19 +1441,86 @@ async function executeAgentRun(
       createdAt: goalMessage.createdAt,
     });
   }
+  /** The transcript as it stood before this run's own question.
+   *
+   *  An ordinary run appends its question below, after this list was read, so
+   *  the question is not in here. A delivered run's question was written by the
+   *  running answer's collector before this run started (`alreadyWritten`), so
+   *  it is in here — and leaving it would hand the model the same sentence
+   *  twice in one request: once as history, once as this run's own prompt.
+   *  `executeAgentRun` appends the prompt to this history, so the sentence has
+   *  to appear in exactly one of the two.
+   *
+   *  Only the two lists the model is given read this. Everything else keeps
+   *  seeing the full `previousMessages`: `pendingManualNotice` asks what the
+   *  transcript ends with, and that answer must not change because a delivery
+   *  wrote a row before this run started.
+   *
+   *  `replayableMessages` is the other filter, and it is not a replacement for
+   *  this one: it drops a steer the run refused to carry, which has nothing to
+   *  do with whether this run's own question is already in the transcript.
+   *  Both cuts apply, in that order. */
+  const priorMessages = replayableMessages(alreadyWritten
+    ? previousMessages.filter((message) => message.id !== alreadyWritten.id)
+    : previousMessages);
+  /** The delivered rows a running answer already read at a turn boundary.
+   *
+   *  A pressed sentence is written as its own row the moment it is handed over,
+   *  which is before the answer that reads it finishes — so in the stored
+   *  transcript the row sits *above* that answer, while in the conversation the
+   *  model actually had, the sentence arrived *behind* the tool results that
+   *  preceded the boundary. Both are true of different things: the row's
+   *  position is when it was written, and the `modelContext` position is when
+   *  it was read.
+   *
+   *  Replaying the row as history would therefore tell the next turn that the
+   *  sentence came before the tool work, and replaying the context as well
+   *  would hand the model one instruction twice. So the context keeps the
+   *  sentence — that is the position the reader and the model both saw — and
+   *  the row is skipped here. A row whose sentence is not in any context is
+   *  kept: a delivery no boundary ever read is still a question that has to
+   *  reach the model. */
+  const consumedMessageIds = new Set(
+    (await store.listSessionRuns(sessionId))
+      .filter((run) => run.consumedByRunId !== undefined && run.userMessageId !== undefined)
+      .map((run) => run.userMessageId!),
+  );
+  const sentencesInContext = new Set<string>();
+  for (const message of priorMessages) {
+    if (message.role !== "assistant" || !message.modelContext?.length) continue;
+    for (const entry of message.modelContext as AgentHistoryMessage[]) {
+      if (entry.role === "user" && typeof entry.content === "string") sentencesInContext.add(entry.content);
+    }
+  }
   const promptHistory: AgentHistoryMessage[] = configurationResume && storedCheckpoint
     ? closedModelContext(checkpointHistory)
-    : previousMessages.flatMap((message) => {
+    : priorMessages.flatMap((message) => {
     if (message.role === "assistant" && message.modelContext?.length) {
-      return closedModelContext(message.modelContext as AgentHistoryMessage[]);
+      const context = closedModelContext(message.modelContext as AgentHistoryMessage[]);
+      // A stopped answer's `modelContext` is the tool work it had done, which
+      // says nothing about the text the reader saw: the loop only pushes the
+      // assistant message once a model turn resolves, so an aborted stream is
+      // not in it. Expanding the context alone would leave the next turn
+      // reading the tools without the answer they produced, so the draft text
+      // is carried after them. For a finished run the context already ends
+      // with that answer and this adds nothing.
+      const text = messagePromptContent(message);
+      if (message.interrupted && text.trim()) {
+        return [...context, { role: "assistant" as const, content: text }];
+      }
+      return context;
     }
+    // Skipped only when the context already carries the same sentence, so a
+    // row is never dropped without the model still being told about it.
+    if (consumedMessageIds.has(message.id) && sentencesInContext.has(messagePromptContent(message))) return [];
     return [{ role: message.role, content: messagePromptContent(message) }];
   });
-  const manifestHistory = previousMessages.map((message) => ({
+  const manifestHistory = priorMessages.map((message) => ({
     ...message,
     content: messagePromptContent(message),
   }));
   const pendingManualNotice = previousMessages.at(-1)?.kind === "review_notice" ? previousMessages.at(-1) : undefined;
+  const approvalsByJiuwenSwarm = Boolean(jiuwenSwarmConfigFromEnv());
   const readyReviewFeedback = (await store.listReviewFeedback(sessionId)).filter((feedback) => feedback.status === "ready");
   const reviewFeedbackContext = readyReviewFeedback.length
     ? [
@@ -1150,10 +1544,41 @@ async function executeAgentRun(
         "A manual Reviewer notice is pending. Address its findings in this response by correcting the work or explaining why a finding does not apply, with record evidence.",
         pendingManualNotice.content,
       ] : []),
-      ...(reviewFeedbackContext ? [reviewFeedbackContext] : []),
+      ...(!approvalsByJiuwenSwarm && reviewFeedbackContext ? [reviewFeedbackContext] : []),
     ].join("\n\n"),
   };
   const promptMessages = [...manifestHistory, promptUserMessage];
+  /** What the model actually saw, including the steers that reached it. An
+   *  undelivered steer is not part of the run's input and is rejected at end. */
+  const manifestMessages = (): ChatMessage[] => [
+    ...promptMessages,
+    ...(steerInbox?.all().filter((entry) => entry.deliveredAt !== undefined).map((entry) => entry.message) ?? []),
+  ];
+  /** The model-facing transcript a stopped run left behind.
+   *
+   *  A stop rejects `executeAgentRun`, so `finalMessages` never arrives and
+   *  `assistantModelContext` stays empty — yet tools may have run before the
+   *  stop and their results are what the next turn has to see. The loop keeps
+   *  its own history, and this is that history cut down to the part this run
+   *  appended: everything after the last copy of the prompt it was given.
+   *
+   *  `closedInterruptedContext` then closes a tool batch caught mid-flight by
+   *  answering the calls that never ran, rather than dropping the results that
+   *  did (the `closedModelContext` cut, which is right for a finished run and
+   *  wrong here). Empty when the loop reported nothing, which is the honest
+   *  answer for a backend with no local loop. */
+  const stoppedModelContext = (): ChatMessage["modelContext"] => {
+    const partial = mainExecution?.partialHistory() ?? [];
+    const promptIndex = partial.findLastIndex((message) => message.role === "user"
+      && message.content === promptUserMessage.content);
+    // Nothing is filtered out here. A sentence this run pulled in belongs in
+    // this context: it is the only place that holds it at the position the
+    // model actually read it — behind the tool results that preceded the
+    // boundary. `promptHistory` skips the separately stored row instead, so
+    // the next turn reads the sentence once and in the right order.
+    const turn = promptIndex >= 0 ? partial.slice(promptIndex + 1) : partial;
+    return turn.length > 0 ? closedInterruptedContext(turn) as ChatMessage["modelContext"] : undefined;
+  };
   if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
     await emit({
       files: await terminalWorkspaceFiles(store, sessionId),
@@ -1178,8 +1603,13 @@ async function executeAgentRun(
     model: { id: selectedModel.id, model: selectedModel.model, name: selectedModel.name },
     runId,
     settings: settingsSnapshot,
+    steerSupported: executor.steerSupported,
     type: "run.started",
   });
+  // The post-persist snapshot frame lands here, after the start: the run
+  // names its persisted question on the wire the moment the name exists,
+  // without spending the queued-run handshake's pinned third slot.
+  if (userMessageFrame !== undefined) await publishRunEvent(store, sessionId, runId, userMessageFrame);
   if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
     await emit({
       files: await terminalWorkspaceFiles(store, sessionId),
@@ -1200,10 +1630,8 @@ async function executeAgentRun(
   // entries whose turnId matches the declaring context, so a subagent's claims
   // are not absorbed by a report the leader declares (and vice versa). Deduped
   // by (id, version, label) so a claim cited N times does not push N copies.
-  const chipMapBuffer: Array<{ turnId: string; reference: ComposerReference }> = [];
-  const claimIds: Array<{ turnId: string; claimId: string }> = [];
-  const referenceKey = (reference: ComposerReference): string =>
-    `${reference.id}#${reference.version ?? ""}#${reference.label}`;
+  const reportReferences = new ReportReferenceBuffer();
+  const webpageEvidence = new WebPageEvidenceGate(store.dataDir);
   /** A chip_map entry as the report version stores it. The owning Session
    *  travels with it so the citation card reads a node created in another
    *  Session where it actually lives. */
@@ -1214,41 +1642,6 @@ async function executeAgentRun(
     ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
     ...(entry.version === undefined ? {} : { version: entry.version }),
   });
-  const pushChipReference = (turnId: string, reference: ComposerReference): void => {
-    // Dedup within the buffer: the same alias→node from multiple declare_claim
-    // calls in one context should land once on the report, not N times.
-    const key = `${turnId}#${referenceKey(reference)}`;
-    if (chipMapBuffer.some((entry) => `${entry.turnId}#${referenceKey(entry.reference)}` === key)) return;
-    chipMapBuffer.push({ turnId, reference });
-  };
-  const pushClaimId = (turnId: string, claimId: string): void => {
-    const key = `${turnId}#${claimId}`;
-    if (claimIds.some((entry) => `${entry.turnId}#${entry.claimId}` === key)) return;
-    claimIds.push({ turnId, claimId });
-  };
-  // Per-run drain closure: returns + clears only the entries tagged with this
-  // turnId, leaving other execution contexts buffered for a later report in
-  // that context. Without a turnId (legacy callers / non-contextual drain),
-  // drain everything to preserve prior behavior. Passed per-call into
-  // declareWorkspaceArtifact so concurrent runs in one process never overwrite
-  // each other's accumulator (the prior singleton instance field was stomped
-  // by whichever run called setReferencesProvider last).
-  const drainReferences = (turnId?: string): { references: ComposerReference[]; claimIds: string[] } => {
-    const drainAll = turnId === undefined;
-    const matching = (entry: { turnId: string }): boolean => drainAll || entry.turnId === turnId;
-    const references = chipMapBuffer.filter(matching).map((entry) => entry.reference);
-    const claimIdsDrained = claimIds.filter(matching).map((entry) => entry.claimId);
-    // Keep only the entries that did NOT match; rebuild so the index access is
-    // well-typed under noUncheckedIndexedAccess (splice-by-index widens to
-    // ``T | undefined``).
-    const keepRefs = chipMapBuffer.filter((entry) => !matching(entry));
-    const keepClaims = claimIds.filter((entry) => !matching(entry));
-    chipMapBuffer.length = 0;
-    chipMapBuffer.push(...keepRefs);
-    claimIds.length = 0;
-    claimIds.push(...keepClaims);
-    return { references, claimIds: claimIdsDrained };
-  };
   let assistantText = "";
   let turnTruncated = false;
   let workspaceSnapshot = new Map<string, string>();
@@ -1329,22 +1722,176 @@ async function executeAgentRun(
     },
   };
   let mainExecution: ReturnType<typeof runMainRequestExecution> | undefined;
+  /** Queued runs the reader pressed ↑ on, already persisted as user messages
+   *  and waiting for the loop's next turn boundary.
+   *
+   *  The loop pulls synchronously (`pendingUserMessages` is a function that
+   *  returns the messages to insert), but every write this needs — appending the
+   *  message, moving the run out of `queued` — is asynchronous. So the work
+   *  happens off the pull path: a press is picked up here, its message is
+   *  written, and only then does it become visible to the pull. A message that
+   *  has not finished being written is simply not handed over yet — the loop
+   *  gets it at the boundary after, which is the correct behaviour anyway, since
+   *  a message must exist in the transcript before the model reads it.
+   *
+   *  `collected` is the queue the pull drains: a boundary with two waiting
+   *  presses both belong to that turn, in the order the reader made them. */
+  const collectedDeliveries: Array<{ message: AgentHistoryMessage; messageId: string; runId: string }> = [];
+  /** The ends this run's boundaries wrote, awaited before it returns so the
+   *  scheduler can never look for its next run while one is still in flight. */
+  const consumptionWrites: Array<Promise<unknown>> = [];
+  /** Runs whose press has been taken up but not yet turned into a message, so a
+   *  refresh that lands mid-write cannot start a second copy of the same one. */
+  const deliveriesInFlight = new Set<string>();
+  /** Whether a refresh is already running: the timer below is coarse, and
+   *  without this every queued run would start its own overlapping read. */
+  let deliveryRefreshRunning = false;
+  /** The collect currently running, so the end of the run can wait for it
+   *  instead of leaving a message write to finish beside the next run. */
+  let collectInFlight: Promise<void> = Promise.resolve();
+  /** Start a collect and keep `collectInFlight` pointing at the one that is
+   *  actually running.
+   *
+   *  A tick that lands while a collect is still going starts nothing, and it
+   *  must not replace the tracked promise either: the end of the run awaits
+   *  `collectInFlight` so a message write cannot finish beside the next run,
+   *  and a tick that swapped in its own already-resolved promise would let that
+   *  await return while the real collect was still writing. */
+  const startCollect = (): Promise<void> => {
+    if (deliveryRefreshRunning) return collectInFlight;
+    collectInFlight = collectPendingDeliveries();
+    return collectInFlight;
+  };
+  const collectPendingDeliveries = async () => {
+    deliveryRefreshRunning = true;
+    try {
+      // Asked of the agent in flight, on every collect rather than once at
+      // setup: a backend can be handed the pull and still not carry it. The
+      // JiuwenSwarm adapter withholds the channel when Swarm's own sub-agents
+      // make their model calls through the same gateway, and that is decided
+      // from this run's configuration — so only the agent can say. Writing a
+      // message for a loop that will never read it leaves the reader's
+      // sentence in the conversation with nothing to answer it.
+      if (!mainExecution?.deliversPendingUserMessages()) return;
+      const waiting = await store.listSessionRunsAwaitingDelivery(sessionId);
+      for (const entry of waiting) {
+        if (deliveriesInFlight.has(entry.id)) continue;
+        deliveriesInFlight.add(entry.id);
+        try {
+          // The press is spent before the message is written, in one mutation
+          // that also re-checks it: a press withdrawn while this write was in
+          // flight, or a run the scheduler has already started, is not ours to
+          // deliver, and a second collector reading the same listing cannot
+          // write the same sentence twice. The claim also decides the message's
+          // id, so the write below is idempotent and a failure between the two
+          // leaves the sentence recoverable rather than lost or doubled.
+          const claimed = await store.claimSessionRunDelivery(sessionId, entry.id);
+          if (claimed === undefined || claimed.deliveryMessageId === undefined) continue;
+          const message = await store.appendDeliveredMessage(sessionId, claimed.deliveryMessageId,
+            entry.prompt, entry.references);
+          // The reader took the press back while this write was in flight: the
+          // id the claim decided is withdrawn, so nothing was written.
+          if (message === undefined) continue;
+          const delivered = await store.markSessionRunDelivered(sessionId, entry.id, message.id);
+          // A withdrawal landed between the write and the naming: the row is
+          // back to waiting and the message is gone from the transcript, so
+          // there is nothing to hand over.
+          if (delivered.userMessageId !== message.id) continue;
+          // Written into the history the model is reading, and published so the
+          // card and the transcript stop treating the message as waiting: the
+          // status frame carries the run as it now stands, whose
+          // `sendNowRequestedAt` is gone and whose `userMessageId` names the row
+          // that just replaced the optimistic bubble.
+          //
+          // Built from the row that was actually written, through the same
+          // projection the transcript uses — not from the bare prompt. A queued
+          // message can carry composer references, and the projection is what
+          // appends their `Structured context references:` block: this is how
+          // the turn that reads the message is told what the reader attached,
+          // and how the next turn's skip recognises its own sentence. Carrying
+          // the bare prompt would drop the references from the turn that reads
+          // them and make the stored row look like a sentence no context holds.
+          //
+          // The message's id rides along so the boundary can still refuse it: a
+          // withdrawal that lands after this push and before the boundary reads
+          // it takes the sentence back, and the pull below checks that.
+          collectedDeliveries.push({
+            message: { content: messagePromptContent(message), role: "user" } as AgentHistoryMessage,
+            messageId: message.id,
+            runId: entry.id,
+          });
+          responseSink.emit({ run: delivered, status: delivered.status, type: "run.status" });
+        } finally {
+          deliveriesInFlight.delete(entry.id);
+        }
+      }
+    } catch (error) {
+      runLog.warn("queued_delivery_collect_failed", {
+        errorMessage: shortErrorMessage(error),
+        runId,
+        sessionId,
+      });
+    } finally {
+      deliveryRefreshRunning = false;
+    }
+  };
+  /** How often a running answer looks for presses. The boundary is where they
+   *  are consumed, so this only bounds how long a press waits for one; a turn
+   *  that takes minutes with a single tool call is exactly the case the feature
+   *  exists for, and the read is one array scan.
+   *
+   *  Started inside the run's own `try`, not before it: this function sets up
+   *  the workspace, the tools and the agent bindings, and any of those throwing
+   *  used to leave the timer behind — polling a session for a run that never
+   *  executed, writing and marking messages on its behalf, and accumulating one
+   *  timer per failed setup. */
+  let deliveryPoll: ReturnType<typeof setInterval> | undefined;
+  const stopDeliveryPoll = () => {
+    if (deliveryPoll === undefined) return;
+    clearInterval(deliveryPoll);
+    deliveryPoll = undefined;
+  };
   const externalWaitByExecution = new Map<string, () => () => void>();
-  const approvalsByJiuwenSwarm = Boolean(jiuwenSwarmConfigFromEnv());
+  // Hyperbot also needs the same bridge: native write tools (propose_bot_memory)
+  // pause in waiting_user and SD must show a permission card, then resolve the
+  // Hyperbot action with a human owner token.
+  const bridgeExternalApprovals = approvalsByJiuwenSwarm || process.env.SCIENCE_AGENT_EXECUTOR?.trim() === "hyperbot";
+  // Hyperbot pauses its own run while one of our cards is open, on a schedule of
+  // its own (#2516). The bridge registers each pause here by the tool call id the
+  // permission request carries; both approval call sites below narrow the wait to
+  // it, so the card and the wait end at whichever limit is sooner.
+  const externalApprovalWaits = new Map<string, ExternalPermissionWait>();
+  const approvalWait = (toolCallId: string | undefined): { external?: ExternalPermissionWait; timeoutMs: number } => {
+    const external = toolCallId ? externalApprovalWaits.get(toolCallId) : undefined;
+    return { ...(external ? { external } : {}), timeoutMs: effectivePermissionWaitMs(timeoutSettings.permissionWaitTimeoutMs, external) };
+  };
   // A call JiuwenSwarm's permission engine stopped, put to the user as one of ours.
   const requestApproval: NonNullable<WorkspaceAgentOptions["requestApproval"]> = async ({ description, resource, summary, toolCallId }, signal) => {
+    const wait = approvalWait(toolCallId);
     // With the run as its execution: an approval given before the run (a preflight) must not answer this question.
     const check = await store.requestPermission(sessionId, "code", resource, summary, {
       ...(description ? { description } : {}), executionId: runId, ...(toolCallId ? { toolCallId } : {}),
+      // The limit this run waits under, so the card can state it rather than
+      // leaving the wait unexplained (#1765). An executor pause that ends sooner
+      // is that limit, so the card states the limit the wait actually has.
+      waitTimeoutMs: wait.timeoutMs,
     });
     if (check.allowed) return "allow_once";
     responseSink.emit({ request: check.request, type: "permission.required" });
-    const decided = await waitForPermissionDecision(store, check.request, timeoutSettings.permissionWaitTimeoutMs, signal, { emit, runId, sessionId });
+    const decided = await waitForPermissionDecision(store, check.request, wait.timeoutMs, signal, { emit, runId, sessionId }, wait.external);
     if (decided.state !== "allowed") return "deny";
     const grant = decided.grantId ? store.getPermissionGrant(decided.grantId) : undefined;
     return grant && grant.scope !== "once" ? "allow_matching" : "allow_once";
   };
   const externalSpecialistExecutions = new Set<string>();
+  /** Tags a permission request with the wait limit this run read at its start.
+   *  Settings activate on the next run, so the card has to state the limit the
+   *  run actually ran under, not whatever the settings hold when it renders.
+   *  The caller may omit the context entirely; the limit still applies, since
+   *  the wait is a property of the run and not of what the request described.
+   *  When an executor pause bounds the call, its remaining time is the limit. */
+  const withWaitLimit = <T extends { toolCallId?: string }>(context: T | undefined): T & { waitTimeoutMs: number } =>
+    ({ ...context, waitTimeoutMs: approvalWait(context?.toolCallId).timeoutMs }) as T & { waitTimeoutMs: number };
   const permissionRuntime = createAgentPermissionRuntime(initialPermissionEpoch, {
     beginExternalWait: (executionId) => {
       const begin = executionId ? externalWaitByExecution.get(executionId) : undefined;
@@ -1355,24 +1902,32 @@ async function executeAgentRun(
     emitRequired: (permissionRequest) => {
       responseSink.emit({ request: permissionRequest, type: "permission.required" });
     },
+    onAutoAuthorized: (authorization) => {
+      void emit(autoAuthorizedEvent(authorization, runId));
+    },
     readEpoch: () => store.getSessionPermissionEpoch(sessionId),
     readAuthorization: (authorizationId) => store.getPermissionAuthorization(authorizationId),
-    // With the JiuwenSwarm backend its permission engine decides before a tool runs; ScienceDiscovery records that.
+    // Record decisions JiuwenSwarm already made without a local wait limit.
+    // The ScienceDiscovery web broker still owns per-query and per-host approval in product-tool mode.
     requestPermission: routeSpecialistPermissions(
       (action, resource, summary, context) => approvalsByJiuwenSwarm && action !== "direct_code" && action !== "sandbox_network"
+        && context?.description?.kind !== "web"
         ? store.authorizeByJiuwenSwarm(sessionId, action, resource, context)
-        : store.requestPermission(sessionId, action, resource, summary, context),
-      (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, context),
+        : store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
+      (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
       externalSpecialistExecutions,
     ),
-    waitForDecision: (permissionRequest, signal) =>
-      waitForPermissionDecision(
+    waitForDecision: (permissionRequest, signal) => {
+      const wait = approvalWait(permissionRequest.toolCallId);
+      return waitForPermissionDecision(
         store,
         permissionRequest,
-        timeoutSettings.permissionWaitTimeoutMs,
+        wait.timeoutMs,
         signal,
         { emit, runId, sessionId },
-      ),
+        wait.external,
+      );
+    },
   });
   const requestExecution = createRequestExecutionContext({
     abortSignal: requestAbortController.signal,
@@ -1404,7 +1959,8 @@ async function executeAgentRun(
     turnId: string,
     sourcePathPrefix?: string,
     parentSubagentId?: string,
-  ): Pick<WorkspaceAgentOptions, "declareArtifact" | "getFileProvenance" | "listArtifacts" | "readArtifact" | "materializeArtifact"> => ({
+    citationChainEnabled = memoryGraphSink.enabled,
+  ): Pick<WorkspaceAgentOptions, "declareArtifact" | "getFileProvenance" | "listArtifacts" | "listSubagentArtifacts" | "readArtifact" | "materializeArtifact"> => ({
     materializeArtifact: (input, signal) => materializeArtifact(store, { ...input, signal, sessionId, workspaceRoot, sourcePathPrefix, subagentId: parentSubagentId }),
     declareArtifact: async (input) => {
       const targetArtifact = input.artifactId ? store.getProjectArtifact(session.projectId, input.artifactId) : undefined;
@@ -1422,48 +1978,31 @@ async function executeAgentRun(
       // normalised tail so a `./`-prefixed path inside a subagent also matches.
       const normalizedInputPath = normalizeWorkspaceRelativePath(workspaceRoot, input.path);
       const sourcePath = sourcePathPrefix ? `${sourcePathPrefix}/${normalizedInputPath}` : normalizedInputPath;
+      const citationsEnabled = citationChainEnabled && memoryGraphSink.enabled && Boolean(memoryGraphClient);
+      let unverifiedCitations: string[] | undefined;
       const result = await provenanceRecorder.declareWorkspaceArtifact({
         ...artifactDeclarationBindingOptions(input, turnId),
         ...(input.description ? { description: input.description } : {}),
         name: input.name?.trim() || defaultName,
         path: input.path,
         parentSubagentId,
-        referencesProvider: drainReferences,
+        referenceSnapshot: turnId => reportReferences.snapshot(turnId),
+        validateReport: async ({ kind, body, references }) => {
+          assertReportCitationContract(kind, body, references, citationsEnabled);
+          if (!citationsEnabled || !memoryGraphClient) return;
+          // Best effort: an unreachable graph leaves the report publishable and
+          // only costs this delivery-time warning.
+          unverifiedCitations = await unverifiedReportCitations({
+            body, references, sessionId, graph: memoryGraphClient,
+          }).catch(() => undefined);
+        },
         sessionId,
         sourcePath,
         turnId,
         workspaceRoot,
       });
       await emit({ artifact: result.artifact, type: "artifact.upserted", version: result.version });
-      // Reconcile [alias] tokens written in the report body against the chip
-      // references drained onto this version. A token in the body with no
-      // matching reference means a declare_claim ran without the alias in its
-      // cites_evidence_aliases/cites_artifact_aliases — that chip will render
-      // as plain text. Log it so the failure is diagnosable from the run log,
-      // and (for report kinds) inject an instruction telling the LLM to
-      // re-declare the missing aliases + re-declare the output.
-      const kind = result.artifact.kind;
-      const isReportKind = kind === "markdown" || kind === "latex" || kind === "report";
-      if (isReportKind) {
-        const refLabels = new Set((result.version.references ?? []).map((reference) => reference.label));
-        let bodyLabels: Set<string> | null = null;
-        try {
-          const bodyPath = join(workspaceRoot, input.path);
-          const body = await readFile(bodyPath, "utf8");
-          bodyLabels = new Set(Array.from(body.matchAll(/\[(evidence|artifact|sourcefile|dbrecord)\d+\]/g)).map((match) => match[0].slice(1, -1)));
-        } catch {
-          // Body unreadable (path moved/deleted/non-text) — skip reconciliation;
-          // never block the declare on a read failure.
-        }
-        if (bodyLabels) {
-          const orphan = Array.from(bodyLabels).filter((label) => !refLabels.has(label));
-          if (orphan.length) {
-            result.instruction =
-              `The report body contains ${orphan.map((label) => `[${label}]`).join(", ")} tokens that have no matching entry in any declare_claim's cites_evidence_aliases/cites_artifact_aliases/cites_source_file_aliases/cites_dbrecord_aliases, so they will render as plain text instead of clickable chips. To fix: for each missing artifact alias, call list_artifacts to resolve its artifact_id (or reuse the id an earlier declare_artifact returned), then call declare_claim again passing cites_artifact_aliases={"artifactN": "<artifact_id>"} for each; for a missing evidence alias, pass cites_evidence_aliases={"evidenceN": "<evidence_id>"}; for a missing sourcefile alias, the file_id is the SourceFile node's file_id (obtain via query_graph or list_files), pass cites_source_file_aliases={"sourcefileN": "<file_id>"} — only for non-PDF data files (a PDF must go via declare_evidence → cites_evidence_aliases). For a missing dbrecord alias (a db-search record this session retrieved), pass cites_dbrecord_aliases={"dbrecordN": "<source>:<identifier>"} — source is the db source id from the search results (e.g. "uniprot"), identifier is the record’s primary id (e.g. "P38398"); use query_graph to look up source/identifier when unsure (a bare identifier is only accepted when unambiguous within the session, otherwise the sidecar 422s with db_record_not_found). Then call declare_artifact(output) again so the new chip references drain onto a fresh version. Never write a [alias] token in the body without a matching key in the same declare_claim's alias params.`;
-          }
-        }
-      }
-      return result;
+      return { ...result, ...(unverifiedCitations?.length ? { unverifiedCitations } : {}) };
     },
     getFileProvenance: async (path) => {
       const normalizedPath = normalizeWorkspaceRelativePath(workspaceRoot, path);
@@ -1474,6 +2013,17 @@ async function executeAgentRun(
       );
     },
     listArtifacts: async () => store.listProjectArtifacts(session.projectId),
+    listSubagentArtifacts: async (subagentId) => {
+      const byArtifactId = new Map<string, { artifactId: string; name: string; version: number }>();
+      for (const { artifact, version } of store.listSessionArtifactOutputs(sessionId)) {
+        if (version.turnId !== subagentId) continue;
+        const existing = byArtifactId.get(artifact.id);
+        if (!existing || version.version > existing.version) {
+          byArtifactId.set(artifact.id, { artifactId: artifact.id, name: artifact.name, version: version.version });
+        }
+      }
+      return [...byArtifactId.values()];
+    },
     readArtifact: async (input) => {
       const artifact = input.artifactId
         ? store.getProjectArtifact(session.projectId, input.artifactId)
@@ -1503,7 +2053,7 @@ async function executeAgentRun(
     : undefined;
   const activatedConfigurationTools = new Map<string, Parameters<typeof nativeToolFingerprint>[0][number]>();
   const mainMcpTools = createMcpWorkspaceTools({
-      configurationActivation: approvalsByJiuwenSwarm && pluginEnabled(settingsSnapshot.plugins, "mcp"),
+      configurationActivation: configurationFramework(store).options.liveToolWait === true && pluginEnabled(settingsSnapshot.plugins, "mcp"),
       artifactManager,
       broker: mcpBroker,
       catalog: mcpCatalog,
@@ -1524,10 +2074,18 @@ async function executeAgentRun(
       store,
       turnId: runId,
     });
-  const agentOptions: WorkspaceAgentOptions = {
+  const agentOptions: CreditBackedWorkspaceOptions = {
+    managedEnvironmentsAvailable: runnerHealth?.scientificEnvs?.available === true,
     workflowInstructions,
     pluginSettings: settingsSnapshot.plugins,
     config: agentConfig,
+    // The credits model authenticates with the account access token, which the
+    // desktop rotates on a timer. Read it per request so a run that outlives
+    // the token it started with does not fail with 401 invalid_token.
+    resolveModelToken: () => store.getModelApiToken(selectedModel.id),
+    // Only the account token has a client that can write a renewal while the
+    // run waits; a custom key must fail immediately instead of stalling.
+    ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
     createSkill: async (input) => {
       return await skillCatalog.createReviewDraft(input, {
         sessionId,
@@ -1535,12 +2093,18 @@ async function executeAgentRun(
       });
     },
     enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
-    ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
+    analysisPreflightEnabled: Boolean(workflowContract?.analysisPreflight || workflowProfiles.some(workflow => workflow.profiles.some(profile => profile.contract.analysisPreflight))),
+    workflowProfiles: workflowProfiles.map(workflow => ({ skillId: workflow.skillId, profiles: workflow.profiles.map(({ id, description }) => ({ id, description })) })),
+    // A disclosure an earlier run of this Session already paid for stays paid.
+    toolDisclosure: disclosureLedger(sessionId),
+    ...(bridgeExternalApprovals ? { requestApproval, externalApprovalWaits } : {}),
+    ...(approvalsByJiuwenSwarm && reviewFeedbackContext ? { turnReviewFeedback: reviewFeedbackContext } : {}),
     memoryGraphEnabled: memoryGraphSink.enabled,
     seedModelContext: Boolean(session.researchSnapshot && promptHistory.length),
     ...createArtifactBindings(store.workspacePath(sessionId), runId),
     ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
     ...createWorkspaceExecutionBindings({
+      runnerRecovery,
       rootRunId: runId,
       beginExternalWait: () => {
         if (!mainExecution) throw new Error("No main AgentRun is active");
@@ -1563,6 +2127,7 @@ async function executeAgentRun(
       ...(scientificEnvironments ? { scientificEnvironments } : {}),
       sessionId,
       store,
+      ...(store.externalRootForSession(sessionId) ? { workspaceExternalRoot: store.externalRootForSession(sessionId)! } : {}),
       workspaceRoot: store.workspacePath(sessionId),
     }),
     ...mainMcpTools,
@@ -1625,7 +2190,7 @@ async function executeAgentRun(
       // aren't in the graph, and OR keeps the loose recall — term-AND would
       // zero out results on the first absent word. Explicit pass makes the
       // intent visible; behavior is unchanged from the default.
-      return memoryGraphClient.queryMatch(query, sessionId, "any_term");
+      return webpageEvidence.annotate(await memoryGraphClient.queryMatch(query, sessionId, "any_term"));
     },
     declareEvidence: async (input) => {
       if (!memoryGraphClient || !memoryGraphSink.enabled) {
@@ -1634,48 +2199,22 @@ async function executeAgentRun(
       // The Evidence is registered as a chip only when a subsequent
       // declare_claim cites it via an alias (the claim's chip_map carries the
       // alias → evidence_id mapping); declare_evidence itself has no alias to
-      // register, so it does not push to chipMapBuffer here.
-      return memoryGraphClient.declareEvidence(input, sessionId);
+      // register, so it does not push to reportReferences here.
+      return webpageEvidence.declare(input, sessionId, memoryGraphClient);
     },
     declareClaim: async (input) => {
       if (!memoryGraphClient || !memoryGraphSink.enabled) {
         return { status: "error", code: "memory_graph_disabled", message: "memory graph not available" };
       }
-      const citesArtifactVersions: Record<string, number> = {};
-      const citesArtifactAliases: Record<string, string> = {};
-      for (const [alias, rawArtifactId] of Object.entries(input.citesArtifactAliases)) {
-        // Some models collapse the artifact_id and version into one string
-        // ("uuid#v1"). Split the suffix so the bare id is used to look up the
-        // version and reaches the sidecar's composite-key MATCH (which keys
-        // on a bare artifact_id), and so the version the LLM intended is
-        // honored instead of silently falling back to latest.
-        const { id: artifactId, version: suffixVersion } = splitArtifactVersionSuffix(rawArtifactId);
-        citesArtifactAliases[alias] = artifactId;
-        try {
-          const latest = store.listArtifactVersions(sessionId, artifactId).at(-1);
-          if (latest) {
-            // Prefer the explicit version the model encoded; fall back to the
-            // store's latest when the model passed a bare id or an out-of-range
-            // version, so the cite still pins a real version node.
-            const resolved = suffixVersion != null && suffixVersion >= 1 && suffixVersion <= latest.version
-              ? suffixVersion
-              : latest.version;
-            citesArtifactVersions[alias] = resolved;
-          } else if (suffixVersion != null) {
-            citesArtifactVersions[alias] = suffixVersion;
-          }
-        } catch (error) {
-          console.debug(
-            "declareClaim: could not resolve version for alias=%s artifact=%s: %s",
-            alias,
-            artifactId,
-            error instanceof Error ? error.message : String(error),
-          );
-          if (suffixVersion != null) citesArtifactVersions[alias] = suffixVersion;
-        }
-      }
+      const resolved = resolveArtifactCitations(store, session.projectId, input.citesArtifactAliases);
+      if ("error" in resolved) return resolved.error;
       const result = await memoryGraphClient.declareClaim(
-        { ...input, citesArtifactAliases, citesArtifactVersions },
+        {
+          ...input,
+          citesArtifactAliases: resolved.aliases,
+          citesArtifactMetadata: resolved.metadata,
+          citesArtifactVersions: resolved.versions,
+        },
         sessionId,
       );
       if (result.status === "ok") {
@@ -1689,9 +2228,9 @@ async function executeAgentRun(
         // Tagged with this run's id so the report this leader declares drains
         // only the leader's claims, not a subagent's.
         for (const [alias, entry] of Object.entries(result.chipMap)) {
-          pushChipReference(runId, chipReference(alias, entry));
+          reportReferences.addReference(runId, chipReference(alias, entry));
         }
-        pushClaimId(runId, result.claimId);
+        reportReferences.addClaim(runId, result.claimId);
       }
       return result;
     },
@@ -1808,16 +2347,49 @@ async function executeAgentRun(
     })(),
     runSubagent: async (input: SubagentInput, signal?: AbortSignal): Promise<Subagent> => {
       store.assertSessionWritable(sessionId);
+      assertSubagentDispatchContract(input);
+      await workflowActivation.activate(input.workflow);
+      workflowContract = workflowActivation.contract;
+      // The run owns activation; individual retained tasks need no mutable workflow declaration.
+      const { workflow: _workflow, ...taskInput } = input;
+      input = taskInput;
       if (ideaTreeRuntime) {
         const activeIdeaTreeExecution = await ideaTreeRuntime.activeExecution();
         if (activeIdeaTreeExecution && activeIdeaTreeExecution.ownerRunId !== runId) {
           throw new Error(`Idea Tree leaf ${activeIdeaTreeExecution.nodeId} is leased to Run ${activeIdeaTreeExecution.ownerRunId}`);
         }
       }
-      const subagentConfig = resolveSubagentConfig(input);
       const specialist = resolveSubagentSpecialist(store, session.specialistId, input);
+      const workflowTasks = workflowContract ? store.listSubagentStates(sessionId, workflowScope) : [];
+      input = dispatchAnalysis({
+        input, contract: workflowContract, role: specialist?.id, tasks: workflowTasks, scope: workflowScope,
+        getTask: id => store.getSubagent(sessionId, id), continuationId: continuation?.id,
+        publishedPaths: id => {
+          const prefix = `subagents/${id}/`;
+          const paths = new Set<string>();
+          for (const artifact of store.listArtifacts(sessionId)) {
+            if (artifact.deletedAt || artifact.originMeta?.subagentId !== id) continue;
+            const version = store.listArtifactVersions(sessionId, artifact.id).find(item => item.version === artifact.currentVersion);
+            if (version?.sourcePath?.startsWith(prefix)) paths.add(version.sourcePath.slice(prefix.length));
+          }
+          return [...paths];
+        },
+      });
+      if (!continuation && workflowContract?.analysisPreflight) {
+        input = await prepareAnalysisDelivery(store, sessionId, input, specialist?.id, workflowContract, workflowTasks)
+          .catch(error => rejectDelivery(error, input, specialist?.id, workflowTasks));
+      }
+      const subagentConfig = resolveSubagentConfig(input);
+      if (continuation) subagentConfig.maxTurns = continuation.maxTurns;
+      subagentConfig.tools = specialistToolAllowlist(specialist, subagentConfig.tools) ?? null;
       const codexRuntime = input.specialistId?.trim() && specialist?.runtime && specialist.runtime.kind !== "native" ? specialist.runtime : undefined;
       const effectiveCodexRuntime = continuation?.runtimeOptions ?? codexRuntime;
+      if (effectiveCodexRuntime && (input.analysisPhase === "plan" || input.analysisPhase === "review-plan")) {
+        throw new Error("Analysis preflight planning and review require native Specialists");
+      }
+      if (specialist?.allowedTools !== undefined && effectiveCodexRuntime) {
+        throw new Error("Specialist allowedTools requires native runtime");
+      }
       if (effectiveCodexRuntime?.timeoutSeconds) subagentConfig.timeoutSeconds = effectiveCodexRuntime.timeoutSeconds;
       const subagentInput: SubagentInput = specialist && input.specialistId?.trim() !== specialist.id
         ? { ...input, specialistId: specialist.id }
@@ -1857,6 +2429,9 @@ async function executeAgentRun(
         setDeadline(subagentConfig.timeoutSeconds);
         const wallClockTimeoutSignal = timeoutController.signal;
         const childSignal = AbortSignal.any([parentSignal, childController.signal, wallClockTimeoutSignal]);
+        const owner = { sessionId, agentId: `subagent:${subagent.id}` };
+        const previousExecutionIds = continuation
+          ? new Set(store.shellExecutions.list(owner).map((record) => record.id)) : undefined;
         await ideaTreeRuntime?.recordSubagent(subagent.id);
         await emit({ subagent, type: "subagent.updated" });
         // Mirror the subagent's start into one scope SubTask node. objective /
@@ -1881,6 +2456,9 @@ async function executeAgentRun(
         let handoff: NonNullable<Subagent["handoff"]> | undefined;
         const releaseParentWait = continuation ? undefined : mainExecution?.beginExternalWait();
         let assistantOutput = "";
+        let foregroundDelivery: NotificationBatch | undefined;
+        let additionalLegStartedAt: string | undefined;
+        let additionalLegSuffix: string | undefined;
         let activeMessageStep: { id: string; kind: Extract<SubagentStep["kind"], "assistant" | "thinking"> } | undefined;
         /** Turns the child actually reported a figure for, which is what its
          *  ledger row sums — `turnCount` also counts a turn that started and
@@ -2008,6 +2586,8 @@ async function executeAgentRun(
         };
         try {
           handoff = continuation?.handoff ?? await prepareSubagentHandoff(store, sessionId, subagent.id, subagent.input);
+          assertSubagentRequiredInputs(subagent.input, handoff.inputPaths);
+          assertPlanningInputs(subagent.input, handoff);
           childSignal.throwIfAborted();
           const handoffStep: SubagentStep = {
             content: `Workspace: ${handoff.workspaceId}\nHandoff manifest: handoff.json`,
@@ -2037,6 +2617,14 @@ async function executeAgentRun(
           const subagentSkillIds = childCapabilities.skillIds;
           const subagentConnectorIds = childCapabilities.connectorIds;
           const subagentWorkspaceRoot = store.agentWorkspacePath(sessionId, subagent.id);
+          const versions = new VersionStore(store.dataDir);
+          if (subagent.input.analysisPhase === "plan") {
+            await assertPlanningEvidence(versions, handoff, id => store.getSubagent(sessionId, id));
+          }
+          const references = specialist?.id === "builtin-evidence-extractor" && workflowContract?.required.includes(specialist.id)
+            ? await deliveredReferences(versions, handoff) : undefined;
+          const progress = researchProgress(workflowContract, specialist?.id, subagent.input, references,
+            () => evidenceConflict(versions, subagentWorkspaceRoot, references));
           const subagentSnapshots = scopeRuntimeSkills(skillCatalog.resolve(subagentSkillIds), "subagent");
           const subagentSkillPackagesRoot = subagentSnapshots.length
             ? store.skillPackagesPath(sessionId, skillPackageSetHash(subagentSnapshots))
@@ -2078,15 +2666,22 @@ async function executeAgentRun(
             responseSink: requestExecution.responseSink,
           });
           let subagentRunHandle: ReturnType<typeof runSubagentTask> | undefined;
-          const subagentWorkspace: WorkspaceAgentOptions = {
+          const subagentWorkspace: CreditBackedWorkspaceOptions = {
             pluginSettings: settingsSnapshot.plugins,
             ...(unsandboxedExecution !== undefined ? { unsandboxedExecution } : {}),
             config: agentConfig,
+            // Subagents talk to the same endpoint and must follow the same token
+            // rotation as the run that started them.
+            resolveModelToken: () => store.getModelApiToken(selectedModel.id),
+            ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
             enabledConnectorIds: subagentConnectorIds,
-            ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
+            ...(bridgeExternalApprovals ? { requestApproval, externalApprovalWaits } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
-            ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id),
+            managedEnvironmentsAvailable: runnerHealth?.scientificEnvs?.available === true,
+            ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id,
+              memoryGraphSink.enabled && specialist?.enabledSkillIds?.includes("report-writer") === true),
             ...createWorkspaceExecutionBindings({
+              runnerRecovery,
               rootRunId: runId,
               beginExternalWait: () => {
                 if (!subagentRunHandle) throw new Error("No subagent AgentRun is active");
@@ -2094,6 +2689,7 @@ async function executeAgentRun(
               },
               agentId: `subagent:${subagent.id}`,
               executionId: childExecution.identity.executionId,
+              ownerSignal: childSignal,
               executionTimeoutMs: timeoutSettings.runnerExecTimeoutMs,
               kernelIdleTimeoutMs: timeoutSettings.kernelIdleTimeoutMs,
               maxOutputBytes: quotaSettings.runnerMaxOutputBytes,
@@ -2156,7 +2752,7 @@ async function executeAgentRun(
             // so the report-writer subagent can build Evidence/Claim nodes,
             // emit [alias] chips, and have them drained onto the report
             // Artifact version it writes. declare_claim pushes into the
-            // shared run-scoped chipMapBuffer/claimIds (same closure as the
+            // shared run-scoped reportReferences (same closure as the
             // leader's declareClaim), which provenanceRecorder drains when
             // declare_artifact writes a markdown/latex/report version.
             // trace_provenance/review_checkpoint are reviewer-specialist tools
@@ -2174,46 +2770,34 @@ async function executeAgentRun(
                   // entities that aren't in the graph, and OR keeps the loose
                   // recall — term-AND would zero out results on the first
                   // absent word.
-                  return memoryGraphClient.queryMatch(query, sessionId, "any_term");
+                  return webpageEvidence.annotate(await memoryGraphClient.queryMatch(query, sessionId, "any_term"));
                 },
                 declareEvidence: async (input) => {
                   if (!memoryGraphClient || !memoryGraphSink.enabled) {
                     return { status: "error", code: "memory_graph_disabled", message: "memory graph not available" };
                   }
-                  return memoryGraphClient.declareEvidence(input, sessionId);
+                  return webpageEvidence.declare(input, sessionId, memoryGraphClient);
                 },
                 declareClaim: async (input) => {
                   if (!memoryGraphClient || !memoryGraphSink.enabled) {
                     return { status: "error", code: "memory_graph_disabled", message: "memory graph not available" };
                   }
-                  const citesArtifactVersions: Record<string, number> = {};
-                  const citesArtifactAliases: Record<string, string> = {};
-                  for (const [alias, rawArtifactId] of Object.entries(input.citesArtifactAliases)) {
-                    const { id: artifactId, version: suffixVersion } = splitArtifactVersionSuffix(rawArtifactId);
-                    citesArtifactAliases[alias] = artifactId;
-                    try {
-                      const latest = store.listArtifactVersions(sessionId, artifactId).at(-1);
-                      if (latest) {
-                        const resolved = suffixVersion != null && suffixVersion >= 1 && suffixVersion <= latest.version
-                          ? suffixVersion
-                          : latest.version;
-                        citesArtifactVersions[alias] = resolved;
-                      } else if (suffixVersion != null) {
-                        citesArtifactVersions[alias] = suffixVersion;
-                      }
-                    } catch {
-                      if (suffixVersion != null) citesArtifactVersions[alias] = suffixVersion;
-                    }
-                  }
+                  const resolved = resolveArtifactCitations(store, session.projectId, input.citesArtifactAliases);
+                  if ("error" in resolved) return resolved.error;
                   const result = await memoryGraphClient.declareClaim(
-                    { ...input, citesArtifactAliases, citesArtifactVersions },
+                    {
+                      ...input,
+                      citesArtifactAliases: resolved.aliases,
+                      citesArtifactMetadata: resolved.metadata,
+                      citesArtifactVersions: resolved.versions,
+                    },
                     sessionId,
                   );
                   if (result.status === "ok") {
                     for (const [alias, entry] of Object.entries(result.chipMap)) {
-                      pushChipReference(childExecution.identity.executionId, chipReference(alias, entry));
+                      reportReferences.addReference(childExecution.identity.executionId, chipReference(alias, entry));
                     }
-                    pushClaimId(childExecution.identity.executionId, result.claimId);
+                    reportReferences.addClaim(childExecution.identity.executionId, result.claimId);
                   }
                   return result;
                 },
@@ -2249,6 +2833,7 @@ async function executeAgentRun(
               return await skillLibraryCatalog.publishProposals(input.proposalIds);
             },
             localRunnerAllowed: store.effectiveRunnerIds(sessionId).includes("local"),
+            extraTools: [createSubagentFilesTool(store, sessionId, subagent.id)],
             remoteRunners: workspaceRunners(subagentWorkspaceRoot, childExecution.identity.executionId, childExecution.permission, subagent.id, handoff.privateWorkspacePath),
             runSubagent: async () => {
               throw new Error("Nested subagents are disabled");
@@ -2259,10 +2844,15 @@ async function executeAgentRun(
               name: subagentConfig.name,
             },
             skills: subagentSkills,
+            inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
+              && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific")
+              && (!specialist || specialistCapabilityAccess(specialist) !== "specific"),
             ...(specialist ? { specialist: { description: specialist.description, instructions: specialist.instructions, name: specialist.name } } : {}),
             workspaceRoot: subagentWorkspaceRoot,
           };
           const observeSubagentEvent = (event: Parameters<NonNullable<import("../agent-run/create-agent-run.js").AgentRunBindings["observer"]>>[0]) => {
+            const observation = capabilityObservationEvent(event, `subagent:${subagent.id}`);
+            if (observation) void emit(observation);
             if (event.type === "turn_start") {
               activeMessageStep = undefined;
               const nextTurn = subagent.turnCount + 1;
@@ -2309,13 +2899,23 @@ async function executeAgentRun(
           if (event.type === "tool_execution_end") {
             activeMessageStep = undefined;
             const runningStep = steps.find((step) => step.id === event.toolCallId && step.kind === "tool");
-            publishStep(buildSubagentToolStep(event, runningStep), event.evidence);
+            const step = buildSubagentToolStep(event, runningStep);
+            progress?.observe(step);
+            publishStep(step, event.evidence);
           }
           if (event.type === "model_usage" && event.usageReported) subagentReportedTurns += 1;
           if (event.type === "usage") {
-            subagent.usage = event.usage;
+            const usage = capturedModelUsage({ usage: event.usage, usageReported: true });
+            if (additionalLegStartedAt && subagent.usage) {
+              const total = addCapturedModelUsage(capturedModelUsage({ usage: subagent.usage, usageReported: true }), usage);
+              subagent.usage = {
+                cacheReadTokens: total.cacheReadTokens, cacheWriteTokens: total.cacheWriteTokens,
+                reasoningTokens: total.reasoningTokens, inputTokens: total.inputTokens ?? 0,
+                outputTokens: total.outputTokens ?? 0, totalTokens: total.totalTokens ?? 0,
+              };
+            } else subagent.usage = event.usage;
             finalizeMessageStep();
-            void emit({ subagentId: subagent.id, type: "subagent.usage", usage: event.usage });
+            void emit({ subagentId: subagent.id, type: "subagent.usage", usage: subagent.usage });
             scheduleProgressFlush();
             // Delegated spend is spend of this run, so it gets its own ledger
             // row instead of vanishing (#1109). `delegation-track` was declared
@@ -2328,25 +2928,26 @@ async function executeAgentRun(
             // own row instead of a second one under the same id (#1109 review).
             void appendDelegatedModelUsage(store, {
               finishedAt: new Date().toISOString(),
-              invocationId: `subagent:${subagent.id}:${runId}`,
+              invocationId: `subagent:${subagent.id}:${runId}${additionalLegSuffix ?? ""}`,
               model: subagent.model?.model ?? selectedModel.model,
               modelProfileId: subagent.model?.id ?? selectedModel.id,
               modelProfileName: subagent.model?.name ?? selectedModel.name,
               parentRunId: runId,
               sessionId,
-              startedAt: subagent.createdAt,
+              startedAt: additionalLegStartedAt ?? subagent.createdAt,
               turnsRecorded: Math.max(1, subagentReportedTurns),
-              usage: capturedModelUsage({ usage: event.usage, usageReported: true }),
+              usage,
             }).catch((error: unknown) => {
               runLog.warn("subagent_usage_persist_failed", { errorMessage: shortErrorMessage(error), subagentId: subagent.id });
             });
           }
         };
-        const subagentExecutionPrompt = formatSubagentExecutionPrompt(subagent.input, handoff);
-        const versions = new VersionStore(store.dataDir);
+        const subagentExecutionPrompt = [formatSubagentExecutionPrompt(subagent.input, handoff),
+          researchRoleContext(specialist?.id, specialist?.allowedTools, workflowContract),
+          analysisPreflightContext(subagent.input, workflowContract, id => store.getSubagent(sessionId, id), workflowScope)].filter(Boolean).join("\n\n");
         const history = continuation?.contextRef
           ? closedModelContext((await versions.readRecord<{ history: AgentHistoryMessage[] }>(continuation.contextRef, "SubagentContext")).value.history) : [];
-        subagentRunHandle = runSubagentTask({
+        const subagentRunOptions: Parameters<typeof runSubagentTask>[0] = {
           bindings: {
             pluginSettings: settingsSnapshot.plugins,
             ...(codexRuntime ? {
@@ -2375,6 +2976,14 @@ async function executeAgentRun(
                 },
                 maxTurns: subagentConfig.maxTurns,
                 credential: async (runtimeSignal, needInput) => {
+                  // [W34-① blind spot] runtimeApiKey is a synchronous
+                  // ciphertext read; under the fully-lazy key design the
+                  // key may still be unresolved when a run starts right
+                  // after boot. An unresolved key reads as "no credential",
+                  // which would falsely trigger the need-input prompt —
+                  // resolve first, then read. The memo makes this free
+                  // after the first call.
+                  await store.ensureSecretKey().catch(() => undefined);
                   let key = store.runtimeApiKey(sessionId, codexRuntime.kind);
                   if (!key) {
                     await needInput();
@@ -2415,7 +3024,9 @@ async function executeAgentRun(
             } : {}),
             abortSignal: childExecution.abortSignal,
             observer: observeSubagentEvent,
+            takeResearchGuidance: progress?.take,
             recordEvent: async (event) => { finalizeMessageStep(); activeMessageStep = undefined; await emit(event); },
+            prepareToolResultNotice: executionNoticesForToolResults(store, owner),
             planStore: createRunPlanStore(`subagent:${subagent.id}`, () => subagent.turnCount),
             readVersioningAuthorities: versioningAuthorities(store, {
               sessionId, executionId: childExecution.identity.executionId, subagentId: subagent.id,
@@ -2428,15 +3039,112 @@ async function executeAgentRun(
           prompt: continuation ? modelContent : subagentExecutionPrompt,
           requestExecutionId: childExecution.identity.executionId,
           runContract: subagentExecutionPrompt,
-        });
+        };
+        subagentRunHandle = runSubagentTask(subagentRunOptions);
         subagentBoundHandle = subagentRunHandle;
         externalWaitByExecution.set(
           childExecution.identity.executionId,
           () => subagentRunHandle!.beginExternalWait(),
         );
         if (notificationDelivery && !store.notifications.deliveryAllowed(notificationDelivery)) throw new Error("Agent stopped before notification delivery");
-        const result = await subagentRunHandle.execute();
+        let result = await subagentRunHandle.execute();
         stampEnforcedBound(subagent, subagentBoundHandle);
+        const foreground = await collectForegroundExecutionDelivery(store, owner, childSignal, previousExecutionIds);
+        foregroundDelivery = foreground.delivery;
+        if (foregroundDelivery) {
+          const maxModelTurns = (subagent.effectiveMaxTurns ?? subagentProfile.budget.maxModelTurns)
+            - (subagent.turnCount - startingTurn);
+          if (maxModelTurns <= 0) {
+            maxTurnsExceeded = true;
+            throw new Error("Subagent turn budget exhausted before confirming foreground execution results");
+          }
+          const remainingMs = Math.max(1, subagentConfig.timeoutSeconds * 1000 - (Date.now() - deadlineStarted));
+          const allowedToolNames = ["execution_status", "execution_logs"].filter((name) =>
+            !subagentProfile.toolPolicy.deniedToolNames.includes(name)
+            && (!subagentProfile.toolPolicy.allowedToolNames || subagentProfile.toolPolicy.allowedToolNames.includes(name)));
+          const executionIds = new Set(foregroundDelivery.notifications.map((notice) => notice.sourceId));
+          const shell = subagentWorkspace.shellExecutions;
+          if (!shell) throw new Error("Subagent cannot read foreground execution results");
+          const inspect = (id: string) => {
+            if (!executionIds.has(id)) throw new Error("This execution is outside the foreground confirmation scope");
+            return id;
+          };
+          publishStep({
+            content: "Confirming foreground execution results",
+            createdAt: new Date().toISOString(), id: randomUUID(), kind: "system", status: "completed",
+          });
+          const confirmationStartStep = steps.length;
+          additionalLegStartedAt = new Date().toISOString();
+          additionalLegSuffix = ":foreground-confirmation";
+          subagentReportedTurns = 0;
+          subagentRunHandle = runSubagentTask({
+            ...subagentRunOptions,
+            bindings: {
+              ...subagentRunOptions.bindings,
+              workspace: {
+                ...subagentWorkspace,
+                shellExecutions: {
+                  ...shell,
+                  list: () => foreground.executions.filter((record) => executionIds.has(record.id)),
+                  get: (id) => shell.get(inspect(id)),
+                  logs: (id, cursor) => shell.logs(inspect(id), cursor),
+                  wait: (id, ms, signal) => shell.wait(inspect(id), ms, signal),
+                },
+              },
+            },
+            history: closedModelContext(result.finalMessages),
+            profile: {
+              ...subagentProfile,
+              budget: { maxModelTurns, runTimeoutMs: Math.min(remainingMs, subagentProfile.budget.runTimeoutMs) },
+              toolPolicy: { ...subagentProfile.toolPolicy, allowedToolNames },
+            },
+            prompt: `${runtimeNotice(foregroundDelivery, foreground.executions).prompt}\n`
+              + "Confirm these foreground execution results and update your final answer for the parent agent. "
+              + "Preserve the delegated task's output requirements. Do not start new work or rerun commands.",
+          });
+          result = await subagentRunHandle.execute();
+          if (result.suspended || !subagentFinalText({ steps: steps.slice(confirmationStartStep) })) {
+            throw new Error("Subagent ended before confirming foreground execution results");
+          }
+        }
+        childSignal.throwIfAborted();
+        assistantOutput = subagentFinalText({ steps }) ?? "";
+        const verifyManifest = workflowContract?.analysisPreflight && subagent.input.analysisPhase === "implement"
+          && (!continuation || continuation.handoff?.analysisBundle);
+        const finalized = await finalizeStructuredResult({
+          implementationFiles: verifyManifest && !result.suspended ? await implementationFiles(versions, subagentWorkspaceRoot) : undefined,
+          input: subagent.input, result, output: assistantOutput, signal: childSignal,
+          enabled: !effectiveCodexRuntime,
+          remaining: () => ({
+            turns: (subagent.effectiveMaxTurns ?? subagentProfile.budget.maxModelTurns) - (subagent.turnCount - startingTurn),
+            ms: Math.max(0, subagentConfig.timeoutSeconds * 1000 - (Date.now() - deadlineStarted)),
+          }),
+          repair: async ({ attempt, result: prior, prompt, timeoutMs }) => {
+            publishStep({ content: `Repairing structured JSON result (${attempt}/2)`,
+              createdAt: new Date().toISOString(), id: randomUUID(), kind: "system", status: "completed" });
+            const repairStartStep = steps.length;
+            additionalLegStartedAt = new Date().toISOString();
+            additionalLegSuffix = `:schema-repair-${attempt}`;
+            subagentReportedTurns = 0;
+            subagentRunHandle = runSubagentTask({
+              ...subagentRunOptions,
+              history: closedModelContext(prior.finalMessages),
+              profile: {
+                ...subagentProfile,
+                budget: { maxModelTurns: 1, runTimeoutMs: timeoutMs },
+                toolPolicy: { ...subagentProfile.toolPolicy, allowedToolNames: [] },
+              },
+              prompt,
+            });
+            const repaired = await subagentRunHandle.execute();
+            return { result: repaired, output: subagentFinalText({ steps: steps.slice(repairStartStep) }) };
+          },
+          onRepairFailure: message => publishStep({ content: `Structured JSON repair stopped: ${message}`,
+            createdAt: new Date().toISOString(), id: randomUUID(), kind: "system", status: "failed" }),
+        });
+        result = finalized.result;
+        assistantOutput = finalized.output;
+        const validation = finalized.validation;
         const contextRef = await versions.putRecord("SubagentContext", { history: closedModelContext(result.finalMessages) });
         const contextRefs = await RefStore.open(versions);
         try {
@@ -2445,7 +3153,6 @@ async function executeAgentRun(
         } finally { contextRefs.close(); }
         subagent.contextRef = contextRef;
         childSignal.throwIfAborted();
-        assistantOutput = subagentFinalText({ steps }) ?? "";
         if (!assistantOutput) {
           publishStep({
             content: "Subagent completed without a text response.",
@@ -2460,7 +3167,17 @@ async function executeAgentRun(
           finishedAt: new Date().toISOString(),
           steps,
         };
-        const validation = validateSubagentStructuredResult(subagent.input.brief, assistantOutput);
+        const conflict = await evidenceConflict(versions, subagentWorkspaceRoot, references);
+        if (conflict) throw new Error(conflict);
+        assertDeliveryCheck(specialist?.id, specialist?.allowedTools, workflowContract, steps);
+        if (validation.resultValidation?.status !== "failed") await assertImplementedPlan(subagent.input, subagentWorkspaceRoot,
+          workflowContract, id => store.getSubagent(sessionId, id), workflowScope);
+        if (verifyManifest && validation.resultValidation?.status !== "failed") {
+          if (!subagent.handoff || validation.resultValidation?.status !== "passed") throw new Error("Missing implementation manifest or handoff");
+          const analysisBundle = await sealAnalysisBundle(store, subagent, validation.structuredResult);
+          subagent = { ...subagent, handoff: { ...subagent.handoff, analysisBundle } };
+        }
+        childSignal.throwIfAborted();
         subagent = {
           ...subagent,
           ...validation,
@@ -2489,6 +3206,8 @@ async function executeAgentRun(
             maxTurnsExceeded: maxTurnsExceeded || ceilingStop,
             parentAborted: parentSignal.aborted || childController.signal.aborted,
           });
+          // The model runtime can hit its own turn or time budget before the wall timer.
+          if (failure.status === "timed_out" && !childSignal.aborted) childController.abort(failureError);
           subagent = {
             ...subagent,
             ...(codexRuntime ? { runtimeDiagnostics: { ...subagent.runtimeDiagnostics, fallbackCount: subagent.runtimeDiagnostics?.fallbackCount ?? 0,
@@ -2524,12 +3243,14 @@ async function executeAgentRun(
             steps,
           };
         }
+        const confirmedForeground = subagent.status === "completed" ? foregroundDelivery : undefined;
         if (continuation) {
           // The wake run reports on its own turn; the record keeps the task's history.
           continuationTurnStatus = subagent.status;
           subagent = settleSubagentContinuation(continuation, subagent);
         }
         subagent = await store.updateSubagent(subagent);
+        if (confirmedForeground) store.notifications.acknowledge(confirmedForeground);
         await emit({ subagent, type: "subagent.updated" });
         // Mirror the subagent's terminal state into its scope SubTask node.
         // ON MATCH fills only the gaps (status / summary / finishedAt); the
@@ -2563,9 +3284,12 @@ async function executeAgentRun(
     history: promptHistory,
     ...(skillPackagesRoot ? { skillPackagesRoot } : {}),
     skills: runtimeSkills,
+    inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
+      && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific"),
     specialists: store.listSpecialists()
       .filter((specialist) => specialist.enabled !== false)
       .map((specialist) => ({
+        ...(specialist.allowedTools !== undefined ? { allowedTools: specialist.allowedTools } : {}),
         builtIn: specialist.builtIn,
         connectorIds: specialist.connectorIds,
         description: specialist.description,
@@ -2578,6 +3302,7 @@ async function executeAgentRun(
   // Register lazy configuration callbacks only after every captured tool dependency
   // is initialized. MCP construction above may synchronously emit readiness.
   const leadExtraTools = [
+    createSubagentFilesTool(store, sessionId),
     ...ideaTreeTools,
     ...authorityTools,
     ...createConfigurationAgentTools({ store, sessionId, runId,
@@ -2590,7 +3315,7 @@ async function executeAgentRun(
         if (current && ["running", "blocked"].includes(current.status))
           await emit({ type: "run.status", status: current.status, run: current, reason: "Waiting for configuration decision" });
       },
-      activateConnector: async (record, receipt) => activateJiuwenConnector({ store, sessionId, runId, record, receipt,
+      activateConnector: async (record, receipt) => activateLiveConnector({ store, sessionId, runId, record, receipt,
         plugins: settingsSnapshot.plugins, initialTools: agentOptions.mcpTools ?? [], activatedTools: activatedConfigurationTools,
         activateSource: connectorId => mainMcpTools.activateConfigurationSource(connectorId) }),
     }),
@@ -2602,14 +3327,18 @@ async function executeAgentRun(
   if (configurationResume) verifyNativeConfigurationToolAssembly({ store, sessionId, runId,
     requestId: configurationResume.requestId, enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
     tools: agentOptions.mcpTools ?? [], webSearchAvailable: typeof agentOptions.webSearch === "function" });
-  const choiceWebSettings = store.getWebSettings();
-  const choiceWebReady = Object.values(choiceWebSettings.freeSearchEngines).some(Boolean)
-    || choiceWebSettings.paidSearchProviders.some(provider => choiceWebSettings.providers.some(item => item.provider === provider && item.hasApiKey));
+  // Read the connection the same way configuredAgentExecutor does, so a
+  // connection saved from the settings page reaches this run too (#2173).
+  const hyperbotConnection = resolveHyperbotConnection({ dataDir: serverConfig.dataDir, env: process.env });
+  const hyperbotConfig = hyperbotConnection.error ? undefined : hyperbotConfigFromEnv(hyperbotConnection.env);
+  const choiceWebReady = await webSearchReadyForRun({
+    hyperbotConfig, webSearch: agentOptions.webSearch, settings: () => store.getWebSettings(),
+  });
   recordNativeRunChoiceContext({ store, sessionId, runId, enabledConnectorIds: [...new Set([
     ...(agentOptions.mcpTools ?? []).map(tool => tool.sourceId).filter((id): id is string => typeof id === "string"),
-    ...(typeof agentOptions.webSearch === "function" && choiceWebReady ? ["web"] : []),
+    ...(choiceWebReady ? ["web"] : []),
   ])],
-    webSearchAvailable: typeof agentOptions.webSearch === "function" && choiceWebReady,
+    webSearchAvailable: choiceWebReady,
     toolCatalogFingerprint: nativeToolFingerprint(agentOptions.mcpTools ?? []), plugins: settingsSnapshot.plugins });
   const mainProfile = createMainAgentProfile({
     connectorIds: settingsSnapshot.enabledConnectorIds,
@@ -2619,8 +3348,13 @@ async function executeAgentRun(
     ...(sessionSpecialist ? { specialistId: sessionSpecialist.id } : {}),
     workspaceRoot: store.workspacePath(sessionId),
   });
+  if (sessionSpecialist?.allowedTools !== undefined) {
+    mainProfile.toolPolicy.allowedToolNames = [...sessionSpecialist.allowedTools];
+  }
   const observeMainEvent: NonNullable<import("../agent-run/create-agent-run.js").AgentRunBindings["observer"]> = (event) => {
     const publish = (value: RunStreamEvent) => emit({ ...value, ...(event.evidence ? { evidence: event.evidence } : {}) });
+    const observation = capabilityObservationEvent(event, "main");
+    if (observation) void publish(observation);
     const active = activeSessions.get(sessionId);
     if (active) active.lastActivityAt = new Date().toISOString();
     if (event.type === "model_usage") {
@@ -2672,6 +3406,9 @@ async function executeAgentRun(
         ...(Object.keys(event.args).length ? { args: structuredClone(event.args) } : {}),
         id: event.toolCallId,
         name: event.toolName,
+        // Progress already lives on this stream before the call completes.
+        // Reopened running cards need its address to read persisted output.
+        outputStream: toolOutputStreamId(event.toolCallId),
         status: "running",
       };
       traces.set(trace.id, trace);
@@ -2704,10 +3441,22 @@ async function executeAgentRun(
   };
 
   mainExecution = runMainRequestExecution({
+    ...(hasWorkflowCapabilities ? {
+      completionCheck: () => workflowActivation.needsSelection
+        ? "Workflow completion is not accepted. Declare only the user-requested stages with task.workflow and complete their required experts; do not enable unrelated stages."
+        : workflowContract ? workflowCompletionFeedback(workflowContract, store.listSubagentStates(sessionId, workflowScope), workflowScope) : undefined,
+      onCompletionRejected: async () => {
+        assertRunActive();
+        assistantText = "";
+        turnTruncated = false;
+        await emit({ phase: "thinking", turn: turnNumber, type: "agent.phase" });
+      },
+    } : {}),
     bindings: {
       pluginSettings: settingsSnapshot.plugins,
       abortSignal: requestExecution.abortSignal,
       observer: observeMainEvent,
+      prepareToolResultNotice: executionNoticesForToolResults(store, { sessionId, agentId: "main" }),
       recordEvent: async (event) => { await emit(event); },
       planStore: createRunPlanStore("main"),
       readVersioningAuthorities: versioningAuthorities(store, {
@@ -2716,6 +3465,53 @@ async function executeAgentRun(
       runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
       suspendAfterTurn: () => listConfigurationInteractions(store, sessionId).some((request) =>
         request.runId === runId && CONFIGURATION_PENDING_STATES.has(request.state)),
+      ...(steerInbox !== undefined ? { steer: steerInbox } : {}),
+      // The loop's pull: hand over everything collected since the last
+      // boundary, in press order, and leave the queue empty so the next boundary
+      // does not deliver the same message twice. Each hand-over also ends the
+      // run that was waiting for it — without that the scheduler would still
+      // find the delivered run `queued` once this answer ends and start it, and
+      // the model would be asked the same thing again.
+      //
+      // Ending it is what closes the wire its own submit is holding open: a
+      // queued submit's SSE is closed on the run's terminal event, so a run
+      // that merely stopped being scheduled would leave that connection open
+      // for as long as the process lives. The terminal frame is published
+      // after the write, not before it, so a client that sees the end of the
+      // run can already read the record it ended with.
+      //
+      // The write is not awaited: the pull is synchronous and must stay so.
+      // Both the writes and their frames are awaited before this run returns,
+      // which is long before the scheduler can look for its next run.
+      //
+      // A withdrawal that landed after the collector wrote a message and before
+      // this boundary reads it takes the sentence back, so the message is
+      // skipped here rather than handed to the model. Deciding it is one
+      // synchronous call: the store records the hand-over in the same step it
+      // checks the withdrawal, so a withdrawal landing after this point cannot
+      // take back a sentence the model has already read.
+      pendingUserMessages: () => {
+        const arriving = collectedDeliveries.splice(0)
+          .filter(({ messageId }) => store.takeDeliveredMessageForBoundary(sessionId, messageId));
+        for (const { runId: deliveredRunId } of arriving) {
+          consumptionWrites.push(
+            store.markSessionRunConsumed(sessionId, deliveredRunId, runId)
+              .then((consumed) => publishRunEvent(store, sessionId, deliveredRunId, {
+                reason: "Answered by the running turn that read this message",
+                run: consumed,
+                status: consumed.status,
+                type: "run.status",
+              }))
+              .catch((error: unknown) => runLog.warn("queued_delivery_consume_failed", {
+                errorMessage: shortErrorMessage(error),
+                deliveredRunId,
+                runId,
+                sessionId,
+              })),
+          );
+        }
+        return arriving.map(({ message }) => message);
+      },
       workspace: agentOptions,
     },
     profile: mainProfile,
@@ -2744,6 +3540,18 @@ async function executeAgentRun(
     leaseHeartbeatTimer.unref();
   }
   try {
+    // Started here rather than with the rest of the setup: everything below is
+    // inside the `finally` that stops it, so a setup failure cannot leave a
+    // timer polling for a run that never executed.
+    // A backend with no pull of its own must not collect: the message would be
+    // written into the transcript and its run marked delivered, and no loop
+    // would ever read it while the scheduler no longer starts a run it thinks
+    // was answered. The press stays in the queue for the next run's first
+    // boundary instead.
+    if (executor.deliverySupported && continuation === undefined) {
+      deliveryPoll = setInterval(() => { startCollect(); }, QUEUED_DELIVERY_POLL_MS);
+      deliveryPoll.unref?.();
+    }
     assertRunActive();
     if (continuation) {
       const child = await agentOptions.runSubagent!(continuation.input, requestExecution.abortSignal);
@@ -2755,11 +3563,23 @@ async function executeAgentRun(
     }
     lastAgentUsage = unreportedModelUsage();
     taskInvocationAttempted = true;
-    const initialResult = await mainExecution.executeAgentRun({
+    // The first collect runs here rather than beside the setup above: it is
+    // inside the `try` whose `finally` stops the timer, so a setup failure
+    // cannot leave a collect writing for a run that never executed.
+    //
+    // It can legitimately collect nothing. The agent exists by now — 
+    // `executeAgentRun` creates it before its first await — but a backend
+    // that decides from its own configuration (JiuwenSwarm reading whether
+    // Swarm's sub-agents are on) only answers after its own setup, so this
+    // collect sees "no" and returns. That is the safe direction, and the
+    // interval picks the press up on its next tick.
+    const started = mainExecution.executeAgentRun({
       history: promptHistory,
       prompt: promptUserMessage.content,
       purpose: "initial",
     });
+    startCollect();
+    const initialResult = await started;
     if (initialResult.suspended) {
       const request = listConfigurationInteractions(store, sessionId).find((item) =>
         item.runId === runId && CONFIGURATION_PENDING_STATES.has(item.state));
@@ -2803,8 +3623,14 @@ async function executeAgentRun(
       : initialResult.finalMessages.findLastIndex((message) => (
         message.role === "user" && message.content === promptUserMessage.content
       ));
+    // Nothing is filtered out here. A sentence this run pulled in at a boundary
+    // belongs in this context, at the position the model actually read it:
+    // behind the tool results that preceded the boundary. The separately
+    // stored row is what `promptHistory` skips, so the next turn reads the
+    // sentence once and in the order the conversation really had it.
+    const turnMessages = initialResult.finalMessages.slice(promptIndex + 1);
     assistantModelContext = promptIndex >= 0
-      ? closedModelContext(initialResult.finalMessages.slice(promptIndex + 1))
+      ? closedModelContext(turnMessages)
       : configurationResume ? closedModelContext(initialResult.finalMessages) : [];
     const taskUsage = lastAgentUsage;
     assertRunActive();
@@ -2820,12 +3646,12 @@ async function executeAgentRun(
       assistantText = turnTruncated
         ? "the model spent this turn's whole token allowance on thinking, was cut off by "
           + "max_tokens, and produced no answer. Raise SCIENCE_AGENT_LLM_MAX_TOKENS "
-          + "(16384 by default) and try again."
+          + "(65536 by default) and try again."
         : "The run completed without a text response.";
     }
     promptManifest = await createPromptManifest({
       cas: provenanceRecorder.cas,
-      messages: promptMessages,
+      messages: manifestMessages(),
       model: selectedModel,
       response: assistantText,
       runtimeSettings: settingsSnapshot,
@@ -2883,13 +3709,30 @@ async function executeAgentRun(
     return listConfigurationInteractions(store, sessionId).some((request) =>
       request.runId === runId && CONFIGURATION_PENDING_STATES.has(request.state)) ? "interrupted" : "completed";
   } catch (error) {
+    // An authorization nobody answered is the one failure that must name what it
+    // was waiting on (#1765). Written here, in the branch that actually ends the
+    // run: this exit *returns* "failed" rather than throwing, so the caller's
+    // catch never sees the reason. Recording it there — which is where this
+    // first went — meant the field was never written at all, and the transcript
+    // fell back to a failure sentence that names the timeout but not the
+    // question.
+    const endedOn: SessionRunEndedOn | undefined = error instanceof PermissionWaitExpiredError
+      ? {
+          action: error.request.action as SessionRunEndedOn["action"],
+          kind: "permission",
+          outcome: "expired",
+          requestId: error.request.id,
+          resource: error.request.resource,
+          waitTimeoutMs: error.timeoutMs,
+        }
+      : undefined;
     if (cancelledRuns.has(runId)) {
       if (!promptManifest && taskInvocationAttempted) {
         try {
           promptManifest = await createPromptManifest({
             cas: provenanceRecorder.cas,
             error: "Agent run cancelled",
-            messages: promptMessages,
+            messages: manifestMessages(),
             model: selectedModel,
             runtimeSettings: settingsSnapshot,
             sessionId,
@@ -2917,6 +3760,45 @@ async function executeAgentRun(
         }
       }
       await flushWorkspaceRefresh();
+      // A stopped answer keeps the part that had been written (M4).
+      //
+      // Every delta already reached the reader's screen, but none of it was in
+      // `messages` — so the next turn read a conversation where the stopped
+      // answer did not exist, and answered as if it had never started. Writing
+      // the prefix as an `interrupted` assistant message makes what the reader
+      // saw and what the model knows the same thing, which is the premise the
+      // whole "keep talking from where it stopped" behaviour rests on.
+      //
+      // `assistantModelContext` is empty on this path (the run threw, so there
+      // are no `finalMessages`); the partial transcript comes from the loop
+      // instead, so tool results whose calls were already answered survive and
+      // a batch caught mid-flight is closed rather than dropped (M4-3).
+      //
+      // Done before the `run.cancelled` event so the transcript never has a
+      // frame that says the answer is over while the history still disagrees.
+      const draft = await store.appendInterruptedDraft(
+        sessionId,
+        assistantText,
+        selectedModel,
+        assistantModelContext.length > 0 ? assistantModelContext : stoppedModelContext(),
+      )
+        .catch((draftError: unknown) => {
+          // The answer is stopped and the run is about to record exactly that;
+          // a draft that fails to persist must not turn a cancel into a failure.
+          runLog.warn("interrupted_draft_persist_failed", {
+            errorMessage: shortErrorMessage(draftError),
+            runId,
+            sessionId,
+          });
+          return undefined;
+        });
+      // Name the draft as this run's answer. The replay of a stopped run has a
+      // visible answer (the same text, assembled from the deltas), so without
+      // this the transcript would show the answer twice: once as the stored
+      // message and once as the reconstruction. `replayRun` anchors the
+      // reconstruction on `assistantMessageId` first, and this is what points it
+      // at the row that already holds the text.
+      if (draft) await store.updateSessionRun(sessionId, runId, { assistantMessageId: draft.id });
       await emit({
         files: await terminalWorkspaceFiles(store, sessionId),
         reason: "Run cancelled",
@@ -2942,7 +3824,7 @@ async function executeAgentRun(
         promptManifest = await createPromptManifest({
           cas: provenanceRecorder.cas,
           error: error instanceof Error ? error.message : "Agent run failed",
-          messages: promptMessages,
+          messages: manifestMessages(),
           model: selectedModel,
           runtimeSettings: settingsSnapshot,
           sessionId,
@@ -2986,6 +3868,7 @@ async function executeAgentRun(
     try {
       await store.updateSessionRunStatus(sessionId, runId, "failed", {
         error: runFailureMessage(error),
+        ...(endedOn ? { endedOn } : {}),
       });
     } catch {
       // The emitted event remains authoritative if the record write fails.
@@ -2993,6 +3876,20 @@ async function executeAgentRun(
     return "failed";
   } finally {
     if (leaseHeartbeatTimer) clearInterval(leaseHeartbeatTimer);
+    // Stop looking for presses once this answer has stopped: the run that
+    // would have taken them in is over, and the messages are still in the queue
+    // for whichever run comes next. A collect already in flight is awaited
+    // rather than abandoned: it would otherwise finish writing and marking a
+    // message after this run ended, while the scheduler is already starting the
+    // next one.
+    stopDeliveryPoll();
+    await collectInFlight;
+    // Every boundary that took a message in has to have ended that run and
+    // published its terminal frame before this run's status changes: the
+    // scheduler looks for its next run
+    // the moment this one ends, and a mark still in flight would let it start
+    // a run whose sentence this answer has already read.
+    await Promise.all(consumptionWrites);
     await leaseHeartbeatQueue;
     if (ideaTreeRuntime) {
       const cancelled = cancelledRuns.has(runId) || requestAbortController.signal.aborted;
@@ -3032,7 +3929,15 @@ export function isTerminalRunStatus(status: SessionRunStatus): boolean {
 
 export async function sessionHasActiveRun(store: SessionStore, sessionId: string): Promise<boolean> {
   if (activeSessions.has(sessionId)) return true;
-  return (await store.listSessionRuns(sessionId)).some((run) => !isTerminalRunStatus(run.status));
+  // A delivered run still reads `queued` — the scheduler owns it and has not
+  // started it yet — but it is not work in flight for any of the callers that
+  // ask this: they refuse deletions, archiving and permission rotation while
+  // "a run is active", and a run whose message has already been written has
+  // nothing left to refuse them for. Every other queued run still counts:
+  // it is a sentence the reader asked for that has not been answered, and
+  // deleting the session out from under it would drop it.
+  return (await store.listSessionRuns(sessionId)).some((run) =>
+    !isTerminalRunStatus(run.status) && !isDeliveredRun(run));
 }
 
 export async function sessionHasActiveRunExceptConfigurationWait(
@@ -3048,8 +3953,12 @@ export async function sessionHasActiveRunExceptConfigurationWait(
 
 async function findCurrentCancelableRun(store: SessionStore, sessionId: string): Promise<SessionRun | undefined> {
   const runs = await store.listSessionRuns(sessionId);
+  // A delivered run is not what Stop is for: its message is already in the
+  // conversation, and stopping it would take back an answer the reader can
+  // see being written. What is still cancellable is the running turn, or a row
+  // that has not been handed over yet.
   return runs.find((run) => run.status === "running" || run.status === "blocked")
-    ?? runs.find((run) => run.status === "queued");
+    ?? runs.find(isAwaitingQueueSlot);
 }
 
 export async function cancelQueuedRunBeforeExecution(
@@ -3088,7 +3997,10 @@ export async function cancelCurrentSessionRun(
   store.invalidateConnectorConfigurationRequestsForStop(sessionId);
   const active = await findCurrentCancelableRun(store, sessionId);
   if (!active) {
-    sendJson(response, legacyResponse ? 202 : 200, { cancelled: true, sessionId } satisfies CancelRunResult);
+    // The modern Stop client settles from the stored terminal record when
+    // there is no active run: no cancellation SSE will arrive in this case.
+    // Legacy callers retain their historical accepted/idempotent response.
+    sendJson(response, legacyResponse ? 202 : 200, { cancelled: legacyResponse ? true : false, sessionId } satisfies CancelRunResult);
     return;
   }
   cancelledRuns.add(active.id);
@@ -3384,7 +4296,18 @@ export async function publishRunEvent(
     });
     record = { ...persisted, event };
   } else {
-    record = await store.appendSessionRunEvent(sessionId, runId, event);
+    try {
+      record = await store.appendSessionRunEvent(sessionId, runId, event);
+    } catch (error) {
+      // The in-memory reservation suppresses concurrent duplicate publishers,
+      // but a failed append did not commit a resolution. Leave its owner known
+      // so a retry of the already-decided permission can repair durable replay.
+      if (event.type === "permission.resolved") {
+        const owner = permissionEventOwners.get(permissionEventKey(sessionId, event.request.id));
+        if (owner?.runId === runId) owner.resolved = false;
+      }
+      throw error;
+    }
   }
   const subscribers = runEventSubscribers.get(runSubscriberKey(sessionId, runId));
   if (subscribers) {
@@ -3426,12 +4349,23 @@ async function applyInitialSessionTitle(
 ): Promise<Session | undefined> {
   if (firstRun.queueOrder !== 1) return undefined;
   const session = store.getSession(firstRun.sessionId);
-  if (!session || session.archivedAt || session.title !== UNTITLED_SESSION_TITLE) return undefined;
-  return await store.compareAndSetSessionTitle(
-    session.id,
-    UNTITLED_SESSION_TITLE,
-    createLocalSessionTitle(firstRun.prompt, session.createdAt),
-  );
+  if (!session || session.archivedAt || !isProvisionalSessionTitle(session.title, session.createdAt)) {
+    return undefined;
+  }
+  if (session.title === UNTITLED_SESSION_TITLE) {
+    return await store.compareAndSetSessionTitle(
+      session.id,
+      UNTITLED_SESSION_TITLE,
+      createLocalSessionTitle(firstRun.prompt, session.createdAt),
+    );
+  }
+  // A message can name a Session before its first run exists: an Idea Tree
+  // research started from the composer writes the user message without a run,
+  // and the message write stores the neutral timestamp placeholder. Returning
+  // the Session lets the caller schedule the refinement it would otherwise
+  // skip forever. A user or model title is not provisional and keeps its
+  // existing precedence.
+  return session;
 }
 
 async function refineFirstSessionTitle(
@@ -3446,13 +4380,20 @@ async function refineFirstSessionTitle(
   const invocationId = `session-naming:${firstRun.id}`;
   const model = store.getModel(firstRun.settingsSnapshot.modelId);
   const apiToken = model ? store.getModelApiToken(model.id) : undefined;
-  if (!model || !apiToken) return session;
+  if (!model || !apiToken) {
+    console.warn(
+      `Session ${session.id} kept its provisional title: ${model ? "no API token" : "model unavailable"}`,
+    );
+    return session;
+  }
 
   const refined = await generateRefinedSessionTitle({
     apiToken,
     firstMessage: firstRun.prompt,
     model,
     proxy: resolveProxyForUrl(store.resolveProxy(model.proxyPolicy), model.baseUrl),
+    // A custom key has no client renewal to wait for: keep its 401 immediate.
+    ...(store.isManagedCreditsModel(model.id) ? { renewToken: () => store.getModelApiToken(model.id) } : {}),
   });
   let updatedSession = store.getSession(session.id);
   if (refined.title !== provisionalTitle) {
@@ -3522,6 +4463,7 @@ export function computeSettingsSnapshot(store: SessionStore, sessionId: string):
     enabledConnectorIds: capabilities.connectorIds,
     enabledSkillIds: capabilities.skillIds,
   };
+
   // A specific Specialist's skill set is its own list. Pinned libraries are a
   // separate Session-level way to recall skills, so they cannot remain in the
   // snapshot or an empty specific selection would still receive their skills.
@@ -3606,7 +4548,113 @@ async function computeQueuedSettingsSnapshot(
   return { ...snapshot, ...freezeIdeaTreeRunSelection({ configuredSkillIds: snapshot.enabledSkillIds, ideaTreeEnabled: false }) };
 }
 
+function steerBudgetError(refusal: SteerRefusal): ApiStatusError {
+  return new ApiStatusError(409, refusal === "too_many"
+    ? "This run has reached its steer count"
+    : "This run's steer budget is full", "STEER_NOT_ACCEPTED", { reason: refusal });
+}
+
+/**
+ * Inject one advisory user message into a running turn.
+ *
+ * The message is persisted first so a reload shows what the reader sent, then
+ * the live inbox carries it to the executor's next model request. The route
+ * only accepts a turn that is actually running and not parked on a decision:
+ * a steer must never be the thing that answers an approval or resumes a
+ * configuration wait.
+ */
+export async function steerSessionRun(
+  store: SessionStore,
+  sessionId: string,
+  runId: string,
+  message: unknown,
+): Promise<ChatMessage> {
+  const content = typeof message === "string" ? message.trim() : "";
+  if (content === "") throw new ApiStatusError(400, "Steer message is required", "STEER_INVALID");
+  // Read the record before the writable assertion: the store's archive refusal
+  // is a bare SessionStoreHttpError, and this route promises a stable
+  // STEER_NOT_ACCEPTED reason instead. Other write-policy refusals (an evidence
+  // lock) still come from the assertion below.
+  const session = store.getSession(sessionId);
+  if (!session) throw new ApiStatusError(404, "Session not found");
+  if (session.archivedAt) {
+    throw new ApiStatusError(409, "Session is archived and read-only", "STEER_NOT_ACCEPTED", { reason: "session_read_only" });
+  }
+  store.assertSessionWritable(sessionId);
+  const run = await store.getSessionRun(sessionId, runId);
+  if (!run) throw new ApiStatusError(404, "Run not found");
+  if (run.status !== "running") {
+    throw new ApiStatusError(409, "This run is not running", "STEER_NOT_ACCEPTED", { reason: "not_running" });
+  }
+  const awaitingPermission = store.listPermissionRequests(sessionId).some((request) =>
+    request.state === "pending"
+    && permissionEventOwners.get(permissionEventKey(sessionId, request.id))?.runId === runId);
+  if (run.configurationWait || run.blockedReason !== undefined || awaitingPermission) {
+    throw new ApiStatusError(409, "This run is waiting for a decision", "STEER_NOT_ACCEPTED", { reason: "waiting" });
+  }
+  const inbox = getSteerInbox(runId);
+  if (inbox === undefined) {
+    throw new ApiStatusError(409, "This run's backend cannot be steered", "STEER_NOT_ACCEPTED", { reason: "unsupported_backend" });
+  }
+  if (inbox.isClosed()) {
+    throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
+  }
+  const refusal = inbox.acceptance(content);
+  if (refusal !== undefined) throw steerBudgetError(refusal);
+  const persisted = await store.appendMessage(sessionId, "user", content, undefined, undefined, undefined, "steer", undefined, undefined, runId);
+  if (!inbox.push(persisted)) {
+    // The run ended, or another steer took the last budget slot while this one
+    // was being written. Keep it as the record of the attempt, but do not claim
+    // a model request carried it. Re-read the refusal so a live run reports the
+    // budget reason, not "ended".
+    await store.markSteerRejected(sessionId, persisted.id);
+    if (!inbox.isClosed()) {
+      const raced = inbox.acceptance(persisted.content);
+      if (raced !== undefined) throw steerBudgetError(raced);
+    }
+    throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
+  }
+  if (!inbox.isClosed()) {
+    try {
+      await publishRunEvent(store, sessionId, runId, { message: persisted, type: "run.steered" });
+    } catch (steerError) {
+      // The message is already persisted and in the live inbox, so the next
+      // model request will carry it. A missing live frame is recoverable from
+      // the transcript; reporting 500 would invite a duplicate retry.
+      runLog.warn("run_steered_unpublished", {
+        errorMessage: shortErrorMessage(runFailureMessage(steerError)),
+        messageId: persisted.id,
+        runId,
+        sessionId,
+      });
+    }
+  }
+  return persisted;
+}
+
 export async function createQueuedRun(
+  store: SessionStore,
+  skillCatalog: SkillCatalog,
+  skillLibraryCatalog: SkillLibraryCatalog,
+  ideaTreeAuthorities: IdeaTreeAuthorityRegistry,
+  sessionId: string,
+  body: SendMessageRequest,
+  ideaTreeRepository: IdeaTreePersistence,
+): Promise<SessionRun> {
+  // [SD-PERF] api run-enqueue: first-chat S5.1 (reference resolution +
+  // settings freeze + run row creation). Time, never behaviour.
+  // enter + done pair: the parser judges the pair's wall-clock gap, so
+  // a done without its enter reads as a missing pair (hang) instead.
+  sdPerfApi("run-enqueue", "enter", 0);
+  const sdPerfEnqueueStarted = Date.now();
+  try {
+    return await createQueuedRunInner(store, skillCatalog, skillLibraryCatalog, ideaTreeAuthorities, sessionId, body, ideaTreeRepository);
+  } finally {
+    sdPerfApi("run-enqueue", "done", Date.now() - sdPerfEnqueueStarted);
+  }
+}
+
+async function createQueuedRunInner(
   store: SessionStore,
   skillCatalog: SkillCatalog,
   skillLibraryCatalog: SkillLibraryCatalog,
@@ -3662,8 +4710,10 @@ export async function createQueuedRun(
   if (skillAuthoringCommandPrompt(prompt)) {
     settingsSnapshot.enabledSkillIds = [...new Set([...settingsSnapshot.enabledSkillIds, "skill-creator"])];
   }
+  const queuedOrigin = clientTurnOrigin(body);
   let run = await store.createSessionRun({
     annotationIds: body.annotationIds,
+    ...(queuedOrigin ? { clientOrigin: queuedOrigin } : {}),
     prompt,
     references,
     sessionId,
@@ -3830,6 +4880,42 @@ export async function createNotificationRun(store: SessionStore, skillLibraryCat
     ...(resume ? { wakeAttempt: resume.attempt, wakeAfterRunId: resume.runId } : {}) });
 }
 
+/**
+ * Best-effort rejection notices for steers the run never delivered.
+ *
+ * A failed mark must not abort run teardown or tell the client to re-queue:
+ * the message stays replayable, so the next run carries it once. A failed
+ * notice after a successful mark is logged; the message is rejected and the
+ * next prompt skips it.
+ */
+export async function rejectUndeliveredSteers(
+  store: SessionStore,
+  sessionId: string,
+  runId: string,
+  entries: readonly SteerEntry[],
+): Promise<void> {
+  for (const entry of entries) {
+    try {
+      await store.markSteerRejected(sessionId, entry.message.id);
+      await publishRunEvent(store, sessionId, runId, {
+        content: entry.message.content,
+        messageId: entry.message.id,
+        reason: "run_ended",
+        type: "run.steer.rejected",
+      });
+    } catch (steerError) {
+      // The run still owes its terminal status even when this notice cannot be
+      // written; the message itself is already persisted.
+      runLog.warn("run_steer_rejection_unpublished", {
+        errorMessage: shortErrorMessage(runFailureMessage(steerError)),
+        messageId: entry.message.id,
+        runId,
+        sessionId,
+      });
+    }
+  }
+}
+
 export function scheduleSessionRuns(
   store: SessionStore,
   runnerClient: RunnerClient,
@@ -3861,14 +4947,37 @@ export function scheduleSessionRuns(
     let currentRun: SessionRun | undefined;
     let recovery: { run: SessionRun; error: string; finishedAt: string } | undefined;
     let failures = 0;
+    // [SD-PERF] api run-schedule: first-chat S5.2 measures scheduler pickup
+    // (queued run found) -> executeAgentRun entry, PER RUN. The enter fires
+    // on every queued run found; each drain-loop exit (the cancel branches
+    // and the !started guard) closes it with a done of its own, and the
+    // executeAgentRun entry below closes it as the run enters execution —
+    // no dangling enter survives any path, and a later run's done can never
+    // span the cancelled ones (each pair is one run's own pickup-to-exit).
+    let sdPerfScheduleStarted = 0;
+    // Closes the current run-schedule pair (enter -> now). Idempotent guard
+    // via sdPerfScheduleStarted so a path that never opened a pair cannot
+    // fabricate a done.
+    const sdPerfScheduleClose = (): void => {
+      if (sdPerfScheduleStarted !== 0) {
+        sdPerfApi("run-schedule", "done", Date.now() - sdPerfScheduleStarted);
+        sdPerfScheduleStarted = 0;
+      }
+    };
     const drain = async (): Promise<void> => {
       while (true) {
         if (isEvidenceSessionReadOnly(store.getSession(sessionId))) return;
         const runs = await store.listSessionRuns(sessionId);
         if (runs.some((run) => run.status === "blocked" && run.configurationWait)) return;
-        const next = runs.find((run) => run.status === "queued");
+        const next = runs.find(isSchedulableRun);
         if (!next) return;
         currentRun = next;
+        // [SD-PERF] api run-schedule enter (see the comment block above):
+        // fired on every queued run — closed by sdPerfScheduleClose() on
+        // every non-execution exit of this iteration, or by the done at the
+        // executeAgentRun entry.
+        sdPerfScheduleStarted = Date.now();
+        sdPerfApi("run-schedule", "enter", 0);
         if (next.configurationContinuation) {
           const request = store.getConnectorConfigurationRequest(sessionId, next.configurationContinuation.requestId);
           const source = await store.getSessionRun(sessionId, next.configurationContinuation.sourceRunId);
@@ -3880,6 +4989,7 @@ export function scheduleSessionRuns(
             || (request.connectorId !== "web" && mcpCatalog.getStatus(request.connectorId).status !== "ready")) {
             await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
             currentRun = undefined;
+            sdPerfScheduleClose();
             continue;
           }
         }
@@ -3906,18 +5016,21 @@ export function scheduleSessionRuns(
               connectorReady: request ? request.connectorId === "web" || mcpCatalog.getStatus(request.connectorId).status === "ready" : false });
             await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
             currentRun = undefined;
+            sdPerfScheduleClose();
             continue;
           }
         }
         if (next.automaticWake && (!next.notificationDelivery || !store.notifications.deliveryAllowed(next.notificationDelivery))) {
           await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
           currentRun = undefined;
+          sdPerfScheduleClose();
           continue;
         }
         if (cancelledRuns.has(next.id)) {
           await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
           cancelledRuns.delete(next.id);
           currentRun = undefined;
+          sdPerfScheduleClose();
           continue;
         }
         const startedAt = new Date().toISOString();
@@ -3930,17 +5043,28 @@ export function scheduleSessionRuns(
         if (!started) {
           activeRunAbortControllers.delete(next.id);
           currentRun = undefined;
+          sdPerfScheduleClose();
           continue;
         }
         currentRun = started;
         runLog.info("run_started", { runId: next.id, sessionId });
-        let eventQueue = Promise.resolve();
-        const publish: RunEventSink = (event, delivery) => {
-          eventQueue = eventQueue
-            .then(() => publishRunEvent(store, sessionId, next.id, event, delivery))
-            .then(() => undefined);
-          return eventQueue;
-        };
+        // One event that cannot be stored must not take the rest of the run's
+        // timeline with it, and a discarded publication must not reach the
+        // process as an unhandled rejection (#2127). The publisher keeps the
+        // order and reports what it could not write; the teardown below logs
+        // the count so a shortened trajectory is visible instead of silent.
+        const publisher = createRunEventPublisher(
+          (event, delivery) => publishRunEvent(store, sessionId, next.id, event, delivery),
+          {
+            reportLoss: ({ error, event }) => runLog.warn("run_event_persist_failed", {
+              errorMessage: shortErrorMessage(error instanceof Error ? error.message : String(error)),
+              eventType: event.type,
+              runId: next.id,
+              sessionId,
+            }),
+          },
+        );
+        const publish: RunEventSink = publisher.publish;
         const deltaSink = createDeltaCoalescingSink(publish);
         const emit = deltaSink.emit;
         await emit({ run: started, status: "running", type: "run.status" });
@@ -3961,6 +5085,10 @@ export function scheduleSessionRuns(
               runId: next.id,
               type: "run.cancelled",
             });
+            // [SD-PERF] the run is cancelled before execution — close this
+            // run's run-schedule pair here; the done at the executeAgentRun
+            // entry below would otherwise never fire for it.
+            sdPerfScheduleClose();
             continue;
           }
           // Context was persisted with the queued run; Stop can still abort the active controller.
@@ -3968,6 +5096,12 @@ export function scheduleSessionRuns(
           const resume = next.automaticWake && next.wakeAfterRunId && next.wakeAttempt
             ? { attempt: next.wakeAttempt, runId: next.wakeAfterRunId }
             : undefined;
+          // [SD-PERF] api run-schedule done: S5.2 closes as the queued run
+          // enters executeAgentRun (validation/checkpoint/service binding).
+          // elapsed is wall-clock from the enter above (api-log lines carry
+          // no shared clock — the parser reads the pair gap, and the enter
+          // elapsed=0 gap convention is what duration() measures).
+          sdPerfScheduleClose();
           status = await executeAgentRun(
             store,
             runnerClient,
@@ -3988,6 +5122,9 @@ export function scheduleSessionRuns(
             next.id,
             {
               annotationIds: next.annotationIds,
+              // The origin has to survive queueing: the write that marks the
+              // message happens here, after this rebuild, not at enqueue time.
+              ...(next.clientOrigin ? { clientOrigin: next.clientOrigin } : {}),
               // An automatic wake contributes no user-authored text; a delivery
               // riding along with a real request must not be glued onto it.
               content: next.automaticWake || next.configurationContinuation || next.configurationResume ? "" : next.prompt,
@@ -4021,9 +5158,26 @@ export function scheduleSessionRuns(
             ? { files, reason: "Run cancelled", runId: next.id, type: "run.cancelled" }
             : { error, errorCode: classifyRunFailure(reason), files, type: "run.failed" });
         } finally {
-          await deltaSink.flush();
-          await eventQueue;
+          // The publisher has already reported anything it could not store, so
+          // neither the flush nor the drain may fail the teardown: the run still
+          // owes the transcript a terminal status, and the count below is what
+          // tells a reader the timeline is shorter than the run.
+          await deltaSink.flush().catch(() => undefined);
+          await publisher.drain();
+          if (publisher.lostEvents() > 0) {
+            runLog.warn("run_event_publication_degraded", {
+              lastError: publisher.lastError(),
+              lostEvents: publisher.lostEvents(),
+              runId: next.id,
+              sessionId,
+            });
+          }
           cancelledRuns.delete(next.id);
+          // A steer accepted while the run was alive but never carried by a
+          // model request is not part of the turn. Tell the client so it can
+          // queue the same text as a normal next turn; the message itself is
+          // already persisted and stays in the transcript.
+          await rejectUndeliveredSteers(store, sessionId, next.id, releaseSteerInbox(next.id));
           // The run parked for a configuration decision is the only non-terminal
           // exit from this loop. Read the checkpoint committed during execution
           // so the record names the request the user has to decide.
@@ -4039,6 +5193,19 @@ export function scheduleSessionRuns(
           currentRun = finished;
           await publishRunEvent(store, sessionId, next.id, { run: finished, status, type: "run.status" });
           const durationMs = Math.max(0, Date.now() - Date.parse(startedAt));
+          // [SD-PERF] first-chat window close: the run reached a terminal
+          // state, so no further turn can extend this window. One marker per
+          // run (every terminal branch below shares this site), paired by the
+          // parser against run-enqueue's enter — the window's own start,
+          // emitted before the run row existed. durationMs is carried for
+          // line-level readability; the judged window is wall-clock from the
+          // enqueue enter, which also spans enqueue work and the scheduler
+          // hand-off that the run row's own startedAt already sits after.
+          // Emitted for every terminal status on purpose: a run that failed or
+          // was cancelled after a chat WOULD have shown a first-chat window in
+          // the product, and a missing marker there would read as a hang
+          // instead of the failure the run row already reports.
+          sdPerfApiMark("first-chat-run-end", durationMs);
           if (status === "completed") {
             runLog.info("run_completed", { durationMs, runId: next.id, sessionId });
           } else if (status === "blocked" || status === "interrupted") {
@@ -4092,7 +5259,7 @@ export function scheduleSessionRuns(
           const remaining = await store.listSessionRuns(sessionId);
           if (scheduledSessions.has(sessionId)) return;
           scheduledSessions.set(sessionId, owner);
-          if (!remaining.some((run) => run.status === "queued")
+          if (!remaining.some(isSchedulableRun)
             || remaining.some((run) => run.status === "blocked" && run.configurationWait)) return;
         } catch (reason) {
           // A new owner may have started during the final re-read. Its recovery
@@ -4238,6 +5405,7 @@ export async function streamStoredRunEvents(
   runId: string,
   after: number,
   closeOnTerminal: boolean,
+  statusOnly = false,
 ): Promise<void> {
   const interruption = pendingRunInterruptions.get(store)?.get(runSubscriberKey(sessionId, runId));
   const run = interruption ?? await store.getSessionRun(sessionId, runId);
@@ -4254,12 +5422,24 @@ export async function streamStoredRunEvents(
     "x-sciencediscovery-run-id": run.id,
   });
   response.flushHeaders();
+  // A status-only watcher for a run that already ended gets the one fact it
+  // came for and no replay. Without this it would either read the whole turn's
+  // history or wait for a terminal event that was persisted before it arrived.
+  if (statusOnly && isTerminalRunStatus(run.status)) {
+    writeSse(response, { run, status: run.status, type: "run.status" });
+    response.end();
+    return;
+  }
   let lastSequence = after;
   const key = runSubscriberKey(sessionId, runId);
   let buffering = true;
   const buffered: SessionRunEvent[] = [];
   let sawTerminal = isTerminalRunStatus(run.status);
   const deliver = (record: SessionRunEvent) => {
+    if (statusOnly && record.event.type !== "run.status" && record.event.type !== "run.queued") {
+      if (record.sequence > lastSequence) lastSequence = record.sequence;
+      return;
+    }
     if (record.sequence <= 0) {
       // Live payloads have no durable cursor. A scheduler interruption is
       // replayed from memory until storage can persist its terminal status.
@@ -4289,7 +5469,7 @@ export async function streamStoredRunEvents(
       runLog.info("run_stream_disconnected", { reason: "client_disconnect", runId, sessionId });
     }
   });
-  const replay = interruption ? [] : await store.listSessionRunEvents(sessionId, runId, after);
+  const replay = interruption || statusOnly ? [] : await store.listSessionRunEvents(sessionId, runId, after);
   for (const record of replay) deliver(record);
   buffering = false;
   for (const record of buffered.toSorted((left, right) => left.sequence - right.sequence)) deliver(record);
@@ -4297,6 +5477,17 @@ export async function streamStoredRunEvents(
     createdAt: interruption.finishedAt ?? interruption.createdAt, sequence: 0, sessionId, runId,
     event: { type: "run.status", status: interruption.status, run: interruption, reason: interruption.error },
   });
+  // A terminal status may have been persisted between the first read and the
+  // subscriber registration above. The subscriber now covers anything written
+  // after this point, so one re-read closes that small gap without replaying
+  // the execution history.
+  if (statusOnly && !response.writableEnded) {
+    const current = await store.getSessionRun(sessionId, runId);
+    if (current && isTerminalRunStatus(current.status)) {
+      deliver({ createdAt: current.finishedAt ?? current.createdAt, sequence: 0, sessionId, runId,
+        event: { type: "run.status", status: current.status, run: current } });
+    }
+  }
   if (closeOnTerminal && sawTerminal) response.end();
 }
 
@@ -4304,6 +5495,22 @@ export async function streamStoredRunEvents(
 export interface ExecutionGovernance {
   /** True when the current execution provider is a real sandbox (Provider B/C). */
   sandboxed(): Promise<boolean>;
+}
+
+/**
+ * Whether the Agent should receive the environment catalog and its tools.
+ *
+ * Every session may use the managed environment, but external environments are
+ * usable on their own: a Runner whose managed base is not installed still
+ * reports `external.supported`, and that is exactly the deployment this feature
+ * targets. Gating on `available` alone hid `environment_list` and
+ * `environment_install` from the Agent in that case (#2252).
+ */
+export function environmentToolsAvailable(
+  health: { scientificEnvs?: { available?: boolean; external?: { supported?: boolean } } } | undefined,
+): boolean {
+  const scientific = health?.scientificEnvs;
+  return Boolean(scientific?.available || scientific?.external?.supported);
 }
 
 export async function streamAgentRun(

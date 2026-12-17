@@ -18,6 +18,7 @@ import type {
   ArtifactReviewRun,
   ComposerReference,
   IdeaTreePhase,
+  PermissionAction,
   PermissionDecision,
   PermissionRequest,
   RunStreamEvent,
@@ -49,7 +50,7 @@ import type { ApiClient } from "../api.js";
 // graph and record claims/evidence while composing the report, but they are
 // not work the user asked to see. Hide their tool cards so the timeline shows
 // the report-writing work, not the graph plumbing behind it.
-const GRAPH_TOOL_NAMES = new Set(["query_graph", "declare_evidence", "declare_claim"]);
+const GRAPH_TOOL_NAMES = new Set(["query_graph", "declare_evidence", "declare_claim", "declare_claims_batch"]);
 
 function isGraphToolTrace(trace: ToolTrace): boolean {
   return GRAPH_TOOL_NAMES.has(trace.name);
@@ -143,6 +144,14 @@ export type RunTimelineEntry =
       purpose: string;
       runnerId: string;
       type: "network-authorization";
+    }
+  | {
+      action: PermissionAction;
+      authorizationId: string;
+      id: string;
+      reason: string;
+      resource: string;
+      type: "auto-approved";
     }
   | {
       id: string;
@@ -263,8 +272,9 @@ function updateTimelineSubagent(
     : entry);
 }
 
-function approvalModeLabelKey(mode: ApprovalMode): "timeline.approvalModeAlwaysAllow" | "timeline.approvalModeAsk" {
-  return mode === "always_allow" ? "timeline.approvalModeAlwaysAllow" : "timeline.approvalModeAsk";
+function approvalModeLabelKey(mode: ApprovalMode): "timeline.approvalModeAlwaysAllow" | "timeline.approvalModeAsk" | "timeline.approvalModeAuto" {
+  return mode === "always_allow" ? "timeline.approvalModeAlwaysAllow"
+    : mode === "auto" ? "timeline.approvalModeAuto" : "timeline.approvalModeAsk";
 }
 
 /** Close running thinking entries. Identity-carrying entries belong to a
@@ -521,7 +531,13 @@ export function reduceRunTimeline(
   }
 
   if (event.type === "tool.started") {
-    const finished = finishThinking(entries);
+    // A model response is complete once it hands off to a tool. Some external
+    // executors do not emit assistant.response.settled at that boundary, so
+    // close any streamed answer here as well; otherwise its cursor remains
+    // visible while the tool is running or waiting for approval.
+    const finished = finishThinking(entries).map((entry) => entry.type === "assistant" && entry.streaming
+      ? { ...entry, streaming: false }
+      : entry);
     if (isGraphToolTrace(event.trace)) return finished;
     const index = finished.findIndex((entry) => entry.type === "tool" && entry.trace.id === event.trace.id);
     if (index >= 0) {
@@ -586,7 +602,10 @@ export function reduceRunTimeline(
       const index = findAssistantByResponseId(finished, event.responseId);
       if (index >= 0) {
         return replaceEntry(finished, index, (entry) => entry.type === "assistant"
-          ? { ...entry, content: entry.content + event.delta, streaming: entry.streaming ?? true }
+          // More text on this response reopens the cursor even if tool.started
+          // closed streaming at a hand-off boundary (executors that omit
+          // assistant.response.settled).
+          ? { ...entry, content: entry.content + event.delta, streaming: true }
           : entry);
       }
       return [...finished, {
@@ -671,7 +690,22 @@ export function reduceRunTimeline(
   // only account of what it opened. Keyed by the authorization so a live event
   // and its replay land on one entry instead of stacking duplicates.
   if (event.type === "permission.auto_authorized") {
+    // Sandbox egress and Auto's read-only decisions share this event. Both are
+    // rendered: the first is scoped to one execution, the second is the
+    // transcript's only account of what Auto let through without a card.
     const finished = finishThinking(entries);
+    if (!event.hosts?.length) {
+      const id = `auto-approved-${event.authorizationId}`;
+      if (finished.some((entry) => entry.id === id)) return finished;
+      return [...finished, {
+        action: event.action ?? "code",
+        authorizationId: event.authorizationId,
+        id,
+        reason: event.reason ?? "",
+        resource: event.resource ?? "",
+        type: "auto-approved",
+      }];
+    }
     const id = `network-authorization-${event.authorizationId}`;
     if (finished.some((entry) => entry.id === id)) return finished;
     return [...finished, {
@@ -680,8 +714,8 @@ export function reduceRunTimeline(
       executionId: event.executionId,
       hosts: event.hosts,
       id,
-      purpose: event.purpose,
-      runnerId: event.runnerId,
+      purpose: event.purpose ?? "",
+      runnerId: event.runnerId ?? "",
       type: "network-authorization",
     }];
   }
@@ -994,6 +1028,26 @@ export function RunTimeline({
           );
         }
 
+        if (entry.type === "auto-approved") {
+          const actionLabel = permissionActionLabel(entry.action, t) ?? entry.action;
+          // `code` approves the fixed `workspace-code` resource and a connector
+          // approves `web:search`; neither names anything the reader can act
+          // on, and the reason already says what was allowed. A host origin is
+          // the one resource that adds information to that sentence.
+          const showResource = entry.action === "host" && entry.resource;
+          return (
+            <aside className="boundary-note process-notice auto-approved" key={entry.id}>
+              <span>{statusIcon("completed")}</span>
+              <p>
+                {entry.reason
+                  ? t("timeline.autoApprovedReason", { action: actionLabel, reason: entry.reason })
+                  : t("timeline.autoApproved", { action: actionLabel })}
+                {showResource ? <code>{entry.resource}</code> : null}
+              </p>
+            </aside>
+          );
+        }
+
         if (entry.type === "permission") {
           if (entry.request.state !== "pending") return null;
           const pending = entry.request.state === "pending";
@@ -1028,6 +1082,7 @@ export function RunTimeline({
                 <PermissionDecisionActions
                   action={entry.request.action}
                   resource={entry.request.resource}
+                  description={entry.request.description}
                   busy={decidingPermissionIds.includes(entry.request.id)
                     || decidingPermissionMatchers.includes(permissionMatchingKey(entry.request))}
                   onDecision={(decision) => void decidePermission(entry.request, decision)}

@@ -51,6 +51,21 @@
   pointer-events: none;
 }
 
+/* A folded sidebar's way back on the welcome page (#2217 review F1). The row is
+   out of the flow: the page under it is the welcome page, which starts at the
+   top of the session area, so reserving a header's height would push it down
+   for a control that is not part of it (#2217 review F5). Only the toggle is
+   drawn — no name, timestamp, 对话/轨迹 switch or panel button. */
+.task-head.is-landing {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  flex: none;
+  height: auto;
+  padding: 0;
+}
+
 .landing-inner {
   position: relative;
   z-index: 1;
@@ -99,13 +114,12 @@
   line-height: 1.06;
 }
 
-/* The tagline is tracked out until it is as wide as the wordmark above it,
-   which is what makes the lockup read as a block. The two scripts need very
-   different tracking to reach the same width, so the spacing is per
-   language. */
+/* The tagline is tracked out under the wordmark above it, which is what makes
+   the lockup read as a block. The two scripts need very different tracking,
+   so the spacing is per language. */
 .landing-tagline {
   margin-top: 8px;
-  color: #8c8c8c;
+  color: var(--text-hint);
   font-size: 12px;
   letter-spacing: 0.34em;
   line-height: 1.25;
@@ -115,6 +129,13 @@
 :root:lang(zh) .landing-tagline {
   font-size: 14px;
   letter-spacing: 1.7em;
+  /* `letter-spacing` also follows the last glyph. Centring the line box would
+     count that trailing gap as part of the run and push the seven glyphs half
+     a character left of the wordmark above; the negative margin takes the gap
+     back out, so the glyphs themselves are centred. The copy carries no space:
+     a space would be a glyph of its own and take the 1.7em tracking twice. */
+  align-self: center;
+  margin-right: -1.7em;
 }
 
 /* The icons are solid glyphs from the handoff, tinted through a mask so one
@@ -184,7 +205,7 @@
   height: 36px;
   padding: 0 18px;
   border: 1px solid #ececec;
-  border-radius: 999px;
+  border-radius: 12px;
   background: #fff;
   color: #333;
   font-size: 15px;
@@ -292,6 +313,12 @@
   font-weight: 400;
 }
 
+/* The landing card's inner blocks pad by 16px, so the hint lines up with the
+   words in them rather than with the handoff card's 20px. */
+.composer.is-landing .composer-hint {
+  padding: 2px 16px 8px;
+}
+
 .composer.is-landing textarea {
   min-height: 52px;
   font-size: 15px;
@@ -380,7 +407,7 @@
   margin: -3px -7px;
   padding: 3px 7px;
   border: 0;
-  border-radius: var(--radius-xs);
+  border-radius: 12px;
   background: transparent;
   color: inherit;
   cursor: pointer;

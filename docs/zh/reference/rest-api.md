@@ -120,6 +120,89 @@ curl -X POST http://127.0.0.1:4310/api/projects \
 | `POST /api/evolve/runs/:runId/stop` | 无 | `200`，停止结果 |
 | `POST /api/evolve/runs/:runId/retry` | 无；仅限可写 Session 中 `failed` 的运行 | `201`，复用已存目标的新运行；运行未失败、Session 只读或已有搜索在运行时返回 `409` |
 
+## 全局搜索
+
+`GET /api/search` 是全库搜索的唯一入口，桌面端侧栏的搜索框和 web 客户端都走它。
+
+| 方法与路径 | 请求/查询 | 成功响应 |
+|---|---|---|
+| `GET /api/search` | `q`（查询词，空则列出全部）、`limit`（默认 20，上限 250）、`offset`（默认 0） | `200`，`WorkbenchSearchResponse` |
+
+响应结构：
+
+```json
+{
+  "hasMore": false,
+  "limit": 20,
+  "offset": 0,
+  "total": 3,
+  "results": [
+    {
+      "detail": "晶体材料研究 · run",
+      "id": "artifact:6f1c…",
+      "kind": "artifact",
+      "label": "运行记录.md",
+      "path": "运行记录.md",
+      "projectId": "…",
+      "projectName": "晶体材料研究",
+      "sessionId": "…",
+      "sessionTitle": "晶体结构分析",
+      "snippet": "膜压升到 8%",
+      "updatedAt": "2026-12-07T08:43:29.000Z"
+    }
+  ]
+}
+```
+
+`id` 按类型加前缀（`project:`、`session:`、`artifact:`），调用动作时取冒号后的裸 id；`kind` 决定分组与图标；`detail` 是给客户端自己排版的一行说明，`label` 才是条目本身的名字。
+
+### 匹配范围
+
+| 类型 | 命中的字段 |
+|---|---|
+| Project | 项目名 |
+| Session（名称命中） | 标题、项目名、Session id |
+| Session（正文命中） | 最近活跃的 200 个会话里消息正文的匹配行 |
+| Artifact（名称命中） | 文件名、标题、创建者 Session 的标题、项目名 |
+| Artifact（正文命中） | 最新版本里的匹配行（文本类产物） |
+
+`q` 会去掉首尾空白并截断到 200 字符。`q` 为空时只列出名称，不读任何正文；`q` 恰好等于某个 Session id 时按「打开这个会话」处理，同样不读正文。
+
+### 可选字段 `snippet`
+
+内容命中的行内片段，带省略号，用于显示「为什么会命中」。Session 正文命中和 Artifact 正文命中都带它；只按名称命中的结果没有这个字段。旧客户端忽略它也不受影响。
+
+### 可选字段 `contentUnsearchable`
+
+只出现在 Artifact 的**名称命中**上：当这次查询本来会读正文、而这个产物的正文读不了时，给出原因，客户端据此说明「有名字命中的结果，但正文没有检索」。取值与判定（`services/api/src/search/searchability.ts`）一致：
+
+| 取值 | 含义 |
+|---|---|
+| `binary` | 类型是图片、音视频、字体、压缩包、PDF、Office 文档等，不是文本 |
+| `not_text` | 类型与扩展名都没说它是文本，不做猜测（避免把二进制当 UTF-8 读） |
+| `too_large` | 是文本，但超过单文件 2 MB 上限 |
+
+正文是文本（或小于上限）时该字段缺失：那只是「名称命中」，不是「读不了」。空查询或调用方没有传 CAS 读取器时也不会出现。
+
+### 预算
+
+搜索是查询时惰性扫描，不建索引，所以四处都有上限，超出的部分只按名称命中：
+
+| 预算 | 上限 |
+|---|---|
+| 单产物正文 | 2 MB（`MAX_SEARCHABLE_ARTIFACT_BYTES`） |
+| 单次查询打开的产物 | 200 个 |
+| 单次查询产物字节 | 16 MB |
+| 单会话扫描的消息 | 500 条、2M 字符，从最新往回 |
+| 单次查询会话正文 | 8 MB 序列化字节 |
+| 单次查询为名称命中查「为什么不可检索」的目录读取 | 200 次 |
+
+### 客户端行为
+
+桌面端在结果行下方另起一行显示 `snippet`（会话与产物同样处理）；`contentUnsearchable` 则显示为灰色说明，例如「内容不可检索（二进制文件）」。点击产物结果会打开它所在的 Session 并打开该产物文档，打开行为与改动前一致。
+
+这些字段都是增量：`hasMore` / `limit` / `offset` / `total` 的语义、分页边界和排序规则没有变化。
+
 ## 自定义 MCP 服务器与 Inspector
 
 界面操作见[配置自定义 MCP](../advanced-setup/configure-custom-mcp.md)。路由位于 `services/api/src/http/custom-mcp.ts`，请求和响应类型位于 `packages/schema/src/custom-mcp.ts`。下表接口均需本地服务访问令牌（Bearer token）。

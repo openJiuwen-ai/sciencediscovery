@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 
 import type { SkillCatalog } from "@sciencediscovery/specialist";
 
-import { getGitSkillImportJob, startGitSkillImportJob } from "./skill-import-jobs.js";
+import { cancelGitSkillImportJob, getGitSkillImportJob, startGitSkillImportJob } from "./skill-import-jobs.js";
 
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 
@@ -100,4 +100,39 @@ test("a second background import is refused while the first is running", async (
   );
   release?.();
   await waitForJob(first.id);
+});
+
+test("cancelling a job stops the fetch of the selection's files", async () => {
+  let entered: () => void = () => undefined;
+  const started = new Promise<void>((done) => { entered = done; });
+  let signal: AbortSignal | undefined;
+  const catalog = {
+    ids: () => [],
+    importFromGit: async () => ({ id: "a" }),
+    prepareGitImport: async (_input: unknown, options?: { signal?: AbortSignal }) => {
+      signal = options?.signal;
+      entered();
+      // A fetch that keeps running until it is told to stop, the way the
+      // clone's children do.
+      await new Promise((_done, reject) => {
+        options?.signal?.addEventListener("abort", () => {
+          reject(Object.assign(new Error("The operation was aborted"), { name: "AbortError" }));
+        }, { once: true });
+      });
+      return { commit: COMMIT };
+    },
+  } as unknown as SkillCatalog;
+
+  const job = startGitSkillImportJob(catalog, {
+    commit: COMMIT,
+    items: [{ subdirectory: "skills/a" }],
+    repositoryUrl: "https://example.invalid/org/skills.git",
+  });
+  await started;
+  cancelGitSkillImportJob(job.id);
+  const finished = await waitForJob(job.id);
+  assert.equal(signal?.aborted, true, "the fetch was told to stop");
+  assert.equal(finished.status, "cancelled");
+  assert.deepEqual(finished.failures, []);
+  assert.equal(finished.imported.length, 0);
 });
