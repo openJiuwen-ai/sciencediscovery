@@ -562,6 +562,18 @@ export interface ScientificEnvironmentSetupComponentStatus {
   error: string | null;
   message: string;
   phase: ScientificEnvironmentSetupPhase;
+  /**
+   * Present while a failed attempt is waiting to retry or the next attempt is
+   * running; null once setup is ready, terminal or unrelated to a retry.
+   */
+  retry?: {
+    /** 1-based number of the attempt that failed. */
+    attempt: number;
+    /** Total attempts the bootstrap makes before giving up. */
+    maxAttempts: number;
+    /** Redacted, length-bounded diagnostic from the failed attempt. */
+    lastError: string | null;
+  } | null;
   startedAt: string | null;
   state: ScientificEnvironmentSetupState;
   updatedAt: string;

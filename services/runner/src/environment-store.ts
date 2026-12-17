@@ -37,6 +37,10 @@ import {
   externalEnvironmentSupport,
   externalUrl,
   normalizePipIndexUrl,
+  STARTER_BOOTSTRAP_ATTEMPTS,
+  STARTER_BOOTSTRAP_COMMAND_TIMEOUT_MS,
+  STARTER_BOOTSTRAP_RETRY_BASE_MS,
+  STARTER_BOOTSTRAP_RETRY_MAX_MS,
 } from "@sciencediscovery/schema";
 
 import {
@@ -87,10 +91,8 @@ const MANAGED_PROVISIONER_ATTEMPTS = 4;
 /** First retry wait; each later wait doubles, jittered and capped below. */
 const MANAGED_PROVISIONER_RETRY_BASE_MS = 1_000;
 const MANAGED_PROVISIONER_RETRY_MAX_MS = 8_000;
-/** The starter create downloads the whole package set, so two retries are enough. */
-const STARTER_BOOTSTRAP_ATTEMPTS = 3;
-const STARTER_BOOTSTRAP_RETRY_BASE_MS = 1_000;
-const STARTER_BOOTSTRAP_RETRY_MAX_MS = 4_000;
+/** Longest redacted per-attempt retry diagnostic kept in setup progress. */
+const STARTER_BOOTSTRAP_RETRY_ERROR_LIMIT = 500;
 /**
  * Transport failures that say "try again shortly", not "this host can never
  * work". DNS/name errors are excluded so a wrong mirror fails after one
@@ -330,9 +332,9 @@ function isRetryableStarterFailure(error: unknown): boolean {
   // execFile raises this for a command whose output exceeded maxBuffer. The
   // next attempt would produce the same oversized transcript.
   if (output.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return false;
-  // executeEnvironmentCommand kills a command that reaches its 180 s limit
+  // executeEnvironmentCommand kills a command that reaches its command timeout
   // with SIGTERM. A channel that stops delivering is the common way to get
-  // there, so a fresh prefix and a fresh 180 s budget are worth trying.
+  // there, so a fresh prefix and a fresh command budget are worth trying.
   if (output.killed === true && output.signal === "SIGTERM") return true;
   if (typeof output.code === "string" && RETRYABLE_NETWORK_CODES.has(output.code)) return true;
   return NETWORK_PROVISIONING_FAILURE.test(text || String(error));
@@ -544,7 +546,7 @@ function emptyCatalog(): EnvironmentCatalog {
 
 /** External environment commands must fail before the gateway's default idle deadline. */
 export async function executeEnvironmentCommand(executable: string, args: string[], environment: NodeJS.ProcessEnv,
-  timeoutMs = 180_000): Promise<string> {
+  timeoutMs = STARTER_BOOTSTRAP_COMMAND_TIMEOUT_MS): Promise<string> {
   const result = await execFileAsync(executable, args, { encoding: "utf8", env: environment,
     timeout: timeoutMs, killSignal: "SIGTERM", maxBuffer: 8 * 1024 * 1024 });
   return result.stdout;
@@ -847,7 +849,7 @@ export class EnvironmentStore {
       if (!pythonStarterExisted) {
         this.updateSetup("installing", "creating-python-base", "Creating the managed Python base environment");
         this.updateSetupComponent("conda", "installing", "creating-python-base", "Creating the managed Python base environment", { started: true });
-        await this.bootstrapStarter("python");
+        await this.bootstrapStarter("python", true);
       }
       this.updateSetup("installing", "verifying-python-base", "Verifying the managed Python base environment");
       this.updateSetupComponent("conda", "installing", "verifying-python-base", "Verifying the managed Python base environment", { started: true });
@@ -1660,7 +1662,7 @@ export class EnvironmentStore {
     return result;
   }
 
-  private async bootstrapStarter(language: ScientificLanguage): Promise<void> {
+  private async bootstrapStarter(language: ScientificLanguage, reportSetupProgress = false): Promise<void> {
     const id = `starter-${language}`;
     let lastError: unknown;
     for (let attempt = 1; attempt <= STARTER_BOOTSTRAP_ATTEMPTS; attempt++) {
@@ -1697,6 +1699,7 @@ export class EnvironmentStore {
         if (attempt >= STARTER_BOOTSTRAP_ATTEMPTS || !isRetryableStarterFailure(error)) {
           throw await this.explainProvisioningFailure(error);
         }
+        if (reportSetupProgress) this.reportStarterBootstrapRetry(attempt, error);
         await sleepMs(retryDelayMs(attempt, STARTER_BOOTSTRAP_RETRY_BASE_MS, STARTER_BOOTSTRAP_RETRY_MAX_MS, Math.random));
       }
     }
@@ -2177,6 +2180,7 @@ export class EnvironmentStore {
       error: null,
       message,
       phase,
+      retry: null,
       startedAt: null,
       state,
       updatedAt: this.setupUpdatedAt,
@@ -2188,7 +2192,13 @@ export class EnvironmentStore {
     state: ScientificEnvironmentSetup["state"],
     phase: ScientificEnvironmentSetup["phase"],
     message: string,
-    options: { action?: string; completed?: boolean; error?: string; started?: boolean } = {},
+    options: {
+      action?: string;
+      completed?: boolean;
+      error?: string;
+      retry?: ScientificEnvironmentSetup["components"]["conda"]["retry"];
+      started?: boolean;
+    } = {},
   ): void {
     const now = new Date().toISOString();
     const current = this.setupComponents[component];
@@ -2198,10 +2208,27 @@ export class EnvironmentStore {
       error: options.error ?? null,
       message,
       phase,
+      retry: options.retry ?? null,
       startedAt: options.started && !current.startedAt ? now : current.startedAt,
       state,
       updatedAt: now,
     };
+  }
+
+  private reportStarterBootstrapRetry(attempt: number, error: unknown): void {
+    const redacted = redactNetworkError(error);
+    const lastError = redacted.length <= STARTER_BOOTSTRAP_RETRY_ERROR_LIMIT
+      ? redacted
+      : `${redacted.slice(0, STARTER_BOOTSTRAP_RETRY_ERROR_LIMIT - 1)}…`;
+    const retry: NonNullable<ScientificEnvironmentSetup["components"]["conda"]["retry"]> = {
+      attempt,
+      lastError,
+      maxAttempts: STARTER_BOOTSTRAP_ATTEMPTS,
+    };
+    const message = `Creating the managed Python base environment `
+      + `(attempt ${attempt}/${STARTER_BOOTSTRAP_ATTEMPTS} failed; retrying): ${lastError}`;
+    this.updateSetupComponent("conda", "installing", "creating-python-base", message, { retry, started: true });
+    this.updateSetup("installing", "creating-python-base", message);
   }
 
   private failSetup(error: unknown, component: keyof ScientificEnvironmentSetup["components"]): void {
