@@ -464,8 +464,13 @@ test("run_shell's environment_id says when to omit it and where a valid id comes
   // Told to pass an id but shown no list, a model invents one ("default") and
   // the Runner fails the whole call as an unknown environment.
   assert.match(environment.description ?? "", /[Oo]mit/u, "the model learns that the system Shell needs no id");
+  assert.match(environment.description ?? "", /Session-selected or global-default environment.*local Runner.*system Shell sandbox/u,
+    "and that local Session or global defaults take effect before the system Shell");
   assert.match(environment.description ?? "", /environment_list/u, "and which tool reports real ids");
   assert.match(environment.description ?? "", /never guess/u, "and that an invented id is not an option");
+  assert.match(environment.description ?? "", /takes precedence over an explicit environment_id/u,
+    "and that a local Session selection or global default overrides a passed id");
+  assert.doesNotMatch(tool.description, /Choose runner_id and environment_id/u);
 });
 
 for (const selection of [
