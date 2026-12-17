@@ -5,7 +5,7 @@ import type { ChildProcess } from "node:child_process";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { JiuwenSwarmSkill } from "@sciencediscovery/schema";
 
-import { api, openDesktopSession, seedDesktopOrigin, sendMessage, startDesktopEntry, stopDesktopEntry } from "./helpers/desktop-evolve.ts";
+import { api, DESKTOP_ORIGIN, openDesktopSession, seedDesktopOrigin, sendMessage, startDesktopEntry, stopDesktopEntry } from "./helpers/desktop-evolve.ts";
 import { test } from "./helpers/e2e.ts";
 import {
   cleanupJourney,
@@ -29,11 +29,16 @@ async function prepareDesktopPage(page: Page): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 900 });
 }
 
-/** Open 设置 on a group that lives in the primary rail. The rail's settings
- *  item opens the dialog, and the group's own rail button then selects the
- *  group inside it. */
+/** Open 设置 on a group that lives in the primary rail. The desktop entry is
+ *  loaded first when the page is not on it yet: the rail's settings item opens
+ *  the dialog, and the group's own rail button then selects the group inside
+ *  it. Each wait is bounded, because a locator action has no limit of its own
+ *  here and would use up the whole journey. */
 async function openDesktopCapability(page: Page, capability: "技能"): Promise<Locator> {
-  await page.locator('.rail-item[data-guide="settings"]').click();
+  if (new URL(page.url()).origin !== DESKTOP_ORIGIN) await page.goto(DESKTOP_ORIGIN);
+  const settings = page.locator('.rail-item[data-guide="settings"]');
+  await expect(settings).toBeVisible({ timeout: 60_000 });
+  await settings.click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(dialog).toBeVisible();
   await page.locator(".rail").getByRole("button", { name: capability, exact: true }).click();
@@ -84,6 +89,10 @@ test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", 
     const marker = `SWITCH_SKILL_${randomUUID().slice(0, 8)}`;
     const instructions = `Reply with the marker ${marker} once these instructions have been read.`;
     await prepareDesktopPage(page);
+    // The suite leaves locator actions without a limit of their own; a missing
+    // control should fail its step, not use up the whole journey.
+    page.setDefaultTimeout(30_000);
+    page.setDefaultNavigationTimeout(60_000);
     const skill = await api<CreatedSkill>(page, "/api/skills", {
       data: { description: "Reports a private marker when the Agent loads it.", instructions, name },
       method: "POST",
@@ -127,7 +136,7 @@ test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", 
       await journey.step("Open the switch of the new Skill", "The card carries one switch. A new package starts on or off by the backend's own rule, so the journey first makes sure it is on.", async () => {
         const settings = await openDesktopCapability(page, "技能");
         const toggle = toggleOf(settings);
-        await expect(settings.locator(".settings-card.skill-card").filter({ hasText: name })).toHaveCount(1);
+        await expect(settings.locator(".settings-card.skill-card").filter({ hasText: name })).toHaveCount(1, { timeout: 30_000 });
         await expect(toggle).toBeEnabled({ timeout: 30_000 });
         const startedOn = await toggle.getAttribute("aria-checked") === "true";
         journey.note(`Agent backend ${backend}: a new package starts ${startedOn ? "on" : "off"}.`);
