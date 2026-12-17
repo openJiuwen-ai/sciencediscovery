@@ -287,4 +287,13 @@ test("the BLOCKED formatter surfaces retry attempt progress and terminal error d
     error: "PackagesNotFoundError",
   });
   assert.match(failedReason, /failed: Conda environment setup failed; error: PackagesNotFoundError/u);
+
+  const oversizedReason = environmentSetupBlockedReason({
+    state: "failed",
+    message: "Conda environment setup failed",
+    error: `PackagesNotFoundError ${"x".repeat(800)}`,
+  });
+  assert.match(oversizedReason, /PackagesNotFoundError/u);
+  assert.match(oversizedReason, /…\)$/u);
+  assert.ok(oversizedReason.length < 650, `oversized error must be bounded, got ${oversizedReason.length}`);
 });

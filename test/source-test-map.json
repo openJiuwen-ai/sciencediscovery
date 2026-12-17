@@ -6035,6 +6035,18 @@
       ]
     },
     {
+      "source": "packages/schema/src/starter-bootstrap-timing.ts",
+      "risk": "P2",
+      "owner": "schema",
+      "tests": [
+        {
+          "source": "packages/schema/src/starter-bootstrap-timing.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "packages/schema/src/environment.ts",
       "risk": "P2",
       "owner": "schema",
