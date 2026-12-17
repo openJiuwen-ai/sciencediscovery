@@ -602,7 +602,8 @@ test("a CDR node's tone follows the gate verdict, not the score or the seat", ()
   assert.equal(nodeTone(unseated, { cdr: true }), "significant");
   assert.equal(nodeTone(gated, { cdr: true }), "gate-failed");
   assert.equal(nodeTone(unknown, { cdr: true }), "quiet");
-  // The crown only ever sits on a node whose gate passed.
+  // The crown only sits on a kept node whose gate passed. An unseated node
+  // stays significant even when bestIndex points at it.
   assert.equal(nodeTone(gated, { bestIndex: 3, cdr: true }), "gate-failed");
   assert.equal(nodeTone(unseated, { bestIndex: 2, cdr: true }), "significant");
   assert.equal(nodeTone(kept, { bestIndex: 1, cdr: true }), "best");
