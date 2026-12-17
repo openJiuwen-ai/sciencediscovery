@@ -70,6 +70,11 @@ export function useLegacyIdeaTree(
       setState({ loading: false });
       return undefined;
     }
+    // A different session (or a re-enabled read) starts from nothing: the previous
+    // session's graph and error must not be painted while this session's read is
+    // pending or if it fails. In-session retries call `load` directly and keep the
+    // state they are retrying within.
+    setState({ loading: true });
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;

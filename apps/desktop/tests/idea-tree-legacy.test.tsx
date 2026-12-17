@@ -28,13 +28,14 @@ async function flush(times = 10): Promise<void> {
   for (let tick = 0; tick < times; tick += 1) await Promise.resolve();
 }
 
-function Harness({ client, enabled, evolveReady = false, onState }: {
+function Harness({ client, enabled, evolveReady = false, sessionId = "s1", onState }: {
   client: ApiClient;
   enabled: boolean;
   evolveReady?: boolean;
+  sessionId?: string;
   onState: (state: ReturnType<typeof useLegacyIdeaTree>) => void;
 }) {
-  const state = useLegacyIdeaTree(client, "s1", enabled, evolveReady);
+  const state = useLegacyIdeaTree(client, sessionId, enabled, evolveReady);
   onState(state);
   return null;
 }
@@ -168,4 +169,58 @@ test("a pending legacy retry is cancelled on unmount", async (context) => {
   } finally {
     context.mock.timers.reset();
   }
+});
+
+test("switching sessions drops the previous legacy graph while the new read is pending", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const nextGraph: IdeaTreeGraph = { ...graph, edges: [], nodes: graph.nodes.slice(0, 1), objective: "第二个旧版目标" };
+  const api = {
+    request: async (path: string) => {
+      if (path.includes("/sessions/s1/")) return { graph, hasIdeaTreeRun: true, treeIds: ["tree-legacy"] };
+      await held;
+      return { graph: nextGraph, hasIdeaTreeRun: true, treeIds: ["tree-next"] };
+    },
+  } as unknown as ApiClient;
+  let state!: ReturnType<typeof useLegacyIdeaTree>;
+  let renderer!: ReturnType<typeof create>;
+  await act(async () => { renderer = create(React.createElement(Harness, { client: api, enabled: true, sessionId: "s1", onState: (next) => { state = next; } })); });
+  await act(async () => { await flush(); });
+  assert.equal(state.graph?.objective, "旧版目标");
+
+  await act(async () => { renderer.update(React.createElement(Harness, { client: api, enabled: true, sessionId: "s2", onState: (next) => { state = next; } })); });
+  await act(async () => { await flush(); });
+  assert.equal(state.graph, undefined, "s1's graph is not exposed in s2 while s2's read is pending");
+  assert.equal(state.error, undefined);
+  assert.equal(state.loading, true);
+
+  await act(async () => { release(); await flush(); });
+  assert.equal(state.graph?.objective, "第二个旧版目标");
+  renderer.unmount();
+});
+
+test("switching sessions does not keep the previous legacy graph when the new read fails", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const api = {
+    request: async (path: string) => {
+      if (path.includes("/sessions/s1/")) return { graph, hasIdeaTreeRun: true, treeIds: ["tree-legacy"] };
+      await held;
+      throw new ApiRequestError("legacy graph failed", 500);
+    },
+  } as unknown as ApiClient;
+  let state!: ReturnType<typeof useLegacyIdeaTree>;
+  let renderer!: ReturnType<typeof create>;
+  await act(async () => { renderer = create(React.createElement(Harness, { client: api, enabled: true, sessionId: "s1", onState: (next) => { state = next; } })); });
+  await act(async () => { await flush(); });
+  assert.equal(state.graph?.objective, "旧版目标");
+
+  await act(async () => { renderer.update(React.createElement(Harness, { client: api, enabled: true, sessionId: "s2", onState: (next) => { state = next; } })); });
+  await act(async () => { await flush(); });
+  assert.equal(state.graph, undefined, "s1's graph is gone before s2 answers");
+
+  await act(async () => { release(); await flush(); });
+  assert.equal(state.graph, undefined, "s1's graph is not kept when s2's read fails");
+  assert.equal(state.error, "legacy graph failed");
+  renderer.unmount();
 });
