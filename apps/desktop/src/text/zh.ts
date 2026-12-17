@@ -2557,6 +2557,7 @@ export const ZH = {
         promptPlaceholder: "请输入",
         promptModeDefault: "默认",
         promptModeCustom: "自定义",
+        promptTooLong: "提示词不能超过 1000 个字符，请删减后再保存该提示词。",
         save: "保存",
         saving: "保存中…",
         saved: "已保存，对后续研究生效。",

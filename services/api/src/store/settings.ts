@@ -20,6 +20,7 @@ import {
   DEFAULT_WEB_SETTINGS,
   type EnabledSkillLibrary,
   FREE_SEARCH_ORDER,
+  IDEA_TREE_PROMPT_MAX_LENGTH,
   isSkillSelectionMode,
   migrateLegacyWebSettings,
   MODEL_THINKING_EFFORTS,
@@ -587,6 +588,19 @@ function optionalString(value: unknown): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+/** Idea Tree prompt override: same empty-as-default rule as optionalString,
+ *  plus the product length cap shared with the desktop editor and schema.
+ *  Length is checked before trimming, matching the editor's counter. */
+function optionalPrompt(value: unknown, field: keyof IdeaTreeSettings): string | undefined {
+  if (typeof value === "string" && value.length > IDEA_TREE_PROMPT_MAX_LENGTH) {
+    throw Object.assign(
+      new Error(`${field} must be at most ${IDEA_TREE_PROMPT_MAX_LENGTH} characters`),
+      { code: "INVALID_IDEA_TREE_SETTINGS" },
+    );
+  }
+  return optionalString(value);
+}
+
 /** Coerce a maybe-provided numeric field, validating its range. When omitted,
  *  falls back to the current stored value. */
 function boundedInteger(
@@ -652,13 +666,13 @@ export function normalizeIdeaTreeSettings(
     ? input.scoreDirection
     : current.scoreDirection;
   const designSystemPrompt = hasOwn(input, "designSystemPrompt")
-    ? optionalString(input.designSystemPrompt)
+    ? optionalPrompt(input.designSystemPrompt, "designSystemPrompt")
     : current.designSystemPrompt;
   const aggregatorSystemPrompt = hasOwn(input, "aggregatorSystemPrompt")
-    ? optionalString(input.aggregatorSystemPrompt)
+    ? optionalPrompt(input.aggregatorSystemPrompt, "aggregatorSystemPrompt")
     : current.aggregatorSystemPrompt;
   const propagateInsightSystemPrompt = hasOwn(input, "propagateInsightSystemPrompt")
-    ? optionalString(input.propagateInsightSystemPrompt)
+    ? optionalPrompt(input.propagateInsightSystemPrompt, "propagateInsightSystemPrompt")
     : current.propagateInsightSystemPrompt;
   return {
     templateId,
@@ -677,7 +691,11 @@ export function normalizeIdeaTreeSettings(
  *  catalog load and on partial GETs so the runtime always sees a complete
  *  settings object. Unknown keys are dropped silently (same rule as the
  *  memory-graph normalizer) so a stale catalog row carrying a renamed field
- *  does not wedge boot. */
+ *  does not wedge boot.
+ *
+ *  Stored prompts longer than IDEA_TREE_PROMPT_MAX_LENGTH are kept intact:
+ *  the cap applies to new writes only, so a deployment upgraded with an
+ *  over-limit prompt keeps running that prompt until its owner edits it. */
 export function resolveIdeaTreeSettings(value: unknown): IdeaTreeSettings {
   if (value === undefined || value === null) return structuredClone(DEFAULT_IDEA_TREE_SETTINGS);
   if (!isRecord(value)) throw new Error("Idea Tree settings must be an object");

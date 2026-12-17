@@ -89,7 +89,7 @@ export function ideaScoreText(score: number | null): string {
  *  numeric score when present. */
 export function ideaDisplayScore(score: number | null | undefined): string {
   if (score === null || score === undefined || !Number.isFinite(score)) return "--";
-  return Number.isInteger(score) ? String(score) : String(Number(score.toFixed(2)));
+  return String(score);
 }
 
 /** Display priority inside the drawer metric tile. */
@@ -98,7 +98,7 @@ function ideaDisplayPriority(node: IdeaTreeNode): string {
   if (node.status === "running" && node.priority === 0) return "--";
   if ((node.status === "failed" || node.status === "needs_retry") && node.priority === 0) return "--";
   if (!Number.isFinite(node.priority)) return "--";
-  return Number.isInteger(node.priority) ? String(node.priority) : String(Number(node.priority.toFixed(2)));
+  return String(node.priority);
 }
 
 /** Which candidate nodes are marked "推荐" (Recommended): the top-scoring
@@ -565,7 +565,10 @@ export function IdeaTreeView({
                 const x2 = to.x;
                 const y2 = to.y - to.height / 2 - 2;
                 const midY = (y1 + y2) / 2;
-                const dashed = to.node.searchStatus === "pruned" || to.node.status === "pending";
+                // Direction nodes are created with status="pending" and never go
+                // through candidate evaluation, so their edges follow searchStatus only.
+                const dashed = to.node.searchStatus === "pruned"
+                  || (to.node.kind !== "direction" && to.node.status === "pending");
                 const onPath = hasSelection && lineage.has(from.node.id) && lineage.has(to.node.id);
                 const dimmed = hasSelection && !onPath;
                 const edgePath = Math.abs(x1 - x2) < 1
@@ -749,6 +752,13 @@ function DrawerStageSection({
   hasContent: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const wasDefaultOpen = useRef(defaultOpen);
+  useEffect(() => {
+    // A later live update that adds this section's content should open it, while
+    // a section the reader collapsed by hand stays collapsed across updates.
+    if (!wasDefaultOpen.current && defaultOpen) setOpen(true);
+    wasDefaultOpen.current = defaultOpen;
+  }, [defaultOpen]);
   return (
     <div className={`idea-drawer-section${open ? " is-open" : ""}`}>
       <button
@@ -778,11 +788,13 @@ function DrawerStageSection({
 export function IdeaNodeDetail({
   node,
   recommended = false,
+  busy = false,
   onClose,
   onRetry,
 }: {
   node: IdeaTreeNode;
   recommended?: boolean;
+  busy?: boolean;
   onClose?: () => void;
   onRetry?: () => void;
 }) {
@@ -790,7 +802,7 @@ export function IdeaNodeDetail({
   const isDirection = node.kind === "direction";
   const isFailed = !isDirection && (node.status === "failed" || node.status === "needs_retry");
   const isRunning = !isDirection && node.status === "running";
-  const isPending = node.status === "pending";
+  const isPending = !isDirection && node.status === "pending";
   const isPruned = node.searchStatus === "pruned";
   const [pruneOpen, setPruneOpen] = useState(Boolean(node.pruneReason));
 
@@ -835,7 +847,7 @@ export function IdeaNodeDetail({
       ? "is-green"
       : "is-blue";
   const priorityTileTone = isDirection
-    ? (isPending ? "is-neutral" : "is-blue")
+    ? "is-blue"
     : (isPending || isFailed ? "is-neutral" : recommended ? "is-blue" : "is-purple");
 
   return (
@@ -887,7 +899,7 @@ export function IdeaNodeDetail({
               {t.failedBanner(node.pruneReason)}
             </span>
             {onRetry ? (
-              <button className="idea-drawer-retry-btn" onClick={onRetry} type="button">
+              <button className="idea-drawer-retry-btn" disabled={busy} onClick={onRetry} type="button">
                 {TEXT.ideaTree.clickRetry}
               </button>
             ) : null}

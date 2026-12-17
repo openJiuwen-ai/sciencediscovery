@@ -150,6 +150,35 @@ test("the card shortens its visible label but its tooltip keeps the whole object
   card.unmount();
 });
 
+test("a failed card shows the reason and disables its retry action while the retry is in flight", async () => {
+  const calls: string[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  let card!: ReactTestRenderer;
+  await act(async () => {
+    card = create(React.createElement(IdeaResearchCard, {
+      onOpen: () => undefined,
+      onRetry: async (id) => { calls.push(id); await pending; },
+      view: view({ status: "interrupted", reason: "model timed out" }),
+    }));
+  });
+  const retryButton = () => card.root.findAll((node) => node.type === "button")
+    .find((node) => String(node.props.className ?? "").includes("idea-run-retry-link"))!;
+  const rendered = JSON.stringify(card.toJSON());
+  assert.ok(rendered.includes("is-idea-failed"), "the failed card carries its failure style");
+  assert.ok(rendered.includes(t.cardStatus.failed), "the status pill says generation failed");
+  assert.ok(rendered.includes("model timed out"), "the failure reason is shown on the card");
+  assert.ok(retryButton(), "a retry action is offered for an interrupted research");
+
+  await act(async () => { retryButton().props.onClick(); });
+  assert.deepEqual(calls, ["research-1"]);
+  assert.equal(retryButton().props.disabled, true, "retry is disabled while the request is pending");
+
+  await act(async () => { release(); await pending; });
+  assert.equal(retryButton().props.disabled, false, "retry becomes available again after the request settles");
+  card.unmount();
+});
+
 test("a queued stop names the action instead of hiding it behind the working chip", async () => {
   // #1625: the live card replaced every active status with a generic "Working"
   // chip, so even "Pausing" was invisible, and a queued "end" looked lost.

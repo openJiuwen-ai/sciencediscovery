@@ -31,15 +31,15 @@
  * - Scope fields (template, score direction, exploration intensity, max depth,
  *   max nodes, token limit) apply directly on change/blur/select.
  * - Stage prompt overrides switch between 默认 (default) and 自定义 (custom):
- *   switching to 默认 clears the override immediately; switching to 自定义 opens
- *   a textarea with a 1000-character counter and an inline 保存 button that
- *   becomes clickable once modified.
+ *   switching to 默认 clears only that stored override (a failed clear stays in
+ *   custom mode so the text is never lost); custom text is capped at
+ *   IDEA_TREE_PROMPT_MAX_LENGTH with an inline counter and save button.
  * - A page-level 保存 button remains available at the bottom-right as a fallback
  *   so keyboard users and existing workflows can save explicitly at any time.
  */
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { IdeaTreeSettingsDetails, UpdateIdeaTreeSettingsRequest } from "@sciencediscovery/schema";
+import { IDEA_TREE_PROMPT_MAX_LENGTH, type IdeaTreeSettingsDetails, type UpdateIdeaTreeSettingsRequest } from "@sciencediscovery/schema";
 import type { ApiClient } from "../../api/client.js";
 import { ApiRequestError } from "../../api/client.js";
 import { getIdeaTreeSettings, updateIdeaTreeSettings } from "../../api/settings.js";
@@ -68,14 +68,13 @@ const PROMPT_MODES = [
   { label: t.promptModeCustom, value: "custom" },
 ];
 
-const PROMPT_MAX_LENGTH = 1000;
-
 const DEPTH_ERROR_ID = "idea-tree-max-depth-error";
 const NODES_ERROR_ID = "idea-tree-max-nodes-error";
 const TOKENS_ERROR_ID = "idea-tree-max-tokens-error";
 
 type NumberKey = "maxDepth" | "maxNodes" | "maxTokens";
 type PromptKey = "designSystemPrompt" | "aggregatorSystemPrompt" | "propagateInsightSystemPrompt";
+const PROMPT_KEYS: PromptKey[] = ["designSystemPrompt", "aggregatorSystemPrompt", "propagateInsightSystemPrompt"];
 interface NumberField { text: string; invalid: boolean }
 type NumberFields = Record<NumberKey, NumberField>;
 type PromptModes = Record<PromptKey, "default" | "custom">;
@@ -112,6 +111,10 @@ function parseCount(raw: string, range: { min: number; max: number }): number | 
   return Number.isSafeInteger(value) && value >= range.min && value <= range.max ? value : undefined;
 }
 
+function promptOverLimit(value: string | undefined): boolean {
+  return (value ?? "").length > IDEA_TREE_PROMPT_MAX_LENGTH;
+}
+
 function buildBody(draft: IdeaTreeSettingsDetails): UpdateIdeaTreeSettingsRequest {
   return {
     templateId: draft.templateId,
@@ -120,9 +123,13 @@ function buildBody(draft: IdeaTreeSettingsDetails): UpdateIdeaTreeSettingsReques
     maxDepth: draft.maxDepth,
     maxNodes: draft.maxNodes,
     maxTokens: draft.maxTokens ?? null,
-    ...(draft.designSystemPrompt === undefined ? {} : { designSystemPrompt: draft.designSystemPrompt }),
-    ...(draft.aggregatorSystemPrompt === undefined ? {} : { aggregatorSystemPrompt: draft.aggregatorSystemPrompt }),
-    ...(draft.propagateInsightSystemPrompt === undefined ? {} : { propagateInsightSystemPrompt: draft.propagateInsightSystemPrompt }),
+    // A legacy prompt longer than the cap stays in storage untouched when
+    // another field is saved; only an explicit edit within the cap sends it.
+    ...PROMPT_KEYS.reduce<Partial<UpdateIdeaTreeSettingsRequest>>((fields, key) => {
+      const value = draft[key];
+      if (value !== undefined && !promptOverLimit(value)) fields[key] = value;
+      return fields;
+    }, {}),
   };
 }
 
@@ -147,8 +154,10 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
   });
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [savingPrompt, setSavingPrompt] = useState<PromptKey>();
+  const [clearingPrompt, setClearingPrompt] = useState<PromptKey>();
   const [failure, setFailure] = useState<string>();
   const edits = useRef(0);
+  const inFlight = useRef(false);
 
   useEffect(() => {
     if (!loaded.value || edits.current !== 0) return;
@@ -169,6 +178,8 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
   };
 
   const persist = async (nextDraft: IdeaTreeSettingsDetails, promptKey?: PromptKey) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setStatus("saving");
     setSavingPrompt(promptKey);
     setFailure(undefined);
@@ -197,6 +208,7 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
       setStatus("failed");
       setFailure(reason instanceof ApiRequestError && reason.status === 503 ? t.unavailable : reason instanceof Error ? reason.message : String(reason));
     } finally {
+      inFlight.current = false;
       setSavingPrompt(undefined);
     }
   };
@@ -222,9 +234,16 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
 
   const numbers = fields ?? (draft ? numberFieldsOf(draft) : undefined);
   const blocked = numbers === undefined || Object.values(numbers).some((field) => field.invalid);
+  // A prompt that is already stored over the limit may stay untouched while the
+  // reader saves other fields: buildBody omits it, so the API keeps the stored
+  // value instead of rejecting the whole save. Only changed over-limit text
+  // blocks the page save.
+  const promptsBlocked = draft !== undefined
+    && PROMPT_KEYS.some((key) => promptOverLimit(draft[key]) && draft[key] !== savedSnapshot?.[key]);
+  const pageBlocked = blocked || promptsBlocked;
 
   const save = async () => {
-    if (!draft || blocked) return;
+    if (!draft || pageBlocked) return;
     await persist(draft);
   };
 
@@ -238,19 +257,53 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
     // preventing surprise PUTs while editing multiple fields or in tests.
   };
 
-  const handlePromptModeChange = (key: PromptKey, mode: "default" | "custom") => {
-    setPromptModes((current) => ({ ...current, [key]: mode }));
-    if (mode === "default" && draft) {
-      const nextPatch = { [key]: "" } as Partial<IdeaTreeSettingsDetails>;
-      editField(nextPatch);
-      if (!blocked && (savedSnapshot?.[key] ?? "") !== "") {
-        void persist({ ...draft, ...nextPatch });
-      }
+  const clearPrompt = async (key: PromptKey) => {
+    if (!draft || blocked || inFlight.current) return;
+    // Mark this prompt as locally edited so an in-flight reload cannot put the
+    // old custom mode (or its text) back before the clear settles.
+    edits.current += 1;
+    if ((savedSnapshot?.[key] ?? "") === "") {
+      setDraft((current) => (current ? { ...current, [key]: "" } : current));
+      setPromptModes((current) => ({ ...current, [key]: "default" }));
+      setStatus("idle");
+      return;
+    }
+    inFlight.current = true;
+    setStatus("saving");
+    setClearingPrompt(key);
+    setFailure(undefined);
+    try {
+      // Only clear this prompt so unsaved edits to the scope and the other
+      // prompts stay in the draft instead of riding along in a full PUT.
+      const saved = await updateIdeaTreeSettings(client, { [key]: "" });
+      setDraft((current) => (current ? { ...current, [key]: "" } : current));
+      setSavedSnapshot((current) => (current ? { ...current, [key]: saved[key] } : current));
+      setPromptModes((current) => ({ ...current, [key]: "default" }));
+      setStatus("saved");
+    } catch (reason: unknown) {
+      setStatus("failed");
+      setFailure(reason instanceof ApiRequestError && reason.status === 503 ? t.unavailable : reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      inFlight.current = false;
+      setClearingPrompt(undefined);
     }
   };
 
+  const handlePromptModeChange = (key: PromptKey, mode: "default" | "custom") => {
+    if (!draft || inFlight.current || promptModes[key] === mode) return;
+    if (mode === "custom") {
+      // Keep the editor open even if a post-save reload lands right after this
+      // pick: the choice itself is an edit the reload must not undo.
+      edits.current += 1;
+      setPromptModes((current) => ({ ...current, [key]: "custom" }));
+      setStatus("idle");
+      return;
+    }
+    void clearPrompt(key);
+  };
+
   const savePrompt = async (key: PromptKey) => {
-    if (!draft || blocked) return;
+    if (!draft || blocked || promptOverLimit(draft[key])) return;
     await persist(draft, key);
   };
 
@@ -390,6 +443,8 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
               const mode = promptModes[key];
               const savedValue = savedSnapshot?.[key] ?? "";
               const dirty = value !== savedValue && value.trim().length > 0;
+              const overLimit = promptOverLimit(value);
+              const tooLongId = `idea-tree-${key}-too-long`;
               return (
                 <div className="settings-row idea-prompt-row" key={key}>
                   <div className="idea-prompt-row-top">
@@ -402,6 +457,7 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
                     <div className="row-control">
                       <ListSelect
                         caption={false}
+                        disabled={status === "saving"}
                         label={`${label} ${t.promptModeDefault}/${t.promptModeCustom}`}
                         onChange={(nextMode) => handlePromptModeChange(key, nextMode as "default" | "custom")}
                         choices={PROMPT_MODES}
@@ -413,22 +469,31 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
                     <div className="idea-prompt-editor">
                       <div className="idea-prompt-textarea-wrap">
                         <textarea
+                          aria-describedby={overLimit ? tooLongId : undefined}
+                          aria-invalid={overLimit}
                           aria-label={label}
                           className="field-input idea-prompt-textarea"
-                          maxLength={PROMPT_MAX_LENGTH}
-                          onChange={(event) => editField({ [key]: event.target.value } as Partial<IdeaTreeSettingsDetails>)}
+                          disabled={clearingPrompt === key}
+                          maxLength={IDEA_TREE_PROMPT_MAX_LENGTH}
+                          onChange={(event) => {
+                            if (clearingPrompt === key) return;
+                            editField({ [key]: event.target.value } as Partial<IdeaTreeSettingsDetails>);
+                          }}
                           placeholder={t.promptPlaceholder}
                           rows={4}
                           value={value}
                         />
-                        <span className="idea-prompt-counter" aria-hidden="true">
-                          {value.length}/{PROMPT_MAX_LENGTH}
+                        <span className={`idea-prompt-counter${overLimit ? " is-error" : ""}`} aria-hidden="true">
+                          {value.length}/{IDEA_TREE_PROMPT_MAX_LENGTH}
                         </span>
                       </div>
+                      {overLimit ? (
+                        <small className="row-note is-error" id={tooLongId} role="alert">{t.promptTooLong}</small>
+                      ) : null}
                       <div className="idea-prompt-actions">
                         <button
                           className="idea-prompt-save-btn"
-                          disabled={status === "saving" || blocked || !dirty}
+                          disabled={status === "saving" || blocked || overLimit || !dirty}
                           onClick={() => void savePrompt(key)}
                           type="button"
                         >
@@ -443,7 +508,7 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
           </Group>
 
           <div className="settings-actions is-end">
-            <button className="primary-button" disabled={status === "saving" || blocked} onClick={() => void save()} type="button">
+            <button className="primary-button" disabled={status === "saving" || pageBlocked} onClick={() => void save()} type="button">
               <span aria-hidden={status === "saving"} className="settings-action-label" data-visible={status !== "saving"}>{t.save}</span>
               <span aria-hidden={status !== "saving"} className="settings-action-label" data-visible={status === "saving"}>{t.saving}</span>
             </button>
