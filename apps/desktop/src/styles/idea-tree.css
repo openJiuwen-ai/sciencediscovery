@@ -999,6 +999,9 @@
 }
 
 .idea-overview-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -1075,13 +1078,13 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .idea-panel-stage {
   position: relative;
   flex: 1 1 auto;
-  min-height: 360px;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1153,8 +1156,7 @@
 .idea-tree {
   position: relative;
   flex: 1 1 auto;
-  min-height: 340px;
-  max-height: clamp(360px, 60vh, 720px);
+  min-height: 260px;
   padding: 8px;
   overflow: auto;
   border-radius: 12px;
@@ -1828,14 +1830,97 @@
   font-weight: 400;
 }
 
-.idea-drawer-description {
-  margin: 0;
-  color: #333333;
+.idea-drawer-prose-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.idea-drawer-markdown {
+  width: 100%;
+  color: #4d4d4d;
   font-size: 13px;
   font-weight: 400;
   line-height: 22px;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.idea-drawer-markdown.idea-drawer-description {
+  color: #333333;
+}
+
+.idea-drawer-markdown.is-clamped {
+  position: relative;
+  max-height: 112px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, #000 62%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 62%, transparent 100%);
+}
+
+.idea-drawer-markdown > :first-child {
+  margin-top: 0;
+}
+
+.idea-drawer-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.idea-drawer-markdown p {
+  margin: 0 0 8px;
+}
+
+.idea-drawer-markdown h1,
+.idea-drawer-markdown h2,
+.idea-drawer-markdown h3,
+.idea-drawer-markdown h4 {
+  margin: 12px 0 6px;
+  color: #191919;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.idea-drawer-markdown ul,
+.idea-drawer-markdown ol {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.idea-drawer-markdown li {
+  margin: 3px 0;
+}
+
+.idea-drawer-markdown strong {
+  color: #191919;
+  font-weight: 500;
+}
+
+.idea-drawer-markdown code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #f3f4f6;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.idea-drawer-fold-toggle {
+  padding: 0;
+  color: #1476ff;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+}
+
+.idea-drawer-fold-toggle:hover {
+  text-decoration: underline;
+}
+
+.idea-drawer-assess-head {
+  margin-bottom: 4px;
+  color: #191919;
+  font-size: 13px;
+  font-weight: 400;
 }
 
 /* Collapsible stages list */

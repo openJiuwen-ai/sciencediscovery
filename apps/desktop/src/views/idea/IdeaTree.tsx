@@ -40,6 +40,7 @@ import type {
 } from "react";
 
 import type { IdeaTreeNode, IdeaTreeGraph } from "@sciencediscovery/schema";
+import { MarkdownProse } from "../../MarkdownProse.js";
 import { TEXT } from "../../text.js";
 import { CrownGlyph, TrophyGlyph } from "../evolve/glyphs.js";
 import {
@@ -794,6 +795,72 @@ function DrawerStageSection({
   );
 }
 
+/** Break dense single-line Chinese/English structured blocks (such as
+ *  `……；推断机理：……；（1）……；（2）……；Gate 0……`) into clean paragraphs and
+ *  preserve Markdown formatting so long hypotheses and summaries read cleanly. */
+function formatStructuredProse(raw: string): string {
+  const normalized = raw.replace(/\r\n/g, "\n").trim();
+  if (!normalized) return "";
+  // Already multi-paragraph Markdown: normalize inline 【section】 headers onto
+  // their own paragraphs so they separate clearly without altering content.
+  if (normalized.includes("\n")) {
+    return normalized
+      .replace(/([^\n])\n(【[^】\n]{1,40}】)/gu, "$1\n\n$2")
+      .replace(/(【[^】\n]{1,40}】)([^\n\s])/gu, "$1\n\n$2");
+  }
+  // Single-block prose: insert paragraph breaks before numbered clauses
+  // `(1)`/`（1）` and before labeled field prefixes (`推断机理：`, `可证伪验证标准：`, etc.).
+  return normalized
+    .replace(/^(【[^】]{1,80}】)\s*/u, "$1\n\n")
+    .replace(/([。；;])\s*([（(][1-9]\d?[）)])/gu, "$1\n\n$2")
+    .replace(/([。；;])\s*([\u4e00-\u9fa5A-Za-z0-9/+\-]{2,14}[：:])/gu, "$1\n\n$2")
+    .replace(/([。；;])\s*(Gate\s*\d+[A-Za-z]?[（(：:])/gu, "$1\n\n$2");
+}
+
+/** Formatted prose block inside the node drawer, with on-demand folding when
+ *  text is long so the drawer stays scannable. */
+function DrawerProse({
+  text,
+  className = "idea-drawer-stage-prose",
+  foldLimit = 260,
+}: {
+  text: string;
+  className?: string;
+  foldLimit?: number;
+}) {
+  const formatted = useMemo(() => formatStructuredProse(text), [text]);
+  const foldable = formatted.length > foldLimit || formatted.split("\n").length > 6;
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <div className="idea-drawer-prose-wrap">
+      <div className={`idea-drawer-markdown ${className}${foldable && !expanded ? " is-clamped" : ""}`}>
+        <MarkdownProse>{formatted}</MarkdownProse>
+      </div>
+      {foldable ? (
+        <button
+          aria-expanded={expanded}
+          className="link-button idea-drawer-fold-toggle"
+          onClick={() => setExpanded((current) => !current)}
+          type="button"
+        >
+          {expanded ? TEXT.ideaTree.objectiveCollapse : TEXT.ideaTree.objectiveExpand}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Short single-line drawer header title derived from the node's hypothesis
+ *  when the full hypothesis is a multi-hundred-character paragraph. */
+function drawerHeadingText(hypothesis: string): string {
+  const firstLine = hypothesis.replace(/\r\n/g, "\n").split("\n").find((line) => line.trim())?.trim() ?? hypothesis.trim();
+  const stripped = firstLine.replace(/^【[^】]*】\s*/u, "").trim() || firstLine;
+  const sentenceEnd = stripped.search(/[。！？；\n]/u);
+  const candidate = sentenceEnd > 8 && sentenceEnd <= 48 ? stripped.slice(0, sentenceEnd) : stripped;
+  return candidate.length > 48 ? `${candidate.slice(0, 47)}…` : candidate;
+}
+
 export function IdeaNodeDetail({
   node,
   recommended = false,
@@ -864,7 +931,7 @@ export function IdeaNodeDetail({
       <header className="idea-drawer-header">
         <div className="idea-drawer-title-group">
           <div className="idea-drawer-title-row">
-            <h3 className="idea-node-hypothesis">{node.hypothesis}</h3>
+            <h3 className="idea-node-hypothesis" title={node.hypothesis}>{drawerHeadingText(node.hypothesis)}</h3>
             {recommended && !isDirection ? (
               <span className="idea-drawer-recommended">
                 <CrownGlyph size={12} />
@@ -950,7 +1017,7 @@ export function IdeaNodeDetail({
               {pruneOpen ? (
                 <div className="idea-drawer-prune-body">
                   <div className="idea-drawer-prune-heading">{t.pruneReason}</div>
-                  <p>{node.pruneReason}</p>
+                  <DrawerProse className="idea-drawer-stage-prose" foldLimit={240} text={node.pruneReason} />
                 </div>
               ) : null}
             </>
@@ -962,7 +1029,7 @@ export function IdeaNodeDetail({
           )}
         </div>
 
-        <p className="idea-drawer-description">{node.hypothesis}</p>
+        <DrawerProse className="idea-drawer-description" foldLimit={220} text={node.hypothesis} />
 
         <div className="idea-drawer-stages">
           <DrawerStageSection
@@ -991,7 +1058,7 @@ export function IdeaNodeDetail({
             statusText={designStatus}
             title={t.design}
           >
-            <p className="idea-drawer-stage-prose">{stages.design?.text}</p>
+            {stages.design?.text ? <DrawerProse foldLimit={320} text={stages.design.text} /> : null}
           </DrawerStageSection>
 
           <DrawerStageSection
@@ -1001,11 +1068,12 @@ export function IdeaNodeDetail({
             statusText={aggregateStatus}
             title={t.aggregate}
           >
-            <p className="idea-drawer-stage-prose">
-              {stages.aggregate
-                ? `${stages.aggregate.text}${stages.aggregate.score !== undefined ? ` · ${ideaDisplayScore(stages.aggregate.score)}` : ""}`
-                : ""}
-            </p>
+            {stages.aggregate ? (
+              <DrawerProse
+                foldLimit={280}
+                text={`${stages.aggregate.text}${stages.aggregate.score !== undefined ? ` · ${ideaDisplayScore(stages.aggregate.score)}` : ""}`}
+              />
+            ) : null}
           </DrawerStageSection>
 
           {stages.assessments.length > 0 ? (
@@ -1019,9 +1087,11 @@ export function IdeaNodeDetail({
               <ul className="idea-drawer-assessments">
                 {stages.assessments.map((entry) => (
                   <li key={entry.stage}>
-                    <strong>{entry.stage}</strong>
-                    {entry.score !== undefined ? <span className="idea-drawer-assess-score"> · {ideaDisplayScore(entry.score)}</span> : null}
-                    <p className="idea-drawer-stage-prose">{entry.text}</p>
+                    <div className="idea-drawer-assess-head">
+                      <span>{entry.stage}</span>
+                      {entry.score !== undefined ? <span className="idea-drawer-assess-score"> · {ideaDisplayScore(entry.score)}</span> : null}
+                    </div>
+                    <DrawerProse foldLimit={260} text={entry.text} />
                   </li>
                 ))}
               </ul>
@@ -1035,7 +1105,7 @@ export function IdeaNodeDetail({
             statusText={insightStatus}
             title={t.insight}
           >
-            <p className="idea-drawer-stage-prose">{node.insight}</p>
+            {node.insight ? <DrawerProse foldLimit={280} text={node.insight} /> : null}
           </DrawerStageSection>
         </div>
       </div>
