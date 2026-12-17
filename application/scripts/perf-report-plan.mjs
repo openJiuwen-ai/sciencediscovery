@@ -1,0 +1,834 @@
+#!/usr/bin/env node
+// perf-report-plan: the plan-layout performance report (the DEFAULT report of
+// the one-click chains). It renders a run dir into the two-block layout the
+// owner's plan specifies (materials/hyperbot-perf-guard-plan.html §7):
+//   1) big-metric curve cards ①②③④⑤ + ⑤b (click a card to expand its small-metric curves)
+//   2) one ledger table split by big metric (big row first, small rows indented below)
+// ⑥ 卸载残留 is a pass/fail sweep, not a performance metric (owner decision
+// 2026-12-17), so it is deliberately absent from this report.
+//
+// It reads the SAME gate JSONs as perf-report-html.mjs (the detailed report,
+// still produced alongside as *-详细版.html) through the shared
+// perf-metrics-files reader, so a run dir from Windows, macOS or Linux all
+// load — the platform suffix on the file names is resolved, never assumed.
+// Nothing is invented: a value the run did not measure renders as — with its
+// real verdict / missing note.
+//
+// Owner rules this file implements (each one came from a review):
+//   · 「报告没有根据样板来」        -> the §7 layout, literally
+//   · 「如果是mock需要标注出来 避免误解」 -> ⑤ / ⑤b always state mock / real model
+//
+// Usage: node scripts/perf-report-plan.mjs <json-dir> [--out <path>]
+//
+// 2026-12-17 rework (owner: 「报告没有根据样板来」):
+//   · cards follow the §7 mockup literally — a multi-sample polyline per big
+//     metric, with the budget / regression / hang line drawn when it is in
+//     range, instead of the single-dot sketch the first draft used;
+//   · the top badge reads 「六指标：X 通过 · Y 观测中 · Z 挂死 · W 回归」;
+//   · every row without a measured baseline (the Hyperbot-specific rows and the
+//     three UI-window metrics) is 观测中 with 「待定线（hang N s）」, exactly as
+//     the mockup shows — a hang-layer-only pass is NOT reported as 通过;
+//   · curve samples come from the previous runs (sibling run directories
+//     locally, or the CI history chain), so n grows as runs are collected.
+import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { readMetricDoc } from "./lib/perf-metrics-files.mjs";
+
+const argv = process.argv.slice(2);
+const positional = [];
+let outPath = null;
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === "--out") { outPath = resolve(argv[++i]); }
+  else positional.push(argv[i]);
+}
+const dir = resolve(positional[0] || ".");
+if (!existsSync(dir)) {
+  console.error(`perf-report-plan: dir not found: ${dir}`);
+  process.exit(2);
+}
+
+// Platform-neutral read: readMetricDoc resolves <id> to whichever of
+// perf-<id>-{win,mac,linux}.json (or the legacy name) the dir actually holds.
+// A corrupt file yields a doc with `parseError`; it is kept (not null) so the
+// report can say the gate output was unreadable instead of silently "未运行".
+const docOf = (id) => readMetricDoc(dir, id)?.doc ?? null;
+const size = docOf("1-installer-size");
+const inst = docOf("2-install-duration");
+const cold = docOf("3-cold-start");
+const warm = docOf("4-warm-start");
+const chat = docOf("5-first-chat");
+const smoke = docOf("6-residue-scan-targets");
+
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+function fmtMs(ms) {
+  if (ms === null || ms === undefined) return "—";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const s = Math.round((ms / 1000) * 100) / 100;
+  return `${Number.isInteger(s) ? s : s.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")} s`;
+}
+const fmtMB = (mb) => (mb === null || mb === undefined ? "—" : `${Math.round(mb * 10) / 10} MB`);
+const fmtVal = (row) => (row.value === null || row.value === undefined ? "—" : row.unit === "MB" ? fmtMB(row.value) : fmtMs(row.value));
+// Budget column, in the §7 mockup's own two spellings and no others:
+//   a row with a measured baseline → 「≤ N（基线 × 1.4）」
+//   a row with no baseline yet    → 「待定线（hang N s）」
+//   a size row                    → 「≤ N MB」
+// The gate's `budget` field holds the regression line when the row was judged
+// against one and the hang line when it was not; a null budget or a
+// no-baseline note means the row is hang-layer-only.
+function fmtBudget(row) {
+  if (row.budgetText !== undefined) return row.budgetText;
+  const b = row.budget;
+  if (b === null || b === undefined) return "—";
+  if (row.unit === "MB") return `≤ ${Math.round(b)} MB`;
+  if (disp(row).cls === "obs") return `待定线（hang ${Math.round(b / 1000)} s）`;
+  if (row.verdict === "regression") return `≤ ${fmtMs(b)}（回归线）`;
+  if (typeof row.baseline === "number" && row.baseline > 0) return `≤ ${fmtMs(b)}（基线 ${fmtMs(row.baseline)} × 1.4）`;
+  return `≤ ${fmtMs(b)}（回归线）`;
+}
+
+// --- verdict presentation (colour semantics fixed project-wide) --------------
+const COLORS = {
+  ok: "#15803d", warn: "#b45309", bad: "#dc2626", skip: "#64748b", obs: "#075985",
+};
+function disp(row) {
+  if (row.force) return row.force;
+  if (row.verdict === "observed") return { cls: "obs", label: "观测中" };
+  // A row judged only against its hang line has no regression line yet — the
+  // §7 mockup calls that state 观测中, never 通过. `hasBaseline` is resolved
+  // once in mkRow (a measured baselineMs / baselineMB on the gate row, or an
+  // explicit "no baseline" note) so every caller agrees.
+  if (row.verdict === "ok" && row.hasBaseline === false) {
+    return { cls: "obs", label: "观测中" };
+  }
+  switch (row.verdict) {
+    case "ok": return { cls: "ok", label: "通过" };
+    case "regression": return { cls: "warn", label: "回归预警" };
+    case "hang": return { cls: "bad", label: "超时/超标" };
+    case "blocked": return { cls: "warn", label: "被上游阻塞" };
+    case "skipped": return { cls: "skip", label: "跳过（合理）" };
+    case "misordered": return { cls: "bad", label: "口径错误" };
+    case "not-captured": return { cls: "skip", label: "未采集" };
+    default: return { cls: "skip", label: row.verdict || "—" };
+  }
+}
+function verdictHtml(row) {
+  const d = disp(row);
+  return `<span style="color:${COLORS[d.cls]};font-weight:${d.cls === "bad" ? 700 : 400}">${esc(d.label)}</span>`;
+}
+
+// --- 起止打点 / 备注（计算方式） --------------------------------------------
+const SPAN = {
+  installer: "perf-1: statSync(installerPath).size → MB（非时间量，无打点）",
+  backend: "version.json piecesMB.backend → MB（非时间量）",
+  "envs-template": "version.json piecesMB[\"envs-template\"] → MB（非时间量）",
+  python: "version.json piecesMB.python → MB（非时间量）",
+  micromamba: "version.json piecesMB.micromamba → MB（非时间量）",
+  hyperbot: "version.json piecesMB.hyperbot → MB（非时间量）",
+  "install-wizard": "perf-2: 目录页点「下一步」(sd-install-wizard-tick) → 完成页出现 (SdFinishPageShown)",
+  "installer-bytes": "perf-1: installer.mb（安装包文件字节，非时间量）",
+  "shell-boot": "[perf] module-load → [perf] stack-spawned",
+  "runner-ready": "[SD-PERF] stack runner-spawn → [SD-PERF] stack runner-healthy",
+  "memory-graph-ready": "[SD-PERF] stack memory-graph-spawn → [SD-PERF] stack memory-graph-healthy",
+  "evolve-ready": "[SD-PERF] stack evolve-spawn → [SD-PERF] stack evolve-healthy",
+  "api-ready": "[SD-PERF] stack api-spawn → [perf] HEALTH-200",
+  "jw-ready": "[SD-PERF] jw spawn-jw-app → [SD-PERF] jw IS-UP",
+  "agent-ready": "[perf] module-load → [perf] AGENT-READY",
+  "ui-ready": "[perf] startupFlow-enter → [perf] UI-PAINTED screen=ready（无 startupFlow-enter 时退回 module-load）",
+  "wizard-ui-ready": "[perf] startupFlow-enter → [perf] UI-PAINTED screen=setup",
+  "shell-ui": "[perf] AGENT-READY → [perf] loadUi-loadURL",
+  "warmup-done": "[perf] AGENT-READY → [warmup] first-chat /api/mcp/sources/reload -> 200",
+  "hyperbot-ready": "[SD-PERF] stack hyperbot-start → [SD-PERF] stack hyperbot-ready",
+  "run-enqueue": "[api] component=run-enqueue phase=enter → phase=done",
+  "run-schedule": "[api] component=run-schedule phase=enter → phase=done",
+  "agent-build": "[api] component=agent-build phase=enter → phase=done",
+  "skills-list": "[api] component=skills-list phase=enter → phase=done",
+  "skills-import": "[api] component=skills-import phase=enter → phase=done",
+  "model-dispatch": "[api] component=model-dispatch phase=enter → phase=done",
+  "first-byte": "[api] component=first-byte phase=enter → phase=done",
+  "recording-done": "[api] component=recording-done phase=enter → phase=done",
+  "first-chat-e2e": "[api] component=run-enqueue phase=enter → [api] component=first-chat-run-end phase=mark",
+  "hyperbot-submit": "[api] component=hyperbot-submit phase=enter → phase=done",
+  "hyperbot-dispatch": "[api] component=hyperbot-submit phase=done → [api] component=model-dispatch phase=enter",
+  "first-chat-app": "整窗 first-chat-e2e − [model-sse-summary] 模型段（同一窗口内相减）",
+  "later-chat-e2e": "第 2 条消息 [api] component=run-enqueue phase=enter → [api] component=first-chat-run-end phase=mark",
+  "later-chat-app": "第 2 条消息整窗 later-chat-e2e − [model-sse-summary] 模型段",
+  processes: "perf-6: Get-CimInstance Win32_Process → $procHits（命中数）",
+  ports: "perf-6: netstat -ano -p tcp → $portHits（命中数）",
+  "data-footprint": "perf-6: Get-ChildItem -Recurse -Force → $footprintResidue（条目数）",
+  "hyperbot-node": "方案新增：perf-6 进程扫描显式匹配 hyperbot\\bin\\node.exe 与 Worker（阶段 2 落地）",
+};
+const HOW = {
+  installer: "大指标 = setup.exe 文件字节直接读取，不是小指标相加；小指标是 version.json 体积分项（压缩后 vs 解压后口径不同），用于定位体积来源。",
+  backend: "分项直接读 version.json piecesMB，不相加。",
+  "envs-template": "分项直接读 version.json piecesMB，不相加。",
+  python: "分项直接读 version.json piecesMB，不相加。",
+  micromamba: "分项直接读 version.json piecesMB，不相加。",
+  hyperbot: "Hyperbot 内嵌 runtime 分项（已含在 backend 内），直接读；基线待阶段 2 校准。",
+  "install-wizard": "大指标 = 向导分支：安装器自己写下的 wizard duration（点「下一步」→ 完成页出现），不是小指标相加。",
+  "installer-bytes": "安装包文件字节数，直接读；仅作体量参照，不参与计时判定。",
+  "shell-boot": "两个 shell 打点的墙钟差。",
+  "runner-ready": "两个 stack 打点的墙钟差。",
+  "memory-graph-ready": "两个 stack 打点墙钟差；关闭时记 skipped。",
+  "evolve-ready": "两个 stack 打点墙钟差；关闭时记 skipped。",
+  "api-ready": "跨域按墙钟差 atMs 计算；Hyperbot ready 阻塞 api-spawn，故在其后。",
+  "jw-ready": "Hyperbot 不启 JiuwenSwarm：stack 发 jw-skipped，判定为合理豁免，不是漏测。",
+  "agent-ready": "壳从加载模块到 AGENT-READY（集群可达）。",
+  "ui-ready": "大指标 = 热启动 UI 就绪（ui-ready），不是小指标相加；起点 startupFlow-enter，终点 UI-PAINTED 的 screen=ready。",
+  "wizard-ui-ready": "大指标 = 无数据冷启动 UI 就绪（setup-ui-ready），不是小指标相加；起点「正在准备工作环境」加载页出现（startupFlow-enter），终点「选择一个模型提供方」配置页画出（UI-PAINTED screen=setup）。2026-12-16 用户确认 B 口径。下方小指标仅作定位，与 ③ 不同口径不相加。",
+  "shell-ui": "同域墙钟差 AGENT-READY → loadUi-loadURL。",
+  "warmup-done": "跨域按 ISO 时间戳墙钟差，且只认 -> 200。",
+  "hyperbot-ready": "新增：两打点墙钟差（start-stack hyperbot-start → hyperbot-ready）；可拆嵌套明细 hyperbot-start → hyperbot-spawn 与 hyperbot-spawn → hyperbot-ready，不相加。无基线，仅 hang 层判定。",
+  "run-enqueue": "分区项，enter/done 墙钟差。",
+  "run-schedule": "分区项，enter/done 墙钟差。",
+  "agent-build": "分区项，enter/done 墙钟差；done 在提交 host execution 前关闭，包裹内部步骤但不重复相加。",
+  "skills-list": "JiuwenSwarm 专属段；Hyperbot 不发该段，由 jw-skipped 豁免。",
+  "skills-import": "JiuwenSwarm 专属段；Hyperbot 不发该段，由 jw-skipped 豁免。",
+  "model-dispatch": "嵌套在 first-byte 内（同刻 enter，不参与分区求和）。",
+  "first-byte": "分区项，enter 在网关请求打开、done 在 SSE 首字节写出。",
+  "recording-done": "嵌套在 tail 内（不参与分区求和），只包 completion 记录阶段。",
+  "first-chat-e2e": "大指标 = 首对话整窗（run-enqueue-enter → first-chat-run-end-mark）。不是 8 个段直接相加；它等于不相交分区项之和（residual 0，见下方对账），嵌套项 model-dispatch / recording-done 不参与求和。",
+  "hyperbot-submit": "新增：enter 紧邻 agent-build-done，done 在 submitHostExecution 返回 accepted 后，墙钟差。",
+  "hyperbot-dispatch": "新增：两事件墙钟差；覆盖事件流连接、host 调度、Worker 启动到首个模型请求到达网关。",
+  "first-chat-app": "软件自身耗时 = 整窗 first-chat-e2e − 落在窗内的模型段（[model-sse-summary]）的差值。",
+  "later-chat-e2e": "整窗 = 第 2 条消息 run-enqueue-enter → first-chat-run-end-mark（含模型往返）。",
+  "later-chat-app": "软件自身耗时 = 整窗 later-chat-e2e − 模型段（[model-sse-summary]）的差值。",
+  processes: "独立判定：命中任一残留进程即 hang。",
+  ports: "独立判定：按 owner PID 归属（含 Hyperbot 监听端口），非盲扫端口号。",
+  "data-footprint": "独立判定：安装目录仍有条目，或真实 userData 的 wizard-state.json 仍指向冒烟 throwaway dataDir，则 hang。",
+  "hyperbot-node": "新增：独立判定，显式覆盖内嵌 runtime 的 node 与 Worker 子进程（阶段 2 落地；本版采集脚本未单列该行）。",
+};
+const NEW_SET = new Set(["hyperbot", "hyperbot-ready", "hyperbot-submit", "hyperbot-dispatch", "hyperbot-node"]);
+
+function mkRow(r, unit, extra = {}) {
+  const note = r.note || r.missing || (r.blockedBy ? `blocked by ${r.blockedBy}` : "");
+  // Baseline resolution: the gate stores the regression line in `budget` when
+  // a baseline exists and the hang line when it does not. A real baseline is a
+  // positive baselineMs / baselineMB on the row, or the absence of any
+  // "no baseline" note for a size row (size rows always carry regressionMB).
+  const baseline = typeof r.baselineMs === "number" && r.baselineMs > 0 ? r.baselineMs
+    : typeof r.baselineMB === "number" ? r.baselineMB : null;
+  const hasBaseline = baseline !== null || (unit === "MB" && r.verdict === "ok" && !/no baseline/i.test(note));
+  return {
+    comp: r.component, name: extra.name || r.component, unit,
+    value: r.durationMs, verdict: r.verdict, budget: r.budget, baseline, hasBaseline,
+    note, span: SPAN[r.component] ?? "—", how: HOW[r.component] ?? "",
+    isNew: NEW_SET.has(r.component), srcSess: r.sessionIndex, ...extra,
+  };
+}
+
+// --- data assembly -----------------------------------------------------------
+const rowsOf = (doc, pick) => (doc?.rows || []).filter(pick);
+const coldRows = rowsOf(cold, (r) => r.sessionIndex === 0 || r.sessionIndex === undefined);
+const warmRows = rowsOf(warm, (r) => r.sessionIndex === 2 || r.sessionIndex === undefined);
+const chatRows = rowsOf(chat, (r) => r.sessionIndex === 1 || r.sessionIndex === undefined);
+const sizeRows = size?.rows || [];
+const instRows = inst?.rows || [];
+const acct = chat?.firstChat || null;
+
+const pick = (rows, comp) => rows.find((r) => r.component === comp);
+const sizeRow = (comp) => pick(sizeRows, comp);
+const mkSize = (comp, extra = {}) => (sizeRow(comp) ? mkRow(sizeRow(comp), "MB", extra) : null);
+
+// ① 安装包大小
+const g1Big = mkSize("installer");
+const g1Small = ["backend", "envs-template", "python", "micromamba"].map((c) => mkSize(c)).filter(Boolean);
+if (!sizeRow("hyperbot")) {
+  g1Small.push({
+    comp: "hyperbot", name: "hyperbot runtime", unit: "MB", value: null, verdict: "not-captured", budget: null,
+    budgetText: "待定线", note: "旧测试包 version.json 无 piecesMB.hyperbot（PR #2603 引入），本次未采到",
+    span: SPAN.hyperbot, how: HOW.hyperbot, isNew: true,
+    force: { cls: "skip", label: "未采集" },
+  });
+  } else {
+    g1Small.push(mkSize("hyperbot", { name: "hyperbot runtime", budgetText: "待定线" }));
+  }
+
+// ② 安装时长
+const instRow = instRows[0];
+const g2Big = instRow
+  ? mkRow(instRow, "ms", { name: "安装时长（向导计时）", comp: "install-wizard" })
+  : null;
+if (g2Big) {
+  // ② does not go through the event-pair parser (it reads the installer's own
+  // `wizard duration:` line), so its hang carries no `missing` field. A null
+  // duration here means that line was absent from install-diagnostics.log —
+  // which happens when the package predates the tick (P-002). Mark it with the
+  // same `not in log` wording the other metrics use so the badge can tell an
+  // unmeasured metric from a real hang.
+  if (g2Big.value === null || g2Big.value === undefined) {
+    g2Big.note = "wizard duration line not in log（旧包 install-diagnostics.log 无两跳打点；另有 payload 指纹重装误判，见 P-002）";
+  }
+}
+const g2Small = [];
+  if (size?.installer?.mb !== undefined) {
+    g2Small.push({
+      comp: "installer-bytes", name: "installer 字节数", unit: "MB", value: size.installer.mb,
+      verdict: "ok", budget: null, budgetText: "—", note: "", hasBaseline: true,
+      span: SPAN["installer-bytes"], how: HOW["installer-bytes"], isNew: false,
+      force: { cls: "ok", label: "参照" },
+    });
+  }
+
+// ③ 首次初始化（冷启动）：大指标 wizard-ui-ready，小指标为其余 10 行
+const g3BigRaw = pick(coldRows, "wizard-ui-ready");
+const g3Big = g3BigRaw ? mkRow(g3BigRaw, "ms", { name: "首次初始化（无数据冷启动）" }) : null;
+if (g3Big) g3Big.how = HOW["wizard-ui-ready"];
+const G3_SMALL = ["shell-boot", "runner-ready", "memory-graph-ready", "evolve-ready", "hyperbot-ready", "api-ready", "jw-ready", "agent-ready", "shell-ui", "warmup-done"];
+const g3Small = G3_SMALL.map((c) => (pick(coldRows, c) ? mkRow(pick(coldRows, c), "ms", { srcDoc: cold }) : null)).filter(Boolean);
+
+// ④ 热启动：大指标 ui-ready，小指标为其余 10 行
+const g4BigRaw = pick(warmRows, "ui-ready");
+const g4Big = g4BigRaw ? mkRow(g4BigRaw, "ms", { name: "热启动" }) : null;
+if (g4Big) g4Big.how = HOW["ui-ready"];
+const g4Small = G3_SMALL.map((c) => (pick(warmRows, c) ? mkRow(pick(warmRows, c), "ms", { srcDoc: warm }) : null)).filter(Boolean);
+
+// ⑤ 首对话：大指标 first-chat-e2e，小指标其余行
+const g5BigRaw = pick(chatRows, "first-chat-e2e");
+const g5Big = g5BigRaw ? mkRow(g5BigRaw, "ms", { name: "首对话（整窗 · 含模型往返）" }) : null;
+if (g5Big) g5Big.how = HOW["first-chat-e2e"];
+const G5_SMALL = ["run-enqueue", "run-schedule", "agent-build", "skills-list", "skills-import", "hyperbot-submit", "hyperbot-dispatch", "model-dispatch", "first-byte", "recording-done", "first-chat-app"];
+// ⑤b (later-chat-*) is its own sub-metric per the owner's 口径表 — it is NOT
+// one of ⑤'s small metrics and must not be folded under ⑤'s card.
+// Its only small row is the model-stripped value; the whole-window number
+// IS the big row, so repeating it as a small row would be a duplicate.
+const g5bSmall = ["later-chat-app"].map((c) => (pick(chatRows, c) ? mkRow(pick(chatRows, c), "ms", { name: "后续对话软件自身 later-chat-app（去模型）" }) : null)).filter(Boolean);
+const g5Small = G5_SMALL.map((c) => (pick(chatRows, c) ? mkRow(pick(chatRows, c), "ms", c === "first-chat-app" ? { name: "first-chat-app（去模型 · 小指标）", srcDoc: chat } : { srcDoc: chat }) : null)).filter(Boolean);
+
+// ⑤b 后续对话：大指标 later-chat-e2e（整窗），小指标 later-chat-app（去模型）
+const g5bBigRaw = pick(chatRows, "later-chat-e2e");
+const g5bBig = g5bBigRaw ? mkRow(g5bBigRaw, "ms", { name: "后续对话（整窗 · 第 2 条起）" }) : null;
+if (g5bBig) g5bBig.how = HOW["later-chat-e2e"];
+
+const valText = (row) => row.valueText !== undefined ? row.valueText : fmtVal(row);
+const budText = (row) => (row.budgetText !== undefined ? row.budgetText : fmtBudget(row));
+
+// --- §7 aggregation -----------------------------------------------------------
+const RANK = { bad: 4, warn: 3, obs: 2, skip: 1, ok: 0 };
+function cardVerdict(rows) {
+  // ok beats obs/skip (a real measurement keeps the card green), bad/warn win
+  let best = "ok";
+  let hasMeasuredOk = false;
+  for (const r of rows) {
+    const d = disp(r);
+    if (d.cls === "ok") hasMeasuredOk = true;
+    if (RANK[d.cls] > RANK[best]) best = d.cls;
+  }
+  if (hasMeasuredOk && (best === "obs" || best === "skip")) return "ok";
+  return best;
+}
+
+const groups = [
+  { no: "①", title: "① 安装包大小", unit: "MB", big: g1Big, small: g1Small, kind: "size" },
+  { no: "②", title: "② 安装时长", unit: "ms", big: g2Big, small: g2Small, kind: "install" },
+  { no: "③", title: "③ 首次初始化（冷启动）", unit: "ms", big: g3Big, small: g3Small, kind: "launch" },
+  { no: "④", title: "④ 热启动", unit: "ms", big: g4Big, small: g4Small, kind: "launch" },
+  { no: "⑤", title: "⑤ 首对话", unit: "ms", big: g5Big, small: g5Small, kind: "chat" },
+  { no: "⑤b", title: "⑤b 后续对话", unit: "ms", big: g5bBig, small: g5bSmall, kind: "chat", sub: true },
+  // ⑥ 卸载残留 is NOT a performance metric (owner, 2026-12-17: 「第6段不是性能，忽略它就行」) —
+  // it is a pass/fail sweep with no duration, so it is left out of this report.
+];
+// A metric is 未采到 (NOT 挂死) when its BIG row is a hang whose own note names
+// a never-logged event: a test package built before that event existed cannot
+// produce it, so the hang is an artifact of the package, not a measurement.
+// Small-row hangs do not make a metric 未采到 — they stay red on their own row
+// and are counted on the badge's hang line.
+const isUnmeasuredBig = (g) => g.big?.verdict === "hang" && typeof g.big.note === "string" && /not in log/i.test(g.big.note);
+for (const g of groups) {
+  const all = [g.big, ...g.small].filter(Boolean);
+  // A card's verdict follows its BIG metric — that is the number the owner
+  // reads. A small row that hangs (an event the test package never logged)
+  // must not turn a measured big metric red; it is shown red on its own row
+  // and counted in the badge's hang line.
+  g.card = !g.big ? "skip" : isUnmeasuredBig(g) ? "miss" : disp(g.big).cls;
+  g.hang = all.filter((r) => r.verdict === "hang").length;
+  g.reg = all.filter((r) => r.verdict === "regression").length;
+  g.obs = all.filter((r) => disp(r).cls === "obs").length;
+}
+
+const countCard = (cls) => groups.filter((g) => !g.sub && g.card === cls).length;
+const nPass = countCard("ok");
+const nMiss = countCard("miss");
+const nHang = countCard("bad");
+const nReg = countCard("warn");
+const nObs6 = countCard("obs");
+// row-level counters (honest detail behind the six-metric badge)
+const allRows = groups.flatMap((g) => [g.big, ...g.small]).filter(Boolean);
+const hangRows = allRows.filter((r) => r.verdict === "hang").length;
+const regRows = allRows.filter((r) => r.verdict === "regression").length;
+const obsRows = allRows.filter((r) => disp(r).cls === "obs").length;
+
+const machine = size?.machine || inst?.machine || cold?.machine || "unknown";
+const genAt = size?.generatedAt || inst?.generatedAt || cold?.generatedAt || "";
+const backend = size?.agentBackend || smoke?.agentBackend || "未知";
+const fixture = smoke?.fixture || "—";
+const residual = acct && typeof acct.residualMs === "number" ? acct.residualMs : null;
+
+// --- model kind (真实模型 / mock) -------------------------------------------
+// The owner's rule: 「如果是mock需要标注出来 避免误解」. A mock-backed ⑤ must
+// never be read as a real-model one, so the kind is decided from the model
+// names the gate recorded (never hard-coded) and shown wherever a chat number
+// appears: the ribbon, both chat cards, the chat ledger rows, the partition
+// note. "mock" is recognised by name. THREE states, not two — a run that
+// mixed a mock with a real provider must say so as well, or a reader would
+// take every number in it for a real-model one.
+const modelNames = (acct && Array.isArray(acct.modelNames)) ? acct.modelNames : [];
+const hasChatWindow = Boolean(acct && typeof acct.windowMs === "number");
+const mockNames = modelNames.filter((n) => /mock/i.test(n));
+const realNames = modelNames.filter((n) => !/mock/i.test(n));
+const isMock = hasChatWindow && modelNames.length > 0 && realNames.length === 0;   // every call hit a mock
+const isMixed = hasChatWindow && mockNames.length > 0 && realNames.length > 0;      // some mock, some real
+const isReal = hasChatWindow && modelNames.length > 0 && mockNames.length === 0;    // no mock at all
+const isMockBacked = isMock || isMixed;                                             // any mock in the window
+const uniq = (a) => [...new Set(a)];
+const modelKind = isMock ? "mock 模型（打桩，非真实模型）"
+  : isMixed ? `mock 与真实模型混用（mock：${uniq(mockNames).join("、")}；真实：${uniq(realNames).join("、")}）`
+    : isReal ? "真实模型" : "";
+const modelKindShort = isMock ? "mock 模型" : isMixed ? "mock + 真实模型混用" : isReal ? "真实模型" : "";
+// What a mock-backed number does and does not mean, in one sentence.
+const MOCK_NOTE = isMock
+  ? "mock 几乎不花时间，这个数反映的是软件自身开销，不能和真实模型的手测整段直接比"
+  : "本次对话有一部分打到了 mock，对应的耗时不代表真实模型的表现，整窗数不能直接当作真实模型数据";
+const CHAT_GROUPS = new Set(["⑤", "⑤b"]);
+
+// perf-budget.json version is read from the file the gate actually used
+// (each gate JSON records its path in budgetSource), never hard-coded.
+const budgetVersion = (() => {
+  try {
+    const p = chat?.budgetSource || cold?.budgetSource;
+    if (p) return `v${JSON.parse(readFileSync(p, "utf8")).version}`;
+  } catch { /* fall through */ }
+  return "版本未知";
+})();
+
+// --- SVG helpers --------------------------------------------------------------
+// Curve samples for the §7 polyline: THIS machine's earlier runs first
+// (oldest first), this run's value last. The history chain is the same one the
+// detailed report draws, read through the shared module so a dir downloaded
+// from any platform resolves:
+//   1. a chain file inside the dir (perf-history-<plat>.json / legacy
+//      trend.json — the CI two-strike hand-off, newest last);
+//   2. otherwise the sibling run directories next to this one (the local
+//      one-click layout release/perf-local/<stamp>/);
+//   3. otherwise this run alone.
+// A run from ANOTHER machine is not a point on this machine's curve (durations
+// across hardware are not deltas); such runs are dropped and COUNTED so the
+// report can say so. A malformed source is skipped, never fatal — the
+// deliverable is the current run; history is context.
+const RUN_METRIC = { 1: "1-installer-size", 2: "2-install-duration", 3: "3-cold-start", 4: "4-warm-start", 5: "5-first-chat", "5b": "5-first-chat" };
+const RUN_COMP = { 1: "installer", 2: "install-wizard", 3: "wizard-ui-ready", 4: "ui-ready", 5: "first-chat-e2e", "5b": "later-chat-e2e" };
+const RUN_SESSION = { 1: undefined, 2: undefined, 3: 0, 4: 2, 5: 1, "5b": 1 };
+const STAMP_DIR_RE = /^\d{8}-\d{6}$/;
+const RUN_METRIC_IDS = ["1-installer-size", "2-install-duration", "3-cold-start", "4-warm-start", "5-first-chat"];
+// one run dir -> its flat gate rows (any subset of the five docs, each row
+// keeping its own sessionIndex) + the run's machine tag, or null when the
+// dir holds no readable row at all.
+function runRowsOf(runDir) {
+  const rows = [];
+  let machineTag = null;
+  for (const id of RUN_METRIC_IDS) {
+    const hit = readMetricDoc(runDir, id);
+    const doc = hit && hit.doc;
+    if (!doc || doc.parseError) continue;
+    if (!machineTag && typeof doc.machine === "string" && doc.machine) machineTag = doc.machine;
+    for (const r of Array.isArray(doc.rows) ? doc.rows : []) if (r && r.component) rows.push(r);
+  }
+  return rows.length ? { rows, machine: machineTag } : null;
+}
+const rowSignature = (rows) => rows.map((r) => `${r.component}|${r.sessionIndex ?? ""}|${r.durationMs}`).sort().join(";");
+const history = (() => {
+  let runs = []; // { label, rows, machine } — oldest first
+  let source = "none"; // "chain" (chain file) | "siblings" | "none"
+  const chainDoc = readMetricDoc(dir, "history")?.doc;
+  if (chainDoc && !chainDoc.parseError && Array.isArray(chainDoc.history)) {
+    // CI hand-off: every entry's rows (each gate's rows flattened), newest last.
+    for (const e of chainDoc.history) {
+      if (!e || typeof e !== "object") continue;
+      const rows = [];
+      for (const g of Array.isArray(e.gates) ? e.gates : []) {
+        for (const r of Array.isArray(g && g.rows) ? g.rows : []) if (r && r.component) rows.push(r);
+      }
+      if (rows.length) runs.push({ label: e.generatedAt || "无时间戳", rows, machine: e.machine ?? null });
+    }
+    if (runs.length) source = "chain";
+  }
+  if (!runs.length) {
+    // local layout: sibling stamp dirs (this dir excluded; appended below)
+    const me = dir.split(/[\\/]/).pop();
+    let stamps = [];
+    try { stamps = readdirSync(resolve(dir, "..")).filter((n) => STAMP_DIR_RE.test(n) && n !== me).sort(); } catch { /* no parent */ }
+    for (const s of stamps) {
+      const g = runRowsOf(join(resolve(dir, ".."), s));
+      if (g) runs.push({ label: s, rows: g.rows, machine: g.machine });
+    }
+    if (runs.length) source = "siblings";
+  }
+  // this run is always the last point — unless the chain's last entry already
+  // IS this run (the two-strike script appends it before upload): the same
+  // component+session+duration set means it is already drawn, so relabel
+  // instead of drawing it twice.
+  const current = runRowsOf(dir);
+  if (current) {
+    const last = runs.length ? runs[runs.length - 1] : null;
+    if (last && rowSignature(last.rows) === rowSignature(current.rows)) {
+      last.label = "本次";
+      last.machine = last.machine || current.machine;
+    } else {
+      runs.push({ label: "本次", rows: current.rows, machine: current.machine });
+    }
+  }
+  // machine split: keep this machine's runs (and machine-less legacy runs);
+  // count what was dropped so the report says it, never silently.
+  const currentMachine = current?.machine || null;
+  const otherMachine = [];
+  if (currentMachine) {
+    const kept = [];
+    for (const r of runs) {
+      if (r.machine && r.machine !== currentMachine) otherMachine.push(r);
+      else kept.push(r);
+    }
+    runs = kept;
+  }
+  return { runs, otherMachine, source };
+})();
+function historyValues(metricId, comp, sess) {
+  // the same component+session in every run of the chain; measured values
+  // only (a hang or a skipped round is a gap, not a reading).
+  const out = [];
+  for (const run of history.runs) {
+    if (run.label === "本次") continue;
+    const r = run.rows.find((x) => x.component === comp && (sess === undefined || x.sessionIndex === sess));
+    if (r && typeof r.durationMs === "number" && r.verdict !== "hang") out.push(r.durationMs);
+  }
+  return out;
+}
+function curveValues(g) {
+  const key = g.no === "①" ? 1 : g.no === "②" ? 2 : g.no === "③" ? 3 : g.no === "④" ? 4 : g.no === "⑤" ? 5 : "5b";
+  const out = historyValues(RUN_METRIC[key], RUN_COMP[key], RUN_SESSION[key]);
+  if (g.big && typeof g.big.value === "number") out.push(g.big.value);
+  return out;
+}
+// how many collected runs a curve is drawn over (this run included) — the
+// hint under each card says it, so "n≥5" is a count the reader can verify.
+const historyCount = (metricId, comp, sess) => historyValues(metricId, comp, sess).length + 1;
+const historyNote = history.otherMachine.length
+  ? `历史曲线取自本机（${machine}）的 ${history.runs.filter((r) => r.label !== "本次").length} 次采集，已排除 ${history.otherMachine.length} 次其他机器的采集（跨机器数值不可比）`
+  : history.runs.length > 1
+    ? `历史曲线取自本机（${machine}）此前 ${history.runs.length - 1} 次采集`
+    : "";
+
+// Regression / budget line, drawn only when it sits inside the plotted range
+// (the mockup never squeezes a 160 s hang line into a 13 s chart).
+function refLine(y, budget, label) {
+  return `<line x1="6" y1="${y(budget)}" x2="294" y2="${y(budget)}" stroke="#d97706" stroke-dasharray="4 3"/>
+  <text x="292" y="${(Number(y(budget)) - 4).toFixed(1)}" text-anchor="end" font-size="8" fill="#b45309">${esc(label)}</text>`;
+}
+function polylineOf(values, y, color) {
+  const n = values.length;
+  const xs = n === 1 ? [150] : values.map((_, i) => 24 + (262 * i) / (n - 1));
+  const pts = values.map((v, i) => `${xs[i].toFixed(1)},${y(v)}`).join(" ");
+  const dots = values.map((v, i) => `<circle cx="${xs[i].toFixed(1)}" cy="${y(v)}" r="3.2" fill="${color}"/>`).join("");
+  return `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.2"/>${dots}`;
+}
+function bigSvg(g) {
+  const W = 300, H = 86, baseY = 72, top = 14;
+  const b = g.big;
+  if (!b || b.value === null || b.value === undefined) {
+    return `<svg viewBox="0 0 ${W} ${H}" width="300" height="86" role="img" aria-label="${esc(g.title)}曲线">
+  <line x1="6" y1="${baseY}" x2="294" y2="${baseY}" stroke="#cbd5e1"/>
+  <text x="150" y="48" text-anchor="middle" font-size="10" fill="#b91c1c">未采到（见下方说明）</text>
+</svg>`;
+  }
+  const values = curveValues(g);
+  const obs = disp(b).cls === "obs";
+  const budget = typeof b.budget === "number" && !obs ? b.budget : null;
+  const maxV = Math.max(...values, budget ?? 0) * 1.08 || 1;
+  const y = (v) => (baseY - (v / maxV) * (baseY - top)).toFixed(1);
+  const line = budget !== null && budget <= Math.max(...values, 1) * 2.2
+    ? refLine(y, budget, b.unit === "MB" ? `预算 ${Math.round(budget)}` : `回归线 ${fmtMs(budget)}`)
+    : "";
+  const col = disp(b).cls === "bad" ? "#dc2626" : disp(b).cls === "warn" ? "#d97706" : "#1d4ed8";
+  return `<svg viewBox="0 0 ${W} ${H}" width="300" height="86" role="img" aria-label="${esc(g.title)}曲线">
+  <line x1="6" y1="${baseY}" x2="294" y2="${baseY}" stroke="#cbd5e1"/>
+  ${line}
+  ${polylineOf(values, y, col)}
+  <text x="${values.length === 1 ? 150 : 286}" y="${(Number(y(values[values.length - 1])) - 9).toFixed(1)}" text-anchor="${values.length === 1 ? "middle" : "end"}" font-size="9" font-weight="700" fill="#0f172a">${esc(b.unit === "MB" ? fmtMB(b.value) : fmtMs(b.value))}</text>
+</svg>`;
+}
+
+// Small-metric curve: the same polyline treatment across sibling runs.
+// `doc` is the gate JSON the row came from; `sess` its session index.
+// Small-metric curve: the same polyline treatment over the same history
+// chain as the big cards. `doc` is the gate JSON the row came from (which
+// tells WHICH metric file to look in), `sess` its session index.
+function smallValues(row, doc, sess) {
+  const metricId = doc === cold ? "3-cold-start" : doc === warm ? "4-warm-start" : doc === chat ? "5-first-chat" : null;
+  if (!metricId || typeof row.value !== "number") return typeof row.value === "number" ? [row.value] : [];
+  const out = historyValues(metricId, row.comp, sess);
+  out.push(row.value);
+  return out;
+}
+function smallSvg(row, values) {
+  const W = 300, H = 34, baseY = 28, top = 5;
+  if (!values || !values.length) {
+    return `<svg viewBox="0 0 ${W} ${H}" width="300" height="34" role="img" aria-label="${esc(row.name)} 无测量点"><line x1="6" y1="${baseY}" x2="294" y2="${baseY}" stroke="#cbd5e1"/><text x="150" y="20" text-anchor="middle" font-size="9" fill="#94a3b8">无测量点</text></svg>`;
+  }
+  const d = disp(row);
+  const budget = typeof row.budget === "number" && d.cls !== "obs" ? row.budget : null;
+  const maxV = Math.max(...values, budget !== null && budget <= Math.max(...values, 1) * 2.2 ? budget : 0) * 1.1 || 1;
+  const y = (v) => (baseY - (v / maxV) * (baseY - top)).toFixed(1);
+  const line = budget !== null && budget <= Math.max(...values, 1) * 2.2
+    ? `<line x1="6" y1="${y(budget)}" x2="294" y2="${y(budget)}" stroke="#d97706" stroke-dasharray="4 3" opacity="0.7"/>`
+    : "";
+  const col = d.cls === "bad" ? "#dc2626" : d.cls === "warn" ? "#d97706" : row.isNew ? "#7c3aed" : "#0ea5e9";
+  return `<svg viewBox="0 0 ${W} ${H}" width="300" height="34" role="img" aria-label="${esc(row.name)} 曲线">
+  <line x1="6" y1="${baseY}" x2="294" y2="${baseY}" stroke="#cbd5e1"/>
+  ${line}
+  ${polylineOf(values, y, col)}
+</svg>`;
+}
+
+function badge(cls) {
+  const m = { ok: ["ok", "通过"], warn: ["warn", "回归预警"], bad: ["bad", "超时/超标"], skip: ["skip", "跳过"], obs: ["obs", "观测中"], miss: ["skip", "未采到"] };
+  const [c, t] = m[cls] || ["skip", cls];
+  return `<span class="r-badge ${c}">${esc(t)}</span>`;
+}
+
+// --- card rendering -----------------------------------------------------------
+function hintOf(g) {
+  const b = g.big;
+  const v = b && b.value !== null && b.value !== undefined ? fmtVal(b) : "—";
+  const unit = g.unit === "MB" ? "MB" : "ms";
+  switch (g.no) {
+    case "①": return `大指标 · installer ${v} / ${Math.round(b.budget)} · 点击展开 ${g.small.length} 条小指标曲线`;
+    case "②": {
+      if (!b || b.value === null || b.value === undefined) return `大指标 · 向导计时 未采到 · 展开 ${g.small.length} 条小指标曲线`;
+      return `大指标 · 向导计时 ${v} / ${Math.round(b.budget / 1000)} s（超时上限）· 点击展开 ${g.small.length} 条小指标曲线`;
+    }
+    case "③": return `大指标 · 无数据冷启动 setup-ui-ready ${v} · startupFlow-enter → UI-PAINTED screen=setup · 展开 ${g.small.length} 条小指标曲线`;
+    case "④": return `大指标 · 热启动 ui-ready ${v} · startupFlow-enter → UI-PAINTED screen=ready · 展开 ${g.small.length} 条小指标曲线`;
+    case "⑤": return `大指标 · first-chat-e2e ${v} / ${Math.round(b.budget / 1000)} s · residual ${residual ?? "—"} ms · ${modelKindShort || "模型未知"} · 展开 ${g.small.length} 条小指标曲线`;
+    case "⑤b": return `大指标 · later-chat-e2e ${v}（第 2 条消息整窗）· ${modelKindShort || "模型未知"} · 展开 ${g.small.length} 条小指标曲线`;
+
+  }
+}
+function legendOf(g) {
+  const name = {
+    "①": "installer 总大小", "②": "安装耗时（向导计时）",
+    "③": "setup-ui-ready（startupFlow-enter → UI-PAINTED screen=setup）",
+    "④": "ui-ready（warm · startupFlow-enter → UI-PAINTED screen=ready）",
+    "⑤": "first-chat-e2e（run-enqueue-enter → first-chat-run-end）",
+    "⑤b": "later-chat-e2e（第 2 条消息 run-enqueue-enter → first-chat-run-end）",
+  }[g.no];
+  const budgetCol = "#d97706";
+  const kind = CHAT_GROUPS.has(g.no) && modelKindShort
+    ? `<span class="r-model-kind${isMockBacked ? " is-mock" : ""}">${esc(modelKindShort)}</span>`
+    : "";
+  return `${kind}<span><i style="background:#1d4ed8"></i>${esc(name)}</span><span><i style="background:${budgetCol}"></i>${g.no === "①" ? "预算线" : "上限线（hang）"}</span>`;
+}
+
+const cardsHtml = groups.map((g) => {
+  const b = g.big;
+  const rowsHtml = g.small.map((r) => {
+    const unitTxt = r.unit === "MB" ? "MB" : r.unit === "count" ? "项" : "ms";
+    const dot = r.isNew ? `<span class="newdot"></span>` : "";
+    const extra = r.isNew ? " · 新增" : "";
+    const vals = r.unit === "MB" ? (typeof r.value === "number" ? [r.value] : []) : smallValues(r, r.srcDoc, r.srcSess);
+    return `              <div class="r-subhead">${dot}${esc(r.name)}（${unitTxt}${extra}） <span class="r-val">${esc(valText(r))}</span></div>
+              ${smallSvg(r, vals)}`;
+  }).join("\n");
+  return `          <div class="r-card">
+            <div class="r-card-head"><span class="r-card-title">${esc(g.title)}</span>${badge(g.card)}</div>
+            <div class="r-card-hint">${esc(hintOf(g))}</div>
+            ${bigSvg(g)}
+            <div class="r-legend" style="font-size:10.5px">${legendOf(g)}</div>
+            <details style="margin-top:8px">
+              <summary style="cursor:pointer;font-size:11.5px;color:#1d4ed8;font-weight:600">小指标曲线（${g.small.length}）</summary>
+${rowsHtml}
+            </details>
+          </div>`;
+}).join("\n");
+
+// --- ledger table -------------------------------------------------------------
+function tableRow(r, isBig) {
+  const dot = r.isNew ? `<span class="newdot"></span>` : "";
+  const name = isBig ? `<b>${esc(r.name)}（总）</b>` : `├ ${dot}${esc(r.name)}`;
+  const style = isBig ? "" : ' style="padding-left:20px"';
+  // 备注 = how the number is computed. The gate's "no baseline … add a
+  // measured baselineMs" line is tooling advice, not a calculation note — it
+  // is replaced by the mockup's own wording (基线待校准). Real run notes
+  // (blocked-by, missing-event) are still shown because they explain the row.
+  const toolingNote = /no baseline for this component/i;
+  const runNote = r.note && !toolingNote.test(r.note) ? ` ｜本次：${r.note}` : "";
+  const tail = disp(r).cls === "obs" ? " ｜观测中：已有打点与判定，基线待真机样本校准后定线。" : "";
+  // Every row of the chat groups states which kind of model produced it.
+  const modelTag = CHAT_GROUPS.has(groupNoOf(r)) && modelKind
+    ? `<span class="model-tag${isMockBacked ? " is-mock" : ""}">${esc(modelKind)}</span>${isMockBacked ? `：${MOCK_NOTE}。` : "。"}`
+    : "";
+  const how = `${modelTag}${esc(r.how + runNote + tail)}`;
+  return `                <tr><td${style}>${name}</td><td class="num">${verdictHtml(r)}</td><td class="num">${esc(valText(r))}</td><td class="num">${esc(budText(r))}</td><td><span class="mono">${esc(r.span)}</span></td><td>${how}</td></tr>`;
+}
+// Which big metric a ledger row belongs to (①…⑤b); "" for a row outside every group.
+function groupNoOf(row) {
+  const g = groups.find((x) => [x.big, ...x.small].includes(row));
+  return g ? g.no : "";
+}
+const ledgerHtml = groups.map((g) => {
+  const head = `                <tr style="background:#eff6ff"><td colspan="6"><b>${esc(g.title)}</b> <span style="font-size:11px;color:#64748b">· 大指标</span></td></tr>`;
+  const big = g.big ? tableRow(g.big, true) : "";
+  const small = g.small.map((r) => tableRow(r, false)).join("\n");
+  return [head, big, small].filter(Boolean).join("\n");
+}).join("\n");
+
+// partition note from the real ledger
+const noteHtml = (() => {
+  if (!acct || !acct.complete) {
+    return `分区对账：本次无完整分区明细。<br>表格中“观测中”= 已有打点与判定占位、基线待真机样本校准；skipped 为豁免证据匹配，不是漏测。`;
+  }
+  const parts = acct.parts || [];
+  const segs = parts.filter((p) => p.kind === "segment").map((p) => `${p.key} ${p.ms} ms`).join(" + ");
+  const gaps = parts.filter((p) => p.kind === "gap").map((p) => `${p.key} ${p.ms} ms`).join("、");
+  const nested = (acct.nested || []).map((n) => `${n.key} ${n.ms} ms（位于 ${n.inside} 内）`).join("、");
+  const modelText = `${esc(modelNames.join("、"))}${modelKind ? ` — ${esc(modelKind)}${isMockBacked ? `；${MOCK_NOTE}` : ""}` : ""}`;
+  return `分区对账：windowMs ${acct.windowMs} ms = sumMs ${acct.sumMs} ms，residualMs ${acct.residualMs}（不相交分区项 ${segs.replace(/ \+ /g, " + ")}${gaps ? `；空档 ${gaps}` : ""}）；嵌套明细 ${nested} 不参与求和。大指标（整窗）${fmtMs(acct.windowMs)}，软件自身（去模型）${fmtMs(acct.appMs)} = 整窗 − 模型段 ${fmtMs(acct.modelMs)}（${acct.modelCalls} 次调用，模型 ${modelText}）。表格中“观测中”= 已有打点与判定占位、基线待阶段 2 真机样本校准；skipped 为豁免证据匹配，不是漏测。`;
+})();
+
+// --- overall badge ------------------------------------------------------------
+const overallCls = nHang > 0 ? "bad" : nReg > 0 ? "warn" : nMiss > 0 ? "obs" : "ok";
+const overallText = `六指标：${nPass} 通过 · ${nObs6} 观测中 · ${nHang} 挂死 · ${nReg} 回归${nMiss ? ` · ${nMiss} 未采到` : ""}`;
+const ribbon = `数据：本机 perf-local 实测 ${esc(dir.split(/[\\/]/).pop())}（${esc(machine)}，${esc(genAt.replace(/\.\d+Z$/, "Z"))}）· 测试包 ${esc((size?.installer?.path || "").split(/[\\/]/).pop())} · 起止打点按 materials/用户口径-六指标起止打点.md：② 向导计时（目录页点「下一步」→ 完成页出现）；③ startupFlow-enter → UI-PAINTED screen=setup；④ startupFlow-enter → UI-PAINTED screen=ready；⑤ / ⑤b run-enqueue-enter → first-chat-run-end。曲线每个点 = 一次本机采集，n 随采集次数增长。`;
+
+// --- html ---------------------------------------------------------------------
+const html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Windows 安装包性能报告</title>
+<style>
+  :root { color-scheme: light; --line: #e2e8f0; --muted: #64748b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #eef2f7; color: #0f172a;
+         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif; line-height: 1.6; }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { border: 1px solid var(--line); padding: 7px 9px; text-align: left; vertical-align: top; }
+  td.num { font-family: ui-monospace, Menlo, Consolas, monospace; white-space: nowrap; }
+  .scroll-x { overflow-x: auto; }
+  .note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .newdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #7c3aed; margin-right: 4px; vertical-align: 1px; }
+  .report-frame { border: 1px solid #cbd5e1; border-radius: 14px; overflow: hidden; background: #fff; box-shadow: 0 12px 28px rgba(15,23,42,.10); }
+  .report-topbar { background: #0f172a; color: #e2e8f0; padding: 8px 16px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .report-topbar .dots { display: inline-flex; gap: 5px; margin-right: 8px; }
+  .report-topbar .dots i { width: 9px; height: 9px; border-radius: 50%; background: #475569; display: inline-block; }
+  .report-body { padding: 20px 22px 26px; background: #f8fafc; }
+  .report-body h4 { margin: 0 0 4px; font-size: 18px; }
+  .report-sub { font-size: 12px; color: #64748b; margin-bottom: 14px; font-family: ui-monospace, Menlo, monospace; }
+  .mock-ribbon { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; border-radius: 8px; padding: 6px 12px; font-size: 12px; margin-bottom: 14px; }
+  .overall-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; }
+  .overall-badge { font-weight: 700; border-radius: 8px; padding: 5px 12px; font-size: 13px; }
+  .overall-badge.ok { color: #166534; background: #dcfce7; }
+  .overall-badge.warn { color: #92400e; background: #fef3c7; }
+  .overall-badge.bad { color: #991b1b; background: #fee2e2; }
+  .overall-badge.obs { color: #075985; background: #e0f2fe; }
+  .overall-stat { font-size: 12px; color: #475569; }
+  .overall-stat b { font-family: ui-monospace, Menlo, monospace; }
+  /* model-kind markers — mock is deliberately loud so it cannot be skimmed past */
+  .model-banner { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; background: #fff7ed; border: 1px solid #fdba74; border-left: 4px solid #ea580c; border-radius: 8px; padding: 8px 12px; font-size: 12px; color: #7c2d12; margin-bottom: 14px; }
+  .model-banner b { color: #9a3412; }
+  .model-banner code { font-family: ui-monospace, Menlo, monospace; background: #ffedd5; padding: 0 4px; border-radius: 3px; }
+  .model-kind-text { color: #ea580c; }
+  .r-model-kind { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; margin-right: 8px; background: #dcfce7; color: #166534; }
+  .r-model-kind.is-mock { background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; }
+  .model-tag { display: inline-block; font-size: 10.5px; font-weight: 700; padding: 0 6px; border-radius: 4px; margin-right: 4px; background: #dcfce7; color: #166534; }
+  .model-tag.is-mock { background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; }
+  .r-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  @media (max-width: 980px) { .r-grid { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 640px) { .r-grid { grid-template-columns: 1fr; } }
+  .r-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 13px; }
+  .r-card-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .r-card-title { font-weight: 700; font-size: 13px; }
+  .r-card-hint { font-size: 11px; color: #64748b; font-family: ui-monospace, Menlo, monospace; margin-bottom: 7px; word-break: break-all; }
+  .r-badge { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; font-weight: 700; white-space: nowrap; }
+  .r-badge.ok { background: #dcfce7; color: #166534; }
+  .r-badge.skip { background: #e2e8f0; color: #475569; }
+  .r-badge.warn { background: #fef3c7; color: #92400e; }
+  .r-badge.bad { background: #fee2e2; color: #991b1b; }
+  .r-badge.new { background: #ede9fe; color: #5b21b6; }
+  .r-badge.obs { background: #e0f2fe; color: #075985; }
+  .r-subhead { font-size: 11px; color: #64748b; margin: 6px 0 2px; font-weight: 600; display: flex; justify-content: space-between; gap: 8px; }
+  .r-subhead .r-val { font-family: ui-monospace, Menlo, monospace; color: #0f172a; font-weight: 600; white-space: nowrap; }
+  .r-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 11px; color: #64748b; margin-top: 4px; }
+  .r-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  .ledger { margin-top: 12px; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px; }
+  .ledger-title { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+  .ledger table { font-size: 11.5px; }
+  .ledger th, .ledger td { padding: 4px 7px; }
+  .ledger .mono { display: inline-block; font-size: 10.5px; line-height: 1.55; color: #0f172a; word-break: break-word; overflow-wrap: anywhere; }
+  .ok-text { color: #15803d; font-weight: 600; }
+  .new-text { color: #6d28d9; font-weight: 600; }
+  footer { margin-top: 28px; color: #94a3b8; font-size: 11px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="report-frame">
+    <div class="report-topbar">
+      <span><span class="dots"><i></i><i></i><i></i></span>win安装包性能报告.html</span>
+      <span>${esc(machine)} · Hyperbot · ${esc(genAt.replace(/\.\d+Z$/, "Z"))}</span>
+    </div>
+    <div class="report-body">
+      <h4>Windows 安装包性能报告</h4>
+      <div class="report-sub">machine ${esc(machine)} · backend ${esc(backend)} (version.json agentBackend) · fixture ${esc(fixture)} · perf-budget.json ${esc(budgetVersion)}</div>
+      <div class="mock-ribbon">${ribbon}</div>
+${isMockBacked ? `      <div class="model-banner">
+        <b>⚠ ⑤ 首对话 / ⑤b 后续对话：${esc(modelKind)}</b>
+        <span>${isMock
+          ? `本次模型为 <code>${esc(uniq(mockNames).join("、"))}</code>（采集脚本在本机起的打桩服务，模型段 ${fmtMs(acct.modelMs)} 即返回）。${MOCK_NOTE}。`
+          : `本次 ${acct.modelCalls} 次模型调用中，<code>${esc(uniq(mockNames).join("、"))}</code> 为采集脚本在本机起的打桩服务，<code>${esc(uniq(realNames).join("、"))}</code> 为真实模型。${MOCK_NOTE}。`}</span>
+        <span>Hyperbot 运行时为安装包内嵌的真实版本（fixture ${esc(fixture)}）；安装、启动、卸载均为真实流程，${isMock ? "仅模型为打桩" : "仅模型中的一部分为打桩"}。</span>
+      </div>` : ""}
+
+      <div class="overall-bar">
+        <span class="overall-badge ${overallCls}">${esc(overallText)}</span>
+        <span class="overall-stat">后端 <b>${esc(backend)}</b></span>
+        <span class="overall-stat">分区对账 residual <b>${residual ?? "—"} ms</b></span>
+        <span class="overall-stat">hang 失败项 <b>${hangRows}</b></span>
+        <span class="overall-stat">观测中（基线待校准）<b>${obsRows}</b></span>
+        <span class="overall-stat">regression 行 <b>${regRows}</b></span>
+        ${modelKind ? `<span class="overall-stat">对话模型 <b class="${isMockBacked ? "model-kind-text" : ""}">${esc(modelKind)}</b></span>` : ""}
+      </div>
+
+      <!-- ===== BLOCK 1: big metric curves ===== -->
+      <div class="section-title" style="font-size:15px;font-weight:700;margin:18px 0 8px;color:#0f172a">一、大指标曲线图 <span style="font-weight:400;font-size:11.5px;color:#64748b">（点击卡片展开 / 收起该指标下的小指标曲线）</span></div>
+      ${historyNote ? `<p class="hint" style="margin:0 0 8px">${esc(historyNote)}；本次值始终为最右侧一点。</p>` : ""}
+
+      <div class="r-grid">
+${cardsHtml}
+      </div>
+
+      <!-- ===== BLOCK 2: current test table ===== -->
+      <div class="section-title" style="font-size:15px;font-weight:700;margin:22px 0 8px;color:#0f172a">二、当前测试表格 <span style="font-weight:400;font-size:11.5px;color:#64748b">（先大指标，再小指标；大指标行在前，小指标缩进跟随；“起止打点”为真实日志事件/取值口径，“备注”说明怎么算出来）</span></div>
+
+      <div class="ledger" style="margin-top:0">
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th style="width:15%">指标</th><th style="width:6%">判定</th><th style="width:9%">本次值</th><th style="width:11%">预算 / 基线</th><th style="width:26%">起止打点</th><th>备注（计算方式）</th></tr></thead>
+            <tbody>
+${ledgerHtml}
+            </tbody>
+          </table>
+        </div>
+        <div class="note">${noteHtml}</div>
+      </div>
+    </div>
+  </div>
+  <footer>perf-report-plan.mjs · 单文件离线报告 · 数据目录 ${esc(dir)}</footer>
+</div>
+</body>
+</html>
+`;
+
+outPath = outPath || join(dir, "win安装包性能报告.html");
+writeFileSync(outPath, html);
+console.log(`perf-report-plan: ${outPath} (${(Buffer.byteLength(html) / 1024).toFixed(1)}KB) · ${overallText} · hang rows ${hangRows} · obs rows ${obsRows} · reg rows ${regRows}`);
