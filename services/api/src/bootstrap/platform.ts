@@ -52,7 +52,7 @@ import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-
 import { TurnObservations } from "../turn-observations.js";
 import type { CaseRecallAugmenter } from "../research-cases.js";
 import { HttpEmbeddingBackend, SemanticCaseIndex, SemanticRecall } from "../research-case-semantic.js";
-import { retireEmbeddingScopes } from "../research-cases.js";
+import { retireEmbeddingScopes, scheduleResearchCaseReconcile } from "../research-cases.js";
 import { EvolveSidecarClient } from "../evolution/sidecar.js";
 import { EvolutionStore } from "../evolution/store.js";
 import { probeEvolveSandbox } from "../evolution/sandbox.js";
@@ -742,6 +742,7 @@ export async function initializePlatformServices(
     provenanceRecorder,
     remoteCompute,
     runnerClient,
+    semanticRecall,
     skillCatalog,
     store,
     webBroker,
@@ -763,6 +764,16 @@ export async function initializePlatformServices(
   store.setAvailableSkillIds(skillCatalog.ids());
   await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
   await initializeComponent("session_store", () => store.load());
+  // Vectors that failed before the last shutdown are not on disk. Walk each scope
+  // once and queue what this model is missing. A deletion that races the walk
+  // advances that scope's generation, so the late result is not written back.
+  if (semanticRecall) {
+    for (const project of store.listProjects()) {
+      for (const session of store.researchSessions(project.id)) {
+        scheduleResearchCaseReconcile(store, provenanceRecorder.cas, session.id, semanticRecall);
+      }
+    }
+  }
   // A search can finish before its structure files are pulled. Register any
   // design the workspace already holds so the panel is not empty after a restart.
   await registerStagedDesigns({

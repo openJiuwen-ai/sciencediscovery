@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
-import { indexResearchCaseForVersion, pendingEmbeddingCount, recallCases, researchScopeId, retryEmbeddingScope, saveResearchCase, verifyResearchCase } from "../research-cases.js";
+import { indexResearchCaseForVersion, pendingEmbeddingCount, recallCases, researchScopeId, retryEmbeddingScope, saveResearchCase, scheduleResearchCaseReconcile, verifyResearchCase } from "../research-cases.js";
 import { recallBackends } from "../research-case-index.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
@@ -4547,6 +4547,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             versionId: saved.version.id });
         } else {
           const params = url.searchParams;
+          // A restart has no memory of which vectors failed. The first recall of a
+          // scope compares the cases on disk with the vectors for this model and
+          // backfills whatever is missing. It does not delay this answer.
+          scheduleResearchCaseReconcile(store, provenanceRecorder.cas, sessionId, semanticRecall);
           sendJson(response, 200, await recallCases(store, provenanceRecorder.cas, sessionId, {
             query: params.get("query") ?? "",
             ...(params.has("conditions") ? { conditions: params.get("conditions") } : {}),
@@ -4576,6 +4580,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           sendJson(response, 200, { ...index, semantic });
         } else {
           if (request.method !== "GET") return sendError(response, 405, "Method not allowed");
+          // Same backfill as a recall: opening the status surface is a first access
+          // too, and the panel should not stay empty until somebody searches.
+          scheduleResearchCaseReconcile(store, provenanceRecorder.cas, sessionId, semanticRecall);
           // The scope's own progress plus every backend that could have answered
           // it: "why did this miss" is usually one of the three not running.
           sendJson(response, 200, { ...await caseIndex.scopeStatus(scopeId),

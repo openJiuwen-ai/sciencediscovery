@@ -27,6 +27,7 @@ import { resolve } from "node:path";
 
 import { apiLog } from "./logging.js";
 import type { CaseRecallAugmenter } from "./research-cases.js";
+import { ScopeLife } from "./research-scope-life.js";
 
 /** What the embedding service must answer. Kept minimal so any BGE server fits. */
 export interface EmbeddingBackend {
@@ -118,38 +119,77 @@ export class SemanticCaseIndex {
   /** Each scope's in-flight file read, so concurrent first calls share one. */
   readonly #loads = new Map<string, Promise<void>>();
   readonly #model: string;
+  readonly #life = new ScopeLife();
 
   constructor(dataDir: string, model: string) {
     this.#root = resolve(dataDir, "case-vectors");
     this.#model = model;
   }
 
+  generation(scopeId: string): number {
+    return this.#life.generation(scopeId);
+  }
+
+  current(scopeId: string, generation: number): boolean {
+    return this.#life.current(scopeId, generation);
+  }
+
+  reopen(scopeId: string): number {
+    return this.#life.reopen(scopeId);
+  }
+
+  accept(scopeId: string, generation: number, caseId: string): boolean {
+    return this.#life.accept(scopeId, generation, caseId);
+  }
+
+  replaceAccepted(scopeId: string, generation: number, caseIds: readonly string[]): boolean {
+    return this.#life.replace(scopeId, generation, caseIds);
+  }
+
+  snapshotAccepted(scopeId: string): Set<string> {
+    return this.#life.snapshot(scopeId);
+  }
+
+  rejectCaptured(scopeId: string, generation: number, keep: ReadonlySet<string>, captured: ReadonlySet<string>): boolean {
+    return this.#life.rejectCaptured(scopeId, generation, keep, captured);
+  }
+
+  allows(scopeId: string, generation: number, caseId: string): boolean {
+    return this.#life.allows(scopeId, generation, caseId);
+  }
+
   /** Store vectors for cases, replacing any previous vector for the same case. */
-  async put(scopeId: string, entries: readonly { caseId: string; text: string; vector: number[] }[]): Promise<void> {
-    // A live write revives the scope: its file was removed by a deletion that has
-    // already run, and this is new data for a scope that exists again.
-    this.#retired.delete(scopeId);
+  async put(scopeId: string, entries: readonly { caseId: string; text: string; vector: number[] }[],
+    generation?: number): Promise<void> {
+    // A passed generation was captured when the embedding started. Reopening here
+    // would let that result recreate a scope the deletion already removed.
+    const stamp = generation ?? this.#life.reopen(scopeId);
+    if (!this.#life.current(scopeId, stamp) || !entries.length) return;
     const scope = await this.#ready(scopeId);
+    if (!this.#life.current(scopeId, stamp)) return;
     const now = new Date().toISOString();
     for (const entry of entries) {
       scope.set(entry.caseId, { caseId: entry.caseId, text: entry.text, vector: entry.vector, updatedAt: now });
     }
-    await this.#flush([scopeId]);
+    await this.#flush(scopeId, stamp);
   }
 
   async remove(scopeId: string, caseIds?: readonly string[]): Promise<void> {
     if (!caseIds) {
       // Retired first, so a commit already queued behind this one refuses to write.
-      this.#retired.add(scopeId);
+      this.#life.retire(scopeId);
       this.#scopes.delete(scopeId);
       await this.#enqueue(scopeId, async () => {
         await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
       });
       return;
     }
+    const generation = this.#life.generation(scopeId);
+    if (!this.#life.current(scopeId, generation)) return;
     const scope = await this.#ready(scopeId);
+    if (!this.#life.current(scopeId, generation)) return;
     for (const caseId of caseIds) scope.delete(caseId);
-    await this.#flush([scopeId]);
+    await this.#flush(scopeId, generation);
   }
 
   /** Cases still stored for a scope, so a caller can re-embed what is missing. */
@@ -209,8 +249,6 @@ export class SemanticCaseIndex {
 
   /** One serial queue per scope, covering commits and removals together. */
   readonly #queues = new Map<string, Promise<void>>();
-  /** Scopes whose file must not be written again; cleared by a later write. */
-  readonly #retired = new Set<string>();
 
   #enqueue(scopeId: string, work: () => Promise<void>): Promise<void> {
     const previous = this.#queues.get(scopeId) ?? Promise.resolve();
@@ -219,12 +257,12 @@ export class SemanticCaseIndex {
     return next;
   }
 
-  #flush(scopeIds: readonly string[]): Promise<void> {
+  #flush(scopeId: string, generation: number): Promise<void> {
     // A check before the write is not enough: a deletion can land between it and the
     // `rename`. Committing and removing through the same per-scope queue means one
-    // finishes before the other starts, and the removal retires the scope first.
-    return Promise.all(scopeIds.map((scopeId) => this.#enqueue(scopeId, async () => {
-      if (this.#retired.has(scopeId)) return;
+    // finishes before the other starts, and the removal advances the generation first.
+    return this.#enqueue(scopeId, async () => {
+      if (!this.#life.current(scopeId, generation)) return;
       const scope = this.#scopes.get(scopeId);
       if (!scope) return;
       await mkdir(this.#root, { recursive: true });
@@ -233,7 +271,7 @@ export class SemanticCaseIndex {
       const temporary = `${target}.${process.pid}.tmp`;
       await writeFile(temporary, JSON.stringify(payload));
       await rename(temporary, target);
-    }))).then(() => undefined).catch((error: unknown) => {
+    }).catch((error: unknown) => {
       apiLog.warn("case_vectors_write_failed", { error: (error as Error).message });
       throw error;
     });
@@ -252,12 +290,43 @@ export class SemanticRecall implements CaseRecallAugmenter {
   readonly #index: SemanticCaseIndex;
   /** The last failure, cleared by any success, so the status surface can explain. */
   #unavailable?: string;
-  /** Scopes whose data was deleted; a late write for one is refused. */
-  readonly #retired = new Set<string>();
 
   constructor(backend: EmbeddingBackend, index: SemanticCaseIndex) {
     this.#backend = backend;
     this.#index = index;
+  }
+
+  generation(scopeId: string): number {
+    return this.#index.generation(scopeId);
+  }
+
+  current(scopeId: string, generation: number): boolean {
+    return this.#index.current(scopeId, generation);
+  }
+
+  /** A new save reopens a retired scope. An embedding already in flight must not. */
+  reopen(scopeId: string): number {
+    return this.#index.reopen(scopeId);
+  }
+
+  accept(scopeId: string, generation: number, caseId: string): boolean {
+    return this.#index.accept(scopeId, generation, caseId);
+  }
+
+  replaceAccepted(scopeId: string, generation: number, caseIds: readonly string[]): boolean {
+    return this.#index.replaceAccepted(scopeId, generation, caseIds);
+  }
+
+  snapshotAccepted(scopeId: string): Set<string> {
+    return this.#index.snapshotAccepted(scopeId);
+  }
+
+  rejectCaptured(scopeId: string, generation: number, keep: ReadonlySet<string>, captured: ReadonlySet<string>): boolean {
+    return this.#index.rejectCaptured(scopeId, generation, keep, captured);
+  }
+
+  allows(scopeId: string, generation: number, caseId: string): boolean {
+    return this.#index.allows(scopeId, generation, caseId);
   }
 
   get model(): string {
@@ -269,27 +338,43 @@ export class SemanticRecall implements CaseRecallAugmenter {
     return this.#unavailable;
   }
 
-  /** Embed and store a case's searchable text. */
-  async remember(scopeId: string, entries: readonly { caseId: string; text: string }[]): Promise<void> {
+  /**
+   * Embed and store a case's searchable text.
+   *
+   * `generation` is the one captured when the work was queued. Omitting it means
+   * this call itself is a new write and may reopen a retired scope.
+   */
+  async remember(scopeId: string, entries: readonly { caseId: string; text: string }[], generation?: number): Promise<void> {
     if (!entries.length) return;
+    const stamp = generation ?? this.#index.reopen(scopeId);
+    if (!this.#index.current(scopeId, stamp)) return;
+    // A queued task already accepted its case. Accepting again after an empty
+    // rebuild would put that case back into the set the rebuild just cleared.
+    if (generation === undefined) {
+      for (const entry of entries) this.#index.accept(scopeId, stamp, entry.caseId);
+    }
+    if (!entries.some((entry) => this.#index.allows(scopeId, stamp, entry.caseId))) return;
     try {
       const vectors = await this.#backend.embed(entries.map((entry) => entry.text));
-      // The model call can outlive the scope: a deletion that arrived while it was
-      // running must win, or the index would come back for something that is gone.
-      if (this.#retired.has(scopeId)) return;
-      await this.#index.put(scopeId, entries.map((entry, index) => ({ ...entry, vector: vectors[index]! })));
+      // The model call can outlive the scope, and a rebuild can empty the case
+      // set while it runs. Either one must win over this result.
+      if (!this.#index.current(scopeId, stamp)) return;
+      const live = entries.flatMap((entry, index) => this.#index.allows(scopeId, stamp, entry.caseId)
+        ? [{ ...entry, vector: vectors[index]! }] : []);
+      if (!live.length) return;
+      await this.#index.put(scopeId, live, stamp);
       this.#unavailable = undefined;
     } catch (error) {
       // Recorded rather than only thrown: the caller logs it and moves on, and the
       // status surface needs the reason long after this call returned.
-      this.#unavailable = error instanceof Error ? error.message : String(error);
+      if (this.#index.current(scopeId, stamp)) {
+        this.#unavailable = error instanceof Error ? error.message : String(error);
+      }
       throw error;
     }
   }
 
   async forget(scopeId: string, caseIds?: readonly string[]): Promise<void> {
-    // Recorded before the removal so a write already in flight sees it.
-    if (!caseIds) this.#retired.add(scopeId);
     await this.#index.remove(scopeId, caseIds);
   }
 

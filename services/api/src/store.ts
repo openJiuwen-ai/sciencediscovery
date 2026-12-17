@@ -6976,8 +6976,10 @@ export class SessionStore {
       this.notifications.deleteSession(session.id);
     }
     this.retireDeletedData(operation, roots);
-    // Every Session of the Project is gone, so its whole scope has no reader left.
-    await this.deletions.notify([`project:${projectId}`]);
+    // Every Session of the Project is gone. That includes imported snapshots and
+    // continuation copies, each of which has its own scope, so the project
+    // partition alone is not enough.
+    await this.deletions.notify(this.#emptyScopesOf(sessions));
     }, projectId);
   }
 
