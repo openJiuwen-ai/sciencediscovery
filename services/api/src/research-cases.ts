@@ -502,6 +502,66 @@ async function loadScopeCases(store: SessionStore, cas: CasStore, sessionId: str
   return { scopeId, entries, unreadable };
 }
 
+/** Scopes whose vector work failed and is waiting for a retry, by case. */
+const embeddingFailed = new Map<string, Set<string>>();
+/** The text a failed entry needs, so a retry does not have to re-read the record. */
+const embeddingTexts = new Map<string, string>();
+
+function embeddingKey(scopeId: string, caseId: string): string {
+  return `${scopeId}\u0000${caseId}`;
+}
+
+function dropEmbeddingFailure(scopeId: string, caseId: string): void {
+  const failed = embeddingFailed.get(scopeId);
+  failed?.delete(caseId);
+  if (failed && !failed.size) embeddingFailed.delete(scopeId);
+  embeddingTexts.delete(embeddingKey(scopeId, caseId));
+}
+
+/** How many times a scan may re-read after a case is saved underneath it. */
+const SCAN_ATTEMPTS = 4;
+
+type ScopeSnapshot = {
+  entries: Array<{ caseId: string; evidenceSignature: string; text: string }>;
+  unreadable: number;
+  termGeneration?: number;
+  vectorGeneration?: number;
+  termRevision?: number;
+  vectorRevision?: number;
+};
+
+/**
+ * Read one scope and pin the clocks a publish has to match.
+ *
+ * Generation says the scope is still the one the scan started on. Revision says
+ * the case set is still the one it read. A save changes only the revision.
+ */
+async function readScopeSnapshot(store: SessionStore, cas: CasStore, sessionId: string, scopeId: string,
+  index?: CaseIndexService, semantic?: SemanticRecall): Promise<ScopeSnapshot> {
+  const termGeneration = index?.enabled ? index.generation(scopeId) : undefined;
+  const vectorGeneration = semantic?.generation(scopeId);
+  const termRevision = index?.enabled ? index.revision(scopeId) : undefined;
+  const vectorRevision = semantic?.revision(scopeId);
+  const { entries, unreadable } = await loadScopeCases(store, cas, sessionId);
+  return { entries, unreadable, termGeneration, vectorGeneration, termRevision, vectorRevision };
+}
+
+/** True when a delete retired the scope while the snapshot was being read. */
+function snapshotRetired(scopeId: string, snapshot: ScopeSnapshot, index?: CaseIndexService,
+  semantic?: SemanticRecall): boolean {
+  if (snapshot.termGeneration !== undefined && index && !index.current(scopeId, snapshot.termGeneration)) return true;
+  if (snapshot.vectorGeneration !== undefined && semantic && !semantic.current(scopeId, snapshot.vectorGeneration)) return true;
+  return false;
+}
+
+/** True when a case was saved after this snapshot pinned its content revision. */
+function snapshotStale(scopeId: string, snapshot: ScopeSnapshot, index?: CaseIndexService,
+  semantic?: SemanticRecall): boolean {
+  if (snapshot.termRevision !== undefined && index && index.revision(scopeId) !== snapshot.termRevision) return true;
+  if (snapshot.vectorRevision !== undefined && semantic && semantic.revision(scopeId) !== snapshot.vectorRevision) return true;
+  return false;
+}
+
 export async function rebuildResearchCaseIndex(store: SessionStore, cas: CasStore, sessionId: string,
   index?: CaseIndexService, semantic?: SemanticRecall): Promise<{ scopeId?: string; cases: number;
     incomplete?: number }> {
@@ -509,53 +569,86 @@ export async function rebuildResearchCaseIndex(store: SessionStore, cas: CasStor
   if (!session) throw new SessionStoreHttpError("Session not found", 404);
   const scopeId = researchScopeId(store, sessionId);
   if (!scopeId) return { cases: 0 };
-  // Captured before the scan. A deletion that lands while the evidence is still
-  // being read advances the generation, and this task must not publish afterwards.
-  const termGeneration = index?.enabled ? index.generation(scopeId) : undefined;
-  const vectorGeneration = semantic?.generation(scopeId);
-  const { entries, unreadable } = await loadScopeCases(store, cas, sessionId);
-  if (unreadable) {
-    // Leave both indexes as they were and say why. A retry after the fault clears
-    // produces the complete scan this call could not.
-    return { scopeId, cases: entries.length, incomplete: unreadable };
-  }
-  if (index?.enabled && termGeneration !== undefined && index.current(scopeId, termGeneration)) {
-    await index.rebuild(entries.map((entry) => ({ ...entry, scopeId })), scopeId, termGeneration);
-  }
-  if (semantic && vectorGeneration !== undefined && semantic.current(scopeId, vectorGeneration)) {
-    // The vectors are reconciled against what still exists, not merely added to: a
-    // case that disappeared must lose its vector, or a semantic search would keep
-    // returning it. Replacing the accepted set also drops a model result that is
-    // still in flight for a case this scan did not see.
-    const valid = new Set(entries.map((entry) => entry.caseId));
-    semantic.replaceAccepted(scopeId, vectorGeneration, [...valid]);
-    const known = await semantic.known(scopeId);
-    if (!semantic.current(scopeId, vectorGeneration)) return { scopeId, cases: entries.length };
-    const stale = known.map((entry) => entry.caseId).filter((caseId) => !valid.has(caseId));
-    if (stale.length) await semantic.forget(scopeId, stale);
-    // Only what is missing is queued, so a rebuild does not re-embed a scope that
-    // is already up to date.
-    const embedded = new Set(known.map((entry) => entry.caseId));
-    for (const entry of entries) {
-      if (embedded.has(entry.caseId)) continue;
-      if (!semantic.current(scopeId, vectorGeneration)) break;
-      semantic.accept(scopeId, vectorGeneration, entry.caseId);
-      enqueueEmbedding({ semantic, scopeId, caseId: entry.caseId, text: entry.text, generation: vectorGeneration });
+  for (let attempt = 0; attempt < SCAN_ATTEMPTS; attempt++) {
+    const snapshot = await readScopeSnapshot(store, cas, sessionId, scopeId, index, semantic);
+    if (snapshot.unreadable) {
+      // Leave both indexes as they were and say why. A retry after the fault clears
+      // produces the complete scan this call could not.
+      return { scopeId, cases: snapshot.entries.length, incomplete: snapshot.unreadable };
     }
-    // A rebuild is the authoritative statement about this scope, so a failed entry
-    // for a case that no longer exists must go too — otherwise a later retry would
-    // re-create a vector for a case the rebuild just removed.
-    const failed = embeddingFailed.get(scopeId);
-    if (failed) {
-      for (const caseId of [...failed]) {
-        if (valid.has(caseId)) continue;
-        failed.delete(caseId);
-        embeddingTexts.delete(embeddingKey(scopeId, caseId));
-      }
-      if (!failed.size) embeddingFailed.delete(scopeId);
-    }
+    // A deletion wins over this scan. Do not re-read into the retired scope.
+    if (snapshotRetired(scopeId, snapshot, index, semantic)) return { scopeId, cases: snapshot.entries.length };
+    // A case saved during the read is not in this snapshot. Publishing it would
+    // delete that case's index entry. Drop the snapshot and read again.
+    if (snapshotStale(scopeId, snapshot, index, semantic)) continue;
+    const published = await publishRebuiltScope(scopeId, snapshot, index, semantic);
+    if (published === "stale") continue;
+    if (published === "retired") return { scopeId, cases: snapshot.entries.length };
+    return { scopeId, cases: snapshot.entries.length };
   }
-  return { scopeId, cases: entries.length };
+  // Still moving. The stale snapshot was not written; a later reconcile reads it.
+  return { scopeId, cases: 0 };
+}
+
+/**
+ * Write one stable snapshot.
+ *
+ * Returns `stale` when the case set moved again before the replace landed, and
+ * `retired` when the scope was deleted. Either way the replace that did not match
+ * was refused inside the index queue.
+ */
+async function publishRebuiltScope(scopeId: string, snapshot: ScopeSnapshot, index?: CaseIndexService,
+  semantic?: SemanticRecall): Promise<"ok" | "stale" | "retired"> {
+  const { entries, termGeneration, vectorGeneration, termRevision, vectorRevision } = snapshot;
+  if (index?.enabled && termGeneration !== undefined && termRevision !== undefined) {
+    await index.rebuild(entries.map((entry) => ({ ...entry, scopeId })), scopeId, termGeneration, termRevision);
+    if (!index.current(scopeId, termGeneration)) return "retired";
+    if (index.revision(scopeId) !== termRevision) return "stale";
+  }
+  if (!semantic || vectorGeneration === undefined || vectorRevision === undefined) return "ok";
+  if (!semantic.current(scopeId, vectorGeneration) || semantic.revision(scopeId) !== vectorRevision) {
+    return semantic.current(scopeId, vectorGeneration) ? "stale" : "retired";
+  }
+  // The vectors are reconciled against what still exists, not merely added to: a
+  // case that disappeared must lose its vector, or a semantic search would keep
+  // returning it. Replacing the accepted set also drops a model result that is
+  // still in flight for a case this scan did not see.
+  const valid = new Set(entries.map((entry) => entry.caseId));
+  semantic.replaceAccepted(scopeId, vectorGeneration, [...valid]);
+  const known = await semantic.known(scopeId);
+  if (!semantic.current(scopeId, vectorGeneration)) return "retired";
+  if (semantic.revision(scopeId) !== vectorRevision) return "stale";
+  const stale = known.map((entry) => entry.caseId).filter((caseId) => !valid.has(caseId));
+  if (stale.length) {
+    const removed = await semantic.forget(scopeId, stale, vectorRevision);
+    if (!semantic.current(scopeId, vectorGeneration)) return "retired";
+    if (!removed || semantic.revision(scopeId) !== vectorRevision) return "stale";
+  }
+  if (!semantic.current(scopeId, vectorGeneration) || semantic.revision(scopeId) !== vectorRevision) {
+    return semantic.current(scopeId, vectorGeneration) ? "stale" : "retired";
+  }
+  // Only what is missing is queued, so a rebuild does not re-embed a scope that
+  // is already up to date.
+  const embedded = new Set(known.map((entry) => entry.caseId));
+  for (const entry of entries) {
+    if (embedded.has(entry.caseId)) continue;
+    if (!semantic.current(scopeId, vectorGeneration) || semantic.revision(scopeId) !== vectorRevision) break;
+    semantic.accept(scopeId, vectorGeneration, entry.caseId);
+    enqueueEmbedding({ semantic, scopeId, caseId: entry.caseId, text: entry.text, generation: vectorGeneration });
+  }
+  // A rebuild is the authoritative statement about this scope, so a failed entry
+  // for a case that no longer exists must go too — otherwise a later retry would
+  // re-create a vector for a case the rebuild just removed.
+  const failed = embeddingFailed.get(scopeId);
+  if (failed) {
+    for (const caseId of [...failed]) {
+      if (valid.has(caseId)) continue;
+      failed.delete(caseId);
+      embeddingTexts.delete(embeddingKey(scopeId, caseId));
+    }
+    if (!failed.size) embeddingFailed.delete(scopeId);
+  }
+  return "ok";
 }
 
 /**
@@ -570,36 +663,72 @@ export async function rebuildResearchCaseIndex(store: SessionStore, cas: CasStor
  * the whole scope.
  */
 export async function reconcileResearchCaseScope(store: SessionStore, cas: CasStore, sessionId: string,
-  semantic: SemanticRecall): Promise<{ scopeId?: string; embedded: number; removed: number; incomplete?: number }> {
+  semantic: SemanticRecall): Promise<{ scopeId?: string; embedded: number; removed: number; incomplete?: number;
+    stale?: boolean }> {
   const session = store.getSession(sessionId);
   if (!session) return { embedded: 0, removed: 0 };
   const scopeId = researchScopeId(store, sessionId);
   if (!scopeId) return { embedded: 0, removed: 0 };
-  const generation = semantic.generation(scopeId);
-  const captured = semantic.snapshotAccepted(scopeId);
-  const { entries, unreadable } = await loadScopeCases(store, cas, sessionId);
-  if (unreadable) return { scopeId, embedded: 0, removed: 0, incomplete: unreadable };
-  if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: 0 };
-  const valid = new Set(entries.map((entry) => entry.caseId));
-  semantic.rejectCaptured(scopeId, generation, valid, captured);
-  const known = await semantic.known(scopeId);
-  if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: 0 };
-  const stale = known.map((entry) => entry.caseId).filter((caseId) => !valid.has(caseId));
-  if (stale.length) await semantic.forget(scopeId, stale);
-  if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: stale.length };
-  const embedded = new Set(known.map((entry) => entry.caseId));
-  let queued = 0;
-  for (const entry of entries) {
-    if (embedded.has(entry.caseId)) continue;
-    if (!semantic.current(scopeId, generation)) break;
-    semantic.accept(scopeId, generation, entry.caseId);
-    enqueueEmbedding({ semantic, scopeId, caseId: entry.caseId, text: entry.text, generation });
-    queued++;
+  for (let attempt = 0; attempt < SCAN_ATTEMPTS; attempt++) {
+    const generation = semantic.generation(scopeId);
+    const revision = semantic.revision(scopeId);
+    const captured = semantic.snapshotAccepted(scopeId);
+    const { entries, unreadable } = await loadScopeCases(store, cas, sessionId);
+    if (unreadable) return { scopeId, embedded: 0, removed: 0, incomplete: unreadable };
+    if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: 0 };
+    // The case set changed while the evidence was being read. The ids known after
+    // this read include cases the snapshot never saw, and deleting them is the bug.
+    if (semantic.revision(scopeId) !== revision) continue;
+    const valid = new Set(entries.map((entry) => entry.caseId));
+    semantic.rejectCaptured(scopeId, generation, valid, captured);
+    const known = await semantic.known(scopeId);
+    if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: 0 };
+    if (semantic.revision(scopeId) !== revision) continue;
+    const stale = known.map((entry) => entry.caseId).filter((caseId) => !valid.has(caseId));
+    if (stale.length) {
+      const removed = await semantic.forget(scopeId, stale, revision);
+      if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: 0 };
+      if (!removed || semantic.revision(scopeId) !== revision) continue;
+    }
+    if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: stale.length };
+    if (semantic.revision(scopeId) !== revision) continue;
+    const embedded = new Set(known.map((entry) => entry.caseId));
+    let queued = 0;
+    for (const entry of entries) {
+      if (embedded.has(entry.caseId)) continue;
+      if (!semantic.current(scopeId, generation) || semantic.revision(scopeId) !== revision) break;
+      semantic.accept(scopeId, generation, entry.caseId);
+      enqueueEmbedding({ semantic, scopeId, caseId: entry.caseId, text: entry.text, generation });
+      queued++;
+    }
+    return { scopeId, embedded: queued, removed: stale.length };
   }
-  return { scopeId, embedded: queued, removed: stale.length };
+  return { scopeId, embedded: 0, removed: 0, stale: true };
 }
 
 const reconcileInflight = new Map<string, Promise<void>>();
+
+/** A finished reconcile for one scope, model and content revision. */
+type ReconcileStamp = { model: string; revision: number; generation: number; at: number; failed: boolean };
+
+const reconcileState = new Map<string, ReconcileStamp>();
+
+/** Remember whether this scope's current model and case set still needs a model call. */
+function noteReconcile(semantic: SemanticRecall, scopeId: string, failed: boolean): void {
+  reconcileState.set(scopeId, {
+    model: semantic.model,
+    revision: semantic.revision(scopeId),
+    generation: semantic.generation(scopeId),
+    at: Date.now(),
+    failed,
+  });
+}
+
+/**
+ * After a model failure, status polls must not start another embedding.
+ * Longer than the desktop status interval, so a few refreshes share one attempt.
+ */
+const RECONCILE_BACKOFF_MS = 30_000;
 
 /** One reconcile per scope at a time. A second caller joins the one already running. */
 export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore, sessionId: string,
@@ -607,13 +736,52 @@ export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore
   if (!semantic) return;
   const scopeId = researchScopeId(store, sessionId);
   if (!scopeId || reconcileInflight.has(scopeId)) return;
+  const revision = semantic.revision(scopeId);
+  const generation = semantic.generation(scopeId);
+  const model = semantic.model;
+  const stamp = reconcileState.get(scopeId);
+  // Same scope, model and case set as a reconcile that already finished: a status
+  // read is not a new piece of work. A failure waits out the backoff. A save or
+  // a model change starts another pass. An explicit retry calls the model on
+  // its own and does not go through this schedule.
+  if (stamp && stamp.model === model && stamp.revision === revision && stamp.generation === generation) {
+    if (!stamp.failed) return;
+    if (Date.now() - stamp.at < RECONCILE_BACKOFF_MS) return;
+  }
+  let reschedule = false;
   const task = reconcileResearchCaseScope(store, cas, sessionId, semantic)
-    .then(() => undefined)
+    .then((result) => {
+      if (result.stale) {
+        reschedule = true;
+        return;
+      }
+      if (result.incomplete) return;
+      const pending = embeddingFailed.get(scopeId)?.size ?? 0;
+      if (pending > 0) {
+        noteReconcile(semantic, scopeId, true);
+        return;
+      }
+      if (result.embedded === 0) {
+        noteReconcile(semantic, scopeId, false);
+        return;
+      }
+      // Vectors were queued. If they already succeeded, keep that settled stamp.
+      // If they have not finished, pin a failure so the next poll does not call
+      // the model again before this attempt's outcome is known.
+      const current = reconcileState.get(scopeId);
+      const nowRevision = semantic.revision(scopeId);
+      if (current && !current.failed && current.model === semantic.model && current.revision === nowRevision
+        && current.generation === semantic.generation(scopeId)) return;
+      noteReconcile(semantic, scopeId, true);
+    })
     .catch((error: unknown) => {
       apiLog.warn("research_case_reconcile_failed",
         { scopeId, error: error instanceof Error ? error.message : String(error) });
     })
-    .finally(() => { reconcileInflight.delete(scopeId); });
+    .finally(() => {
+      reconcileInflight.delete(scopeId);
+      if (reschedule) scheduleResearchCaseReconcile(store, cas, sessionId, semantic);
+    });
   reconcileInflight.set(scopeId, task);
 }
 
@@ -656,6 +824,12 @@ export async function indexResearchCaseForVersion(store: SessionStore, cas: CasS
   // advances the generation past the one captured here, and the commit is refused.
   const termGeneration = index?.enabled ? index.reopen(scopeId) : undefined;
   const vectorGeneration = semantic?.reopen(scopeId);
+  // The case is already durable. Generation does not move — this is still the
+  // same scope — so the content revision is what tells a scan already in progress
+  // that its snapshot is missing this case. Touched before the slow read, with
+  // no await in between the two clocks.
+  if (index?.enabled) index.touch(scopeId);
+  if (semantic) semantic.touch(scopeId);
   let card;
   try {
     card = await readCase(store, cas, sessionId, saved.version);
@@ -734,15 +908,6 @@ export function scopeIsRetired(scopeId: string): boolean {
   return retiredScopes.has(scopeId);
 }
 
-/** Scopes whose vector work failed and is waiting for a retry, by case. */
-const embeddingFailed = new Map<string, Set<string>>();
-/** The text a failed entry needs, so a retry does not have to re-read the record. */
-const embeddingTexts = new Map<string, string>();
-
-function embeddingKey(scopeId: string, caseId: string): string {
-  return `${scopeId}\u0000${caseId}`;
-}
-
 /** Vector work that did not finish, per scope, for the retry entry point. */
 export function pendingEmbeddingCount(scopeId: string): number {
   return embeddingFailed.get(scopeId)?.size ?? 0;
@@ -770,15 +935,21 @@ export async function retryEmbeddingScope(semantic: SemanticRecall | undefined, 
       continue;
     }
     if (!semantic.current(scopeId, generation)) break;
+    // An empty rebuild removed this case from the accepted set. Accepting it
+    // again would put the vector back. Drop the failure instead of retrying it.
+    if (!semantic.allows(scopeId, generation, caseId)) {
+      dropEmbeddingFailure(scopeId, caseId);
+      continue;
+    }
     try {
-      semantic.accept(scopeId, generation, caseId);
       await semantic.remember(scopeId, [{ caseId, text }], generation);
       if (!semantic.allows(scopeId, generation, caseId)) continue;
-      failed.delete(caseId);
-      embeddingTexts.delete(embeddingKey(scopeId, caseId));
+      dropEmbeddingFailure(scopeId, caseId);
       completed++;
     } catch {
-      // Stays in the set, so a later retry tries it again.
+      // Stays in the set, so a later retry tries it again. The reconcile stamp
+      // keeps a status poll from starting the same model call on its own.
+      noteReconcile(semantic, scopeId, true);
     }
   }
   if (!failed.size) embeddingFailed.delete(scopeId);
@@ -801,21 +972,24 @@ async function drainEmbeddings(): Promise<void> {
           && work.semantic.allows(work.scopeId, work.generation, work.caseId)) {
           await work.semantic.remember(work.scopeId, [{ caseId: work.caseId, text: work.text }], work.generation);
           if (work.semantic.allows(work.scopeId, work.generation, work.caseId)) {
-            embeddingFailed.get(work.scopeId)?.delete(work.caseId);
-            embeddingTexts.delete(key);
+            dropEmbeddingFailure(work.scopeId, work.caseId);
           }
         }
       } catch (error) {
         // Registered as missing rather than only logged: the case is still saved
         // and still found by keyword, but without this record the retry entry point
         // would have nothing to try and the vector would stay absent forever.
-        // A scope retired while the model was answering is not registered at all —
-        // its failure would recreate exactly the data the deletion removed.
-        if (work.semantic.current(work.scopeId, work.generation)) {
+        // A scope retired while the model was answering, or a case an empty rebuild
+        // has dropped, is not registered — that failure would recreate the vector.
+        if (work.semantic.current(work.scopeId, work.generation)
+          && work.semantic.allows(work.scopeId, work.generation, work.caseId)) {
           const scope = embeddingFailed.get(work.scopeId) ?? new Set<string>();
           scope.add(work.caseId);
           embeddingFailed.set(work.scopeId, scope);
           embeddingTexts.set(key, work.text);
+          noteReconcile(work.semantic, work.scopeId, true);
+        } else {
+          dropEmbeddingFailure(work.scopeId, work.caseId);
         }
         apiLog.warn("case_embedding_failed", { caseId: work.caseId, error: (error as Error).message });
       } finally {

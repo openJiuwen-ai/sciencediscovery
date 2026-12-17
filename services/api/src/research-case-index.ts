@@ -147,15 +147,19 @@ export interface CaseIndexBackend {
   state(scopeId: string, caseId: string): Promise<CaseIndexState | undefined>;
   states(scopeId: string): Promise<Array<{ caseId: string; state: CaseIndexState }>>;
   stats(): Promise<CaseIndexStats>;
-  rebuild(entries: readonly CaseIndexCandidate[], generation?: number): Promise<void>;
+  rebuild(entries: readonly CaseIndexCandidate[], generation?: number, revision?: number): Promise<void>;
   /** Delete the scope file without retiring it. An empty rebuild uses this. */
-  drop(scopeId: string, generation?: number): Promise<void>;
+  drop(scopeId: string, generation?: number, revision?: number): Promise<void>;
   /** Generation a new task must capture before it does slow work. */
   generation(scopeId: string): number;
   /** Whether `generation` may still commit for this scope. */
   current(scopeId: string, generation: number): boolean;
   /** Reopen a retired scope. Only the start of a new save may call this. */
   reopen(scopeId: string): number;
+  /** Content revision a scan must capture before it reads. */
+  revision(scopeId: string): number;
+  /** A save advanced the case set. Scans that already started must not publish. */
+  touch(scopeId: string): number;
   /** Everything a status surface needs about one scope, including failures. */
   scopeStatus(scopeId: string): Promise<CaseIndexScopeStatus>;
   /** Record a state transition for one entry, used by the build and its retry. */
@@ -200,6 +204,14 @@ export class FileCaseIndex implements CaseIndexBackend {
     return this.#life.reopen(scopeId);
   }
 
+  revision(scopeId: string): number {
+    return this.#life.revision(scopeId);
+  }
+
+  touch(scopeId: string): number {
+    return this.#life.touch(scopeId);
+  }
+
   async put(entries: readonly CaseIndexCandidate[], generation?: number): Promise<void> {
     const now = new Date().toISOString();
     const stamps = new Map<string, number>();
@@ -210,6 +222,9 @@ export class FileCaseIndex implements CaseIndexBackend {
       const stamp = generation ?? this.#life.reopen(entry.scopeId);
       stamps.set(entry.scopeId, stamp);
       if (!this.#life.current(entry.scopeId, stamp)) continue;
+      // Before any await: a scan queued behind this save must already see that
+      // the case set changed, and must not replace the file with its old snapshot.
+      this.#life.touch(entry.scopeId);
       const scope = await this.#ready(entry.scopeId);
       if (!this.#life.current(entry.scopeId, stamp)) continue;
       // A save lands as work to do, not as a finished entry: the caller returns
@@ -256,6 +271,7 @@ export class FileCaseIndex implements CaseIndexBackend {
     }
     const generation = this.#life.generation(scopeId);
     if (!this.#life.current(scopeId, generation)) return;
+    this.#life.touch(scopeId);
     const scope = await this.#ready(scopeId);
     if (!this.#life.current(scopeId, generation)) return;
     for (const caseId of caseIds) scope.delete(caseId);
@@ -263,12 +279,16 @@ export class FileCaseIndex implements CaseIndexBackend {
   }
 
   /** Remove the file but leave the scope open, so a later save can write again. */
-  async drop(scopeId: string, generation?: number): Promise<void> {
+  async drop(scopeId: string, generation?: number, revision?: number): Promise<void> {
     const stamp = generation ?? this.#life.generation(scopeId);
     if (!this.#life.current(scopeId, stamp)) return;
-    this.#entries.set(scopeId, new Map());
+    if (revision !== undefined && this.#life.revision(scopeId) !== revision) return;
     await this.#enqueue(scopeId, async () => {
+      // Same queue item as a save's commit. A case saved after this scan started
+      // has already advanced the revision, and this empty replace must not run.
       if (!this.#life.current(scopeId, stamp)) return;
+      if (revision !== undefined && this.#life.revision(scopeId) !== revision) return;
+      this.#entries.set(scopeId, new Map());
       await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
     });
   }
@@ -315,28 +335,34 @@ export class FileCaseIndex implements CaseIndexBackend {
     return { enabled: true, states, scopes };
   }
 
-  async rebuild(entries: readonly CaseIndexCandidate[], generation?: number): Promise<void> {
+  async rebuild(entries: readonly CaseIndexCandidate[], generation?: number, revision?: number): Promise<void> {
     const byScope = new Map<string, CaseIndexCandidate[]>();
     for (const entry of entries) byScope.set(entry.scopeId, [...(byScope.get(entry.scopeId) ?? []), entry]);
     const now = new Date().toISOString();
-    const stamps = new Map<string, number>();
+    const writes: Array<Promise<void>> = [];
     for (const [scopeId, scopeEntries] of byScope) {
       // A pinned generation belongs to the task that started the rebuild. It must
       // not clear retirement: that is what let a slow rebuild republish a project
       // that had already been deleted.
       const stamp = generation ?? this.#life.generation(scopeId);
-      stamps.set(scopeId, stamp);
       if (!this.#life.current(scopeId, stamp)) continue;
-      // A rebuild is the authoritative answer for its scope, so it replaces the
-      // map rather than merging into whatever was loaded.
-      const scope = new Map<string, CaseIndexEntry>();
-      for (const entry of scopeEntries) {
-        scope.set(entry.caseId, { scopeId, caseId: entry.caseId, evidenceSignature: entry.evidenceSignature,
-          state: "ready", text: entry.text, updatedAt: now });
-      }
-      this.#entries.set(scopeId, scope);
+      if (revision !== undefined && this.#life.revision(scopeId) !== revision) continue;
+      writes.push(this.#enqueue(scopeId, async () => {
+        // The check and the replace share this queue item with a save's commit.
+        // A case saved while the scan was reading has advanced the revision, and
+        // swapping the map here would drop that case from the file.
+        if (!this.#life.current(scopeId, stamp)) return;
+        if (revision !== undefined && this.#life.revision(scopeId) !== revision) return;
+        const scope = new Map<string, CaseIndexEntry>();
+        for (const entry of scopeEntries) {
+          scope.set(entry.caseId, { scopeId, caseId: entry.caseId, evidenceSignature: entry.evidenceSignature,
+            state: "ready", text: entry.text, updatedAt: now });
+        }
+        this.#entries.set(scopeId, scope);
+        await this.#write(scopeId);
+      }));
     }
-    await this.#flush(stamps);
+    await Promise.all(writes);
   }
 
   #scope(scopeId: string): Map<string, CaseIndexEntry> {
@@ -408,18 +434,22 @@ export class FileCaseIndex implements CaseIndexBackend {
     return next;
   }
 
+  async #write(scopeId: string): Promise<void> {
+    const scope = this.#entries.get(scopeId);
+    if (!scope) return;
+    await mkdir(this.#root, { recursive: true });
+    const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
+    const temporary = `${target}.${process.pid}.tmp`;
+    await writeFile(temporary, JSON.stringify([...scope.values()]));
+    await rename(temporary, target);
+  }
+
   #flush(stamps: ReadonlyMap<string, number>): Promise<void> {
     return Promise.all([...stamps].map(([scopeId, generation]) => this.#enqueue(scopeId, async () => {
       // Re-checked inside the queue: a removal that was enqueued before this commit
       // has already advanced the generation, and this write must not undo it.
       if (!this.#life.current(scopeId, generation)) return;
-      const scope = this.#entries.get(scopeId);
-      if (!scope) return;
-      await mkdir(this.#root, { recursive: true });
-      const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
-      const temporary = `${target}.${process.pid}.tmp`;
-      await writeFile(temporary, JSON.stringify([...scope.values()]));
-      await rename(temporary, target);
+      await this.#write(scopeId);
     }))).then(() => undefined).catch((error: unknown) => {
       apiLog.warn("case_index_write_failed", { error: (error as Error).message });
       throw error;
@@ -441,6 +471,8 @@ export class DisabledCaseIndex implements CaseIndexBackend {
   generation(): number { return 1; }
   current(): boolean { return true; }
   reopen(): number { return 1; }
+  revision(): number { return 0; }
+  touch(): number { return 1; }
   async search(): Promise<CaseIndexHit[]> { return []; }
   async state(): Promise<CaseIndexState | undefined> { return undefined; }
   async states(): Promise<Array<{ caseId: string; state: CaseIndexState }>> { return []; }
@@ -503,6 +535,15 @@ export class CaseIndexService {
   /** A new save reopens a retired scope. An in-flight rebuild must not call this. */
   reopen(scopeId: string): number {
     return this.backend.reopen(scopeId);
+  }
+
+  revision(scopeId: string): number {
+    return this.backend.revision(scopeId);
+  }
+
+  /** A save advanced the case set. An in-flight rebuild must not call this. */
+  touch(scopeId: string): number {
+    return this.backend.touch(scopeId);
   }
 
   async index(entries: readonly CaseIndexCandidate[], generation?: number): Promise<void> {
@@ -671,7 +712,8 @@ export class CaseIndexService {
   }
 
   /** Replace a scope's entries with a freshly derived set. Never throws. */
-  async rebuild(entries: readonly CaseIndexCandidate[], scopeId?: string, generation?: number): Promise<void> {
+  async rebuild(entries: readonly CaseIndexCandidate[], scopeId?: string, generation?: number,
+    revision?: number): Promise<void> {
     if (!this.enabled) return;
     // An empty set is a real answer: a scope whose cases all disappeared must lose
     // its entries, or the index would keep serving cases that no longer exist. The
@@ -680,13 +722,16 @@ export class CaseIndexService {
     if (!target) return;
     const stamp = generation ?? this.generation(target);
     // A task that started before this scope was deleted must not publish, and must
-    // not clear the retirement the deletion just recorded.
+    // not clear the retirement the deletion just recorded. A task that started
+    // before a case was saved must not publish either: the revision check inside
+    // the backend's queue is what makes that refusal atomic with the save.
     if (!this.current(target, stamp)) return;
+    if (revision !== undefined && this.revision(target) !== revision) return;
     try {
-      if (entries.length) await this.backend.rebuild(entries, stamp);
+      if (entries.length) await this.backend.rebuild(entries, stamp, revision);
       // Nothing left is an empty file to delete, not a retired scope: the project
       // may still exist, and the next save has to be able to write.
-      else await this.backend.drop(target, stamp);
+      else await this.backend.drop(target, stamp, revision);
       this.#unavailable = undefined;
     } catch (error) {
       this.#degrade(error);

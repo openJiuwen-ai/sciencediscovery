@@ -15,15 +15,37 @@
  * `accepted` is the set of case ids a vector commit may still create. A rebuild
  * replaces it. An embedding that started earlier and is no longer in the set is
  * dropped, even though the scope itself is still alive.
+ *
+ * `revision` counts changes to the case set inside a live scope. A new save does
+ * not change the generation — the scope is still that scope — so a scan pins the
+ * revision it started with and must not publish if a case arrived while it read.
  */
 
 export class ScopeLife {
   readonly #generation = new Map<string, number>();
   readonly #retired = new Set<string>();
   readonly #accepted = new Map<string, Set<string>>();
+  readonly #revision = new Map<string, number>();
 
   generation(scopeId: string): number {
     return this.#generation.get(scopeId) ?? 1;
+  }
+
+  /** How many times this scope's case set has changed. Starts at 0. */
+  revision(scopeId: string): number {
+    return this.#revision.get(scopeId) ?? 0;
+  }
+
+  /**
+   * A case was saved into this scope.
+   *
+   * Called by the save, not by a scan. The scan's captured revision then no
+   * longer matches, and its full replace is discarded.
+   */
+  touch(scopeId: string): number {
+    const next = this.revision(scopeId) + 1;
+    this.#revision.set(scopeId, next);
+    return next;
   }
 
   /** True when `generation` is the live one and the scope has not been retired. */

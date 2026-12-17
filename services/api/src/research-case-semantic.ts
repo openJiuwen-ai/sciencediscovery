@@ -138,6 +138,14 @@ export class SemanticCaseIndex {
     return this.#life.reopen(scopeId);
   }
 
+  revision(scopeId: string): number {
+    return this.#life.revision(scopeId);
+  }
+
+  touch(scopeId: string): number {
+    return this.#life.touch(scopeId);
+  }
+
   accept(scopeId: string, generation: number, caseId: string): boolean {
     return this.#life.accept(scopeId, generation, caseId);
   }
@@ -174,7 +182,7 @@ export class SemanticCaseIndex {
     await this.#flush(scopeId, stamp);
   }
 
-  async remove(scopeId: string, caseIds?: readonly string[]): Promise<void> {
+  async remove(scopeId: string, caseIds?: readonly string[], revision?: number): Promise<boolean> {
     if (!caseIds) {
       // Retired first, so a commit already queued behind this one refuses to write.
       this.#life.retire(scopeId);
@@ -182,14 +190,23 @@ export class SemanticCaseIndex {
       await this.#enqueue(scopeId, async () => {
         await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
       });
-      return;
+      return true;
     }
     const generation = this.#life.generation(scopeId);
-    if (!this.#life.current(scopeId, generation)) return;
-    const scope = await this.#ready(scopeId);
-    if (!this.#life.current(scopeId, generation)) return;
-    for (const caseId of caseIds) scope.delete(caseId);
-    await this.#flush(scopeId, generation);
+    if (!this.#life.current(scopeId, generation)) return false;
+    if (revision !== undefined && this.#life.revision(scopeId) !== revision) return false;
+    await this.#ready(scopeId);
+    return this.#enqueue(scopeId, async () => {
+      // The ids and the delete share this queue item with a vector commit. A case
+      // saved after the scan captured `revision` must keep the vector it just wrote.
+      if (!this.#life.current(scopeId, generation)) return false;
+      if (revision !== undefined && this.#life.revision(scopeId) !== revision) return false;
+      const scope = this.#scopes.get(scopeId);
+      if (!scope) return false;
+      for (const caseId of caseIds) scope.delete(caseId);
+      await this.#persist(scopeId);
+      return true;
+    });
   }
 
   /** Cases still stored for a scope, so a caller can re-embed what is missing. */
@@ -250,11 +267,22 @@ export class SemanticCaseIndex {
   /** One serial queue per scope, covering commits and removals together. */
   readonly #queues = new Map<string, Promise<void>>();
 
-  #enqueue(scopeId: string, work: () => Promise<void>): Promise<void> {
+  #enqueue<T>(scopeId: string, work: () => Promise<T>): Promise<T> {
     const previous = this.#queues.get(scopeId) ?? Promise.resolve();
     const next = previous.then(work, work);
-    this.#queues.set(scopeId, next.catch(() => undefined));
+    this.#queues.set(scopeId, next.then(() => undefined, () => undefined));
     return next;
+  }
+
+  async #persist(scopeId: string): Promise<void> {
+    const scope = this.#scopes.get(scopeId);
+    if (!scope) return;
+    await mkdir(this.#root, { recursive: true });
+    const payload: ScopeFile = { model: this.#model, vectors: [...scope.values()] };
+    const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
+    const temporary = `${target}.${process.pid}.tmp`;
+    await writeFile(temporary, JSON.stringify(payload));
+    await rename(temporary, target);
   }
 
   #flush(scopeId: string, generation: number): Promise<void> {
@@ -263,14 +291,7 @@ export class SemanticCaseIndex {
     // finishes before the other starts, and the removal advances the generation first.
     return this.#enqueue(scopeId, async () => {
       if (!this.#life.current(scopeId, generation)) return;
-      const scope = this.#scopes.get(scopeId);
-      if (!scope) return;
-      await mkdir(this.#root, { recursive: true });
-      const payload: ScopeFile = { model: this.#model, vectors: [...scope.values()] };
-      const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
-      const temporary = `${target}.${process.pid}.tmp`;
-      await writeFile(temporary, JSON.stringify(payload));
-      await rename(temporary, target);
+      await this.#persist(scopeId);
     }).catch((error: unknown) => {
       apiLog.warn("case_vectors_write_failed", { error: (error as Error).message });
       throw error;
@@ -307,6 +328,15 @@ export class SemanticRecall implements CaseRecallAugmenter {
   /** A new save reopens a retired scope. An embedding already in flight must not. */
   reopen(scopeId: string): number {
     return this.#index.reopen(scopeId);
+  }
+
+  revision(scopeId: string): number {
+    return this.#index.revision(scopeId);
+  }
+
+  /** A save advanced the case set. An embedding already in flight must not. */
+  touch(scopeId: string): number {
+    return this.#index.touch(scopeId);
   }
 
   accept(scopeId: string, generation: number, caseId: string): boolean {
@@ -374,8 +404,8 @@ export class SemanticRecall implements CaseRecallAugmenter {
     }
   }
 
-  async forget(scopeId: string, caseIds?: readonly string[]): Promise<void> {
-    await this.#index.remove(scopeId, caseIds);
+  async forget(scopeId: string, caseIds?: readonly string[], revision?: number): Promise<boolean> {
+    return await this.#index.remove(scopeId, caseIds, revision);
   }
 
   /** Cases this scope already has vectors for, so a rebuild can skip them. */
