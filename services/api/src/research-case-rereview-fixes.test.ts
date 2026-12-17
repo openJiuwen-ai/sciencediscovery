@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 import { CasStore } from "@sciencediscovery/cas";
-import { createTest } from "../../../test/support/compat.js";
+import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { CaseIndexService, FileCaseIndex } from "./research-case-index.js";
 import { SemanticCaseIndex, SemanticRecall, type EmbeddingBackend } from "./research-case-semantic.js";
 import {
