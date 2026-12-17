@@ -1026,7 +1026,7 @@ test("pressing another node moves the detail instead of opening a second one (#2
   }
 });
 
-test("the node drawer is full-height from the top edge while keeping the footer controls above and unobstructed", async () => {
+test("the node drawer stays below the panel header and above footer controls so both remain clickable", async () => {
   const panel = await mountTree(branch());
   try {
     await act(async () => { nodeButton(panel, "根假设").props.onClick(); });
@@ -1038,9 +1038,15 @@ test("the node drawer is full-height from the top edge while keeping the footer 
     assert.equal(actions.findAll((item) => item === overlay).length, 0, "the footer is not inside the drawer subtree");
 
     const drawer = ruleBody(".idea-drawer-overlay");
-    assert.match(drawer, /position:\s*fixed/u, "the drawer spans full viewport height from the top edge");
-    assert.match(drawer, /top:\s*0/u, "the drawer starts at the top of the screen");
+    assert.match(drawer, /position:\s*fixed/u, "the drawer spans the viewport height across the panel content");
+    assert.match(drawer, /top:\s*calc\(var\(--d-head,\s*68px\)\s*\+\s*58px\)/u, "when docked, the drawer starts below the workspace and panel headers");
     assert.match(drawer, /bottom:\s*0/u, "the drawer reaches the bottom when no footer actions are rendered");
+
+    const fullscreenDrawer = ruleBody(".idea-panel.is-fullscreen .idea-drawer-overlay");
+    assert.match(fullscreenDrawer, /top:\s*52px/u, "in fullscreen mode, the drawer starts directly below the 52px panel header");
+
+    const headerCss = ruleBody(".idea-panel-header");
+    assert.match(headerCss, /z-index:\s*396/u, "header controls (全屏 / 关闭) sit above the drawer z-index");
 
     const withFooter = ruleBody(".idea-panel.has-footer-actions .idea-drawer-overlay");
     assert.match(withFooter, /bottom:\s*\d+px/u, "when footer buttons exist, the drawer stops above them");
@@ -1055,7 +1061,7 @@ test("the node drawer is full-height from the top edge while keeping the footer 
   try {
     const section = completed.root.findAll((item) => typeof item.type === "string"
       && String(item.props.className ?? "").includes("idea-panel"))[0]!;
-    assert.doesNotMatch(String(section.props.className), /has-footer-actions/u, "completed research lets the drawer span full height");
+    assert.doesNotMatch(String(section.props.className), /has-footer-actions/u, "completed research lets the drawer span down to the bottom edge");
   } finally {
     completed.unmount();
   }

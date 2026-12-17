@@ -649,6 +649,8 @@
 }
 
 .idea-panel-header {
+  position: relative;
+  z-index: 396;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -657,6 +659,7 @@
   margin: 0 -20px;
   padding: 10px 20px;
   border-bottom: 1px solid #f0f0f0;
+  background: #ffffff;
   flex-shrink: 0;
 }
 
@@ -1552,9 +1555,13 @@
 
 /* ── 6. Slide-over node detail drawer (节点详情-打开位置.png & 详细.png) ──────── */
 
+/* Span the full panel height below the panel header (and workspace tab head
+ * when docked) so header controls (全屏 / 关闭) stay unobstructed and clickable.
+ * When lifecycle controls (暂停 / 继续 / 结束) are shown at the panel foot,
+ * stop just above the footer bar as well. */
 .idea-drawer-overlay {
   position: fixed;
-  top: 0;
+  top: calc(var(--d-head, 68px) + 58px);
   right: 0;
   bottom: 0;
   z-index: 395;
@@ -1563,10 +1570,10 @@
   pointer-events: none;
 }
 
-/* When lifecycle controls (暂停 / 继续 / 结束) are shown at the panel foot,
- * stop the full-height drawer just above the footer bar so those buttons
- * stay unobstructed and clickable while keeping the drawer full height from
- * the top edge of the viewport down to the footer. */
+.idea-panel.is-fullscreen .idea-drawer-overlay {
+  top: 52px;
+}
+
 .idea-panel.has-footer-actions .idea-drawer-overlay {
   bottom: 64px;
 }
