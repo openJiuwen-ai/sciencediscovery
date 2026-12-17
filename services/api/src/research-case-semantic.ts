@@ -115,8 +115,9 @@ export function cosineSimilarity(left: readonly number[], right: readonly number
 export class SemanticCaseIndex {
   readonly #root: string;
   readonly #scopes = new Map<string, Map<string, StoredVector>>();
+  /** Each scope's in-flight file read, so concurrent first calls share one. */
+  readonly #loads = new Map<string, Promise<void>>();
   readonly #model: string;
-  #loadChain: Promise<void> = Promise.resolve();
   #writeChain: Promise<void> = Promise.resolve();
 
   constructor(dataDir: string, model: string) {
@@ -161,11 +162,18 @@ export class SemanticCaseIndex {
 
   async #ready(scopeId: string): Promise<Map<string, StoredVector>> {
     const existing = this.#scopes.get(scopeId);
-    if (existing) return existing;
+    if (existing) {
+      // A scope is only usable once its file has been read. Two first queries can
+      // arrive together; without waiting, the second would read the empty map the
+      // first one is still filling and answer "nothing found".
+      await this.#loads.get(scopeId);
+      return existing;
+    }
     const loaded = new Map<string, StoredVector>();
     this.#scopes.set(scopeId, loaded);
-    this.#loadChain = this.#loadChain.then(() => this.#load(scopeId, loaded));
-    await this.#loadChain;
+    const load = this.#load(scopeId, loaded);
+    this.#loads.set(scopeId, load);
+    await load;
     return loaded;
   }
 
@@ -194,7 +202,9 @@ export class SemanticCaseIndex {
   }
 
   #flush(scopeIds: readonly string[]): Promise<void> {
-    const next = this.#writeChain.then(async () => {
+    // Same rule as the term index: the chain survives a failure so the next scope
+    // can still be written, but this call reports its own outcome.
+    const write = this.#writeChain.then(async () => {
       await mkdir(this.#root, { recursive: true });
       for (const scopeId of scopeIds) {
         const scope = this.#scopes.get(scopeId);
@@ -206,10 +216,10 @@ export class SemanticCaseIndex {
         await rename(temporary, target);
       }
     });
-    this.#writeChain = next.catch((error: unknown) => {
+    this.#writeChain = write.catch((error: unknown) => {
       apiLog.warn("case_vectors_write_failed", { error: (error as Error).message });
     });
-    return this.#writeChain;
+    return write;
   }
 }
 

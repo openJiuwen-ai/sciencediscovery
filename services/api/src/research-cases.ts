@@ -343,8 +343,9 @@ export async function recallCases(store: SessionStore, cas: CasStore, sessionId:
   // under a deadline. It contributes candidate ids and nothing else: whether a case
   // is returned, and what it cites, is still decided by the record below.
   const augmented = await augmentOnce(augment, scopeId, input.query, input.limit ?? 5);
-  const augmentedIds = augmented.ids;
-  const hits = [];
+  const augmentedScores = augmented.scores;
+  const hits: Array<Record<string, unknown> & { caseId: string; matches: string[]; matchType: string;
+    semanticScore?: number; indexed?: boolean }> = [];
   const seen = new Set<string>();
   let unavailable = 0;
   for (const artifact of store.listProjectArtifacts(session.projectId)) {
@@ -375,19 +376,25 @@ export async function recallCases(store: SessionStore, cas: CasStore, sessionId:
     // A semantic hit must clear the channel's own floor. Without one, a channel
     // that returns everything would turn "semantic hit" into "the channel said
     // so" and the label would stop telling a reader anything.
-    const semanticallyFound = Boolean(augmentedIds?.has(card.caseId));
+    const semanticScore = augmentedScores?.get(card.caseId);
+    const semanticallyFound = semanticScore !== undefined;
     if (terms.length && !matches.length && !semanticallyFound) continue;
     hits.push({ ...card, matches,
       ...(indexedMatches?.has(card.caseId) ? { indexed: true } : {}),
+      ...(semanticScore !== undefined ? { semanticScore } : {}),
       // Which channel produced this hit, so a reader can tell a literal match from
       // a semantic one and weigh them differently.
       matchType: matches.length ? (semanticallyFound ? "text+semantic" : "text") : "semantic" });
   }
-  // A literal hit with more distinct terms outranks a semantic-only one: it is the
-  // stronger evidence of relevance, and mixing the two scores would compare
-  // quantities that are not commensurable.
-  hits.sort((a, b) => Number(b.matchType !== "semantic") - Number(a.matchType !== "semantic")
-    || b.matches.length - a.matches.length);
+  // Three groups, in this order: literal hits (by term count), then hits found by
+  // both, then semantic-only hits by their own score. Within the semantic-only
+  // group the channel's score is the only ordering there is — collapsing it to a
+  // set would let a 0.51 result outrank a 0.99 one.
+  const group = (hit: typeof hits[number]): number =>
+    hit.matchType === "semantic" ? 2 : hit.matchType === "text+semantic" ? 1 : 0;
+  hits.sort((a, b) => group(a) - group(b)
+    || (a.matchType === "semantic" ? (b.semanticScore ?? 0) - (a.semanticScore ?? 0) : b.matches.length - a.matches.length)
+    || a.caseId.localeCompare(b.caseId));
   const degraded = index?.unavailable ?? augmented.degraded;
   return { hits: hits.slice(0, input.limit ?? 5), total: hits.length, unavailable,
     ...(degraded ? { degraded } : {}) };
@@ -402,7 +409,7 @@ export async function recallCases(store: SessionStore, cas: CasStore, sessionId:
  * not look properly" is one a researcher acts on.
  */
 async function augmentOnce(augment: CaseRecallAugmenter | undefined, scopeId: string | undefined, text: string,
-  limit: number): Promise<{ ids?: Set<string>; degraded?: string }> {
+  limit: number): Promise<{ scores?: Map<string, number>; degraded?: string }> {
   if (!augment || !scopeId || !text.trim()) return {};
   try {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -416,11 +423,17 @@ async function augmentOnce(augment: CaseRecallAugmenter | undefined, scopeId: st
           timer = setTimeout(() => reject(new Error("augmented recall timed out")), AUGMENT_TIMEOUT_MS);
         }),
       ]);
-      return { ids: new Set(found
-        // A candidate without a score cannot be weighed, so it is not admitted: an
-        // unscored channel would otherwise inject every id it returned.
-        .filter((hit) => typeof hit.score === "number" && hit.score >= AUGMENT_MIN_SCORE)
-        .map((hit) => hit.caseId)) };
+      // A candidate without a score cannot be weighed, so it is not admitted: an
+      // unscored channel would otherwise inject every id it returned. The score
+      // itself is kept, because among semantic-only hits it is the only ordering
+      // signal there is.
+      const scores = new Map<string, number>();
+      for (const hit of found) {
+        if (typeof hit.score !== "number" || hit.score < AUGMENT_MIN_SCORE) continue;
+        // A repeated id keeps its best score rather than its last.
+        scores.set(hit.caseId, Math.max(scores.get(hit.caseId) ?? Number.NEGATIVE_INFINITY, hit.score));
+      }
+      return { scores };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
@@ -441,6 +454,47 @@ const INDEX_CANDIDATE_FLOOR = 50;
 export function caseIndexText(card: { goal: string; conditions: string; action: string; outcome: string;
   limitations: string }): string {
   return normalize([card.goal, card.conditions, card.action, card.outcome, card.limitations].join("\n"));
+}
+
+/**
+ * Rebuild a scope's derived indexes from the cases it already holds.
+ *
+ * An import or a copy arrives with its cases intact but its indexes empty — the
+ * term index because it is derived and was never exported, the vectors because
+ * they belong to a model and an environment. Without this, a restored Session can
+ * only be searched by keyword, which is exactly the case the whole feature exists
+ * for. The cases themselves are read-only here: nothing is written back to them.
+ */
+export async function rebuildResearchCaseIndex(store: SessionStore, cas: CasStore, sessionId: string,
+  index?: CaseIndexService, semantic?: SemanticRecall): Promise<{ scopeId?: string; cases: number }> {
+  const session = store.getSession(sessionId);
+  if (!session) throw new SessionStoreHttpError("Session not found", 404);
+  const scopeId = researchScopeId(store, sessionId);
+  if (!scopeId) return { cases: 0 };
+  const entries: Array<{ caseId: string; evidenceSignature: string; text: string }> = [];
+  for (const artifact of store.listProjectArtifacts(session.projectId)) {
+    if (artifact.originMeta?.kind !== RESEARCH_CASE_FORMAT || artifact.origin !== "server_generated"
+      || !store.artifactSharesResearchScope(sessionId, artifact.createdInSessionId)) continue;
+    const version = store.listArtifactVersions(sessionId, artifact.id).at(-1);
+    if (!version || !store.artifactSharesResearchScope(sessionId, version.sessionId)) continue;
+    let card;
+    try {
+      card = await readCase(store, cas, sessionId, version);
+    } catch {
+      continue;
+    }
+    // A case whose evidence no longer resolves is not indexed: recall would have
+    // to reject it anyway, and an index entry for it would be a claim it cannot keep.
+    if (!card) continue;
+    entries.push({ caseId: card.caseId, evidenceSignature: card.evidenceSignature, text: caseIndexText(card) });
+  }
+  if (index?.enabled) await index.rebuild(entries.map((entry) => ({ ...entry, scopeId })));
+  if (semantic && entries.length) {
+    // One request per case, queued like a save's, so a large restore does not hold
+    // the import open waiting for a model.
+    for (const entry of entries) enqueueEmbedding({ semantic, scopeId, caseId: entry.caseId, text: entry.text });
+  }
+  return { scopeId, cases: entries.length };
 }
 
 /**
@@ -486,16 +540,63 @@ export async function indexResearchCaseForVersion(store: SessionStore, cas: CasS
   // A backend failure is recorded by the service rather than swallowed here, so
   // the degradation is visible on the status surface instead of disappearing.
   if (index?.enabled) await indexResearchCase(store, index, sessionId, card);
-  // The vector is a second, optional representation of the same text. Embedding
-  // is allowed to fail — recall then has the term index and the keywords — so its
-  // failure must not reach the save either.
+  // Embedding is a remote call and can take as long as its deadline allows, so it
+  // is queued rather than awaited: the save returns once the case and its term
+  // entry are durable, and the vector catches up. Until then recall answers from
+  // the term index and the keywords, which is the degradation it already handles.
   if (semantic) {
     const scopeId = researchScopeId(store, sessionId);
     if (scopeId) {
-      await semantic.remember(scopeId, [{ caseId: card.caseId, text: caseIndexText(card) }]).catch((error: unknown) => {
-        apiLog.warn("case_embedding_failed", { caseId: card.caseId, error: (error as Error).message });
-      });
+      enqueueEmbedding({ semantic, scopeId, caseId: card.caseId, text: caseIndexText(card) });
     }
+  }
+}
+
+/**
+ * Pending embedding work, keyed so a retried save does not queue twice.
+ *
+ * One queue per process, drained in order: an embedding service is happier with a
+ * steady stream than with a burst, and the order keeps a rebuild's entries together.
+ */
+const embeddingQueue: Array<{ semantic: SemanticRecall; scopeId: string; caseId: string; text: string }> = [];
+const embeddingPending = new Set<string>();
+let embeddingDraining = false;
+
+function enqueueEmbedding(work: { semantic: SemanticRecall; scopeId: string; caseId: string; text: string }): void {
+  const key = `${work.scopeId}\u0000${work.caseId}`;
+  if (embeddingPending.has(key)) return;
+  embeddingPending.add(key);
+  embeddingQueue.push(work);
+  void drainEmbeddings();
+}
+
+async function drainEmbeddings(): Promise<void> {
+  if (embeddingDraining) return;
+  embeddingDraining = true;
+  try {
+    while (embeddingQueue.length) {
+      const work = embeddingQueue.shift()!;
+      try {
+        await work.semantic.remember(work.scopeId, [{ caseId: work.caseId, text: work.text }]);
+      } catch (error) {
+        // The vector is missing, not wrong: recall falls back to the term index and
+        // the keywords, and a rebuild re-queues it. Logged once per failure.
+        apiLog.warn("case_embedding_failed", { caseId: work.caseId, error: (error as Error).message });
+      } finally {
+        embeddingPending.delete(`${work.scopeId}\u0000${work.caseId}`);
+      }
+    }
+  } finally {
+    embeddingDraining = false;
+  }
+}
+
+/** Wait for the embedding queue to drain; used by tests and shutdown paths. */
+export async function drainEmbeddingQueue(): Promise<void> {
+  while (embeddingDraining || embeddingQueue.length) {
+    await drainEmbeddings();
+    if (!embeddingDraining && !embeddingQueue.length) return;
+    await new Promise((resolve) => setTimeout(resolve, 1));
   }
 }
 
@@ -503,6 +604,11 @@ export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId:
   emit: (event: Publication & { type: "artifact.upserted" }) => void | Promise<void>,
   index?: CaseIndexService, observations?: TurnObservations, augment?: CaseRecallAugmenter,
   semantic?: SemanticRecall): AgentTool[] {
+  // The turn an observation was recorded for. `observe_turn` may name a turn
+  // explicitly and `save_research_case` takes none, so the save learns which turn
+  // it is finishing from this. Scoped to this tool set — one run, one Session — so
+  // two runs in one process cannot bind each other's notes.
+  let observedTurn: string | undefined;
   const save: AgentTool<typeof saveParams> = {
     name: "save_research_case", label: "Save research case", parameters: saveParams,
     description: "When asked to retain an evaluation, save the observations, conditions and limitations as a portable case. Cite exact existing artifact version IDs. Keep hypotheses separate from observed outcomes.",
@@ -515,9 +621,11 @@ export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId:
       await indexResearchCaseForVersion(store, cas, index, sessionId, result, semantic);
       // Observations this turn recorded become citable only now, by inheriting the
       // case's evidence. Before this point they had nothing a reader could check.
+      // The turn is the one an observation named, falling back to the run itself.
       const scopeId = researchScopeId(store, sessionId);
       if (scopeId && observations) {
-        await observations.bind(scopeId, runId, runId, result.version.content.hash).catch(() => 0);
+        const turnId = observedTurn ?? runId;
+        await observations.bind(scopeId, runId, turnId, result.version.content.hash).catch(() => 0);
       }
       const details = { caseId: result.version.content.hash, artifactId: result.artifact.id, versionId: result.version.id };
       return { content: [{ type: "text", text: JSON.stringify(details) }], details };
@@ -541,6 +649,10 @@ export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId:
       return { content: [{ type: "text", text: JSON.stringify(details) }], details };
     },
   };
+  // The turn an observation was recorded for. `observe_turn` may name a turn
+  // explicitly and `save_research_case` takes none, so the save learns which turn
+  // it is finishing from this. Scoped to this tool set — one run, one Session — so
+  // two runs in one process cannot bind each other's notes.
   const observe: AgentTool<typeof observeParams> = {
     name: "observe_turn", label: "Record a turn observation", parameters: observeParams,
     description: "Record what this turn observed, before deciding whether it becomes a case. The note is kept as history and is not citable: it names no artifact version, so recall and verification exclude it until a case is saved from the same turn.",
@@ -550,9 +662,10 @@ export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId:
         const details = { recorded: false, reason: "observations are not configured" };
         return { content: [{ type: "text", text: JSON.stringify(details) }], details };
       }
-      const stored = await observations.record({ scopeId, sessionId, runId, turnId: input.turnId ?? runId,
-        summary: input.summary });
-      const details = { observationId: stored.id, bound: Boolean(stored.caseId), caseId: stored.caseId };
+      const turnId = input.turnId ?? runId;
+      const stored = await observations.record({ scopeId, sessionId, runId, turnId, summary: input.summary });
+      observedTurn = turnId;
+      const details = { observationId: stored.id, turnId, bound: Boolean(stored.caseId), caseId: stored.caseId };
       return { content: [{ type: "text", text: JSON.stringify(details) }], details };
     },
   };

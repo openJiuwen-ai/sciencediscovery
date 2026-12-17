@@ -39,7 +39,7 @@ function isExecutionLedgerPath(path: string): boolean {
   return /[\\/]execution-runs[\\/][^\\/]+\.json$/u.test(path);
 }
 import { SessionStoreHttpError, artifactNameKey } from "./store.js";
-import { RESEARCH_CASE_FORMAT } from "./research-cases.js";
+import { RESEARCH_CASE_FORMAT, rebuildResearchCaseIndex } from "./research-cases.js";
 import { apiLog } from "./logging.js";
 import type { createPlatformServices } from "./bootstrap/platform.js";
 import { createContinuationOperations } from "./research-continuations.js";
@@ -52,7 +52,7 @@ import { sessionTrajectory } from "./trajectory.js";
 import { emptyPackageTrajectory, importedTrajectoryAccess, remapPackageTrajectory, validatePackageTrajectory, writePackageTrajectory, type PackageTrajectory } from "./research-package-trajectory.js";
 import { casHashes, versionRefs, remapRunEvent, remapRunStreamId, remapReferences, remapMessages, exportHistory, ResearchPackageIds, restoreHistory, restoreEvidenceItems, remapMemorySnapshot, remapWorkspaceProvenance, type PackageHistory } from "./research-package-history.js";
 
-type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGraphClient" | "memoryGraphEnabled" | "provenanceRecorder" | "evolutionStore" | "evolveCandidates">;
+type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGraphClient" | "memoryGraphEnabled" | "provenanceRecorder" | "evolutionStore" | "evolveCandidates" | "caseIndex" | "semanticRecall">;
 type PreviewSizing = {
   objectSizes: Map<string, number>; additionalRecordBytes: number;
   /**
@@ -418,7 +418,7 @@ export function packageRanEvolve(artifacts: Array<{ name?: unknown }> | undefine
  */
 export type ImportedPackageSource = { imported?: ImportedResearchPackage; packageFile?: string; bytes?: Buffer };
 
-export function createResearchSnapshots({ store, evolutionStore, evolveCandidates, memoryGraphClient, memoryGraphEnabled, provenanceRecorder }: Ports, sessionHasResearchHistory: (sessionId: string) => Promise<boolean>) {
+export function createResearchSnapshots({ store, evolutionStore, evolveCandidates, memoryGraphClient, memoryGraphEnabled, provenanceRecorder, caseIndex, semanticRecall }: Ports, sessionHasResearchHistory: (sessionId: string) => Promise<boolean>) {
   const researchPackageProvider = researchPackagePlugin.create().contribution.provider;
   const previewDependencies = new Map<string, Set<string>>();
   const previewRevision = async (projectId: string, sessionId?: string): Promise<string> => {
@@ -1651,6 +1651,14 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           state: "ready", sessionIds: [...restoredSessionIds], storagePath: `${receipt.storagePath}/snapshot.sdresearch`,
           sourceSnapshotSessionId: options.sourceSessionId ? [...targetBySource].find(([, target]) => target === id)?.[0] : undefined,
           snapshotChecksum: frozenChecksum, continuationAvailable, omissions } })));
+        // The snapshot is ready and readable; its indexes are derived and rebuilt
+        // now, after the case records exist. A rebuild failure leaves a keyword-only
+        // snapshot, which is still usable and still retryable from the status view.
+        for (const id of restoredSessionIds) {
+          void rebuildResearchCaseIndex(store, provenanceRecorder.cas, id, caseIndex, semanticRecall)
+            .catch((error: unknown) => apiLog.warn("research_import_index_rebuild_failed",
+              { sessionId: id, error: error instanceof Error ? error.message : String(error) }));
+        }
         return result;
       } catch (error) {
         const affected = store.researchOperationSessions(operationId);
@@ -1669,7 +1677,15 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     try { return await restorePackage(projectId, sessionId, source, { operationId: randomUUID() }); }
     finally { activeImports.delete(key); }
   };
-  const continuations = createContinuationOperations({ store, memoryGraphClient }, restorePackage,
+  const continuations = createContinuationOperations({
+    store,
+    memoryGraphClient,
+    // A restored Session arrives with cases but no indexes; rebuilding them here is
+    // what makes a restored project searchable the way its source was.
+    onRestored: async (sessionId) => {
+      await rebuildResearchCaseIndex(store, provenanceRecorder.cas, sessionId, caseIndex, semanticRecall);
+    },
+  }, restorePackage,
     async (sourceSessionId, messageId) => {
       const source = store.getSession(sourceSessionId);
       if (!source) throw new SessionStoreHttpError("Session not found", 404);

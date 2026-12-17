@@ -323,8 +323,11 @@ export class FileCaseIndex implements CaseIndexBackend {
     }
   }
   #flush(scopeIds: readonly string[]): Promise<void> {
-    // Serialize writes so two saves in one turn cannot interleave a rename.
-    const next = this.#writeChain.then(async () => {
+    // Serialize writes so two saves in one turn cannot interleave a rename. The
+    // chain keeps going after a failure — one bad scope must not block the next —
+    // but this call's own result is what the caller sees, so a failed write is
+    // reported as a failure rather than as a queued success.
+    const write = this.#writeChain.then(async () => {
       await mkdir(this.#root, { recursive: true });
       for (const scopeId of scopeIds) {
         const scope = this.#entries.get(scopeId);
@@ -335,10 +338,10 @@ export class FileCaseIndex implements CaseIndexBackend {
         await rename(temporary, target);
       }
     });
-    this.#writeChain = next.catch((error: unknown) => {
+    this.#writeChain = write.catch((error: unknown) => {
       apiLog.warn("case_index_write_failed", { error: (error as Error).message });
     });
-    return this.#writeChain;
+    return write;
   }
 }
 
@@ -377,6 +380,8 @@ export class CaseIndexService {
   #unavailable?: string;
   /** Scopes with a build in flight, so a burst of saves does not queue twice. */
   readonly #building = new Map<string, Promise<void>>();
+  /** How many entries the last build pass looked at, per scope, for `retry`. */
+  readonly #attempted = new Map<string, number>();
   /** Whether a saved case should be built now or left for an explicit retry. */
   readonly #automaticBuild: boolean;
 
@@ -443,8 +448,13 @@ export class CaseIndexService {
   async #runBuild(scopeId: string): Promise<void> {
     try {
       const status = await this.backend.scopeStatus(scopeId);
-      const waiting = status.entries.filter((entry) => entry.state === "pending" || entry.state === "failed");
+      // `building` is included: an entry left there belongs to a build that died
+      // with the process, and without re-queueing it here it would stay "building"
+      // forever, invisible to retry and never counted as failed.
+      const waiting = status.entries.filter((entry) =>
+        entry.state === "pending" || entry.state === "failed" || entry.state === "building");
       let failures = 0;
+      this.#attempted.set(scopeId, waiting.length);
       for (const entry of waiting) {
         try {
           await this.backend.mark(scopeId, entry.caseId, "building");
@@ -463,6 +473,7 @@ export class CaseIndexService {
       if (!failures) this.#unavailable = undefined;
     } catch (error) {
       // The scope itself could not be read; leave everything as it is.
+      this.#attempted.delete(scopeId);
       this.#degrade(error);
     }
   }
@@ -493,8 +504,11 @@ export class CaseIndexService {
     await this.#build(scopeId);
     try {
       const status = await this.backend.scopeStatus(scopeId);
-      const attempted = status.counts.pending + status.counts.building + status.counts.failed;
-      return { scopeId, attempted, ready: status.counts.ready, failed: status.counts.failed,
+      // What the pass actually looked at, not what is left afterwards: after a
+      // successful retry nothing remains, and reporting 0 attempts would tell the
+      // caller the retry did nothing.
+      return { scopeId, attempted: this.#attempted.get(scopeId) ?? 0,
+        ready: status.counts.ready, failed: status.counts.failed,
         ...(this.#unavailable ? { unavailable: this.#unavailable } : {}) };
     } catch (error) {
       this.#degrade(error);
@@ -531,6 +545,17 @@ export class CaseIndexService {
       this.#degrade(error);
       return { enabled: this.enabled, states: { pending: 0, building: 0, ready: 0, failed: 0 }, scopes: 0,
         unavailable: this.#unavailable };
+    }
+  }
+
+  /** Replace a scope's entries with a freshly derived set. Never throws. */
+  async rebuild(entries: readonly CaseIndexCandidate[]): Promise<void> {
+    if (!this.enabled || !entries.length) return;
+    try {
+      await this.backend.rebuild(entries);
+      this.#unavailable = undefined;
+    } catch (error) {
+      this.#degrade(error);
     }
   }
 
