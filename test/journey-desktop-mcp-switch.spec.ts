@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { api, openDesktopSession, seedDesktopOrigin, sendMessage, startDesktopEntry, stopDesktopEntry } from "./helpers/desktop-evolve.ts";
+import { api, DESKTOP_ORIGIN, openDesktopSession, seedDesktopOrigin, sendMessage, startDesktopEntry, stopDesktopEntry } from "./helpers/desktop-evolve.ts";
 import { test } from "./helpers/e2e.ts";
 import {
   cleanupJourney,
@@ -30,11 +30,16 @@ async function prepareDesktopPage(page: Page): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 900 });
 }
 
-/** Open 设置 on a group that lives in the primary rail. The rail's settings
- *  item opens the dialog, and the group's own rail button then selects the
- *  group inside it. */
+/** Open 设置 on a group that lives in the primary rail. The desktop entry is
+ *  loaded first when the page is not on it yet: the rail's settings item opens
+ *  the dialog, and the group's own rail button then selects the group inside
+ *  it. Each wait is bounded, because a locator action has no limit of its own
+ *  here and would use up the whole journey. */
 async function openDesktopCapability(page: Page, capability: "MCP"): Promise<Locator> {
-  await page.locator('.rail-item[data-guide="settings"]').click();
+  if (new URL(page.url()).origin !== DESKTOP_ORIGIN) await page.goto(DESKTOP_ORIGIN);
+  const settings = page.locator('.rail-item[data-guide="settings"]');
+  await expect(settings).toBeVisible({ timeout: 60_000 });
+  await settings.click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(dialog).toBeVisible();
   await page.locator(".rail").getByRole("button", { name: capability, exact: true }).click();
@@ -93,6 +98,10 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
     test.setTimeout(420_000);
     const name = `Switch MCP ${randomUUID().slice(0, 8)}`;
     await prepareDesktopPage(page);
+    // The suite leaves locator actions without a limit of their own; a missing
+    // control should fail its step, not use up the whole journey.
+    page.setDefaultTimeout(30_000);
+    page.setDefaultNavigationTimeout(60_000);
     const echoServer = await startEchoServer();
     let fixture: JourneyFixture | undefined;
     let server: ServerDetails | undefined;
@@ -162,10 +171,10 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
       await journey.step("Read the connected server's card", "The server's switch is on. Testing the connection reports 已连接 and lists the two tools the server offers.", async () => {
         const settings = await openDesktopCapability(page, "MCP");
         const card = cardOf(settings);
-        await expect(card).toHaveCount(1);
+        await expect(card).toHaveCount(1, { timeout: 30_000 });
         await expect(serviceSwitch(card)).toBeChecked();
         await card.getByRole("button", { name: "测试", exact: true }).click();
-        await expect(card).toContainText("已连接");
+        await expect(card).toContainText("已连接", { timeout: 60_000 });
         await expect(card).toContainText("2 个工具");
         await closeDesktopSettings(page, settings);
       });
