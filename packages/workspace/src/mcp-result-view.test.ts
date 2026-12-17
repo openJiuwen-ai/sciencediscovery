@@ -428,6 +428,36 @@ test("literature searches stay within the tighter 28 KiB search budget", async (
   assert.ok(view.records.some((record: { structuredData?: { truncated?: boolean } }) => record.structuredData?.truncated === true));
 });
 
+test("compact batch literature searches stay lossless without _retainedOutput", async () => {
+  const canonical = {
+    data: {
+      batch: true,
+      detail: "compact",
+      queryCount: 2,
+      returned: 3,
+      groups: [
+        { query: "BRCA1 risk", index: 0, ok: true, returned: 2, offset: 0, hasMore: true, nextOffset: 2, total: 50, recordIds: ["101", "102"] },
+        { query: "TP53 timeout", index: 1, ok: false, error: "TimeoutError: timed out", returned: 0, recordIds: [] },
+      ],
+    },
+    records: [
+      { identifier: "101", title: "BRCA1 cohort", authors: ["Hu C"], year: "2021",
+        structuredData: { doi: "10.1056/NEJMoa2005936", journalTitle: "N Engl J Med" } },
+      { identifier: "102", title: "BRCA1 penetrance", authors: ["Allen I"], year: "2024",
+        structuredData: { pmcid: "PMC11834567", citedByCount: 12 } },
+    ],
+  };
+  const { response } = await dispatch(canonical, false, "europe-pmc", "search");
+  const view = JSON.parse(response.content);
+  assert.equal(view.batch, true);
+  assert.equal(view.detail, "compact");
+  assert.equal(view.queryCount, 2);
+  assert.equal(view._retainedOutput, undefined);
+  assert.equal(view.truncated, undefined);
+  assert.equal(view.data.groups.length, 2);
+  assert.equal(view.data.groups[1].ok, false);
+});
+
 test("literature view compaction sheds heavy supplier metadata while keeping identifiers and retention", async () => {
   const pubmed = await dispatch({
     records: [{
