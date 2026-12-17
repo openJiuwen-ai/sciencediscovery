@@ -335,15 +335,23 @@ export function ideaTreeLayout(graph: IdeaTreeGraph): IdeaTreeLayout {
 }
 
 /** Collect ancestor node ids of `selectedId` (including `selectedId` itself) so
- *  the active lineage path stays highlighted while sibling branches dim. */
+ *  the active lineage path stays highlighted while sibling branches dim.
+ *  Falls back to scanning `childrenIds` when a child node has no `parentId`. */
 function activeLineage(graph: IdeaTreeGraph, selectedId: string | undefined): Set<string> {
   const lineage = new Set<string>();
   if (!selectedId) return lineage;
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-  let cursor: IdeaTreeNode | undefined = byId.get(selectedId);
-  while (cursor && !lineage.has(cursor.id)) {
-    lineage.add(cursor.id);
-    cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+  const parentOf = new Map<string, string>();
+  for (const n of graph.nodes) {
+    if (n.parentId && byId.has(n.parentId)) parentOf.set(n.id, n.parentId);
+    for (const childId of n.childrenIds) {
+      if (!parentOf.has(childId)) parentOf.set(childId, n.id);
+    }
+  }
+  let cursorId: string | undefined = byId.has(selectedId) ? selectedId : undefined;
+  while (cursorId && !lineage.has(cursorId)) {
+    lineage.add(cursorId);
+    cursorId = parentOf.get(cursorId);
   }
   return lineage;
 }
@@ -613,6 +621,7 @@ export function IdeaTreeView({
                 isPending ? "is-pending-card" : "",
                 isRunning ? "is-running-card" : "",
                 isSelected ? "is-selected" : "",
+                onPath && !isSelected ? "is-ancestor" : "",
                 onPath ? "is-on-path" : "",
                 dimmed ? "is-dimmed" : "",
               ].filter(Boolean).join(" ");

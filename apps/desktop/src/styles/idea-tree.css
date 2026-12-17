@@ -74,12 +74,12 @@
 .idea-override-form {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 14px;
 }
 
 .idea-override-field {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 
@@ -115,7 +115,9 @@
 }
 
 .idea-override-field .list-select.is-bare {
+  flex: 0 0 auto;
   width: 100%;
+  height: auto;
 }
 
 .idea-override-field .list-select-trigger {
@@ -366,15 +368,16 @@
 
 .idea-settings-page .row-control {
   flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  display: grid;
+  justify-items: end;
   gap: 4px;
 }
 
 .idea-settings-page .list-select.is-bare,
 .idea-settings-page .idea-settings-input {
+  flex: 0 0 auto;
   width: 240px;
+  height: auto;
 }
 
 .idea-settings-page .list-select-trigger,
@@ -1267,12 +1270,12 @@
 }
 
 .idea-tree-edge.is-on-path {
-  stroke: #94a3b8;
+  stroke: #7a8699;
   stroke-width: 1.5;
 }
 
 .idea-tree-edge.is-dimmed {
-  opacity: 0.32;
+  opacity: 0.25;
 }
 
 .idea-tree-arrowhead {
@@ -1280,7 +1283,7 @@
 }
 
 .idea-tree-arrowhead.is-active {
-  stroke: #8c9bb0;
+  stroke: #7a8699;
 }
 
 .idea-tree-empty {
@@ -1301,7 +1304,13 @@
 }
 
 .idea-tree-node-button.is-dimmed {
-  opacity: 0.36;
+  opacity: 0.3;
+}
+
+/* Ancestor nodes along the selected node's path to root stay highlighted */
+.idea-tree-node-button.is-ancestor {
+  border-color: #c7d4e8;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.08);
 }
 
 /* Direction pill node (max-width 232px, height 40px) */
@@ -1320,6 +1329,12 @@
 .idea-tree-node-button.is-kind-direction:hover {
   border-color: #93c5fd;
   background: #fbfdff;
+}
+
+.idea-tree-node-button.is-kind-direction.is-ancestor {
+  border-color: #cbd8ec;
+  background: #ffffff;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
 }
 
 .idea-tree-node-button.is-kind-direction.is-selected {
@@ -1347,7 +1362,7 @@
   white-space: nowrap;
   color: #191919;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 18px;
 }
 
@@ -1531,14 +1546,18 @@
 /* ── 6. Slide-over node detail drawer (节点详情-打开位置.png & 详细.png) ──────── */
 
 .idea-drawer-overlay {
-  position: absolute;
+  position: fixed;
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 6;
-  width: min(390px, 100%);
+  z-index: 395;
+  width: min(440px, 46vw);
   display: flex;
   pointer-events: none;
+}
+
+.idea-panel.is-fullscreen .idea-drawer-overlay {
+  top: 0;
 }
 
 .idea-node-detail {
@@ -1548,7 +1567,7 @@
   display: flex;
   flex-direction: column;
   border-left: 1px solid #eeeeee;
-  border-radius: 0 12px 12px 0;
+  border-radius: 0;
   background: #ffffff;
   box-shadow: -8px 0 28px rgba(15, 23, 42, 0.08);
   overflow: hidden;
@@ -1559,7 +1578,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 18px 20px 12px;
+  padding: 20px 24px 12px;
   flex-shrink: 0;
 }
 
@@ -1581,7 +1600,7 @@
   margin: 0;
   color: #191919;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 400;
   line-height: 22px;
   word-break: break-word;
 }
@@ -1592,7 +1611,7 @@
   gap: 3px;
   color: #16a34a;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .idea-drawer-subtitle {
@@ -1602,6 +1621,7 @@
   gap: 8px;
   color: #8c8c8c;
   font-size: 12px;
+  font-weight: 400;
   line-height: 16px;
 }
 
@@ -1658,10 +1678,10 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px 20px 24px;
+  padding: 6px 24px 28px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 /* Error banner in failed candidate drawer */
@@ -1751,7 +1771,7 @@
 .idea-drawer-metric-value {
   color: #191919;
   font-size: 20px;
-  font-weight: 600;
+  font-weight: 400;
   line-height: 24px;
   font-variant-numeric: tabular-nums;
 }
@@ -1759,6 +1779,7 @@
 .idea-drawer-metric-label {
   color: #777777;
   font-size: 11.5px;
+  font-weight: 400;
   line-height: 16px;
 }
 
@@ -1766,8 +1787,9 @@
 .idea-drawer-explore-box {
   border-radius: 10px;
   background: #f5f6f8;
-  padding: 10px 14px;
+  padding: 12px 14px;
   font-size: 12.5px;
+  font-weight: 400;
   line-height: 18px;
 }
 
@@ -1782,12 +1804,13 @@
 
 .idea-drawer-explore-label {
   color: #191919;
-  font-weight: 600;
+  font-weight: 400;
   flex-shrink: 0;
 }
 
 .idea-drawer-explore-val {
   color: #595959;
+  font-weight: 400;
   flex: 1 1 auto;
 }
 
@@ -1797,6 +1820,7 @@
   border-top: 1px solid #e6e8ec;
   color: #4d4d4d;
   font-size: 12.5px;
+  font-weight: 400;
   line-height: 20px;
 }
 
@@ -1804,13 +1828,14 @@
   margin-bottom: 4px;
   color: #666666;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .idea-drawer-description {
   margin: 0;
   color: #333333;
   font-size: 13px;
+  font-weight: 400;
   line-height: 22px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1833,7 +1858,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 13px 0;
+  padding: 14px 0;
   text-align: left;
 }
 
@@ -1843,7 +1868,7 @@
   gap: 8px;
   color: #191919;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .idea-drawer-section-icon {
