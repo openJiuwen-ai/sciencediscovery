@@ -2781,6 +2781,50 @@ test("two task tool calls can run subagents concurrently", async () => {
   assert.match(task.description, /child workspace is isolated/);
 });
 
+test("task tool uses listSubagentArtifacts so shared-name versions list the child's own artifact", async () => {
+  const timestamp = new Date().toISOString();
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    // Simulate a second child appending v2 to an Artifact whose originMeta.subagentId belongs to the first child.
+    listArtifacts: async () => [{
+      createdAt: timestamp,
+      createdInSessionId: "session-1",
+      createdInSessionTitle: "Session 1",
+      currentVersion: 2,
+      id: "shared-artifact",
+      kind: "markdown",
+      logicalName: "notes.md",
+      name: "notes.md",
+      origin: "llm_declared",
+      originMeta: { subagentId: "subagent-first" },
+      projectId: "project-1",
+      sessionId: "session-1",
+      updatedAt: timestamp,
+    }],
+    listSubagentArtifacts: async (subagentId) => subagentId === "subagent-second"
+      ? [{ artifactId: "shared-artifact", name: "notes.md", version: 2 }]
+      : [],
+    runSubagent: async (input): Promise<Subagent> => ({
+      createdAt: timestamp,
+      id: `subagent-${input.description}`,
+      input,
+      maxTurns: DEFAULT_SUBAGENT_MAX_TURNS,
+      parentTurnId: "turn-1",
+      sessionId: "session-1",
+      status: "completed",
+      steps: [],
+      timeoutSeconds: DEFAULT_SUBAGENT_TIMEOUT_SECONDS,
+      turnCount: 1,
+    }),
+  });
+  const task = tools.find((candidate) => candidate.name === "task");
+  assert.ok(task);
+  const res = await task.execute("task-second", { description: "second", prompt: "Write notes" });
+  const summary = JSON.parse((res.content[0] as { text: string }).text);
+  assert.deepEqual(summary.artifacts, [{ artifact_id: "shared-artifact", name: "notes.md", version: 2 }]);
+});
+
 test("task tool summarizes failed subagents with status contract metadata", async () => {
   const timestamp = new Date().toISOString();
   const tools = createWorkspaceTools(process.cwd(), {

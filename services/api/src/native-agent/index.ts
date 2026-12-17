@@ -1181,6 +1181,7 @@ export function buildTools(options: NativeAgentOptions): AgentTool[] {
     ...(options.declareArtifact ? { declareArtifact: options.declareArtifact } : {}),
     ...(options.getFileProvenance ? { getFileProvenance: options.getFileProvenance } : {}),
     ...(options.listArtifacts ? { listArtifacts: options.listArtifacts } : {}),
+    ...(options.listSubagentArtifacts ? { listSubagentArtifacts: options.listSubagentArtifacts } : {}),
     ...(options.readArtifact ? { readArtifact: options.readArtifact } : {}),
     ...(options.paperExtractPdf ? { paperExtractPdf: options.paperExtractPdf } : {}),
     ...(options.readOnlyWorkspaceRoot ? { readOnlyWorkspaceRoot: options.readOnlyWorkspaceRoot } : {}),

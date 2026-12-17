@@ -33,6 +33,7 @@ export function runtimePluginDefinitions<M extends RuntimeMessage>(options: {
       specialists: options.workspace.specialists,
       toolPolicy: options.workspace.toolPolicy,
       listArtifacts: options.workspace.listArtifacts,
+      listSubagentArtifacts: options.workspace.listSubagentArtifacts,
       analysisPreflightEnabled: options.workspace.analysisPreflightEnabled,
       workflowProfiles: options.workspace.workflowProfiles,
       projectArtifactReadTool: options.workspace.projectArtifactReadTool,

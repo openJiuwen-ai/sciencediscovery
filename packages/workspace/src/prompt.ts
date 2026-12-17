@@ -491,6 +491,7 @@ export interface WorkspaceAgentOptions {
   declareArtifact?: WorkspaceToolOptions["declareArtifact"];
   getFileProvenance?: WorkspaceToolOptions["getFileProvenance"];
   listArtifacts?: WorkspaceToolOptions["listArtifacts"];
+  listSubagentArtifacts?: WorkspaceToolOptions["listSubagentArtifacts"];
   readArtifact?: WorkspaceToolOptions["readArtifact"];
   mcpTools?: WorkspaceToolOptions["mcpTools"];
   paperExtractPdf?: WorkspaceToolOptions["paperExtractPdf"];

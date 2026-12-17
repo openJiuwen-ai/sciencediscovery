@@ -1960,7 +1960,7 @@ async function executeAgentRun(
     sourcePathPrefix?: string,
     parentSubagentId?: string,
     citationChainEnabled = memoryGraphSink.enabled,
-  ): Pick<WorkspaceAgentOptions, "declareArtifact" | "getFileProvenance" | "listArtifacts" | "readArtifact" | "materializeArtifact"> => ({
+  ): Pick<WorkspaceAgentOptions, "declareArtifact" | "getFileProvenance" | "listArtifacts" | "listSubagentArtifacts" | "readArtifact" | "materializeArtifact"> => ({
     materializeArtifact: (input, signal) => materializeArtifact(store, { ...input, signal, sessionId, workspaceRoot, sourcePathPrefix, subagentId: parentSubagentId }),
     declareArtifact: async (input) => {
       const targetArtifact = input.artifactId ? store.getProjectArtifact(session.projectId, input.artifactId) : undefined;
@@ -2013,6 +2013,17 @@ async function executeAgentRun(
       );
     },
     listArtifacts: async () => store.listProjectArtifacts(session.projectId),
+    listSubagentArtifacts: async (subagentId) => {
+      const byArtifactId = new Map<string, { artifactId: string; name: string; version: number }>();
+      for (const { artifact, version } of store.listSessionArtifactOutputs(sessionId)) {
+        if (version.turnId !== subagentId) continue;
+        const existing = byArtifactId.get(artifact.id);
+        if (!existing || version.version > existing.version) {
+          byArtifactId.set(artifact.id, { artifactId: artifact.id, name: artifact.name, version: version.version });
+        }
+      }
+      return [...byArtifactId.values()];
+    },
     readArtifact: async (input) => {
       const artifact = input.artifactId
         ? store.getProjectArtifact(session.projectId, input.artifactId)
