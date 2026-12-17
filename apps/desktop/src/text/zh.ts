@@ -2556,7 +2556,7 @@ export const ZH = {
         saving: "保存中…",
         saved: "已保存，对后续研究生效。",
         failed: "保存失败。",
-        unavailable: "研究思路树服务尚未就绪：请先启动 Evolve 服务，再回到这里重试。",
+        unavailable: "研究思路树服务尚未就绪，请稍候片刻再试。",
       },
       specialists: {
         all: "全部专家", mine: "我的专家", official: "官方专家", external: "外部",
@@ -3355,7 +3355,7 @@ export const ZH = {
     exitFullscreen: "退出全屏",
     heading: "研究思路树",
     empty: "这个会话还没有研究思路树。",
-    unavailable: "研究思路树服务尚未就绪：请先启动 Evolve 服务，再回来查看。",
+    unavailable: "研究思路树服务尚未就绪，请稍候片刻再试。",
     objective: "研究目标",
     legacyCard: "旧版假设树",
     legacyHint: "这条会话的树来自旧版本，只提供查看，不能在桌面端继续推进。",
@@ -3421,7 +3421,7 @@ export const ZH = {
       starting: "正在启动…",
       cancel: "取消",
       failed: "启动失败。",
-      unavailable: "研究思路树服务尚未就绪：请先启动 Evolve 服务，再回来重试。",
+      unavailable: "研究思路树服务尚未就绪，请稍候片刻再试。",
     },
     detail: {
       title: "节点详情",

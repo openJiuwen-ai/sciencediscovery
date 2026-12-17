@@ -18,8 +18,9 @@
  * Reading is all this does: it lists the session's researches and, while any of them is
  * still live, re-lists on a slow timer so a reopened session catches up even when no
  * stream is attached. It never creates a research — starting one is the agent command's
- * job — and a 503 from the Evolve sidecar is reported as a prerequisite instead of an
- * empty list, so the card can say what to do.
+ * job — and a 503 while the Evolve sidecar is still starting is reported as temporarily
+ * unavailable instead of an empty list, then retried briefly and on the Evolve ready
+ * transition so a cold start recovers on its own.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -29,6 +30,10 @@ import { ApiRequestError } from "../api/client.js";
 import { listIdeaResearches } from "../api/idea-tree.js";
 
 const LIVE_POLL_MS = 5_000;
+/** A startup 503 while Evolve is still passing its health probe is transient: the
+ *  short bounded backoff covers a blip (or a panel opened just before ready), while
+ *  the ready transition on the status poll covers a slower cold start. */
+const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000] as const;
 
 function isLive(status: string | undefined): boolean {
   return status === "running" || status === "pausing";
@@ -56,43 +61,74 @@ export interface IdeaResearchListState {
   apply: (view: IdeaResearchView, fromSession?: string) => void;
 }
 
-export function useIdeaResearches(client: ApiClient, sessionId: string | undefined): IdeaResearchListState {
+export function useIdeaResearches(
+  client: ApiClient,
+  sessionId: string | undefined,
+  evolveReady = false,
+): IdeaResearchListState {
   const [views, setViews] = useState<IdeaResearchSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [error, setError] = useState<string>();
   const [loads, setLoads] = useState(0);
-  const [tick, setTick] = useState(0);
-  const loadRef = useRef<() => Promise<void>>(async () => undefined);
+  /** The live poll and a manual reload both ask the current session effect for a
+   *  read, so a reload never starts a second request beside one already on the
+   *  wire. */
+  const loadRef = useRef<() => void>(() => undefined);
+  /** The session's recovery trigger, used when `/api/evolve/status` turns ready. */
+  const recoverRef = useRef<() => void>(() => undefined);
+  const readySeen = useRef(evolveReady);
+  const unavailableRef = useRef(false);
   /** The session the state above belongs to. A list is only ever this session's:
    *  until its own read lands, the previous session's cards must not be on
    *  screen (and must not seed a command's baseline), and a read that answers for
    *  a session that is no longer current is dropped. */
   const loadedFor = useRef<string | undefined>(undefined);
 
-  const reload = useCallback(() => setTick((value) => value + 1), []);
+  const reload = useCallback(() => loadRef.current(), []);
 
   useEffect(() => {
     if (!sessionId) {
       loadedFor.current = undefined;
+      unavailableRef.current = false;
+      loadRef.current = () => undefined;
+      recoverRef.current = () => undefined;
       setViews([]);
       setLoads(0);
       setUnavailable(false);
       setError(undefined);
       setLoading(false);
-      return;
+      return undefined;
     }
     let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
+    let inFlight = false;
+    let queued = false;
+    const clearRetry = () => {
+      if (timer !== undefined) {
+        globalThis.clearTimeout(timer);
+        timer = undefined;
+      }
+    };
     if (loadedFor.current !== sessionId) {
       loadedFor.current = sessionId;
       // A new session starts from nothing: no views, no completed reads (which is
       // what puts the auto-open baseline on its safe path), no inherited notice.
+      unavailableRef.current = false;
       setViews([]);
       setLoads(0);
       setUnavailable(false);
       setError(undefined);
     }
-    const load = async () => {
+    const load = async (retry = false): Promise<void> => {
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      clearRetry();
+      if (!retry) attempt = 0;
       setLoading(true);
       // A read answers with the list as it was when the request left, and a control
       // can answer while it is in flight: the resume's `running` must not be put
@@ -110,20 +146,72 @@ export function useIdeaResearches(client: ApiClient, sessionId: string | undefin
         for (const [id, kept] of applied.current) if (kept.at <= startedAt) applied.current.delete(id);
         setViews(settled);
         setLoads((count) => count + 1);
+        unavailableRef.current = false;
         setUnavailable(false);
         setError(undefined);
+        attempt = 0;
+        clearRetry();
       } catch (reason: unknown) {
         if (!active) return;
-        if (reason instanceof ApiRequestError && reason.status === 503) setUnavailable(true);
-        else setError(reason instanceof Error ? reason.message : String(reason));
+        if (reason instanceof ApiRequestError && reason.status === 503) {
+          unavailableRef.current = true;
+          setUnavailable(true);
+          if (!queued && attempt < RETRY_DELAYS_MS.length) {
+            const delay = RETRY_DELAYS_MS[attempt]!;
+            attempt += 1;
+            clearRetry();
+            timer = globalThis.setTimeout(() => {
+              timer = undefined;
+              if (active) void load(true);
+            }, delay);
+          }
+        } else {
+          unavailableRef.current = false;
+          setUnavailable(false);
+          setError(reason instanceof Error ? reason.message : String(reason));
+          attempt = 0;
+          clearRetry();
+        }
       } finally {
         if (active) setLoading(false);
+        inFlight = false;
+        if (active && queued) {
+          queued = false;
+          attempt = 0;
+          clearRetry();
+          void load();
+        }
       }
     };
-    loadRef.current = load;
+    const request = () => {
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      void load();
+    };
+    loadRef.current = request;
+    const recover = () => {
+      if (unavailableRef.current || inFlight) request();
+    };
+    recoverRef.current = recover;
     void load();
-    return () => { active = false; };
-  }, [client, sessionId, tick]);
+    return () => {
+      active = false;
+      clearRetry();
+      if (loadRef.current === request) loadRef.current = () => undefined;
+      if (recoverRef.current === recover) recoverRef.current = () => undefined;
+    };
+  }, [client, sessionId]);
+
+  // The runtime status poll already watches a starting sidecar; when it reports
+  // ready, a list that was waiting on the 503 gate re-reads without another
+  // request loop of its own.
+  useEffect(() => {
+    const was = readySeen.current;
+    readySeen.current = evolveReady;
+    if (evolveReady && !was) recoverRef.current();
+  }, [evolveReady]);
 
   // A live research keeps the list fresh while no stream is attached; the timer is
   // cleared the moment nothing is live, so an idle session makes no requests.

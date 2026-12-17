@@ -28,8 +28,13 @@ async function flush(times = 10): Promise<void> {
   for (let tick = 0; tick < times; tick += 1) await Promise.resolve();
 }
 
-function Harness({ client, enabled, onState }: { client: ApiClient; enabled: boolean; onState: (state: ReturnType<typeof useLegacyIdeaTree>) => void }) {
-  const state = useLegacyIdeaTree(client, "s1", enabled);
+function Harness({ client, enabled, evolveReady = false, onState }: {
+  client: ApiClient;
+  enabled: boolean;
+  evolveReady?: boolean;
+  onState: (state: ReturnType<typeof useLegacyIdeaTree>) => void;
+}) {
+  const state = useLegacyIdeaTree(client, "s1", enabled, evolveReady);
   onState(state);
   return null;
 }
@@ -89,4 +94,78 @@ test("the legacy panel draws the tree with no lifecycle controls", async () => {
   const nodes = renderer.root.findAll((node) => node.type === "button" && String(node.props.className).includes("idea-tree-node-button"));
   assert.equal(nodes.length, 2, "only the tree's own node buttons");
   renderer.unmount();
+});
+
+test("a startup 503 on the legacy route retries and clears the notice", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const api = {
+    request: async () => {
+      reads += 1;
+      if (reads === 1) throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+      return { graph, hasIdeaTreeRun: true, treeIds: ["tree-legacy"] };
+    },
+  } as unknown as ApiClient;
+  let state!: ReturnType<typeof useLegacyIdeaTree>;
+  let renderer!: ReturnType<typeof create>;
+  try {
+    await act(async () => { renderer = create(React.createElement(Harness, { client: api, enabled: true, onState: (next) => { state = next; } })); });
+    await act(async () => { await flush(); });
+    assert.equal(state.error, t.unavailable);
+    assert.equal(reads, 1);
+
+    await act(async () => { context.mock.timers.tick(1_000); await flush(); });
+    assert.equal(reads, 2, "the legacy read retries without a manual action");
+    assert.equal(state.error, undefined, "the notice clears when the graph arrives");
+    assert.equal(state.graph?.nodes.length, 2);
+  } finally {
+    renderer?.unmount();
+    context.mock.timers.reset();
+  }
+});
+
+test("an Evolve ready transition re-reads a legacy graph that hit the startup 503", async () => {
+  let reads = 0;
+  const api = {
+    request: async () => {
+      reads += 1;
+      if (reads === 1) throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+      return { graph, hasIdeaTreeRun: true, treeIds: ["tree-legacy"] };
+    },
+  } as unknown as ApiClient;
+  let state!: ReturnType<typeof useLegacyIdeaTree>;
+  let renderer!: ReturnType<typeof create>;
+  await act(async () => { renderer = create(React.createElement(Harness, { client: api, enabled: true, evolveReady: false, onState: (next) => { state = next; } })); });
+  await act(async () => { await flush(); });
+  assert.equal(state.error, t.unavailable);
+  assert.equal(reads, 1);
+
+  await act(async () => { renderer.update(React.createElement(Harness, { client: api, enabled: true, evolveReady: true, onState: (next) => { state = next; } })); });
+  await act(async () => { await flush(); });
+  assert.equal(reads, 2);
+  assert.equal(state.error, undefined);
+  assert.equal(state.graph?.nodes.length, 2);
+  renderer.unmount();
+});
+
+test("a pending legacy retry is cancelled on unmount", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const api = {
+    request: async () => {
+      reads += 1;
+      throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+    },
+  } as unknown as ApiClient;
+  let renderer!: ReturnType<typeof create>;
+  try {
+    await act(async () => { renderer = create(React.createElement(Harness, { client: api, enabled: true, onState: () => undefined })); });
+    await act(async () => { await flush(); });
+    assert.equal(reads, 1);
+    await act(async () => { renderer.unmount(); });
+    await act(async () => { context.mock.timers.tick(60_000); await flush(); });
+    assert.equal(reads, 1, "an unmounted legacy hook does not keep retrying");
+  } finally {
+    context.mock.timers.reset();
+  }
 });

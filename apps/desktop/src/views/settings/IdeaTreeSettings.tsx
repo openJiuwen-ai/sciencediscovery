@@ -22,8 +22,8 @@
  * the live contract.
  *
  * Two behaviours this page owes the user rather than itself:
- * a 503 means the Evolve sidecar is not ready, which is an actionable prerequisite
- * (start it, then retry) and not an empty form; and a field the server did not return
+ * a 503 means the Evolve sidecar is still starting or temporarily unavailable, which
+ * is a neutral retry state and not an empty form; and a field the server did not return
  * is shown as absent instead of being invented as 0.
  */
 
@@ -102,8 +102,8 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
     try {
       return await getIdeaTreeSettings(client);
     } catch (reason: unknown) {
-      // A 503 is the sidecar, not this form: say what to do instead of rendering an
-      // empty page the user would read as "no settings to configure".
+      // A 503 is the sidecar starting, not this form: say so instead of rendering
+      // an empty page the user would read as "no settings to configure".
       if (reason instanceof ApiRequestError && reason.status === 503) throw new Error(t.unavailable);
       throw reason;
     }

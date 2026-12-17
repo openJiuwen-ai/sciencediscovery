@@ -2526,7 +2526,7 @@ export const EN: Text = {
         saving: "Saving…",
         saved: "Saved; it applies to later researches.",
         failed: "Saving failed.",
-        unavailable: "The Idea Tree service is not ready: start the Evolve service, then come back and retry.",
+        unavailable: "The Idea Tree service is not ready yet. Please wait a moment and try again.",
       },
       specialists: {
         all: "All specialists", mine: "My specialists", official: "Official specialists", external: "Custom",
@@ -3306,7 +3306,7 @@ export const EN: Text = {
     exitFullscreen: "Exit full screen",
     heading: "Idea Tree research",
     empty: "This session has no Idea Tree research yet.",
-    unavailable: "The Idea Tree service is not ready: start the Evolve service and come back.",
+    unavailable: "The Idea Tree service is not ready yet. Please wait a moment and try again.",
     objective: "Objective",
     legacyCard: "Legacy hypothesis tree",
     legacyHint: "This session's tree comes from an earlier version. It is readable here; the desktop cannot advance it.",
@@ -3373,7 +3373,7 @@ export const EN: Text = {
       starting: "Starting…",
       cancel: "Cancel",
       failed: "Starting failed.",
-      unavailable: "The Idea Tree service is not ready: start the Evolve service and retry.",
+      unavailable: "The Idea Tree service is not ready yet. Please wait a moment and try again.",
     },
     detail: {
       title: "Node detail",

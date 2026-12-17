@@ -57,12 +57,19 @@ function refusalMessage(reason: unknown): string {
  *  stops retrying by itself and leaves the error on screen with 重试. */
 const MAX_RECONNECTS = 4;
 
+/** A startup 503 is transient while the sidecar passes its health probe: retry
+ *  briefly, and let the Evolve ready transition retry a slower start. */
+const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000] as const;
+
 const LIVE = ["running", "pausing"];
 
-export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onResearchChanged }: {
+export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onResearchChanged, evolveReady = false }: {
   client: ApiClient;
   sessionId: string;
   researchId: string;
+  /** Whether `/api/evolve/status` has reported ready; its transition from not
+   *  ready re-reads a panel that was opened during the sidecar's startup. */
+  evolveReady?: boolean;
   onClose?: () => void;
   /** Reported with the view whenever the panel learns a newer one from its own
    *  writes or reads, together with the session it was opened in. The card at the
@@ -187,32 +194,123 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
    *  truth for the session it was asked in, and that session, not the panel, is
    *  what decides whether it still applies. */
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  const unavailableRef = useRef(false);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const retryAttempt = useRef(0);
+  const activeLoad = useRef<Promise<string | undefined> | undefined>(undefined);
+  const queuedLoad = useRef<{ keepError?: string; resetRetry: boolean } | undefined>(undefined);
+  const queuedWaiters = useRef<Array<(status: string | undefined) => void>>([]);
+  const loadRef = useRef<(keepError?: string, resetRetry?: boolean) => Promise<string | undefined>>(async () => undefined);
+  const readySeen = useRef(evolveReady);
+
+  const changeUnavailable = useCallback((value: boolean) => {
+    unavailableRef.current = value;
+    setUnavailable(value);
+  }, []);
+
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimer.current !== undefined) {
+      globalThis.clearTimeout(retryTimer.current);
+      retryTimer.current = undefined;
+    }
+  }, []);
+
+  const scheduleRetry = useCallback(() => {
+    if (!mounted.current || retryTimer.current !== undefined) return;
+    if (retryAttempt.current >= RETRY_DELAYS_MS.length) return;
+    const delay = RETRY_DELAYS_MS[retryAttempt.current]!;
+    retryAttempt.current += 1;
+    retryTimer.current = globalThis.setTimeout(() => {
+      retryTimer.current = undefined;
+      if (mounted.current) void loadRef.current();
+    }, delay);
+  }, []);
 
   /** `keepError` is a control refusal that outlives the reload: the read refreshes the
    *  tree, but its own success or failure must not erase why the control was refused. */
-  const load = useCallback(async (keepError?: string) => {
+  const performLoad = useCallback(async (keepError: string | undefined, resetRetry: boolean) => {
+    clearRetryTimer();
+    if (resetRetry) retryAttempt.current = 0;
     try {
       const next = await getIdeaResearch(client, sessionId, researchId);
       changed.current?.(next, sessionId);
-      if (!mounted.current) return;
+      if (!mounted.current) return undefined;
+      const recovering = unavailableRef.current;
       setView(next);
-      // A later read that works is what makes the prerequisite notice go away:
+      // A later read that works is what makes the unavailable notice go away:
       // the service came back, and the panel should not keep saying it is down.
-      setUnavailable(false);
+      changeUnavailable(false);
       setError(keepError);
+      retryAttempt.current = 0;
+      clearRetryTimer();
+      // A stream 503 left the view on a live status while the stream stopped:
+      // recovering the read must restart the subscription as well.
+      if (recovering && LIVE.includes(next.research.status)) setResubscribe((count) => count + 1);
       return next.research.status;
     } catch (reason: unknown) {
+      if (!mounted.current) return undefined;
       if (isUnavailable(reason)) {
-        setUnavailable(true);
+        changeUnavailable(true);
         if (keepError !== undefined) setError(keepError);
+        scheduleRetry();
       } else {
+        changeUnavailable(false);
+        clearRetryTimer();
+        retryAttempt.current = 0;
         setError(keepError ?? refusalMessage(reason));
       }
+      return undefined;
     }
-  }, [client, researchId, sessionId]);
+  }, [client, changeUnavailable, clearRetryTimer, researchId, scheduleRetry, sessionId]);
 
-  useEffect(() => { void load(); }, [load]);
+  /** Single-flight read: an automatic trigger that arrives while a read is on
+   *  the wire queues one fresh read after it instead of starting a duplicate. */
+  const load = useCallback((keepError?: string, resetRetry = false): Promise<string | undefined> => {
+    const request = { ...(keepError !== undefined ? { keepError } : {}), resetRetry };
+    if (activeLoad.current !== undefined) {
+      queuedLoad.current = request;
+      return new Promise((resolve) => { queuedWaiters.current.push(resolve); });
+    }
+    const run = (async () => {
+      let current: { keepError?: string; resetRetry: boolean } | undefined = request;
+      let result: string | undefined;
+      while (current !== undefined && mounted.current) {
+        queuedLoad.current = undefined;
+        result = await performLoad(current.keepError, current.resetRetry);
+        current = queuedLoad.current;
+      }
+      queuedLoad.current = undefined;
+      activeLoad.current = undefined;
+      const waiters = queuedWaiters.current;
+      queuedWaiters.current = [];
+      for (const resolve of waiters) resolve(result);
+      return result;
+    })();
+    activeLoad.current = run;
+    return run;
+  }, [performLoad]);
+  loadRef.current = load;
+
+  useEffect(() => {
+    retryAttempt.current = 0;
+    void load(undefined, true);
+    return () => { clearRetryTimer(); };
+  }, [clearRetryTimer, load]);
+
+  useEffect(() => () => {
+    mounted.current = false;
+    clearRetryTimer();
+  }, [clearRetryTimer]);
+
+  // The status poll already watches a starting sidecar; its ready transition
+  // re-reads a panel that was waiting on the startup 503 without a click.
+  useEffect(() => {
+    const was = readySeen.current;
+    readySeen.current = evolveReady;
+    if (evolveReady && !was && (unavailableRef.current || activeLoad.current !== undefined)) {
+      void load(undefined, true);
+    }
+  }, [evolveReady, load]);
 
   // Follow the research only while the engine says it is live. A dropped stream
   // refetches and reconnects with a backoff: the subscription merges deltas into a
@@ -236,7 +334,8 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       } catch (reason: unknown) {
         if (controller.signal.aborted) return;
         if (isUnavailable(reason)) {
-          setUnavailable(true);
+          changeUnavailable(true);
+          scheduleRetry();
           return;
         }
         setError(refusalMessage(reason));
@@ -254,7 +353,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       controller.abort();
       if (timer !== undefined) globalThis.clearTimeout(timer);
     };
-  }, [client, researchId, sessionId, status, load, resubscribe]);
+  }, [changeUnavailable, client, researchId, scheduleRetry, sessionId, status, load, resubscribe]);
 
   const control = async (operation: "pause" | "continue" | "end") => {
     setBusy(true);
@@ -270,11 +369,13 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       changed.current?.(next, sessionId);
       if (!mounted.current) return;
       setView(next);
-      setUnavailable(false);
+      retryAttempt.current = 0;
+      clearRetryTimer();
+      changeUnavailable(false);
     } catch (reason: unknown) {
       if (isUnavailable(reason)) {
-        setUnavailable(true);
-        await load();
+        changeUnavailable(true);
+        await load(undefined, true);
       } else {
         const message = refusalMessage(reason);
         setError(message);
@@ -293,7 +394,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       <div className="idea-panel">
         <p className="idea-panel-unavailable" role="alert">{t.unavailable}</p>
         <div className="idea-panel-actions">
-          <button className="secondary-button" onClick={() => void load()} type="button">{t.retry}</button>
+          <button className="secondary-button" onClick={() => void load(undefined, true)} type="button">{t.retry}</button>
         </div>
       </div>
     );
@@ -397,7 +498,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
           <span>{error}</span>
           <button
             className="secondary-button"
-            onClick={() => { setError(undefined); setResubscribe((count) => count + 1); void load(); }}
+            onClick={() => { setError(undefined); setResubscribe((count) => count + 1); void load(undefined, true); }}
             type="button"
           >{t.retry}</button>
         </div>

@@ -148,7 +148,7 @@ test.describe("Round2 advanced settings through Desktop and product API", { tag:
       if (route.request().method() === "PUT") writes.push(route.request().postDataJSON()); return route.continue();
     });
     try {
-      const dialog = await openSettings("Idea Tree"); await expect(dialog.getByText(/start the Evolve service/)).toBeVisible(); unavailable = false;
+      const dialog = await openSettings("Idea Tree"); await expect(dialog.getByText(/not ready yet/)).toBeVisible(); unavailable = false;
       await dialog.getByRole("button", { name: "Retry", exact: true }).click();
       const depth = dialog.getByRole("spinbutton", { name: "Maximum depth", exact: true }), nodes = dialog.getByRole("spinbutton", { name: "Maximum nodes", exact: true }), tokens = dialog.getByRole("spinbutton", { name: "Token limit", exact: true });
       const save = dialog.getByRole("button", { name: "Save", exact: true });
