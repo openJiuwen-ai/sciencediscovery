@@ -223,6 +223,8 @@ export class SemanticCaseIndex {
 export class SemanticRecall implements CaseRecallAugmenter {
   readonly #backend: EmbeddingBackend;
   readonly #index: SemanticCaseIndex;
+  /** The last failure, cleared by any success, so the status surface can explain. */
+  #unavailable?: string;
 
   constructor(backend: EmbeddingBackend, index: SemanticCaseIndex) {
     this.#backend = backend;
@@ -233,11 +235,24 @@ export class SemanticRecall implements CaseRecallAugmenter {
     return this.#backend.model;
   }
 
+  /** Why the channel cannot answer, if it cannot; undefined when it can. */
+  available(): string | undefined {
+    return this.#unavailable;
+  }
+
   /** Embed and store a case's searchable text. */
   async remember(scopeId: string, entries: readonly { caseId: string; text: string }[]): Promise<void> {
     if (!entries.length) return;
-    const vectors = await this.#backend.embed(entries.map((entry) => entry.text));
-    await this.#index.put(scopeId, entries.map((entry, index) => ({ ...entry, vector: vectors[index]! })));
+    try {
+      const vectors = await this.#backend.embed(entries.map((entry) => entry.text));
+      await this.#index.put(scopeId, entries.map((entry, index) => ({ ...entry, vector: vectors[index]! })));
+      this.#unavailable = undefined;
+    } catch (error) {
+      // Recorded rather than only thrown: the caller logs it and moves on, and the
+      // status surface needs the reason long after this call returned.
+      this.#unavailable = error instanceof Error ? error.message : String(error);
+      throw error;
+    }
   }
 
   async forget(scopeId: string, caseIds?: readonly string[]): Promise<void> {
@@ -245,8 +260,15 @@ export class SemanticRecall implements CaseRecallAugmenter {
   }
 
   async search(query: { scopeId: string; text: string; limit: number }): Promise<Array<{ caseId: string; score: number }>> {
-    const [vector] = await this.#backend.embed([query.text]);
-    if (!vector) return [];
-    return await this.#index.search(query.scopeId, vector, query.limit);
+    try {
+      const [vector] = await this.#backend.embed([query.text]);
+      if (!vector) return [];
+      const found = await this.#index.search(query.scopeId, vector, query.limit);
+      this.#unavailable = undefined;
+      return found;
+    } catch (error) {
+      this.#unavailable = error instanceof Error ? error.message : String(error);
+      throw error;
+    }
   }
 }

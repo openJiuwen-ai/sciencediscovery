@@ -72,6 +72,38 @@ export type CaseIndexStats = {
   unavailable?: string;
 };
 
+/** One retrieval backend's availability, for the status surface (T16). */
+export type RecallBackendStatus = {
+  /** `keyword` is always available; the others may not be. */
+  name: "keyword" | "index" | "semantic";
+  enabled: boolean;
+  /** Why this backend is not contributing, when it is not. */
+  unavailable?: string;
+  /** The model behind a semantic backend, so a reader knows what is compared. */
+  model?: string;
+};
+
+/**
+ * Every backend recall may consult, and whether it is actually contributing.
+ *
+ * Reported together because the answer to "why did this search miss" is usually
+ * "one of the three was not running", and a reader can only act on that if all
+ * three are named rather than just the one that failed last.
+ */
+export async function recallBackends(index: CaseIndexService | undefined,
+  semantic?: { model: string; available(): string | undefined }): Promise<RecallBackendStatus[]> {
+  const statuses: RecallBackendStatus[] = [{ name: "keyword", enabled: true }];
+  const indexStats = await index?.stats();
+  statuses.push({ name: "index", enabled: Boolean(index?.enabled),
+    ...(indexStats?.unavailable ? { unavailable: indexStats.unavailable } : {}) });
+  // A semantic channel that is configured but failing is reported with its reason:
+  // "not configured" and "configured but unreachable" lead to different actions.
+  const semanticProblem = semantic?.available();
+  statuses.push({ name: "semantic", enabled: Boolean(semantic),
+    ...(semanticProblem ? { unavailable: semanticProblem } : {}),
+    ...(semantic ? { model: semantic.model } : {}) });
+  return statuses;
+}
 /** One scope's status, as the status surface reports it. */
 export type CaseIndexScopeStatus = {
   scopeId: string;

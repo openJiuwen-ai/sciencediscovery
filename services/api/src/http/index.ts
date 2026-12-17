@@ -20,6 +20,7 @@ import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
 import { indexResearchCaseForVersion, recallCases, researchScopeId, saveResearchCase, verifyResearchCase } from "../research-cases.js";
+import { recallBackends } from "../research-case-index.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { handleExecutionReadiness } from "./execution-readiness.js";
@@ -4571,7 +4572,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           sendJson(response, 200, await caseIndex.retry(scopeId));
         } else {
           if (request.method !== "GET") return sendError(response, 405, "Method not allowed");
-          sendJson(response, 200, await caseIndex.scopeStatus(scopeId));
+          // The scope's own progress plus every backend that could have answered
+          // it: "why did this miss" is usually one of the three not running.
+          sendJson(response, 200, { ...await caseIndex.scopeStatus(scopeId),
+            backends: await recallBackends(caseIndex, semanticRecall) });
         }
         return;
       }

@@ -155,6 +155,26 @@ export function CaseIndexStatus({ client, sessionId, disabled = false }: Props) 
         </ul>
       ) : null}
       {outcome ? <p className="case-index-outcome">{outcome}</p> : null}
+      {status.backends?.length ? (
+        <ul className="case-index-backends">
+          {status.backends.map((backend) => (
+            <li key={backend.name} className={backend.unavailable ? "is-down" : backend.enabled ? "is-on" : "is-off"}>
+              <span className="case-index-backend-name">
+                {backend.name === "keyword" ? TEXT.researchCase.backendKeyword
+                  : backend.name === "index" ? TEXT.researchCase.backendIndex
+                    : TEXT.researchCase.backendSemantic}
+              </span>
+              <span className="case-index-backend-state">
+                {backend.unavailable ? TEXT.researchCase.backendDown(backend.unavailable)
+                  : backend.enabled ? TEXT.researchCase.backendOn : TEXT.researchCase.backendOff}
+              </span>
+              {backend.model ? (
+                <span className="case-index-backend-model">{TEXT.researchCase.backendModel(backend.model)}</span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {work > 0 || status.unavailable ? (
         <button className="case-index-retry" disabled={retrying} onClick={() => void onRetry()} type="button">
           {retrying ? TEXT.researchCase.indexRetrying : TEXT.researchCase.indexRetry}

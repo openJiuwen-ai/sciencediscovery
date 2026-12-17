@@ -147,8 +147,32 @@ describe("the case index status line", () => {
     }
   });
 
-  it("keeps the last reading when a re-read fails instead of blanking the panel", async () => {
+  it("names every retrieval channel, so a miss can be explained", async () => {
     setLanguage("zh-CN");
+    const stub = new StubClient().reply(status({ ready: 1 }, { backends: [
+      { name: "keyword", enabled: true },
+      { name: "index", enabled: true },
+      { name: "semantic", enabled: true, unavailable: "connection refused", model: "bge-small-en-v1.5" },
+    ] }));
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<CaseIndexStatus client={stub.asClient()} sessionId="s-1" />);
+    });
+    try {
+      await flush();
+      const html = JSON.stringify(view.toJSON());
+      assert.ok(html.includes(TEXT.researchCase.backendKeyword));
+      assert.ok(html.includes(TEXT.researchCase.backendIndex));
+      assert.ok(html.includes(TEXT.researchCase.backendSemantic));
+      // A configured-but-broken channel says so, and names the model it expected.
+      assert.ok(html.includes(TEXT.researchCase.backendDown("connection refused")));
+      assert.ok(html.includes(TEXT.researchCase.backendModel("bge-small-en-v1.5")));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("keeps the last reading when a re-read fails instead of blanking the panel", async () => {    setLanguage("zh-CN");
     const stub = new StubClient().reply(status({ ready: 7 })).fail(new Error("offline"));
     let view!: ReactTestRenderer;
     await act(async () => {

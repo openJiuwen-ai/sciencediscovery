@@ -83,6 +83,44 @@
   color: var(--text-secondary);
 }
 
+/* Which channels actually answered. Muted for a disabled channel, plain for a
+   working one, and only a broken one gets the degraded treatment — an operator
+   reads this to find out why a search missed, not to admire a green list. */
+.case-index-backends {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  color: var(--muted);
+  font-size: 11px;
+  list-style: none;
+}
+
+.case-index-backends li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.case-index-backend-name {
+  min-width: 5em;
+}
+
+.case-index-backends li.is-off .case-index-backend-state {
+  color: var(--muted-light);
+}
+
+.case-index-backends li.is-down .case-index-backend-state {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.case-index-backend-model {
+  color: var(--muted-light);
+  font-family: var(--font-mono);
+}
+
 .case-index-retry {
   align-self: flex-start;
   padding: 4px 10px;

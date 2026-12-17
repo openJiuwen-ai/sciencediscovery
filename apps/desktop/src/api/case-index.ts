@@ -26,6 +26,16 @@ export interface CaseIndexScopeStatus {
   counts: Record<CaseIndexState, number>;
   entries: CaseIndexEntry[];
   unavailable?: string;
+  /** Every retrieval backend and whether it contributed (T16). */
+  backends?: RecallBackendStatus[];
+}
+
+/** One backend recall may consult; `keyword` is always available. */
+export interface RecallBackendStatus {
+  name: "keyword" | "index" | "semantic";
+  enabled: boolean;
+  unavailable?: string;
+  model?: string;
 }
 
 export interface CaseIndexRetryResult {

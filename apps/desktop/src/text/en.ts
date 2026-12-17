@@ -171,6 +171,14 @@ export const EN: Text = {
       : `Retry finished: ${ready} ready.`,
     indexDegraded: "This recall answered from keywords; the case index did not take part.",
     indexEntryFailed: (reason: string) => `Reason: ${reason}`,
+    backendsTitle: "Retrieval channels",
+    backendKeyword: "Keywords",
+    backendIndex: "Case index",
+    backendSemantic: "Semantic search",
+    backendOn: "Available",
+    backendOff: "Not enabled",
+    backendDown: (reason: string) => `Unavailable: ${reason}`,
+    backendModel: (model: string) => `Model: ${model}`,
   },
   /** Export history: the study packages this machine has saved, reachable again
    *  after the export dialog closed or the app restarted (#1154). */

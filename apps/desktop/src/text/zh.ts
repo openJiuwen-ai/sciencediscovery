@@ -167,6 +167,14 @@ export const ZH = {
       : `重试完成：${ready} 条已就绪。`,
     indexDegraded: "本次召回按关键词完成，案例索引未参与。",
     indexEntryFailed: (reason: string) => `失败原因：${reason}`,
+    backendsTitle: "检索通道",
+    backendKeyword: "关键词",
+    backendIndex: "案例索引",
+    backendSemantic: "语义检索",
+    backendOn: "可用",
+    backendOff: "未启用",
+    backendDown: (reason: string) => `不可用：${reason}`,
+    backendModel: (model: string) => `模型：${model}`,
   },
   /** 导出记录: the study packages this machine has saved, reachable again after
    *  the export dialog closed or the app restarted (#1154). */
