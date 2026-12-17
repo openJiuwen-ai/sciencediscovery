@@ -1113,6 +1113,8 @@ test("a completed research status strip does not repeat 已完成 three times wh
   const completed = await mountTree(branch(), { status: "completed", phase: "complete", round: 3, tokens: 957655, usageKnown: true });
   try {
     const strip = completed.root.findAll((item) => String(item.props.className ?? "").includes("idea-panel-status-strip"))[0]!;
+    assert.equal(strip.props["data-research-status"], "completed", "exposes stable status data attribute");
+    assert.equal(strip.findAll((item) => String(item.props.className ?? "").includes("sr-only")).length, 0, "does not rely on hidden sr-only status text");
     const pills = strip.findAll((item) => String(item.props.className ?? "").includes("idea-progress-pill"));
     assert.equal(pills.some((pill) => renderedText(pill).includes(t.status.completed)), false, "no redundant status/phase 已完成 pills");
     assert.ok(renderedText(strip).includes(t.panelStatus.completed), "keeps the single heading 研究已完成");
@@ -1124,11 +1126,54 @@ test("a completed research status strip does not repeat 已完成 three times wh
   const running = await mountTree(branch(), { status: "running", phase: "design", round: 1 });
   try {
     const strip = running.root.findAll((item) => String(item.props.className ?? "").includes("idea-panel-status-strip"))[0]!;
+    assert.equal(strip.props["data-research-status"], "running");
     const pills = strip.findAll((item) => String(item.props.className ?? "").includes("idea-progress-pill"));
     assert.equal(pills.some((pill) => renderedText(pill).includes(t.role.design)), true, "active phase pill stays visible while running");
     assert.equal(pills.some((pill) => String(pill.props.className ?? "").includes("is-status")), false, "no separate status pill duplicates the heading");
   } finally {
     running.unmount();
+  }
+});
+
+test("an interrupted research whose currentNodeId is a done candidate with a failed propagate activity keeps it completed", async () => {
+  const nodes = [
+    treeNode({ childrenIds: ["c-done"], hypothesis: "根方向", id: "d1", kind: "direction", status: "done" }),
+    treeNode({ depth: 1, hypothesis: "已完成高分候选", id: "c-done", kind: "candidate", parentId: "d1", status: "done", score: 8.75 }),
+  ];
+  const panel = await mountTree(nodes, {
+    status: "interrupted",
+    currentNodeId: "c-done",
+    reason: "propagate: model timed out",
+    activities: [
+      {
+        role: "propagate",
+        nodeId: "c-done",
+        round: 1,
+        status: "failed",
+        startedAt: "2026-12-17T08:00:00Z",
+        finishedAt: "2026-12-17T08:00:05Z",
+        error: "propagate failed",
+      },
+    ],
+  });
+  try {
+    const card = nodeButton(panel, "已完成高分候选");
+    assert.doesNotMatch(String(card.props.className), /is-failed-card/u, "done candidate is not mislabeled as failed");
+    assert.match(String(card.props.className), /is-recommended/u, "done high-score candidate keeps its recommended badge");
+    assert.equal(renderedText(card).includes(t.detail.retryTag), false, "done candidate does not show retry tag");
+
+    await act(async () => { card.props.onClick(); });
+    assert.equal(
+      panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-drawer-error-banner")).length,
+      0,
+      "done candidate drawer shows no false failure banner",
+    );
+    assert.ok(
+      renderedText(detailSections(panel)[0]!).includes(t.detail.status.done),
+      "drawer status stays completed",
+    );
+  } finally {
+    panel.unmount();
   }
 });
 

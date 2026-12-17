@@ -135,13 +135,13 @@ const locales = [
     id: "zh-CN",
     fullscreen: "全屏",
     exitFullscreen: "退出全屏",
-    paused: "已暂停",
+    paused: "研究已暂停",
   },
   {
     id: "en",
     fullscreen: "Full screen",
     exitFullscreen: "Exit full screen",
-    paused: "Paused",
+    paused: "Research paused",
   },
 ] as const;
 

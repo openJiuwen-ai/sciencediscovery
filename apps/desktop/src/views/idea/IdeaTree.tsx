@@ -123,6 +123,7 @@ export function resolveIdeaNodeFailure(
 ): IdeaNodeFailureInfo {
   if (node.kind === "direction") return { failed: false };
   const explicitFailed = node.status === "failed" || node.status === "needs_retry";
+  if (node.status === "done") return { failed: false };
   const activities = research?.activities ?? [];
   let latestFailedActivity: { error: string | null } | undefined;
   let latestNodeStatus: string | undefined;
@@ -133,8 +134,7 @@ export function resolveIdeaNodeFailure(
   }
   const interruptedHere = research?.status === "interrupted"
     && (node.status === "running" || research.currentNodeId === node.id);
-  const failedFromActivity = node.status !== "done"
-    && latestNodeStatus === "failed"
+  const failedFromActivity = latestNodeStatus === "failed"
     && (research?.status === "interrupted" || research?.status === "paused" || research?.status === "ended");
   const failed = explicitFailed || interruptedHere || failedFromActivity;
   if (!failed) return { failed: false };
@@ -852,12 +852,39 @@ function DrawerStageSection({
 export function formatStructuredProse(raw: string): string {
   const normalized = raw.replace(/\r\n/g, "\n").trim();
   if (!normalized) return "";
-  // Already multi-paragraph Markdown: normalize inline 【section】 headers onto
-  // their own paragraphs so they separate clearly without altering content.
+  // Already multi-paragraph Markdown: only separate line-leading `【section】`
+  // headers outside fenced code blocks so inline citations/annotations such as
+  // `第二段【注意】继续说明` and code fences are never rewritten mid-sentence.
   if (normalized.includes("\n")) {
-    return normalized
-      .replace(/([^\n])\n(【[^】\n]{1,40}】)/gu, "$1\n\n$2")
-      .replace(/(【[^】\n]{1,40}】)([^\n\s])/gu, "$1\n\n$2");
+    const lines = normalized.split("\n");
+    const out: string[] = [];
+    let fenceMarker: string | undefined;
+    for (const line of lines) {
+      const fence = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (fence) {
+        const marker = fence[1]![0]!;
+        if (fenceMarker === undefined) fenceMarker = marker;
+        else if (fenceMarker === marker) fenceMarker = undefined;
+        out.push(line);
+        continue;
+      }
+      if (fenceMarker !== undefined) {
+        out.push(line);
+        continue;
+      }
+      const leadHeader = /^[ \t]*(【[^】\n]{1,40}】)([^\n\s].*)?$/u.exec(line);
+      if (leadHeader) {
+        if (out.length > 0 && out[out.length - 1] !== "") out.push("");
+        out.push(leadHeader[1]!);
+        if (leadHeader[2]) {
+          out.push("");
+          out.push(leadHeader[2]);
+        }
+        continue;
+      }
+      out.push(line);
+    }
+    return out.join("\n");
   }
   // Single-block prose: insert paragraph breaks before numbered clauses
   // `(1)`/`（1）` and before labeled field prefixes (`推断机理：`, `可证伪验证标准：`, etc.).

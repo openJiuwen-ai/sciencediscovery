@@ -447,7 +447,20 @@ test("formatStructuredProse splits dense structured clauses and separates bracke
   const multiline = "### 综述\r\n【第一阶段】构建亲水表层\r\n【第二阶段】开展长周期通量测试";
   const formattedMulti = formatStructuredProse(multiline);
   assert.match(formattedMulti, /^### 综述\n\n【第一阶段】\n\n构建亲水表层\n\n【第二阶段】\n\n开展长周期通量测试$/u,
-    "existing Markdown stays intact while inline 【section】 markers break cleanly onto their own paragraphs");
+    "existing Markdown stays intact while line-leading 【section】 markers break cleanly onto their own paragraphs");
+
+  const inlineAndFence = [
+    "第一段。",
+    "第二段【注意】继续说明，并保留【已验证】与【1】引用。",
+    "```text",
+    "【代码块内】不应被拆分",
+    "```",
+  ].join("\n");
+  assert.equal(
+    formatStructuredProse(inlineAndFence),
+    inlineAndFence,
+    "inline 【...】 annotations/citations and fenced code blocks are never split",
+  );
 });
 
 test("drawerHeadingText shortens long hypotheses while IdeaNodeDetail keeps the full text in title", async () => {
