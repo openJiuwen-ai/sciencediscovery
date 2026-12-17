@@ -171,6 +171,7 @@ import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 import { SessionStore, SessionStoreHttpError } from "../store.js";
 import { researchCaseTools } from "../research-cases.js";
 import type { CaseIndexService } from "../research-case-index.js";
+import type { CaseRecallAugmenter } from "../research-cases.js";
 import type { TurnObservations } from "../turn-observations.js";
 /**
  * The process's case index, registered once by the composition root.
@@ -182,10 +183,13 @@ import type { TurnObservations } from "../turn-observations.js";
  */
 let registeredCaseIndex: CaseIndexService | undefined;
 let registeredObservations: TurnObservations | undefined;
+let registeredAugmenter: CaseRecallAugmenter | undefined;
 
-export function registerCaseIndex(index: CaseIndexService, observations?: TurnObservations): void {
+export function registerCaseIndex(index: CaseIndexService, observations?: TurnObservations,
+  augmenter?: CaseRecallAugmenter): void {
   registeredCaseIndex = index;
   registeredObservations = observations;
+  registeredAugmenter = augmenter;
 }
 
 function currentCaseIndex(): CaseIndexService | undefined {
@@ -194,6 +198,10 @@ function currentCaseIndex(): CaseIndexService | undefined {
 
 function currentObservations(): TurnObservations | undefined {
   return registeredObservations;
+}
+
+function currentAugmenter(): CaseRecallAugmenter | undefined {
+  return registeredAugmenter;
 }
 import { RunnerClient } from "@sciencediscovery/executor";
 import { classifyRunFailure, runFailureMessage } from "../run-failure.js";
@@ -2604,7 +2612,8 @@ async function executeAgentRun(
   // Register lazy configuration callbacks only after every captured tool dependency
   // is initialized. MCP construction above may synchronously emit readiness.
   const leadExtraTools = [
-    ...researchCaseTools(store, provenanceRecorder.cas, sessionId, runId, emit, currentCaseIndex(), currentObservations()),
+    ...researchCaseTools(store, provenanceRecorder.cas, sessionId, runId, emit, currentCaseIndex(), currentObservations(),
+      currentAugmenter()),
     ...ideaTreeTools,
     ...authorityTools,
     ...createConfigurationAgentTools({ store, sessionId, runId,

@@ -4547,7 +4547,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             query: params.get("query") ?? "",
             ...(params.has("conditions") ? { conditions: params.get("conditions") } : {}),
             ...(params.has("limit") ? { limit: Number(params.get("limit")) } : {}),
-          }, caseIndex));
+          }, caseIndex, dependencies.caseRecallAugmenter));
         }
         return;
       }

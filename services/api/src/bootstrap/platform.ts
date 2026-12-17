@@ -50,6 +50,7 @@ import { EvolveOrchestrator } from "../evolution/orchestrator.js";
 import { EvolveAvailability } from "../evolution/availability.js";
 import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-case-index.js";
 import { TurnObservations } from "../turn-observations.js";
+import type { CaseRecallAugmenter } from "../research-cases.js";
 import { EvolveSidecarClient } from "../evolution/sidecar.js";
 import { EvolutionStore } from "../evolution/store.js";
 import { probeEvolveSandbox } from "../evolution/sandbox.js";
@@ -97,6 +98,8 @@ export interface ApiServerDependencies {
   caseIndex?: CaseIndexService;
   /** Test seam: replace the turn-observation store. */
   turnObservations?: TurnObservations;
+  /** Optional semantic recall channel (T07). Absent leaves recall on text alone. */
+  caseRecallAugmenter?: CaseRecallAugmenter;
 }
 
 async function initializeComponent<T>(component: string, operation: () => Promise<T>): Promise<T> {
@@ -184,7 +187,7 @@ export function createPlatformServices(
   store.deletions.subscribe((scopes) => Promise.all(scopes.map((scope) => turnObservations.retire(scope))).then(() => undefined));
   // The run path reads both from a process-wide registry rather than through
   // eleven positional arguments; this is the single place that fills it.
-  registerCaseIndex(caseIndex, turnObservations);
+  registerCaseIndex(caseIndex, turnObservations, dependencies.caseRecallAugmenter);
   const skillCatalog = new SkillCatalog(config.dataDir, repositoryRoot);
   const runnerClient = new RunnerClient(config.runnerUrl, config.runnerToken, () => store.resolveProxy());
   // Execution router: registry + capability probing (reuses the runner's
