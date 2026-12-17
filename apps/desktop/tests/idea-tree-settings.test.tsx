@@ -7,6 +7,8 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import { ApiRequestError, type ApiClient } from "../src/api/client.js";
+import { EN } from "../src/text/en.js";
+import { ZH } from "../src/text/zh.js";
 import { ListSelect } from "../src/views/settings/ListSelect.js";
 import { IdeaTreeSettings } from "../src/views/settings/IdeaTreeSettings.js";
 
@@ -489,4 +491,19 @@ test("the bare list keeps the English labels inside its 200px box", () => {
   const block = bodies.join("\n");
   assert.match(block, /grid-template-columns:\s*minmax\(0,\s*1fr\)/u, "the bare box's column can shrink");
   assert.match(block, /min-width:\s*0/u, "and the value inside it can shrink with it");
+});
+
+test("the unavailable copy does not ask the user to start the shell-managed Evolve sidecar", () => {
+  const copies = [
+    EN.ideaTree.unavailable,
+    EN.ideaTree.create.unavailable,
+    EN.settings.system.ideaTree.unavailable,
+    ZH.ideaTree.unavailable,
+    ZH.ideaTree.create.unavailable,
+    ZH.settings.system.ideaTree.unavailable,
+  ];
+  for (const copy of copies) {
+    assert.doesNotMatch(copy, /start the Evolve|Evolve service|启动 Evolve|Evolve 服务/iu);
+    assert.match(copy, /not ready yet|尚未就绪/u);
+  }
 });

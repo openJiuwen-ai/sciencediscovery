@@ -982,3 +982,128 @@ test("the same toggle holds while the panel is full screen (#2429)", async () =>
     panel.unmount();
   }
 });
+
+test("a startup 503 retries automatically and clears the panel notice", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const api = {
+    request: async () => {
+      reads += 1;
+      if (reads === 1) throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+      return view("paused", "提升膜通量");
+    },
+    fetchStream: async () => new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }),
+  } as unknown as ApiClient;
+  let panel!: ReactTestRenderer;
+  try {
+    await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+    await act(async () => { await flush(); });
+    assert.match(JSON.stringify(panel.toJSON()), /尚未就绪/);
+    assert.equal(reads, 1);
+
+    await act(async () => { t.mock.timers.tick(1_000); await flush(); });
+    assert.equal(reads, 2, "the panel re-read on its own");
+    const text = JSON.stringify(panel.toJSON());
+    assert.equal(text.includes("尚未就绪"), false, "the notice clears once the read answers");
+    assert.match(text, /提升膜通量/);
+  } finally {
+    panel?.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("an Evolve ready transition re-reads a panel that hit the startup 503", async () => {
+  let reads = 0;
+  const api = {
+    request: async () => {
+      reads += 1;
+      if (reads === 1) throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+      return view("paused", "提升膜通量");
+    },
+    fetchStream: async () => new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }),
+  } as unknown as ApiClient;
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, evolveReady: false, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+  assert.match(JSON.stringify(panel.toJSON()), /尚未就绪/);
+  assert.equal(reads, 1);
+
+  await act(async () => { panel.update(React.createElement(IdeaResearchPanel, { client: api, evolveReady: true, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+  assert.equal(reads, 2);
+  const text = JSON.stringify(panel.toJSON());
+  assert.equal(text.includes("尚未就绪"), false);
+  assert.match(text, /提升膜通量/);
+  panel.unmount();
+});
+
+test("a 503 on the live stream retries, re-reads and reconnects", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  let streams = 0;
+  const stopped = {
+    ...view("completed"),
+    research: { ...view("running").research, status: "completed", usageKnown: true, tokens: 900 },
+    // The first frame of a stream is the whole tree; later frames are deltas.
+    graph: { ...view("completed").graph, full: true, removed: [] },
+  };
+  const api = {
+    request: async () => {
+      reads += 1;
+      return view("running");
+    },
+    fetchStream: async () => {
+      streams += 1;
+      if (streams === 1) throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+      return new Response(`data: ${JSON.stringify(stopped)}\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+    },
+  } as unknown as ApiClient;
+  let panel!: ReactTestRenderer;
+  try {
+    await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+    await act(async () => { await flush(); });
+    assert.match(JSON.stringify(panel.toJSON()), /尚未就绪/);
+    assert.equal(reads, 1);
+    assert.equal(streams, 1);
+
+    await act(async () => { t.mock.timers.tick(1_000); await flush(30); });
+    assert.equal(reads, 2, "the panel re-read the research before reconnecting");
+    assert.equal(streams, 2, "the stream was resubscribed after recovery");
+    const text = JSON.stringify(panel.toJSON());
+    assert.equal(text.includes("尚未就绪"), false);
+    assert.match(text, /已完成/, "the reconnected stream's frame replaced the unavailable notice");
+  } finally {
+    panel?.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("a ready transition while the panel read is in flight queues one follow-up read", async () => {
+  let reads = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const api = {
+    request: async () => {
+      reads += 1;
+      if (reads === 1) {
+        await held;
+        throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+      }
+      return view("paused", "提升膜通量");
+    },
+    fetchStream: async () => new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }),
+  } as unknown as ApiClient;
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, evolveReady: false, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+  assert.equal(reads, 1);
+
+  await act(async () => { panel.update(React.createElement(IdeaResearchPanel, { client: api, evolveReady: true, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+  assert.equal(reads, 1, "no second read overlaps the in-flight one");
+
+  await act(async () => { release(); await flush(); });
+  assert.equal(reads, 2, "the follow-up read runs after the first settles");
+  assert.equal(JSON.stringify(panel.toJSON()).includes("尚未就绪"), false);
+  panel.unmount();
+});

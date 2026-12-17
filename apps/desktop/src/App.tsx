@@ -395,12 +395,16 @@ export function App({ initialToken }: Props) {
    *  than inside the panel: the searches must stay reachable while the panel is
    *  closed. */
   const evolve = useEvolve(client, state.sessionId);
+  /** The sidecar's readiness is the existing startup signal: when it turns
+   *  ready, an Idea Tree surface that hit the startup 503 re-reads instead of
+   *  leaving its notice latched. */
+  const evolveReady = evolve.status.state === "ready";
   /** The session's Idea Tree researches. Read at this level for the same reason
    *  as the searches: a card stays reachable while the task panel is closed. */
-  const idea = useIdeaResearches(client, state.sessionId);
+  const idea = useIdeaResearches(client, state.sessionId, evolveReady);
   /** Sessions written before the research API still carry a legacy tree; it is
    *  only asked for when the session has no research to describe it. */
-  const legacy = useLegacyIdeaTree(client, state.sessionId, idea.views.length === 0 && !idea.unavailable);
+  const legacy = useLegacyIdeaTree(client, state.sessionId, idea.views.length === 0 && !idea.unavailable, evolveReady);
   /** Which research the task panel shows, by id. */
   const [ideaResearchId, setIdeaResearchId] = useState<string>();
   /** True from the moment `/idea-tree <task>` is sent until the research it
@@ -2417,6 +2421,7 @@ export function App({ initialToken }: Props) {
             : ideaResearch !== undefined
               ? <IdeaResearchPanel
                 client={client}
+                evolveReady={evolveReady}
                 key={ideaResearch.research.id}
                 onClose={() => setIdeaResearchId(undefined)}
                 onResearchChanged={idea.apply}

@@ -38,8 +38,13 @@ async function flush(times = 10): Promise<void> {
   for (let tick = 0; tick < times; tick += 1) await Promise.resolve();
 }
 
-function Harness({ client, sessionId = "s1", onState }: { client: ApiClient; sessionId?: string; onState: (state: State) => void }) {
-  const state = useIdeaResearches(client, sessionId);
+function Harness({ client, sessionId = "s1", evolveReady = false, onState }: {
+  client: ApiClient;
+  sessionId?: string;
+  evolveReady?: boolean;
+  onState: (state: State) => void;
+}) {
+  const state = useIdeaResearches(client, sessionId, evolveReady);
   onState(state);
   return null;
 }
@@ -213,4 +218,161 @@ test("switching sessions keeps nothing when the new read fails", async () => {
   assert.deepEqual(latest.views, [], "a failed read is not the previous session's list");
   assert.equal(latest.error, "list failed");
   panel.unmount();
+});
+
+test("a startup 503 retries automatically and clears the notice once the list answers", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const api = {
+    request: async () => {
+      reads += 1;
+      if (reads === 1) throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+      return { items: [view("completed")] };
+    },
+  } as unknown as ApiClient & { readonly reads: number };
+  let latest!: State;
+  let panel!: ReactTestRenderer;
+  try {
+    await act(async () => { panel = create(React.createElement(Harness, { client: api, onState: (state) => { latest = state; } })); });
+    await act(async () => { await flush(); });
+    assert.equal(latest.unavailable, true, "the startup 503 is reported while it is in progress");
+    assert.equal(reads, 1);
+
+    await act(async () => { t.mock.timers.tick(1_000); await flush(); });
+    assert.equal(reads, 2, "the bounded retry re-read the list without a manual action");
+    assert.equal(latest.unavailable, false, "the notice clears once the retry answers");
+    assert.equal(latest.views.length, 1);
+  } finally {
+    panel?.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("a persistent 503 retries a bounded number of times and then stops", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const api = {
+    request: async () => {
+      reads += 1;
+      throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+    },
+  } as unknown as ApiClient;
+  let latest!: State;
+  let panel!: ReactTestRenderer;
+  try {
+    await act(async () => { panel = create(React.createElement(Harness, { client: api, onState: (state) => { latest = state; } })); });
+    await act(async () => { await flush(); });
+    assert.equal(reads, 1);
+    for (const delay of [1_000, 2_000, 4_000, 8_000]) {
+      await act(async () => { t.mock.timers.tick(delay); await flush(); });
+    }
+    assert.equal(reads, 5, "one initial read plus four bounded retries");
+    await act(async () => { t.mock.timers.tick(60_000); await flush(); });
+    assert.equal(reads, 5, "a stopped sidecar is not polled forever");
+    assert.equal(latest.unavailable, true);
+  } finally {
+    panel?.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("an Evolve ready transition re-reads a list that hit the startup 503", async () => {
+  let reads = 0;
+  const api = {
+    request: async () => {
+      reads += 1;
+      if (reads === 1) throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+      return { items: [view("completed")] };
+    },
+  } as unknown as ApiClient;
+  let latest!: State;
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(Harness, { client: api, evolveReady: false, onState: (state) => { latest = state; } })); });
+  await act(async () => { await flush(); });
+  assert.equal(latest.unavailable, true);
+  assert.equal(reads, 1);
+
+  await act(async () => { panel.update(React.createElement(Harness, { client: api, evolveReady: true, onState: (state) => { latest = state; } })); });
+  await act(async () => { await flush(); });
+  assert.equal(reads, 2, "the ready transition re-reads immediately");
+  assert.equal(latest.unavailable, false);
+  assert.equal(latest.views.length, 1);
+  panel.unmount();
+});
+
+test("an Evolve ready transition while a read is in flight queues one follow-up read", async () => {
+  let reads = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const api = {
+    request: async () => {
+      reads += 1;
+      if (reads === 1) {
+        await held;
+        throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+      }
+      return { items: [view("completed")] };
+    },
+  } as unknown as ApiClient;
+  let latest!: State;
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(Harness, { client: api, evolveReady: false, onState: (state) => { latest = state; } })); });
+  await act(async () => { await flush(); });
+  assert.equal(reads, 1);
+
+  await act(async () => { panel.update(React.createElement(Harness, { client: api, evolveReady: true, onState: (state) => { latest = state; } })); });
+  await act(async () => { await flush(); });
+  assert.equal(reads, 1, "the ready transition does not start a second request beside the one on the wire");
+
+  await act(async () => { release(); await flush(); });
+  assert.equal(reads, 2, "the follow-up read runs once the in-flight request settles");
+  assert.equal(latest.unavailable, false);
+  assert.equal(latest.views.length, 1);
+  panel.unmount();
+});
+
+test("a pending startup retry is cancelled on unmount", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const api = {
+    request: async () => {
+      reads += 1;
+      throw new ApiRequestError("Evolve is not initialized or unavailable", 503);
+    },
+  } as unknown as ApiClient;
+  let panel!: ReactTestRenderer;
+  try {
+    await act(async () => { panel = create(React.createElement(Harness, { client: api, onState: () => undefined })); });
+    await act(async () => { await flush(); });
+    assert.equal(reads, 1);
+    await act(async () => { panel.unmount(); });
+    await act(async () => { t.mock.timers.tick(60_000); await flush(); });
+    assert.equal(reads, 1, "an unmounted list does not keep retrying");
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+test("a non-503 failure is an error, not unavailable, and is not retried", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const api = {
+    request: async () => {
+      reads += 1;
+      throw new ApiRequestError("gateway exploded", 500);
+    },
+  } as unknown as ApiClient;
+  let latest!: State;
+  let panel!: ReactTestRenderer;
+  try {
+    await act(async () => { panel = create(React.createElement(Harness, { client: api, onState: (state) => { latest = state; } })); });
+    await act(async () => { await flush(); });
+    assert.equal(latest.unavailable, false);
+    assert.equal(latest.error, "gateway exploded");
+    await act(async () => { t.mock.timers.tick(60_000); await flush(); });
+    assert.equal(reads, 1, "only the startup 503 gets the retry budget");
+  } finally {
+    panel?.unmount();
+    t.mock.timers.reset();
+  }
 });
