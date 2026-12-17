@@ -454,7 +454,9 @@ export class CaseIndexService {
       const waiting = status.entries.filter((entry) =>
         entry.state === "pending" || entry.state === "failed" || entry.state === "building");
       let failures = 0;
-      this.#attempted.set(scopeId, waiting.length);
+      // Accumulated across the passes a retry runs, so the count describes what was
+      // looked at rather than only the last pass's — which may have had nothing left.
+      this.#attempted.set(scopeId, (this.#attempted.get(scopeId) ?? 0) + waiting.length);
       for (const entry of waiting) {
         try {
           await this.backend.mark(scopeId, entry.caseId, "building");
@@ -498,6 +500,8 @@ export class CaseIndexService {
   async retry(scopeId: string): Promise<CaseIndexRetryResult> {
     const empty: CaseIndexRetryResult = { scopeId, attempted: 0, ready: 0, failed: 0 };
     if (!this.enabled) return { ...empty, unavailable: this.unavailable };
+    // Each retry reports its own work, not the sum of every retry so far.
+    this.#attempted.delete(scopeId);
     // Join whatever is running, then run a pass of our own: a save that arrived
     // mid-build is in the queue but may not be in the list the running pass read.
     await this.#build(scopeId);
