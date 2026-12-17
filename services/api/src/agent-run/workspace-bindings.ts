@@ -26,7 +26,7 @@ import type {
 } from "@sciencediscovery/schema";
 import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
 import { RunnerUnavailableError } from "@sciencediscovery/workspace";
-import { epochSandboxNetworkAccess, redactPermissionCommand } from "@sciencediscovery/schema";
+import { epochDirectoryMounts, epochSandboxNetworkAccess, redactPermissionCommand } from "@sciencediscovery/schema";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
@@ -38,12 +38,13 @@ import type { SessionStore } from "../store.js";
 import { resolveEnvironmentInstallRequest } from "../environment-sources.js";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
 import { createSandboxNetworkConsent } from "./sandbox-network-consent.js";
+import { createDirectoryConsent } from "./directory-consent.js";
 import { syncScientificEnvironmentCatalog } from "../scientific-environment-catalog.js";
 import { readPreparedSkillBundle, readPreparedSkillManifest } from "../skill-sandbox.js";
 
 type ExecutionBindings = Pick<
   WorkspaceAgentOptions,
-  "sandboxNetwork" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "runnerReadiness"
+  "sandboxNetwork" | "directoryAccess" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "runnerReadiness"
 >;
 
 /**
@@ -474,13 +475,16 @@ export function createWorkspaceExecutionBindings(
     }
     return { environmentId: selected };
   };
+  const directoryConsent = createDirectoryConsent({ ...options,
+    assertRunner: (runnerId) => { resolveExecutionTarget(runnerId); },
+  });
   const prepareShell = async (
       code: string,
       kernelMode: KernelMode,
       signal?: AbortSignal,
       toolCallId?: string,
       machine?: string,
-      environment?: { environmentId?: string; cwd?: string; networkAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions,
+      environment?: { environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions,
     ) => {
       options.store.assertSessionWritable(options.sessionId);
       let target = resolveExecutionTarget(machine);
@@ -515,12 +519,24 @@ export function createWorkspaceExecutionBindings(
         shellApprovalSource = authorization?.source;
       }
       target = await prepareExecutionTarget(machine, signal, toolCallId, "Run shell: " + code, true);
+      // One authorization kind per call keeps the epoch derivation single-source:
+      // both tokens are one-use, so burning one then rejecting the other would
+      // strand a spent approval behind a failed call.
+      if (environment?.networkAuthorizationId !== undefined && environment?.directoryAuthorizationId !== undefined) {
+        throw new Error("Pass at most one authorization kind per run_shell call");
+      }
       // Resolve the pinned environment before spending a one-use network
       // ticket: a stale pin must fail without destroying the approval the
       // user just gave.
       const selection = sessionEnvironment(target.runnerId);
       const environmentId = selection ? selection.environmentId : environment?.environmentId;
-      const permissionEpoch = await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal);
+      // D1: consume the directory ticket after the shell approval so a
+      // blocked/denied shell card never burns a one-use mount authorization.
+      // The mounts ride the epoch, not the request: the derived epoch is the
+      // standing snapshot the Runner validates and binds.
+      const permissionEpoch = environment?.directoryAuthorizationId !== undefined
+        ? await directoryConsent.consume(environment.directoryAuthorizationId, target.runnerId, signal)
+        : await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal);
       return { prepared: {
         agentId: options.agentId,
         code,
@@ -632,6 +648,7 @@ export function createWorkspaceExecutionBindings(
   };
   const common: ExecutionBindings = {
     sandboxNetwork: { request: networkConsent.request },
+    directoryAccess: { request: directoryConsent.request },
     directExecution: {
       request: async (input, signal, toolCallId) => {
         const blocked = input.operationId === undefined ? undefined : blockedOperations.get(input.operationId);
@@ -910,6 +927,7 @@ export function createWorkspaceExecutionBindings(
             readOnlyWorkspaceRoot: prepared.readOnlyWorkspaceRoot ?? null, skillPackagesRoot: prepared.skillPackagesRoot ?? null,
             npuDevices: prepared.npuDevices ?? [], networkAccess: epochSandboxNetworkAccess(prepared.permissionEpoch),
             mounts: prepared.permissionEpoch.mounts, explicitHandoff: prepared.explicitHandoff ?? false,
+            directoryMounts: epochDirectoryMounts(prepared.permissionEpoch),
             maxOutputBytes: prepared.maxOutputBytes ?? null, maxWorkspaceBytes: prepared.maxWorkspaceBytes ?? null,
           })).digest("hex") } : undefined));
       },

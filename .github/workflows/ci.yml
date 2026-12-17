@@ -326,6 +326,44 @@ jobs:
           bwrap --ro-bind / / --dev /dev true
           bwrap --version
 
+      # The D1 host-directory mount tests need one writable directory whose
+      # realpath passes every guard they assert against: outside the denied
+      # roots (/etc, /var, ...), outside the sandbox-reserved subtrees
+      # (/tmp, /workspace, ...) and outside the service account's home (the
+      # checkout lives under $HOME on hosted runners). /srv/sd-test-mounts
+      # satisfies all three and is the documented convention a developer
+      # machine provisions too (CONTRIBUTING and the suite's own fallback
+      # probe it first); GitHub-hosted runners create it through passwordless
+      # sudo and pre-provisioned containers are root, so both skip that.
+      # Self-hosted PR and merge-queue runners grant no sudo (see
+      # .ci/README.md) and keep /srv root-owned, so there the writable local
+      # cache volume (/ci-cache) is used instead; the root chosen here is
+      # exported as SD_TEST_MOUNT_ROOT for the Run UT step. A hosted runner
+      # keeps both its checkout and its tmpdir inside guard trees, so without
+      # this root the positive cases could only pass by accident.
+      - name: Provision the host-mount test root
+        run: |
+          root=""
+          if mkdir -p /srv/sd-test-mounts 2>/dev/null && [ -w /srv/sd-test-mounts ]; then
+            root=/srv/sd-test-mounts
+          elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            sudo mkdir -p /srv/sd-test-mounts
+            sudo chown "$(id -un):$(id -gn)" /srv/sd-test-mounts
+            if [ -w /srv/sd-test-mounts ]; then root=/srv/sd-test-mounts; fi
+          fi
+          if [ -z "$root" ]; then
+            cache="${SD_CI_CACHE_DIR:-/ci-cache}/sd-test-mounts"
+            if mkdir -p "$cache" 2>/dev/null && [ -w "$cache" ]; then root="$cache"; fi
+          fi
+          if [ -z "$root" ]; then
+            echo "No writable host-mount test root: /srv/sd-test-mounts is not writable, passwordless sudo is unavailable, and ${SD_CI_CACHE_DIR:-/ci-cache}/sd-test-mounts is not writable either." >&2
+            exit 1
+          fi
+          probe="$(mktemp "$root/.writable.XXXXXX")" || { echo "Host-mount test root $root is not writable." >&2; exit 1; }
+          rm -f "$probe"
+          echo "Host-mount test root: $root"
+          echo "SD_TEST_MOUNT_ROOT=$root" >> "$GITHUB_ENV"
+
       # UT tests that declare `swarm:required` run their agent turns on
       # JiuwenSwarm: the shared runner starts it through
       # scripts/with-jiuwenswarm.sh, which installs the pinned release when

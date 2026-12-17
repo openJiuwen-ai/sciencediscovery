@@ -41,7 +41,7 @@ import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
-import { effectivePermissionWaitMs, isEvidenceSessionReadOnly, isProvisionalSessionTitle, PermissionWaitExpiredError, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { effectivePermissionWaitMs, isEvidenceSessionReadOnly, isProvisionalSessionTitle, neverAutoApproves, PermissionWaitExpiredError, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import type { ExternalPermissionWait } from "@sciencediscovery/schema";
 import { specialistToolAllowlist } from "../specialist-runtime/config.js";
 import { pluginEnabled } from "@sciencediscovery/plugin-sdk";
@@ -2016,9 +2016,11 @@ async function executeAgentRun(
     readAuthorization: (authorizationId) => store.getPermissionAuthorization(authorizationId),
     // Record decisions JiuwenSwarm already made without a local wait limit.
     // The ScienceDiscovery web broker still owns per-query and per-host approval in product-tool mode.
+    // The never-auto-approve actions stay with our own card flow even then: a backend answering for the user is
+    // exactly the blanket approval the directory grant must not accept.
     requestPermission: routeSpecialistPermissions(
       (action, resource, summary, context) => approvalsByJiuwenSwarm && action !== "direct_code" && action !== "sandbox_network"
-        && context?.description?.kind !== "web"
+        && context?.description?.kind !== "web" && !neverAutoApproves(action)
         ? store.authorizeByJiuwenSwarm(sessionId, action, resource, context)
         : store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
       (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
