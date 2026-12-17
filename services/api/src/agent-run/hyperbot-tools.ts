@@ -83,7 +83,13 @@ export class NativeSkillReads {
 
   continuation(): string | undefined {
     if (!this.pages.size && !this.roots.size) return undefined;
-    const requests = [...this.pages].map(([result_id, page]) => ({ name: page.name, result_id, offset: page.offset }));
+    // A first page still awaiting its read_skill reply has no result_id to
+    // continue with. Left out, the list reads as "nothing pending" while other
+    // work is being refused.
+    const requests = [
+      ...[...this.roots].map(([, name]) => ({ name, waiting_for: "read_skill" })),
+      ...[...this.pages].map(([result_id, page]) => ({ name: page.name, result_id, offset: page.offset })),
+    ];
     return `Skill instructions are incomplete. Wait for any pending read_skill reply, then continue with native read_tool_result until next_offset is null before other work. Do not reload the first page. Pending reads: ${JSON.stringify(requests)}`;
   }
 }
