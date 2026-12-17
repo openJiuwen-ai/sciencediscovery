@@ -69,10 +69,11 @@ test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", 
    * Purpose: The switch on a Skill's card in 侧栏 › 技能 is the one authority for whether the Agent can load that Skill, on either agent backend.
    * Steps:
    *   1. Create a Skill whose instructions carry a private marker and open its card; make sure the switch is on, whichever state a new package starts in.
-   *   2. Turn the switch off. The card shows it off, the backend reports it off, and both still do after the page is reloaded.
-   *   3. Ask the Agent to use the Skill. Its attempt to load the Skill fails and the marker never reaches the model.
-   *   4. Turn the switch back on. The card and the backend both report it on.
-   *   5. Ask again. This time the Agent loads the Skill, the model receives its instructions, and the answer carries the marker.
+   *   2. Ask the Agent to use the Skill while it is on. The Agent loads it and the answer carries the marker, which proves the Skill can be loaded at all.
+   *   3. Turn the switch off. The card shows it off, the backend reports it off, and both still do after the page is reloaded.
+   *   4. Ask again. This time the Agent's attempt to load the Skill fails and the marker never reaches the model.
+   *   5. Turn the switch back on. The card and the backend both report it on.
+   *   6. Ask once more. The Agent loads the Skill again and the answer carries the marker.
    * Environment: Isolated local stack and data directory at E2E_BASE_URL with whichever agent backend it was started with; desktop Vite entry on 4178; pinned Chromium at 1440x900 in Chinese.
    * Type: mocked
    * LLM: Local deterministic OpenAI-compatible stub that loads the Skill on request and records the tool results the model receives; no provider API is called.
@@ -102,11 +103,15 @@ test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", 
     // The card draws no switch for any other backend, so there is nothing here for the journey to exercise.
     expect(["hyperbot", "jiuwenswarm"], `agent backend ${backend} has no Skills switches`).toContain(backend);
     // Filled in once the backend knows the Skill: the two backends load it through different tools.
+    // The Skill is asked for once while it is on before the switch is turned
+    // off. Without that first load, a refusal while it is off would also read
+    // as success on a backend that cannot load this Skill at all.
     const whileOff: ScriptedToolStep = { allowUnavailable: true, arguments: {}, tool: "" };
     const whileOn: ScriptedToolStep = { arguments: {}, tool: "" };
     const stub = await scriptedModel([
-      [whileOff, { text: `SWITCH OFF: the Skill ${name} could not be loaded, so its instructions were not followed.` }],
       [whileOn, { text: `SWITCH ON: ${marker}` }],
+      [whileOff, { text: `SWITCH OFF: the Skill ${name} could not be loaded, so its instructions were not followed.` }],
+      [whileOn, { text: `SWITCH ON AGAIN: ${marker}` }],
     ], undefined, { captureContext: true });
     let fixture: JourneyFixture | undefined;
     journey.scenario({
@@ -150,6 +155,22 @@ test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", 
         await closeDesktopSettings(page, settings);
       });
 
+      /** Ask for the Skill and check that the Agent loaded it: the model was given its instructions and answered with the marker. */
+      const loadWhileOn = async (answer: string) => {
+        const load = await ask(`Load the Skill ${name} and follow its instructions.`);
+        const outcome = `run ${load.run.status}${load.run.error ? ` (${load.run.error})` : ""}`;
+        journey.note(`Result of the load while on: ${load.result.slice(0, 300)}`);
+        expect(load.calls.filter((call) => call.tool === whileOn.tool), `the model loaded the Skill once (${outcome})`).toHaveLength(1);
+        expect(load.last?.step, `the model was asked for its answer after loading (${outcome})`).toBe(1);
+        expect(load.result).toContain(instructions);
+        await expect(page.locator(".message.assistant").filter({ hasText: answer }).last()).toBeVisible();
+      };
+
+      await journey.step("Ask for the Skill while it is on", "The Agent loads the Skill and the answer carries the marker. This is what the switch turns off.", async () => {
+        await openDesktopSession(page, { ...fixture!, modelOwned: true });
+        await loadWhileOn(`SWITCH ON: ${marker}`);
+      });
+
       await journey.step("Turn the switch off", "The card shows the Skill off, the backend reports it off, and a reload reads the same state back.", async () => {
         let settings = await openDesktopCapability(page, "技能");
         const toggle = toggleOf(settings);
@@ -185,15 +206,9 @@ test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", 
         await closeDesktopSettings(page, settings);
       });
 
-      await journey.step("Ask for the Skill again", "The Agent loads the Skill: the model receives its instructions, and the answer carries the marker they name.", async () => {
+      await journey.step("Ask for the Skill once more", "The Agent loads the Skill again: the model receives its instructions, and the answer carries the marker they name.", async () => {
         await openDesktopSession(page, { ...fixture!, modelOwned: true });
-        const load = await ask(`Load the Skill ${name} and follow its instructions.`);
-        const outcome = `run ${load.run.status}${load.run.error ? ` (${load.run.error})` : ""}`;
-        journey.note(`Result of the load while on: ${load.result.slice(0, 300)}`);
-        expect(load.calls.filter((call) => call.tool === whileOn.tool), `the model loaded the Skill once (${outcome})`).toHaveLength(1);
-        expect(load.last?.step, `the model was asked for its answer after loading (${outcome})`).toBe(1);
-        expect(load.result).toContain(instructions);
-        await expect(page.locator(".message.assistant").filter({ hasText: marker }).last()).toBeVisible();
+        await loadWhileOn(`SWITCH ON AGAIN: ${marker}`);
       });
     } finally {
       if (fixture) await cleanupJourney(page, fixture);
