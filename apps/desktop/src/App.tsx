@@ -107,6 +107,7 @@ import { MemoryCardDialog } from "./views/MemoryCardDialog.js";
 import { OfflineScreen } from "./views/OfflineScreen.js";
 import { Rail } from "./views/Rail.js";
 import { SessionBar } from "./views/SessionBar.js";
+import { CaseIndexStatus } from "./views/CaseIndexStatus.js";
 import { IdeaResearchCards } from "./views/idea/IdeaResearchCard.js";
 import { IdeaResearchPanel } from "./views/idea/IdeaResearchPanel.js";
 import { LegacyIdeaCard, LegacyIdeaTreePanel, useLegacyIdeaTree } from "./views/idea/LegacyIdeaTree.js";
@@ -1744,6 +1745,13 @@ export function App({ initialToken }: Props) {
               </CheckpointRefusedProvider>
               {sessionReadOnly(state.detail) === "archived" ? (
             <p className="session-archived-banner" role="status">{TEXT.errors.archivedBanner}</p>
+          ) : null}
+          {/* The case index's state belongs beside the conversation it describes:
+              it is where a reader looks after a search missed, and where a retry
+              is useful. Keyed by Session so switching clears the previous one. */}
+          {state.sessionId ? (
+            <CaseIndexStatus key={state.sessionId} client={client} sessionId={state.sessionId}
+              refreshToken={state.detail?.messages?.length ?? 0} />
           ) : null}
           {isEvidenceSessionReadOnly(state.detail) ? null : (
             <Composer {...composerProps} key={landingKey(state)} />

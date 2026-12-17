@@ -45,6 +45,12 @@ interface Props {
   sessionId: string;
   /** The index is switched off for this deployment; there is nothing to build. */
   disabled?: boolean;
+  /**
+   * A value that changes when something the index describes has changed — a save,
+   * a restore. Polling stops once a scope is idle, so without this a case saved
+   * after that would never appear in the panel.
+   */
+  refreshToken?: string | number;
 }
 
 /**
@@ -66,7 +72,7 @@ export function caseIndexSummary(status: CaseIndexScopeStatus, disabled: boolean
   return text.indexIdle;
 }
 
-export function CaseIndexStatus({ client, sessionId, disabled = false }: Props) {
+export function CaseIndexStatus({ client, sessionId, disabled = false, refreshToken }: Props) {
   const [status, setStatus] = useState<CaseIndexScopeStatus | undefined>();
   const [retrying, setRetrying] = useState(false);
   const [outcome, setOutcome] = useState<string | undefined>();
@@ -106,7 +112,7 @@ export function CaseIndexStatus({ client, sessionId, disabled = false }: Props) 
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [client, sessionId, disabled, read]);
+  }, [client, sessionId, disabled, read, refreshToken]);
 
   if (disabled) return null;
   if (!status) return null;
