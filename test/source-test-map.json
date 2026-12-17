@@ -2722,6 +2722,28 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/idea/glyphs.tsx",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/idea-tree-view.test.tsx",
+          "layer": "ut",
+          "complexity": "C1"
+        },
+        {
+          "source": "apps/desktop/tests/idea-tree-card.test.tsx",
+          "layer": "ut",
+          "complexity": "C1"
+        },
+        {
+          "source": "apps/desktop/tests/idea-tree-override.test.tsx",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/idea/IdeaTree.tsx",
       "risk": "P1",
       "owner": "desktop",

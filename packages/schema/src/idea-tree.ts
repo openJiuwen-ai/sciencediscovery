@@ -289,6 +289,7 @@ export interface IdeaResearchSettings {
   pruneMinAssessments: number;
   pruneScoreGap: number;
   maxTokens?: number | null;
+  scoreDirection?: "maximize" | "minimize";
 }
 export interface IdeaResearchActivity {
   role: string;
@@ -306,6 +307,8 @@ export interface IdeaResearchTemplate {
 }
 export interface IdeaResearchState {
   activities?: IdeaResearchActivity[];
+  createdAt?: string;
+  updatedAt?: string;
   id: string;
   status: "running" | "pausing" | "paused" | "interrupted" | "completed" | "ended" | "budget_exhausted";
   /**

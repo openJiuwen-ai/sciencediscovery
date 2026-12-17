@@ -112,7 +112,7 @@ test("only the field that was changed is written, so the rest keep inheriting", 
       .find((node) => node.props["aria-label"] === "最大深度");
     assert.ok(depth, "the depth field is drawn");
     await act(async () => { depth!.props.onChange?.({ target: { value: "3" } }); });
-    await act(async () => { click(view, "确认"); });
+    await act(async () => { click(view, "确定"); });
     await flush();
 
     assert.equal(calls.filter((call) => call.method === "PUT").length, 0, "no global write");
@@ -127,29 +127,26 @@ test("only the field that was changed is written, so the rest keep inheriting", 
   }
 });
 
-test("the card offers exactly 确认, 取消 and 覆盖全局设置", async () => {
+test("the card offers exactly 取消, 覆盖全局设置 and 确定", async () => {
   const { client } = stubClient();
   const { markup, view } = await mount(client, "s1");
   try {
-    // The card's own three actions, read from the footer's buttons rather than
-    // from every button in the dialog: the three scope triggers are buttons too,
-    // and their labels are elements — `String(children)` prints `[object Object]`
-    // and would silently drop a future button that renders an element (#1651
-    // review). `childrenText` walks the children instead.
     const actions = view.root
       .findAll((node) => node.type === "button" && /evolve-create-(submit|cancel)/u.test(String(node.props.className ?? "")))
       .map((node) => childrenText(node.props.children));
-    assert.deepEqual(actions, ["确认", "取消", "覆盖全局设置"], "the card still offers exactly its own three actions");
-    // The three scope fields draw the app's own list, so they add one trigger
-    // each and leave no native select in the card.
+    assert.deepEqual(actions, ["取消", "覆盖全局设置", "确定"], "the card offers its three actions in handoff order");
+    // Template uses ListSelect, score direction uses two radio cards, intensity uses a 3-stop range slider.
     const selects = view.root.findAllByType(ListSelect);
-    assert.equal(selects.length, 3, "three app-drawn selects");
-    assert.equal(selects.every((node) => node.props.caption === false), true, "the row already shows the label");
+    assert.equal(selects.length, 1, "template uses app-drawn select");
+    assert.equal(selects.every((node) => node.props.caption === false), true);
     assert.equal(view.root.findAllByType("select").length, 0, "no native select remains");
+    const radios = view.root.findAll((node) => node.type === "button" && node.props.role === "radio");
+    assert.equal(radios.length, 2, "score direction has two radio cards");
+    const sliders = view.root.findAll((node) => node.type === "input" && node.props.type === "range");
+    assert.equal(sliders.length, 1, "exploration intensity has a range slider");
     assert.doesNotMatch(markup(), /跟随全局设置/);
-    // The top hint says what each of the two writes means for the defaults.
-    assert.match(markup(), /单次修改只用于当前会话，不影响全局默认/);
-    assert.match(markup(), /只有点「覆盖全局设置」才会改全局默认/);
+    assert.match(markup(), /本次修改仅对后续发起的研究生效，不影响全局设置/);
+    assert.match(markup(), /覆盖全局设置/);
   } finally {
     await act(async () => { view.unmount(); });
   }
@@ -199,7 +196,7 @@ test("with no conversation the session write is refused and said so", async () =
     // the card would start. Cancel and the global write stay pressable.
     assert.equal((markup().match(/"disabled":true/g) ?? []).length, 1,
       "exactly the Session-scoped action is refused");
-    assert.match(markup(), /只用于本次会话|确认/);
+    assert.match(markup(), /只用于本次会话|确定/);
     assert.match(markup(), /覆盖全局设置/);
   } finally {
     await act(async () => { view.unmount(); });
@@ -246,7 +243,7 @@ test("confirming writes the change and then lets the command out", async () => {
       .findAllByType("input")
       .find((node) => node.props["aria-label"] === "最大深度");
     await act(async () => { depth!.props.onChange?.({ target: { value: "3" } }); });
-    await act(async () => { click(view as never, "确认"); });
+    await act(async () => { click(view as never, "确定"); });
     await flush();
     // The parameters go to the Session first, then the command is allowed out.
     const patch = calls.find((call) => call.method === "PATCH");
@@ -274,7 +271,7 @@ test("confirming with nothing changed still lets the command out", async () => {
   });
   await flush();
   try {
-    await act(async () => { click(view as never, "确认"); });
+    await act(async () => { click(view as never, "确定"); });
     await flush();
     // No field differs, so there is nothing to store — but the command that is
     // waiting on this card must still leave, or confirming would swallow it.
@@ -315,7 +312,7 @@ test("putting every field back to the deployment value releases the pin", async 
       .findAllByType("input")
       .find((node) => node.props["aria-label"] === "最大深度");
     await act(async () => { depth!.props.onChange?.({ target: { value: "5" } }); });
-    await act(async () => { click(view, "确认"); });
+    await act(async () => { click(view, "确定"); });
     await flush();
     const patch = calls.find((call) => call.method === "PATCH");
     assert.ok(patch, "the undo has to be written, or the pin stays");
@@ -337,7 +334,7 @@ test("a global write rebases the diff, so nothing is pinned at the value it inhe
     await act(async () => { click(view, "覆盖全局设置"); });
     await flush();
     // The deployment now says 120, so a later Session save has nothing to pin.
-    await act(async () => { click(view, "确认"); });
+    await act(async () => { click(view, "确定"); });
     await flush();
     const patches = calls.filter((call) => call.method === "PATCH");
     // 120 equals the value it now inherits, so the diff is empty and nothing is pinned.
@@ -461,7 +458,7 @@ test("seeding the command needs a conversation and a read, so 确认 is refused 
   const { markup, view } = await mountTo(client, undefined, () => { confirmed.push(1); }, true);
   try {
     assert.match(markup(), /打开一个会话后/);
-    const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确认");
+    const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确定");
     assert.ok(confirm, "the confirm action is drawn");
     assert.equal(confirm.props.disabled, true, "it must not be pressable without a conversation");
     await act(async () => { confirm.props.onClick?.(); });
@@ -482,7 +479,7 @@ test("seeding the command is refused when the settings could not be read", async
   const { view } = await mountTo(client, "s1", () => { confirmed.push(1); }, true);
   try {
     assert.match(JSON.stringify(view.toJSON()), /settings unavailable/);
-    const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确认");
+    const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确定");
     assert.ok(confirm, "the confirm action is drawn");
     assert.equal(confirm.props.disabled, true, "a failed read cannot place the token");
     await act(async () => { confirm.props.onClick?.(); });
@@ -537,7 +534,7 @@ test("a failed settings read disables the Session action instead of leaving it i
     assert.match(markup(), /settings unavailable/);
     const save = (view.root as unknown as { findAllByType: (type: string) => { props: { children?: unknown; disabled?: boolean; onClick?: () => void } }[] })
       .findAllByType("button")
-      .find((node) => String(node.props.children) === "确认");
+      .find((node) => String(node.props.children) === "确定");
     assert.ok(save, "the save action is drawn");
     assert.equal(save!.props.disabled, true, "nothing to save, so it must not be pressable");
   } finally {
@@ -563,7 +560,7 @@ test("a failed settings read still lets a waiting command out", async () => {
   try {
     const save = (view.root as unknown as { findAllByType: (type: string) => { props: { children?: unknown; disabled?: boolean; onClick?: () => void } }[] })
       .findAllByType("button")
-      .find((node) => String(node.props.children) === "确认");
+      .find((node) => String(node.props.children) === "确定");
     assert.ok(save, "the confirm action is drawn");
     assert.equal(save!.props.disabled, false, "the command has to be releasable");
     await act(async () => { save!.props.onClick?.(); });
@@ -603,7 +600,7 @@ test("a failed write keeps the Session action pressable, so the reader can retry
 
     const save = () => (view.root as unknown as { findAllByType: (type: string) => { props: { children?: unknown; disabled?: boolean; onClick?: () => void } }[] })
       .findAllByType("button")
-      .find((node) => String(node.props.children) === "确认");
+      .find((node) => String(node.props.children) === "确定");
 
     await act(async () => { save()!.props.onClick?.(); });
     await flush();

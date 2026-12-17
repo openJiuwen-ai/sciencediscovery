@@ -328,7 +328,9 @@ test("a prompt edit typed while the post-save reload is in flight survives", asy
   await act(async () => { typeNumber(view, "最大深度", "7"); });
   await act(async () => { saveButton(view).props.onClick(); });
   await act(async () => { await flush(); });
-  // A non-number edit marks the pane dirty too: the late reload must not reseed it.
+  // Switch the design stage prompt from 默认 to 自定义, then type while reload is in flight.
+  const designMode = view.root.findAllByType(ListSelect).find((node) => String(node.props.label).includes("设计阶段"))!;
+  await act(async () => { designMode.props.onChange("custom"); });
   await act(async () => { textareaByLabel(view, "设计阶段").props.onChange({ target: { value: "keep this prompt" } }); });
   await act(async () => { releaseReload(); await flush(); });
   assert.equal(textareaByLabel(view, "设计阶段").props.value, "keep this prompt");
@@ -453,17 +455,17 @@ test("a number input's badInput state is refused instead of read as an empty box
   view.unmount();
 });
 
-test("the three scope fields draw the app's own list, and picking one still saves it", async () => {
+test("the scope and stage prompt mode fields draw the app's own list, and picking one still saves it", async () => {
   const api = client();
   const view = await openPane(api);
   const selects = view.root.findAllByType(ListSelect);
-  assert.equal(selects.length, 3, "template, intensity and direction are the app-drawn select");
+  assert.equal(selects.length, 6, "3 scope fields + 3 stage prompt mode selectors are app-drawn selects");
   assert.equal(view.root.findAllByType("select").length, 0, "no native select is left in the pane");
-  // The row above each one already carries its label, so the control draws no
-  // second copy of it.
-  assert.deepEqual(selects.map((node) => node.props.caption), [false, false, false]);
-  assert.deepEqual(selects.map((node) => node.props.value),
-    ["scientific-hypothesis-general/v1", "standard", "maximize"]);
+  assert.deepEqual(selects.map((node) => node.props.caption), [false, false, false, false, false, false]);
+  assert.deepEqual(selects.slice(0, 3).map((node) => node.props.value),
+    ["scientific-hypothesis-general/v1", "maximize", "standard"]);
+  assert.deepEqual(selects.slice(3).map((node) => node.props.value),
+    ["default", "default", "default"]);
 
   // Picking from the app's own list travels the same path as the old control.
   const intensity = selects.find((node) => node.props.value === "standard")!;

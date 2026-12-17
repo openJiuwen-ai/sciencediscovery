@@ -41,6 +41,7 @@ import { TEXT } from "../text.js";
 import type { EvolveDirectionInput } from "@sciencediscovery/schema";
 import { AttachmentTray } from "./AttachmentTray.js";
 import { EvolveGlyph, EvolveTreeGlyph } from "./evolve/glyphs.js";
+import { IdeaTreeGlyph } from "./idea/glyphs.js";
 import { filterExperts } from "./expert-catalog.js";
 import { modelBrand } from "./model-brand.js";
 import { modelDisplayName, modelProviderOf } from "./provider-name.js";
@@ -656,7 +657,7 @@ export function SessionSettingsMenu({
                 type="button"
               >
                 <span className="session-menu-icon">
-                  <EvolveTreeGlyph size={18} />
+                  <IdeaTreeGlyph size={18} />
                 </span>
                 <span className="session-menu-label">{TEXT.composer.ideaTree}</span>
               </button>

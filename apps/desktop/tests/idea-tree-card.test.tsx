@@ -104,16 +104,16 @@ test("a role the build does not know still renders as itself, but a template ass
   card.unmount();
 });
 
-test("a live research shows the working state, a finished one its own status", async () => {
+test("a live research shows the processing state, a finished one its own status", async () => {
   let liveCard!: ReactTestRenderer;
   let doneCard!: ReactTestRenderer;
   await act(async () => { liveCard = create(React.createElement(IdeaResearchCard, { onOpen: () => undefined, view: view() })); });
   await act(async () => { doneCard = create(React.createElement(IdeaResearchCard, { onOpen: () => undefined, view: view({ status: "completed", usageKnown: true, tokens: 268290 }) })); });
   const live = JSON.stringify(liveCard.toJSON());
-  assert.ok(live.includes(TEXT.evolve.working));
+  assert.ok(live.includes(t.cardStatus.running));
   const done = JSON.stringify(doneCard.toJSON());
   assert.ok(done.includes(t.status.completed));
-  assert.equal(done.includes(TEXT.evolve.working), false);
+  assert.equal(done.includes(t.cardStatus.running), false);
   assert.ok(done.includes(t.tokens(268290)));
 });
 
@@ -167,7 +167,7 @@ test("a queued stop names the action instead of hiding it behind the working chi
     const text = JSON.stringify(card.toJSON());
     assert.ok(text.includes(expected), `the ${pendingStop} chip is shown`);
     assert.equal(text.includes(unexpected), false, `the ${pendingStop} chip is not replaced by the other action`);
-    assert.equal(text.includes(TEXT.evolve.working), false, "the queued stop is not swallowed by the working chip");
+    assert.equal(text.includes(t.cardStatus.running), false, "the queued stop is not swallowed by the processing chip");
     card.unmount();
   }
 });
