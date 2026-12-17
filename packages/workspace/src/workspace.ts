@@ -706,6 +706,8 @@ export interface WorkspaceToolOptions {
    * report body. */
   declareClaim?: (input: DeclareClaimInput) => Promise<DeclareClaimResult>;
   listArtifacts?: () => Promise<ScientificArtifact[]>;
+  /** Exact artifact versions declared inside one subagent turn, including new versions appended to an existing Artifact. */
+  listSubagentArtifacts?: (subagentId: string) => Promise<Array<{ artifactId: string; name: string; version: number }>>;
   getFileProvenance?: (path: string) => Promise<WorkspaceFileProvenance>;
   readArtifact?: (input: {
     artifactId?: string;
@@ -2887,7 +2889,7 @@ function analysisTaskHandoff(task: Subagent) {
 }
 
 /** Default delegation preserves the established request/result and budget semantics. */
-export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "analysisPreflightEnabled" | "workflowProfiles">): AgentTool[] {
+export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "listSubagentArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "analysisPreflightEnabled" | "workflowProfiles">): AgentTool[] {
   const tools: AgentTool[] = [];
   if (options.runSubagent) {
     const specialistSummary = summarizeSpecialistsForTaskTool(options.specialists);
@@ -3026,9 +3028,12 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
             tools: params.tools?.map(name => name === projectArtifactReadTool ? "read_artifact" : name) ?? null,
           }),
         }, signal);
-        const artifacts = (await options.listArtifacts?.() ?? [])
-          .filter((artifact) => !artifact.deletedAt && artifact.originMeta?.subagentId === subagent.id)
-          .map((artifact) => ({ artifact_id: artifact.id, name: artifact.name, version: artifact.currentVersion }));
+        const artifacts = options.listSubagentArtifacts
+          ? (await options.listSubagentArtifacts(subagent.id))
+            .map((artifact) => ({ artifact_id: artifact.artifactId, name: artifact.name, version: artifact.version }))
+          : (await options.listArtifacts?.() ?? [])
+            .filter((artifact) => !artifact.deletedAt && artifact.originMeta?.subagentId === subagent.id)
+            .map((artifact) => ({ artifact_id: artifact.id, name: artifact.name, version: artifact.currentVersion }));
         const analysisHandoff = options.analysisPreflightEnabled ? analysisTaskHandoff(subagent) : undefined;
         const summary = { ...await summarizeSubagentResult(subagent, options.saveSubagentResult), artifacts,
           ...(analysisHandoff ? { analysis_handoff: analysisHandoff } : {}),
