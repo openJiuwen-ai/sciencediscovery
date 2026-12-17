@@ -235,6 +235,8 @@ export class SemanticRecall implements CaseRecallAugmenter {
   readonly #index: SemanticCaseIndex;
   /** The last failure, cleared by any success, so the status surface can explain. */
   #unavailable?: string;
+  /** Scopes whose data was deleted; a late write for one is refused. */
+  readonly #retired = new Set<string>();
 
   constructor(backend: EmbeddingBackend, index: SemanticCaseIndex) {
     this.#backend = backend;
@@ -255,6 +257,9 @@ export class SemanticRecall implements CaseRecallAugmenter {
     if (!entries.length) return;
     try {
       const vectors = await this.#backend.embed(entries.map((entry) => entry.text));
+      // The model call can outlive the scope: a deletion that arrived while it was
+      // running must win, or the index would come back for something that is gone.
+      if (this.#retired.has(scopeId)) return;
       await this.#index.put(scopeId, entries.map((entry, index) => ({ ...entry, vector: vectors[index]! })));
       this.#unavailable = undefined;
     } catch (error) {
@@ -266,7 +271,14 @@ export class SemanticRecall implements CaseRecallAugmenter {
   }
 
   async forget(scopeId: string, caseIds?: readonly string[]): Promise<void> {
+    // Recorded before the removal so a write already in flight sees it.
+    if (!caseIds) this.#retired.add(scopeId);
     await this.#index.remove(scopeId, caseIds);
+  }
+
+  /** Cases this scope already has vectors for, so a rebuild can skip them. */
+  async known(scopeId: string): Promise<Array<{ caseId: string; text: string }>> {
+    return await this.#index.known(scopeId);
   }
 
   async search(query: { scopeId: string; text: string; limit: number }): Promise<Array<{ caseId: string; score: number }>> {

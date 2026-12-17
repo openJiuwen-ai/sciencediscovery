@@ -102,7 +102,10 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
       if (cancelled) return;
       if (next) {
         setStatus(next);
-        work = caseIndexWork(next) + (next.unavailable ? 1 : 0);
+        // A deployment that never switched the index on has nothing to poll for
+        // and nothing to retry; counting its "off" as unfinished work would make
+        // every default install poll forever and show a fault it does not have.
+        work = next.configuredOff ? 0 : caseIndexWork(next) + (next.unavailable ? 1 : 0);
       }
       if (work > 0) timer = setTimeout(() => void tick(), CASE_INDEX_POLL_MS);
     };
@@ -116,6 +119,9 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
 
   if (disabled) return null;
   if (!status) return null;
+  // Off by configuration is not a fault: a deployment that never turned the index
+  // on must look exactly as it did before the feature existed.
+  if (status.configuredOff) return null;
 
   const work = caseIndexWork(status);
   const onRetry = async (): Promise<void> => {

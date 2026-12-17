@@ -52,6 +52,7 @@ import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-
 import { TurnObservations } from "../turn-observations.js";
 import type { CaseRecallAugmenter } from "../research-cases.js";
 import { HttpEmbeddingBackend, SemanticCaseIndex, SemanticRecall } from "../research-case-semantic.js";
+import { retireEmbeddingScopes } from "../research-cases.js";
 import { EvolveSidecarClient } from "../evolution/sidecar.js";
 import { EvolutionStore } from "../evolution/store.js";
 import { probeEvolveSandbox } from "../evolution/sandbox.js";
@@ -197,7 +198,12 @@ export function createPlatformServices(
       : undefined;
   const caseRecallAugmenter: CaseRecallAugmenter | undefined = dependencies.caseRecallAugmenter ?? semanticRecall;
   if (semanticRecall) {
-    store.deletions.subscribe((scopes) => Promise.all(scopes.map((scope) => semanticRecall.forget(scope))).then(() => undefined));
+    store.deletions.subscribe(async (scopes) => {
+      // The queue goes first: a vector already in flight must be told the scope is
+      // gone before its write lands, and queued work for it is dropped outright.
+      retireEmbeddingScopes(scopes);
+      await Promise.all(scopes.map((scope) => semanticRecall.forget(scope)));
+    });
   }
   // The run path reads both from a process-wide registry rather than through
   // eleven positional arguments; this is the single place that fills it.

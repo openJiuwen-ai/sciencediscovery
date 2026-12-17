@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
-import { indexResearchCaseForVersion, recallCases, researchScopeId, saveResearchCase, verifyResearchCase } from "../research-cases.js";
+import { indexResearchCaseForVersion, recallCases, researchScopeId, retryEmbeddingScope, saveResearchCase, verifyResearchCase } from "../research-cases.js";
 import { recallBackends } from "../research-case-index.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
@@ -4569,7 +4569,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (!scopeId) return sendError(response, 404, "Session not found");
         if (url.pathname.endsWith("/retry")) {
           if (request.method !== "POST") return sendError(response, 405, "Method not allowed");
-          sendJson(response, 200, await caseIndex.retry(scopeId));
+          // Both derived stores are retried, and reported apart: a recovered model
+          // must not read as a recovered index, or the reverse.
+          const index = await caseIndex.retry(scopeId);
+          const semantic = await retryEmbeddingScope(semanticRecall, scopeId);
+          sendJson(response, 200, { ...index, semantic });
         } else {
           if (request.method !== "GET") return sendError(response, 405, "Method not allowed");
           // The scope's own progress plus every backend that could have answered

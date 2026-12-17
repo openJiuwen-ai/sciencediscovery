@@ -26,6 +26,8 @@ export interface CaseIndexScopeStatus {
   counts: Record<CaseIndexState, number>;
   entries: CaseIndexEntry[];
   unavailable?: string;
+  /** True when the index is off by configuration, not broken: render nothing. */
+  configuredOff?: boolean;
   /** Every retrieval backend and whether it contributed (T16). */
   backends?: RecallBackendStatus[];
 }

@@ -65,6 +65,14 @@ export type CaseIndexHit = { caseId: string; matches: string[] };
 export type CaseIndexStats = {
   /** False when the operator switched the index off, or it could not start. */
   enabled: boolean;
+  /**
+   * True when the index is off by configuration rather than broken.
+   *
+   * The two look the same in `unavailable` but call for opposite responses: a
+   * deployment that never turned the index on must see nothing at all, while a
+   * broken index must offer a retry.
+   */
+  configuredOff?: boolean;
   /** Counts across every scope, for the status surface T09 builds. */
   states: Record<CaseIndexState, number>;
   scopes: number;
@@ -107,6 +115,8 @@ export async function recallBackends(index: CaseIndexService | undefined,
 /** One scope's status, as the status surface reports it. */
 export type CaseIndexScopeStatus = {
   scopeId: string;
+  /** True when the index is off by configuration; the surface then shows nothing. */
+  configuredOff?: boolean;
   /** `ready` entries answer recall; the rest do not, and are the retry queue. */
   counts: Record<CaseIndexState, number>;
   entries: Array<{ caseId: string; state: CaseIndexState; error?: string; updatedAt: string }>;
@@ -363,7 +373,8 @@ export class DisabledCaseIndex implements CaseIndexBackend {
   }
   async mark(): Promise<void> {}
   async stats(): Promise<CaseIndexStats> {
-    return { enabled: false, states: { pending: 0, building: 0, ready: 0, failed: 0 }, scopes: 0, unavailable: this.reason };
+    return { enabled: false, configuredOff: true, states: { pending: 0, building: 0, ready: 0, failed: 0 }, scopes: 0,
+      unavailable: this.reason };
   }
   async rebuild(): Promise<void> {}
 }
@@ -382,6 +393,8 @@ export class CaseIndexService {
   readonly #building = new Map<string, Promise<void>>();
   /** How many entries the last build pass looked at, per scope, for `retry`. */
   readonly #attempted = new Map<string, number>();
+  /** Scopes whose build was joined while more work arrived, so they run again. */
+  readonly #rerun = new Set<string>();
   /** Whether a saved case should be built now or left for an explicit retry. */
   readonly #automaticBuild: boolean;
 
@@ -431,11 +444,15 @@ export class CaseIndexService {
    * the same states.
    */
   async #build(scopeId: string): Promise<void> {
-    // A build already running for this scope is joined, not duplicated: a save
-    // that lands mid-build would otherwise see `#building` and return, leaving
-    // its entry behind and the caller believing a retry did nothing.
+    // A build already running for this scope is joined, not duplicated — but the
+    // joiner's entry may have arrived after that pass read its list, so the scope is
+    // marked to run again. Without the mark, a save during a build waits forever
+    // for a pass that already looked and found nothing.
     const running = this.#building.get(scopeId);
-    if (running) return running;
+    if (running) {
+      this.#rerun.add(scopeId);
+      return running;
+    }
     const work = this.#runBuild(scopeId);
     this.#building.set(scopeId, work);
     try {
@@ -443,6 +460,10 @@ export class CaseIndexService {
     } finally {
       this.#building.delete(scopeId);
     }
+    // One more pass if work arrived while this one was running. Bounded to a single
+    // extra pass: a scope that keeps gaining work is served by the next save's own
+    // build rather than by an unbounded loop here.
+    if (this.#rerun.delete(scopeId)) await this.#build(scopeId);
   }
 
   async #runBuild(scopeId: string): Promise<void> {
@@ -484,7 +505,7 @@ export class CaseIndexService {
   async scopeStatus(scopeId: string): Promise<CaseIndexScopeStatus> {
     if (!this.enabled) {
       return { scopeId, counts: { pending: 0, building: 0, ready: 0, failed: 0 }, entries: [],
-        unavailable: this.unavailable };
+        configuredOff: true, unavailable: this.unavailable };
     }
     try {
       const status = await this.backend.scopeStatus(scopeId);
@@ -502,9 +523,8 @@ export class CaseIndexService {
     if (!this.enabled) return { ...empty, unavailable: this.unavailable };
     // Each retry reports its own work, not the sum of every retry so far.
     this.#attempted.delete(scopeId);
-    // Join whatever is running, then run a pass of our own: a save that arrived
-    // mid-build is in the queue but may not be in the list the running pass read.
-    await this.#build(scopeId);
+    // `#build` joins a running pass and marks the scope for another one when work
+    // arrived mid-pass, so a single call already guarantees the retry is not lost.
     await this.#build(scopeId);
     try {
       const status = await this.backend.scopeStatus(scopeId);
@@ -553,10 +573,17 @@ export class CaseIndexService {
   }
 
   /** Replace a scope's entries with a freshly derived set. Never throws. */
-  async rebuild(entries: readonly CaseIndexCandidate[]): Promise<void> {
-    if (!this.enabled || !entries.length) return;
+  async rebuild(entries: readonly CaseIndexCandidate[], scopeId?: string): Promise<void> {
+    if (!this.enabled) return;
+    // An empty set is a real answer: a scope whose cases all disappeared must lose
+    // its entries, or the index would keep serving cases that no longer exist. The
+    // scope therefore has to be named, since there are no entries to name it.
+    const target = scopeId ?? entries[0]?.scopeId;
+    if (!target) return;
     try {
       await this.backend.rebuild(entries);
+      // A scope with nothing left is removed rather than written as an empty file.
+      if (!entries.length) await this.backend.remove(target);
       this.#unavailable = undefined;
     } catch (error) {
       this.#degrade(error);

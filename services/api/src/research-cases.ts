@@ -386,14 +386,13 @@ export async function recallCases(store: SessionStore, cas: CasStore, sessionId:
       // a semantic one and weigh them differently.
       matchType: matches.length ? (semanticallyFound ? "text+semantic" : "text") : "semantic" });
   }
-  // Three groups, in this order: literal hits (by term count), then hits found by
-  // both, then semantic-only hits by their own score. Within the semantic-only
-  // group the channel's score is the only ordering there is — collapsing it to a
-  // set would let a 0.51 result outrank a 0.99 one.
-  const group = (hit: typeof hits[number]): number =>
-    hit.matchType === "semantic" ? 2 : hit.matchType === "text+semantic" ? 1 : 0;
-  hits.sort((a, b) => group(a) - group(b)
-    || (a.matchType === "semantic" ? (b.semanticScore ?? 0) - (a.semanticScore ?? 0) : b.matches.length - a.matches.length)
+  // Two groups. Everything the terms matched sorts together by term count — a hit
+  // found by both channels is not worse than one found by terms alone, and putting
+  // it in its own tier demoted it below a weaker text-only hit. Semantic-only hits
+  // follow, ordered by the channel's score, which is the only signal they have.
+  const isSemanticOnly = (hit: typeof hits[number]): boolean => hit.matchType === "semantic";
+  hits.sort((a, b) => Number(isSemanticOnly(a)) - Number(isSemanticOnly(b))
+    || (isSemanticOnly(a) ? (b.semanticScore ?? 0) - (a.semanticScore ?? 0) : b.matches.length - a.matches.length)
     || a.caseId.localeCompare(b.caseId));
   const degraded = index?.unavailable ?? augmented.degraded;
   return { hits: hits.slice(0, input.limit ?? 5), total: hits.length, unavailable,
@@ -488,11 +487,22 @@ export async function rebuildResearchCaseIndex(store: SessionStore, cas: CasStor
     if (!card) continue;
     entries.push({ caseId: card.caseId, evidenceSignature: card.evidenceSignature, text: caseIndexText(card) });
   }
-  if (index?.enabled) await index.rebuild(entries.map((entry) => ({ ...entry, scopeId })));
-  if (semantic && entries.length) {
-    // One request per case, queued like a save's, so a large restore does not hold
-    // the import open waiting for a model.
-    for (const entry of entries) enqueueEmbedding({ semantic, scopeId, caseId: entry.caseId, text: entry.text });
+  if (index?.enabled) await index.rebuild(entries.map((entry) => ({ ...entry, scopeId })), scopeId);
+  if (semantic) {
+    // The vectors are reconciled against what still exists, not merely added to: a
+    // case that disappeared must lose its vector, or a semantic search would keep
+    // returning it.
+    const valid = new Set(entries.map((entry) => entry.caseId));
+    const known = await semantic.known(scopeId);
+    const stale = known.map((entry) => entry.caseId).filter((caseId) => !valid.has(caseId));
+    if (stale.length) await semantic.forget(scopeId, stale);
+    // Only what is missing is queued, so a rebuild does not re-embed a scope that
+    // is already up to date.
+    const embedded = new Set(known.map((entry) => entry.caseId));
+    for (const entry of entries) {
+      if (embedded.has(entry.caseId)) continue;
+      enqueueEmbedding({ semantic, scopeId, caseId: entry.caseId, text: entry.text });
+    }
   }
   return { scopeId, cases: entries.length };
 }
@@ -560,14 +570,94 @@ export async function indexResearchCaseForVersion(store: SessionStore, cas: CasS
  */
 const embeddingQueue: Array<{ semantic: SemanticRecall; scopeId: string; caseId: string; text: string }> = [];
 const embeddingPending = new Set<string>();
+/**
+ * Scopes that have been retired. A vector write for one of these is refused, not
+ * just ignored: the queue may hold work from before the deletion, and letting it
+ * land would put derived data back for a scope that no longer exists.
+ */
+const retiredScopes = new Set<string>();
 let embeddingDraining = false;
 
 function enqueueEmbedding(work: { semantic: SemanticRecall; scopeId: string; caseId: string; text: string }): void {
+  if (retiredScopes.has(work.scopeId)) return;
   const key = `${work.scopeId}\u0000${work.caseId}`;
   if (embeddingPending.has(key)) return;
   embeddingPending.add(key);
   embeddingQueue.push(work);
   void drainEmbeddings();
+}
+
+/**
+ * Refuse further vector writes for scopes that were deleted.
+ *
+ * Queued work is dropped outright and in-flight work re-checks the scope before
+ * writing, because the alternative — a write that lands after the deletion — puts
+ * an index entry back for a Project or copy that no longer exists.
+ */
+export function retireEmbeddingScopes(scopes: readonly string[]): void {
+  for (const scopeId of scopes) {
+    retiredScopes.add(scopeId);
+    embeddingFailed.delete(scopeId);
+    for (const key of [...embeddingTexts.keys()]) {
+      if (key.startsWith(`${scopeId}\u0000`)) embeddingTexts.delete(key);
+    }
+    for (let index = embeddingQueue.length - 1; index >= 0; index--) {
+      if (embeddingQueue[index]!.scopeId !== scopeId) continue;
+      embeddingPending.delete(`${scopeId}\u0000${embeddingQueue[index]!.caseId}`);
+      embeddingQueue.splice(index, 1);
+    }
+  }
+}
+
+/** Whether a scope may still receive derived writes. */
+export function scopeIsRetired(scopeId: string): boolean {
+  return retiredScopes.has(scopeId);
+}
+
+/** Scopes whose vector work failed and is waiting for a retry, by case. */
+const embeddingFailed = new Map<string, Set<string>>();
+/** The text a failed entry needs, so a retry does not have to re-read the record. */
+const embeddingTexts = new Map<string, string>();
+
+function embeddingKey(scopeId: string, caseId: string): string {
+  return `${scopeId}\u0000${caseId}`;
+}
+
+/** Vector work that did not finish, per scope, for the retry entry point. */
+export function pendingEmbeddingCount(scopeId: string): number {
+  return embeddingFailed.get(scopeId)?.size ?? 0;
+}
+
+/**
+ * Try the vector work that failed for a scope.
+ *
+ * Kept apart from the term index's retry because the two fail for different
+ * reasons: a term entry is derived from text already on disk, while a vector needs
+ * the model. Reporting them together would let a recovered model look like a
+ * recovered index, and vice versa.
+ */
+export async function retryEmbeddingScope(semantic: SemanticRecall | undefined, scopeId: string): Promise<{
+  attempted: number; completed: number; failed: number }> {
+  const failed = embeddingFailed.get(scopeId);
+  if (!semantic || !failed?.size) return { attempted: 0, completed: 0, failed: failed?.size ?? 0 };
+  let completed = 0;
+  for (const caseId of [...failed]) {
+    const text = embeddingTexts.get(embeddingKey(scopeId, caseId));
+    if (text === undefined) {
+      failed.delete(caseId);
+      continue;
+    }
+    try {
+      await semantic.remember(scopeId, [{ caseId, text }]);
+      failed.delete(caseId);
+      embeddingTexts.delete(embeddingKey(scopeId, caseId));
+      completed++;
+    } catch {
+      // Stays in the set, so a later retry tries it again.
+    }
+  }
+  if (!failed.size) embeddingFailed.delete(scopeId);
+  return { attempted: completed + failed.size, completed, failed: failed.size };
 }
 
 async function drainEmbeddings(): Promise<void> {
@@ -576,14 +666,26 @@ async function drainEmbeddings(): Promise<void> {
   try {
     while (embeddingQueue.length) {
       const work = embeddingQueue.shift()!;
+      const key = embeddingKey(work.scopeId, work.caseId);
       try {
-        await work.semantic.remember(work.scopeId, [{ caseId: work.caseId, text: work.text }]);
+        // Checked again here: the scope may have been deleted while this entry
+        // waited, and the model call itself takes long enough for that to happen.
+        if (!retiredScopes.has(work.scopeId)) {
+          await work.semantic.remember(work.scopeId, [{ caseId: work.caseId, text: work.text }]);
+          embeddingFailed.get(work.scopeId)?.delete(work.caseId);
+          embeddingTexts.delete(key);
+        }
       } catch (error) {
-        // The vector is missing, not wrong: recall falls back to the term index and
-        // the keywords, and a rebuild re-queues it. Logged once per failure.
+        // Registered as missing rather than only logged: the case is still saved
+        // and still found by keyword, but without this record the retry entry point
+        // would have nothing to try and the vector would stay absent forever.
+        const scope = embeddingFailed.get(work.scopeId) ?? new Set<string>();
+        scope.add(work.caseId);
+        embeddingFailed.set(work.scopeId, scope);
+        embeddingTexts.set(key, work.text);
         apiLog.warn("case_embedding_failed", { caseId: work.caseId, error: (error as Error).message });
       } finally {
-        embeddingPending.delete(`${work.scopeId}\u0000${work.caseId}`);
+        embeddingPending.delete(key);
       }
     }
   } finally {
