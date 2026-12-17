@@ -1020,6 +1020,24 @@ test("pressing another node moves the detail instead of opening a second one (#2
   }
 });
 
+test("the node drawer stays inside the tree body so the panel header and footer remain reachable", async () => {
+  const panel = await mountTree(branch());
+  try {
+    await act(async () => { nodeButton(panel, "根假设").props.onClick(); });
+    const overlay = panel.root.findAll((item) => String(item.props.className ?? "") === "idea-drawer-overlay")[0]!;
+    const body = panel.root.findAll((item) => String(item.props.className ?? "") === "idea-panel-body")[0]!;
+    const actions = panel.root.findAll((item) => String(item.props.className ?? "") === "idea-panel-actions")[0]!;
+    assert.equal(body.findAll((item) => item === overlay).length, 1, "the drawer is anchored inside the scrolling body");
+    assert.equal(actions.findAll((item) => item === overlay).length, 0, "the footer is not covered by the drawer subtree");
+    const drawer = ruleBody(".idea-drawer-overlay");
+    assert.match(drawer, /position:\s*absolute/u, "the drawer stays inside the panel body instead of covering the window");
+    assert.doesNotMatch(drawer, /position:\s*fixed/u, "a fixed full-window drawer also covers the header and footer");
+    assert.match(ruleBody(".idea-panel-body"), /position:\s*relative/u, "the body is the drawer's containing block");
+  } finally {
+    panel.unmount();
+  }
+});
+
 test("the same toggle holds while the panel is full screen (#2429)", async () => {
   const panel = await mountTree(branch());
   try {

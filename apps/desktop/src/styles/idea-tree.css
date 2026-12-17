@@ -1069,6 +1069,7 @@
 }
 
 .idea-panel-body {
+  position: relative;
   flex: 1 1 auto;
   min-height: 220px;
   display: flex;
@@ -1546,18 +1547,14 @@
 /* ── 6. Slide-over node detail drawer (节点详情-打开位置.png & 详细.png) ──────── */
 
 .idea-drawer-overlay {
-  position: fixed;
+  position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 395;
+  z-index: 6;
   width: min(440px, 46vw);
   display: flex;
   pointer-events: none;
-}
-
-.idea-panel.is-fullscreen .idea-drawer-overlay {
-  top: 0;
 }
 
 .idea-node-detail {

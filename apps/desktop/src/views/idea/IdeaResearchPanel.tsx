@@ -625,20 +625,19 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
             </div>
           </div>
         )}
+        {activeTab === "tree" && selectedNode ? (
+          <div className="idea-drawer-overlay">
+            <IdeaNodeDetail
+              busy={busy}
+              key={selectedNode.id}
+              node={selectedNode}
+              onClose={() => setSelectedId(undefined)}
+              onRetry={canResume ? () => void control("continue") : undefined}
+              recommended={recommended.has(selectedNode.id)}
+            />
+          </div>
+        ) : null}
       </div>
-
-      {activeTab === "tree" && selectedNode ? (
-        <div className="idea-drawer-overlay">
-          <IdeaNodeDetail
-            busy={busy}
-            key={selectedNode.id}
-            node={selectedNode}
-            onClose={() => setSelectedId(undefined)}
-            onRetry={canResume ? () => void control("continue") : undefined}
-            recommended={recommended.has(selectedNode.id)}
-          />
-        </div>
-      ) : null}
 
       <footer className="idea-panel-actions">
         {research.status === "running" ? <button className="secondary-button" disabled={busy} onClick={() => void control("pause")} type="button">{t.pause}</button> : null}
