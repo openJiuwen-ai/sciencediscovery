@@ -80,29 +80,48 @@ function truncatedJsonString(fragment: string, container: string, field: string)
   return text.trim() ? text : undefined;
 }
 
-/** The page body inside one Hyperbot page receipt, read raw or truncated. */
+const OFFLOAD_FOOTER_RE = /\n\[Hyperbot offloaded the remainder of this read-only[\s\S]*$/u;
+const NON_RECORDABLE_FETCH_STATUS_RE = /^\{\s*"status"\s*:\s*"(?:unavailable|error|failed|invalid_url|invalid_request|retrieval_budget_exhausted)"/u;
+
+/** The page body inside one Hyperbot page receipt, read raw, wrapped, or offloaded. */
 function pageReceiptText(output: string): string | undefined {
   let value: unknown;
-  try { value = JSON.parse(output); } catch { return undefined; }
-  if (!value || typeof value !== "object") return undefined;
-  const receipt = value as { status?: unknown; text?: unknown; untrustedPage?: unknown };
-  const page = receipt.untrustedPage;
-  if (page && typeof page === "object") {
-    const text = (page as { text?: unknown }).text;
-    return typeof text === "string" && text.trim() ? text : undefined;
+  try { value = JSON.parse(output); } catch { value = undefined; }
+  if (value && typeof value === "object") {
+    const receipt = value as { status?: unknown; text?: unknown; preview?: unknown; untrustedPage?: unknown };
+    if (receipt.status === "offloaded" && typeof receipt.preview === "string" && receipt.preview.trim()) {
+      return pageReceiptText(receipt.preview);
+    }
+    const page = receipt.untrustedPage;
+    if (page && typeof page === "object") {
+      const text = (page as { text?: unknown }).text;
+      return typeof text === "string" && text.trim() ? text : undefined;
+    }
+    // Hyperbot wraps a reply longer than 3000 characters in
+    // `{status:"partial", result_id, text:<receipt>, next_offset}`. `text` may be
+    // cut before the receipt's JSON closes, so read the page field tolerantly.
+    if (typeof receipt.text !== "string" || !receipt.text.trim()) return undefined;
+    if (receipt.status === "error" || receipt.status === "failed") return undefined;
+    let inner: unknown;
+    try { inner = JSON.parse(receipt.text); } catch { inner = undefined; }
+    if (inner && typeof inner === "object") {
+      const body = ((inner as { untrustedPage?: unknown }).untrustedPage as { text?: unknown } | undefined)?.text;
+      if (typeof body === "string" && body.trim()) return body;
+    }
+    return truncatedJsonString(receipt.text, "untrustedPage", "text");
   }
-  // Hyperbot wraps a reply longer than 3000 characters in
-  // `{status:"partial", result_id, text:<receipt>, next_offset}`. `text` may be
-  // cut before the receipt's JSON closes, so read the page field tolerantly.
-  if (typeof receipt.text !== "string" || !receipt.text.trim()) return undefined;
-  if (receipt.status === "error" || receipt.status === "failed") return undefined;
-  let inner: unknown;
-  try { inner = JSON.parse(receipt.text); } catch { inner = undefined; }
-  if (inner && typeof inner === "object") {
-    const body = ((inner as { untrustedPage?: unknown }).untrustedPage as { text?: unknown } | undefined)?.text;
-    if (typeof body === "string" && body.trim()) return body;
-  }
-  return truncatedJsonString(receipt.text, "untrustedPage", "text");
+  // Hyperbot's window-pressure stub can prune the middle and append an offload
+  // footer to an oversized read-only `fetch_webpage` reply, making it non-JSON.
+  const stripped = output.replace(OFFLOAD_FOOTER_RE, "");
+  if (stripped === output) return undefined;
+  const trimmed = stripped.trimStart();
+  if (!trimmed.startsWith("{") || NON_RECORDABLE_FETCH_STATUS_RE.test(trimmed)) return undefined;
+  const direct = truncatedJsonString(stripped, "untrustedPage", "text");
+  if (direct) return direct;
+  const wrapped = truncatedJsonString(stripped, "status", "text");
+  return wrapped && !NON_RECORDABLE_FETCH_STATUS_RE.test(wrapped.trimStart())
+    ? truncatedJsonString(wrapped, "untrustedPage", "text")
+    : undefined;
 }
 
 /**
