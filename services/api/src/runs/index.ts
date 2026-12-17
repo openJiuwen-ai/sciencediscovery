@@ -171,6 +171,7 @@ import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 import { SessionStore, SessionStoreHttpError } from "../store.js";
 import { researchCaseTools } from "../research-cases.js";
 import type { CaseIndexService } from "../research-case-index.js";
+import type { TurnObservations } from "../turn-observations.js";
 /**
  * The process's case index, registered once by the composition root.
  *
@@ -180,13 +181,19 @@ import type { CaseIndexService } from "../research-case-index.js";
  * whether it is on.
  */
 let registeredCaseIndex: CaseIndexService | undefined;
+let registeredObservations: TurnObservations | undefined;
 
-export function registerCaseIndex(index: CaseIndexService): void {
+export function registerCaseIndex(index: CaseIndexService, observations?: TurnObservations): void {
   registeredCaseIndex = index;
+  registeredObservations = observations;
 }
 
 function currentCaseIndex(): CaseIndexService | undefined {
   return registeredCaseIndex;
+}
+
+function currentObservations(): TurnObservations | undefined {
+  return registeredObservations;
 }
 import { RunnerClient } from "@sciencediscovery/executor";
 import { classifyRunFailure, runFailureMessage } from "../run-failure.js";
@@ -2597,7 +2604,7 @@ async function executeAgentRun(
   // Register lazy configuration callbacks only after every captured tool dependency
   // is initialized. MCP construction above may synchronously emit readiness.
   const leadExtraTools = [
-    ...researchCaseTools(store, provenanceRecorder.cas, sessionId, runId, emit, currentCaseIndex()),
+    ...researchCaseTools(store, provenanceRecorder.cas, sessionId, runId, emit, currentCaseIndex(), currentObservations()),
     ...ideaTreeTools,
     ...authorityTools,
     ...createConfigurationAgentTools({ store, sessionId, runId,

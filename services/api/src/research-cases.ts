@@ -10,6 +10,7 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { SessionStore, SessionStoreHttpError } from "./store.js";
 import type { CaseIndexService } from "./research-case-index.js";
+import type { TurnObservations } from "./turn-observations.js";
 
 export const RESEARCH_CASE_FORMAT = "sd-research-case-v1";
 const field = Type.String({ minLength: 1, maxLength: 500, pattern: "\\S" });
@@ -27,6 +28,11 @@ const recallParams = Type.Object({
 }, { additionalProperties: false });
 const verifyParams = Type.Object({
   caseId: Type.String({ minLength: 1, maxLength: 128, pattern: "^[a-f0-9]{64}$" }),
+}, { additionalProperties: false });
+const observeParams = Type.Object({
+  summary: field,
+  /** The turn being described. Defaults to the current run when omitted. */
+  turnId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
 }, { additionalProperties: false });
 const caseSchema = Type.Object({
   format: Type.Literal(RESEARCH_CASE_FORMAT),
@@ -392,7 +398,7 @@ export async function indexResearchCaseForVersion(store: SessionStore, cas: CasS
 
 export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId: string, runId: string,
   emit: (event: Publication & { type: "artifact.upserted" }) => void | Promise<void>,
-  index?: CaseIndexService): AgentTool[] {
+  index?: CaseIndexService, observations?: TurnObservations): AgentTool[] {
   const save: AgentTool<typeof saveParams> = {
     name: "save_research_case", label: "Save research case", parameters: saveParams,
     description: "When asked to retain an evaluation, save the observations, conditions and limitations as a portable case. Cite exact existing artifact version IDs. Keep hypotheses separate from observed outcomes.",
@@ -403,6 +409,12 @@ export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId:
       // slow or failing index must never delay or fail the save the model just
       // made. A missed entry is restored by the next rebuild.
       await indexResearchCaseForVersion(store, cas, index, sessionId, result);
+      // Observations this turn recorded become citable only now, by inheriting the
+      // case's evidence. Before this point they had nothing a reader could check.
+      const scopeId = researchScopeId(store, sessionId);
+      if (scopeId && observations) {
+        await observations.bind(scopeId, runId, runId, result.version.content.hash).catch(() => 0);
+      }
       const details = { caseId: result.version.content.hash, artifactId: result.artifact.id, versionId: result.version.id };
       return { content: [{ type: "text", text: JSON.stringify(details) }], details };
     },
@@ -425,5 +437,20 @@ export function researchCaseTools(store: SessionStore, cas: CasStore, sessionId:
       return { content: [{ type: "text", text: JSON.stringify(details) }], details };
     },
   };
-  return [save, recall, verify];
+  const observe: AgentTool<typeof observeParams> = {
+    name: "observe_turn", label: "Record a turn observation", parameters: observeParams,
+    description: "Record what this turn observed, before deciding whether it becomes a case. The note is kept as history and is not citable: it names no artifact version, so recall and verification exclude it until a case is saved from the same turn.",
+    execute: async (_id, input) => {
+      const scopeId = researchScopeId(store, sessionId);
+      if (!scopeId || !observations) {
+        const details = { recorded: false, reason: "observations are not configured" };
+        return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+      }
+      const stored = await observations.record({ scopeId, sessionId, runId, turnId: input.turnId ?? runId,
+        summary: input.summary });
+      const details = { observationId: stored.id, bound: Boolean(stored.caseId), caseId: stored.caseId };
+      return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+    },
+  };
+  return [save, recall, verify, observe];
 }

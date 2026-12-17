@@ -49,6 +49,7 @@ import { RunTokenRegistry } from "../evolution/llm-proxy.js";
 import { EvolveOrchestrator } from "../evolution/orchestrator.js";
 import { EvolveAvailability } from "../evolution/availability.js";
 import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-case-index.js";
+import { TurnObservations } from "../turn-observations.js";
 import { EvolveSidecarClient } from "../evolution/sidecar.js";
 import { EvolutionStore } from "../evolution/store.js";
 import { probeEvolveSandbox } from "../evolution/sandbox.js";
@@ -94,6 +95,8 @@ export interface ApiServerDependencies {
   measureResearchPackageCapacity?: (dataDir: string) => Promise<PackageCapacity>;
   /** Test seam: replace the derived case index (its switch, backend, or both). */
   caseIndex?: CaseIndexService;
+  /** Test seam: replace the turn-observation store. */
+  turnObservations?: TurnObservations;
 }
 
 async function initializeComponent<T>(component: string, operation: () => Promise<T>): Promise<T> {
@@ -175,9 +178,13 @@ export function createPlatformServices(
     ? new FileCaseIndex(config.dataDir)
     : new DisabledCaseIndex("case index disabled by configuration"));
   store.deletions.subscribe((scopes) => caseIndex.retire(scopes));
-  // The run path reads the index from a process-wide registry rather than through
+  // Turn observations outlive a failed index but retire with their scope: they are
+  // the only record of what a turn saw before any case was saved from it.
+  const turnObservations = dependencies.turnObservations ?? new TurnObservations(config.dataDir);
+  store.deletions.subscribe((scopes) => Promise.all(scopes.map((scope) => turnObservations.retire(scope))).then(() => undefined));
+  // The run path reads both from a process-wide registry rather than through
   // eleven positional arguments; this is the single place that fills it.
-  registerCaseIndex(caseIndex);
+  registerCaseIndex(caseIndex, turnObservations);
   const skillCatalog = new SkillCatalog(config.dataDir, repositoryRoot);
   const runnerClient = new RunnerClient(config.runnerUrl, config.runnerToken, () => store.resolveProxy());
   // Execution router: registry + capability probing (reuses the runner's
