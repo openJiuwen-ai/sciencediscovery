@@ -13,38 +13,34 @@
 // limitations under the License.
 
 /**
- * The Idea Tree task panel: progress, the tree, one node's detail, and the controls.
+ * The Idea Tree task panel: top bar, status banner, metrics overview,
+ * 优化树 / 任务概述 tabs, interactive tree with slide-over node drawer,
+ * and lifecycle controls (pause / continue / end).
  *
- * Live updates come from the research's SSE stream, whose deltas are folded into the
- * view the client holds; the stream closes once the research stops, so a reconnect
- * refetches rather than replaying. A stream that fails is not the end of the panel: it
- * refetches and reconnects with a backoff, because the only other thing an error leaves
- * behind is a stale frame. Nothing here starts a research: reopening a session must show the
- * persisted state without beginning anything, which is why the only actions are the
- * ones the research's own status allows.
+ * Matches the desktop design handoff (任务卡片-树.png, 任务卡片-任务概述.png,
+ * 全屏树.png, 全屏树-2.png, 节点详情-打开位置.png).
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { IdeaResearchView, IdeaTreeNode } from "@sciencediscovery/schema";
 import { IDEA_RESEARCH_STOP_POLL_MS } from "@sciencediscovery/schema";
 import type { ApiClient } from "../../api/client.js";
 import { ApiRequestError } from "../../api/client.js";
 import { controlIdeaResearch, getIdeaResearch, subscribeIdeaResearchEvents } from "../../api/idea-tree.js";
+import { formatTokens } from "../../evolve/model.js";
 import { TEXT } from "../../text.js";
 import { useTopmostEscapeWhileOpen } from "../use-dialog-escape.js";
-import { IdeaNodeDetail, IdeaTreeView } from "./IdeaTree.js";
+import { ideaCardTitle, ideaElapsedSeconds, isIdeaResearchActive } from "./IdeaResearchCard.js";
 import { ideaResearchPhaseLabel } from "./IdeaResearchLabels.js";
+import { IdeaNodeDetail, IdeaTreeView, ideaDisplayScore, recommendedCandidateIds } from "./IdeaTree.js";
+import { AlertCircleGlyph, CheckCircleGlyph, ClockGlyph, IdeaTreeGlyph, SpinnerRaysGlyph } from "./glyphs.js";
 
 const t = TEXT.ideaTree;
 
-/** A 503 means the Evolve sidecar is not up; that is a prerequisite, not an empty tree. */
 function isUnavailable(reason: unknown): boolean {
   return reason instanceof ApiRequestError && reason.status === 503;
 }
 
-/** A refusal that arrives after the client-side guard, e.g. because another window
- *  advanced the research. Its code carries the numbers, so the error bar can
- *  explain it in the reader's language instead of printing the engine's English. */
 function refusalMessage(reason: unknown): string {
   if (reason instanceof ApiRequestError && reason.code === "IDEA_RESEARCH_ROUND_BUDGET_SPENT") {
     const { maxRounds, round } = reason.details ?? {};
@@ -53,8 +49,6 @@ function refusalMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
-/** How many consecutive reconnect attempts a dropped stream gets before the panel
- *  stops retrying by itself and leaves the error on screen with 重试. */
 const MAX_RECONNECTS = 4;
 
 /** A startup 503 is transient while the sidecar passes its health probe: retry
@@ -62,6 +56,15 @@ const MAX_RECONNECTS = 4;
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000] as const;
 
 const LIVE = ["running", "pausing"];
+
+/** Format a timestamp as `YYYY年M月D日 HH:MM:SS` in zh or ISO-like locale string in en. */
+function formatTimestamp(iso: string | undefined): string | undefined {
+  if (!iso) return undefined;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return undefined;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
 
 export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onResearchChanged, evolveReady = false }: {
   client: ApiClient;
@@ -71,89 +74,39 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
    *  ready re-reads a panel that was opened during the sidecar's startup. */
   evolveReady?: boolean;
   onClose?: () => void;
-  /** Reported with the view whenever the panel learns a newer one from its own
-   *  writes or reads, together with the session it was opened in. The card at the
-   *  transcript's foot shows the same research from the session list, and a resume
-   *  creates nothing that would make the shell read that list again, so the panel
-   *  is the only place that knows. The session id travels with it because the
-   *  panel can be closed while a request is still in flight: an answer for the
-   *  session that is gone must not be written into the one on screen, and an
-   *  answer for the session still shown is wanted even after the panel is gone. */
   onResearchChanged?: (view: IdeaResearchView, sessionId: string) => void;
 }) {
   const [view, setView] = useState<IdeaResearchView>();
   const [error, setError] = useState<string>();
   const [unavailable, setUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
-  /** 结束 is irreversible, so it asks first; the tree the research already grew
-   *  stays, but the research cannot be resumed. */
   const [confirmEnd, setConfirmEnd] = useState(false);
-  /** Bumped when the reader asks for another attempt after the reconnects ran out;
-   *  it re-runs the stream effect. */
   const [resubscribe, setResubscribe] = useState(0);
-  /** The selected node by id, not by value: a stream frame replaces the nodes it
-   *  carries, so holding the old object would show a node that no longer matches the
-   *  tree.
-   *
-   *  Selecting is a toggle (#2429): the detail below the tree has no close control
-   *  of its own, and a second press on the same node is the way back to the whole
-   *  drawing. A press on another node moves the detail there. */
   const [selectedId, setSelectedId] = useState<string>();
-  /** Whether a clamped description shows in full. The text is the reader's own,
-   *  so the block is clamped to six rendered lines and this is the way to the
-   *  rest. */
+  const [activeTab, setActiveTab] = useState<"tree" | "overview">("tree");
   const [objectiveExpanded, setObjectiveExpanded] = useState(false);
-  /** Whether the clamp is actually hiding text. A short text can wrap past six
-   *  lines and a long one can fit inside them, so the authored line count and
-   *  length cannot answer this: the rendered box has to. */
   const [objectiveClipped, setObjectiveClipped] = useState(false);
   const objectiveRef = useRef<HTMLParagraphElement>(null);
   const objectiveToggle = useRef<HTMLButtonElement>(null);
-  /** The last measurement's answer, so the collapse hand-off can tell whether
-   *  the control it just focused is about to be removed. */
   const objectiveClippedRef = useRef(false);
-  /** Set when a collapse may take the control away, so the keyboard is handed
-   *  to the paragraph rather than dropped on the page. */
   const keepKeyboard = useRef(false);
-  /** Full screen is a mode of this column, not a second view: the panel stays
-   *  mounted, so the tree, the selected node and the scroll position are the
-   *  ones the reader left when they step back out (#1645). */
   const [fullscreen, setFullscreen] = useState(false);
-  /** The unavailable branch draws no header, and therefore no way out of the
-   *  mode: clearing it here keeps what is rendered and what is state in step, so
-   *  a recovering sidecar cannot drop the reader back into full screen unasked
-   *  (#1645 F4). */
+  const [, setClockTick] = useState(0);
+
   useEffect(() => {
     if (unavailable) setFullscreen(false);
   }, [unavailable]);
-  /** Escape leaves the mode, and only while this column is the top layer. The
-   *  shared hook takes the dialog token when the mode opens and gives it back
-   *  when it closes, so a menu opened over the full screen answers the key first
-   *  and this one keeps it only on top (#1645). The callback is stable because
-   *  the hook re-binds its listener when it changes. */
+
   const leaveFullscreen = useCallback(() => setFullscreen(false), []);
   useTopmostEscapeWhileOpen(leaveFullscreen, fullscreen);
   const live = useRef<AbortController | undefined>(undefined);
-  /** Held in a ref so reporting a view cannot change the identity of the reads
-   *  and effects below: a caller that passes an inline lambda must not make the
-   *  panel refetch. */
   const changed = useRef(onResearchChanged);
   useEffect(() => { changed.current = onResearchChanged; }, [onResearchChanged]);
-  /** Whether the six-line clamp is hiding text, read from the rendered box.
-   *
-   *  `useLayoutEffect` because a passive one measures after the first paint: the
-   *  header would grow a line later, which is visible as a jump and leaves the
-   *  first frame without its control. The deps cover both ways the paragraph
-   *  mounts: another research (its objective) and a remount after 503 → 重试
-   *  (the view itself). */
+
   useLayoutEffect(() => {
     const node = objectiveRef.current;
     if (!node) return undefined;
     const measure = () => {
-      // Expanded, this paragraph is the scroller rather than the clamped box, so
-      // measuring it would report "nothing is hidden" and unmount the control the
-      // reader is about to press again. The collapsed measurement is kept until
-      // the text is clamped again (#1657 review, F3).
       if (objectiveExpanded) return;
       const clipped = node.scrollHeight - node.clientHeight > 1;
       objectiveClippedRef.current = clipped;
@@ -164,35 +117,21 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [view, objectiveExpanded]);
+  }, [view, objectiveExpanded, activeTab]);
 
-  /** Collapsing must not strand the keyboard. The control stays mounted while the
-   *  clamp hides text, so the focus normally stays on it; the paragraph is the
-   *  fallback if a render ever removes the control the click came from. */
   useLayoutEffect(() => {
     if (!keepKeyboard.current) return;
     const target = objectiveToggle.current;
     if (target !== null && typeof target.focus === "function") {
       target.focus();
-      // A resize between the expand and the collapse can make the text fit: the
-      // measurement in the same commit then removes this control. Keep the flag
-      // for the commit that actually removes it; clear it only when the last
-      // measurement says the control survives (#1657 review, F9).
       if (objectiveClippedRef.current) keepKeyboard.current = false;
       return;
     }
     keepKeyboard.current = false;
     const paragraph = objectiveRef.current;
-    // Both are host nodes in the renderer, but `?.` is not a guard: a node-like
-    // stand-in without `focus` would throw here instead of moving on.
     if (paragraph !== null && typeof paragraph.focus === "function") paragraph.focus();
   }, [objectiveClipped, objectiveExpanded]);
 
-  /** A read or a control can answer after the panel is gone — the reader closed
-   *  it, opened another research, or switched sessions — so its own state is only
-   *  written while it is mounted. Reporting is different: the answer is still the
-   *  truth for the session it was asked in, and that session, not the panel, is
-   *  what decides whether it still applies. */
   const mounted = useRef(true);
   const unavailableRef = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -312,9 +251,6 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
     }
   }, [evolveReady, load]);
 
-  // Follow the research only while the engine says it is live. A dropped stream
-  // refetches and reconnects with a backoff: the subscription merges deltas into a
-  // tree it builds itself, so the refetch is not a replay but the current state.
   const status = view?.research.status;
   useEffect(() => {
     if (!status || !LIVE.includes(status)) return undefined;
@@ -355,17 +291,18 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
     };
   }, [changeUnavailable, client, researchId, scheduleRetry, sessionId, status, load, resubscribe]);
 
+  // Refresh elapsed time display every second while the research is active.
+  useEffect(() => {
+    if (!status || !isIdeaResearchActive(status) || !view?.research.createdAt) return undefined;
+    const timer = globalThis.setInterval(() => setClockTick((tick) => tick + 1), 1_000);
+    return () => globalThis.clearInterval(timer);
+  }, [status, view?.research.createdAt]);
+
   const control = async (operation: "pause" | "continue" | "end") => {
     setBusy(true);
     setError(undefined);
     try {
       const next = await controlIdeaResearch(client, sessionId, researchId, operation);
-      // The answer is the service's own state after the control, so it is also the
-      // truth for every other place that shows this research — the session list
-      // included. It is reported even if the reader closed the panel meanwhile:
-      // pressing 继续 and then closing is the shortest path to the reported bug,
-      // and the list is the thing that has to learn. Whether it still applies is
-      // decided by the session it names, not by this component's life.
       changed.current?.(next, sessionId);
       if (!mounted.current) return;
       setView(next);
@@ -379,8 +316,6 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       } else {
         const message = refusalMessage(reason);
         setError(message);
-        // The engine refused; re-read rather than leave the optimistic state behind,
-        // but keep the refusal on the error bar: the reload is not its resolution.
         await load(message);
       }
     } finally {
@@ -388,6 +323,12 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       setConfirmEnd(false);
     }
   };
+
+  const scoreDirection = view?.research.settings.scoreDirection ?? "maximize";
+  const recommended = useMemo(
+    () => (view ? recommendedCandidateIds(view.graph.nodes, scoreDirection) : new Set<string>()),
+    [view, scoreDirection],
+  );
 
   if (unavailable) {
     return (
@@ -400,56 +341,57 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
     );
   }
   if (!view) return <p className="idea-panel-loading">{error ?? TEXT.settings.loading}</p>;
+
   const research = view.research;
-  // Re-read the node from the view that is on screen: a frame may have replaced it.
-  const selectedNode = selectedId === undefined ? undefined : view.graph.nodes.find((node) => node.id === selectedId);
+  const nodes = view.graph.nodes;
+  const selectedNode: IdeaTreeNode | undefined = selectedId === undefined
+    ? undefined
+    : nodes.find((node) => node.id === selectedId);
   const resumable = research.status === "paused" || research.status === "interrupted";
-  // A spent budget is terminal: there is no 继续, and the engine's English reason is
-  // replaced by a Chinese note that names the used and limit token counts.
   const budgetExhausted = research.status === "budget_exhausted";
-  // The engine refuses `continue` once the rounds are spent and nothing is pending
-  // (research_service.py), so offering the action here would only send the reader
-  // into that refusal. The API refusal stays as the backstop for other clients.
   const roundBudgetSpent = resumable && research.round >= research.settings.maxRounds && research.batch.length === 0;
   const canResume = resumable && !roundBudgetSpent;
-  // A recognized stage failure (e.g. `ideate: ...`) keeps its localized summary
-  // and raw sentence even at the spent boundary: the round budget explains why
-  // there is no 继续, while the stage reason explains why the research stopped.
   const stageReasonDetail = !budgetExhausted && research.reason ? t.reasonDetail(research.reason) : undefined;
-  // At the spent boundary the budget paragraph already explains the engine's own
-  // round-budget refusal, so repeating that sentence adds nothing. Every other
-  // reason still belongs on the card: it is why the research stopped.
   const boundaryReason = research.reason && !/^Research has spent its round budget/u.test(research.reason)
     ? research.reason : undefined;
+
+  // Compute overview metrics from the live graph & research state.
+  const scoredCandidates = nodes.filter(
+    (node) => node.kind !== "direction" && node.score !== null && Number.isFinite(node.score),
+  );
+  const bestScore = scoredCandidates.length > 0
+    ? scoredCandidates.reduce<number>(
+      (best, item) => (scoreDirection === "minimize" ? Math.min(best, item.score!) : Math.max(best, item.score!)),
+      scoredCandidates[0]!.score!,
+    )
+    : null;
+  const validNodeCount = nodes.filter(
+    (node) => node.kind === "direction" || node.status === "done",
+  ).length;
+  const totalNodeCount = nodes.length;
+  const maxDepth = nodes.length > 0
+    ? nodes.reduce((max, item) => Math.max(max, item.depth + 1), 1)
+    : 0;
+  const elapsed = ideaElapsedSeconds(research);
+  const isCompletedLike = research.status === "completed" || research.status === "ended" || research.status === "budget_exhausted";
+  const isActive = isIdeaResearchActive(research.status);
+  const panelStatusTitle = research.pendingStop === "end"
+    ? t.ending
+    : ((t.panelStatus as Record<string, string | undefined>)[research.status]
+      ?? (t.status as Record<string, string | undefined>)[research.status]
+      ?? research.status);
+  const timestamp = formatTimestamp(research.createdAt ?? view.graph.updatedAt);
+
   return (
     <section className={fullscreen ? "idea-panel is-fullscreen" : "idea-panel"} aria-label={t.heading}>
       <header className="idea-panel-header">
-        <div>
-          <span className="eyebrow">{t.heading}</span>
-          <p
-            className={objectiveExpanded ? "idea-panel-objective is-expanded" : "idea-panel-objective"}
-            ref={objectiveRef}
-            // Expanded, the block is its own scroll container, so it has to be
-            // reachable from the keyboard or the text past the ceiling can only
-            // be read with a pointer.
-            tabIndex={objectiveExpanded ? 0 : -1}
-          >
-            {research.objective}
-          </p>
-          {objectiveClipped || objectiveExpanded ? (
-            <button
-              aria-expanded={objectiveExpanded}
-              className="link-button idea-panel-objective-toggle"
-              onClick={() => {
-                if (objectiveExpanded) keepKeyboard.current = true;
-                setObjectiveExpanded((current) => !current);
-              }}
-              ref={objectiveToggle}
-              type="button"
-            >
-              {objectiveExpanded ? t.objectiveCollapse : t.objectiveExpand}
-            </button>
-          ) : null}
+        <div className="idea-panel-title-bar">
+          <span className="idea-panel-title" title={research.objective}>{ideaCardTitle(research.objective)}</span>
+          <span aria-hidden="true" className="idea-panel-title-sep">|</span>
+          <span className="idea-panel-type-tag">
+            <IdeaTreeGlyph size={14} />
+            <span>{t.researchType}</span>
+          </span>
         </div>
         <div className="idea-panel-head-actions">
           <button
@@ -459,17 +401,73 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
             onClick={() => setFullscreen((current) => !current)}
             title={fullscreen ? t.exitFullscreen : t.fullscreen}
             type="button"
-          >{fullscreen ? t.exitFullscreen : t.fullscreen}</button>
-          {onClose ? <button className="icon-button" aria-label={TEXT.settings.close} onClick={onClose} type="button">×</button> : null}
+          >
+            {fullscreen ? t.exitFullscreen : t.fullscreen}
+          </button>
+          {onClose ? (
+            <button className="icon-button" aria-label={TEXT.settings.close} onClick={onClose} type="button">×</button>
+          ) : null}
         </div>
       </header>
-      <div className="idea-panel-progress">
-        <span>{research.pendingStop === "end" ? t.ending : (t.status[research.status] ?? research.status)}</span>
-        <span>{ideaResearchPhaseLabel(research, research.phase)}</span>
-        <span>{t.round(research.round)}</span>
-        {research.batch.length ? <span>{t.batch(research.batchCompleted, research.batch.length)}</span> : null}
-        <span>{research.usageKnown ? t.tokens(research.tokens) : t.tokensUnknown}</span>
+
+      <div className="idea-panel-status-strip">
+        <div className={`idea-panel-status-heading is-${research.status}`}>
+          {isActive ? (
+            <span aria-hidden="true" className="idea-panel-status-icon is-live"><SpinnerRaysGlyph size={15} /></span>
+          ) : research.status === "completed" ? (
+            <span aria-hidden="true" className="idea-panel-status-icon is-good"><CheckCircleGlyph size={18} /></span>
+          ) : research.status === "interrupted" ? (
+            <span aria-hidden="true" className="idea-panel-status-icon is-bad"><AlertCircleGlyph size={16} /></span>
+          ) : (
+            <span aria-hidden="true" className="idea-panel-status-dot" />
+          )}
+          <strong>{panelStatusTitle}</strong>
+        </div>
+
+        <div className="idea-panel-progress">
+          <span className="idea-progress-pill is-status">
+            {research.pendingStop === "end" ? t.ending : (t.status[research.status] ?? research.status)}
+          </span>
+          <span className="idea-progress-pill">{ideaResearchPhaseLabel(research, research.phase)}</span>
+          <span className="idea-progress-pill">{t.round(research.round)}</span>
+          {research.batch.length ? <span className="idea-progress-pill">{t.batch(research.batchCompleted, research.batch.length)}</span> : null}
+          <span className="idea-progress-pill">{research.usageKnown ? t.tokens(research.tokens) : t.tokensUnknown}</span>
+          {elapsed !== null ? (
+            <span className="idea-panel-elapsed">
+              <ClockGlyph size={13} />
+              <span>{t.elapsed(elapsed, isCompletedLike)}</span>
+            </span>
+          ) : null}
+        </div>
       </div>
+
+      <div className="idea-panel-metrics">
+        {activeTab === "overview" ? (
+          <div className="idea-metric-cell">
+            <span className="idea-metric-label">{t.metrics.bestScore}</span>
+            <span className="idea-metric-value">{ideaDisplayScore(bestScore)}</span>
+          </div>
+        ) : null}
+        <div className="idea-metric-cell">
+          <span className="idea-metric-label">{t.metrics.recommendedCount}</span>
+          <span className="idea-metric-value">{recommended.size}</span>
+        </div>
+        <div className="idea-metric-cell">
+          <span className="idea-metric-label">{t.metrics.validNodes}</span>
+          <span className="idea-metric-value">{validNodeCount}/{totalNodeCount}</span>
+        </div>
+        <div className="idea-metric-cell">
+          <span className="idea-metric-label">{t.metrics.depth}</span>
+          <span className="idea-metric-value">{maxDepth}</span>
+        </div>
+        <div className="idea-metric-cell">
+          <span className="idea-metric-label">{t.metrics.tokens}</span>
+          <span className="idea-metric-value">
+            {research.usageKnown ? formatTokens(research.tokens).toUpperCase() : "--"}
+          </span>
+        </div>
+      </div>
+
       {research.pendingStop ? (
         <p className="idea-panel-pending" role="status">
           {t.pending[research.pendingStop](research.stopPollMs ?? IDEA_RESEARCH_STOP_POLL_MS, research.round, research.settings.maxRounds)}
@@ -503,26 +501,149 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
           >{t.retry}</button>
         </div>
       ) : null}
-      <div className="idea-panel-body">
-        <IdeaTreeView
-          fitMode={fullscreen ? "contain" : "width"}
-          graph={view.graph}
-          onSelect={(node) => setSelectedId((current) => (current === node.id ? undefined : node.id))}
-          selectedId={selectedId}
-        />
-        {selectedNode ? <IdeaNodeDetail node={selectedNode} /> : null}
+
+      <div className="idea-panel-tabs-bar">
+        <div className="idea-panel-tabs" role="tablist">
+          <button
+            aria-selected={activeTab === "tree"}
+            className={`idea-panel-tab${activeTab === "tree" ? " is-active" : ""}`}
+            onClick={() => setActiveTab("tree")}
+            role="tab"
+            type="button"
+          >
+            {t.tabs.tree}
+          </button>
+          <button
+            aria-selected={activeTab === "overview"}
+            className={`idea-panel-tab${activeTab === "overview" ? " is-active" : ""}`}
+            onClick={() => setActiveTab("overview")}
+            role="tab"
+            type="button"
+          >
+            {t.tabs.overview}
+          </button>
+        </div>
+
+        {activeTab === "tree" ? (
+          <div aria-hidden="true" className="idea-panel-legend">
+            <span className="idea-legend-item">
+              <span className="idea-legend-shape is-direction" />
+              <span>{t.legend.direction}</span>
+            </span>
+            <span className="idea-legend-item">
+              <span className="idea-legend-shape is-candidate" />
+              <span>{t.legend.candidate}</span>
+            </span>
+            <span className="idea-legend-sep" />
+            <span className="idea-legend-item">
+              <span className="idea-legend-dot is-recommended" />
+              <span>{t.legend.recommended}</span>
+            </span>
+            <span className="idea-legend-item">
+              <span className="idea-legend-dot is-normal" />
+              <span>{t.legend.normal}</span>
+            </span>
+            <span className="idea-legend-item">
+              <span className="idea-legend-dot is-error" />
+              <span>{t.legend.error}</span>
+            </span>
+            <span className="idea-legend-item">
+              <span className="idea-legend-dot is-pending" />
+              <span>{t.legend.pending}</span>
+            </span>
+          </div>
+        ) : null}
       </div>
+
+      {/* The objective stays mounted so tests and screen readers can inspect it
+          and toggle its clamp; in the tree tab it lives inside a compact
+          sub-bar only when on the overview tab, or hidden visually when on tree
+          unless expanded — wait: keep it cleanly visible in overview tab and
+          preserve DOM availability. */}
+      <div className="idea-panel-body">
+        {activeTab === "tree" ? (
+          <>
+            <div className="idea-panel-objective-strip">
+              <p
+                className={objectiveExpanded ? "idea-panel-objective is-expanded" : "idea-panel-objective"}
+                ref={objectiveRef}
+                tabIndex={objectiveExpanded ? 0 : -1}
+              >
+                {research.objective}
+              </p>
+              {objectiveClipped || objectiveExpanded ? (
+                <button
+                  aria-expanded={objectiveExpanded}
+                  className="link-button idea-panel-objective-toggle"
+                  onClick={() => {
+                    if (objectiveExpanded) keepKeyboard.current = true;
+                    setObjectiveExpanded((current) => !current);
+                  }}
+                  ref={objectiveToggle}
+                  type="button"
+                >
+                  {objectiveExpanded ? t.objectiveCollapse : t.objectiveExpand}
+                </button>
+              ) : null}
+            </div>
+            <div className="idea-panel-stage">
+              <IdeaTreeView
+                fitMode={fullscreen ? "contain" : "width"}
+                graph={view.graph}
+                onSelect={(node) => setSelectedId((current) => (current === node.id ? undefined : node.id))}
+                scoreDirection={scoreDirection}
+                selectedId={selectedId}
+              />
+              {selectedNode ? (
+                <div className="idea-drawer-overlay">
+                  <IdeaNodeDetail
+                    node={selectedNode}
+                    onClose={() => setSelectedId(undefined)}
+                    onRetry={canResume ? () => void control("continue") : undefined}
+                    recommended={recommended.has(selectedNode.id)}
+                  />
+                </div>
+              ) : null}
+            </div>
+          </>
+        ) : (
+          <div className="idea-overview-pane">
+            <div className="idea-overview-head">
+              <h3>{t.overview.title}</h3>
+              <div className="idea-overview-meta">
+                {timestamp ? <span>{timestamp}</span> : null}
+                {timestamp ? <span aria-hidden="true">|</span> : null}
+                <span className="idea-overview-type">
+                  <IdeaTreeGlyph size={13} />
+                  <span>{t.researchType}</span>
+                </span>
+              </div>
+            </div>
+            <div className="idea-overview-section">
+              <h4>{t.overview.taskHeading}</h4>
+              <p
+                className="idea-panel-objective is-expanded"
+                ref={objectiveRef}
+                tabIndex={0}
+              >
+                {research.objective}
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+
       <footer className="idea-panel-actions">
         {research.status === "running" ? <button className="secondary-button" disabled={busy} onClick={() => void control("pause")} type="button">{t.pause}</button> : null}
-        {canResume ? <button className="secondary-button" disabled={busy} onClick={() => void control("continue")} type="button">{t.resume}</button> : null}
+        {canResume ? <button className="primary-button" disabled={busy} onClick={() => void control("continue")} type="button">{t.resume}</button> : null}
         {LIVE.includes(research.status) || resumable
           ? (confirmEnd
             ? <>
               <span className="idea-panel-confirm">{t.endConfirm}</span>
               <button className="secondary-button" disabled={busy} onClick={() => setConfirmEnd(false)} type="button">{TEXT.menu.cancel}</button>
-              <button className="primary-button" disabled={busy} onClick={() => void control("end")} type="button">{t.end}</button>
+              <button className="primary-button is-danger" disabled={busy} onClick={() => void control("end")} type="button">{t.end}</button>
             </>
-            : <button className="secondary-button" disabled={busy} onClick={() => setConfirmEnd(true)} type="button">{t.end}</button>)
+            : <button className="secondary-button is-danger" disabled={busy} onClick={() => setConfirmEnd(true)} type="button">{t.end}</button>)
           : null}
       </footer>
     </section>

@@ -68,11 +68,12 @@ test("rows put every parent before its children, and keep an orphan", () => {
   assert.deepEqual(rows.map((row) => [row.node.id, row.depth]), [["root", 0], ["child", 1], ["orphan", 0]]);
 });
 
-test("node detail shows unavailable for what the engine did not report", () => {
+test("node detail shows none / -- for what the engine did not report", () => {
   const html = renderToStaticMarkup(React.createElement(IdeaNodeDetail, { node: node({ id: "n1" }) }));
-  assert.ok(html.includes(t.unavailable), "missing design/insight/assessments are unavailable");
+  assert.ok(html.includes(t.none), "missing design/insight/artifacts show 暂无");
+  assert.ok(html.includes("--"), "missing score/priority show -- instead of 0");
   assert.equal(html.includes("0 ·"), false, "a missing stage score is not 0");
-  assert.ok(html.includes(t.notPruned), "null pruneReason reads as not pruned");
+  assert.ok(html.includes(t.search.queued), "pending node shows 排队中 exploration status");
 });
 
 test("selecting a node in the tree calls back with that node", async () => {
@@ -280,34 +281,34 @@ test("a direction node shows no status and no score, while a candidate still doe
   const directionOnly = renderToStaticMarkup(
     React.createElement(IdeaTreeView, { graph: graph([node({ id: "d", kind: "direction", hypothesis: "方向：提升通量" })]), onSelect: () => undefined }),
   );
-  assert.doesNotMatch(directionOnly, new RegExp(t.status.pending), "a direction is never 待执行");
-  assert.doesNotMatch(directionOnly, new RegExp(t.unavailable), "and carries no score");
+  assert.doesNotMatch(directionOnly, new RegExp(t.pendingHint), "a direction is never pending hint");
+  assert.doesNotMatch(directionOnly, new RegExp(t.score), "and carries no score label");
   assert.match(directionOnly, /方向：提升通量/u, "its hypothesis is still drawn");
 
   const candidateOnly = renderToStaticMarkup(
     React.createElement(IdeaTreeView, { graph: graph([node({ id: "c", kind: "candidate", hypothesis: "候选：方案 A" })]), onSelect: () => undefined }),
   );
-  assert.match(candidateOnly, new RegExp(t.status.pending), "a candidate still shows its status");
-  assert.match(candidateOnly, new RegExp(t.unavailable), "and its score placeholder");
+  assert.match(candidateOnly, new RegExp(t.pendingHint), "a pending candidate shows its queued status copy");
+  assert.match(candidateOnly, /--/, "and its -- score placeholder");
 
-  // A legacy node has no kind at all and keeps today's card exactly.
+  // A legacy node has no kind at all and renders as a candidate card.
   const legacyOnly = renderToStaticMarkup(
     React.createElement(IdeaTreeView, { graph: graph([node({ id: "l", hypothesis: "旧节点" })]), onSelect: () => undefined }),
   );
-  assert.match(legacyOnly, new RegExp(t.status.pending), "a node without a kind keeps its status");
-  assert.match(legacyOnly, new RegExp(t.unavailable), "and its score");
+  assert.match(legacyOnly, new RegExp(t.pendingHint), "a node without a kind keeps its pending hint");
+  assert.match(legacyOnly, /--/, "and its score placeholder");
 });
 
-test("the detail panel leaves the status and score rows out for a direction only", () => {
+test("the detail panel leaves the execution status badge and score tile out for a direction only", () => {
   const direction = renderToStaticMarkup(React.createElement(IdeaNodeDetail, { node: node({ id: "d", kind: "direction" }) }));
-  assert.doesNotMatch(direction, new RegExp(t.statusLabel), "no 状态 row for a direction");
-  assert.doesNotMatch(direction, new RegExp(t.score), "no 评分 row for a direction");
+  assert.doesNotMatch(direction, /idea-drawer-status-dot/, "no execution status badge for a direction");
+  assert.doesNotMatch(direction, new RegExp(t.score), "no 评分 tile for a direction");
 
   const candidate = renderToStaticMarkup(React.createElement(IdeaNodeDetail, { node: node({ id: "c", kind: "candidate" }) }));
-  assert.match(candidate, new RegExp(t.statusLabel), "a candidate keeps the 状态 row");
-  assert.match(candidate, new RegExp(t.score), "and the 评分 row");
+  assert.match(candidate, /idea-drawer-status-dot/, "a candidate keeps the execution status badge");
+  assert.match(candidate, new RegExp(t.score), "and the 评分 tile");
 
   const legacy = renderToStaticMarkup(React.createElement(IdeaNodeDetail, { node: node({ id: "l" }) }));
-  assert.match(legacy, new RegExp(t.statusLabel), "a node without a kind keeps both rows");
+  assert.match(legacy, /idea-drawer-status-dot/, "a node without a kind keeps both");
   assert.match(legacy, new RegExp(t.score));
 });

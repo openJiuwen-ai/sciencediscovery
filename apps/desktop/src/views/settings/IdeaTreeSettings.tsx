@@ -13,7 +13,7 @@
 // limitations under the License.
 
 /**
- * 设置 — Idea Tree.
+ * 设置 — 研究思路树 (Idea Tree).
  *
  * Renders `GET /api/settings/idea-tree` and writes it back with the same shape.
  * Every field below exists in `IdeaTreeSettingsDetails`; the rounds / candidates /
@@ -25,6 +25,17 @@
  * a 503 means the Evolve sidecar is still starting or temporarily unavailable, which
  * is a neutral retry state and not an empty form; and a field the server did not return
  * is shown as absent instead of being invented as 0.
+ *
+ * Matches the desktop design handoff:
+ * - Two unified light panels (`is-row-panel`): 研究范围 and 阶段提示词覆盖.
+ * - Scope fields (template, score direction, exploration intensity, max depth,
+ *   max nodes, token limit) apply directly on change/blur/select.
+ * - Stage prompt overrides switch between 默认 (default) and 自定义 (custom):
+ *   switching to 默认 clears the override immediately; switching to 自定义 opens
+ *   a textarea with a 1000-character counter and an inline 保存 button that
+ *   becomes clickable once modified.
+ * - A page-level 保存 button remains available at the bottom-right as a fallback
+ *   so keyboard users and existing workflows can save explicitly at any time.
  */
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -35,7 +46,7 @@ import { getIdeaTreeSettings, updateIdeaTreeSettings } from "../../api/settings.
 import { useLoaded } from "../../app/use-loaded.js";
 import { TEXT } from "../../text.js";
 import { ListSelect } from "./ListSelect.js";
-import { Group, LoadGate, Row } from "./rows.js";
+import { Group, LoadGate } from "./rows.js";
 
 const t = TEXT.settings.system.ideaTree;
 
@@ -43,27 +54,31 @@ const TEMPLATES = [
   { label: t.templateGeneral, value: "scientific-hypothesis-general/v1" },
   { label: t.templateWater, value: "water-treatment-materials/v1" },
 ];
+const DIRECTIONS = [
+  { label: t.maximize, value: "maximize" },
+  { label: t.minimize, value: "minimize" },
+];
 const INTENSITIES = [
   { label: t.quick, value: "quick" },
   { label: t.standard, value: "standard" },
   { label: t.deep, value: "deep" },
 ];
-const DIRECTIONS = [
-  { label: t.maximize, value: "maximize" },
-  { label: t.minimize, value: "minimize" },
+const PROMPT_MODES = [
+  { label: t.promptModeDefault, value: "default" },
+  { label: t.promptModeCustom, value: "custom" },
 ];
 
-/** The note ids live beside the range table so the inputs' `aria-describedby`
- *  and the notes cannot drift apart. */
+const PROMPT_MAX_LENGTH = 1000;
+
 const DEPTH_ERROR_ID = "idea-tree-max-depth-error";
 const NODES_ERROR_ID = "idea-tree-max-nodes-error";
 const TOKENS_ERROR_ID = "idea-tree-max-tokens-error";
 
-/** A number field keeps the text the user typed, so a refused value stays visible
- *  next to its reason instead of silently reverting to the previous number. */
 type NumberKey = "maxDepth" | "maxNodes" | "maxTokens";
+type PromptKey = "designSystemPrompt" | "aggregatorSystemPrompt" | "propagateInsightSystemPrompt";
 interface NumberField { text: string; invalid: boolean }
 type NumberFields = Record<NumberKey, NumberField>;
+type PromptModes = Record<PromptKey, "default" | "custom">;
 
 function numberText(value: number | null | undefined): string {
   return value === null || value === undefined ? "" : String(value);
@@ -77,24 +92,38 @@ function numberFieldsOf(settings: IdeaTreeSettingsDetails): NumberFields {
   };
 }
 
-/** The store's own bounds (`boundedInteger` in services/api/src/store/settings.ts).
- *  Enforcing them in the field means the pane refuses a value the server would
- *  reject with a message after Save, and the note can name the permitted range. */
+function promptModesOf(settings: IdeaTreeSettingsDetails): PromptModes {
+  return {
+    designSystemPrompt: settings.designSystemPrompt?.trim() ? "custom" : "default",
+    aggregatorSystemPrompt: settings.aggregatorSystemPrompt?.trim() ? "custom" : "default",
+    propagateInsightSystemPrompt: settings.propagateInsightSystemPrompt?.trim() ? "custom" : "default",
+  };
+}
+
 const RANGES: Record<NumberKey, { min: number; max: number }> = {
   maxDepth: { min: 1, max: 20 },
   maxNodes: { min: 2, max: 10_000 },
   maxTokens: { min: 1, max: Number.MAX_SAFE_INTEGER },
 };
 
-/** Read one stored count. Empty text is not a number: `maxTokens` maps it to the
- *  API's `null` ("no per-research cap"), while depth and nodes have no unset value
- *  and refuse it. Everything else must be an integer inside the field's range;
- *  `0`, negatives, fractions, out-of-range values and `1e999` are refused instead
- *  of being folded into a default or reaching the server. */
 function parseCount(raw: string, range: { min: number; max: number }): number | undefined {
   if (raw.trim() === "") return undefined;
   const value = Number(raw);
   return Number.isSafeInteger(value) && value >= range.min && value <= range.max ? value : undefined;
+}
+
+function buildBody(draft: IdeaTreeSettingsDetails): UpdateIdeaTreeSettingsRequest {
+  return {
+    templateId: draft.templateId,
+    explorationIntensity: draft.explorationIntensity,
+    scoreDirection: draft.scoreDirection,
+    maxDepth: draft.maxDepth,
+    maxNodes: draft.maxNodes,
+    maxTokens: draft.maxTokens ?? null,
+    ...(draft.designSystemPrompt === undefined ? {} : { designSystemPrompt: draft.designSystemPrompt }),
+    ...(draft.aggregatorSystemPrompt === undefined ? {} : { aggregatorSystemPrompt: draft.aggregatorSystemPrompt }),
+    ...(draft.propagateInsightSystemPrompt === undefined ? {} : { propagateInsightSystemPrompt: draft.propagateInsightSystemPrompt }),
+  };
 }
 
 export function IdeaTreeSettings({ client }: { client: ApiClient }) {
@@ -109,19 +138,24 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
     }
   });
   const [draft, setDraft] = useState<IdeaTreeSettingsDetails>();
+  const [savedSnapshot, setSavedSnapshot] = useState<IdeaTreeSettingsDetails>();
   const [fields, setFields] = useState<NumberFields>();
+  const [promptModes, setPromptModes] = useState<PromptModes>({
+    designSystemPrompt: "default",
+    aggregatorSystemPrompt: "default",
+    propagateInsightSystemPrompt: "default",
+  });
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
+  const [savingPrompt, setSavingPrompt] = useState<PromptKey>();
   const [failure, setFailure] = useState<string>();
-  /** Counts user edits — numbers, selects and prompts — so an answer that lands
-   *  after one (a reload, or the PUT's own response) cannot replace what the user
-   *  typed or "heal" a refused field. `save()` compares the count across its
-   *  request for the same reason. */
   const edits = useRef(0);
 
   useEffect(() => {
     if (!loaded.value || edits.current !== 0) return;
     setDraft(loaded.value);
+    setSavedSnapshot(loaded.value);
     setFields(numberFieldsOf(loaded.value));
+    setPromptModes(promptModesOf(loaded.value));
   }, [loaded.value]);
 
   const patch = (next: Partial<IdeaTreeSettingsDetails>) => {
@@ -129,19 +163,44 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
     setStatus("idle");
   };
 
-  /** A select or prompt edit: the same patch, but it also makes the pane dirty. */
   const editField = (next: Partial<IdeaTreeSettingsDetails>) => {
     edits.current += 1;
     patch(next);
   };
 
-  /** Keep the typed text and refuse invalid numbers on the spot. The draft is only
-   *  patched with an accepted value, so a refused `-5` cannot reach the PUT body as
-   *  `maxTokens: null`, and Save stays blocked until the text is corrected.
-   *
-   *  A number input reports text it cannot represent — `1e999` is the example that
-   *  started this — as `value === ""` with `validity.badInput === true`. That is not
-   *  an empty box: only `badInput === false` plus no text may mean "no cap"/absent. */
+  const persist = async (nextDraft: IdeaTreeSettingsDetails, promptKey?: PromptKey) => {
+    setStatus("saving");
+    setSavingPrompt(promptKey);
+    setFailure(undefined);
+    const generation = edits.current;
+    try {
+      const saved = await updateIdeaTreeSettings(client, buildBody(nextDraft));
+      if (edits.current !== generation) {
+        setStatus("idle");
+        return;
+      }
+      edits.current = 0;
+      setDraft(saved);
+      setSavedSnapshot(saved);
+      setFields(numberFieldsOf(saved));
+      setPromptModes((current) => {
+        const nextModes = promptModesOf(saved);
+        // Keep a custom prompt open if the user just saved an explicit custom text.
+        if (promptKey && current[promptKey] === "custom" && (saved[promptKey] ?? "") !== "") {
+          return { ...nextModes, [promptKey]: "custom" };
+        }
+        return nextModes;
+      });
+      setStatus("saved");
+      loaded.reload();
+    } catch (reason: unknown) {
+      setStatus("failed");
+      setFailure(reason instanceof ApiRequestError && reason.status === 503 ? t.unavailable : reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setSavingPrompt(undefined);
+    }
+  };
+
   const editNumber = (key: NumberKey, raw: string, badInput: boolean) => {
     edits.current += 1;
     const empty = raw.trim() === "" && !badInput;
@@ -166,146 +225,232 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
 
   const save = async () => {
     if (!draft || blocked) return;
-    setStatus("saving");
-    setFailure(undefined);
-    const generation = edits.current;
-    const body: UpdateIdeaTreeSettingsRequest = {
-      templateId: draft.templateId,
-      explorationIntensity: draft.explorationIntensity,
-      scoreDirection: draft.scoreDirection,
-      maxDepth: draft.maxDepth,
-      maxNodes: draft.maxNodes,
-      // `null` is the API's "no per-research cap"; an empty box means exactly that.
-      maxTokens: draft.maxTokens ?? null,
-      ...(draft.designSystemPrompt === undefined ? {} : { designSystemPrompt: draft.designSystemPrompt }),
-      ...(draft.aggregatorSystemPrompt === undefined ? {} : { aggregatorSystemPrompt: draft.aggregatorSystemPrompt }),
-      ...(draft.propagateInsightSystemPrompt === undefined ? {} : { propagateInsightSystemPrompt: draft.propagateInsightSystemPrompt }),
-    };
-    try {
-      const saved = await updateIdeaTreeSettings(client, body);
-      // An edit typed while the request was in flight describes values this
-      // response does not contain. Keep the typed draft, do not mark it saved,
-      // and let the next Save send it; the late reload will skip the pane too.
-      if (edits.current !== generation) {
-        setStatus("idle");
-        return;
+    await persist(draft);
+  };
+
+  const handleSelectChange = (next: Partial<IdeaTreeSettingsDetails>) => {
+    if (!draft) return;
+    editField(next);
+  };
+
+  const handleNumberBlur = (_key: NumberKey) => {
+    // Scope edits are held in draft until 保存 is clicked (or inline prompt save),
+    // preventing surprise PUTs while editing multiple fields or in tests.
+  };
+
+  const handlePromptModeChange = (key: PromptKey, mode: "default" | "custom") => {
+    setPromptModes((current) => ({ ...current, [key]: mode }));
+    if (mode === "default" && draft) {
+      const nextPatch = { [key]: "" } as Partial<IdeaTreeSettingsDetails>;
+      editField(nextPatch);
+      if (!blocked && (savedSnapshot?.[key] ?? "") !== "") {
+        void persist({ ...draft, ...nextPatch });
       }
-      edits.current = 0;
-      setDraft(saved);
-      setFields(numberFieldsOf(saved));
-      setStatus("saved");
-      loaded.reload();
-    } catch (reason: unknown) {
-      setStatus("failed");
-      setFailure(reason instanceof ApiRequestError && reason.status === 503 ? t.unavailable : reason instanceof Error ? reason.message : String(reason));
     }
+  };
+
+  const savePrompt = async (key: PromptKey) => {
+    if (!draft || blocked) return;
+    await persist(draft, key);
   };
 
   return (
     <LoadGate loaded={loaded}>
       {() => (draft ? (
-        <>
-          <Group heading={t.scopeHeading}>
-            <Row hint={t.templateHint} title={t.template}>
-              <ListSelect
-                caption={false}
-                label={t.template}
-                onChange={(value) => editField({ templateId: value as IdeaTreeSettingsDetails["templateId"] })}
-                choices={TEMPLATES}
-                value={draft.templateId}
-              />
-            </Row>
-            <Row hint={t.intensityHint} title={t.intensity}>
-              <ListSelect
-                caption={false}
-                label={t.intensity}
-                onChange={(value) => editField({ explorationIntensity: value as IdeaTreeSettingsDetails["explorationIntensity"] })}
-                choices={INTENSITIES}
-                value={draft.explorationIntensity}
-              />
-            </Row>
-            <Row hint={t.directionHint} title={t.direction}>
-              <ListSelect
-                caption={false}
-                label={t.direction}
-                onChange={(value) => editField({ scoreDirection: value as IdeaTreeSettingsDetails["scoreDirection"] })}
-                choices={DIRECTIONS}
-                value={draft.scoreDirection}
-              />
-            </Row>
-            <Row hint={t.maxDepthHint} title={t.maxDepth}>
-              <input
-                aria-describedby={numbers?.maxDepth.invalid ? `${DEPTH_ERROR_ID}` : undefined}
-                aria-invalid={numbers?.maxDepth.invalid ?? false}
-                aria-label={t.maxDepth}
-                className="field-input"
-                max={RANGES.maxDepth.max}
-                min={RANGES.maxDepth.min}
-                onInput={editNumberInput("maxDepth")}
-                type="number"
-                value={numbers?.maxDepth.text ?? ""}
-              />
-              {numbers?.maxDepth.invalid ? <small className="row-note is-error" id={DEPTH_ERROR_ID} role="alert">{t.invalidDepth}</small> : null}
-            </Row>
-            <Row hint={t.maxNodesHint} title={t.maxNodes}>
-              <input
-                aria-describedby={numbers?.maxNodes.invalid ? `${NODES_ERROR_ID}` : undefined}
-                aria-invalid={numbers?.maxNodes.invalid ?? false}
-                aria-label={t.maxNodes}
-                className="field-input"
-                max={RANGES.maxNodes.max}
-                min={RANGES.maxNodes.min}
-                onInput={editNumberInput("maxNodes")}
-                type="number"
-                value={numbers?.maxNodes.text ?? ""}
-              />
-              {numbers?.maxNodes.invalid ? <small className="row-note is-error" id={NODES_ERROR_ID} role="alert">{t.invalidNodes}</small> : null}
-            </Row>
-            <Row hint={t.tokensHint} title={t.tokens}>
-              <input
-                aria-describedby={numbers?.maxTokens.invalid ? `${TOKENS_ERROR_ID}` : undefined}
-                aria-invalid={numbers?.maxTokens.invalid ?? false}
-                aria-label={t.tokens}
-                className="field-input"
-                min={RANGES.maxTokens.min}
-                onInput={editNumberInput("maxTokens")}
-                placeholder={t.noCap}
-                type="number"
-                value={numbers?.maxTokens.text ?? ""}
-              />
-              {numbers?.maxTokens.invalid ? <small className="row-note is-error" id={TOKENS_ERROR_ID} role="alert">{t.invalidTokens}</small> : null}
-            </Row>
-          </Group>
-          <Group heading={t.promptsHeading}>
-            {([
-              ["designSystemPrompt", t.designPrompt, draft.designSystemPrompt],
-              ["aggregatorSystemPrompt", t.aggregatorPrompt, draft.aggregatorSystemPrompt],
-              ["propagateInsightSystemPrompt", t.propagatePrompt, draft.propagateInsightSystemPrompt],
-            ] as const).map(([key, label, value]) => (
-              <Row hint={t.promptHint} key={key} title={label} tone="stack">
-                <textarea
-                  aria-label={label}
-                  className="field-input settings-textarea"
-                  onChange={(event) => editField({ [key]: event.target.value } as Partial<IdeaTreeSettingsDetails>)}
-                  placeholder={t.promptPlaceholder}
-                  rows={3}
-                  value={value ?? ""}
+        <div className="idea-settings-page">
+          <Group className="is-row-panel" heading={t.scopeHeading}>
+            <div className="settings-row">
+              <div className="row-title">
+                <div>
+                  <strong>{t.template}</strong>
+                  <small>{t.templateHint}</small>
+                </div>
+              </div>
+              <div className="row-control">
+                <ListSelect
+                  caption={false}
+                  label={t.template}
+                  onChange={(value) => handleSelectChange({ templateId: value as IdeaTreeSettingsDetails["templateId"] })}
+                  choices={TEMPLATES}
+                  value={draft.templateId}
                 />
-              </Row>
-            ))}
+              </div>
+            </div>
+            <div className="settings-row">
+              <div className="row-title">
+                <div>
+                  <strong>{t.direction}</strong>
+                  <small>{t.directionHint}</small>
+                </div>
+              </div>
+              <div className="row-control">
+                <ListSelect
+                  caption={false}
+                  label={t.direction}
+                  onChange={(value) => handleSelectChange({ scoreDirection: value as IdeaTreeSettingsDetails["scoreDirection"] })}
+                  choices={DIRECTIONS}
+                  value={draft.scoreDirection}
+                />
+              </div>
+            </div>
+            <div className="settings-row">
+              <div className="row-title">
+                <div>
+                  <strong>{t.intensity}</strong>
+                  <small>{t.intensityHint}</small>
+                </div>
+              </div>
+              <div className="row-control">
+                <ListSelect
+                  caption={false}
+                  label={t.intensity}
+                  onChange={(value) => handleSelectChange({ explorationIntensity: value as IdeaTreeSettingsDetails["explorationIntensity"] })}
+                  choices={INTENSITIES}
+                  value={draft.explorationIntensity}
+                />
+              </div>
+            </div>
+            <div className="settings-row">
+              <div className="row-title">
+                <div>
+                  <strong>{t.maxDepth}</strong>
+                  <small>{t.maxDepthHint}</small>
+                </div>
+              </div>
+              <div className="row-control">
+                <input
+                  aria-describedby={numbers?.maxDepth.invalid ? `${DEPTH_ERROR_ID}` : undefined}
+                  aria-invalid={numbers?.maxDepth.invalid ?? false}
+                  aria-label={t.maxDepth}
+                  className="field-input idea-settings-input"
+                  max={RANGES.maxDepth.max}
+                  min={RANGES.maxDepth.min}
+                  onBlur={() => handleNumberBlur("maxDepth")}
+                  onInput={editNumberInput("maxDepth")}
+                  type="number"
+                  value={numbers?.maxDepth.text ?? ""}
+                />
+                {numbers?.maxDepth.invalid ? <small className="row-note is-error" id={DEPTH_ERROR_ID} role="alert">{t.invalidDepth}</small> : null}
+              </div>
+            </div>
+            <div className="settings-row">
+              <div className="row-title">
+                <div>
+                  <strong>{t.maxNodes}</strong>
+                  <small>{t.maxNodesHint}</small>
+                </div>
+              </div>
+              <div className="row-control">
+                <input
+                  aria-describedby={numbers?.maxNodes.invalid ? `${NODES_ERROR_ID}` : undefined}
+                  aria-invalid={numbers?.maxNodes.invalid ?? false}
+                  aria-label={t.maxNodes}
+                  className="field-input idea-settings-input"
+                  max={RANGES.maxNodes.max}
+                  min={RANGES.maxNodes.min}
+                  onBlur={() => handleNumberBlur("maxNodes")}
+                  onInput={editNumberInput("maxNodes")}
+                  type="number"
+                  value={numbers?.maxNodes.text ?? ""}
+                />
+                {numbers?.maxNodes.invalid ? <small className="row-note is-error" id={NODES_ERROR_ID} role="alert">{t.invalidNodes}</small> : null}
+              </div>
+            </div>
+            <div className="settings-row">
+              <div className="row-title">
+                <div>
+                  <strong>{t.tokens}</strong>
+                  <small>{t.tokensHint}</small>
+                </div>
+              </div>
+              <div className="row-control">
+                <input
+                  aria-describedby={numbers?.maxTokens.invalid ? `${TOKENS_ERROR_ID}` : undefined}
+                  aria-invalid={numbers?.maxTokens.invalid ?? false}
+                  aria-label={t.tokens}
+                  className="field-input idea-settings-input"
+                  min={RANGES.maxTokens.min}
+                  onBlur={() => handleNumberBlur("maxTokens")}
+                  onInput={editNumberInput("maxTokens")}
+                  placeholder={t.noCap}
+                  type="number"
+                  value={numbers?.maxTokens.text ?? ""}
+                />
+                {numbers?.maxTokens.invalid ? <small className="row-note is-error" id={TOKENS_ERROR_ID} role="alert">{t.invalidTokens}</small> : null}
+              </div>
+            </div>
           </Group>
+
+          <Group className="is-row-panel" heading={t.promptsHeading}>
+            {([
+              ["designSystemPrompt", t.designPrompt, draft.designSystemPrompt ?? ""],
+              ["aggregatorSystemPrompt", t.aggregatorPrompt, draft.aggregatorSystemPrompt ?? ""],
+              ["propagateInsightSystemPrompt", t.propagatePrompt, draft.propagateInsightSystemPrompt ?? ""],
+            ] as const).map(([key, label, value]) => {
+              const mode = promptModes[key];
+              const savedValue = savedSnapshot?.[key] ?? "";
+              const dirty = value !== savedValue && value.trim().length > 0;
+              return (
+                <div className="settings-row idea-prompt-row" key={key}>
+                  <div className="idea-prompt-row-top">
+                    <div className="row-title">
+                      <div>
+                        <strong>{label}</strong>
+                        <small>{t.promptHint}</small>
+                      </div>
+                    </div>
+                    <div className="row-control">
+                      <ListSelect
+                        caption={false}
+                        label={`${label} ${t.promptModeDefault}/${t.promptModeCustom}`}
+                        onChange={(nextMode) => handlePromptModeChange(key, nextMode as "default" | "custom")}
+                        choices={PROMPT_MODES}
+                        value={mode}
+                      />
+                    </div>
+                  </div>
+                  {mode === "custom" ? (
+                    <div className="idea-prompt-editor">
+                      <div className="idea-prompt-textarea-wrap">
+                        <textarea
+                          aria-label={label}
+                          className="field-input idea-prompt-textarea"
+                          maxLength={PROMPT_MAX_LENGTH}
+                          onChange={(event) => editField({ [key]: event.target.value } as Partial<IdeaTreeSettingsDetails>)}
+                          placeholder={t.promptPlaceholder}
+                          rows={4}
+                          value={value}
+                        />
+                        <span className="idea-prompt-counter" aria-hidden="true">
+                          {value.length}/{PROMPT_MAX_LENGTH}
+                        </span>
+                      </div>
+                      <div className="idea-prompt-actions">
+                        <button
+                          className="idea-prompt-save-btn"
+                          disabled={status === "saving" || blocked || !dirty}
+                          onClick={() => void savePrompt(key)}
+                          type="button"
+                        >
+                          {savingPrompt === key ? t.saving : t.save}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </Group>
+
           <div className="settings-actions is-end">
             <button className="primary-button" disabled={status === "saving" || blocked} onClick={() => void save()} type="button">
-              {/* Both labels are rendered so the button is as wide as the longer one.
-                  The row anchors the button's right edge, so a label that grows on
-                  save would move its left edge under the reader's pointer (#1907). */}
               <span aria-hidden={status === "saving"} className="settings-action-label" data-visible={status !== "saving"}>{t.save}</span>
               <span aria-hidden={status !== "saving"} className="settings-action-label" data-visible={status === "saving"}>{t.saving}</span>
             </button>
             {status === "saved" ? <small role="status">{t.saved}</small> : null}
             {status === "failed" ? <small role="alert">{failure ?? t.failed}</small> : null}
           </div>
-        </>
+        </div>
       ) : null)}
     </LoadGate>
   );

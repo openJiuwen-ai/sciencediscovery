@@ -118,14 +118,18 @@ test.describe("Round2 advanced settings through Desktop and product API", { tag:
       const actual = await route.fetch(); if (writes.length === 1) await barrier; await route.fulfill({ response: actual }).catch(() => {});
     });
     try {
-      const dialog = await openSettings("Idea Tree"), prompt = dialog.getByRole("textbox", { name: "Design stage", exact: true });
-      await prompt.fill("round2 design v1"); await dialog.getByRole("button", { name: "Save", exact: true }).click(); await expect.poll(() => writes.length).toBe(1);
+      const dialog = await openSettings("Idea Tree");
+      await dialog.getByRole("button", { name: "Design stage Default/Custom", exact: true }).click();
+      await page.getByRole("option", { name: "Custom", exact: true }).click();
+      const prompt = dialog.getByRole("textbox", { name: "Design stage", exact: true });
+      const pageSave = dialog.locator(".settings-actions.is-end button.primary-button");
+      await prompt.fill("round2 design v1"); await pageSave.click(); await expect.poll(() => writes.length).toBe(1);
       await prompt.fill("round2 design v2"); await dialog.getByRole("spinbutton", { name: "Maximum depth", exact: true }).fill("8"); release();
-      await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+      await expect(pageSave).toBeEnabled();
       await expect(prompt).toHaveValue("round2 design v2"); await expect(dialog.getByText("Saved; it applies to later researches.", { exact: true })).toHaveCount(0);
       expect((await product.api("/api/settings/idea-tree")).designSystemPrompt).toBe("round2 design v1");
       holdReload = true;
-      await dialog.getByRole("button", { name: "Save", exact: true }).click(); await expect.poll(() => writes.length).toBe(2);
+      await pageSave.click(); await expect.poll(() => writes.length).toBe(2);
       expect(writes[1]).toMatchObject({ designSystemPrompt: "round2 design v2", maxDepth: 8 });
       const supported = ["templateId", "explorationIntensity", "scoreDirection", "maxDepth", "maxNodes", "maxTokens", "designSystemPrompt", "aggregatorSystemPrompt", "propagateInsightSystemPrompt"];
       for (const key of Object.keys(writes[1])) expect(supported).toContain(key);
@@ -134,7 +138,7 @@ test.describe("Round2 advanced settings through Desktop and product API", { tag:
       await prompt.fill("round2 design v3 during reload"); releaseReload(); await expect.poll(() => reloadDelivered).toBe(true);
       await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
       await expect(prompt).toHaveValue("round2 design v3 during reload"); await expect(dialog.getByText("Saved; it applies to later researches.", { exact: true })).toHaveCount(0);
-      holdReload = false; await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      holdReload = false; await pageSave.click();
       await expect(dialog.getByText("Saved; it applies to later researches.", { exact: true })).toBeVisible(); await page.reload();
       const reopened = await openSettings("Idea Tree"); await expect(reopened.getByRole("textbox", { name: "Design stage", exact: true })).toHaveValue("round2 design v3 during reload");
       await expect(reopened.getByRole("spinbutton", { name: "Maximum depth", exact: true })).toHaveValue("8");
@@ -151,14 +155,18 @@ test.describe("Round2 advanced settings through Desktop and product API", { tag:
       const dialog = await openSettings("Idea Tree"); await expect(dialog.getByText(/not ready yet/)).toBeVisible(); unavailable = false;
       await dialog.getByRole("button", { name: "Retry", exact: true }).click();
       const depth = dialog.getByRole("spinbutton", { name: "Maximum depth", exact: true }), nodes = dialog.getByRole("spinbutton", { name: "Maximum nodes", exact: true }), tokens = dialog.getByRole("spinbutton", { name: "Token limit", exact: true });
-      const save = dialog.getByRole("button", { name: "Save", exact: true });
+      const save = dialog.locator(".settings-actions.is-end button.primary-button");
       await tokens.fill(""); await tokens.pressSequentially("1e");
       expect(await tokens.evaluate((input: HTMLInputElement) => input.validity.badInput)).toBe(true); await expect(save).toBeDisabled(); expect(writes).toHaveLength(0);
       await tokens.fill(""); await depth.fill("21"); await expect(save).toBeDisabled(); await expect(depth).toHaveAttribute("aria-invalid", "true");
       await depth.fill(""); await expect(save).toBeDisabled(); await depth.fill("9"); await nodes.fill(""); await expect(save).toBeDisabled();
       await nodes.fill("25");
       const prompts = [["Design stage", "designSystemPrompt"], ["Aggregate stage", "aggregatorSystemPrompt"], ["Insight propagation", "propagateInsightSystemPrompt"]] as const;
-      for (const [label, key] of prompts) await dialog.getByRole("textbox", { name: label, exact: true }).fill(`round2 ${key}`);
+      for (const [label, key] of prompts) {
+        await dialog.getByRole("button", { name: `${label} Default/Custom`, exact: true }).click();
+        await page.getByRole("option", { name: "Custom", exact: true }).click();
+        await dialog.getByRole("textbox", { name: label, exact: true }).fill(`round2 ${key}`);
+      }
       await save.click(); await expect.poll(() => writes.length).toBe(1); expect(writes[0]).toMatchObject({ maxTokens: null, maxDepth: 9, maxNodes: 25 });
       await expect(dialog.getByText("Saved; it applies to later researches.", { exact: true })).toBeVisible(); await page.reload(); const reopened = await openSettings("Idea Tree");
       await expect(reopened.getByRole("spinbutton", { name: "Token limit", exact: true })).toHaveValue("");

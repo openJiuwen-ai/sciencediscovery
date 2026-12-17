@@ -665,7 +665,7 @@ export const EN: Text = {
     sessionSettings: "Session settings",
     /** The action at the top of 会话设置: the way into program evolution. */
     evolveExperiment: "Program evolution experiment",
-    ideaTree: "idea-tree",
+    ideaTree: "Idea Tree",
     experts: "Experts",
     expertsNone: "None",
     environment: "Scientific environment",
@@ -715,7 +715,7 @@ export const EN: Text = {
 
   ideaTreeOverride: {
     title: "Idea Tree parameters",
-    hint: "Confirming applies these values to this conversation and puts the Idea Tree command in the composer; add the research task and send. The change applies to this conversation only and leaves the global defaults alone; only Overwrite the global settings writes them back.",
+    hint: "These changes apply only to future researches in this conversation and do not affect global settings. Click \"Overwrite global settings\" to sync globally.",
     /** Beside a field: the deployment value it inherits, so the reader can see
      *  what 确认 would write and what releasing a pin means. */
     globalValue: (value: string) => `Global: ${value}`,
@@ -730,12 +730,14 @@ export const EN: Text = {
     deep: "Deep",
     direction: "Score direction",
     maximize: "Maximize",
+    maximizeDesc: "Higher scores are better",
     minimize: "Minimize",
+    minimizeDesc: "Lower scores are better",
     maxDepth: "Maximum depth",
     maxNodes: "Maximum nodes",
     saveSession: "Confirm",
     pinned: "This conversation pins some parameters; the others still follow the global settings.",
-    saveGlobal: "Overwrite the global settings",
+    saveGlobal: "Overwrite global settings",
     cancel: "Cancel",
     loading: "Reading…",
     savedSession: "This conversation will use these settings",
@@ -2323,7 +2325,7 @@ export const EN: Text = {
         timeouts: { label: "Timeouts", description: "Wall-clock limits and unlimited mode" },
         "session-management": { label: "Session management", description: "Archived sessions, to restore or delete for good" },
         "export-history": { label: "Export history", description: "Study packages saved on this machine" },
-        "idea-tree": { label: "Idea Tree", description: "Research scope and stage prompt overrides" },
+        "idea-tree": { label: "Idea Tree", description: "Configure research scope and stage prompt overrides" },
         hyperbot: { label: "Hyperbot connection", description: "The Hyperbot service this build connects to" },
       },
       global: {
@@ -2494,25 +2496,25 @@ export const EN: Text = {
       },
       ideaTree: {
         scopeHeading: "Research scope",
-        template: "Template",
-        templateHint: "Chooses how hypotheses and designs are asked for.",
+        template: "Research template",
+        templateHint: "Determines how hypotheses and designs are framed",
         templateGeneral: "General scientific hypothesis",
         templateWater: "Water-treatment materials",
         intensity: "Exploration intensity",
-        intensityHint: "Higher explores more directions, at more time and tokens.",
+        intensityHint: "Higher intensity explores more directions and uses more time and tokens",
         quick: "Quick",
         standard: "Standard",
         deep: "Deep",
         direction: "Score direction",
-        directionHint: "Maximize means higher is better; minimize the opposite.",
+        directionHint: "Maximize means higher scores are better; minimize is the opposite",
         maximize: "Maximize",
         minimize: "Minimize",
         maxDepth: "Maximum depth",
-        maxDepthHint: "How many levels the tree may grow (1 to 20).",
+        maxDepthHint: "Upper limit on tree levels",
         maxNodes: "Maximum nodes",
-        maxNodesHint: "The whole tree's node limit (2 to 10000).",
+        maxNodesHint: "Node limit for the whole tree",
         tokens: "Token limit",
-        tokensHint: "Total tokens one research may use; empty means no extra cap.",
+        tokensHint: "Total tokens per research; leave empty for no extra cap",
         noCap: "No extra cap",
         invalidDepth: "Enter a whole number from 1 to 20.",
         invalidNodes: "Enter a whole number from 2 to 10000.",
@@ -2521,8 +2523,10 @@ export const EN: Text = {
         designPrompt: "Design stage",
         aggregatorPrompt: "Aggregate stage",
         propagatePrompt: "Insight propagation",
-        promptHint: "Leave empty to use the template's own prompt.",
-        promptPlaceholder: "Empty uses the template default",
+        promptHint: "Leave empty to use the template's built-in prompt",
+        promptPlaceholder: "Enter custom prompt",
+        promptModeDefault: "Default",
+        promptModeCustom: "Custom",
         save: "Save",
         saving: "Saving…",
         saved: "Saved; it applies to later researches.",
@@ -3306,6 +3310,7 @@ export const EN: Text = {
     fullscreen: "Full screen",
     exitFullscreen: "Exit full screen",
     heading: "Idea Tree research",
+    researchType: "Idea Tree Research",
     empty: "This session has no Idea Tree research yet.",
     unavailable: "The Idea Tree service is not ready yet. Please wait a moment and try again.",
     objective: "Objective",
@@ -3315,6 +3320,7 @@ export const EN: Text = {
     objectiveExpand: "Show all",
     objectiveCollapse: "Show less",
     retry: "Retry",
+    clickRetry: "Click to retry",
     endConfirm: "Ending cannot be undone; the nodes it already grew stay.",
     status: {
       running: "Running",
@@ -3324,6 +3330,57 @@ export const EN: Text = {
       completed: "Completed",
       ended: "Ended",
       budget_exhausted: "Ended (budget used up)",
+    },
+    cardStatus: {
+      running: "Processing",
+      completed: "Completed",
+      failed: "Generation failed",
+    },
+    panelStatus: {
+      running: "Research in progress",
+      pausing: "Pausing research",
+      paused: "Research paused",
+      interrupted: "Research interrupted",
+      completed: "Research completed",
+      ended: "Research ended",
+      budget_exhausted: "Research ended (budget used up)",
+    },
+    elapsed: (seconds: number, completed: boolean) => {
+      const whole = Math.max(0, Math.floor(seconds));
+      const prefix = completed ? "Total" : "Elapsed";
+      if (whole < 60) return `${prefix} ${whole}s`;
+      const minutes = Math.floor(whole / 60);
+      const secs = whole % 60;
+      if (minutes < 60) {
+        if (completed || secs === 0) return `${prefix} ${minutes}m`;
+        return `${prefix} ${minutes}m ${secs}s`;
+      }
+      const hours = Math.floor(minutes / 60);
+      const remMins = minutes % 60;
+      return remMins === 0 ? `${prefix} ${hours}h` : `${prefix} ${hours}h ${remMins}m`;
+    },
+    tabs: {
+      tree: "Optimization Tree",
+      overview: "Task Overview",
+    },
+    overview: {
+      title: "Research Task Overview",
+      taskHeading: "Research Task",
+    },
+    metrics: {
+      bestScore: "Best Score",
+      recommendedCount: "Recommended",
+      validNodes: "Valid / Total",
+      depth: "Depth",
+      tokens: "Token",
+    },
+    legend: {
+      direction: "Direction",
+      candidate: "Candidate",
+      recommended: "Recommended",
+      normal: "Normal",
+      error: "Failed",
+      pending: "Pending",
     },
     /** A queued end: the engine is abandoning the in-flight model call; the
      *  settled status is 已结束. */
@@ -3378,10 +3435,17 @@ export const EN: Text = {
     },
     detail: {
       title: "Node detail",
+      close: "Close node detail",
       tree: "Hypothesis tree",
       empty: "This research tree has no nodes yet.",
       unavailable: "Unavailable",
+      none: "None",
       notPruned: "Not pruned",
+      recommended: "Recommended",
+      retryTag: "Retry",
+      pendingHint: "Pending, queued...",
+      runningHint: "Processing, generating candidate...",
+      failedBanner: (reason?: string | null) => reason ? `Generation failed: ${reason}` : "Generation failed",
       zoom: {
         aria: "Canvas zoom",
         in: "Zoom in",
@@ -3389,25 +3453,35 @@ export const EN: Text = {
         fit: "Fit width",
       },
       statusLabel: "Status",
-      searchLabel: "Search",
+      nodeTypeLabel: "Node type",
+      searchLabel: "Exploration status",
       score: "Score",
       priority: "Priority",
       design: "Design",
-      aggregate: "Aggregate",
+      aggregate: "Summary",
       assessments: "Assessments",
       insight: "Insight",
       pruneReason: "Prune reason",
       artifacts: "Artifacts",
+      stageStatus: {
+        done: "Completed",
+        none: "None",
+        running: "Processing",
+        artifactsRunning: "Generating artifacts",
+        insightRunning: "Generating insights",
+      },
       status: {
         pending: "Pending",
-        running: "Running",
-        done: "Done",
-        needs_retry: "Needs retry",
+        running: "Processing",
+        done: "Completed",
+        needs_retry: "Failed",
         failed: "Failed",
       },
       search: {
-        active: "Still searching",
+        active: "Available for further exploration",
         pruned: "Pruned",
+        queued: "Queued",
+        evaluating: "Evaluating...",
       },
       kind: {
         direction: "Direction",

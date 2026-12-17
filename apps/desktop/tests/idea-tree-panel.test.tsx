@@ -923,8 +923,8 @@ const detailSections = (panel: ReactTestRenderer): ReactTestInstance[] =>
   panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-node-detail"));
 
 const branch = (): IdeaTreeNode[] => [
-  treeNode({ childrenIds: ["n2"], hypothesis: "根假设", id: "n1" }),
-  treeNode({ depth: 1, hypothesis: "子假设", id: "n2", parentId: "n1" }),
+  treeNode({ childrenIds: ["n2"], hypothesis: "根假设", id: "n1", kind: "direction" }),
+  treeNode({ depth: 1, hypothesis: "子假设", id: "n2", parentId: "n1", kind: "candidate", status: "done", score: 8.5 }),
 ];
 
 test("a second press on the selected node closes its detail (#2429)", async () => {

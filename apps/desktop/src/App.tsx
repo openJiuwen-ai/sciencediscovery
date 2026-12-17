@@ -34,6 +34,7 @@ import { sendWithFreshSession } from "./auth/run-session.js";
 import { LoginPage, hasAuthCallback, settleAuthCallback, settleAuthTicket } from "./views/LoginPage.js";
 import { AccountPage, SignedOutAccount } from "./views/AccountPage.js";
 import { cancelRun, createSession, ensureInbox, getSubagent } from "./api/sessions.js";
+import { controlIdeaResearch } from "./api/idea-tree.js";
 import { listSpecialists } from "./api/settings.js";
 import { newSessionRequest } from "./app/approval-mode-preference.js";
 import type {
@@ -1763,6 +1764,18 @@ export function App({ initialToken }: Props) {
     setWorkspaceOpen(true);
   };
 
+  /** Resume an interrupted Idea Tree research directly from its transcript card. */
+  const retryIdeaResearch = async (id: string) => {
+    const sid = state.sessionId;
+    if (!sid) return;
+    try {
+      const next = await controlIdeaResearch(client, sid, id, "continue");
+      idea.apply(next, sid);
+    } catch (reason: unknown) {
+      actions.toast(reason instanceof Error ? reason.message : String(reason), "error");
+    }
+  };
+
   /** 会话设置's row always starts a new design. A search already in the
    *  session stays reachable through its card in the transcript, so opening
    *  the newest one here would only hide the create dialog behind a run that
@@ -2312,7 +2325,7 @@ export function App({ initialToken }: Props) {
                   // predates them, and a list that could not be read. An empty
                   // column would otherwise read as "nothing was ever started"
                   // when the sidecar is down.
-                  ideaCards={idea.views.length ? <IdeaResearchCards onOpen={showIdeaResearch} views={idea.views} /> : null}
+                  ideaCards={idea.views.length ? <IdeaResearchCards onOpen={showIdeaResearch} onRetry={retryIdeaResearch} views={idea.views} /> : null}
                   ideaLegacy={legacy.graph ? (
                     <LegacyIdeaCard
                       graph={legacy.graph}

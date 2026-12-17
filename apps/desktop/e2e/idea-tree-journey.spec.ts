@@ -242,7 +242,7 @@ test("the Idea Tree journey runs from 设置 to a reloaded tree", async ({ page 
 
   // 3. Confirming writes this conversation's parameters and seeds the token; the
   // reader's send is the one that leaves, and it carries the command and the task.
-  await parameters.getByRole("button", { name: "确认", exact: true }).click();
+  await parameters.getByRole("button", { name: "确定", exact: true }).click();
   await expect(parameters).toBeHidden();
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect.poll(() => sentPrompt).toContain("/idea-tree");
