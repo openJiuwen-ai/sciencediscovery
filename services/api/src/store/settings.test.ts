@@ -177,7 +177,7 @@ test("Idea Tree prompts accept the shared limit and reject one character more", 
   const limit = "x".repeat(IDEA_TREE_PROMPT_MAX_LENGTH);
   const over = `${limit}x`;
   for (const field of ["designSystemPrompt", "aggregatorSystemPrompt", "propagateInsightSystemPrompt"] as const) {
-    const accepted = normalizeIdeaTreeSettings({ [field]: limit } as never, DEFAULT_IDEA_TREE_SETTINGS) as Record<string, unknown>;
+    const accepted = normalizeIdeaTreeSettings({ [field]: limit } as never, DEFAULT_IDEA_TREE_SETTINGS);
     assert.equal(accepted[field], limit, `${field} accepts exactly ${IDEA_TREE_PROMPT_MAX_LENGTH} characters`);
     assert.throws(
       () => normalizeIdeaTreeSettings({ [field]: over } as never, DEFAULT_IDEA_TREE_SETTINGS),

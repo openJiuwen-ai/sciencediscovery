@@ -115,6 +115,16 @@ function promptOverLimit(value: string | undefined): boolean {
   return (value ?? "").length > IDEA_TREE_PROMPT_MAX_LENGTH;
 }
 
+function draftMatchesSnapshot(draft: IdeaTreeSettingsDetails, snapshot: IdeaTreeSettingsDetails): boolean {
+  return draft.templateId === snapshot.templateId
+    && draft.explorationIntensity === snapshot.explorationIntensity
+    && draft.scoreDirection === snapshot.scoreDirection
+    && draft.maxDepth === snapshot.maxDepth
+    && draft.maxNodes === snapshot.maxNodes
+    && (draft.maxTokens ?? null) === (snapshot.maxTokens ?? null)
+    && PROMPT_KEYS.every((key) => (draft[key] ?? "") === (snapshot[key] ?? ""));
+}
+
 function buildBody(draft: IdeaTreeSettingsDetails): UpdateIdeaTreeSettingsRequest {
   return {
     templateId: draft.templateId,
@@ -258,10 +268,13 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
   };
 
   const clearPrompt = async (key: PromptKey) => {
-    if (!draft || blocked || inFlight.current) return;
+    // Clearing is a partial PUT of this prompt only, so invalid scope numbers
+    // elsewhere on the page must not make the Default choice silently do nothing.
+    if (!draft || inFlight.current) return;
     // Mark this prompt as locally edited so an in-flight reload cannot put the
     // old custom mode (or its text) back before the clear settles.
     edits.current += 1;
+    const generation = edits.current;
     if ((savedSnapshot?.[key] ?? "") === "") {
       setDraft((current) => (current ? { ...current, [key]: "" } : current));
       setPromptModes((current) => ({ ...current, [key]: "default" }));
@@ -276,10 +289,21 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
       // Only clear this prompt so unsaved edits to the scope and the other
       // prompts stay in the draft instead of riding along in a full PUT.
       const saved = await updateIdeaTreeSettings(client, { [key]: "" });
-      setDraft((current) => (current ? { ...current, [key]: "" } : current));
-      setSavedSnapshot((current) => (current ? { ...current, [key]: saved[key] } : current));
-      setPromptModes((current) => ({ ...current, [key]: "default" }));
-      setStatus("saved");
+      if (edits.current === generation && savedSnapshot) {
+        const nextDraft = { ...draft, [key]: "" };
+        const nextSnapshot = { ...savedSnapshot, [key]: saved[key] };
+        setDraft(nextDraft);
+        setSavedSnapshot(nextSnapshot);
+        setPromptModes((current) => ({ ...current, [key]: "default" }));
+        // Other scope or prompt edits may still be unsaved; only claim the
+        // whole page is saved when every draft field now matches storage.
+        setStatus(!blocked && draftMatchesSnapshot(nextDraft, nextSnapshot) ? "saved" : "idle");
+      } else {
+        setDraft((current) => (current ? { ...current, [key]: "" } : current));
+        setSavedSnapshot((current) => (current ? { ...current, [key]: saved[key] } : current));
+        setPromptModes((current) => ({ ...current, [key]: "default" }));
+        setStatus("idle");
+      }
     } catch (reason: unknown) {
       setStatus("failed");
       setFailure(reason instanceof ApiRequestError && reason.status === 503 ? t.unavailable : reason instanceof Error ? reason.message : String(reason));
@@ -303,8 +327,42 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
   };
 
   const savePrompt = async (key: PromptKey) => {
-    if (!draft || blocked || promptOverLimit(draft[key])) return;
-    await persist(draft, key);
+    // Like clearing, an inline prompt save is a partial PUT of one prompt and
+    // must not commit unsaved scope edits or another prompt's draft.
+    if (!draft || promptOverLimit(draft[key]) || inFlight.current) return;
+    const value = draft[key] ?? "";
+    inFlight.current = true;
+    setStatus("saving");
+    setSavingPrompt(key);
+    setFailure(undefined);
+    const generation = edits.current;
+    try {
+      const saved = await updateIdeaTreeSettings(client, { [key]: value });
+      const persisted = saved[key] ?? "";
+      if (edits.current === generation && savedSnapshot) {
+        const nextDraft = { ...draft, [key]: persisted };
+        const nextSnapshot = { ...savedSnapshot, [key]: persisted };
+        setDraft(nextDraft);
+        setSavedSnapshot(nextSnapshot);
+        setPromptModes((current) => ({ ...current, [key]: persisted.trim() ? "custom" : "default" }));
+        setStatus(!blocked && draftMatchesSnapshot(nextDraft, nextSnapshot) ? "saved" : "idle");
+      } else {
+        setDraft((current) => {
+          if (!current) return current;
+          // Keep newer text typed while this request was in flight.
+          if ((current[key] ?? "") !== value) return current;
+          return { ...current, [key]: persisted };
+        });
+        setSavedSnapshot((current) => (current ? { ...current, [key]: persisted } : current));
+        setStatus("idle");
+      }
+    } catch (reason: unknown) {
+      setStatus("failed");
+      setFailure(reason instanceof ApiRequestError && reason.status === 503 ? t.unavailable : reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      inFlight.current = false;
+      setSavingPrompt(undefined);
+    }
   };
 
   return (
@@ -493,7 +551,7 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
                       <div className="idea-prompt-actions">
                         <button
                           className="idea-prompt-save-btn"
-                          disabled={status === "saving" || blocked || overLimit || !dirty}
+                          disabled={status === "saving" || overLimit || !dirty}
                           onClick={() => void savePrompt(key)}
                           type="button"
                         >

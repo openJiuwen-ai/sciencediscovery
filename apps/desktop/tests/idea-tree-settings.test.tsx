@@ -569,6 +569,54 @@ test("switching a stage prompt to Default clears only that prompt and keeps othe
   assert.equal(textareaByLabel(view, "汇总阶段").props.value, "edited agg", "another prompt draft is kept");
   assert.equal(inputByLabel(view, "最大深度").props.value, "7", "an unsaved scope edit is kept");
   assert.equal(calls.filter((call) => call.method === "GET").length, 1, "clearing does not reload the page");
+  assert.equal(
+    view.root.findAll((node) => node.type === "small" && node.props.role === "status").length,
+    0,
+    "unsaved scope and prompt drafts mean the page must not report Saved",
+  );
+  view.unmount();
+});
+
+test("clearing a prompt with no other drafts reports the page as saved", async () => {
+  const { api } = stubClient({
+    ...SETTINGS,
+    designSystemPrompt: "saved design",
+  });
+  const view = await openPane(api);
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("default"); });
+  await act(async () => { await flush(); });
+
+  assert.equal(promptMode(view, "设计阶段").props.value, "default");
+  const saved = view.root.findAll((node) => node.type === "small" && node.props.role === "status");
+  assert.equal(saved.length, 1, "with every draft saved the footer reports Saved");
+  view.unmount();
+});
+
+test("a prompt can be cleared with Default while a scope number is invalid", async () => {
+  const { api, calls } = stubClient({
+    ...SETTINGS,
+    designSystemPrompt: "saved design",
+  });
+  const view = await openPane(api);
+  await act(async () => { typeNumber(view, "最大深度", "0"); });
+  assert.equal(inputByLabel(view, "最大深度").props["aria-invalid"], true);
+  assert.equal(promptMode(view, "设计阶段").props.disabled, false, "the mode select stays enabled");
+
+  await act(async () => { promptMode(view, "设计阶段").props.onChange("default"); });
+  await act(async () => { await flush(); });
+
+  const puts = calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 1, "Default still sends the clear");
+  assert.deepEqual(puts[0]!.body, { designSystemPrompt: "" }, "the clear does not depend on scope numbers");
+  assert.equal(promptMode(view, "设计阶段").props.value, "default");
+  assert.equal(textareaByLabel(view, "设计阶段"), undefined);
+  assert.equal(inputByLabel(view, "最大深度").props.value, "0", "the invalid number is left for the user to fix");
+  assert.equal(saveButton(view).props.disabled, true);
+  assert.equal(
+    view.root.findAll((node) => node.type === "small" && node.props.role === "status").length,
+    0,
+    "an invalid scope field means the page is not wholly saved",
+  );
   view.unmount();
 });
 
@@ -792,8 +840,45 @@ test("an inline prompt save sends the draft and keeps the Custom editor open", a
   await act(async () => { await flush(); });
   const puts = api.calls.filter((call) => call.method === "PUT");
   assert.equal(puts.length, 1);
-  assert.equal((puts[0]!.body as { designSystemPrompt: string }).designSystemPrompt, "new prompt");
+  assert.deepEqual(puts[0]!.body, { designSystemPrompt: "new prompt" }, "the inline save sends only its own prompt");
   assert.equal(promptMode(view, "设计阶段").props.value, "custom");
   assert.equal(textareaByLabel(view, "设计阶段").props.value, "new prompt");
+  view.unmount();
+});
+
+test("an inline prompt save leaves unsaved scope edits and another prompt draft behind", async () => {
+  const { api, calls } = stubClient({
+    ...SETTINGS,
+    designSystemPrompt: "saved design",
+    aggregatorSystemPrompt: "saved agg",
+  });
+  const view = await openPane(api);
+  await act(async () => { typeNumber(view, "最大深度", "7"); });
+  await act(async () => { textareaByLabel(view, "设计阶段").props.onChange({ target: { value: "new design" } }); });
+  await act(async () => { textareaByLabel(view, "汇总阶段").props.onChange({ target: { value: "edited agg" } }); });
+
+  await act(async () => { promptSaveButtons(view)[0]!.props.onClick(); });
+  await act(async () => { await flush(); });
+
+  const puts = calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 1);
+  assert.deepEqual(puts[0]!.body, { designSystemPrompt: "new design" }, "only the saved prompt is sent");
+  assert.equal(inputByLabel(view, "最大深度").props.value, "7", "the unsaved scope edit stays in the draft");
+  assert.equal(textareaByLabel(view, "汇总阶段").props.value, "edited agg", "the other prompt draft is untouched");
+  assert.equal(textareaByLabel(view, "设计阶段").props.value, "new design");
+  assert.equal(promptSaveButtons(view)[0]!.props.disabled, true, "the saved prompt is no longer dirty");
+  assert.equal(
+    view.root.findAll((node) => node.type === "small" && node.props.role === "status").length,
+    0,
+    "other unsaved drafts mean the page must not report Saved",
+  );
+  assert.equal(saveButton(view).props.disabled, false);
+
+  await act(async () => { saveButton(view).props.onClick(); });
+  await act(async () => { await flush(); });
+  const pagePut = calls.filter((call) => call.method === "PUT")[1]!;
+  assert.equal((pagePut.body as { maxDepth: number }).maxDepth, 7);
+  assert.equal((pagePut.body as { designSystemPrompt: string }).designSystemPrompt, "new design");
+  assert.equal((pagePut.body as { aggregatorSystemPrompt: string }).aggregatorSystemPrompt, "edited agg");
   view.unmount();
 });
