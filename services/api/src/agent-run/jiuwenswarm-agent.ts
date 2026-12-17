@@ -20,7 +20,7 @@ import type { AddressInfo } from "node:net";
 import type { AgentEvent } from "@sciencediscovery/orchestration";
 import type { WebBackend } from "@sciencediscovery/schema";
 import { isFatalToolError, RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
-import { isDeferredToolName, TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
+import { toolDeferral, TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
 
 import { DurableContextStore } from "@sciencediscovery/context";
 
@@ -508,7 +508,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       },
     } : runtimeOptions;
     const registry = createToolRegistry(registryOptions, plugins, durable, {
-      deferTool: isDeferredToolName,
+      deferTool: toolDeferral(this.options.eagerToolNames),
       onProgress: (call, chunk) => this.emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
       ...(trajectory.enabled ? { recordResult: (input) => trajectory.observe(input as never) } : {}),
     });

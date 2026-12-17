@@ -632,6 +632,51 @@ test("a mounted connector stays first-turn visible while an unauthorized one is 
   }
 });
 
+test("the tools an Agent's instructions name are on its first turn, and only for that Agent", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-named-tools-"));
+  const unused = async (): Promise<never> => { throw new Error("this test only assembles tools"); };
+  // What the run entry gives a report-writer: the citation-chain instructions and the graph callbacks they use.
+  const reportWriter = {
+    enabledConnectorIds: [], executePython: unused, executeShell: unused,
+    memoryGraphEnabled: true, queryGraph: unused, declareEvidence: unused, declareClaim: unused,
+  };
+  const config = { baseUrl: "https://model.example/v1", model: "fixture", dataDir };
+  const signal = new AbortController().signal;
+  const byPolicy = {
+    description: "Probe a family the shared policy defers.", label: "Probe", name: "paper_probe",
+    parameters: { type: "object", properties: {} }, execute: unused,
+  };
+  const byFlag = {
+    deferred: true, description: "Probe a tool that defers itself.", label: "Probe", name: "probe_deferred",
+    parameters: { type: "object", properties: {} }, execute: unused,
+  };
+  const extraTools = [byPolicy, byFlag];
+  // The tools the citation-chain instructions name by name; the shared policy keeps them behind discovery.
+  const cited = ["query_graph", "declare_evidence", "declare_claim"];
+  const behindDiscovery = (tools: Awaited<ReturnType<typeof prepareHyperbotTools>>, name: string) =>
+    tools.catalog.find(tool => tool.name === name)?.discover === true;
+  try {
+    const report = await prepareHyperbotTools({ config, ...reportWriter, extraTools, sessionId: "report", workspaceRoot: dataDir,
+      eagerToolNames: new Set([...cited, byFlag.name]) }, signal, () => {});
+    try {
+      const unlisted = await prepareHyperbotTools({ config, ...reportWriter, extraTools, sessionId: "unlisted", workspaceRoot: dataDir }, signal, () => {});
+      try {
+        // The report-writer's instructions tell it to call these by name, so it is offered them at once.
+        assert.match(report.systemPrompt, /declare_claim —/);
+        for (const name of cited) {
+          assert.equal(behindDiscovery(report, name), false, `${name} is on the report-writer's first turn`);
+          assert.equal(behindDiscovery(unlisted, name), true, `${name} stays behind discovery for an Agent without the list`);
+        }
+        // Only the listed names move: the rest of the policy, and a tool that defers itself, stay behind discovery.
+        assert.equal(behindDiscovery(report, byPolicy.name), true);
+        assert.equal(behindDiscovery(report, byFlag.name), true);
+      } finally { await unlisted.dispose(); }
+    } finally { await report.dispose(); }
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("Hyperbot rejects a deferred tool before it is offered, then runs it", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-model-visible-"));
   const visible = new Set<string>();

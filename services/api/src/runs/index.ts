@@ -59,6 +59,7 @@ import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 
 import {
   buildWorkspaceSystemPrompt,
+  CITATION_CHAIN_TOOL_NAMES,
   DEFAULT_MAX_CONCURRENT_SUBAGENTS,
   DEFAULT_MAX_TOTAL_SUBAGENTS,
   subagentFinalText,
@@ -2773,6 +2774,9 @@ async function executeAgentRun(
             ...((memoryGraphSink.enabled && specialist?.enabledSkillIds?.includes("report-writer"))
               ? {
                 memoryGraphEnabled: true,
+                // Those instructions tell the report-writer to call these tools by name, so it is offered them
+                // on its first turn instead of having to discover each one.
+                eagerToolNames: new Set(CITATION_CHAIN_TOOL_NAMES),
                 queryGraph: async (query: string) => {
                   if (!memoryGraphClient || !memoryGraphSink.enabled) {
                     return { hits: [], total: 0, truncated: false, reason: "memory_graph_disabled" };

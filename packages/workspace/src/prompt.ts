@@ -254,6 +254,14 @@ ${skillItems}
 </skill_system>`;
 }
 
+/**
+ * The tools the citation-chain instructions tell an Agent to call by name. The
+ * shared tool policy keeps them behind discovery, so an Agent that receives
+ * those instructions lists them in `WorkspaceAgentOptions.eagerToolNames` and is
+ * offered them on its first turn.
+ */
+export const CITATION_CHAIN_TOOL_NAMES: readonly string[] = ["query_graph", "declare_evidence", "declare_claim"];
+
 export interface WorkspacePromptGovernance {
   projectArtifactReadTool?: "read_project_artifact";
   /** Undefined retains the complete legacy prompt; otherwise disclose capability rules with their tools. */
@@ -419,6 +427,13 @@ export interface WorkspaceAgentOptions {
   loadedSkillIds?: Set<string>;
   /** Fixed-prompt executors: see WorkspacePromptGovernance.disclosedToolNames. */
   disclosedToolNames?: ReadonlySet<string>;
+  /**
+   * Tools this Agent's system prompt names by name although the shared tool
+   * policy defers them. They are offered on its first turn; every other
+   * deferred tool stays behind discovery. The shared policy itself is unchanged,
+   * so an Agent without this list starts exactly as before.
+   */
+  eagerToolNames?: ReadonlySet<string>;
   /**
    * With the JiuwenSwarm backend: ask the user about a call JiuwenSwarm's permission engine stopped, as a
    * ScienceDiscovery approval (session approval mode and standing grants apply). The answer goes back to JiuwenSwarm.
