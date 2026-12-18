@@ -1263,12 +1263,17 @@ const FIXED_ROUTE = COMPLETE.split("\n")
   })
   .join("\n");
 
-test("fixed route: a completed first chat without recording-done is judged, and the gate does not exit 3", () => {
+test("fixed route: a completed first chat without recording-done is judged, and the gate exits 0", () => {
   const log = tmpLog(FIXED_ROUTE);
   try {
     // No --model-log: a fixed-route window has no model segment to account.
     const r = run([log.path, "--json"]);
-    assert.notEqual(r.status, 3, `a healthy fixed-route run must not be 'no verdict row' (stdout: ${r.stdout})`);
+    // A healthy completed run is GREEN, not merely "not exit 3". The earlier
+    // form of this assertion (status !== 3) passed while the gate exited 1:
+    // the model segments were skipped, but the ledger still demanded them,
+    // read `complete: false`, and accountingVerdict filed the run as
+    // `incomplete`. Exit 0 is the contract; anything else is a regression.
+    assert.equal(r.status, 0, `a healthy fixed-route run must be green (stdout: ${r.stdout})`);
     const doc = JSON.parse(r.stdout);
     const s = doc.sessions[0];
     assert.equal(s.outcome, "answered-fixed-route",
@@ -1286,6 +1291,21 @@ test("fixed route: a completed first chat without recording-done is judged, and 
     assert.equal(submit.verdict, "ok", "the route's own submit is measured, not exempted");
     assert.equal(submit.durationMs, 90);
     assert.equal(s.summary.hang, 0, `a healthy fixed-route run has no hang row (rows: ${JSON.stringify(s.rows)})`);
+    // The ledger reconciles: the route skips no time, so its parts still sum
+    // to the window. `complete` is what accountingVerdict judges, and a false
+    // here is the exit-1 this test used to let through.
+    const ledger = s.firstChat;
+    assert.equal(ledger.complete, true, `the fixed-route ledger must be complete (missing: ${JSON.stringify(ledger.missing)})`);
+    assert.equal(ledger.missing.length, 0);
+    assert.equal(ledger.windowMs, 11900);
+    assert.equal(ledger.sumMs, ledger.windowMs, "parts sum to the window on the fixed route too");
+    assert.equal(ledger.residualMs, 0);
+    assert.deepEqual(ledger.parts.map((p) => p.key), [
+      "run-enqueue", "idle:enqueue->schedule", "run-schedule",
+      "idle:schedule->build", "agent-build", "tail:build->run-end",
+    ], "the fixed-route partition joins the build straight to the run end");
+    assert.deepEqual(ledger.nested.map((p) => p.key), ["skills-list", "skills-import"],
+      "only nested detail that has a parent on this route is listed");
   } finally {
     log.cleanup();
   }
@@ -1302,6 +1322,27 @@ test("fixed route: a run that never closed is still a hang — the route mark ex
     assert.equal(doc.sessions[0].outcome, "never-closed", "an unclosed fixed-route window is never-closed");
     assert.ok(doc.sessions[0].summary.hang > 0, "its missing end is a hang, not a skip");
     assert.notEqual(r.status, 0, "the gate must stay red on an unclosed fixed-route run");
+    // And the ledger says so too: the fixed-route partition is chosen only for
+    // a CLOSED window, so an unclosed one is still filed as incomplete.
+    assert.equal(doc.sessions[0].firstChat.complete, false);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("fixed route: the route mark never excuses a missing build segment", () => {
+  // The shorter ledger covers only what the route skips (the gateway's model
+  // segments). Everything the route DOES run is still required: drop its
+  // agent-build pair and the window is incomplete, exactly as on the gateway
+  // route. The mark must not widen into "any missing segment is fine".
+  const log = tmpLog(FIXED_ROUTE.split("\n").filter((l) => !l.includes("component=agent-build phase=done")).join("\n"));
+  try {
+    const r = run([log.path, "--json"]);
+    assert.notEqual(r.status, 0, "a fixed-route window missing its build is not green");
+    const doc = JSON.parse(r.stdout);
+    assert.equal(doc.sessions[0].firstChat.complete, false);
+    assert.ok(doc.sessions[0].firstChat.missing.some((m) => /agent-build|tail:build/.test(m)),
+      `the ledger names the missing build part (missing: ${JSON.stringify(doc.sessions[0].firstChat.missing)})`);
   } finally {
     log.cleanup();
   }

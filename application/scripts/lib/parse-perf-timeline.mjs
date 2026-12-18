@@ -1215,6 +1215,22 @@ const FIRST_CHAT_WITHOUT_AGENT_BUILD = [
   ...FIRST_CHAT_AFTER_BUILD,
 ];
 
+// [SD-PERF-⑤] A FIXED-route window (hyperbot-agent.ts emits
+// `hyperbot-fixed-route` when the run bypasses the SD model gateway) never
+// writes the gateway's model segments: no `first-byte` pair, and so no
+// `first-byte-done` to open the tail. On the full partition those three parts
+// are "missing", the ledger reads `complete: false`, and accountingVerdict
+// files a healthy completed run as `incomplete` — the gate exits 1 on a run
+// whose every real segment measured clean. The route does not skip time, it
+// spends it elsewhere: after the build, the whole run runs to the terminal
+// mark. That tail is one part here, so the chain stays connected and the
+// parts still sum to the window (the reconciliation the ledger exists for).
+// Selected by the window's own events (see firstChatAccounting), never by a
+// caller flag, and only for a window that carries the route mark: a gateway
+// run missing its first-byte pair is a hang and must stay one.
+const FIRST_CHAT_FIXED_ROUTE_TAIL = { key: "tail:build->run-end", kind: "segment", from: "agent-build-done", to: "first-chat-run-end-mark" };
+const FIRST_CHAT_FIXED_ROUTE = [...FIRST_CHAT_BEFORE_BUILD, ...FIRST_CHAT_BUILD.slice(0, 2), FIRST_CHAT_FIXED_ROUTE_TAIL];
+
 export const FIRST_CHAT_PARTITION_KEYS = FIRST_CHAT_PARTITION.map((p) => p.key);
 
 /**
@@ -1319,7 +1335,20 @@ export function firstChatAccounting(session, allEvents = session) {
   const withoutAgentBuild = jwSkipped
     && !hasApiEvent("agent-build-enter")
     && !hasApiEvent("agent-build-done");
-  const partition = withoutAgentBuild ? FIRST_CHAT_WITHOUT_AGENT_BUILD : FIRST_CHAT_PARTITION;
+  // A closed window that took the fixed route has no gateway model segments by
+  // design, so it reconciles against the fixed-route partition (see
+  // FIRST_CHAT_FIXED_ROUTE). Three conditions, all read off the window: it
+  // closed (an unclosed one is a hang whatever route it took), it carries the
+  // route mark, and no gateway first-byte event appears — a fixed-route window
+  // that also wrote one is a defect (the api gate judges it, never exempts
+  // it), and such a window must not be handed the shorter ledger.
+  const inFirstWindow = firstWin && firstWin.endIdx >= 0 ? session.slice(firstWin.startIdx, firstWin.endIdx + 1) : [];
+  const fixedRoute = inFirstWindow.length > 0
+    && inFirstWindow.some((e) => e.domain === "api" && e.event === "hyperbot-fixed-route-mark")
+    && !inFirstWindow.some((e) => e.domain === "api" && e.event === "first-byte-enter");
+  const partition = fixedRoute
+    ? FIRST_CHAT_FIXED_ROUTE
+    : (withoutAgentBuild ? FIRST_CHAT_WITHOUT_AGENT_BUILD : FIRST_CHAT_PARTITION);
   const parts = partition.map((p) => {
     const span = apiSpanMs(scope, p.from, p.to);
     return { key: p.key, kind: p.kind, ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
@@ -1327,6 +1356,8 @@ export function firstChatAccounting(session, allEvents = session) {
   const nested = FIRST_CHAT_NESTED.filter((p) => {
     if (withoutAgentBuild && p.inside === "agent-build") return false;
     if (jwSkipped && p.inside === "agent-build" && !hasApiEvent(p.from) && !hasApiEvent(p.to)) return false;
+    // The gateway's nested detail has no parent on a fixed-route window.
+    if (fixedRoute && (p.inside === "first-byte" || p.inside.startsWith("tail:first-byte"))) return false;
     return true;
   }).map((p) => {
     const span = apiSpanMs(scope, p.from, p.to);
@@ -1428,7 +1459,17 @@ export function firstChatAccounting(session, allEvents = session) {
     // for failing to produce a Jiuwen artefact. ⑤'s row still says "not
     // measured" for such a window (judgeRows); only the accounting failure
     // is waived.
-    modelRecordMissing: !jwSkipped && window.ms !== null && modelCalls === 0,
+    //
+    // The same holds for a window that took the FIXED route (`fixedRoute`
+    // above): it bypasses the gateway by design, so it never writes a model
+    // record either. Judged on the window's own route mark, so a fixed-route
+    // window is green even when the session carries no `jw-skipped` marker.
+    modelRecordMissing: !jwSkipped && !fixedRoute && window.ms !== null && modelCalls === 0,
+    // Whether THIS window reconciled against the fixed-route partition: it
+    // closed, it carries the route mark, and it wrote no gateway first-byte.
+    // Rides the ledger so accountingVerdict can tell a route that has no
+    // model record by design from a gateway run whose record was lost.
+    fixedRoute,
     // Whether THIS window produced an answer at all, read the same way the api
     // gate's windowOutcome() reads it: `recording-done` only rides record(),
     // which only runs on the success path, so a user-cancelled or 502'd run
