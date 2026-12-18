@@ -117,7 +117,7 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
    * Steps:
    *   1. Test the connection of a server whose switch is on: the card reads 已连接. Open a conversation with 去试试, which selects the server, and ask for its tool. The Agent calls it directly and the answer carries the server's result.
    *   2. Turn the server's switch off. The card reads 已停用 and the server reports itself disabled.
-   *   3. Ask for the tool again in the same conversation. The Agent is no longer offered the tool and the call fails: the server records no new invocation, and no card offers to enable anything.
+   *   3. Ask for the tool again in the same conversation. The Agent is no longer offered the tool and the call fails: the model is told that the server is switched off, the server records no new invocation, and no card offers to enable anything.
    *   4. Turn the switch back on, test the connection again, and ask once more. The Agent calls the tool and the answer carries the server's result.
    * Environment: Isolated local stack and data directory at E2E_BASE_URL with whichever agent backend it was started with; desktop Vite entry on 4178; pinned Chromium at 1440x900 in Chinese.
    * Type: mocked
@@ -240,7 +240,7 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
         await closeDesktopSettings(page, settings);
       });
 
-      await journey.step("Ask for the tool while the server is off", "The conversation still selects the server, but the Agent is no longer offered its tool and the call fails: the server records no new invocation, no card offers to enable anything, and the answer says the tool did not run.", async () => {
+      await journey.step("Ask for the tool while the server is off", "The conversation still selects the server, but the Agent is no longer offered its tool and the call fails: the model is told that the server is switched off in settings, the server records no new invocation, no card offers to enable anything, and the answer says the tool did not run.", async () => {
         await openDesktopSession(page, {
           ...fixture!, modelOwned: true,
           session: { ...fixture!.session, id: trialSession!, title: `${name} trial` },
@@ -255,6 +255,10 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
         expect(refused.calls.filter((call) => call.tool === mcpTool), `the model tried the server's tool once (${outcome})`).toHaveLength(1);
         expect(refused.last?.step, `the model was asked for its answer (${outcome})`).toBe(1);
         expect(refused.result).not.toContain(off.toUpperCase());
+        // The model is told why, so it can pass the reason on instead of reporting an unknown tool.
+        expect(refused.result).toMatch(/MCP_SERVER_DISABLED/u);
+        expect(refused.result).toContain(name);
+        expect(refused.result).toMatch(/switched off/iu);
         expect(await invocations(trialSession!), "the server recorded no further invocation").toHaveLength(1);
         await expect(page.locator(".conversation-configuration-card")).toHaveCount(0);
         await expect(answer("MCP OFF")).toBeVisible();
@@ -284,7 +288,7 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
    * Purpose: A connected MCP server that the conversation has not selected is offered to the user: the Agent asks to enable it, and confirming the card lets the same request call the server's real tool.
    * Steps:
    *   1. Register a connected server and open a conversation that has not selected it.
-   *   2. Ask for the server's tool. The Agent asks to enable the server and a card appears in the conversation.
+   *   2. Ask for the server's tool. The Agent asks to enable the server, and a card with 确认 and 取消 appears in the conversation.
    *   3. Confirm the card. The same request goes on to call the real tool, the server records one successful invocation, and the answer carries its result.
    * Environment: Isolated local stack and data directory at E2E_BASE_URL with whichever agent backend it was started with; desktop Vite entry on 4178; pinned Chromium at 1440x900 in Chinese.
    * Type: mocked
@@ -328,7 +332,7 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
       const sessionId = fixture.session.id;
       const talk = conversation(page, stub);
 
-      await journey.step("Ask for the tool of a server the conversation has not selected", "The Agent asks to enable the server, and the conversation shows the card that offers it.", async () => {
+      await journey.step("Ask for the tool of a server the conversation has not selected", "The Agent asks to enable the server, and the conversation shows a card with 确认 and 取消 that offers it.", async () => {
         await openDesktopSession(page, { ...fixture!, modelOwned: true });
         const created = await talk.start(sessionId, `Use the echo tool of ${name} to uppercase "${approved}".`);
         const card = page.locator(".desktop-configuration .conversation-configuration-card").first();
@@ -336,6 +340,7 @@ test.describe("journey-desktop-mcp-switch.spec", { tag: ["@isolation:global", "@
         const shown = (await card.innerText()).replace(/\s+/gu, " ").slice(0, 300);
         journey.note(`Card offered: ${shown}`);
         const confirm = card.locator("button.primary-button");
+        // A Desktop installation has no other interface to answer the request in, so the card itself has to offer a way to agree.
         await expect(confirm, `the card should let the user agree, but it reads: ${shown}`).toBeEnabled();
         await confirm.click();
         const enabled = await talk.finish(sessionId, created.id);
