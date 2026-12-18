@@ -270,6 +270,18 @@ if ($installReal -and (Test-Path -LiteralPath $installReal)) {
   Write-Host "perf-6-uninstall-residue-win: S6.3 install dir entries=$($entries.Count) files=$($files.Count) bytes=$bytes"
   if ($entries.Count -gt 0) {
     Write-Host "perf-6-uninstall-residue-win: RESIDUE install dir still holds $($entries.Count) entries ($($files.Count) files, $bytes bytes)"
+    # Name what is left (first 20, path relative to the install root). A
+    # count alone sent three package runs hunting for a 60-byte file through
+    # the whole job log; the listing is the evidence the next fix needs.
+    $shown = 0
+    foreach ($e in $entries) {
+      if ($shown -ge 20) { Write-Host "perf-6-uninstall-residue-win:   ... $($entries.Count - 20) more"; break }
+      $rel = $e.FullName.Substring($installReal.Length).TrimStart('\')
+      $kind = if ($e.PSIsContainer) { 'dir ' } else { 'file' }
+      $len = if ($e.PSIsContainer) { '' } else { " $($e.Length) bytes" }
+      Write-Host "perf-6-uninstall-residue-win:   $kind  $rel$len"
+      $shown++
+    }
     $footprintResidue = $true
   } else {
     Write-Host "perf-6-uninstall-residue-win: NOTE empty (0 entries) - data footprint is clean"
