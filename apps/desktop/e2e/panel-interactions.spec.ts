@@ -978,8 +978,14 @@ test("研究思路树 seeds nothing and writes nothing when its settings cannot 
 
   const card = page.locator(".idea-tree-card");
   await expect(card).toBeVisible();
-  // The read failed, so the card says so and offers no way to confirm.
-  await expect(card.locator(".evolve-create-blocked")).toBeVisible();
+  // The read failed, so the card reports the service unavailable (the same
+  // fail-closed path as a stopped sidecar) and offers no way to confirm. The
+  // old raw-error `.evolve-create-blocked` banner is gone from this state.
+  const alert = card.locator(".idea-panel-unavailable");
+  await expect(alert).toBeVisible();
+  await expect(alert).toHaveAttribute("role", "alert");
+  await expect(alert).toHaveText("研究思路树服务尚未就绪，请稍候片刻再试。");
+  await expect(card.locator(".evolve-create-blocked")).toHaveCount(0);
   await expect(card.locator(".evolve-create-submit")).toBeDisabled();
 
   // Nothing was seeded into the composer, and cancelling writes nothing at all.
