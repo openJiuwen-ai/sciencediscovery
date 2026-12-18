@@ -419,3 +419,26 @@ test("a winning search publishes the seed as v1 and the winner as v2, mirrored t
   );
   assert.equal(mirrored[0]!.artifacts[0]!.logicalName, name);
 });
+
+test("platform MCP catalog exposes genuinely disabled custom servers by source id", async (context) => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "mcp-platform-disabled-"));
+  const config = loadServerConfig({ SCIENCE_AGENT_DATA_DIR: dataDir });
+  const platform = createPlatformServices(config, repositoryRoot, { mcpTransport: offlineMcpTransport });
+  context.after(async () => {
+    await platform.customMcpServers.close();
+    platform.store.close();
+    await rm(dataDir, { force: true, recursive: true });
+  });
+  await platform.store.load();
+  await platform.customMcpServers.load();
+  const saved = await platform.customMcpServers.save({
+    name: "Disabled platform MCP",
+    transport: "http",
+    url: "http://127.0.0.1:1/mcp",
+    enabled: false,
+  });
+  assert.deepEqual(platform.mcpCatalog.disabledSources([saved.id]), [
+    { sourceId: saved.id, name: "Disabled platform MCP" },
+  ]);
+  assert.deepEqual(platform.mcpCatalog.disabledSources([]), []);
+});

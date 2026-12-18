@@ -2685,6 +2685,7 @@ async function executeAgentRun(
             resolveModelToken: () => store.getModelApiToken(selectedModel.id),
             ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
             enabledConnectorIds: subagentConnectorIds,
+            disabledMcpSources: mcpCatalog.disabledSources(subagentConnectorIds),
             ...(bridgeExternalApprovals ? { requestApproval, externalApprovalWaits } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
             managedEnvironmentsAvailable: runnerHealth?.scientificEnvs?.available === true,
