@@ -14,29 +14,19 @@
       "type": "library",
       "group": "@hyperbot",
       "name": "contracts",
-      "version": "0.0.2",
-      "bom-ref": "pkg:npm/%40hyperbot/contracts@0.0.2",
-      "purl": "pkg:npm/%40hyperbot/contracts@0.0.2",
+      "version": "0.0.3",
+      "bom-ref": "pkg:npm/%40hyperbot/contracts@0.0.3",
+      "purl": "pkg:npm/%40hyperbot/contracts@0.0.3",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "92c5cd37d8ef0a0f2b0d049ce3905c099a33e2e688396e65763d70e26172ae2c"
+          "content": "b2d6628e10214bb8fbcfbd0ecc2a036c621ea48d737c9ba4a6abc82a38d7f9b2"
         }
       ],
       "externalReferences": [
         {
           "type": "vcs",
-          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/1598c88166eedfb6dd45aaf0d3b35e8181556747/packages/contracts"
-        }
-      ],
-      "properties": [
-        {
-          "name": "sciencediscovery:repack:previousSha256",
-          "value": "58866633e658479fd61109b7ec77ca37b468d8c76b9cfed45477148fb1fff89c"
-        },
-        {
-          "name": "sciencediscovery:repack:reason",
-          "value": "Upstream 1598c88 retains version 0.0.2. Worker validation now supports bounded native Skill reads. worker-protocol-v1.json maxLength changes from 1f13db3 are SkillLoadReply.content 8192 to 36864, SkillLoadRequest.markdown 7168 to 32768, SkillResource.content 4096 to 16384."
+          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/a7ac205c4428e0feab1f543234021c772699daed/packages/contracts"
         }
       ]
     },
@@ -44,19 +34,19 @@
       "type": "library",
       "group": "@hyperbot",
       "name": "sdk",
-      "version": "0.0.2",
-      "bom-ref": "pkg:npm/%40hyperbot/sdk@0.0.2",
-      "purl": "pkg:npm/%40hyperbot/sdk@0.0.2",
+      "version": "0.0.3",
+      "bom-ref": "pkg:npm/%40hyperbot/sdk@0.0.3",
+      "purl": "pkg:npm/%40hyperbot/sdk@0.0.3",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "3a0a81e835f80255d40d0637e7e5ec7682620d1e75e0a44600aff202f42f62cc"
+          "content": "aa4de144f30487b7fc3f68c0322fb91a52a23a20bfe0456ecbca4e8d7ba4ace8"
         }
       ],
       "externalReferences": [
         {
           "type": "vcs",
-          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/1598c88166eedfb6dd45aaf0d3b35e8181556747/packages/sdk"
+          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/a7ac205c4428e0feab1f543234021c772699daed/packages/sdk"
         }
       ]
     }
@@ -64,15 +54,15 @@
   "dependencies": [
     {
       "ref": "sciencediscovery:vendored-hyperbot",
-      "dependsOn": ["pkg:npm/%40hyperbot/contracts@0.0.2", "pkg:npm/%40hyperbot/sdk@0.0.2"]
+      "dependsOn": ["pkg:npm/%40hyperbot/contracts@0.0.3", "pkg:npm/%40hyperbot/sdk@0.0.3"]
     },
     {
-      "ref": "pkg:npm/%40hyperbot/contracts@0.0.2",
+      "ref": "pkg:npm/%40hyperbot/contracts@0.0.3",
       "dependsOn": []
     },
     {
-      "ref": "pkg:npm/%40hyperbot/sdk@0.0.2",
-      "dependsOn": ["pkg:npm/%40hyperbot/contracts@0.0.2"]
+      "ref": "pkg:npm/%40hyperbot/sdk@0.0.3",
+      "dependsOn": ["pkg:npm/%40hyperbot/contracts@0.0.3"]
     }
   ]
 }
