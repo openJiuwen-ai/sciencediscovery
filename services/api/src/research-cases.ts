@@ -9,7 +9,7 @@ import type { AgentTool } from "@sciencediscovery/tools";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { SessionStore, SessionStoreHttpError } from "./store.js";
-import type { CaseIndexService } from "./research-case-index.js";
+import { termIndexFor, type CaseIndexService } from "./research-case-index.js";
 import type { SemanticRecall } from "./research-case-semantic.js";
 import type { TurnObservations } from "./turn-observations.js";
 import { apiLog } from "./logging.js";
@@ -723,19 +723,46 @@ async function publishRebuiltScope(scopeId: string, snapshot: ScopeSnapshot, ind
  * because a file from another model is not loaded, and the missing set is then
  * the whole scope.
  */
+async function reconcileTermIndex(store: SessionStore, scopeId: string,
+  entries: ReadonlyArray<{ caseId: string; sourceId: string }>, revision: number | undefined): Promise<void> {
+  const terms = termIndexFor(store.dataDir);
+  if (!terms || revision === undefined) return;
+  const generation = terms.generation(scopeId);
+  // A save during the catalog read advanced the revision. Dropping ids the
+  // snapshot never saw would delete the case that save just indexed.
+  if (!terms.current(scopeId, generation) || terms.revision(scopeId) !== revision) return;
+  const wanted = new Map(entries.map((entry) => [entry.caseId, entry.sourceId]));
+  const known = await terms.known(scopeId);
+  if (!terms.current(scopeId, generation) || terms.revision(scopeId) !== revision) return;
+  const stale = known.flatMap((entry) => {
+    const sourceId = wanted.get(entry.caseId);
+    return sourceId && (!entry.sourceId || entry.sourceId === sourceId) ? [] : [entry.caseId];
+  });
+  if (stale.length) await terms.remove(scopeId, stale);
+}
+
 export async function reconcileResearchCaseScope(store: SessionStore, cas: CasStore, sessionId: string,
-  semantic: SemanticRecall): Promise<{ scopeId?: string; embedded: number; removed: number; incomplete?: number;
+  semantic?: SemanticRecall): Promise<{ scopeId?: string; embedded: number; removed: number; incomplete?: number;
     stale?: boolean }> {
   const session = store.getSession(sessionId);
   if (!session) return { embedded: 0, removed: 0 };
   const scopeId = researchScopeId(store, sessionId);
   if (!scopeId) return { embedded: 0, removed: 0 };
+  if (!semantic) {
+    const termRevision = termIndexFor(store.dataDir)?.revision(scopeId);
+    const { entries, unreadable } = await loadScopeCases(store, cas, sessionId);
+    if (unreadable) return { scopeId, embedded: 0, removed: 0, incomplete: unreadable };
+    await reconcileTermIndex(store, scopeId, entries, termRevision);
+    return { scopeId, embedded: 0, removed: 0 };
+  }
   for (let attempt = 0; attempt < SCAN_ATTEMPTS; attempt++) {
     const generation = semantic.generation(scopeId);
     const revision = semantic.revision(scopeId);
+    const termRevision = termIndexFor(store.dataDir)?.revision(scopeId);
     const captured = semantic.snapshotAccepted(scopeId);
     const { entries, unreadable } = await loadScopeCases(store, cas, sessionId);
     if (unreadable) return { scopeId, embedded: 0, removed: 0, incomplete: unreadable };
+    await reconcileTermIndex(store, scopeId, entries, termRevision);
     if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: 0 };
     // The case set changed while the evidence was being read. The ids known after
     // this read include cases the snapshot never saw, and deleting them is the bug.
@@ -807,9 +834,18 @@ const RECONCILE_BACKOFF_MS = 30_000;
 /** One reconcile per scope at a time. A second caller joins the one already running. */
 export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore, sessionId: string,
   semantic?: SemanticRecall): void {
-  if (!semantic) return;
   const scopeId = researchScopeId(store, sessionId);
   if (!scopeId || reconcileInflight.has(scopeId)) return;
+  if (!semantic) {
+    const task = reconcileResearchCaseScope(store, cas, sessionId)
+      .catch((error: unknown) => {
+        apiLog.warn("research_case_reconcile_failed",
+          { scopeId, error: error instanceof Error ? error.message : String(error) });
+      })
+      .finally(() => reconcileInflight.delete(scopeId));
+    reconcileInflight.set(scopeId, task.then(() => undefined));
+    return;
+  }
   const revision = semantic.revision(scopeId);
   const generation = semantic.generation(scopeId);
   const model = semantic.model;

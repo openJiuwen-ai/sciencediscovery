@@ -118,6 +118,9 @@ export class SemanticCaseIndex {
   readonly #scopes = new Map<string, Map<string, StoredVector>>();
   /** Each scope's in-flight file read, so concurrent first calls share one. */
   readonly #loads = new Map<string, Promise<void>>();
+  readonly #loadFailed = new Set<string>();
+  /** Vectors from another model: unusable for search, still removable. */
+  readonly #foreign = new Map<string, { model: string; vectors: StoredVector[] }>();
   readonly #model: string;
   readonly #life = new ScopeLife();
 
@@ -204,7 +207,10 @@ export class SemanticCaseIndex {
             ...(entry.sourceId ? { sourceId: entry.sourceId } : {}) });
           wrote = true;
         }
-        if (wrote) await this.#persist(scopeId);
+        if (wrote) {
+          await this.#persist(scopeId);
+          this.#foreign.delete(scopeId);
+        }
       });
     } catch (error) {
       apiLog.warn("case_vectors_write_failed", { error: (error as Error).message });
@@ -218,7 +224,13 @@ export class SemanticCaseIndex {
       // Retired first, so a commit already queued behind this one refuses to write.
       this.#life.retire(scopeId);
       this.#scopes.delete(scopeId);
+      this.#foreign.delete(scopeId);
+      this.#loadFailed.delete(scopeId);
       await this.#enqueue(scopeId, async () => {
+        if (!this.#life.current(scopeId, this.#life.generation(scopeId))) {
+          this.#scopes.delete(scopeId);
+          this.#foreign.delete(scopeId);
+        }
         await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
       });
       return true;
@@ -234,6 +246,28 @@ export class SemanticCaseIndex {
       // publication remains, and retargeted when a replacement is already in the catalog.
       if (!this.#life.current(scopeId, generation)) return false;
       if (revision !== undefined && this.#life.revision(scopeId) !== revision) return false;
+      const foreign = this.#foreign.get(scopeId);
+      if (foreign) {
+        const next = foreign.vectors.filter((entry) => {
+          const action = this.#life.disposition(scopeId, entry.caseId, sources?.[entry.caseId], entry.sourceId,
+            adopt?.[entry.caseId]);
+          return !caseIds.includes(entry.caseId) || action === "keep";
+        }).map((entry) => {
+          if (!caseIds.includes(entry.caseId)) return entry;
+          const sourceId = adopt?.[entry.caseId];
+          return sourceId && entry.sourceId !== sourceId ? { ...entry, sourceId } : entry;
+        });
+        if (next.length === foreign.vectors.length
+          && next.every((entry, index) => entry === foreign.vectors[index])) return true;
+        if (!next.length) {
+          await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
+          this.#foreign.delete(scopeId);
+        } else {
+          await this.#persistForeign(scopeId, foreign.model, next);
+          this.#foreign.set(scopeId, { model: foreign.model, vectors: next });
+        }
+        return true;
+      }
       const scope = this.#scopes.get(scopeId);
       if (!scope) return false;
       // Apply the change on a copy. Memory moves only after the file replace
@@ -261,6 +295,7 @@ export class SemanticCaseIndex {
       }
       if (changed) {
         await this.#persist(scopeId, next);
+        if (!this.#life.current(scopeId, generation)) return true;
         this.#scopes.set(scopeId, next);
       }
       return true;
@@ -284,12 +319,17 @@ export class SemanticCaseIndex {
 
   async #ready(scopeId: string): Promise<Map<string, StoredVector>> {
     const existing = this.#scopes.get(scopeId);
-    if (existing) {
+    if (existing && !this.#loadFailed.has(scopeId)) {
       // A scope is only usable once its file has been read. Two first queries can
       // arrive together; without waiting, the second would read the empty map the
       // first one is still filling and answer "nothing found".
-      await this.#loads.get(scopeId);
-      return existing;
+      await this.#loads.get(scopeId)?.catch(() => undefined);
+      if (!this.#loadFailed.has(scopeId) && this.#scopes.has(scopeId)) return this.#scopes.get(scopeId)!;
+    }
+    if (this.#loadFailed.has(scopeId)) {
+      this.#scopes.delete(scopeId);
+      this.#loads.delete(scopeId);
+      this.#loadFailed.delete(scopeId);
     }
     const loaded = new Map<string, StoredVector>();
     this.#scopes.set(scopeId, loaded);
@@ -304,13 +344,15 @@ export class SemanticCaseIndex {
       const raw = await readFile(resolve(this.#root, `${scopeFileName(scopeId)}.json`), "utf8");
       const parsed = JSON.parse(raw) as ScopeFile;
       // A file from another model holds numbers that are not comparable with this
-      // one's. Treating it as empty is the only safe reading; a rebuild refills it.
+      // one's. Search ignores them; deletion still has to see the records.
       if (parsed?.model !== this.#model || !Array.isArray(parsed.vectors)) {
-        if (parsed?.model && parsed.model !== this.#model) {
+        if (parsed?.model && parsed.model !== this.#model && Array.isArray(parsed.vectors)) {
           apiLog.warn("case_vectors_model_mismatch", { scopeId, stored: parsed.model, configured: this.#model });
+          this.#foreign.set(scopeId, { model: parsed.model, vectors: parsed.vectors });
         }
         return;
       }
+      this.#foreign.delete(scopeId);
       for (const entry of parsed.vectors) {
         if (typeof entry?.caseId === "string" && Array.isArray(entry.vector) && !into.has(entry.caseId)) {
           into.set(entry.caseId, entry);
@@ -320,9 +362,17 @@ export class SemanticCaseIndex {
         }
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        apiLog.warn("case_vectors_load_failed", { scopeId, error: (error as Error).message });
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || error instanceof SyntaxError) {
+        if (error instanceof SyntaxError) {
+          apiLog.warn("case_vectors_load_failed", { scopeId, error: (error as Error).message });
+        }
+        return;
       }
+      apiLog.warn("case_vectors_load_failed", { scopeId, error: (error as Error).message });
+      if (this.#scopes.get(scopeId) === into) this.#scopes.delete(scopeId);
+      this.#loadFailed.add(scopeId);
+      throw error;
     }
   }
 
@@ -340,6 +390,15 @@ export class SemanticCaseIndex {
     if (!scope) return;
     await mkdir(this.#root, { recursive: true });
     const payload: ScopeFile = { model: this.#model, vectors: [...scope.values()] };
+    const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
+    const temporary = `${target}.${process.pid}.tmp`;
+    await writeFile(temporary, JSON.stringify(payload));
+    await rename(temporary, target);
+  }
+
+  async #persistForeign(scopeId: string, model: string, vectors: readonly StoredVector[]): Promise<void> {
+    await mkdir(this.#root, { recursive: true });
+    const payload: ScopeFile = { model, vectors: [...vectors] };
     const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);
     const temporary = `${target}.${process.pid}.tmp`;
     await writeFile(temporary, JSON.stringify(payload));

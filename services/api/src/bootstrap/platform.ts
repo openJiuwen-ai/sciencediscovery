@@ -764,14 +764,12 @@ export async function initializePlatformServices(
   store.setAvailableSkillIds(skillCatalog.ids());
   await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
   await initializeComponent("session_store", () => store.load());
-  // Vectors that failed before the last shutdown are not on disk. Walk each scope
-  // once and queue what this model is missing. A deletion that races the walk
-  // advances that scope's generation, so the late result is not written back.
-  if (semanticRecall) {
-    for (const project of store.listProjects()) {
-      for (const session of store.researchSessions(project.id)) {
-        scheduleResearchCaseReconcile(store, provenanceRecorder.cas, session.id, semanticRecall);
-      }
+  // A process that died after the catalog delete may have left derived rows.
+  // Walk each scope once: drop term rows the catalog no longer has, and queue
+  // vectors this model is missing. Term recovery does not need the semantic channel.
+  for (const project of store.listProjects()) {
+    for (const session of store.researchSessions(project.id)) {
+      scheduleResearchCaseReconcile(store, provenanceRecorder.cas, session.id, semanticRecall);
     }
   }
   // A search can finish before its structure files are pulled. Register any

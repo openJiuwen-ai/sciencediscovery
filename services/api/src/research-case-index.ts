@@ -176,6 +176,15 @@ export interface CaseIndexBackend {
 
 const STATE_FILE = "case-index.json";
 
+/** Live term indexes, keyed by data directory, so startup reconcile can find them. */
+const termIndexes = new Map<string, WeakRef<FileCaseIndex>>();
+
+export function termIndexFor(directory: string): FileCaseIndex | undefined {
+  const found = termIndexes.get(resolve(directory))?.deref();
+  if (!found) termIndexes.delete(resolve(directory));
+  return found;
+}
+
 function scopeFileName(scopeId: string): string {
   // The scope id already carries a prefix and an opaque id; hashing it keeps a
   // project or operation name with path characters off the filesystem entirely.
@@ -194,10 +203,13 @@ export class FileCaseIndex implements CaseIndexBackend {
   readonly #root: string;
   readonly #entries = new Map<string, Map<string, CaseIndexEntry>>();
   readonly #life = new ScopeLife();
+  readonly #loadFailed = new Set<string>();
   #loadChain: Promise<void> = Promise.resolve();
 
   constructor(root: string) {
     this.#root = resolve(root, "case-index");
+    // A later reader of the same directory must not replace the writer reconcile uses.
+    if (!termIndexes.get(resolve(root))?.deref()) termIndexes.set(resolve(root), new WeakRef(this));
     registerCaseClock(this, root, this.#life, (scopeId, caseIds, sources, adopt) =>
       this.remove(scopeId, caseIds, sources, adopt));
   }
@@ -293,7 +305,11 @@ export class FileCaseIndex implements CaseIndexBackend {
       // Retired first, so a commit already queued behind this one refuses to write.
       this.#life.retire(scopeId);
       this.#entries.delete(scopeId);
+      this.#loadFailed.delete(scopeId);
       await this.#enqueue(scopeId, async () => {
+        // A single-case commit that finished after retirement must not leave its
+        // copy in memory. Clear again here, unless a later save reopened the scope.
+        if (!this.#life.current(scopeId, this.#life.generation(scopeId))) this.#entries.delete(scopeId);
         await rm(resolve(this.#root, `${scopeFileName(scopeId)}.json`), { force: true });
       });
       return;
@@ -334,8 +350,17 @@ export class FileCaseIndex implements CaseIndexBackend {
       }
       if (!changed) return;
       await this.#write(scopeId, next);
+      // The scope may have been retired while this rename was in flight. Putting
+      // the copy back would resurrect cases the project deletion already dropped.
+      if (!this.#life.current(scopeId, generation)) return;
       this.#entries.set(scopeId, next);
     });
+  }
+
+  /** Cases still stored for a scope, so reconcile can drop ones the catalog no longer has. */
+  async known(scopeId: string): Promise<Array<{ caseId: string; sourceId?: string }>> {
+    return [...(await this.#ready(scopeId)).values()].map(({ caseId, sourceId }) => ({ caseId,
+      ...(sourceId ? { sourceId } : {}) }));
   }
 
   /** Remove the file but leave the scope open, so a later save can write again. */
@@ -443,18 +468,27 @@ export class FileCaseIndex implements CaseIndexBackend {
    */
   #scopeAfterLoad(scopeId: string): Map<string, CaseIndexEntry> {
     const existing = this.#entries.get(scopeId);
-    if (existing) return existing;
+    if (existing && !this.#loadFailed.has(scopeId)) return existing;
+    if (this.#loadFailed.has(scopeId)) {
+      this.#entries.delete(scopeId);
+      this.#loadFailed.delete(scopeId);
+    }
     const loaded = new Map<string, CaseIndexEntry>();
     this.#entries.set(scopeId, loaded);
-    this.#loadChain = this.#loadChain.then(() => this.#load(scopeId, loaded));
+    this.#loadChain = this.#loadChain.then(() => this.#load(scopeId, loaded), () => this.#load(scopeId, loaded));
     return loaded;
   }
 
   /** Await the file read for every scope touched so far, then read it again. */
   async #ready(scopeId: string): Promise<Map<string, CaseIndexEntry>> {
-    const scope = this.#scope(scopeId);
-    await this.#loadChain;
-    return scope;
+    this.#scope(scopeId);
+    await this.#loadChain.catch(() => undefined);
+    if (this.#loadFailed.has(scopeId) || !this.#entries.has(scopeId)) {
+      this.#scope(scopeId);
+      await this.#loadChain.catch(() => undefined);
+    }
+    if (this.#loadFailed.has(scopeId)) throw new Error(`case index load failed for ${scopeId}`);
+    return this.#entries.get(scopeId) ?? new Map();
   }
 
   async #load(scopeId: string, into: Map<string, CaseIndexEntry>): Promise<void> {
@@ -472,11 +506,20 @@ export class FileCaseIndex implements CaseIndexBackend {
         }
       }
     } catch (error) {
-      // A missing file is a scope that was never indexed; anything else is
-      // reported and treated the same way, because recall has a keyword path.
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      // A missing file is a scope that was never indexed. A corrupt file is also
+      // treated as empty: the cases remain, and a rebuild replaces the index.
+      // A read fault is different — caching an empty map would make the next
+      // delete skip a file that is still on disk.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || error instanceof SyntaxError) {
+        if (!(error instanceof SyntaxError)) return;
         apiLog.warn("case_index_load_failed", { scopeId, error: (error as Error).message });
+        return;
       }
+      apiLog.warn("case_index_load_failed", { scopeId, error: (error as Error).message });
+      if (this.#entries.get(scopeId) === into) this.#entries.delete(scopeId);
+      this.#loadFailed.add(scopeId);
+      throw error;
     }
   }
   /**
