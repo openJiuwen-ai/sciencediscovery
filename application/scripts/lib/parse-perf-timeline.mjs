@@ -615,6 +615,22 @@ export function modelTimeInWindow(session, fromMs, toMs) {
  * @param {Array} session - one session's PerfEvent[]
  * @returns {Array<{startIdx:number, endIdx:number}>}
  */
+// Whether one CLOSED chat window answered, judged on its own events only.
+// The answered evidence is the `recording-done` pair, which rides `record()`
+// on the gateway's success path. A FIXED-route window (hyperbot-agent.ts emits
+// `hyperbot-fixed-route` when the run bypasses the SD model gateway) never
+// produces that pair by design — perf-verdict.mjs already skips its model
+// segments on that mark — so on a fixed-route window the pair's absence is not
+// evidence of "not answered" and the window counts as answered. Same rule as
+// perf-api-gate.mjs windowOutcome; the two must not disagree about a row.
+// Known limit, shared with the api gate: the terminal mark is written for
+// every terminal status, so a fixed-route run that was cancelled also reads
+// as answered here.
+export function windowAnswered(slice) {
+  const has = (ev) => slice.some((e) => e.domain === "api" && e.event === ev);
+  if (has("recording-done-enter") && has("recording-done-done")) return true;
+  return has("hyperbot-fixed-route-mark");
+}
 export function chatWindows(session) {
   const windows = [];
   for (let i = 0; i < session.length; i++) {
@@ -764,9 +780,10 @@ function laterChatRows(session, later) {
     // conversation and has no model record to subtract; counting it as a
     // "later chat" would file a cancelled turn's wall-clock under ⑤b. The
     // recording-done pair is the answered evidence (same rule perf-api-gate's
-    // windowOutcome applies to tell a cancelled run from an answered one).
+    // windowOutcome applies to tell a cancelled run from an answered one); a
+    // fixed-route window answers without it (see windowAnswered).
     const slice = session.slice(w.startIdx, w.endIdx + 1);
-    const answered = slice.some((e) => e.domain === "api" && e.event === "recording-done-done");
+    const answered = windowAnswered(slice);
     if (!answered) {
       unanswered.push(session[w.startIdx].atMs);
       continue;
@@ -1351,8 +1368,7 @@ export function firstChatAccounting(session, allEvents = session) {
     // log can carry several chats), and a later window's recording-done must
     // not vouch for this one.
     const inWindow = session.slice(fromIdx, toIdx + 1);
-    answered = inWindow.some((e) => e.domain === "api" && e.event === "recording-done-enter")
-      && inWindow.some((e) => e.domain === "api" && e.event === "recording-done-done");
+    answered = windowAnswered(inWindow);
     // [SD-PERF-⑤] WHICH chat this is, counted over the caller's FULL event
     // list rather than this window. The owner's own vocabulary is
     // 「首对话」 vs 「后续对话」 and the two are different measurements: on a

@@ -16,14 +16,47 @@
 // to look at.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
 const chainPs1 = readFileSync(join(here, "scripts", "perf-local-metrics-win.ps1"), "utf8");
 const chainSh = readFileSync(join(here, "scripts", "perf-local-metrics.sh"), "utf8");
 const plan = readFileSync(join(here, "scripts", "perf-report-plan.mjs"), "utf8");
+const budgetFile = JSON.parse(readFileSync(join(here, "scripts", "perf-budget.json"), "utf8"));
+const PLAN = join(here, "scripts", "perf-report-plan.mjs");
+
+// Run the plan renderer on a real directory (a temp dir holding the gate JSONs
+// the test writes) and return its HTML, so behaviour — not just source text —
+// can be asserted. The renderer must never be exercised on the owner's real
+// run dir from a test.
+function render(dirOfRun) {
+  const out = join(dirOfRun, "..", "plan-out.html");
+  const r = spawnSync(process.execPath, [PLAN, dirOfRun, "--out", out], { encoding: "utf8" });
+  assert.equal(r.status, 0, `perf-report-plan.mjs must exit 0 (stderr: ${r.stderr})`);
+  return readFileSync(out, "utf8");
+}
+// One synthetic warm-start gate doc with the shape the real gate writes:
+// a budgetSource pointing at the repo's perf-budget.json, so the renderer
+// resolves baselines from the same file the gate would have used.
+function warmDoc(rows) {
+  return {
+    machine: "test-machine", generatedAt: "2026-12-17T00:00:00.000Z", kind: "warm-start",
+    toleranceRatio: budgetFile.toleranceRatio, budgetSource: join(here, "scripts", "perf-budget.json"),
+    mode: "full", rows, exitCode: 0,
+  };
+}
+// Written exactly as judgeComponent writes a row: a `regression` row carries
+// the regression line (baseline × tolerance) in `budget`, every other row the
+// hang line.
+const row = (component, sessionIndex, verdict, durationMs, sessionKind = "warm") => {
+  const line = budgetFile.sessions[sessionKind][component];
+  const budget = verdict === "regression" ? Math.round(line.baselineMs * budgetFile.toleranceRatio) : line.hangMs;
+  return { component, sessionIndex, verdict, durationMs, budget, sessionKind };
+};
 
 const DEFAULT_NAME = "win安装包性能报告.html";
 const DETAIL_NAME = "win安装包性能报告-详细版.html";
@@ -124,4 +157,129 @@ test("plan renderer: every chat number carries the mock / real-model label", () 
     "a mock-backed run must show the banner at the top of the report");
   assert.match(plan, /isMockBacked \? "model-kind-text" : ""/,
     "the summary cell's model kind must be highlighted only when a mock was involved");
+});
+
+// --- F17: the direct run must not leave its own log in the install tree ---------------
+//
+// The CI smoke launches the INSTALLED exe (direct run, no copy), so the
+// packaged shell writes its log into <install>\logs\shell.log. The uninstaller
+// then removes what it installed and leaves that log behind, and D7's residue
+// check reads it as "the uninstall left data behind" — Package run 50040858093
+// failed exactly there ("install dir still holds 2 entries (1 files, 61
+// bytes)"). The residue is the smoke's, not the uninstaller's, so the smoke
+// removes the log it wrote and nothing else; the residue checker's rule (any
+// entry is residue) stays as strict as it was.
+const smoke = readFileSync(join(here, "scripts", "perf-smoke-win.ps1"), "utf8");
+
+test("F17: the direct run removes the log it wrote into the install tree", () => {
+  assert.match(smoke, /if \(\$directRun -and \$Keep -ne "1"\) \{/,
+    "the removal must be scoped to the direct run and skipped under KEEP=1");
+  assert.match(smoke, /Join-Path \(Join-Path \$installRoot "logs"\) \$logName/,
+    "the removal must target <install>\\logs, which is where a packaged shell keeps shell.log");
+  const names = /@\(("shell\.log"(?:, "shell\.log\.1")?)\)/.exec(smoke);
+  assert.ok(names, "the removal must name the shell log files explicitly");
+  assert.equal(names[1], '"shell.log", "shell.log.1"',
+    "only the shell log and its rotation backup may be removed from the install tree — never a wildcard, never the logs dir itself");
+});
+
+test("F17: the install tree is still never swept as a whole", () => {
+  // The fix must not have turned into "delete the install tree's logs folder"
+  // or "recurse under the install root": the uninstaller owns that tree, and
+  // a recursive delete here would hide a real residue the check exists to see.
+  // Cut the block at its real end: the KEEP branch that follows it. (Cutting
+  // at the first "\n  }\n" ran past the block into Cleanup's throwaway wipe,
+  // which legitimately recurses — into $SmokeDir, never the install tree.)
+  const block = smoke.slice(smoke.indexOf("if ($directRun -and $Keep -ne \"1\") {"));
+  const body = block.slice(0, block.indexOf("  if ($Keep -eq \"1\") {"));
+  assert.ok(!/-Recurse/.test(body), "the removal must not recurse under the install tree");
+  assert.ok(!/Remove-Item[^\n]*-Path\s+"?\$installRoot"?\s/.test(body), "the install root itself must never be removed by the smoke");
+  assert.match(body, /Remove-Item -LiteralPath \$smokeLog -Force/,
+    "the removal must address the one log file by its literal path");
+});
+
+// --- review 2 / review 3: the plan renderer on a real directory -------------------------
+//
+// Both were reported on PR #2603 by reading the source: (2) hintOf read
+// g.big.budget for groups ① and ⑤ without a null check, so a run dir without
+// those gate JSONs crashed the whole report; (3) mkRow only honoured a
+// baselineMs carried ON the gate row, but the gate never writes one — an `ok`
+// row carries the hang line whether or not a baseline exists — so every row
+// with a real baseline rendered as 观测中 / 待定线. These tests run the
+// renderer on a synthetic dir instead of reading its source.
+
+test("plan renderer: an empty run dir renders every group as 未采到 instead of crashing", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "perf-plan-empty-"));
+  try {
+    const html = render(tmp);
+    assert.match(html, /<title>Windows 安装包性能报告<\/title>/, "the report skeleton must still be written");
+    const unmeasured = html.match(/大指标 · 未采到（本次无该指标的数据）/g) || [];
+    assert.equal(unmeasured.length, 6, "all six groups (①②③④⑤⑤b) must say 未采到 — one per card");
+    assert.doesNotMatch(html, /TypeError|Cannot read properties/, "no exception text may leak into the report");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer: a -SkipSmoke layout (no install / chat step) renders without ① or ⑤", () => {
+  // -SkipSmoke produces a dir with only the launch gates: no installer-size
+  // doc, no chat doc. Group ① used to dereference a null big row here.
+  const tmp = mkdtempSync(join(tmpdir(), "perf-plan-skip-"));
+  try {
+    writeFileSync(join(tmp, "perf-4-warm-start-win.json"), JSON.stringify(warmDoc([
+      row("ui-ready", 2, "ok", 13841),
+      row("runner-ready", 2, "ok", 268),
+    ])));
+    const html = render(tmp);
+    assert.match(html, /大指标 · 热启动 ui-ready 13\.84 s/, "group ④ must render its measured value");
+    assert.match(html, /大指标 · 未采到（本次无该指标的数据）/, "the groups with no gate JSON must say 未采到");
+    assert.doesNotMatch(html, /installer NaN|NaN \/ NaN/, "no NaN may be printed for a missing big row");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer: a row with a baseline in the budget file is 通过 with its regression line, not 观测中", () => {
+  // runner-ready in the WARM table has baselineMs 320 → regression line
+  // 320 × 1.4 = 448. The gate row carries only the hang line (30000) for an
+  // `ok` verdict, exactly as judgeComponent writes it.
+  const tmp = mkdtempSync(join(tmpdir(), "perf-plan-baseline-"));
+  try {
+    const baseline = budgetFile.sessions.warm["runner-ready"].baselineMs;
+    const line = Math.round(baseline * budgetFile.toleranceRatio);
+    writeFileSync(join(tmp, "perf-4-warm-start-win.json"), JSON.stringify(warmDoc([
+      row("ui-ready", 2, "ok", 13841),            // no baseline in the budget file
+      row("runner-ready", 2, "ok", 268),          // baseline 320
+      row("memory-graph-ready", 2, "regression", 1701), // baseline 647 → regression row
+    ])));
+    const html = render(tmp);
+    // the row with a baseline: 通过, and the budget column names the baseline.
+    // Grab the runner-ready ledger row (from its name to the next </tr>) so
+    // the three cells are asserted on the SAME row, not anywhere in the page.
+    const runnerRow = /<tr><td[^>]*>├ runner-ready<\/td>.*?<\/tr>/.exec(html);
+    assert.ok(runnerRow, "the runner-ready ledger row must be present");
+    assert.match(runnerRow[0], /<span[^>]*>通过<\/span>/, "runner-ready must read 通过 (it has a baseline)");
+    assert.match(runnerRow[0], /<td class="num">268 ms<\/td>/, "the measured value must be shown unchanged");
+    assert.ok(runnerRow[0].includes(`≤ ${line} ms（基线 ${baseline} ms × 1.4）`),
+      "the regression line must be baseline × toleranceRatio from the budget file");
+    // the row with NO baseline stays 观测中 / 待定线
+    const uiRow = /<tr><td><b>热启动（总）<\/b><\/td>.*?<\/tr>/.exec(html);
+    assert.ok(uiRow, "the ④ big row must be present");
+    assert.match(uiRow[0], /<span[^>]*>观测中<\/span>/, "ui-ready has no baseline in the budget file and must stay 观测中");
+    assert.match(uiRow[0], /待定线（hang 180 s）/, "a no-baseline row quotes its hang line");
+    // the regression row still shows the regression line the gate computed
+    assert.match(html, /≤ 906 ms（回归线）/, "a regression row keeps the gate's own regression line");
+    // the small-metric chart must be scaled by the regression line, not the
+    // 30 s hang line: with max ≈ 448 ms the 268 ms point sits mid-chart
+    // (cy well above the 28px baseline). Scaled by the hang line it would be
+    // crushed onto the baseline (cy ≈ 27.8) — the "looks measured, means
+    // nothing" shape.
+    const chart = /aria-label="runner-ready 曲线">([\s\S]*?)<\/svg>/.exec(html);
+    assert.ok(chart, "the runner-ready small-metric chart must be present");
+    assert.match(chart[1], /stroke="#d97706" stroke-dasharray="4 3"/, "a reference line must be drawn for a row with a baseline");
+    const cy = Number(/<circle cx="150\.0" cy="([\d.]+)"/.exec(chart[1])?.[1]);
+    assert.ok(Number.isFinite(cy) && cy < 22,
+      `the data point must be plotted against the regression line (cy ${cy} should sit mid-chart, not on the baseline)`);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

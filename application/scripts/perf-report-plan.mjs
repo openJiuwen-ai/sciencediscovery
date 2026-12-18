@@ -73,16 +73,25 @@ const fmtVal = (row) => (row.value === null || row.value === undefined ? "—" :
 //   a row with a measured baseline → 「≤ N（基线 × 1.4）」
 //   a row with no baseline yet    → 「待定线（hang N s）」
 //   a size row                    → 「≤ N MB」
-// The gate's `budget` field holds the regression line when the row was judged
-// against one and the hang line when it was not; a null budget or a
-// no-baseline note means the row is hang-layer-only.
+// The gate's `budget` field holds the regression line only for a `regression`
+// row and the hang line for every other row, so the regression line of a
+// PASSED row with a baseline is re-derived in mkRow (`regressionLine`) from
+// the budget file the gate used. A null budget or a no-baseline line means
+// the row is hang-layer-only.
 function fmtBudget(row) {
   if (row.budgetText !== undefined) return row.budgetText;
   const b = row.budget;
   if (b === null || b === undefined) return "—";
   if (row.unit === "MB") return `≤ ${Math.round(b)} MB`;
   if (disp(row).cls === "obs") return `待定线（hang ${Math.round(b / 1000)} s）`;
-  if (row.verdict === "regression") return `≤ ${fmtMs(b)}（回归线）`;
+  // A skipped row was not measured: no value, so no line applies to it.
+  if (row.verdict === "skipped" || row.verdict === "not-captured") return "—";
+  if (row.verdict === "regression") {
+    return typeof row.judgedLine === "number" ? `≤ ${fmtMs(row.judgedLine)}（回归线）` : `≤ ${fmtMs(b)}（回归线）`;
+  }
+  if (typeof row.judgedLine === "number" && row.judgedLine > 0) {
+    return `≤ ${fmtMs(row.judgedLine)}（基线 ${fmtMs(row.baseline)} × ${BUDGET_TOL}）`;
+  }
   if (typeof row.baseline === "number" && row.baseline > 0) return `≤ ${fmtMs(b)}（基线 ${fmtMs(row.baseline)} × 1.4）`;
   return `≤ ${fmtMs(b)}（回归线）`;
 }
@@ -200,18 +209,66 @@ const HOW = {
 };
 const NEW_SET = new Set(["hyperbot", "hyperbot-ready", "hyperbot-submit", "hyperbot-dispatch", "hyperbot-node"]);
 
+// --- budget file (the one the gate actually used) ----------------------------
+// The gate row does NOT say whether a component has a baseline: an `ok` row
+// carries the hang line in `budget` whether or not a baseline exists, and only
+// a `regression` row carries the regression line (perf-verdict.mjs
+// judgeComponent). So the ONLY reliable source is the budget file itself, read
+// from the path the gate recorded in `budgetSource` — the same file the
+// verdicts were judged against, never a hard-coded one. A row's baseline is
+// looked up by its own sessionKind (first / warm / real), so the warm table's
+// lines apply to warm rows and the first table's to first rows.
+// Unreadable or missing budget file → no baseline resolved (rows stay 观测中,
+// the honest state), never a crash: the report must still render.
+const budgetDoc = (() => {
+  const p = chat?.budgetSource || cold?.budgetSource || warm?.budgetSource;
+  if (!p) return null;
+  try {
+    const d = JSON.parse(readFileSync(p, "utf8"));
+    return d && typeof d === "object" ? d : null;
+  } catch { return null; }
+})();
+const BUDGET_TOL = typeof budgetDoc?.toleranceRatio === "number" && budgetDoc.toleranceRatio > 0
+  ? budgetDoc.toleranceRatio : 1.4;
+const hasBaselineNote = (note) => /no baseline/i.test(note || "");
+// budget line of one gate row, by the row's own session kind
+function budgetLineOf(r) {
+  if (!budgetDoc || !r || !r.sessionKind) return null;
+  const line = budgetDoc.sessions?.[r.sessionKind]?.[r.component];
+  return line && typeof line === "object" ? line : null;
+}
+const baselineOf = (r) => {
+  const ms = budgetLineOf(r)?.baselineMs;
+  return typeof ms === "number" && ms > 0 ? ms : null;
+};
+
 function mkRow(r, unit, extra = {}) {
   const note = r.note || r.missing || (r.blockedBy ? `blocked by ${r.blockedBy}` : "");
-  // Baseline resolution: the gate stores the regression line in `budget` when
-  // a baseline exists and the hang line when it does not. A real baseline is a
-  // positive baselineMs / baselineMB on the row, or the absence of any
-  // "no baseline" note for a size row (size rows always carry regressionMB).
-  const baseline = typeof r.baselineMs === "number" && r.baselineMs > 0 ? r.baselineMs
-    : typeof r.baselineMB === "number" ? r.baselineMB : null;
-  const hasBaseline = baseline !== null || (unit === "MB" && r.verdict === "ok" && !/no baseline/i.test(note));
+  // Baseline resolution. The gate stores the regression line in `budget` only
+  // for a `regression` row; every other row carries the hang line, so the
+  // budget field cannot tell a measured baseline from a hang-only line. A real
+  // baseline is therefore resolved from the file the gate used, by the row's
+  // own session kind (sessions.<kind>.<component>.baselineMs), falling back to
+  // a baselineMs / baselineMB the row may carry itself; size rows always carry
+  // a regressionMB and no "no baseline" note.
+  const budgetLine = budgetLineOf(r);
+  const baseline = baselineOf(r)
+    ?? (typeof r.baselineMs === "number" && r.baselineMs > 0 ? r.baselineMs
+      : typeof r.baselineMB === "number" ? r.baselineMB : null);
+  const hasBaseline = baseline !== null
+    || (unit === "MB" && r.verdict === "ok" && !hasBaselineNote(note));
+  // The regression line the gate judged this row against: its baseline times
+  // the file's tolerance ratio. Only a row with a baseline has one. A
+  // `regression` row's own `budget` IS that line; if a (hand-edited or older)
+  // doc carries the hang line there instead, the derived line is what the
+  // gate's rule gives, so it wins for every row that has a baseline.
+  const regressionLine = baseline !== null && unit !== "MB"
+    ? Math.round(baseline * BUDGET_TOL) : null;
+  const judgedLine = regressionLine ?? (r.verdict === "regression" && typeof r.budget === "number" ? r.budget : null);
   return {
     comp: r.component, name: extra.name || r.component, unit,
     value: r.durationMs, verdict: r.verdict, budget: r.budget, baseline, hasBaseline,
+    regressionLine, judgedLine, budgetLine,
     note, span: SPAN[r.component] ?? "—", how: HOW[r.component] ?? "",
     isNew: NEW_SET.has(r.component), srcSess: r.sessionIndex, ...extra,
   };
@@ -541,7 +598,10 @@ function bigSvg(g) {
   }
   const values = curveValues(g);
   const obs = disp(b).cls === "obs";
-  const budget = typeof b.budget === "number" && !obs ? b.budget : null;
+  // Reference line: the regression line when the row has a baseline (the
+  // gate's `budget` is the hang line for a passed row), else the hang line.
+  const budget = !obs && typeof b.judgedLine === "number" ? b.judgedLine
+    : typeof b.budget === "number" && !obs ? b.budget : null;
   const maxV = Math.max(...values, budget ?? 0) * 1.08 || 1;
   const y = (v) => (baseY - (v / maxV) * (baseY - top)).toFixed(1);
   const line = budget !== null && budget <= Math.max(...values, 1) * 2.2
@@ -574,7 +634,9 @@ function smallSvg(row, values) {
     return `<svg viewBox="0 0 ${W} ${H}" width="300" height="34" role="img" aria-label="${esc(row.name)} 无测量点"><line x1="6" y1="${baseY}" x2="294" y2="${baseY}" stroke="#cbd5e1"/><text x="150" y="20" text-anchor="middle" font-size="9" fill="#94a3b8">无测量点</text></svg>`;
   }
   const d = disp(row);
-  const budget = typeof row.budget === "number" && d.cls !== "obs" ? row.budget : null;
+  // Same reference-line rule as bigSvg: regression line when a baseline exists.
+  const budget = d.cls !== "obs" && typeof row.judgedLine === "number" ? row.judgedLine
+    : typeof row.budget === "number" && d.cls !== "obs" ? row.budget : null;
   const maxV = Math.max(...values, budget !== null && budget <= Math.max(...values, 1) * 2.2 ? budget : 0) * 1.1 || 1;
   const y = (v) => (baseY - (v / maxV) * (baseY - top)).toFixed(1);
   const line = budget !== null && budget <= Math.max(...values, 1) * 2.2
@@ -597,17 +659,24 @@ function badge(cls) {
 // --- card rendering -----------------------------------------------------------
 function hintOf(g) {
   const b = g.big;
-  const v = b && b.value !== null && b.value !== undefined ? fmtVal(b) : "—";
-  const unit = g.unit === "MB" ? "MB" : "ms";
+  // A group whose big row is absent (an empty dir, a -SkipSmoke layout with
+  // no install step, a gate JSON that failed to parse) has no big value and
+  // no budget: say 未采到 instead of dereferencing null.
+  if (!b || b.value === null || b.value === undefined) {
+    return `大指标 · 未采到（本次无该指标的数据）· 点击展开 ${g.small.length} 条小指标曲线`;
+  }
+  const v = fmtVal(b);
+  // The line to quote after the value: the regression line when the row has a
+  // baseline (the gate's `budget` is the hang line for a passed row), else
+  // the hang line.
+  const line = typeof b.judgedLine === "number" ? b.judgedLine : b.budget;
+  const lineTxt = typeof line === "number" ? `${Math.round(line / 1000)} s` : "—";
   switch (g.no) {
-    case "①": return `大指标 · installer ${v} / ${Math.round(b.budget)} · 点击展开 ${g.small.length} 条小指标曲线`;
-    case "②": {
-      if (!b || b.value === null || b.value === undefined) return `大指标 · 向导计时 未采到 · 展开 ${g.small.length} 条小指标曲线`;
-      return `大指标 · 向导计时 ${v} / ${Math.round(b.budget / 1000)} s（超时上限）· 点击展开 ${g.small.length} 条小指标曲线`;
-    }
+    case "①": return `大指标 · installer ${v} / ${typeof b.budget === "number" ? Math.round(b.budget) : "—"} · 点击展开 ${g.small.length} 条小指标曲线`;
+    case "②": return `大指标 · 向导计时 ${v} / ${lineTxt}（超时上限）· 点击展开 ${g.small.length} 条小指标曲线`;
     case "③": return `大指标 · 无数据冷启动 setup-ui-ready ${v} · startupFlow-enter → UI-PAINTED screen=setup · 展开 ${g.small.length} 条小指标曲线`;
     case "④": return `大指标 · 热启动 ui-ready ${v} · startupFlow-enter → UI-PAINTED screen=ready · 展开 ${g.small.length} 条小指标曲线`;
-    case "⑤": return `大指标 · first-chat-e2e ${v} / ${Math.round(b.budget / 1000)} s · residual ${residual ?? "—"} ms · ${modelKindShort || "模型未知"} · 展开 ${g.small.length} 条小指标曲线`;
+    case "⑤": return `大指标 · first-chat-e2e ${v} / ${lineTxt} · residual ${residual ?? "—"} ms · ${modelKindShort || "模型未知"} · 展开 ${g.small.length} 条小指标曲线`;
     case "⑤b": return `大指标 · later-chat-e2e ${v}（第 2 条消息整窗）· ${modelKindShort || "模型未知"} · 展开 ${g.small.length} 条小指标曲线`;
 
   }
@@ -624,7 +693,7 @@ function legendOf(g) {
   const kind = CHAT_GROUPS.has(g.no) && modelKindShort
     ? `<span class="r-model-kind${isMockBacked ? " is-mock" : ""}">${esc(modelKindShort)}</span>`
     : "";
-  return `${kind}<span><i style="background:#1d4ed8"></i>${esc(name)}</span><span><i style="background:${budgetCol}"></i>${g.no === "①" ? "预算线" : "上限线（hang）"}</span>`;
+  return `${kind}<span><i style="background:#1d4ed8"></i>${esc(name)}</span><span><i style="background:${budgetCol}"></i>${g.no === "①" ? "预算线" : g.big && typeof g.big.regressionLine === "number" ? "回归线（基线 × 容差）" : g.big && g.big.verdict === "regression" ? "回归线" : "上限线（hang）"}</span>`;
 }
 
 const cardsHtml = groups.map((g) => {
