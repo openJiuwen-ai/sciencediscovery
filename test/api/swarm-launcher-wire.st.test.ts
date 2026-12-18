@@ -7,16 +7,15 @@ import { request as httpRequest, type IncomingMessage, type ServerResponse } fro
 import { StringDecoder } from "node:string_decoder";
 import type { TestContext } from "node:test";
 import type { ComposerReference, Project, ScientificArtifact, SessionDetail, SessionRun, SessionRunEvent } from "../../packages/schema/src/index.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { ownedHttp } from "../../services/api/src/http.fixture.js";
 import { repositoryPath } from "../helpers/repository.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 type CliLine = { type: string; runId?: string; sessionId?: string; status?: string; content?: string | null; error?: string; usage?: unknown };
 type NetworkCall = { method: string | undefined; path: string; after: number };
@@ -50,7 +49,7 @@ async function setup(t: TestContext, boundary?: {
   refuseAfterCompletion?: boolean;
   refuseUsage?: boolean;
 }) {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const session = `/api/sessions/${f.sessionId}`;
   const runPath = `${session}/runs`;
   const selected = await f.api.json(session, { enabledSkillIds: [], skillSelectionMode: "selected" }, "PATCH");

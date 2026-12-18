@@ -1,16 +1,17 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { EvolveGoal, SessionRun } from "@sciencediscovery/schema";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 import { ownedHttp, ownedModelToolNames } from "./http.fixture.js";
 import { EvolutionStore } from "./evolution/store.js";
 import { CandidateSources } from "./evolution/candidates.js";
 
 test("R2-SAPI-003 real Native get_evolve_run scopes explicit, prefixed and implicit IDs to its Session before reading candidate bytes", async context => {
   const sidecar = await ownedHttp((request, response) => { response.setHeader("content-type", "application/json"); response.end(request.url === "/health" ? '{"status":"healthy"}' : '{"stopped":false}'); }); context.after(sidecar.close);
-  const f = await nativeArtifactFixture(context, { evolve: { url: sidecar.url, internalToken: "owned-evolve-token" } });
+  const f = await agentArtifactFixture(context, { evolve: { url: sidecar.url, internalToken: "owned-evolve-token" } });
   const second = await f.api.json(`/api/projects/${f.project.id}/sessions`, { title: "owned scope B" }, "POST"); assert.equal(second.status, 201); const b = await second.json() as { id: string };
   const evolution = new EvolutionStore(f.api.root); await evolution.initialize();
   const candidates = new CandidateSources(f.api.root);

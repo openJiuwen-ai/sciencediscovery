@@ -28,11 +28,10 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import type { EvolveRun, IdeaResearchSummary, IdeaResearchView, SessionRun } from "@sciencediscovery/schema";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test as base, type Product } from "./system-fixture.js";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
-const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@swarm:required"];
+const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@agent:required"];
 const general = "scientific-hypothesis-general/v1";
 const water = "water-treatment-materials/v1";
 const hypothesis = "Repeated reference readings reduce measurement drift.";
@@ -75,11 +74,10 @@ const test = base.extend<{}, { researchRuntime: { origin: string; token: string;
     }
   }, { scope: "worker" }],
   productEnvironment: [async ({ researchRuntime }, use) => {
-    await use({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_EVOLVE_URL: researchRuntime.origin,
+    await use({ SCIENCE_AGENT_EVOLVE_URL: researchRuntime.origin,
       SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN: researchRuntime.token, SCIENCE_AGENT_EVOLVE_CANDIDATE_DIR: researchRuntime.candidateDir });
   }, { scope: "worker" }],
 });
-test.beforeAll(verifySwarmRuntime);
 
 type Stage = { objective: string; materials: string; perspective?: string; selectedParentIds?: string[] };
 type Message = { role: string; content?: unknown; tool_call_id?: string };

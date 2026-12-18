@@ -5,10 +5,11 @@ import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type { SessionDetail, SessionRun, SessionRunEvent } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+  tags: ["category:st", "agent:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 type Frame = Pick<SessionRunEvent, "sequence" | "event">;
@@ -29,7 +30,7 @@ async function success<T>(response: Response): Promise<T> {
 }
 
 async function setup(t: TestContext) {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const root = `/api/sessions/${f.sessionId}`;
   const runPath = (id: string) => `${root}/runs/${id}`;
   const detail = async () => success<SessionDetail>(await f.api.request(root));

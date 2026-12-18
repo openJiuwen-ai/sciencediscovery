@@ -24,8 +24,13 @@ replace result reconciliation.
 
 The closed vocabulary is defined by `schema.json`. The required dimensions are
 `tier`, `category`, `os`, and `arch`. Optional dimensions describe NPU,
-model, judge, sandbox, swarm, and review status. A group with a default is
-materialized into the complete identity even when a source omits it.
+model, judge, sandbox, Agent runtime, swarm, and review status. A group with a
+default is materialized into the complete identity even when a source omits it.
+
+Declare `agent:required` on Node tests that start real Agent runs. Select
+`--backend hyperbot` or `--backend jiuwenswarm` to choose the runtime.
+The fixture verifies the running backend and reports it for the case.
+`swarm:required` still identifies tests that depend on JiuwenSwarm itself.
 
 ## Node and Python declarations
 

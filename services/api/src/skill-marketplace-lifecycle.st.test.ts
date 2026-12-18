@@ -17,7 +17,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { apiFixture, ownedHttp } from "./http.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:windows", "os:linux", "arch:amd64", "arch:arm64", "model:none"],
+  tags: ["category:st", "os:windows", "os:linux", "arch:amd64", "arch:arm64", "model:none"],
 });
 const skillId = "owned-calibration";
 const assetId = "methodology/calibration/" + skillId;

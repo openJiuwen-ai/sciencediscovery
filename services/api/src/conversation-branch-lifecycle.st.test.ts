@@ -8,10 +8,11 @@ import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 import type { ResearchContinuationOperation, SessionDetail, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+  tags: ["category:st", "agent:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 type BranchOperation = ResearchContinuationOperation;
@@ -22,7 +23,7 @@ async function json<T>(response: Response, status = 200): Promise<T> {
 }
 
 async function setup(t: TestContext) {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   await json(await f.api.json("/api/memory/settings", { enabled: false }));
   const branch = (messageId: string, requestId: string = randomUUID(), source = f.sessionId) =>
     f.api.json(`/api/sessions/${source}/conversation-branches`, { messageId, requestId }, "POST");

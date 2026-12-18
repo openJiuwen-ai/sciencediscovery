@@ -22,7 +22,7 @@ import type { Page } from "@playwright/test";
 import type { SessionDetail, SessionRun } from "@sciencediscovery/schema";
 import { expect, test, type Product } from "./system-fixture.js";
 
-const tag = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@swarm:required"];
+const tag = ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@agent:required"];
 
 const build = {
   appVersion: "0.99.7",

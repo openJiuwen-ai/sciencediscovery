@@ -13,15 +13,17 @@ import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.j
 import type { McpInvocation, McpToolResult } from "../../packages/schema/src/index.js";
 import { ownedHttp } from "../../services/api/src/http.fixture.js";
 import { nativeArtifactFixture } from "../../services/api/src/native-artifact.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
+import { currentTest } from "../support/tagged/context.mjs";
 import { prepareResearchPython } from "./research-python-runtime.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+import { verifySwarmRuntime } from "../support/tagged/swarm.mjs";
+
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "status:external"],
 });
-before(verifySwarmRuntime);
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const wikiToken = "owned-wiki-retrieval-token";
@@ -77,7 +79,10 @@ async function setup(t: TestContext, reply: (call: Call, response: ServerRespons
     await rm(dir, { recursive: true, force: true });
   });
   Object.assign(process.env, changed);
-  const f = await nativeArtifactFixture(t, {}, undefined, {
+  const selectedAgent = currentTest()?.entry.backend;
+  if (!selectedAgent) await verifySwarmRuntime();
+  const makeFixture = selectedAgent ? agentArtifactFixture : nativeArtifactFixture;
+  const f = await makeFixture(t, {}, undefined, {
     mcpTransport: undefined,
     disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id).filter(id => id !== "connector.llm-wiki"),
   });
@@ -126,7 +131,7 @@ async function setup(t: TestContext, reply: (call: Call, response: ServerRespons
   return { ...f, call, calls, readinessCalls, discover, normalized, offer, select, turn };
 }
 
-test("Swarm Wiki search trims the query and retrieves indexed sources without claiming full documents", async t => {
+test("Swarm Wiki search trims the query and retrieves indexed sources without claiming full documents", { tags: ["agent:required"] }, async t => {
   const f = await setup(t, (_call, response) => responseJson(response, { sources: [{ page_id: "lab\\方 法.md", title: "Calibration index", summary: "Summary only", source_refs: ["manual:101"] }] }));
   const hit = await f.call("search", { query: "  calibration α  " }, "Find the calibration summary in the Wiki.");
   assert.ok(f.readinessCalls.length > 0, "the real authenticated readiness probe must run");
@@ -141,7 +146,7 @@ test("Swarm Wiki search trims the query and retrieves indexed sources without cl
   assert.doesNotMatch(hit.output, /owned-wiki-retrieval-token/u);
 });
 
-test("an actual Wiki page lookup keeps its normalized Unicode ID and protects bracket and parenthesis citation boundaries", async t => {
+test("an actual Wiki page lookup keeps its normalized Unicode ID and protects bracket and parenthesis citation boundaries", { tags: ["agent:required"] }, async t => {
   const f = await setup(t, (_call, response) => responseJson(response, { path: "lab\\[体积] (draft).md", content: "Controlled extracted observation", sources: ["manual:102"] }));
   const hit = await f.call("get_page", { path: "lab\\[体积] (draft).md" }, "Read the calibration note by its indexed path.");
   const page = (JSON.parse(hit.output) as Output).records?.[0];
@@ -154,7 +159,7 @@ test("an actual Wiki page lookup keeps its normalized Unicode ID and protects br
   assert.match(JSON.stringify(page.structuredData), /Controlled extracted observation/u);
 });
 
-test("a Wiki batch distinguishes missing pages from budget omissions in Swarm's model receipt", async t => {
+test("a Wiki batch distinguishes missing pages from budget omissions in Swarm's model receipt", { tags: ["agent:required"] }, async t => {
   const f = await setup(t, (_call, response) => responseJson(response, {
     pages: [{ path: "lab\\available.md", content: "Retained observation", sources: [] }],
     missing: ["lab\\missing.md"], truncated_by_budget: false,
@@ -168,7 +173,7 @@ test("a Wiki batch distinguishes missing pages from budget omissions in Swarm's 
   assert.equal(visible.data?.truncated_by_budget, true);
 });
 
-test("a changed private Wiki page is fetched again on a later Swarm turn with its own durable citation version", async t => {
+test("a changed private Wiki page is fetched again on a later Swarm turn with its own durable citation version", { tags: ["agent:required"] }, async t => {
   let content = "Measured baseline at 0.12";
   const f = await setup(t, (_call, response) => responseJson(response, { path: "lab/status.md", content, sources: [] }));
   const first = await f.call("get_page", { path: "lab/status.md" }, "Read the initial Wiki reading.");
@@ -185,7 +190,7 @@ test("a changed private Wiki page is fetched again on a later Swarm turn with it
   assert.doesNotMatch(second.output, /Measured baseline at 0\.12/u);
 });
 
-test("an oversized Wiki response fails one Swarm lookup and normal UTF-8 bytes remain readable on retry", async t => {
+test("an oversized Wiki response fails one Swarm lookup and normal UTF-8 bytes remain readable on retry", { tags: ["agent:required"] }, async t => {
   let large = true;
   const f = await setup(t, (_call, response) => {
     if (!large) return responseJson(response, { path: "lab/measurement.md", content: "恢复后的数据", sources: [] });
@@ -203,7 +208,7 @@ test("an oversized Wiki response fails one Swarm lookup and normal UTF-8 bytes r
   assert.notEqual(recovered.receipt.id, failure.receipt.id);
 });
 
-test("invalid Wiki source metadata prevents Swarm receiving a partially normalized batch and valid metadata can retry", async t => {
+test("invalid Wiki source metadata prevents Swarm receiving a partially normalized batch and valid metadata can retry", { tags: ["agent:required"] }, async t => {
   let bad = true;
   const f = await setup(t, (_call, response) => responseJson(response, { pages: [
     { path: "lab/first.md", content: "First controlled result", sources: ["manual:103"] },
@@ -221,7 +226,7 @@ test("invalid Wiki source metadata prevents Swarm receiving a partially normaliz
   assert.deepEqual(result.data, { missing: [], omitted_paths: [], truncated_by_budget: false });
 });
 
-test("an empty Wiki index is returned to Swarm as a successful attributed lookup", async t => {
+test("an empty Wiki index is returned to Swarm as a successful attributed lookup", { tags: ["agent:required"] }, async t => {
   const f = await setup(t, (_call, response) => responseJson(response, { sources: [] }));
   const hit = await f.call("search", { query: "unindexed calibration", limit: 2 }, "Check whether the calibration is already indexed.");
   assert.equal(f.calls.length, 1);
@@ -234,7 +239,7 @@ test("an empty Wiki index is returned to Swarm as a successful attributed lookup
   assert.equal(result.untrusted, true);
 });
 
-test("a Wiki search identity can be passed back from one live Swarm turn to retrieve the selected page on the next", async t => {
+test("a Wiki search identity can be passed back from one live Swarm turn to retrieve the selected page on the next", { tags: ["agent:required"] }, async t => {
   const f = await setup(t, (call, response) => {
     if (call.method === "POST") return responseJson(response, {
       sources: [{ page_id: "lab\\spectral setup.md", title: "Spectral setup", summary: "Index summary only" }],
@@ -256,7 +261,7 @@ test("a Wiki search identity can be passed back from one live Swarm turn to retr
   assert.deepEqual((await f.normalized(page.receipt)).records?.[0]?.crossReferences, [{ identifier: "manual:341", source: "wiki-source-reference" }]);
 });
 
-test("Wiki batches clear a stale provider budget flag when all pages are accounted for", async t => {
+test("Wiki batches clear a stale provider budget flag when all pages are accounted for", { tags: ["agent:required"] }, async t => {
   const f = await setup(t, (_call, response) => responseJson(response, {
     pages: [{ path: "lab\\observed.md", content: "Recorded calibration." }],
     missing: ["lab\\unindexed.md"],
@@ -270,7 +275,7 @@ test("Wiki batches clear a stale provider budget flag when all pages are account
   assert.equal(hit.receipt.error, undefined);
 });
 
-test("a Wiki page removed between Swarm turns yields an error receipt instead of returning a cached citation", async t => {
+test("a Wiki page removed between Swarm turns yields an error receipt instead of returning a cached citation", { tags: ["agent:required"] }, async t => {
   let exists = true;
   const f = await setup(t, (_call, response) => {
     if (!exists) return responseJson(response, { detail: "Calibration note was withdrawn" }, 404);
@@ -288,7 +293,7 @@ test("a Wiki page removed between Swarm turns yields an error receipt instead of
   assert.match(JSON.stringify(await f.normalized(first.receipt)), /Obsolete calibration result/u);
 });
 
-test("a whitespace-only Wiki query reaches Swarm as an input diagnosis without opening an upstream request", async t => {
+test("a whitespace-only Wiki query reaches Swarm as an input diagnosis without opening an upstream request", { tags: ["agent:required"] }, async t => {
   const f = await setup(t, (_call, response) => responseJson(response, { sources: [] }));
   const empty = await f.turn("search", { query: "  \t " }, "Check whether a blank query can be submitted.");
   assert.match(empty.output, /Invalid LLM Wiki search arguments/u);
@@ -300,7 +305,7 @@ test("a whitespace-only Wiki query reaches Swarm as an input diagnosis without o
   assert.deepEqual((await f.normalized(corrected.receipt)).records, []);
 });
 
-test("Swarm offers Wiki deferred schemas before its first call and explicit tool search returns each selected schema once", async t => {
+test("Swarm offers Wiki deferred schemas before its first call and explicit tool search returns each selected schema once", { tags: ["swarm:required"] }, async t => {
   const f = await setup(t, (_call, response) => responseJson(response, { sources: [] }));
   const getPage = "mcp__llm-wiki__get_page";
   const searchWiki = "mcp__llm-wiki__search";
@@ -328,7 +333,7 @@ test("Swarm offers Wiki deferred schemas before its first call and explicit tool
   assert.deepEqual(f.calls, []);
 });
 
-test("a malformed deferred-tool search expression is treated as literal text and a later Wiki discovery still succeeds", async t => {
+test("a malformed deferred-tool search expression is treated as literal text and a later Wiki discovery still succeeds", { tags: ["swarm:required"] }, async t => {
   const f = await setup(t, (_call, response) => responseJson(response, { sources: [] }));
   const discoveryPrompt = "Find the available tool schemas for this operation.";
   const unmatched = await f.discover("[(", discoveryPrompt);
@@ -342,7 +347,7 @@ test("a malformed deferred-tool search expression is treated as literal text and
   assert.deepEqual(f.calls, []);
 });
 
-test("a scoped Swarm tool search ranks the batch Wiki schema ahead of the single-page reader and the next turn can use the result", async t => {
+test("a scoped Swarm tool search ranks the batch Wiki schema ahead of the single-page reader and the next turn can use the result", { tags: ["swarm:required"] }, async t => {
   const f = await setup(t, (_call, response) => responseJson(response, {
     pages: [{ path: "lab/review.md", content: "The variance check passed." }], missing: [],
   }));
@@ -361,7 +366,7 @@ test("a scoped Swarm tool search ranks the batch Wiki schema ahead of the single
   assert.deepEqual(f.calls.map(row => row.url), ["/api/v1/wiki/pages/batch"]);
 });
 
-test("removing the only deferred source withdraws Wiki discovery from the next Swarm turn and re-enabling restores it", async t => {
+test("removing the only deferred source withdraws Wiki discovery from the next Swarm turn and re-enabling restores it", { tags: ["agent:required"] }, async t => {
   const f = await setup(t, (_call, response) => responseJson(response, { sources: [] }));
   const before = await f.discover("select:mcp__llm-wiki__search");
   assert.ok(before.offered.some(row => row.function.name === "tool_search"));
@@ -375,6 +380,12 @@ test("removing the only deferred source withdraws Wiki discovery from the next S
   assert.ok(detachedOffer.some(row => row.function.name === "tool_search"));
   await f.select(["llm-wiki"]);
   const restored = await f.discover("select:mcp__llm-wiki__search");
-  assert.deepEqual(JSON.parse(restored.output), JSON.parse(before.output));
+  if (currentTest()?.entry.backend === "hyperbot") {
+    assert.match(before.output, /\bmcp__llm-wiki__search\b/u);
+    assert.equal(restored.output, before.output);
+    assert.deepEqual(restored.offered, before.offered);
+  } else {
+    assert.deepEqual(JSON.parse(restored.output), JSON.parse(before.output));
+  }
   assert.deepEqual(f.calls, []);
 });

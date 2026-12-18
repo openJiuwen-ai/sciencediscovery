@@ -6,14 +6,15 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import type { ArtifactReadResult, ScientificArtifact, ScientificArtifactVersion, Session, WorkspaceFileProvenance } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { nativeArtifactFixture } from "./native-artifact.fixture.js";
+import { currentTest } from "../../../test/support/tagged/context.mjs";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 import { modelToolText } from "../../../test/helpers/swarm-model-result.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+  tags: ["category:st", "agent:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
-type Fixture = Awaited<ReturnType<typeof nativeArtifactFixture>>;
+type Fixture = Awaited<ReturnType<typeof fixture>>;
 type Tool = Exclude<Fixture["planned"][number], unknown[]>;
 
 async function read<T>(response: Response, status = 200) {
@@ -35,10 +36,13 @@ async function tools(f: Fixture, ...calls: Tool[]) {
     messages.find(message => message.role === "tool" && message.tool_call_id === entry.id),
     `tool receipt for ${entry.name}`,
   ));
-  return Promise.all(results.map(message => modelToolText(message.content)));
+  return Promise.all(results.map(message =>
+    modelToolText(f.pagedResults.get(message.tool_call_id ?? "") ?? message.content)));
 }
 
 const call = (name: string, args: Record<string, unknown>): Tool => ({ name, arguments: args });
+const readArtifact = (args: Record<string, unknown>): Tool =>
+  call(currentTest()?.entry.backend === "hyperbot" ? "read_project_artifact" : "read_artifact", args);
 
 async function upload(f: Fixture, owner: string, filename: string, blob: Blob) {
   const form = new FormData();
@@ -72,8 +76,37 @@ function file(f: Fixture, path: string) {
   return f.api.request(`/api/sessions/${f.sessionId}/file?` + new URLSearchParams({ path }));
 }
 
-const fixture = (t: Parameters<typeof nativeArtifactFixture>[0]) =>
-  nativeArtifactFixture(t, {}, undefined, undefined, { discoverDeferredTools: true });
+async function fixture(t: Parameters<typeof agentArtifactFixture>[0], followPages = false) {
+  const pagedResults = new Map<string, string>();
+  let reading: { id: string; firstCall: string; pages: string[] } | undefined;
+  const f = await agentArtifactFixture(t, {}, followPages && currentTest()?.entry.backend === "hyperbot" ? (request, response) => {
+    if (!request.stream || !Array.isArray(request.messages)) return false;
+    const message = request.messages.findLast(row => row.role === "tool" && typeof row.content === "string"
+      && (row.tool_call_id?.startsWith("workspace-page-") || row.content.startsWith('{"status":"partial","result_id":')));
+    if (!message) return false;
+    const receipt = JSON.parse(message.content) as { result_id: string; text: string; next_offset: number | null };
+    if (pagedResults.has(message.tool_call_id)) return false;
+    assert.equal(typeof receipt.result_id, "string");
+    assert.equal(typeof receipt.text, "string");
+    reading ??= { id: receipt.result_id, firstCall: message.tool_call_id, pages: [] };
+    assert.equal(receipt.result_id, reading.id);
+    reading.pages.push(receipt.text);
+    if (receipt.next_offset === null) {
+      pagedResults.set(reading.firstCall, reading.pages.join(""));
+      pagedResults.set(message.tool_call_id, receipt.text);
+      reading = undefined;
+      return false;
+    }
+    assert.equal(receipt.next_offset, reading.pages.join("").length);
+    const call = { index: 0, id: `workspace-page-${receipt.next_offset}`, type: "function", function: {
+      name: "read_tool_result", arguments: JSON.stringify({ result_id: reading.id, offset: receipt.next_offset }),
+    } };
+    response.setHeader("content-type", "text/event-stream");
+    response.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [call] }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
+    return true;
+  } : undefined);
+  return { ...f, pagedResults };
+}
 
 function provenance(f: Fixture, path: string) {
   return f.api.request(`/api/sessions/${f.sessionId}/workspace/provenance?` + new URLSearchParams({ path }))
@@ -131,8 +164,8 @@ test("the same Project agent obtains both an explicitly selected old artifact ve
   const first = await published(f, source.id, name, new Blob(["old reference measurements"], { type: "text/markdown" }));
   const latest = await published(f, source.id, name, new Blob(["new reference measurements"], { type: "text/markdown" }));
   const [oldBody, newBody] = await tools(f,
-    call("read_artifact", { artifact_id: first.artifact.id, version: first.version.version }),
-    call("read_artifact", { artifact_id: first.artifact.id }),
+    readArtifact({ artifact_id: first.artifact.id, version: first.version.version }),
+    readArtifact({ artifact_id: first.artifact.id }),
   );
   const oldRead = JSON.parse(oldBody ?? "{}") as ArtifactReadResult;
   const newRead = JSON.parse(newBody ?? "{}") as ArtifactReadResult;
@@ -148,8 +181,8 @@ test("an unavailable version gives the model an explicit error and a later valid
   const source = await sibling(f);
   const item = await published(f, source.id, "lookup.md", new Blob(["Owned metadata"], { type: "text/markdown" }));
   const [missing, recovered] = await tools(f,
-    call("read_artifact", { artifact_id: item.artifact.id, version: item.version.version + 10 }),
-    call("read_artifact", { artifact_id: item.artifact.id, version: item.version.version }),
+    readArtifact({ artifact_id: item.artifact.id, version: item.version.version + 10 }),
+    readArtifact({ artifact_id: item.artifact.id, version: item.version.version }),
   );
   assert.match(missing ?? "", /Artifact version not found/);
   const result = JSON.parse(recovered ?? "{}") as ArtifactReadResult;
@@ -213,7 +246,7 @@ test("the Agent can copy binary artifact bytes without inlining those bytes into
   const bytes = Uint8Array.from([0, 254, 0, 13, 6, 97]);
   const item = await published(f, source.id, "source.bin", new Blob([bytes], { type: "application/octet-stream" }));
   const path = "materialized.bin";
-  const [asText, copied] = await tools(f, call("read_artifact", { artifact_id: item.artifact.id }), materialize(item.artifact, item.version, path));
+  const [asText, copied] = await tools(f, readArtifact({ artifact_id: item.artifact.id }), materialize(item.artifact, item.version, path));
   const result = JSON.parse(asText ?? "{}") as ArtifactReadResult;
   assert.equal(result.binary, true);
   assert.equal(result.content, undefined);
@@ -231,7 +264,7 @@ test("a UTF-8 character split by the sniff boundary survives the workspace-to-mo
 });
 
 test("the byte budget defers a whole subsequent line even when the requested line count allows it", async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, true);
   const firstLine = `${"abc".repeat(12_000)}\r\n`;
   const second = `${"é".repeat(4000)}\n`;
   const path = await f.upload("byte-budget.txt", `${firstLine}${second}tail`);
@@ -243,7 +276,7 @@ test("the byte budget defers a whole subsequent line even when the requested lin
 });
 
 test("a wide workspace line ends at a full Unicode character and a later line is still addressable", async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, true);
   const firstLine = `${"a".repeat(40_958)}🧪hidden-suffix\n`;
   const path = await f.upload("wide-line.txt", `${firstLine}independent second line\n`);
   const [first, next] = await tools(f, call("read_file", { path }), call("read_file", { path, offset: 2 }));

@@ -6,16 +6,16 @@ import { createHash, randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { strToU8, zipSync } from "fflate";
 import type { SkillMarketplaceCatalog, SkillMarketplaceEntryDetail, SkillMarketplaceInstallResult, SkillVersionSummary } from "@sciencediscovery/schema";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { currentTest } from "../../../test/support/tagged/context.mjs";
 import { ownedHttp } from "./http.fixture.js";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 import { modelToolText } from "../../../test/helpers/swarm-model-result.fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 const resource = "references/calibration.txt";
 const marketplace = "/api/skill-marketplace";
@@ -65,7 +65,7 @@ async function setup(t: TestContext) {
     response.writeHead(404).end();
   });
   t.after(hub.close);
-  const f = await nativeArtifactFixture(t, { skillHubBaseUrl: hub.url });
+  const f = await agentArtifactFixture(t, { skillHubBaseUrl: hub.url });
   const refresh = () => f.api.request(`${marketplace}/catalog?refresh=wait`).then(response => json<SkillMarketplaceCatalog>(response));
   const change = async (version: string, payload: string | Buffer, declaredId?: string) => {
     active = listing(version, payload, declaredId);
@@ -77,7 +77,9 @@ async function setup(t: TestContext) {
   const select = () => f.api.json(`/api/sessions/${f.sessionId}`, { enabledSkillIds: [id], skillSelectionMode: "selected" }, "PATCH").then(response => json(response));
   const read = async (prompt: string) => {
     const toolId = randomUUID();
-    f.planned.push({ id: toolId, name: "skill_tool", arguments: { skill_name: id, relative_file_path: resource } });
+    f.planned.push(currentTest()?.entry.backend === "hyperbot"
+      ? { id: toolId, name: "read_skill", arguments: { name: id, path: resource }, discover: true }
+      : { id: toolId, name: "skill_tool", arguments: { skill_name: id, relative_file_path: resource } });
     const settled = await f.settle(await f.start(prompt));
     assert.equal(settled.status, "completed", settled.error ?? "Swarm skill run did not complete");
     const requests = f.modelRequests.flatMap(request => request.messages as Message[]);

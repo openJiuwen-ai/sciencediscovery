@@ -26,6 +26,8 @@ import type { TestContext } from "node:test";
 import type { CancelRunResult, ModelProfile, Project, RunnerHealth, Session, SessionDetail, SessionRun, SessionRunEvent, SessionUsageSummary } from "@sciencediscovery/schema";
 
 import { DEFAULT_WAIT_TIMEOUT_MS, waitUntil } from "../../../test/helpers/wait-until.js";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
+import { currentTest } from "../../../test/support/tagged/context.mjs";
 import { watchDataDirQuiet } from "./testing/data-dir-quiet.js";
 import { AgentVersionRecorder } from "./native-agent/versioning.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
@@ -461,19 +463,38 @@ async function startApi(
   const dataDir = resolve(process.cwd(), ".tmp", `${name}-${Date.now()}-${process.pid}`);
   await mkdir(dataDir, { recursive: true });
   let server: ReturnType<typeof createApiServer> | undefined;
+  let agentApi: Awaited<ReturnType<typeof agentApiFixture>> | undefined;
+  let closeAgentFixture: (() => Promise<unknown>) | undefined;
+  const close = async () => {
+    if (agentApi) await agentApi.stop();
+    else if (server) await closeApiServer(server);
+  };
   context.after(async () => {
     const quiet = watchDataDirQuiet(dataDir);
     try {
-      if (server) await closeApiServer(server);
+      await close();
       quiet.markQuiet();
       await quiet.assertQuiet(500);
-    } finally { quiet.stop(); }
-    await rm(dataDir, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 });
+    } finally {
+      quiet.stop();
+      try { await closeAgentFixture?.(); }
+      finally { await rm(dataDir, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 }); }
+    }
   });
   const [runnerUrl, gateway] = await Promise.all([startStubRunner(context), startGateway(context)]);
-  server = createApiServer(testConfig(dataDir, runnerUrl), { mcpTransport: offlineMcpTransport });
-  await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
-  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const config = testConfig(dataDir, runnerUrl);
+  const dependencies = { mcpTransport: offlineMcpTransport };
+  let origin: string;
+  if (currentTest()?.entry.backend) {
+    agentApi = await agentApiFixture({ after: cleanup => { closeAgentFixture = cleanup; } },
+      { model: "test-model", token: "test-model-token" }, config, dependencies);
+    origin = agentApi.origin;
+  } else {
+    const native = createApiServer(config, dependencies);
+    server = native;
+    await new Promise<void>(listening => native.listen(0, "127.0.0.1", listening));
+    origin = `http://127.0.0.1:${(native.address() as AddressInfo).port}`;
+  }
 
   const modelResponse = await fetch(`${origin}/api/models`, {
     body: JSON.stringify({
@@ -494,7 +515,7 @@ async function startApi(
   });
   assert.equal(projectResponse.status, 201);
   return {
-    close: async () => { if (server) await closeApiServer(server); },
+    close,
     dataDir,
     gatewayRunCount: gateway.runCount,
     modelId: (await modelResponse.json() as ModelProfile).id,
@@ -682,7 +703,7 @@ async function waitForRunStatus(
   return observed.run!;
 }
 
-test("cancelling a queued run does not start it or append it to Session context", { tags: ["swarm:required"] }, async (context) => {
+test("cancelling a queued run does not start it or append it to Session context", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "queued-cancel");
   const sessionId = await createSession(api, "Queued cancellation");
 
@@ -714,7 +735,7 @@ test("cancelling a queued run does not start it or append it to Session context"
   }
 });
 
-test("a blocked run holds its Session queue until the user decides permission", { tags: ["swarm:required"] }, async (context) => {
+test("a blocked run holds its Session queue until the user decides permission", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "blocked-queue", startBlockingPermissionGateway);
   const sessionId = await createSession(api, "Blocked queue", { approvalMode: "ask_for_dangerous" });
 
@@ -786,7 +807,7 @@ test("a blocked configuration wait reports the request it waits for", async (con
   }
 });
 
-test("GET runs serves a blocked record written before blockedReason existed", { tags: ["swarm:required"] }, async (context) => {
+test("GET runs serves a blocked record written before blockedReason existed", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "legacy-blocked-record", startUsageGateway);
   const sessionId = await createSession(api, "Legacy blocked record");
   const run = await createRun(api, sessionId, "Finish once");
@@ -811,7 +832,7 @@ test("GET runs serves a blocked record written before blockedReason existed", { 
   assert.equal(served?.blockedReason, undefined);
 });
 
-test("GET session usage reports gateway token usage for a completed run", { tags: ["swarm:required"] }, async (context) => {
+test("GET session usage reports gateway token usage for a completed run", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "usage-http", startUsageGateway);
   const sessionId = await createSession(api, "Usage HTTP");
 
@@ -832,7 +853,7 @@ test("GET session usage reports gateway token usage for a completed run", { tags
   assert.equal(usage.invocations[0]?.turnsRecorded, 1);
 });
 
-test("a multi-turn run's usage row is the sum of its turns", { tags: ["swarm:required"] }, async (context) => {
+test("a multi-turn run's usage row is the sum of its turns", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "usage-multi-turn", startMultiTurnUsageGateway);
   const sessionId = await createSession(api, "Usage multi turn");
 
@@ -862,7 +883,7 @@ test("a multi-turn run's usage row is the sum of its turns", { tags: ["swarm:req
 // `docs/en/reference/jiuwenswarm-migration-status.md`; `services/api/src/server.test.ts:192`) can still
 // exceed that, so the wait can still fail; the `finally` cancel below then stops the run instead of
 // leaving it `running` (with the default deadline, which a cancellation meets in moments).
-test("a delegated child writes exactly one delegation-track usage row", { tags: ["swarm:required"] }, async (context) => {
+test("a delegated child writes exactly one delegation-track usage row", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "usage-delegated", startDelegatedUsageGateway);
   const sessionId = await createSession(api, "Usage delegated");
 
@@ -897,7 +918,7 @@ test("a delegated child writes exactly one delegation-track usage row", { tags: 
   }
 });
 
-test("cancelling a blocked run preserves reported model usage", { tags: ["swarm:required"] }, async (context) => {
+test("cancelling a blocked run preserves reported model usage", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "blocked-cancel-usage", startBlockingPermissionUsageGateway);
   const sessionId = await createSession(api, "Blocked cancel usage", { approvalMode: "ask_for_dangerous" });
 
@@ -926,7 +947,7 @@ test("cancelling a blocked run preserves reported model usage", { tags: ["swarm:
   }
 });
 
-test("stopping a stuck run ends the stream as cancelled and frees the Session", { tags: ["swarm:required"] }, async (context) => {
+test("stopping a stuck run ends the stream as cancelled and frees the Session", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "run-cancel");
   const sessionId = await createSession(api, "Stuck session");
 
@@ -974,7 +995,7 @@ test("stopping a stuck run ends the stream as cancelled and frees the Session", 
   assert.deepEqual(await cancelAfterRun.json(), { cancelled: false, sessionId });
 });
 
-test("a cancelled run reports the workspace files it left behind", { tags: ["swarm:required"] }, async (context) => {
+test("a cancelled run reports the workspace files it left behind", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "cancel-files");
   const sessionId = await createSession(api, "Cancel with files");
   const run = await startRun(api, sessionId, "Write the figure, then wait for me");
@@ -1007,7 +1028,7 @@ test("a cancelled run reports the workspace files it left behind", { tags: ["swa
   assert.deepEqual(replayed.event.files?.map((file) => file.path).sort(), ["box.png", "stats.csv"]);
 });
 
-test("a run cancelled before it writes anything reports an empty file list", { tags: ["swarm:required"] }, async (context) => {
+test("a run cancelled before it writes anything reports an empty file list", { tags: ["agent:required"] }, async (context) => {
   // The queued cancel exit: the run never reached the model, so there is
   // nothing to offer and the transcript must stay quiet (no empty notice).
   const api = await startApi(context, "cancel-no-files");
@@ -1049,7 +1070,7 @@ test("a failed run reports the workspace files it left behind", async (context) 
   assert.equal(files?.[0]?.size, 8);
 });
 
-test("the terminal listing stops at the same 500-file bound as a completed run", { tags: ["swarm:required"] }, async (context) => {
+test("the terminal listing stops at the same 500-file bound as a completed run", { tags: ["agent:required"] }, async (context) => {
   // The event is written once per run, but it is written inside the Stop
   // request: a 5,000-file workspace must not turn one Stop into a 5,000-row
   // event that the desktop then draws. `run.completed` has always been capped;
@@ -1073,7 +1094,7 @@ test("the terminal listing stops at the same 500-file bound as a completed run",
   assert.ok(new Set(files?.map((file) => file.path)).has("row-000.csv"), "the first files are the ones listed");
 });
 
-test("a cancelled run's leftover file can be published as an artifact by the reader", { tags: ["swarm:required"] }, async (context) => {
+test("a cancelled run's leftover file can be published as an artifact by the reader", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "publish-leftover-file");
   const sessionId = await createSession(api, "Publish leftover file");
   const run = await startRun(api, sessionId, "Write the results, then wait for me");
@@ -1146,7 +1167,7 @@ test("a cancelled run's leftover file can be published as an artifact by the rea
   })).status, 404);
 });
 
-test("Reviewer stop has its own route and does not cancel an Agent run", { tags: ["swarm:required"] }, async (context) => {
+test("Reviewer stop has its own route and does not cancel an Agent run", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "reviewer-stop-isolation");
   const sessionId = await createSession(api, "Reviewer isolation");
   const run = await startRun(api, sessionId, "Analyze the dataset");
@@ -1162,7 +1183,7 @@ test("Reviewer stop has its own route and does not cancel an Agent run", { tags:
   assert.ok((await streamed).includes("run.cancelled"));
 });
 
-test("a stuck Session does not block runs in another Session", { tags: ["swarm:required"] }, async (context) => {
+test("a stuck Session does not block runs in another Session", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "run-isolation");
   const stuckSessionId = await createSession(api, "Session A");
   const otherSessionId = await createSession(api, "Session B");
@@ -1185,7 +1206,7 @@ test("a stuck Session does not block runs in another Session", { tags: ["swarm:r
   assert.ok((await stuckStream).includes("run.cancelled"));
 });
 
-test("cancelling a blocked run persists the approval's terminal state and the tool input in the replay", { tags: ["swarm:required"] }, async (context) => {
+test("cancelling a blocked run persists the approval's terminal state and the tool input in the replay", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "blocked-cancel-replay", startBlockingPermissionGateway);
   const sessionId = await createSession(api, "Blocked cancel replay", { approvalMode: "ask_for_dangerous" });
 
@@ -1230,7 +1251,7 @@ test("cancelling a blocked run persists the approval's terminal state and the to
   assert.ok(resolved.sequence > events[requiredIndex]!.sequence);
 });
 
-test("run child stream endpoint serves empty streams and rejects invalid ids", { tags: ["swarm:required"] }, async (context) => {
+test("run child stream endpoint serves empty streams and rejects invalid ids", { tags: ["agent:required"] }, async (context) => {
   const api = await startApi(context, "stream-endpoint", startBlockingPermissionGateway);
   const sessionId = await createSession(api, "Stream endpoint", { approvalMode: "ask_for_dangerous" });
   const blocked = await createRun(api, sessionId, "Run code and wait for approval");
@@ -1255,7 +1276,7 @@ test("run child stream endpoint serves empty streams and rejects invalid ids", {
 });
 
 
-test("API close joins cancelled-run trajectory writes before releasing its directory", { tags: ["swarm:required"], timeout: 90_000 }, async context => {
+test("API close joins cancelled-run trajectory writes before releasing its directory", { tags: ["agent:required"], timeout: 90_000 }, async context => {
   let release!: () => void;
   let entered!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });

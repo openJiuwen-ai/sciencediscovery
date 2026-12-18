@@ -2,11 +2,9 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
+import { agentApiFixture } from "../../../../test/helpers/agent-api-fixture.js";
 const { test } = createTest(import.meta.url, {
-  // The shared runner starts the pinned JiuwenSwarm instance and hands this
-  // worker SCIENCE_AGENT_EXECUTOR/SCIENCE_AGENT_ADAPTER_URL for its lifetime.
-  // It is not skipped on Linux: the swarm lane owns it.
-  tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required"],
+  tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required"],
 });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -29,7 +27,6 @@ import type {
 } from "@sciencediscovery/schema";
 import { reviewerLog } from "@sciencediscovery/provenance";
 
-import { closeApiServer, createApiServer } from "../http/index.js";
 import type { ServerConfig } from "../bootstrap/config.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 
@@ -150,12 +147,7 @@ async function api<T>(
 }
 
 test("R-ST-SWARM-01 Deep review runs its sub-agent on JiuwenSwarm and records a verified or not-checked source outcome",
-  // JiuwenSwarm reaches its model through the adapter hop plus the local
-  // gateway, so allow more than the native loop's budget.
   { timeout: 180_000 }, async (context) => {
-    assert.equal(process.env.SCIENCE_AGENT_EXECUTOR?.trim(), "jiuwenswarm",
-      "this test declares swarm:required; running it on the built-in loop would not prove the backend");
-
     const tmp = resolve(process.cwd(), ".tmp");
     await mkdir(tmp, { recursive: true });
     const root = await mkdtemp(resolve(tmp, "reviewer-swarm-st-"));
@@ -243,10 +235,10 @@ test("R-ST-SWARM-01 Deep review runs its sub-agent on JiuwenSwarm and records a 
       memoryGraph: { url: "", internalToken: "" },
       evolve: { url: "", internalToken: "" },
     };
-    let server: Server | undefined;
+    let closeApi: (() => Promise<unknown>) | undefined;
     context.after(async () => {
       try {
-        if (server) await closeApiServer(server);
+        await closeApi?.();
       } finally {
         await close(provider);
         await close(runner);
@@ -254,8 +246,10 @@ test("R-ST-SWARM-01 Deep review runs its sub-agent on JiuwenSwarm and records a 
         await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     });
-    server = createApiServer(config, { mcpTransport: offlineMcpTransport, webProvider });
-    const origin = await listen(server);
+    const control = await agentApiFixture({ after: cleanup => { closeApi = cleanup; } },
+      { model: "reviewer-swarm-fixture", token: "fixture-token" },
+      config, { mcpTransport: offlineMcpTransport, webProvider });
+    const origin = control.origin;
 
     const model = await api<ModelProfile>(origin, "/api/models", {
       apiProtocol: "openai-chat-completions",
@@ -296,8 +290,7 @@ test("R-ST-SWARM-01 Deep review runs its sub-agent on JiuwenSwarm and records a 
     const version = (await api<ScientificArtifactVersion[]>(origin, `${sessionPath}/artifacts/${artifact.id}/versions`))[0];
     assert.ok(version, "The report Artifact must have a locked version");
 
-    // Manual review exercises the Deep sub-agent directly; it still runs on
-    // the JiuwenSwarm executor because that is the process's backend.
+    // Manual review exercises the Deep sub-agent directly on the selected executor.
     await api(origin, `${sessionPath}/reviewer-specialist/review`, {
       messageId: randomUUID(),
     }, "POST", 202);
@@ -315,13 +308,13 @@ test("R-ST-SWARM-01 Deep review runs its sub-agent on JiuwenSwarm and records a 
     })();
 
     assert.equal(task.status, "completed",
-      `A JiuwenSwarm Deep review must complete, not fail (${task.status}): ${task.errorSummary ?? ""}`);
+      `The Deep review must complete (${task.status}): ${task.errorSummary ?? ""}`);
     assert.ok(task.reviewIds?.length, "The terminal audit records the review it produced");
 
-    assert.ok(state.reviewPrompts.length >= 1, "Deep review must reach the Reviewer sub-agent model loop under JiuwenSwarm");
+    assert.ok(state.reviewPrompts.length >= 1, "Deep review must reach the Reviewer sub-agent model loop");
     const reviewRequest = requests.find((request) =>
       transcriptOf(request).includes('<reviewer-skill id="citation-reviewer"'));
-    assert.ok(reviewRequest, "The Reviewer sub-agent must issue its own model request through the swarm model gateway");
+    assert.ok(reviewRequest, "The Reviewer sub-agent must issue its own model request through the model gateway");
     assert.ok(transcriptOf(reviewRequest).includes("Governed literature search result:"),
       "The Reviewer must receive the governed source snapshot, not only a claim");
     assert.ok(transcriptOf(reviewRequest).includes(`doi.org/${DOI}`));

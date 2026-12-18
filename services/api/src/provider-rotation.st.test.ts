@@ -1,11 +1,12 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import type { ModelProfile, SessionRun } from "@sciencediscovery/schema";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 
 test("R2-CAPI-022 queued runs inherit rotated Provider credentials while a model's own override survives execution and API reopen", async context => {
-  const f = await nativeArtifactFixture(context);
+  const f = await agentArtifactFixture(context);
   const modelsBefore = await (await f.api.request("/api/models")).json() as ModelProfile[];
   const baseUrl = modelsBefore[0]!.baseUrl;
   const oldKey = "owned-provider-key-before", newKey = "owned-provider-key-after", overrideKey = "owned-model-override-key";
