@@ -15,6 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { isDeferredToolName } from "@sciencediscovery/tools";
 
 
 import {
@@ -354,7 +355,13 @@ test("the citation instructions and the tools they keep on the first turn are on
   const part = buildWorkspacePromptParts([], false, { memoryGraphEnabled: true }).find(item => item.id === "citation.governance");
   assert.ok(part);
   for (const name of CITATION_CHAIN_TOOL_NAMES) {
-    assert.ok(part.content.includes(`${name} —`), `the citation instructions name ${name}`);
+    assert.match(part.content, new RegExp(`\\b${name}\\b`), `the citation instructions name ${name}`);
+  }
+  const deferredNamed = new Set(
+    (part.content.match(/\b[a-z][a-z0-9_]*\b/g) ?? []).filter((token) => isDeferredToolName(token)),
+  );
+  for (const name of deferredNamed) {
+    assert.equal(CITATION_CHAIN_TOOL_NAMES.includes(name), true, `deferred tool ${name} named in citation instructions must be eager`);
   }
   // The instructions also name tools that are never deferred; those need no list.
   for (const name of ["list_artifacts", "declare_artifact"]) {
