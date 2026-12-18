@@ -325,6 +325,38 @@ function mkRow(r, unit, extra = {}) {
 
 // --- data assembly -----------------------------------------------------------
 const rowsOf = (doc, pick) => (doc?.rows || []).filter(pick);
+// WHICH launch's chat rows ⑤ reads. A desktop ⑤ doc stacks the rows of every
+// launch in the log, and on Windows the first of them is round 0 — a launch
+// with no user data, in which no chat happens and every ⑤ row is `skipped`.
+// `rows.find` stops at the first match, so taking all the rows made the big
+// row a null `skipped` one (the card said 未采到 for a chat that was
+// measured) and left no small rows at all. Reading `sessionIndex === 1` fixed
+// Windows and broke mac (two launches: the chat is in round 0) and Linux
+// (no launch index at all).
+//
+// Sessions are chosen by WHAT HAPPENED IN THEM, never by position: the launch
+// whose first-chat-e2e row was actually judged (not `skipped`) is the one that
+// carries the first chat, and its rows are ⑤'s. A capture in which no chat was
+// answered (every launch `skipped`) still has to render that fact with its
+// reason, so the LAST launch's rows are kept then — never an empty card that
+// reads as "the gate never ran".
+//
+// The same selection is applied to every HISTORY run's ⑤ rows (runRowsOf),
+// or an earlier run's chat would likewise be represented by its round 0.
+// Launches are told apart by sessionIndex where the rows carry one (desktop
+// gates), else by sessionKind (the D3 `sessions[]` shape); a doc with neither
+// is a single launch and comes back unchanged.
+function chatLaunchRows(all) {
+  if (!all.length) return all;
+  const launchOf = (r) => r.sessionIndex ?? r.sessionKind ?? null;
+  const launches = [...new Set(all.map(launchOf))];
+  const groups = launches.map((k) => all.filter((r) => launchOf(r) === k));
+  const isAnswered = (rows) => rows.some((r) => r.component === "first-chat-e2e" && r.verdict !== "skipped" && typeof r.durationMs === "number");
+  return groups.find(isAnswered) ?? groups[groups.length - 1];
+}
+function chatRowsAnswered(doc) {
+  return chatLaunchRows(rowsOf(doc, () => true));
+}
 // Sessions are chosen by KIND, never by position in the log. The earlier form
 // filtered on `sessionIndex === 0 / 2 / 1`, which assumed the log holds exactly
 // three launches in the order ③, ⑤, ④; a macOS log holds two (round 0 and the
@@ -336,7 +368,7 @@ const rowsOf = (doc, pick) => (doc?.rows || []).filter(pick);
 // A row with no sessionIndex is from a single-launch doc and is kept.
 const coldRows = rowsOf(cold, (r) => r.sessionIndex === 0 || r.sessionIndex === undefined);
 const warmRows = rowsOf(warm, () => true);
-const chatRows = rowsOf(chat, () => true);
+const chatRows = chatRowsAnswered(chat);
 const sizeRows = size?.rows || [];
 const instRows = instRowsOf(inst);
 const acct = chat?.firstChat || null;
@@ -585,7 +617,12 @@ function runRowsOf(runDir) {
     const doc = hit && hit.doc;
     if (!doc || doc.parseError) continue;
     if (!machineTag && typeof doc.machine === "string" && doc.machine) machineTag = doc.machine;
-    rows.push(...docRowsWithKind(doc));
+    // A history run's ⑤ rows get the same launch selection as this run's
+    // (see chatRowsAnswered): every launch of the doc stacked together made
+    // `historyValues`'s find stop at round 0's `skipped` rows, so no earlier
+    // chat ever had a second point on its curve.
+    const docRows = docRowsWithKind(doc);
+    rows.push(...(id === "5-first-chat" ? chatLaunchRows(docRows) : docRows));
   }
   return rows.length ? { rows, machine: machineTag } : null;
 }
@@ -722,15 +759,18 @@ function bigSvg(g) {
 </svg>`;
 }
 
-// Small-metric curve: the same polyline treatment across sibling runs.
-// `doc` is the gate JSON the row came from; `sess` its session index.
 // Small-metric curve: the same polyline treatment over the same history
-// chain as the big cards. `doc` is the gate JSON the row came from (which
-// tells WHICH metric file to look in), `sess` its session index.
-function smallValues(row, doc, sess) {
-  const metricId = doc === cold ? "3-cold-start" : doc === warm ? "4-warm-start" : doc === chat ? "5-first-chat" : null;
+// chain as the big cards. `doc` is the gate JSON the row came from, which
+// tells BOTH which metric file to look in and the session KIND the row was
+// read under (③ -> firstCold, ④ -> warm, ⑤ -> firstChat). historyValues
+// matches a history row by that kind. The earlier form passed the row's
+// numeric launch index (`srcSess`) in its place, which matched no stamped
+// row at all and drew every small curve as a single point.
+function smallValues(row, doc) {
+  const kind = doc === cold ? "firstCold" : doc === warm ? "warm" : doc === chat ? "firstChat" : null;
+  const metricId = kind === "firstCold" ? "3-cold-start" : kind === "warm" ? "4-warm-start" : kind === "firstChat" ? "5-first-chat" : null;
   if (!metricId || typeof row.value !== "number") return typeof row.value === "number" ? [row.value] : [];
-  const out = historyValues(metricId, row.comp, sess);
+  const out = historyValues(metricId, row.comp, kind);
   out.push(row.value);
   return out;
 }
@@ -785,6 +825,19 @@ function hintOf(g) {
     // rendered 238 s as the limit. The regression line is a separate fact and
     // is labelled as one.
     case "②": {
+      // ②'s "超时上限" is the hang line, read from the row's own `budget`.
+      // Unlike ③④⑤, ② never goes through judgeComponent (perf-verdict.mjs),
+      // which is the only writer that puts the regression line into `budget`
+      // for a `regression` row. Every install gate writes `budget = hangMs`
+      // for ALL verdicts — perf-2-install-duration-win.ps1 (`budget = $hangMs`,
+      // regression branch included), perf-2-install-duration-mac.sh
+      // (`"budget":${HANG_MS}`) and perf-linux-binary-metrics.mjs
+      // (`budget: hangMs` on its regression row) — and keep the baseline in a
+      // separate `baselineMs`. So `b.budget` IS the hang line even for a
+      // regressed row, and reading it here cannot quote the regression line
+      // as the timeout limit. perf-one-click-reports.test.mjs pins this with a
+      // `regression` ② row. (perf-budget.json has no `sessions.install` table,
+      // so there is no budgetLine.hangMs to prefer.)
       const hangTxt = typeof b.budget === "number" ? `${Math.round(b.budget / 1000)} s` : "—";
       const regressionTxt = typeof b.regressionLine === "number"
         ? ` · 回归线（基线 × 容差）${Math.round(b.regressionLine / 1000)} s` : "";
@@ -818,7 +871,7 @@ const cardsHtml = groups.map((g) => {
     const unitTxt = r.unit === "MB" ? "MB" : r.unit === "count" ? "项" : "ms";
     const dot = r.isNew ? `<span class="newdot"></span>` : "";
     const extra = r.isNew ? " · 新增" : "";
-    const vals = r.unit === "MB" ? (typeof r.value === "number" ? [r.value] : []) : smallValues(r, r.srcDoc, r.srcSess);
+    const vals = r.unit === "MB" ? (typeof r.value === "number" ? [r.value] : []) : smallValues(r, r.srcDoc);
     return `              <div class="r-subhead">${dot}${esc(r.name)}（${unitTxt}${extra}） <span class="r-val">${esc(valText(r))}</span></div>
               ${smallSvg(r, vals)}`;
   }).join("\n");
