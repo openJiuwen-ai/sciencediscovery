@@ -140,9 +140,9 @@ export async function prepareAnalysisDelivery(store: SessionStore, sessionId: st
       if (explicit && !bundle) {
         // The approval already provides these exact inputs. A retry checkpoint
         // can contain only the generated outputs and must never widen evidence.
-        const pinned = new Set([...(input.inputPaths ?? []), ...sources.filter(source =>
+        const pinned = fileKeys([...(input.inputPaths ?? []), ...sources.filter(source =>
           source !== explicit && source.snapshotFromTaskId === input.planReviewTaskId).flatMap(source => source.paths)]);
-        const paths = explicit.paths.filter(path => !pinned.has(path));
+        const paths = explicit.paths.filter(path => !pinned.has(fileKey(path)));
         if (!paths.includes("grouping_plan.json") && !explicit.checkpointId && !explicit.snapshotFromTaskId) {
           const { details } = await createSubagentFilesTool(store, sessionId).execute("recover-plan", { operation: "inspect", subagent_id: prior.id });
           if (record(details) && Array.isArray(details.files) && details.files.some(file => record(file) && file.path === "grouping_plan.json")) {
@@ -173,7 +173,7 @@ export async function prepareAnalysisDelivery(store: SessionStore, sessionId: st
   const selected = sources.find(s => s.subagentId === latest.id);
   if (sources.some(s => s.subagentId !== latest.id && get(s.subagentId)?.input.analysisPhase === "implement")
     || selected?.checkpointId && selected.checkpointId !== bundle.checkpointId
-    || selected?.paths.some(path => !bundle.paths.some(p => p === path || path.endsWith("/") && p.startsWith(path)))) {
+    || selected?.paths.some(path => !bundle.paths.some(p => fileKey(p) === fileKey(path) || path.endsWith("/") && p.startsWith(path)))) {
     throw new Error(`Use the complete current implementation ${latest.id} without stale analysis sources`);
   }
   const source = { subagentId: latest.id, paths: bundle.paths };
@@ -207,7 +207,8 @@ export async function prepareAnalysisDelivery(store: SessionStore, sessionId: st
     }
     const parent = handoff.parentSnapshot;
     const parentPaths = parent?.paths.filter(path => !covered.has(fileKey(path))) ?? [];
-    if (parentPaths.length && input.inputPaths?.some(path => !parentPaths.includes(path))) {
+    const parentPathKeys = fileKeys(parentPaths);
+    if (parentPaths.length && input.inputPaths?.some(path => !parentPathKeys.has(fileKey(path)))) {
       throw new Error("Keep extra parent files separate from the approved evaluation evidence");
     }
     return structured({ ...input, inputSources: normalizeSubagentInputSources(inputs),

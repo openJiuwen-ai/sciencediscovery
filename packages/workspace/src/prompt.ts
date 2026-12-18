@@ -260,7 +260,12 @@ ${skillItems}
  * those instructions lists them in `WorkspaceAgentOptions.eagerToolNames` and is
  * offered them on its first turn.
  */
-export const CITATION_CHAIN_TOOL_NAMES: readonly string[] = ["query_graph", "declare_evidence", "declare_claim"];
+export const CITATION_CHAIN_TOOL_NAMES: readonly string[] = [
+  "query_graph",
+  "declare_evidence",
+  "declare_claim",
+  "declare_claims_batch",
+];
 
 export interface WorkspacePromptGovernance {
   projectArtifactReadTool?: "read_project_artifact";

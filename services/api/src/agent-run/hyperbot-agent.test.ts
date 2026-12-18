@@ -652,7 +652,7 @@ test("the tools an Agent's instructions name are on its first turn, and only for
   };
   const extraTools = [byPolicy, byFlag];
   // The tools the citation-chain instructions name by name; the shared policy keeps them behind discovery.
-  const cited = ["query_graph", "declare_evidence", "declare_claim"];
+  const cited = ["query_graph", "declare_evidence", "declare_claim", "declare_claims_batch"];
   const behindDiscovery = (tools: Awaited<ReturnType<typeof prepareHyperbotTools>>, name: string) =>
     tools.catalog.find(tool => tool.name === name)?.discover === true;
   try {

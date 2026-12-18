@@ -1341,7 +1341,7 @@ test("the model is offered the tools an Agent's instructions name first, and onl
     } finally { await adapter.close(); }
   };
   // The tools the citation-chain instructions name by name; the shared policy keeps them behind discovery.
-  const cited = ["query_graph", "declare_evidence", "declare_claim"];
+  const cited = ["query_graph", "declare_evidence", "declare_claim", "declare_claims_batch"];
   const report = await offeredToModel({ eagerToolNames: new Set([...cited, byFlag.name]) });
   const unlisted = await offeredToModel({});
   for (const name of cited) {

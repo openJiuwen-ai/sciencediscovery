@@ -759,6 +759,14 @@ test("evaluation and repair do not hand a sealed inputs/x file back alongside it
   });
   await store.updateSubagent({ ...implWithHandoff, handoff: { ...implHandoff, analysisBundle: bundle }, status: "completed", turnCount: 1 });
 
+  // Selected paths under either x or inputs/x match the sealed bundle.
+  const aliasEval = await prepareAnalysisDelivery(store, session.id, {
+    description: "Evaluate with alias", prompt: "Evaluate", specialistId: "builtin-result-evaluator",
+    planReviewTaskId: reviewTask.id,
+    inputSources: [{ subagentId: implTask.id, checkpointId: bundle.checkpointId, paths: ["data.csv"] }],
+  }, "builtin-result-evaluator", contract, store.listSubagentStates(session.id, scope));
+  assert.deepEqual(aliasEval.inputSources?.map(item => item.subagentId), [implTask.id]);
+
   const evalPrepared = await prepare({ description: "Evaluate", prompt: "Evaluate", specialistId: "builtin-result-evaluator" });
   assert.equal(evalPrepared.inputPaths, undefined);
   assert.deepEqual(evalPrepared.inputSources?.map(item => item.subagentId), [implTask.id]);
@@ -770,6 +778,70 @@ test("evaluation and repair do not hand a sealed inputs/x file back alongside it
 
   const repairPrepared = await prepare({ description: "Repair", prompt: "Repair", specialistId: "builtin-code-engineer" });
   assert.deepEqual(repairPrepared.inputSources?.find(item => item.subagentId === implTask.id)?.paths, ["grouping_plan.json", "analysis.py", "results.csv", "summary.md"]);
+  const repairTask = await store.createSubagent(session.id, "run", repairPrepared);
+  await prepareSubagentHandoff(store, session.id, repairTask.id, repairPrepared);
+});
+
+test("explicit unsealed checkpoint repair strips inputs/x duplicates that match pinned x", async context => {
+  const { store, session, source } = await retainedSource(context);
+  const parentRoot = store.workspacePath(session.id);
+  await writeFile(join(parentRoot, "parent.csv"), "value\n10\n");
+  const contract: WorkflowContract = {
+    required: ["builtin-evidence-extractor", "builtin-code-engineer", "builtin-result-evaluator"],
+    after: new Map([["builtin-code-engineer", ["builtin-evidence-extractor"]], ["builtin-result-evaluator", ["builtin-code-engineer"]]]),
+    analysisPreflight: { engineerId: "builtin-code-engineer", reviewerId: "builtin-result-evaluator" },
+  };
+  const retained = store.getSubagent(session.id, source.id);
+  assert.ok(retained);
+  await store.updateSubagent({ ...retained, status: "completed", turnCount: 1, specialistId: "builtin-evidence-extractor" });
+  const scope = new Set(["run"]);
+  const chooseDispatch = createAnalysisDispatcher();
+  const prepare = (input: SubagentInput) => {
+    const tasks = store.listSubagentStates(session.id, scope);
+    const routed = chooseDispatch({ input, role: input.specialistId, tasks, scope, contract, getTask: id => store.getSubagent(session.id, id), publishedPaths: () => [] });
+    return prepareAnalysisDelivery(store, session.id, routed, input.specialistId, contract, tasks);
+  };
+  const planInput = await prepare({ description: "Plan", prompt: "Plan", specialistId: "builtin-code-engineer",
+    inputPaths: ["parent.csv"], inputSources: [{ subagentId: source.id, paths: ["data.csv"] }] });
+  const planTask = await store.createSubagent(session.id, "run", planInput);
+  const planHandoff = await prepareSubagentHandoff(store, session.id, planTask.id, planInput);
+  const proposal = { group_by: ["metric"], comparability_fields: ["metric"],
+    dimensions: Object.fromEntries(["measure", "exposure", "population", "time_horizon", "units"].map(name => [name, { fields: [name] }])),
+    normalization_rules: ["None"], representative_groups: [{ keys: { metric: "HR" }, source_rows: ["data.csv:2"], rationale: "Check" }],
+    statistics: { minimum_group_size: 2, planned_summary: "Descriptive", singleton_policy: "Report", independence_policy: "Once" } };
+  await store.updateSubagent({ ...planTask, handoff: planHandoff, status: "completed", turnCount: 1,
+    ...validateSubagentStructuredResult(planTask.input.brief, JSON.stringify(proposal)) });
+  const reviewInput = await prepare({ description: "Review", prompt: "Review", specialistId: "builtin-result-evaluator" });
+  const reviewTask = await store.createSubagent(session.id, "run", reviewInput);
+  const reviewHandoff = await prepareSubagentHandoff(store, session.id, reviewTask.id, reviewInput);
+  const digest = analysisPreflightContext(reviewInput, contract, id => store.getSubagent(session.id, id), scope)
+    ?.match(/Plan SHA-256: ([a-f0-9]{64})/)?.[1];
+  assert.ok(digest);
+  const verdict = { plan_task_id: planTask.id, plan_sha256: digest, verdict: "ACCEPT",
+    checks: Object.fromEntries(["measure", "exposure", "population", "time_horizon", "units", "useful_statistics", "independence"].map(name => [name, "PASS"])),
+    reasons: ["Synthetic approval"] };
+  await store.updateSubagent({ ...reviewTask, handoff: reviewHandoff, status: "completed", turnCount: 1,
+    ...validateSubagentStructuredResult(reviewTask.input.brief, JSON.stringify(verdict)) });
+  const implInput = await prepare({ description: "Implement", prompt: "Implement", specialistId: "builtin-code-engineer" });
+  const implTask = await store.createSubagent(session.id, "run", implInput);
+  const implHandoff = await prepareSubagentHandoff(store, session.id, implTask.id, implInput);
+  const implWithHandoff = await store.updateSubagent({ ...implTask, handoff: implHandoff });
+  const implRoot = store.agentWorkspacePath(session.id, implTask.id);
+  await writeFile(join(implRoot, "grouping_plan.json"), JSON.stringify(proposal));
+  await writeFile(join(implRoot, "analysis.py"), "print(1)");
+  const checkpoint = await createSubagentFilesTool(store, session.id, implTask.id).execute("save", {
+    operation: "checkpoint", paths: ["analysis.py", "grouping_plan.json", "inputs/data.csv", "inputs/parent.csv"],
+  });
+  await store.updateSubagent({ ...implWithHandoff, status: "timed_out", turnCount: 1 });
+
+  const repairPrepared = await prepare({
+    description: "Repair", prompt: "Repair", specialistId: "builtin-code-engineer",
+    inputSources: [{
+      subagentId: implTask.id, checkpointId: toolJson(checkpoint).checkpoint_id,
+      paths: ["analysis.py", "grouping_plan.json", "inputs/data.csv", "inputs/parent.csv"],
+    }],
+  });
+  assert.deepEqual(repairPrepared.inputSources?.find(item => item.subagentId === implTask.id)?.paths, ["analysis.py", "grouping_plan.json"]);
   const repairTask = await store.createSubagent(session.id, "run", repairPrepared);
   await prepareSubagentHandoff(store, session.id, repairTask.id, repairPrepared);
 });
