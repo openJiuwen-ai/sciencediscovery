@@ -4,7 +4,7 @@
  * Steps:
  *   1. Open a conversation whose model list holds a model marked as reading images, and open the sketchpad from the composer's pen button.
  *   2. Draw two strokes with the mouse and one with a pen that reports pressure, undo the last, and read; the request carries the strokes in their full shape.
- *   3. Check the reading (image shown, kind, editable LaTeX), correct it, insert it: the draft holds the text and the drawing becomes an attachment card.
+ *   3. Check the reading (image shown, kind, editable LaTeX), correct it, insert it: the draft holds the text and the keyboard focus, and the drawing becomes an attachment card.
  *   4. Upload a PNG and use its card's Read: the pad reads it by its path in the files.
  *   5. With only a text model, the pad names the problem and does not read; with the library absent, it shows the server's sentence.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks; the two ink routes are answered by this spec.
@@ -146,6 +146,10 @@ test("a formula drawn on the pad is read, corrected and put into the message wit
 
   await expect(pad).toHaveCount(0);
   await expect(page.locator(".composer textarea")).toHaveValue("$a^2 + b^2 = c^2$ for a right triangle");
+  // Inserting hands the keyboard to the draft, not back to the pen button: what is typed next lands in the message.
+  await expect(page.locator(".composer textarea")).toBeFocused();
+  await page.keyboard.type(".");
+  await expect(page.locator(".composer textarea")).toHaveValue("$a^2 + b^2 = c^2$ for a right triangle.");
   await expect(page.locator(".attach-card .attach-name")).toHaveText([/^sketch-\d{8}-\d{6}\.png$/]);
 });
 
@@ -165,6 +169,8 @@ test("an attached photo is read by its place in the files", async ({ page }) => 
   await expect(pad.locator("textarea.sketch-text")).toHaveValue("A right triangle with legs a and b.");
   await pad.getByRole("button", { name: "插入消息" }).click();
   await expect(page.locator(".composer textarea")).toHaveValue("A right triangle with legs a and b.");
+  // The same after reading a file: the draft has the focus, not the card's button.
+  await expect(page.locator(".composer textarea")).toBeFocused();
   // The photo is already attached: no second copy is made.
   await expect(page.locator(".attach-card")).toHaveCount(1);
 });
