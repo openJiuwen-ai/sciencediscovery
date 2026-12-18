@@ -10,7 +10,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnService } from "../../../scripts/lib/stack-platform.mjs";
 
-const HYPERBOT_REVISION = "1598c88166eedfb6dd45aaf0d3b35e8181556747";
+const HYPERBOT_REVISION = "a7ac205c4428e0feab1f543234021c772699daed";
 const SERVER_SKILLS_PATCH = fileURLToPath(new URL("../../../vendor/hyperbot/server-skills.patch", import.meta.url));
 const NODE_VERSION = "24.22.0";
 const NODE_DISTRIBUTIONS = new Map([

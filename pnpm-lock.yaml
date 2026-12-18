@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@hyperbot/sdk>@hyperbot/contracts': file:./vendor/hyperbot/hyperbot-contracts-0.0.2.tgz
+  '@hyperbot/sdk>@hyperbot/contracts': file:./vendor/hyperbot/hyperbot-contracts-0.0.3.tgz
   ajv: 8.18.0
   katex: 0.18.10
 
@@ -811,11 +811,11 @@ importers:
   services/api:
     dependencies:
       '@hyperbot/contracts':
-        specifier: file:../../vendor/hyperbot/hyperbot-contracts-0.0.2.tgz
-        version: file:vendor/hyperbot/hyperbot-contracts-0.0.2.tgz
+        specifier: file:../../vendor/hyperbot/hyperbot-contracts-0.0.3.tgz
+        version: file:vendor/hyperbot/hyperbot-contracts-0.0.3.tgz
       '@hyperbot/sdk':
-        specifier: file:../../vendor/hyperbot/hyperbot-sdk-0.0.2.tgz
-        version: file:vendor/hyperbot/hyperbot-sdk-0.0.2.tgz
+        specifier: file:../../vendor/hyperbot/hyperbot-sdk-0.0.3.tgz
+        version: file:vendor/hyperbot/hyperbot-sdk-0.0.3.tgz
       '@modelcontextprotocol/sdk':
         specifier: ^1.31.0
         version: 1.31.0(zod@4.4.3)
@@ -1219,13 +1219,13 @@ packages:
     peerDependencies:
       hono: ^4
 
-  '@hyperbot/contracts@file:vendor/hyperbot/hyperbot-contracts-0.0.2.tgz':
-    resolution: {integrity: sha512-mpqkn/QHLftUnZxyyTWk9vA2ev6OOAspmHXbjd0rYVLJiR3Gl81z6ayhkVtb3DA/2cZ1i+6Gd1Zhi0F2FJ0SqQ==, tarball: file:vendor/hyperbot/hyperbot-contracts-0.0.2.tgz}
-    version: 0.0.2
+  '@hyperbot/contracts@file:vendor/hyperbot/hyperbot-contracts-0.0.3.tgz':
+    resolution: {integrity: sha512-d74OU8W97FMFu6Q8GFiHaA83KBRDAExCAoa8X1bPAf1iwrNn9K3qRteeLgLBnqPouUthxYx5nlj54NCt4YbIDg==, tarball: file:vendor/hyperbot/hyperbot-contracts-0.0.3.tgz}
+    version: 0.0.3
 
-  '@hyperbot/sdk@file:vendor/hyperbot/hyperbot-sdk-0.0.2.tgz':
-    resolution: {integrity: sha512-FLD75HAfDS3LBlt44eo8InfjlqTLwTKvDP4CmaOel3i/olwMb4AwVdyWrmYorvl4hQ1lfaNO/uPuASoITKh5yw==, tarball: file:vendor/hyperbot/hyperbot-sdk-0.0.2.tgz}
-    version: 0.0.2
+  '@hyperbot/sdk@file:vendor/hyperbot/hyperbot-sdk-0.0.3.tgz':
+    resolution: {integrity: sha512-YMW+UNxB5FvydVgizRr5Nj2YJcDwdVEYtt8EtBwfaykHdzY2+Yl58KeEFjMzN1LuKZY7z6l17MvP65YH/ypTew==, tarball: file:vendor/hyperbot/hyperbot-sdk-0.0.3.tgz}
+    version: 0.0.3
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -3535,11 +3535,11 @@ snapshots:
     dependencies:
       hono: 4.13.2
 
-  '@hyperbot/contracts@file:vendor/hyperbot/hyperbot-contracts-0.0.2.tgz': {}
+  '@hyperbot/contracts@file:vendor/hyperbot/hyperbot-contracts-0.0.3.tgz': {}
 
-  '@hyperbot/sdk@file:vendor/hyperbot/hyperbot-sdk-0.0.2.tgz':
+  '@hyperbot/sdk@file:vendor/hyperbot/hyperbot-sdk-0.0.3.tgz':
     dependencies:
-      '@hyperbot/contracts': file:vendor/hyperbot/hyperbot-contracts-0.0.2.tgz
+      '@hyperbot/contracts': file:vendor/hyperbot/hyperbot-contracts-0.0.3.tgz
 
   '@img/colour@1.1.0': {}
 
