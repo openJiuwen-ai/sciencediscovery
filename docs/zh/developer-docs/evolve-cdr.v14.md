@@ -1,5 +1,7 @@
 # CDR v14 提案条数
 
+折叠种子的按轮轮换见 [v15](evolve-cdr.v15.md)。
+
 基于 [v13](evolve-cdr.v13.md)。一轮交给折叠的条数对齐 OpenDDE harness 的 design phase（`phases.py` 的补要循环，`proposals.py` 的逆折叠配额）。
 
 - 逆折叠最多采样 3 轮，每轮只补还缺的条数。3 轮之后仍不是正好 `candidates_per_cycle` 条不同序列时，这一轮提案作废：不折叠交回来的短名单，也不改用 ESM-2。引擎沿用已有的周期重试，重试耗尽后按 `skip_failed_cycles` 跳过该轮。

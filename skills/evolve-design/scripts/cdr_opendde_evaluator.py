@@ -730,9 +730,21 @@ def score_fold(
     }
 
 
+def _fold_seed_list(candidate: dict) -> list[int]:
+    """Fold seeds for one request. An explicit per-cycle list wins over the campaign seed."""
+    seeds = candidate.get("fold_seeds")
+    if isinstance(seeds, list) and seeds and all(
+        isinstance(item, int) and not isinstance(item, bool) and item >= 0 for item in seeds
+    ):
+        return [int(item) for item in seeds]
+    raw = candidate.get("seed", 42)
+    seed = raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else 42
+    return [seed]
+
+
 def input_document(candidate: dict) -> list[dict]:
     return [{
-        "modelSeeds": [42],
+        "modelSeeds": _fold_seed_list(candidate),
         "name": "cdr",
         "sequences": [
             {"proteinChain": {"count": 1, "id": [str(candidate.get("target_chain") or "A")], "sequence": candidate["target_sequence"]}},
@@ -1581,7 +1593,7 @@ def predict(candidate: dict) -> dict:
             "-i", str(request), "-o", str(output),
             "--cycle", os.environ.get("OPENDDE_CYCLE", "10"),
             "--step", os.environ.get("OPENDDE_STEP", "200"),
-            "--sample", "1", "--seeds", str(int(candidate.get("seed", 42))),
+            "--sample", "1", "--seeds", ",".join(str(seed) for seed in _fold_seed_list(candidate)),
             "--device", os.environ.get("OPENDDE_DEVICE", "npu"),
             "--load_checkpoint_path", checkpoint,
             "--use_msa", "false",
@@ -1624,7 +1636,7 @@ def batch_document(candidates: list[dict]) -> list[dict]:
     for index, candidate in enumerate(candidates):
         document.append({
             "name": f"input_{index:04d}",
-            "modelSeeds": [42],
+            "modelSeeds": _fold_seed_list(candidate),
             "sequences": [
                 {"proteinChain": {"count": 1, "id": [str(candidate.get("target_chain") or "A")],
                                   "sequence": candidate["target_sequence"]}},
@@ -1881,6 +1893,12 @@ def predict_via_service(candidates: list[dict], service: dict) -> list[dict]:
     # a run whose seed reads differently is not the same measurement.
     options = {"gpus": "none", "use_msa": False}
     options.update(service.get("options") or {})
+    # Harness 0.0.6 sends this cycle's fold seeds. The starting fold keeps the
+    # anchor (group C: [42]); later cycles send the rotated seed. Omitting the
+    # list is what pinned every fold to the service default.
+    requested_seeds = _fold_seed_list(candidates[0]) if candidates else None
+    if requested_seeds and any(isinstance(item.get("fold_seeds"), list) for item in candidates):
+        options["seeds"] = requested_seeds
     document = []
     use_msa = bool(options.get("use_msa"))
     for candidate in candidates:
@@ -2002,7 +2020,7 @@ def predict_many(candidates: list[dict]) -> list[dict]:
             str(Path(code) / "runner" / "inference.py"),
             "--model_name", os.environ.get("OPENDDE_MODEL_NAME", "opendde_v1"),
             "--device", os.environ.get("OPENDDE_DEVICE", "npu"),
-            "--seeds", "42",
+            "--seeds", ",".join(str(seed) for seed in _fold_seed_list(candidates[0])),
             "--dump_dir", str(dump),
             "--input_json_path", str(request),
             "--model.N_cycle", os.environ.get("OPENDDE_CYCLE", "10"),

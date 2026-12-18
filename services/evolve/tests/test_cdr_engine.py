@@ -32,9 +32,12 @@ from sciencediscovery_evolve.cdr_engine import (
     _measure_reading,
     _quality_verdicts,
     _reflection_interval,
+    _remember_fold_seeds,
     _retain,
     _select,
     _temperature,
+    _terminal_refold_seed,
+    derive_fold_seeds,
     positive_llr_substitutions,
 )
 from sciencediscovery_evolve.engine import RunSpec
@@ -1072,7 +1075,28 @@ def test_seed_sweep_folds_one_wide_guided_batch_before_the_ordinary_cycles():
     )
     assert proposals[0] == (ESM_SKILL, 4)
     assert any(event["type"] == "log" and "seed sweep" in event["message"] for event in events)
-    # The sweep batch cannot keep every seat: the ordinary cycles need room to`n    # admit their own descendants.`n    assert any(event["type"] == "log" and "seed sweep kept" in event["message"] for event in events)
+    # The sweep batch cannot keep every seat: the ordinary cycles need room to
+    # admit their own descendants.
+    assert any(event["type"] == "log" and "seed sweep kept" in event["message"] for event in events)
     # Every later proposal is the ordinary per-cycle batch again.
     assert proposals[1:], "the run must keep cycling after the sweep"
     assert all(count == 2 for _skill, count in proposals[1:])
+
+
+def test_fold_seeds_rotate_per_cycle_the_way_harness_0_0_6_does():
+    # Group C leaves fold.seeds at [42] and fold.rotate_seeds at its default true.
+    # The starting fold keeps 42. Cycle 0 and cycle 1 are the harness hashes.
+    assert derive_fold_seeds([42], task_seed=42, cycle=-1, phase="initial", rotate=True) == [42]
+    assert derive_fold_seeds([42], task_seed=42, cycle=0, phase="search", rotate=True, avoid={42}) == [1012854302]
+    assert derive_fold_seeds(
+        [42], task_seed=42, cycle=1, phase="search", rotate=True, avoid={42, 1012854302},
+    ) == [77192188]
+    cache: dict[int, list[int]] = {}
+    config = {"fold_seeds": [42], "seed": 42, "rotate_seeds": True, "post_refold": {}}
+    assert _remember_fold_seeds(config, -1, "initial", cache) == [42]
+    assert _remember_fold_seeds(config, 0, "search", cache) == [1012854302]
+    assert _remember_fold_seeds(config, 0, "search", cache) == [1012854302]
+    assert _terminal_refold_seed(config, cache) == 226084786
+    config["post_refold_seed_explicit"] = True
+    config["post_refold"] = {"seed": 7}
+    assert _terminal_refold_seed(config, cache) == 7

@@ -50,6 +50,10 @@ from .logging_config import get_logger
 log = get_logger("cdr")
 
 AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWY")
+# Harness 0.0.6 `derive_fold_seeds`: search folds leave the configured anchor
+# (group C's `[42]`) and each later cycle gets a new seed. The starting fold
+# stays on the anchor, which is the `phase="initial"` case.
+_ROTATED_SEED_UPPER = 2**31 - 1
 POINT_SKILL = "cdr-point-mutation"
 FULL_SKILL = "cdr-full-redesign"
 CHAT_SKILLS = frozenset({POINT_SKILL, FULL_SKILL})
@@ -352,6 +356,10 @@ class CdrEngine:
         if should_stop():
             emit(events.search_finished("stopped", None, 0))
             return
+        fold_seed_cache: dict[int, list[int]] = {}
+        initial_seeds = _remember_fold_seeds(config, -1, "initial", fold_seed_cache)
+        config["active_fold_seeds"] = initial_seeds
+        emit(events.log("info", f"starting fold seeds {initial_seeds}"))
         seed_reading = measure(_payload(config, config["sequence"], []))
         if seed_reading.get("runner_lost") or tools.runner_lost:
             emit(events.log("error", str(seed_reading.get("error") or "runner lost")))
@@ -418,6 +426,11 @@ class CdrEngine:
                 break
             config = _cycle_config(defaults, min(cycle, cycles - 1))
             config["seed"] = defaults["seed"]
+            fresh_cycle = cycle not in fold_seed_cache
+            cycle_seeds = _remember_fold_seeds(config, cycle, "search", fold_seed_cache)
+            config["active_fold_seeds"] = cycle_seeds
+            if fresh_cycle:
+                emit(events.log("info", f"cycle {cycle} fold seeds {cycle_seeds}"))
             tools.config = config
             tools.cycle = cycle
             if phases is not None:
@@ -738,9 +751,10 @@ class CdrEngine:
             pool = passed[: post["pool_size"]]
             if pool:
                 survivors = int(post.get("mpnn_survivors") or 4)
+                refold_seed = _terminal_refold_seed(config, fold_seed_cache)
                 emit(events.log("info",
                     f"post-refold: {len(pool)} of {len(passed)} gate-passed candidates, "
-                    f"{post['mpnn_samples']} MPNN samples, {survivors} kept, refold seed {post['seed']}"))
+                    f"{post['mpnn_samples']} MPNN samples, {survivors} kept, refold seed {refold_seed}"))
                 results = []
                 chunk = max(1, 8 // survivors)
                 for start in range(0, len(pool), chunk):
@@ -754,7 +768,7 @@ class CdrEngine:
                                   "structure_path": item.get("structure_path")}
                                  for item in part],
                         "mpnn_samples": post["mpnn_samples"], "mpnn_survivors": survivors,
-                        "seed": post["seed"], "top_k": post["top_k"],
+                        "seed": refold_seed, "top_k": post["top_k"],
                         **({"mpnn_seed": post["mpnn_seed"]} if post.get("mpnn_seed") is not None else {}),
                     }
                     try:
@@ -980,6 +994,7 @@ def _config(baseline: str) -> dict[str, Any]:
             "mpnn_survivors": int(_number(post, "mpnn_survivors", 4, 1, 40, integer=True)),
             "seed": int(_number(post, "seed", 226084786, 0, 2**31 - 1, integer=True)),
         }
+        config["post_refold_seed_explicit"] = "seed" in post
         if post.get("mpnn_seed") is not None:
             config["post_refold"]["mpnn_seed"] = int(
                 _number(post, "mpnn_seed", 0, 0, 2**32 - 1, integer=True))
@@ -987,6 +1002,24 @@ def _config(baseline: str) -> dict[str, Any]:
     if not isinstance(fill, bool):
         raise _Refusal("fill_expansions must be boolean")
     config["fill_expansions"] = fill
+    raw_seeds = parsed.get("fold_seeds")
+    service = config.get("opendde_service")
+    if raw_seeds is None and isinstance(service, dict):
+        raw_seeds = (service.get("options") or {}).get("seeds")
+    if raw_seeds is None:
+        raw_seeds = [42]
+    if not isinstance(raw_seeds, list) or not raw_seeds:
+        raise _Refusal("fold_seeds must be a non-empty list of integers")
+    fold_seeds: list[int] = []
+    for item in raw_seeds:
+        if isinstance(item, bool) or not isinstance(item, int) or not 0 <= item <= 2**32 - 1:
+            raise _Refusal("fold_seeds must be integers in [0, 2**32 - 1]")
+        fold_seeds.append(int(item))
+    config["fold_seeds"] = fold_seeds
+    rotate_seeds = parsed.get("rotate_seeds", True)
+    if not isinstance(rotate_seeds, bool):
+        raise _Refusal("rotate_seeds must be boolean")
+    config["rotate_seeds"] = rotate_seeds
     config["seed_sweep"] = {
         "enabled": sweep_enabled,
         "candidates": int(_number(sweep, "candidates", 20, 1, 10000, integer=True)) if sweep_enabled else 0,
@@ -1340,6 +1373,83 @@ def _batch(config: dict[str, Any], spec: RunSpec, produced: int) -> int:
     return max(1, min(size, remaining))
 
 
+def _derive_deterministic_seed(
+    *, task_seed: int, anchors: list[int], phase: str, cycle: int | None, slot: int, avoid: set[int],
+) -> int:
+    """The harness hash. The payload text is part of the seed, so it stays literal."""
+    anchor_text = ",".join(str(seed) for seed in anchors)
+    attempt = 0
+    while True:
+        payload = (
+            f"opendde-fold-seed-v1|task={task_seed}|base={anchor_text}|phase={phase}"
+            f"|cycle={cycle}|slot={slot}|attempt={attempt}"
+        )
+        digest = hashlib.sha256(payload.encode("utf-8")).digest()
+        candidate = 1 + (int.from_bytes(digest[:8], "big") % _ROTATED_SEED_UPPER)
+        if candidate not in avoid:
+            return candidate
+        attempt += 1
+
+
+def derive_fold_seeds(
+    base_seeds: list[int] | None,
+    *,
+    task_seed: int = 42,
+    cycle: int | None = None,
+    phase: str = "search",
+    rotate: bool = True,
+    avoid: set[int] | None = None,
+) -> list[int]:
+    """One seed list for a fold, matching harness `derive_fold_seeds` for concrete seeds."""
+    anchors = [int(seed) for seed in (base_seeds or [42])]
+    if not rotate or phase == "initial":
+        return list(anchors)
+    blocked = set(avoid or ()) | set(anchors)
+    derived: list[int] = []
+    for slot in range(len(anchors)):
+        value = _derive_deterministic_seed(
+            task_seed=int(task_seed), anchors=anchors, phase=phase, cycle=cycle, slot=slot, avoid=blocked,
+        )
+        blocked.add(value)
+        derived.append(value)
+    return derived
+
+
+def _remember_fold_seeds(config: dict[str, Any], cycle: int, phase: str, cache: dict[int, list[int]]) -> list[int]:
+    """Keep a cycle's seeds stable across retries, and keep later cycles off seeds already used."""
+    cached = cache.get(cycle)
+    if cached is not None:
+        return list(cached)
+    used = {seed for seeds in cache.values() for seed in seeds}
+    resolved = derive_fold_seeds(
+        config.get("fold_seeds") or [42],
+        task_seed=int(config.get("seed") or 42),
+        cycle=cycle,
+        phase=phase,
+        rotate=bool(config.get("rotate_seeds", True)),
+        avoid=used,
+    )
+    cache[cycle] = list(resolved)
+    return list(resolved)
+
+
+def _terminal_refold_seed(config: dict[str, Any], cache: dict[int, list[int]]) -> int:
+    """Held-out refold seed. An explicit post_refold.seed stays; otherwise derive one the harness way."""
+    post = config.get("post_refold") or {}
+    if config.get("post_refold_seed_explicit"):
+        return int(post.get("seed") or 226084786)
+    used = {seed for seeds in cache.values() for seed in seeds}
+    derived = derive_fold_seeds(
+        config.get("fold_seeds") or [42],
+        task_seed=int(config.get("seed") or 42),
+        cycle=None,
+        phase="post_refold",
+        rotate=bool(config.get("rotate_seeds", True)),
+        avoid=used,
+    )
+    return int(derived[0])
+
+
 def _payload(config: dict[str, Any], sequence: str, mutations: list[list[Any]]) -> dict[str, Any]:
     return {
         "fold_worker": bool(config.get("fold_worker")),
@@ -1360,6 +1470,7 @@ def _payload(config: dict[str, Any], sequence: str, mutations: list[list[Any]]) 
         "target_hotspots": config["target_hotspots"],
         "target_sequence": config["target_sequence"],
         "seed": config.get("seed", 42),
+        **({"fold_seeds": list(config["active_fold_seeds"])} if config.get("active_fold_seeds") else {}),
     }
 
 
