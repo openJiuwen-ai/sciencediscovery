@@ -953,6 +953,90 @@ try {
     if ($delta) { Add-Content -Path $JudgeLog -Value $delta }
   }
 
+  # Settle-Sidecars: wait for each optional sidecar's terminal marker before
+  # the round kill. memory-graph and evolve are optional, so their evidence
+  # is either *-healthy or *-skipped; a genuinely missing healthy marker must
+  # still reach the gate as HANG rather than be hidden here.
+  #
+  # The wait is bounded per component by that component's OWN hang budget
+  # (sessions.<first|warm>["<component>"].hangMs in perf-budget.json), read
+  # through read-perf-budget.cjs so no fixed literal replaces the budget.
+  # Each component gets an INDEPENDENT deadline started at the same instant:
+  # one stalled sidecar must not add a second full budget serially. A *-spawn
+  # marker is deliberately NOT required first -- the peer-stagger gate can
+  # emit it after warmup starts -- and an absent sidecar is still bounded by
+  # its deadline. A dead app breaks the wait immediately.
+  #
+  # Defined before round 0 because PowerShell needs the definition before the
+  # call, and called before Kill-AppTree in rounds 0, 1 and 2: the same race
+  # exists in every launch round (round 1 only escaped it when the chat tail
+  # covered the probes; SD_SMOKE_NO_CHAT=1 removes that tail).
+  function Settle-Sidecars {
+    param(
+      [Parameter(Mandatory=$true)][string]$Label,
+      [Parameter(Mandatory=$true)][string]$SessionKind,
+      [Parameter(Mandatory=$true)][long]$Offset
+    )
+    $budgetPath = Join-Path $ScriptDir "perf-budget.json"
+    $budgetReader = Join-Path $ScriptDir "read-perf-budget.cjs"
+    $sidecars = @(
+      @{ Component = "memory-graph-ready"; Pattern = "\[SD-PERF\] stack (memory-graph-healthy|memory-graph-skipped)" },
+      @{ Component = "evolve-ready"; Pattern = "\[SD-PERF\] stack (evolve-healthy|evolve-skipped)" }
+    )
+    $startedAt = [DateTime]::UtcNow
+    $deadlines = @{}
+    $settled = @{}
+    foreach ($s in $sidecars) {
+      $component = $s.Component
+      $raw = & node $budgetReader "sidecar-ready" $SessionKind $component $budgetPath
+      $budget = -1
+      $null = [int]::TryParse([string]$raw, [ref]$budget)
+      if ($budget -le 0) {
+        Write-Host "[perf-smoke-win] WARN: cannot read the $component budget ($budgetPath) - settling by the 20s floor"
+        $budget = 20000
+      }
+      if ($budget -lt 20000) { $budget = 20000 }
+      $deadlines[$component] = $startedAt.AddMilliseconds($budget)
+      $settled[$component] = $false
+    }
+    Step "$Label`: settling (sidecar window: memory-graph-ready/evolve-ready)"
+    $appExited = $false
+    while ($true) {
+      $delta = Get-LogDelta $LogPath $Offset
+      $pending = @()
+      foreach ($s in $sidecars) {
+        $component = $s.Component
+        if ($settled[$component]) { continue }
+        if ($delta -match $s.Pattern) {
+          $settled[$component] = $true
+          continue
+        }
+        if ($script:AppProc.HasExited) { continue }
+        if ([DateTime]::UtcNow -lt $deadlines[$component]) { $pending += $component }
+      }
+      if ($script:AppProc.HasExited) { $appExited = $true; break }
+      if ($pending.Count -eq 0) { break }
+      Start-Sleep -Seconds 1
+    }
+    $allSettled = $true
+    $outcomes = @()
+    foreach ($s in $sidecars) {
+      $component = $s.Component
+      if ($settled[$component]) {
+        $outcomes += "${component}: settled"
+      } else {
+        $allSettled = $false
+        if ($appExited) {
+          $outcomes += "${component}: app exited before terminal marker"
+        } else {
+          $outcomes += "${component}: no terminal marker within budget"
+        }
+      }
+    }
+    Write-Host "[perf-smoke-win] $Label`: sidecar settle ended ($($outcomes -join '; '))"
+    return $allSettled
+  }
+
   $timeoutMs = 300000
   if ($env:SD_SMOKE_TIMEOUT_MS) {
     $t = 0
@@ -1119,6 +1203,10 @@ try {
     } else {
       Write-Host "[perf-smoke-win] round 0: no warmup -> 200 within ${w0WarmBudget}ms - the warmup-done row will read hang, and that is a real one"
     }
+    # Optional sidecars can still be probing after warmup answered; kill at
+    # the same instant and their *-healthy markers never reach the logged
+    # delta, which the gate reads as a HANG. Settle them before the kill.
+    $null = Settle-Sidecars "round 0" "first" $w0Offset
     Kill-AppTree $script:AppProc
     # The jw app is detached and now really running (this round waited for it),
     # so the Electron tree kill above does NOT take it with it. Stop it here or
@@ -1623,6 +1711,9 @@ try {
           Die "first chat failed - the 5 api segments cannot be measured (fix the chain or set SD_SMOKE_NO_CHAT=1 for a launch-only smoke)" 7
         }
       }
+      # The chat tail usually covers the sidecar probes; SD_SMOKE_NO_CHAT=1
+      # removes it, so settle here (before the kill) in both paths.
+      $null = Settle-Sidecars "round 1" "first" $LogOffset
       Kill-AppTree $script:AppProc
       # Round 2 is a WARM START: the app closed and reopened, exactly as a user
       # relaunches it. The detached jw must go down with it or round 2 measures
@@ -1705,6 +1796,9 @@ try {
         # THEN the jw pair (see Settle-Jw): warmup-done does not imply jw
         # finished probing, and round 2 has no first chat to cover the gap.
         $null = Settle-Jw "round 2" "warm"
+        # AND the optional sidecars: round 2 has no chat tail either, and the
+        # artifact measured healthy only ~124 ms after warmup-done.
+        $null = Settle-Sidecars "round 2" "warm" $LogOffset
         Step "round 2: AGENT-READY seen - terminating"
       }
       "exited" { Step "round 2: app exited early - the delta still reaches the gate" }

@@ -300,6 +300,92 @@ test("round 0 waits for the warmup pair before killing the tree", () => {
     "and after the jw wait, matching the order rounds 1 and 2 settle in");
 });
 
+test("win smoke: one shared Settle-Sidecars helper settles optional sidecars in rounds 0, 1 and 2 before the kill", () => {
+  const defIdx = ps1Code.indexOf("function Settle-Sidecars");
+  assert.ok(defIdx > 0, "Settle-Sidecars is a single shared helper");
+  const round0Idx = ps1Code.indexOf("$wizardRound =");
+  assert.ok(round0Idx > defIdx,
+    "defined before round 0 calls it (PowerShell needs the definition before the call)");
+
+  const calls = [...ps1Code.matchAll(/Settle-Sidecars\s+"([^"]+)"\s+"([^"]+)"\s+(\$\w+)/g)].map((m) => ({
+    label: m[1],
+    kind: m[2],
+    offset: m[3],
+  }));
+  assert.equal(calls.length, 3,
+    `Settle-Sidecars runs in all three launch rounds (found: ${calls.map((c) => c.label).join(", ") || "none"})`);
+  assert.deepEqual(
+    calls.map((c) => [c.label.replace(/^round\s*/, ""), c.kind, c.offset]).sort(),
+    [["0", "first", "$w0Offset"], ["1", "first", "$LogOffset"], ["2", "warm", "$LogOffset"]],
+    "rounds 0/1 settle on the first session's budget, round 2 on the warm one, each on its own delta",
+  );
+
+  // Round 0: before its tree kill.
+  const body0 = round0();
+  const r0Call = body0.search(/Settle-Sidecars\s+"round 0"/);
+  const r0Kill = body0.indexOf("Kill-AppTree $script:AppProc");
+  assert.ok(r0Call > 0 && r0Kill > r0Call, "round 0 settles sidecars BEFORE Kill-AppTree");
+
+  // Round 1: before the kill, and outside the chat-only branch so
+  // SD_SMOKE_NO_CHAT=1 cannot skip it.
+  const r1Call = ps1Code.search(/Settle-Sidecars\s+"round 1"/);
+  const r1Kill = ps1Code.indexOf("Kill-AppTree $script:AppProc", r1Call);
+  assert.ok(r1Call > 0 && r1Kill > r1Call, "round 1 settles sidecars BEFORE its Kill-AppTree");
+  const noChatIdx = ps1Code.indexOf("if (-not $noChat) {", ps1Code.indexOf("Settle-Jw \"round 1\""));
+  assert.ok(noChatIdx > 0, "round 1's chat branch is present");
+  let depth = 0;
+  let noChatEnd = -1;
+  for (let i = ps1Code.indexOf("{", noChatIdx); i < ps1Code.length; i += 1) {
+    if (ps1Code[i] === "{") depth += 1;
+    else if (ps1Code[i] === "}") {
+      depth -= 1;
+      if (depth === 0) { noChatEnd = i; break; }
+    }
+  }
+  assert.ok(noChatEnd > noChatIdx, "round 1's no-chat branch has a matching close");
+  assert.ok(r1Call > noChatEnd,
+    "round 1's sidecar settle runs outside the chat branch, so SD_SMOKE_NO_CHAT=1 still waits");
+
+  // Round 2: after warmup/jw settle, before its tree kill.
+  const r2Warm = ps1Code.search(/Settle-Warmup\s+"round 2/);
+  const r2Jw = ps1Code.search(/Settle-Jw\s+"round 2"/);
+  const r2Call = ps1Code.search(/Settle-Sidecars\s+"round 2"/);
+  const r2Kill = ps1Code.indexOf("Kill-AppTree $script:AppProc", r2Call);
+  assert.ok(r2Warm > 0 && r2Jw > r2Warm && r2Call > r2Jw, "round 2 settles warmup -> jw -> sidecars");
+  assert.ok(r2Kill > r2Call, "round 2 settles sidecars BEFORE its Kill-AppTree");
+});
+
+test("win smoke: Settle-Sidecars uses per-component budgets, independent deadlines, skipped terminals, and breaks on app exit", () => {
+  const fnIdx = ps1Code.indexOf("function Settle-Sidecars");
+  const fnEnd = ps1Code.indexOf("\n  }", fnIdx);
+  assert.ok(fnIdx > 0 && fnEnd > fnIdx, "Settle-Sidecars's body can be isolated");
+  const body = ps1Code.slice(fnIdx, fnEnd);
+
+  for (const component of ["memory-graph-ready", "evolve-ready"]) {
+    assert.ok(body.includes(`"${component}"`), `waits for ${component}`);
+  }
+  assert.match(body, /memory-graph-healthy\|memory-graph-skipped/,
+    "memory-graph settles on healthy OR skipped");
+  assert.match(body, /evolve-healthy\|evolve-skipped/,
+    "evolve settles on healthy OR skipped");
+  // Spawn can appear after warmup starts; the wait must not require it first.
+  assert.ok(!/memory-graph-spawn|evolve-spawn/.test(body),
+    "does not gate the wait on a visible *-spawn marker");
+
+  // Per-component budgets read from the session-aware reader, never a literal.
+  assert.match(body, /&\s*node \$budgetReader "sidecar-ready" \$SessionKind \$component \$budgetPath/,
+    "each component budget comes from read-perf-budget.cjs with the session kind and component");
+  assert.ok(!/45000/.test(body), "no hard-coded 45 s budget in the helper");
+  assert.match(body, /\$deadlines\[\$component\] = \$startedAt\.AddMilliseconds\(\$budget\)/,
+    "each component gets its own deadline from its own budget, all started together");
+  assert.match(body, /UtcNow -lt \$deadlines\[\$component\]/,
+    "each component is bounded by its own deadline");
+  assert.equal((body.match(/while\s*\(/g) || []).length, 1,
+    "one shared polling loop tracks both deadlines independently (one hung sidecar does not add a second budget)");
+  assert.match(body, /AppProc\.HasExited[\s\S]{0,160}?break/,
+    "an exited app breaks the wait immediately");
+});
+
 // --- the clicker itself --------------------------------------------------------
 // Every cheaper way to produce this click was checked against the real source
 // and refused (the reasons are in the file's header). These pins keep the

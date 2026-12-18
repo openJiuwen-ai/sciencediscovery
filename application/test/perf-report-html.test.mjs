@@ -1741,11 +1741,13 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   // site silently appearing or disappearing must turn the test red rather
   // than pass on prose. The third site is Settle-Jw's jw-ready window (F72),
   // which takes a session kind between the mode and the path — the regex
-  // captures the mode only, which is all this pin is about.
+  // captures the mode only, which is all this pin is about. The fourth is
+  // Settle-Sidecars' component budget (Issue #2646), which takes the session
+  // kind and component name before the path.
   const readerCalls = [...ps1.matchAll(/& node \$budgetReader "([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(
     readerCalls.sort(),
-    ["first-chat-bound", "jw-ready", "warmup-done"],
+    ["first-chat-bound", "jw-ready", "sidecar-ready", "warmup-done"],
     `chat 5: the smoke reads the budget through read-perf-budget.cjs at every site (found: ${readerCalls.join(", ") || "none"})`,
   );
   assert.ok(ps1.includes("WARN: cannot read the warmup budget"), "warmup: a broken read falls to the 20s floor with a WARN — the floor exists for a broken number, not a broken read (F55)");
@@ -2150,6 +2152,41 @@ test("read-perf-budget.cjs: the modes the smoke asks for return the budget's own
   const badKind = run("jw-ready", "lukewarm", budgetPath);
   assert.equal(badKind.status, 2, "an unknown session kind exits 2 — a silent 0 would collapse the settle window");
   assert.match(badKind.stderr, /unknown session kind/, "the unknown-session-kind failure names the problem");
+
+  // sidecar-ready (Issue #2646) is session-aware and component-aware: the
+  // smoke waits before killing each launch round by the same number the gate
+  // judges that session's memory-graph-ready/evolve-ready rows by.
+  for (const kind of ["first", "warm"]) {
+    for (const component of ["memory-graph-ready", "evolve-ready"]) {
+      const sidecar = run("sidecar-ready", kind, component, budgetPath);
+      assert.equal(sidecar.status, 0, `sidecar-ready ${kind} ${component} exits 0 (stderr: ${sidecar.stderr.trim()})`);
+      assert.equal(
+        sidecar.stdout.trim(),
+        String((((budget.sessions[kind] || {})[component] || {}).hangMs) || 0),
+        `sidecar-ready ${kind} ${component} is that session kind's own component hangMs`,
+      );
+      assert.notEqual(sidecar.stdout.trim(), "0", `sidecar-ready ${kind} ${component} is a real window on the shipped budget`);
+    }
+  }
+  // The shipped sidecars carry the 45 s budgets the harness settles by; read
+  // through the reader they must be those exact values, not a fallback.
+  for (const kind of ["first", "warm"]) {
+    for (const component of ["memory-graph-ready", "evolve-ready"]) {
+      assert.equal(
+        (((budget.sessions[kind] || {})[component] || {}).hangMs),
+        45000,
+        `shipped budget: ${kind} ${component} is the 45 s sidecar window`,
+      );
+    }
+  }
+  // sidecar-ready's argv shape is (mode, kind, component, path): missing a
+  // positional must be a usage error, and an unknown kind must stay loud.
+  const sidecarBadKind = run("sidecar-ready", "lukewarm", "memory-graph-ready", budgetPath);
+  assert.equal(sidecarBadKind.status, 2, "sidecar-ready rejects an unknown session kind");
+  assert.match(sidecarBadKind.stderr, /unknown session kind/, "and names the bad session kind");
+  const sidecarNoComponent = run("sidecar-ready", "first", budgetPath);
+  assert.equal(sidecarNoComponent.status, 2, "sidecar-ready without a component+path exits 2");
+  assert.match(sidecarNoComponent.stderr, /usage:/, "and shows the sidecar-ready usage line");
 
   // ... and a missing session kind must not fall through to reading argv[1]
   // as the budget path, which would be a different error for a different
