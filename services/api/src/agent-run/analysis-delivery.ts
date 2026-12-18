@@ -58,7 +58,7 @@ export function checkManifest(result: unknown, files: ReadonlySet<string>) {
   return normalized;
 }
 
-function manifestPaths(result: unknown) {
+export function manifestPaths(result: unknown) {
   if (!record(result)) throw new Error("Expected an analysis file manifest");
   const files = new Set(["grouping_plan.json"]);
   for (const role of [...roles, "supporting"]) {
@@ -71,6 +71,9 @@ function manifestPaths(result: unknown) {
       files.add(path);
     }
   }
+  // The runtime materializes `x` and `inputs/x` into one workspace path and refuses a source that lists
+  // both. A package that lists its own copy beside the host's input copy keeps its own.
+  for (const path of files) if (files.has(`inputs/${path}`)) files.delete(`inputs/${path}`);
   if (files.size > 50) throw new Error("Select at most 50 distinct files including grouping_plan.json");
   return [...files];
 }
@@ -96,9 +99,17 @@ async function retained(store: SessionStore, task: Subagent, excluded: Set<strin
   if (!checkpoint && details.next_offset != null) throw new Error(`Select explicit recovery inputSources from subagent_files for ${task.id}`);
   const files: unknown[] = record(checkpoint) && Array.isArray(checkpoint.paths) ? checkpoint.paths
     : details.files.map(file => record(file) ? file.path : undefined);
-  const paths = files.filter((path): path is string => typeof path === "string" && !excluded.has(path) && !path.startsWith("inputs/") && !path.includes("__pycache__/"));
+  const paths = files.filter((path): path is string => typeof path === "string" && !excluded.has(fileKey(path)) && !path.startsWith("inputs/") && !path.includes("__pycache__/"));
   if (!paths.length) return;
   return { subagentId: task.id, paths, checkpointId: record(checkpoint) && typeof checkpoint.checkpoint_id === "string" ? checkpoint.checkpoint_id : undefined };
+}
+
+/** The runtime materializes `x` and `inputs/x` into one workspace path, so both name the same file to a child. */
+function fileKey(path: string): string {
+  return path.replace(/^inputs\//, "");
+}
+function fileKeys(paths: Iterable<string>): Set<string> {
+  return new Set([...paths].map(fileKey));
 }
 
 export async function prepareAnalysisDelivery(store: SessionStore, sessionId: string, input: SubagentInput, role: string | undefined,
@@ -141,8 +152,9 @@ export async function prepareAnalysisDelivery(store: SessionStore, sessionId: st
         sources = sources.filter(source => source !== explicit);
         if (paths.length) sources.push({ ...explicit, paths });
       }
-      const excluded = new Set([...(input.inputPaths ?? []), ...sources.flatMap(s => s.paths)]);
-      const recovery = bundle ? { subagentId: prior.id, paths: bundle.paths.filter(p => !excluded.has(p)), checkpointId: bundle.checkpointId }
+      // The pinned evidence and the retained package may not carry the same file under both spellings.
+      const excluded = fileKeys([...(input.inputPaths ?? []), ...sources.flatMap(s => s.paths)]);
+      const recovery = bundle ? { subagentId: prior.id, paths: bundle.paths.filter(p => !excluded.has(fileKey(p))), checkpointId: bundle.checkpointId }
         : explicit ? undefined : await retained(store, prior, excluded);
       if (recovery?.paths.length) sources.push(recovery);
     }
@@ -179,11 +191,11 @@ export async function prepareAnalysisDelivery(store: SessionStore, sessionId: st
     if (selected?.snapshotFromTaskId || input.planReviewTaskId !== latest.input.planReviewTaskId) throw new Error("Select the current implementation checkpoint");
     // The manifest can list derived tables while the entrypoint reads the original evidence.
     // Reuse only approved deliveries, never the mutable evidence workspace.
-    const covered = new Set(bundle.paths);
+    const covered = fileKeys(bundle.paths);
     const inputs: NonNullable<SubagentInput["inputSources"]> = [{ ...source, checkpointId: bundle.checkpointId }, ...structuredClone(extra)];
     for (const receipt of handoff.sourceSnapshots ?? []) {
       if (receipt.snapshotFromTaskId !== latest.input.planReviewTaskId) continue;
-      const paths = receipt.paths.filter(path => !covered.has(path));
+      const paths = receipt.paths.filter(path => !covered.has(fileKey(path)));
       if (!paths.length) continue;
       const existing = inputs.find(item => item.subagentId === receipt.subagentId);
       if (existing) {
@@ -194,7 +206,7 @@ export async function prepareAnalysisDelivery(store: SessionStore, sessionId: st
       } else inputs.push({ subagentId: receipt.subagentId, paths, snapshotFromTaskId: receipt.snapshotFromTaskId });
     }
     const parent = handoff.parentSnapshot;
-    const parentPaths = parent?.paths.filter(path => !covered.has(path)) ?? [];
+    const parentPaths = parent?.paths.filter(path => !covered.has(fileKey(path))) ?? [];
     if (parentPaths.length && input.inputPaths?.some(path => !parentPaths.includes(path))) {
       throw new Error("Keep extra parent files separate from the approved evaluation evidence");
     }
