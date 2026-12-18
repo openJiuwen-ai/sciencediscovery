@@ -80,7 +80,7 @@ export class HttpEmbeddingBackend implements EmbeddingBackend {
 }
 
 /** One stored vector. The text is kept so a rebuild never needs the model again. */
-type StoredVector = { caseId: string; text: string; vector: number[]; updatedAt: string };
+type StoredVector = { caseId: string; text: string; vector: number[]; updatedAt: string; sourceId?: string };
 
 type ScopeFile = { model: string; vectors: StoredVector[] };
 
@@ -124,8 +124,8 @@ export class SemanticCaseIndex {
   constructor(dataDir: string, model: string) {
     this.#root = resolve(dataDir, "case-vectors");
     this.#model = model;
-    registerCaseClock(this, dataDir, this.#life, async (scopeId, caseIds) => {
-      await this.remove(scopeId, caseIds);
+    registerCaseClock(this, dataDir, this.#life, async (scopeId, caseIds, sources) => {
+      await this.remove(scopeId, caseIds, undefined, sources);
     });
   }
 
@@ -157,6 +157,14 @@ export class SemanticCaseIndex {
     this.#life.unblock(scopeId, caseId);
   }
 
+  claim(scopeId: string, caseId: string, sourceId: string): void {
+    this.#life.claim(scopeId, caseId, sourceId);
+  }
+
+  source(scopeId: string, caseId: string): string | undefined {
+    return this.#life.source(scopeId, caseId);
+  }
+
   replaceAccepted(scopeId: string, generation: number, caseIds: readonly string[]): boolean {
     return this.#life.replace(scopeId, generation, caseIds);
   }
@@ -174,7 +182,7 @@ export class SemanticCaseIndex {
   }
 
   /** Store vectors for cases, replacing any previous vector for the same case. */
-  async put(scopeId: string, entries: readonly { caseId: string; text: string; vector: number[] }[],
+  async put(scopeId: string, entries: readonly { caseId: string; text: string; vector: number[]; sourceId?: string }[],
     generation?: number): Promise<void> {
     // A passed generation was captured when the embedding started. Reopening here
     // would let that result recreate a scope the deletion already removed.
@@ -191,7 +199,9 @@ export class SemanticCaseIndex {
           // A deletion of this case, or of evidence it cites, blocks the id. The
           // model may already have answered; that result still must not land.
           if (this.#life.isBlocked(scopeId, entry.caseId)) continue;
-          scope.set(entry.caseId, { caseId: entry.caseId, text: entry.text, vector: entry.vector, updatedAt: now });
+          if (entry.sourceId && !this.#life.owns(scopeId, entry.caseId, entry.sourceId)) continue;
+          scope.set(entry.caseId, { caseId: entry.caseId, text: entry.text, vector: entry.vector, updatedAt: now,
+            ...(entry.sourceId ? { sourceId: entry.sourceId } : {}) });
           wrote = true;
         }
         if (wrote) await this.#persist(scopeId);
@@ -202,7 +212,8 @@ export class SemanticCaseIndex {
     }
   }
 
-  async remove(scopeId: string, caseIds?: readonly string[], revision?: number): Promise<boolean> {
+  async remove(scopeId: string, caseIds?: readonly string[], revision?: number,
+    sources?: Readonly<Record<string, string>>): Promise<boolean> {
     if (!caseIds) {
       // Retired first, so a commit already queued behind this one refuses to write.
       this.#life.retire(scopeId);
@@ -223,7 +234,13 @@ export class SemanticCaseIndex {
       if (revision !== undefined && this.#life.revision(scopeId) !== revision) return false;
       const scope = this.#scopes.get(scopeId);
       if (!scope) return false;
-      for (const caseId of caseIds) scope.delete(caseId);
+      for (const caseId of caseIds) {
+        const expected = sources?.[caseId];
+        const stored = scope.get(caseId)?.sourceId;
+        if (expected && stored && stored !== expected) continue;
+        if (expected && !this.#life.owns(scopeId, caseId, expected)) continue;
+        scope.delete(caseId);
+      }
       await this.#persist(scopeId);
       return true;
     });
@@ -275,6 +292,7 @@ export class SemanticCaseIndex {
       for (const entry of parsed.vectors) {
         if (typeof entry?.caseId === "string" && Array.isArray(entry.vector) && !into.has(entry.caseId)) {
           into.set(entry.caseId, entry);
+          if (typeof entry.sourceId === "string") this.#life.claim(scopeId, entry.caseId, entry.sourceId);
         }
       }
     } catch (error) {
@@ -355,6 +373,14 @@ export class SemanticRecall implements CaseRecallAugmenter {
     this.#index.unblock(scopeId, caseId);
   }
 
+  claim(scopeId: string, caseId: string, sourceId: string): void {
+    this.#index.claim(scopeId, caseId, sourceId);
+  }
+
+  source(scopeId: string, caseId: string): string | undefined {
+    return this.#index.source(scopeId, caseId);
+  }
+
   replaceAccepted(scopeId: string, generation: number, caseIds: readonly string[]): boolean {
     return this.#index.replaceAccepted(scopeId, generation, caseIds);
   }
@@ -386,7 +412,7 @@ export class SemanticRecall implements CaseRecallAugmenter {
    * `generation` is the one captured when the work was queued. Omitting it means
    * this call itself is a new write and may reopen a retired scope.
    */
-  async remember(scopeId: string, entries: readonly { caseId: string; text: string }[], generation?: number): Promise<void> {
+  async remember(scopeId: string, entries: readonly { caseId: string; text: string; sourceId?: string }[], generation?: number): Promise<void> {
     if (!entries.length) return;
     const stamp = generation ?? this.#index.reopen(scopeId);
     if (!this.#index.current(scopeId, stamp)) return;
@@ -416,8 +442,9 @@ export class SemanticRecall implements CaseRecallAugmenter {
     }
   }
 
-  async forget(scopeId: string, caseIds?: readonly string[], revision?: number): Promise<boolean> {
-    return await this.#index.remove(scopeId, caseIds, revision);
+  async forget(scopeId: string, caseIds?: readonly string[], revision?: number,
+    sources?: Readonly<Record<string, string>>): Promise<boolean> {
+    return await this.#index.remove(scopeId, caseIds, revision, sources);
   }
 
   /** Cases this scope already has vectors for, so a rebuild can skip them. */

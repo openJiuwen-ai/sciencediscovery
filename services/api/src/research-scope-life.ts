@@ -35,6 +35,8 @@ export class ScopeLife {
   readonly #accepted = new Map<string, Set<string>>();
   /** Case ids a deletion invalidated. A stale save must not clear these. */
   readonly #blocked = new Map<string, Set<string>>();
+  /** Artifact id of the publication that currently owns each case id. */
+  readonly #sources = new Map<string, Map<string, string>>();
   readonly #revision = new Map<string, number>();
 
   generation(scopeId: string): number {
@@ -81,6 +83,34 @@ export class ScopeLife {
     return this.#blocked.get(scopeId)?.has(caseId) ?? false;
   }
 
+  /**
+   * This publication now owns the case id.
+   *
+   * A later delete of a different artifact must not clear the claim. The case id
+   * stays the content hash; the artifact id is what tells two saves apart.
+   */
+  claim(scopeId: string, caseId: string, sourceId: string): void {
+    const sources = this.#sources.get(scopeId) ?? new Map<string, string>();
+    sources.set(caseId, sourceId);
+    this.#sources.set(scopeId, sources);
+  }
+
+  /** Drop the claim only when it still names this publication. */
+  release(scopeId: string, caseId: string, sourceId: string): void {
+    const sources = this.#sources.get(scopeId);
+    if (sources?.get(caseId) === sourceId) sources.delete(caseId);
+  }
+
+  source(scopeId: string, caseId: string): string | undefined {
+    return this.#sources.get(scopeId)?.get(caseId);
+  }
+
+  /** True when no publication has claimed the id, or this one still owns it. */
+  owns(scopeId: string, caseId: string, sourceId: string): boolean {
+    const current = this.source(scopeId, caseId);
+    return current === undefined || current === sourceId;
+  }
+
   /** True when `generation` is the live one and the scope has not been retired. */
   current(scopeId: string, generation: number): boolean {
     return !this.#retired.has(scopeId) && this.generation(scopeId) === generation;
@@ -99,6 +129,7 @@ export class ScopeLife {
     this.#retired.delete(scopeId);
     this.#accepted.set(scopeId, new Set());
     this.#blocked.delete(scopeId);
+    this.#sources.delete(scopeId);
     return next;
   }
 
@@ -110,6 +141,7 @@ export class ScopeLife {
     this.#retired.add(scopeId);
     this.#accepted.set(scopeId, new Set());
     this.#blocked.delete(scopeId);
+    this.#sources.delete(scopeId);
     return next;
   }
 
@@ -170,12 +202,17 @@ export class ScopeLife {
  * `caseIds` names every case that is no longer valid, including a case whose
  * cited evidence was just deleted. An empty list only advances the revision.
  */
-export type CaseSetChange = { scopeId: string; caseIds: readonly string[] };
+export type CaseSetChange = {
+  scopeId: string;
+  caseIds: readonly string[];
+  /** Artifact id of the publication this deletion is allowed to remove, by case id. */
+  sources?: Readonly<Record<string, string>>;
+};
 
 export type CaseClock = {
   directory: string;
   life: ScopeLife;
-  forget(scopeId: string, caseIds: readonly string[]): Promise<void>;
+  forget(scopeId: string, caseIds: readonly string[], sources?: Readonly<Record<string, string>>): Promise<void>;
 };
 
 const caseClocks = new Set<WeakRef<CaseClock>>();
@@ -221,8 +258,17 @@ export async function notifyCaseSetChanged(directory: string, changes: readonly 
     if (clock.directory !== root) continue;
     for (const change of changes) {
       clock.life.touch(change.scopeId);
-      for (const caseId of change.caseIds) clock.life.unaccept(change.scopeId, caseId);
-      if (change.caseIds.length) tasks.push(clock.forget(change.scopeId, change.caseIds));
+      const stale: string[] = [];
+      for (const caseId of change.caseIds) {
+        const expected = change.sources?.[caseId];
+        // A newer publication of the same content hash already owns this id.
+        // The old delete must not block it, cancel its work, or remove its index.
+        if (expected && !clock.life.owns(change.scopeId, caseId, expected)) continue;
+        if (expected) clock.life.release(change.scopeId, caseId, expected);
+        clock.life.unaccept(change.scopeId, caseId);
+        stale.push(caseId);
+      }
+      if (stale.length) tasks.push(clock.forget(change.scopeId, stale, change.sources));
     }
   }
   for (const listener of caseSetListeners) listener(changes);

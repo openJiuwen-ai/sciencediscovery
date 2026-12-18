@@ -40,6 +40,8 @@ export type CaseIndexEntry = {
   state: CaseIndexState;
   /** Normalized text the term index was built from, kept for debugging a hit. */
   text?: string;
+  /** Artifact id of the publication that wrote this entry. Absent on older files. */
+  sourceId?: string;
   /** Why the last build failed; cleared by a successful one. */
   error?: string;
   updatedAt: string;
@@ -52,6 +54,8 @@ export type CaseIndexCandidate = {
   /** The searchable text of the case record, as the keyword path would build it. */
   text: string;
   evidenceSignature: string;
+  /** Artifact id of the publication being indexed. */
+  sourceId?: string;
 };
 
 export type CaseIndexQuery = {
@@ -142,7 +146,7 @@ export type CaseIndexRetryResult = {
  */
 export interface CaseIndexBackend {
   put(entries: readonly CaseIndexCandidate[], generation?: number): Promise<void>;
-  remove(scopeId: string, caseIds?: readonly string[]): Promise<void>;
+  remove(scopeId: string, caseIds?: readonly string[], sources?: Readonly<Record<string, string>>): Promise<void>;
   search(query: CaseIndexQuery): Promise<CaseIndexHit[]>;
   state(scopeId: string, caseId: string): Promise<CaseIndexState | undefined>;
   states(scopeId: string): Promise<Array<{ caseId: string; state: CaseIndexState }>>;
@@ -162,6 +166,8 @@ export interface CaseIndexBackend {
   touch(scopeId: string): number;
   /** A verified save may commit this case again. A stale task must not call this. */
   unblock(scopeId: string, caseId: string): void;
+  /** Record which publication currently owns this case id. */
+  claim(scopeId: string, caseId: string, sourceId: string): void;
   /** Everything a status surface needs about one scope, including failures. */
   scopeStatus(scopeId: string): Promise<CaseIndexScopeStatus>;
   /** Record a state transition for one entry, used by the build and its retry. */
@@ -192,7 +198,7 @@ export class FileCaseIndex implements CaseIndexBackend {
 
   constructor(root: string) {
     this.#root = resolve(root, "case-index");
-    registerCaseClock(this, root, this.#life, (scopeId, caseIds) => this.remove(scopeId, caseIds));
+    registerCaseClock(this, root, this.#life, (scopeId, caseIds, sources) => this.remove(scopeId, caseIds, sources));
   }
 
   generation(scopeId: string): number {
@@ -219,6 +225,10 @@ export class FileCaseIndex implements CaseIndexBackend {
     this.#life.unblock(scopeId, caseId);
   }
 
+  claim(scopeId: string, caseId: string, sourceId: string): void {
+    this.#life.claim(scopeId, caseId, sourceId);
+  }
+
   async put(entries: readonly CaseIndexCandidate[], generation?: number): Promise<void> {
     const now = new Date().toISOString();
     const writes: Array<Promise<void>> = [];
@@ -238,11 +248,15 @@ export class FileCaseIndex implements CaseIndexBackend {
         if (!this.#life.current(entry.scopeId, stamp) || this.#life.isBlocked(entry.scopeId, entry.caseId)) return;
         const scope = await this.#ready(entry.scopeId);
         if (!this.#life.current(entry.scopeId, stamp) || this.#life.isBlocked(entry.scopeId, entry.caseId)) return;
+        // A later publication of the same content hash owns the id. This write
+        // belongs to the earlier one and must not replace it.
+        if (entry.sourceId && !this.#life.owns(entry.scopeId, entry.caseId, entry.sourceId)) return;
         // A save lands as work to do, not as a finished entry: the caller returns
         // as soon as the case is durable, and the build below does the rest. Until
         // it finishes this case is answered by the keyword path alone.
         scope.set(entry.caseId, { scopeId: entry.scopeId, caseId: entry.caseId,
-          evidenceSignature: entry.evidenceSignature, state: "pending", text: entry.text, updatedAt: now });
+          evidenceSignature: entry.evidenceSignature, state: "pending", text: entry.text, updatedAt: now,
+          ...(entry.sourceId ? { sourceId: entry.sourceId } : {}) });
         await this.#write(entry.scopeId);
       }));
     }
@@ -272,7 +286,7 @@ export class FileCaseIndex implements CaseIndexBackend {
     return { scopeId, counts, entries };
   }
 
-  async remove(scopeId: string, caseIds?: readonly string[]): Promise<void> {
+  async remove(scopeId: string, caseIds?: readonly string[], sources?: Readonly<Record<string, string>>): Promise<void> {
     if (!caseIds) {
       // Retired first, so a commit already queued behind this one refuses to write.
       this.#life.retire(scopeId);
@@ -285,10 +299,21 @@ export class FileCaseIndex implements CaseIndexBackend {
     const generation = this.#life.generation(scopeId);
     if (!this.#life.current(scopeId, generation)) return;
     this.#life.touch(scopeId);
-    const scope = await this.#ready(scopeId);
-    if (!this.#life.current(scopeId, generation)) return;
-    for (const caseId of caseIds) scope.delete(caseId);
-    await this.#flush(new Map([[scopeId, generation]]));
+    await this.#enqueue(scopeId, async () => {
+      // Same queue as a save. A newer publication may have replaced the entry
+      // after this delete was requested; only the matching source is removed.
+      if (!this.#life.current(scopeId, generation)) return;
+      const scope = await this.#ready(scopeId);
+      if (!this.#life.current(scopeId, generation)) return;
+      for (const caseId of caseIds) {
+        const expected = sources?.[caseId];
+        const stored = scope.get(caseId)?.sourceId;
+        if (expected && stored && stored !== expected) continue;
+        if (expected && !this.#life.owns(scopeId, caseId, expected)) continue;
+        scope.delete(caseId);
+      }
+      await this.#write(scopeId);
+    });
   }
 
   /** Remove the file but leave the scope open, so a later save can write again. */
@@ -369,7 +394,9 @@ export class FileCaseIndex implements CaseIndexBackend {
         const scope = new Map<string, CaseIndexEntry>();
         for (const entry of scopeEntries) {
           scope.set(entry.caseId, { scopeId, caseId: entry.caseId, evidenceSignature: entry.evidenceSignature,
-            state: "ready", text: entry.text, updatedAt: now });
+            state: "ready", text: entry.text, updatedAt: now,
+            ...(entry.sourceId ? { sourceId: entry.sourceId } : {}) });
+          if (entry.sourceId) this.#life.claim(scopeId, entry.caseId, entry.sourceId);
         }
         this.#entries.set(scopeId, scope);
         await this.#write(scopeId);
@@ -417,6 +444,7 @@ export class FileCaseIndex implements CaseIndexBackend {
         // A write that arrived while the file was loading wins over the file.
         if (typeof entry?.caseId === "string" && entry.scopeId === scopeId && !into.has(entry.caseId)) {
           into.set(entry.caseId, entry);
+          if (typeof entry.sourceId === "string") this.#life.claim(scopeId, entry.caseId, entry.sourceId);
         }
       }
     } catch (error) {
@@ -487,6 +515,7 @@ export class DisabledCaseIndex implements CaseIndexBackend {
   revision(): number { return 0; }
   touch(): number { return 1; }
   unblock(): void {}
+  claim(): void {}
   async search(): Promise<CaseIndexHit[]> { return []; }
   async state(): Promise<CaseIndexState | undefined> { return undefined; }
   async states(): Promise<Array<{ caseId: string; state: CaseIndexState }>> { return []; }
@@ -563,6 +592,10 @@ export class CaseIndexService {
   /** A verified re-save may index this case again. */
   unblock(scopeId: string, caseId: string): void {
     this.backend.unblock(scopeId, caseId);
+  }
+
+  claim(scopeId: string, caseId: string, sourceId: string): void {
+    this.backend.claim(scopeId, caseId, sourceId);
   }
 
   async index(entries: readonly CaseIndexCandidate[], generation?: number): Promise<void> {
