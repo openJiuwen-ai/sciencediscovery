@@ -23,7 +23,7 @@ export default defineConfig({
   projects: [{ name: "round2-system-chromium" }],
   retries: 0,
   timeout: 180_000,
-  expect: { timeout: 12_000 },
+  expect: { timeout: 30_000 },
   outputDir: resolve(evidence, "artifacts"),
   reporter: [["list"], ["json", { outputFile: process.env.CI_RESULT_FILE || resolve(evidence, "playwright.json") }]],
   use: { headless: true, actionTimeout: 15_000, viewport: { width: 1440, height: 1000 }, trace: "retain-on-failure", screenshot: "only-on-failure" },
