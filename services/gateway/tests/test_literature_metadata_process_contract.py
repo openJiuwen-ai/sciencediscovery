@@ -436,3 +436,12 @@ class PreprintMetadataProcessTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(result["records"]), 2)
             self.assertTrue(all("abstract" not in r for r in result["records"]))
             self.assertTrue(all(params["resultType"] == ["lite"] and params["page"] == ["2"] for _, params, _ in calls))
+
+    async def test_all_failed_batch_search_returns_mcp_tool_error(self):
+        async with literature(
+            response_json({"error": "rate limited"}, 429),
+            response_json({"error": "rate limited"}, 429),
+        ) as (client, _, _):
+            error = await invoke(client, "europe-pmc_search", {"queries": ["brca1", "tp53"]}, error=True)
+            metadata = json.loads(error.split("SOURCE_HTTP_ERROR:", 1)[1])
+            self.assertEqual(metadata["statusCode"], 429)
