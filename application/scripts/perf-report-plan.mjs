@@ -83,13 +83,34 @@ const viewParseError = view.parseError ?? viewDoc?.parseError ?? null;
 // readSessionsView applies to that file; done here so the chat rows stay
 // attributable to their metric.
 const chatDoc = docOf("5-first-chat");
+// A D3 session's ordinal, for launch selection: the sessions of a D3 doc are
+// separate chat windows (perf-api-gate.mjs slices one per run-enqueue-enter)
+// and more than one can carry the `first` kind, so the kind alone cannot tell
+// them apart once flattened. Each row keeps its session's position in
+// `sessionIndex` unless the row already has one, which makes the windows
+// distinguishable to selectChatRows exactly as a desktop doc's launches are.
 const chatRowsOfDoc = (doc) => {
   if (!doc) return [];
   if (Array.isArray(doc.rows)) return doc.rows;
   return (Array.isArray(doc.sessions) ? doc.sessions : [])
-    .flatMap((s) => (s?.rows ?? []).map((r) => ({ sessionKind: r.sessionKind ?? s?.kind, ...r })));
+    .flatMap((s, i) => (s?.rows ?? []).map((r) => ({ sessionKind: r.sessionKind ?? s?.kind, ...(r.sessionIndex === undefined ? { sessionIndex: i } : {}), ...r })));
 };
-const chat = chatDoc ? { ...chatDoc, rows: chatRowsOfDoc(chatDoc) } : null;
+// The ledger (firstChat) sits on the doc for a desktop gate and on EACH
+// session for the D3 `sessions[]` shape (perf-api-gate.mjs writes one per chat
+// window). Reading only the top-level field lost it on Linux: no partition
+// note, a null residual, and — worst — no model names, so a mock-backed chat
+// lost its mock label. Among per-session ledgers the completed one wins
+// (the window that was measured); else the first present.
+const chatLedgerOf = (doc) => {
+  if (!doc) return null;
+  if (doc.firstChat && typeof doc.firstChat === "object") return doc.firstChat;
+  const ledgers = (Array.isArray(doc.sessions) ? doc.sessions : [])
+    .map((s) => s?.firstChat).filter((l) => l && typeof l === "object");
+  return ledgers.find((l) => l.complete === true) ?? ledgers[0] ?? null;
+};
+const chat = chatDoc
+  ? { ...chatDoc, rows: chatRowsOfDoc(chatDoc), ...(chatDoc.firstChat ? {} : { firstChat: chatLedgerOf(chatDoc) }) }
+  : null;
 
 // ②'s document is not part of the session view (the view reassembles ③④⑤
 // only), but it has the same two shapes: a flat `rows` list from the desktop
@@ -530,7 +551,11 @@ const obsRows = allRows.filter((r) => disp(r).cls === "obs").length;
 
 const machine = size?.machine || inst?.machine || cold?.machine || "unknown";
 const genAt = size?.generatedAt || inst?.generatedAt || cold?.generatedAt || "";
-const backend = size?.agentBackend || smoke?.agentBackend || "未知";
+// Which backend this artifact measured. The size doc and the smoke hand-off
+// carry it on a desktop run; on Linux only the api gate stamps it (it reads
+// /health's agentExecutor), on the ⑤ doc — the same field readSessionsView
+// exposes as viewDoc.agentBackend. Without that source a Linux report said 未知.
+const backend = size?.agentBackend || smoke?.agentBackend || chat?.agentBackend || viewDoc?.agentBackend || "未知";
 const fixture = smoke?.fixture || "—";
 const residual = acct && typeof acct.residualMs === "number" ? acct.residualMs : null;
 
@@ -617,16 +642,49 @@ function runRowsOf(runDir) {
     const doc = hit && hit.doc;
     if (!doc || doc.parseError) continue;
     if (!machineTag && typeof doc.machine === "string" && doc.machine) machineTag = doc.machine;
-    // A history run's ⑤ rows get the same launch selection as this run's
-    // (see chatRowsAnswered): every launch of the doc stacked together made
+    // ⑤'s rows get the same answered-launch selection as the chain's
+    // (selectChatRows): every launch of the doc stacked together made
     // `historyValues`'s find stop at round 0's `skipped` rows, so no earlier
-    // chat ever had a second point on its curve.
+    // chat ever had a second point on its curve. Only ⑤'s own components are
+    // narrowed — a row of another metric that shares the file (a legacy
+    // sessions.json, say) is kept as it is.
     const docRows = docRowsWithKind(doc);
-    rows.push(...(id === "5-first-chat" ? chatLaunchRows(docRows) : docRows));
+    rows.push(...(id === "5-first-chat" ? selectChatRows(docRows) : docRows));
   }
   return rows.length ? { rows, machine: machineTag } : null;
 }
-const rowSignature = (rows) => rows.map((r) => `${r.component}|${r.sessionIndex ?? ""}|${r.durationMs}`).sort().join(";");
+// The chain file writes ③④⑤'s rows together under ONE gate entry named
+// `sessions` (perf-two-strike.mjs SESSIONS_GATE), so the gate name alone
+// cannot single out ⑤'s rows. They are told from ③'s by their components —
+// the two sets do not overlap — and only ⑤'s part gets the launch selection.
+const CHAT_COMPONENTS = new Set([
+  ...G5_SMALL, "first-chat-e2e", "later-chat-e2e", "later-chat-app",
+]);
+// ⑤'s rows out of a mixed row list, narrowed to the launch that answered.
+// Used for a run directory (runRowsOf) AND for a chain entry, so both history
+// sources select the same rows for the same run — that equality is what lets
+// the "this run is already in the chain" check below hold.
+// Rows that carry a launch index (a chain entry written since
+// perf-two-strike started keeping it, or a directory's own doc) go through the
+// same selection as this run's (chatLaunchRows). An OLDER chain entry kept
+// only sessionKind, which round 0 and the answered launch share, so no
+// grouping can split them; there the measured row of a component wins over its
+// skipped null twin — a null says nothing about which run it came from, the
+// measured one does.
+function selectChatRows(all) {
+  const isChat = (r) => CHAT_COMPONENTS.has(r.component);
+  const chatRows = all.filter(isChat);
+  const other = all.filter((r) => !isChat(r));
+  if (!chatRows.length) return all;
+  if (chatRows.some((r) => r.sessionIndex !== undefined)) return [...other, ...chatLaunchRows(chatRows)];
+  const picked = [];
+  for (const comp of new Set(chatRows.map((r) => r.component))) {
+    const same = chatRows.filter((r) => r.component === comp);
+    const measured = same.find((r) => typeof r.durationMs === "number" && r.verdict !== "skipped");
+    picked.push(measured ?? same[same.length - 1]);
+  }
+  return [...other, ...picked];
+}
 const history = (() => {
   let runs = []; // { label, rows, machine } — oldest first
   let source = "none"; // "chain" (chain file) | "siblings" | "none"
@@ -637,7 +695,15 @@ const history = (() => {
       if (!e || typeof e !== "object") continue;
       const rows = [];
       for (const g of Array.isArray(e.gates) ? e.gates : []) {
-        for (const r of Array.isArray(g && g.rows) ? g.rows : []) if (r && r.component) rows.push(r);
+        const gateRows = (Array.isArray(g && g.rows) ? g.rows : []).filter((r) => r && r.component);
+        // ⑤'s rows get the same answered-launch selection as a sibling
+        // directory's (runRowsOf) and as this run's (chatRowsAnswered). The
+        // chain is the CI hand-off, so leaving it out dropped every earlier
+        // chat point from a CI-built report. An entry written before
+        // perf-two-strike kept `sessionIndex` has none; such rows are grouped
+        // by sessionKind, which cannot split round 0 from the answered launch,
+        // so the measured row is preferred over a skipped one instead.
+        rows.push(...(g?.gate === "sessions" ? selectChatRows(gateRows) : gateRows));
       }
       if (rows.length) runs.push({ label: e.generatedAt || "无时间戳", rows, machine: e.machine ?? null });
     }
@@ -655,13 +721,21 @@ const history = (() => {
     if (runs.length) source = "siblings";
   }
   // this run is always the last point — unless the chain's last entry already
-  // IS this run (the two-strike script appends it before upload): the same
-  // component+session+duration set means it is already drawn, so relabel
-  // instead of drawing it twice.
+  // IS this run (the two-strike script appends it before upload): relabel it
+  // instead of drawing it twice. "The same run" is decided by this run's own
+  // measured rows — every one of them found in the entry with the same
+  // component, session kind and duration. It is a containment test, not an
+  // equality of whole sets: the two sides are read from different scopes (a
+  // chain entry may hold ③④⑤ where the directory holds ⑤ alone, or the
+  // reverse), and comparing complete sets made them never match.
   const current = runRowsOf(dir);
   if (current) {
     const last = runs.length ? runs[runs.length - 1] : null;
-    if (last && rowSignature(last.rows) === rowSignature(current.rows)) {
+    const key = (r) => `${r.component}|${r.sessionKind ?? ""}|${r.durationMs}`;
+    const measuredKeys = new Set((last?.rows ?? []).filter((r) => typeof r.durationMs === "number").map(key));
+    const mine = current.rows.filter((r) => typeof r.durationMs === "number");
+    const sameRun = mine.length > 0 && mine.every((r) => measuredKeys.has(key(r)));
+    if (last && sameRun) {
       last.label = "本次";
       last.machine = last.machine || current.machine;
     } else {

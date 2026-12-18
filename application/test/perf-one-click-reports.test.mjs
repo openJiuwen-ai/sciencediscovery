@@ -597,3 +597,105 @@ test("plan renderer (i): with two same-machine runs every ③④ small curve hol
     rmSync(parent, { recursive: true, force: true });
   }
 });
+// --- the CI chain file (perf-history-<plat>.json) ---
+// perf-two-strike.mjs writes ③④⑤'s rows under ONE gate entry named
+// `sessions`. A desktop ⑤ doc stacks every launch, and round 0 (no chat, all
+// `skipped`) shares the `first` kind with the launch that answered, so a
+// chain entry could not tell them apart: ⑤ and ⑤b lost every earlier chain
+// point, and the current run — filtered on the directory side but not on the
+// chain side — was never recognised as already in the chain and drew twice.
+const chainRowNew = (r) => ({ component: r.component, sessionKind: r.sessionKind, sessionIndex: r.sessionIndex, durationMs: r.durationMs ?? null, verdict: r.verdict });
+// entries written before perf-two-strike kept the launch index
+const chainRowOld = (r) => ({ component: r.component, sessionKind: r.sessionKind, durationMs: r.durationMs ?? null, verdict: r.verdict });
+const stackedChatAndCold = (answeredMs) => [
+  firstRow("wizard-ui-ready", 0, 40000), // a ③ row rides in the same `sessions` gate
+  ...chatLaunch(0, "first", false),
+  ...chatLaunch(1, "first", true).map((r) => ({ ...r, durationMs: r.component === "first-chat-e2e" ? answeredMs : r.durationMs })),
+  ...chatLaunch(2, "warm", false),
+];
+const chainEntry = (at, answeredMs, shape) => ({
+  generatedAt: at,
+  gates: [{ gate: "sessions", machine: "test-machine", rows: stackedChatAndCold(answeredMs).map(shape === "new" ? chainRowNew : chainRowOld) }],
+});
+const polylinesOf = (html, title) => {
+  const a = html.indexOf(`<span class="r-card-title">${title}`);
+  const rest = html.slice(a + 10);
+  const b = rest.indexOf('<span class="r-card-title">');
+  return [...html.slice(a, b < 0 ? undefined : a + 10 + b).matchAll(/<polyline[^>]*points="([^"]*)"/g)]
+    .map((m) => m[1].trim().split(/\s+/).length);
+};
+
+for (const shape of ["new", "old"]) {
+  test(`plan renderer (j-${shape}): a chain entry keeps the earlier chat point (${shape} row shape)`, () => {
+    const tmp = tmpDir(`chain-${shape}`);
+    try {
+      write(tmp, "perf-history-win.json", { history: [chainEntry("2026-12-17T10:00:00.000Z", 4100, shape)] });
+      write(tmp, "perf-5-first-chat-win.json", winChatDoc(3272));
+      const html = render(tmp);
+      const p5 = polylinesOf(html, "⑤ 首对话");
+      const p5b = polylinesOf(html, "⑤b 后续对话");
+      assert.ok(p5.length >= 3, "⑤'s curves must be drawn");
+      assert.ok(p5.every((n) => n === 2), `every ⑤ curve must hold the chain's point and this run's, got ${JSON.stringify(p5)}`);
+      assert.ok(p5b.every((n) => n === 2), `every ⑤b curve must hold both points, got ${JSON.stringify(p5b)}`);
+      assert.match(html, /此前 1 次采集/, "the chain's earlier entry is one earlier run");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test(`plan renderer (k-${shape}): the current run already in the chain is drawn once, not twice (${shape} row shape)`, () => {
+    // two-strike appends this run to the chain before upload, so the last entry IS this run
+    const tmp = tmpDir(`chain-current-${shape}`);
+    try {
+      write(tmp, "perf-history-win.json", { history: [chainEntry("2026-12-17T10:00:00.000Z", 4100, shape), chainEntry("2026-12-18T10:00:00.000Z", 3272, shape)] });
+      write(tmp, "perf-5-first-chat-win.json", winChatDoc(3272));
+      const html = render(tmp);
+      assert.match(html, /此前 1 次采集/, "only the genuinely earlier run counts as history");
+      assert.doesNotMatch(html, /此前 2 次采集/, "the current run must not be counted a second time");
+      const p5 = polylinesOf(html, "⑤ 首对话");
+      assert.ok(p5.length >= 3 && p5.every((n) => n === 2), `⑤'s curves hold exactly two points, got ${JSON.stringify(p5)}`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+}
+
+test("plan renderer: perf-two-strike keeps the launch index in the rows it appends to the chain", () => {
+  // the writer half of the fix: without sessionIndex a chain entry can never split round 0 from the answered launch
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "perf-two-strike.mjs"), "utf8");
+  assert.match(src, /\.\.\.\(r\.sessionIndex === undefined \? \{\} : \{ sessionIndex: r\.sessionIndex \}\),/,
+    "perf-two-strike must carry sessionIndex on the chain rows it writes");
+});
+
+// --- Linux D3 ⑤ doc: the ledger rides on each session, and only the ⑤ doc knows the backend ---
+test("plan renderer (l): a Linux D3 ⑤ doc renders its ledger, its mock label and its backend", () => {
+  // perf-api-gate.mjs writes one `firstChat` per chat window and `agentBackend`
+  // on the doc. Reading only a top-level firstChat dropped all of it: no
+  // residual, no model names — so a mock-backed chat lost its mock label —
+  // and the backend read 未知.
+  const tmp = tmpDir("d3-ledger");
+  const ledger = (complete, names) => ({
+    windowMs: 3272, parts: [{ key: "run-enqueue", ms: 18 }], nested: [], sumMs: complete ? 3272 : null,
+    residualMs: complete ? 0 : null, complete, missing: complete ? [] : ["run-enqueue-enter not in log"],
+    modelMs: 2700, appMs: 572, modelCalls: complete ? 1 : 0, modelNames: names, answered: complete,
+  });
+  try {
+    write(tmp, "perf-5-first-chat-linux.json", {
+      ...docBase, agentBackend: "hyperbot",
+      sessions: [
+        { kind: "first", rows: [{ component: "first-chat-e2e", verdict: "skipped", durationMs: null, budget: 180000, sessionKind: "first" }], firstChat: ledger(false, []) },
+        { kind: "first", rows: [{ component: "first-chat-e2e", verdict: "ok", durationMs: 3272, budget: 180000, sessionKind: "first" }], firstChat: ledger(true, ["mock-model"]) },
+      ],
+    });
+    const html = render(tmp);
+    assert.match(html, /大指标 · first-chat-e2e 3\.27 s/, "⑤ is the measured window's value, not the closed-without-answer one");
+    assert.match(html, /residual 0 ms/, "the residual comes from the per-session ledger");
+    assert.match(html, /mock 模型/, "the model-kind label is decided from the per-session ledger's model names");
+    assert.match(html, /mock 几乎不花时间|不能和真实模型的手测整段直接比/, "a mock-backed chat keeps its warning");
+    assert.match(html, /后端 <b>hyperbot<\/b>/, "the backend is read from the ⑤ doc");
+    assert.match(html, /backend hyperbot \(version\.json agentBackend\)/, "the report sub-line names the same backend");
+    assert.doesNotMatch(html, /本次无完整分区明细/, "a doc with a complete ledger does not fall back to the no-detail note");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
