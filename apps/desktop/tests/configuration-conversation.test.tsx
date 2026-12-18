@@ -1476,6 +1476,107 @@ test("a Session with more than ten enabled connectors still confirms its additio
   } finally { setLanguage(previous); }
 });
 
+const runBoundConnectorChoices = [
+  { id: "save", kind: "persisted_apply" as const, label: "Enable for this session", description: "Save the session configuration and continue the original task.", available: true },
+  { id: "run-only", kind: "run_overlay" as const, label: "Use for this task only", description: "Add this ready connector only to this run. The session, queued runs and later tasks stay unchanged.", available: true },
+  { id: "use-web", kind: "alternative" as const, alternativeId: "web-search", label: "Use existing Web search", description: "Keep this connector disabled and continue the original research using the already available Web search.", available: true },
+  { id: "dismiss", kind: "dismiss" as const, label: "Not now", description: "Do not change settings. Return this decision to the original task without selecting another source.", available: true },
+];
+function runBoundConnectorAddition(overrides: Partial<ConfigurationRequestView> = {}): ConfigurationRequestView {
+  return request({ capabilityId: "connector.enable", protocolVersion: 3, selectedOptionId: "save", options: runBoundConnectorChoices,
+    fields: [{ id: "connectorId", kind: "enum", label: "Connector", required: true, value: "custom-beb66ee26575", choices: [{ id: "custom-beb66ee26575", label: "Owned MCP" }] }],
+    changes: [{ field: "enabledConnectorIds", before: "web", after: "web, custom-beb66ee26575" }],
+    impact: { resourceLocation: "Session settings", effectiveScope: "This session only", message: "Other sessions stay unchanged. Tool calls retain their own approval policy." },
+    activation: { mode: "same_run", state: "not_requested" }, ...overrides });
+}
+test("run-bound connector addition renders Confirm/Cancel without unsupported choices in both languages", async () => {
+  const { desktopConfigurationPresentation } = await import("../src/app/configuration-presentation.js");
+  const view = runBoundConnectorAddition();
+  assert.deepEqual(desktopConfigurationPresentation(view), { connectorAddition: true, targetLabel: "Owned MCP (custom-beb66ee26575)" });
+  const previous = getLanguage();
+  try {
+    for (const language of ["en", "zh-CN"]) {
+      setLanguage(language);
+      const html = render({ request: view });
+      assert.match(html, language === "en" ? /Enable a connector/ : /启用连接器/);
+      assert.match(html, language === "en" ? />Confirm<\/button>/ : />确认<\/button>/);
+      assert.match(html, language === "en" ? />Cancel<\/button>/ : />取消<\/button>/);
+      assert.doesNotMatch(html, /<button[^>]*disabled=""[^>]*>(Confirm|确认)/);
+      assert.doesNotMatch(html, /Not supported here yet|暂不支持/);
+      assert.doesNotMatch(html, /Use for this task only|Use existing Web search|>run-only<|>use-web<|configuration-choice-options/);
+    }
+  } finally { setLanguage(previous); }
+});
+test("run-bound connector Confirm applies the selected save choice and Cancel dismisses the card", async () => {
+  const { ConfigurationRequestCard } = await import("@sciencediscovery/configuration-ui");
+  const { desktopConfigurationPresentation } = await import("../src/app/configuration-presentation.js");
+  const { ApiRequestError } = await import("../src/api/client.js");
+  const view = runBoundConnectorAddition();
+  const compact = desktopConfigurationPresentation(view);
+  for (const locale of ["en", "zh-CN"]) {
+    const previews: unknown[] = [], decisions: unknown[] = [];
+    let renderer: ReactTestRenderer | undefined;
+    const confirmLabel = locale === "en" ? "Confirm" : "确认";
+    const cancelLabel = locale === "en" ? "Cancel" : "取消";
+    const actions = {
+      preview: async (input: { selectedOptionId?: string }) => {
+        previews.push(input);
+        return { ...view, revision: view.revision + 1, previewDigest: "dismiss-preview", selectedOptionId: input.selectedOptionId };
+      },
+      decide: async (input: unknown) => { decisions.push(input); return { ...view, state: "applied" as const }; },
+    };
+    const draw = <ConfigurationRequestCard request={view} compact={compact} locale={locale} ApiRequestError={ApiRequestError}
+      ProcessRecord={({ children }) => <div>{children}</div>} onUpdate={() => {}} actions={actions as never} />;
+    try {
+      await act(async () => { renderer = create(draw); });
+      assert.equal(renderer!.root.findAllByType("fieldset").length, 0);
+      assert.doesNotMatch(JSON.stringify(renderer!.toJSON()), /Use for this task only|Use existing Web search|Not supported here yet|暂不支持/);
+      const confirm = renderer!.root.findAllByType("button").find(button => button.children.includes(confirmLabel))!;
+      const cancel = renderer!.root.findAllByType("button").find(button => button.children.includes(cancelLabel))!;
+      assert.equal(confirm.props.disabled, false);
+      assert.equal(cancel.props.disabled, false);
+      await act(async () => { await confirm.props.onClick(); });
+      assert.deepEqual(decisions, [{ revision: view.revision, previewDigest: view.previewDigest, decision: "apply", selectedOptionId: "save" }]);
+      assert.deepEqual(previews, []);
+      decisions.length = 0;
+      await act(async () => { await cancel.props.onClick(); });
+      assert.deepEqual(previews, [{ expectedRevision: view.revision, values: { connectorId: "custom-beb66ee26575" }, selectedOptionId: "dismiss" }]);
+      assert.deepEqual(decisions, [{ revision: view.revision + 1, previewDigest: "dismiss-preview", decision: "dismiss", selectedOptionId: "dismiss" }]);
+    } finally { if (renderer) await act(async () => renderer!.unmount()); }
+  }
+});
+test("non-persisted connector projections remain unsupported and expose only Close in both languages", () => {
+  const previous = getLanguage();
+  const unsupportedViews = [
+    runBoundConnectorAddition({ selectedOptionId: "run-only", changes: [{ field: "run.enabledConnectorIds", before: "web", after: "web, custom-beb66ee26575" }] }),
+    runBoundConnectorAddition({ selectedOptionId: "use-web", fields: [], changes: [] }),
+  ];
+  try {
+    for (const language of ["en", "zh-CN"]) for (const view of unsupportedViews) {
+      setLanguage(language);
+      const html = render({ request: view });
+      assert.match(html, language === "en" ? /Not supported here yet\. Use the original interface\./ : /暂不支持，请用原版界面。/);
+      assert.match(html, language === "en" ? />Close<\/button>/ : />关闭<\/button>/);
+      assert.doesNotMatch(html, /<button[^>]*>(Confirm|确认|Cancel|取消)<\/button>/);
+      assert.doesNotMatch(html, /Use for this task only|Use existing Web search|>run-only<|>use-web<|configuration-choice-options/);
+    }
+  } finally { setLanguage(previous); }
+});
+test("full connector card still presents every server-supplied protocol-3 choice", async () => {
+  const { ConfigurationRequestCard } = await import("@sciencediscovery/configuration-ui");
+  const { ApiRequestError } = await import("../src/api/client.js");
+  const view = runBoundConnectorAddition();
+  const html = renderToStaticMarkup(<ConfigurationRequestCard request={view} locale="en" ApiRequestError={ApiRequestError}
+    ProcessRecord={({ children }) => <div>{children}</div>} actions={{} as never} onUpdate={() => {}} />);
+  assert.match(html, /configuration-choice-options/);
+  assert.match(html, /value="save"/);
+  assert.match(html, /value="run-only"/);
+  assert.match(html, /value="use-web"/);
+  assert.match(html, /Use only for this task/);
+  assert.match(html, /Use an available alternative · Use existing Web search/);
+  assert.match(html, /type="radio"/);
+});
+
 // The API test produces and verifies these complete views through real
 // previewReversal/preview/apply. No fake V3 options or restoration values.
 const connectorReversals = JSON.parse(readFileSync(new URL("../../../test/fixtures/configuration-connector-reversal.json", import.meta.url), "utf8")) as Array<{ kind: string; view: ConfigurationRequestView }>;

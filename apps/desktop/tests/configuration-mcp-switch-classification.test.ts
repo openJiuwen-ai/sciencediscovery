@@ -7,9 +7,14 @@ import type { ConfigurationRequestView } from "@sciencediscovery/schema";
 import { desktopConfigurationPresentation } from "../src/app/configuration-presentation.js";
 
 const serverId = "custom-000000000abc";
+const persistedChoices = [
+  { id: "persist", kind: "persisted_apply" as const, label: "Apply configuration", description: "Save the reviewed configuration using its declared scope and activation mode.", available: true },
+  { id: "dismiss", kind: "dismiss" as const, label: "Not now", description: "Do not change this configuration.", available: true },
+];
 function availability(enabled = true): ConfigurationRequestView {
   return {
-    id: "cfg", sessionId: "session", projectId: "project", protocolVersion: 3, revision: 1, stateVersion: 1, schemaVersion: 1, adapterVersion: 1,
+    id: "cfg", sessionId: "session", projectId: "project", protocolVersion: 3, options: persistedChoices, selectedOptionId: "persist",
+    revision: 1, stateVersion: 1, schemaVersion: 1, adapterVersion: 1,
     capabilityId: "mcp.availability" as never, state: "awaiting_confirmation", reason: { code: "CONFIGURATION_REQUIRED", message: "Review" },
     scope: { kind: "global" }, fields: [
       { id: "serverId", label: "Existing custom MCP server", kind: "enum", required: true, value: serverId, choices: [{ id: serverId, label: `Owned MCP · http · ${serverId}` }] },
@@ -115,6 +120,41 @@ test("Session connector addition requires exact current-session target binding",
     { fields: [...view.fields, { id: "restoreInheritance", kind: "boolean", label: "Restore", value: true }] },
     { state: "collecting_input" }, { previewDigest: undefined },
   ]) assert.deepEqual(desktopConfigurationPresentation({ ...view, ...patch } as ConfigurationRequestView), unsupported);
+});
+const runBoundChoices = [
+  { id: "save", kind: "persisted_apply" as const, label: "Enable for this session", description: "Save the session configuration and continue the original task.", available: true },
+  { id: "run-only", kind: "run_overlay" as const, label: "Use for this task only", description: "Add this ready connector only to this run. The session, queued runs and later tasks stay unchanged.", available: true },
+  { id: "use-web", kind: "alternative" as const, alternativeId: "web-search", label: "Use existing Web search", description: "Keep this connector disabled and continue the original research using the already available Web search.", available: true },
+  { id: "dismiss", kind: "dismiss" as const, label: "Not now", description: "Do not change settings. Return this decision to the original task without selecting another source.", available: true },
+];
+function runBoundConnector(before: string[] = ["web"]): ConfigurationRequestView {
+  return { ...connector(before), protocolVersion: 3, options: runBoundChoices, selectedOptionId: "save" };
+}
+test("run-bound connector addition accepts the selected persisted choice beside task-only and Web alternatives", () => {
+  assert.deepEqual(desktopConfigurationPresentation(runBoundConnector()), { connectorAddition: true, targetLabel: serverId });
+  assert.deepEqual(desktopConfigurationPresentation({ ...runBoundConnector(), state: "collecting_input", previewDigest: undefined, allowedActions: ["preview", "dismiss"] }), unsupported);
+});
+test("run-bound connector addition still rejects non-persisted or unavailable selections and malformed choices", () => {
+  const view = runBoundConnector();
+  const options = view.options!;
+  for (const patch of [
+    { selectedOptionId: "run-only" },
+    { selectedOptionId: "use-web" },
+    { selectedOptionId: "missing" },
+    { selectedOptionId: undefined },
+    { options: options.map(option => option.id === "save" ? { ...option, available: false } : option) },
+    { options: options.map(option => option.id === "dismiss" ? { ...option, available: false } : option) },
+    { options: options.filter(option => option.kind !== "dismiss") },
+    { options: options.map(option => option.id === "run-only" ? { ...option, kind: "future" as never } : option) },
+    { options: options.map(option => option.id === "use-web" ? { ...option, available: "yes" as never } : option) },
+    { options: options.map(option => option.id === "save" ? { ...option, kind: "run_overlay" as const } : option) },
+    { options: [...options, { ...options[2]!, id: "save" }] },
+    { options: [] },
+    { options: undefined },
+    // The server's selected-alternative projections no longer prove an addition.
+    { selectedOptionId: "run-only", fields: view.fields, changes: [{ field: "run.enabledConnectorIds", before: "web", after: "web, custom-000000000abc" }] },
+    { selectedOptionId: "use-web", fields: [], changes: [] },
+  ]) assert.deepEqual(desktopConfigurationPresentation({ ...view, ...patch } as ConfigurationRequestView), unsupported, JSON.stringify(patch));
 });
 test("bound labels deduplicate only an exact trailing ID, not a name containing it", () => {
   const view = availability();
