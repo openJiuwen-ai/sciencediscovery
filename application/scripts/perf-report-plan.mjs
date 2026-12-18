@@ -99,14 +99,25 @@ const chatRowsOfDoc = (doc) => {
 // session for the D3 `sessions[]` shape (perf-api-gate.mjs writes one per chat
 // window). Reading only the top-level field lost it on Linux: no partition
 // note, a null residual, and — worst — no model names, so a mock-backed chat
-// lost its mock label. Among per-session ledgers the completed one wins
-// (the window that was measured); else the first present.
+// lost its mock label.
+//
+// WHICH session's ledger: the ANSWERED one. `complete` only says the window's
+// partition closed (its marks are all present); it says nothing about whether
+// the run produced an answer — `answered` does, and a cancelled run can close
+// its partition with `complete: true, answered: false` and no model calls. A
+// doc can hold such a window before the one that answered, and picking the
+// first complete ledger took the cancelled window's: its residual, and no
+// model names, so the mock label vanished. Order of preference: complete and
+// answered, then answered, then complete, then the first present.
 const chatLedgerOf = (doc) => {
   if (!doc) return null;
   if (doc.firstChat && typeof doc.firstChat === "object") return doc.firstChat;
   const ledgers = (Array.isArray(doc.sessions) ? doc.sessions : [])
     .map((s) => s?.firstChat).filter((l) => l && typeof l === "object");
-  return ledgers.find((l) => l.complete === true) ?? ledgers[0] ?? null;
+  return ledgers.find((l) => l.complete === true && l.answered === true)
+    ?? ledgers.find((l) => l.answered === true)
+    ?? ledgers.find((l) => l.complete === true)
+    ?? ledgers[0] ?? null;
 };
 const chat = chatDoc
   ? { ...chatDoc, rows: chatRowsOfDoc(chatDoc), ...(chatDoc.firstChat ? {} : { firstChat: chatLedgerOf(chatDoc) }) }

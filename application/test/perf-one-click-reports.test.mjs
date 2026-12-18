@@ -699,3 +699,36 @@ test("plan renderer (l): a Linux D3 ⑤ doc renders its ledger, its mock label a
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+test("plan renderer (m): a completed but unanswered window before the answered one does not supply the ledger", () => {
+  // Review round 4. `complete` only says a window's partition closed; a
+  // cancelled run closes it too (complete: true, answered: false, no model
+  // calls). Selecting the first COMPLETE per-session ledger took that
+  // window's: its residual, and no model names — the mock label vanished.
+  const tmp = tmpDir("d3-cancelled-first");
+  const cancelled = {
+    windowMs: 9000, parts: [{ key: "run-enqueue", ms: 20 }], nested: [], sumMs: 9000, residualMs: 4000,
+    complete: true, missing: [], modelMs: null, appMs: null, modelCalls: 0, modelNames: [], answered: false,
+  };
+  const answered = {
+    windowMs: 3272, parts: [{ key: "run-enqueue", ms: 18 }], nested: [], sumMs: 3272, residualMs: 0,
+    complete: true, missing: [], modelMs: 2700, appMs: 572, modelCalls: 1, modelNames: ["mock-model"], answered: true,
+  };
+  try {
+    write(tmp, "perf-5-first-chat-linux.json", {
+      ...docBase, agentBackend: "hyperbot",
+      sessions: [
+        { kind: "first", outcome: "ended-without-answer", rows: [{ component: "first-chat-e2e", verdict: "skipped", durationMs: null, budget: 180000, sessionKind: "first" }], firstChat: cancelled },
+        { kind: "first", rows: [{ component: "first-chat-e2e", verdict: "ok", durationMs: 3272, budget: 180000, sessionKind: "first" }], firstChat: answered },
+      ],
+    });
+    const html = render(tmp);
+    assert.match(html, /大指标 · first-chat-e2e 3\.27 s/, "⑤ is the answered window's value");
+    assert.match(html, /residual 0 ms/, "the residual comes from the answered window's ledger");
+    assert.doesNotMatch(html, /residual 4,?000 ms/, "the cancelled window's residual must not be shown");
+    assert.match(html, /mock 模型/, "the mock label comes from the answered window's model names");
+    assert.match(html, /mock 几乎不花时间|不能和真实模型的手测整段直接比/, "the mock warning is kept");
+    assert.doesNotMatch(html, /模型未知/, "a mock-backed answered window is never reported as an unknown model");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
