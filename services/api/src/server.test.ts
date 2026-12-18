@@ -6112,8 +6112,10 @@ test("strokes drawn on the sketchpad are read by a vision model through the ink 
   assert.deepEqual(seen[0]?.body.messages?.[0]?.content?.map((part) => part.type), ["text", "image_url"]);
 
   // The spend is the session's, under its own kind.
-  const ledger = JSON.parse(await readFile(resolve(tempRoot, "model-usage", `${session.body.id}.json`), "utf8")) as Array<{ invocationKind: string; totalTokens: number | null }>;
+  const ledger = JSON.parse(await readFile(resolve(tempRoot, "model-usage", `${session.body.id}.json`), "utf8")) as Array<{ invocationKind: string; runId?: string; totalTokens: number | null }>;
   assert.deepEqual(ledger.map((row) => [row.invocationKind, row.totalTokens]), [["ink-reading", 99]]);
+  // A reading is not a run: with a `runId` the usage page would list each one as a run of its own.
+  assert.equal(ledger.some((row) => "runId" in row), false);
 
   const outside = await read({ modelId: visionModel.id, source: { kind: "workspace-file", path: "../catalog.sqlite.png" } });
   assert.equal(outside.response.status, 400);
