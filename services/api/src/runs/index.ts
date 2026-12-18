@@ -2102,6 +2102,7 @@ async function executeAgentRun(
       });
     },
     enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
+    disabledMcpSources: mcpCatalog.disabledSources(settingsSnapshot.enabledConnectorIds),
     analysisPreflightEnabled: Boolean(workflowContract?.analysisPreflight || workflowProfiles.some(workflow => workflow.profiles.some(profile => profile.contract.analysisPreflight))),
     workflowProfiles: workflowProfiles.map(workflow => ({ skillId: workflow.skillId, profiles: workflow.profiles.map(({ id, description }) => ({ id, description })) })),
     // A disclosure an earlier run of this Session already paid for stays paid.

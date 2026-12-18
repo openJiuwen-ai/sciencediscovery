@@ -40,6 +40,7 @@ import {
 } from "@sciencediscovery/model";
 import { missingRequiredArguments, retiredToolGuidance } from "@sciencediscovery/tools";
 import { blockedWebContentReason } from "@sciencediscovery/data-source";
+import type { DisabledMcpSource } from "@sciencediscovery/schema";
 
 /**
  * The model, as JiuwenSwarm sees it: an OpenAI chat-completions endpoint on loopback.
@@ -189,22 +190,64 @@ async function attachRegisteredVisionImages(history: HistoryMessage[]): Promise<
   return attached;
 }
 
-export function toModelRequest(body: ChatRequest, restore: ModelGateway["restore"] = (message) => message, allowImages = false): { history: HistoryMessage[]; systemPrompt: string; tools: WireToolSpec[] } {
+/** Optional model-wire rewrite of a tool result paired to its assistant call. */
+export type ModelWireToolResultFeedback = (input: {
+  toolCallId: string;
+  toolName: string;
+  content: string;
+}) => string | undefined;
+
+/** Rewrite the raw Swarm/Hyperbot rejection for a tool of a switched-off selected
+ *  custom MCP server into actionable structured feedback on the model wire. */
+export function disabledMcpToolResultFeedback(sources: readonly DisabledMcpSource[]): ModelWireToolResultFeedback {
+  const prefixes = sources
+    .filter(({ sourceId }) => sourceId.length > 0)
+    .map((source) => ({
+      ...source,
+      prefix: `mcp__${source.sourceId.replace(/[^A-Za-z0-9_-]/g, "_")}__`,
+    }))
+    .sort((left, right) => right.prefix.length - left.prefix.length);
+  return ({ toolName, content }) => {
+    if (!prefixes.length || content.trim() !== `Ability not found in resource_mgr: ${toolName}`) return undefined;
+    const matched = prefixes.find(({ prefix }) => toolName.startsWith(prefix) && toolName.length > prefix.length);
+    if (!matched) return undefined;
+    return JSON.stringify({ ok: false, error: {
+      code: "MCP_SERVER_DISABLED",
+      tool: toolName,
+      server: matched.name,
+      sourceId: matched.sourceId,
+      retryable: false,
+      dispatched: false,
+      message: `MCP server "${matched.name}" is switched off in Settings › MCP, so ${toolName} did not run.`,
+      guidance: "Turn that server's switch on in Settings › MCP (or choose an available tool), then retry. Do not claim this tool returned results.",
+    } });
+  };
+}
+
+export function toModelRequest(body: ChatRequest, restore: ModelGateway["restore"] = (message) => message, allowImages = false, toolResultFeedback?: ModelWireToolResultFeedback): { history: HistoryMessage[]; systemPrompt: string; tools: WireToolSpec[] } {
   const messages = body.messages ?? [];
-  const nativeFetchCalls = new Set<string>();
+  const nativeCalls = new Map<string, string>();
   const feedback = (message: Record<string, unknown>) => {
     if (message.role === "assistant" && Array.isArray(message.tool_calls)) {
       for (const call of message.tool_calls) {
-        if (typeof call?.id === "string" && call.function?.name === "fetch_webpage") nativeFetchCalls.add(call.id);
+        const id = typeof call?.id === "string" ? call.id : undefined;
+        const name = typeof call?.function?.name === "string" ? call.function.name : undefined;
+        if (id && name) nativeCalls.set(id, name);
       }
     }
-    if (message.role !== "tool" || typeof message.tool_call_id !== "string" || !nativeFetchCalls.has(message.tool_call_id)
-      || blockedWebContentReason(textOf(message.content)) !== "access_challenge") return message;
-    return { ...message, content: JSON.stringify({ ok: false, error: {
-      code: "WEB_FETCH_ACCESS_CHALLENGE", retryable: false,
-      message: "The source returned an access-verification page, not article content. HTTP 200 does not indicate a successful content fetch.",
-      guidance: "Do not cite this response as evidence or retry the same URL unchanged. Use another accessible source or report the source gap. Other URLs remain available.",
-    } }) };
+    if (message.role !== "tool" || typeof message.tool_call_id !== "string") return message;
+    const callName = nativeCalls.get(message.tool_call_id);
+    const content = textOf(message.content);
+    if (callName === "fetch_webpage" && blockedWebContentReason(content) === "access_challenge") {
+      return { ...message, content: JSON.stringify({ ok: false, error: {
+        code: "WEB_FETCH_ACCESS_CHALLENGE", retryable: false,
+        message: "The source returned an access-verification page, not article content. HTTP 200 does not indicate a successful content fetch.",
+        guidance: "Do not cite this response as evidence or retry the same URL unchanged. Use another accessible source or report the source gap. Other URLs remain available.",
+      } }) };
+    }
+    if (!callName || !toolResultFeedback) return message;
+    const rewritten = toolResultFeedback({ toolCallId: message.tool_call_id, toolName: callName, content });
+    return rewritten === undefined ? message : { ...message, content: rewritten };
   };
   const systemPrompt = messages.filter((message) => message.role === "system").map((message) => textOf(message.content)).join("\n\n");
   const history = messages.filter((message) => message.role !== "system").map(feedback).map((message) => restore({
@@ -391,6 +434,11 @@ export interface ModelGatewayLifecycle {
    * card for a call that was never executable.
    */
   requiredArguments?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * Optional model-wire rewrite of a tool result paired to an assistant call by
+   * id. Only the model-facing copy changes; saved conversation/history stays raw.
+   */
+  toolResultFeedback?: ModelWireToolResultFeedback;
 }
 
 // The pinned Swarm forked compressor retains tool schemas for prefix caching.
@@ -524,7 +572,7 @@ export function prepareModelGateway(
         ...(currentToken ? { apiToken: currentToken } : {}),
         ...(thinkingMode ? { thinkingMode } : {}),
       };
-      translated = toModelRequest(body, restore, allowImages);
+      translated = toModelRequest(body, restore, allowImages, lifecycle?.toolResultFeedback);
     } catch (error) {
       fail(400, error instanceof Error ? error.message : "Invalid gateway request",
         error instanceof GatewayRejection ? error.code : undefined);

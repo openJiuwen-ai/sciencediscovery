@@ -209,3 +209,22 @@ test("Wiki readiness distinguishes missing configuration, failed upstream, authe
     else process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = previousToken;
   }
 });
+
+test("disabled source lookup comes from the app layer and does not infer disabled from unavailable status", async () => {
+  const registry = createMcpSourceRegistry().register(adapter(manifest()));
+  const remoteCatalog: McpCatalog = {
+    loadedAt: "2026-01-01T00:00:00Z",
+    revision: "rev",
+    servers: [{ enabled: true, id: "demo-server", error: "connection refused", tools: [], transport: "stdio" }],
+  };
+  const gateway = { async catalog() { return remoteCatalog; } } as McpTransportClient;
+  let configuredDisabled: Array<{ sourceId: string; name: string }> = [];
+  const catalog = new McpSourceCatalog(registry, gateway, undefined, undefined, undefined, undefined, undefined,
+    () => configuredDisabled);
+  await catalog.refresh();
+  assert.equal(catalog.getStatus("demo").status, "unavailable");
+  assert.deepEqual(catalog.disabledSources(["demo"]), [], "an unavailable non-disabled source is not disabled");
+
+  configuredDisabled = [{ sourceId: "demo", name: "Demo" }, { sourceId: "other", name: "Unselected" }];
+  assert.deepEqual(catalog.disabledSources(["demo"]), [{ sourceId: "demo", name: "Demo" }]);
+});

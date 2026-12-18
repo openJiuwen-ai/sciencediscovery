@@ -1602,6 +1602,102 @@ test("Hyperbot uses the installed catalog window when AgentConfig omits contextW
   }
 });
 
+test("Hyperbot gateway rewrites a switched-off selected MCP tool rejection on the model wire", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-disabled-mcp-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const gatewayToken = randomUUID();
+  const sourceId = "custom-0123456789ab";
+  const serverName = "Local echo";
+  const toolName = `mcp__${sourceId}__echo`;
+  let base: URL;
+  let externalId = "";
+  let state = "queued";
+  const execution = () => ({
+    externalId,
+    run: { id: "host-run", state, output: state === "succeeded" ? "Done." : null },
+  });
+  const rawHistory = [
+    { role: "user", content: "Use echo." },
+    { role: "assistant", content: "", tool_calls: [{ id: "echo-call", type: "function", function: { name: toolName, arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "echo-call", content: `Ability not found in resource_mgr: ${toolName}` },
+  ];
+  const originalHistory = structuredClone(rawHistory);
+  let providerMessages: Array<Record<string, unknown>> = [];
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/chat/completions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { messages: Array<Record<string, unknown>> };
+        providerMessages = body.messages;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Done." } }] })}\n\n`);
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        ({ externalId } = JSON.parse(Buffer.concat(chunks).toString()) as { externalId: string });
+        const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+          method: "POST",
+          headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+          body: JSON.stringify({ model: "fixture", messages: rawHistory, stream: true }),
+          signal: AbortSignal.timeout(6000),
+        });
+        assert.equal(result.status, 200);
+        await result.text();
+        state = "succeeded";
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(`id: 1\ndata: ${JSON.stringify({
+          id: 1, runId: "host-run", attempt: 0, type: "run.state_changed", state,
+        })}\n\n`);
+      } else {
+        response.end(JSON.stringify(execution()));
+      }
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  try {
+    const unused = async () => { throw new Error("local tools were invoked"); };
+    const handle = createHyperbotAgentFactory({
+      url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken,
+    })({
+      config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir },
+      enabledConnectorIds: [sourceId],
+      disabledMcpSources: [{ sourceId, name: serverName }],
+      sessionId: "disabled-mcp", workspaceRoot, runTimeoutMs: 8000,
+      versioning: { agentId: "main", trajectoryId: "disabled-mcp", requestExecutionId: "disabled-mcp" },
+      executePython: unused, executeShell: unused,
+    });
+    await handle.execute("Use echo.");
+    const toolMessage = providerMessages.find((message) => message.role === "tool");
+    assert.ok(toolMessage);
+    const error = JSON.parse(String(toolMessage.content)).error;
+    assert.equal(error.code, "MCP_SERVER_DISABLED");
+    assert.equal(error.server, serverName);
+    assert.equal(error.sourceId, sourceId);
+    assert.equal(error.tool, toolName);
+    assert.equal(error.retryable, false);
+    assert.equal(error.dispatched, false);
+    assert.match(error.message, /switched off in Settings › MCP/);
+    assert.match(error.guidance, /Do not claim this tool returned results/);
+    assert.deepEqual(rawHistory, originalHistory, "raw supplied history is not mutated");
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("Hyperbot is opt-in and protects the application token from cleartext non-loopback endpoints", () => {
   assert.equal(configuredAgentExecutor({}).name, "native");
   assert.equal(configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://127.0.0.1" }).name, "jiuwenswarm");
