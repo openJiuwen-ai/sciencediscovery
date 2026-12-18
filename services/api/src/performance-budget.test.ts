@@ -39,15 +39,16 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
-import { createApiServer, type ServerConfig } from "./server.js";
+import { closeApiServer, createApiServer, type ServerConfig } from "./server.js";
 import { SessionStore } from "./store.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 
 /** Switching to a Session: the detail, its runs and its files, in parallel. */
 const SWITCH_BUDGET_MS = 1_000;
@@ -163,12 +164,8 @@ async function seedFixture(
   const api = createApiServer(testConfig(root, runnerUrl), { mcpTransport: offlineMcpTransport });
   await new Promise<void>((ready) => api.listen(0, "127.0.0.1", ready));
   context.after(async () => {
-    await new Promise<void>((done) => { api.close(() => done()); api.closeAllConnections(); });
-    // A deletion answers before the reclamation it queued has finished, and the
-    // reclamation writes into the data directory. Let it settle, then remove
-    // with retries: the directory is still being emptied underneath the rm.
-    await new Promise((done) => setTimeout(done, 500));
-    await rm(root, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 });
+    await closeApiServer(api);
+    await cleanupTempDir(root, { label: "performance-budget dataDir" });
   });
   const origin = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
   await warmUp(origin, warm.id);

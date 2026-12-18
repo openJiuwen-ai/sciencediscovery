@@ -15,9 +15,10 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -30,7 +31,8 @@ import type {
 } from "@sciencediscovery/schema";
 
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
-import { createApiServer, type ServerConfig } from "./server.js";
+import { closeApiServer, createApiServer, type ServerConfig } from "./server.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 
 const authorization = { authorization: "Bearer test-token" };
 
@@ -128,8 +130,7 @@ async function assertResponseStatus(response: Response, status: number): Promise
 }
 
 test("USG-013 session and global usage APIs expose breakdown fields", async (context) => {
-  const dataDir = resolve(process.cwd(), ".tmp", `usage-api-${Date.now()}-${process.pid}`);
-  await mkdir(dataDir, { recursive: true });
+  const dataDir = await mkdtemp(resolve(tmpdir(), "usage-api-"));
   const now = "2026-01-01T00:00:00.000Z";
   const project = { createdAt: now, id: "project-usage", name: "Usage Project", updatedAt: now };
   const session = {
@@ -148,10 +149,10 @@ test("USG-013 session and global usage APIs expose breakdown fields", async (con
   const deps = await startStubDeps(context);
   const api = createApiServer(testConfig(dataDir, deps.runnerOrigin), { mcpTransport: offlineMcpTransport });
   await new Promise<void>((resolveListen) => api.listen(0, "127.0.0.1", resolveListen));
-  context.after(() => new Promise<void>((done) => {
-    api.close(() => done());
-    api.closeAllConnections();
-  }));
+  context.after(async () => {
+    await closeApiServer(api);
+    await cleanupTempDir(dataDir, { label: "model-usage-api dataDir" });
+  });
   const origin = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
 
   await mkdir(resolve(dataDir, "model-usage"), { recursive: true });

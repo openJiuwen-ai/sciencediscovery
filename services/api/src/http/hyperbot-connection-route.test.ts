@@ -12,15 +12,16 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
-import { mkdir, rm, stat } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
-import { createApiServer } from "./index.js";
+import { closeApiServer, createApiServer } from "./index.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import type { ServerConfig } from "../bootstrap/config.js";
+import { cleanupTempDir } from "../testing/temp-dir.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 const token = "science-hyperbot-fixture-token";
@@ -41,8 +42,8 @@ async function listen(context: TestContext) {
   const server = createApiServer(config, { mcpTransport: offlineMcpTransport });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   context.after(async () => {
-    await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); });
-    await rm(root, { force: true, recursive: true });
+    await closeApiServer(server);
+    await cleanupTempDir(root, { label: "hyperbot-connection-route dataDir" });
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return { origin, root, headers: { authorization: "Bearer test-token", "content-type": "application/json" } };

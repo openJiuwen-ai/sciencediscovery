@@ -16,7 +16,7 @@ import type { TestContext } from "node:test";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test, describe, before, after } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 
@@ -25,8 +25,9 @@ import type { RemoteComputeClient } from "@sciencediscovery/executor";
 import type { NpuInventory } from "@sciencediscovery/schema";
 
 import type { ServerConfig } from "./bootstrap/config.js";
-import { createApiServer } from "./http/index.js";
+import { closeApiServer, createApiServer } from "./http/index.js";
 import { SessionStore } from "./store.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 
 const inventory: NpuInventory = {
   capturedAt: new Date().toISOString(),
@@ -100,9 +101,8 @@ const server = createApiServer(config, {
   });
 await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 context.after(async () => {
-    server.closeAllConnections();
-    await new Promise<void>((done) => { server.close(() => done()); });
-    await rm(root, { force: true, recursive: true });
+    await closeApiServer(server);
+    await cleanupTempDir(root, { label: "npu-selection-api dataDir" });
   });
 const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 const put = (devices: number[]) => fetch(`${origin}/api/runners/${host.id}/npu-devices`, {
@@ -168,7 +168,7 @@ assert.deepEqual((await selections.json() as { selections: Record<string, number
       assert.equal(result.status, 409);
       assert.match(await result.text(), /Could not read the NPU cards of Runner/u);
     } finally {
-      await new Promise<void>((done) => { unreachable.close(() => done()); unreachable.closeAllConnections(); });
+      await closeApiServer(unreachable);
     }
   }
  };

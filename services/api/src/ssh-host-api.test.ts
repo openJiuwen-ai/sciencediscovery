@@ -6,14 +6,15 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test, describe, before, after } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 
 import { RemoteComputeClient, SshHostKeyUntrustedError, type RemoteSshAccess } from "@sciencediscovery/executor";
 import type { RemoteHostTarget, RemoteJob } from "@sciencediscovery/schema";
-import { createApiServer } from "./http/index.js";
+import { closeApiServer, createApiServer } from "./http/index.js";
 import type { ServerConfig } from "./bootstrap/config.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 import { startApprovedRemoteJob } from "./permissions/index.js";
 import type { SessionStore } from "./store.js";
 import type { ProvenanceRecorder } from "@sciencediscovery/provenance";
@@ -58,8 +59,8 @@ const server = createApiServer(config, { remoteCompute, mcpTransport: {
   } });
 await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 context.after(async () => {
-    await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); });
-    await rm(root, { force: true, recursive: true });
+    await closeApiServer(server);
+    await cleanupTempDir(root, { label: "ssh-host-api dataDir" });
   });
 const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 async function request<T>(path: string, body: unknown, method = "POST"): Promise<{ status: number; body: T }> {

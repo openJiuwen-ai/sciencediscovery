@@ -4,7 +4,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "os:windows", "arch:amd64", "arch:arm64", "model:mock", "isolation:fresh"] });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve, sep } from "node:path";
@@ -13,9 +13,10 @@ import type { TestContext } from "node:test";
 import { NativeWebProviderClient } from "@sciencediscovery/data-source";
 import type { ModelProfile, Project, Session, SessionRun } from "@sciencediscovery/schema";
 
-import { createApiServer } from "../http/index.js";
+import { closeApiServer, createApiServer } from "../http/index.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import type { ServerConfig } from "../bootstrap/config.js";
+import { cleanupTempDir } from "../testing/temp-dir.js";
 
 /**
  * The defect this pins down (#1899): a run captured its model token once when
@@ -135,14 +136,14 @@ test("a run follows a model token rotated while its first tool is still running"
   let api: Server | undefined;
   context.after(async () => {
     try {
-      if (api) await close(api);
+      if (api) await closeApiServer(api);
     } finally {
       await close(provider);
       await close(runner);
       if (previousExecutor === undefined) delete process.env.SCIENCE_AGENT_EXECUTOR;
       else process.env.SCIENCE_AGENT_EXECUTOR = previousExecutor;
       assert.ok(root.startsWith(tmp + sep));
-      await rm(root, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 });
+      await cleanupTempDir(root, { label: "model-token-rotation dataDir" });
     }
   });
 

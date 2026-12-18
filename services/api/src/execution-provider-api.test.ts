@@ -6,14 +6,15 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 
 import type { RunnerExecutionCapability } from "@sciencediscovery/schema";
 
-import { createApiServer } from "./http/index.js";
+import { closeApiServer, createApiServer } from "./http/index.js";
 import type { ServerConfig } from "./bootstrap/config.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 
 interface Harness {
   origin: string;
@@ -82,9 +83,9 @@ async function startHarness(context: TestContext, runnerSandbox: "none" | "bubbl
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   context.after(async () => {
-    await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); });
+    await closeApiServer(server);
     await new Promise<void>((done) => { runnerStub.close(() => done()); runnerStub.closeAllConnections(); });
-    await rm(root, { force: true, recursive: true });
+    await cleanupTempDir(root, { label: "execution-provider-api dataDir" });
   });
 
   return {
