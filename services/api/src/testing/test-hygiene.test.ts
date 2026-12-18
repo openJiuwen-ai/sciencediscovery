@@ -20,9 +20,10 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { watchDataDirQuiet } from "./data-dir-quiet.js";
 import { cleanupTempDir } from "./temp-dir.js";
@@ -58,6 +59,30 @@ test("cleanupTempDir warns with the leftover path instead of failing the case", 
   assert.match(warnings[0]!, /ENOTEMPTY/u, "and keeps the cause instead of swallowing it");
   assert.match(warnings[0]!, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"),
     "the path is printed so a human can remove it");
+});
+
+test("every API test that calls createApiServer() also closes it with closeApiServer()", async () => {
+  const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const entries = await readdir(sourceRoot, { recursive: true });
+  const testFiles = entries
+    .map((entry) => entry.replaceAll("\\", "/"))
+    .filter((entry) => entry.endsWith(".test.ts"))
+    .sort();
+  assert.ok(testFiles.length > 0, "the scan found API test files to check");
+  // Temporary exemption for #2643: dashboard.test.ts still tears down its
+  // server with a plain close() on this baseline and is fixed by PR #2643.
+  // Remove this entry once #2643 lands.
+  const exempt = new Set(["dashboard.test.ts"]);
+  const offenders: string[] = [];
+  for (const entry of testFiles) {
+    if (exempt.has(entry)) continue;
+    const source = await readFile(resolve(sourceRoot, entry), "utf8");
+    if (source.includes("createApiServer(") && !source.includes("closeApiServer(")) {
+      offenders.push(entry);
+    }
+  }
+  assert.deepEqual(offenders, [],
+    `these test files call createApiServer() but never closeApiServer(): ${offenders.join(", ")}`);
 });
 
 test("watchDataDirQuiet resolves when nothing is written after the mark", async () => {

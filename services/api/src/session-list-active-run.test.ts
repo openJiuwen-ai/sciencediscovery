@@ -15,12 +15,13 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { createApiServer } from "./http/index.js";
+import { closeApiServer, createApiServer } from "./http/index.js";
 import type { ServerConfig } from "./http/index.js";
 import { selectSessionActiveRun, SessionStore } from "./store.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 
 // The sidebar reads one project listing for every row's run state. These cases
 // pin the join itself: the field is present, selection follows
@@ -133,11 +134,10 @@ test("the session list carries each session's active run without a per-row run r
   });
 
   const api = createApiServer(testConfig(dataDir));
-  context.after(() => new Promise<void>((done) => {
-    api.close(() => done());
-    api.closeAllConnections();
-    void rm(dataDir, { force: true, recursive: true });
-  }));
+  context.after(async () => {
+    await closeApiServer(api);
+    await cleanupTempDir(dataDir, { label: "session-list-active-run dataDir" });
+  });
   await new Promise<void>((listening) => api.listen(0, "127.0.0.1", listening));
   const origin = `http://127.0.0.1:${(api.address() as { port: number }).port}`;
   const headers = { authorization: "Bearer test-token" };
@@ -215,7 +215,9 @@ test("a terminal run reveals the queued run behind it in the active-run index", 
     `${JSON.stringify({ projects: [project], sessions: [session] }, null, 2)}\n`,
     "utf8",
   );
-  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  context.after(async () => {
+    await cleanupTempDir(dataDir, { label: "active-run-index dataDir" });
+  });
 
   const store = new SessionStore(dataDir);
   await store.load();

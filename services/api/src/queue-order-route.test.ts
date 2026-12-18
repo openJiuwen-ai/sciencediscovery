@@ -15,12 +15,13 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { resolve } from "node:path";
 
-import { createApiServer } from "./http/index.js";
+import { closeApiServer, createApiServer } from "./http/index.js";
 import type { ServerConfig } from "./http/index.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 
 // The queue-order route's own answers (F20): 200 with the reordered queue,
 // 400 for a body that is not `{ orderedRunIds: string[] }`, 404 for an
@@ -70,11 +71,10 @@ test("the queue-order route answers 200/400/404/409 (F20)", async (context) => {
   await writeFile(resolve(dataDir, "catalog.json"), `${JSON.stringify({ projects: [project], sessions: [session] }, null, 2)}\n`, "utf8");
 
   const api = createApiServer(testConfig(dataDir));
-  context.after(() => new Promise<void>((done) => {
-    api.close(() => done());
-    api.closeAllConnections();
-    void rm(dataDir, { force: true, recursive: true });
-  }));
+  context.after(async () => {
+    await closeApiServer(api);
+    await cleanupTempDir(dataDir, { label: "queue-order-route dataDir" });
+  });
   await new Promise<void>((listening) => api.listen(0, "127.0.0.1", listening));
   const origin = `http://127.0.0.1:${(api.address() as { port: number }).port}`;
   const headers = { authorization: "Bearer test-token", "content-type": "application/json" };

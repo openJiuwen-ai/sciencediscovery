@@ -24,13 +24,14 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test, describe } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 
 import type { ServerConfig } from "./bootstrap/config.js";
-import { createApiServer } from "./http/index.js";
+import { closeApiServer, createApiServer } from "./http/index.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 
 const authorization = { authorization: "Bearer test-token", "content-type": "application/json" };
 
@@ -89,8 +90,8 @@ function afterClose(context: RouteTestContext, server: Server): void {
 
 function afterCloseAndRemove(context: RouteTestContext, server: Server, dataDir: string): void {
   context.after(async () => {
-    await closeServer(server);
-    await rm(dataDir, { force: true, recursive: true });
+    await closeApiServer(server);
+    await cleanupTempDir(dataDir, { label: "idea-research-route dataDir" });
   });
 }
 
@@ -219,11 +220,10 @@ describe("starting a research through its route", () => {
     const engineOrigin = `http://127.0.0.1:${(engine.address() as AddressInfo).port}`;
 
     const api = createApiServer(testConfig(dataDir, engineOrigin));
-    context.after(() => new Promise<void>((done) => {
-      api.close(() => done());
-      api.closeAllConnections();
-      void rm(dataDir, { force: true, recursive: true });
-    }));
+    context.after(async () => {
+      await closeApiServer(api);
+      await cleanupTempDir(dataDir, { label: "idea-research-route dataDir" });
+    });
     await new Promise<void>((listening) => api.listen(0, "127.0.0.1", listening));
     const origin = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
 

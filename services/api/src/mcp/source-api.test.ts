@@ -15,7 +15,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -24,7 +24,8 @@ import { resolve } from "node:path";
 
 import type { McpSourceManifest, McpSourceStatus } from "@sciencediscovery/schema";
 
-import { createApiServer, type ServerConfig } from "../server.js";
+import { closeApiServer, createApiServer, type ServerConfig } from "../server.js";
+import { cleanupTempDir } from "../testing/temp-dir.js";
 
 import type { McpCatalog } from "@sciencediscovery/schema";
 import type { McpTransportClient } from "@sciencediscovery/data-source";
@@ -126,13 +127,8 @@ test("MCP source API exposes only native MCP sources", async (context) => {
     }),
   });
   context.after(async () => {
-    // Close sockets before deleting fixture data. An ENOTEMPTY during async
-    // startup cleanup must not prevent the HTTP server from being closed.
-    await new Promise<void>((resolveClose) => {
-      server.close(() => resolveClose());
-      server.closeAllConnections();
-    });
-    await rm(dataDir, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
+    await closeApiServer(server);
+    await cleanupTempDir(dataDir, { label: "mcp source-api dataDir" });
   });
   await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

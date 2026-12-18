@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
@@ -24,7 +24,8 @@ import type { TestContext } from "node:test";
 import type { CreateProjectResponse, Project, Session } from "@sciencediscovery/schema";
 
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
-import { createApiServer, type ServerConfig } from "./server.js";
+import { closeApiServer, createApiServer, type ServerConfig } from "./server.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 
 const authorization = { authorization: "Bearer test-token" };
 const jsonHeaders = { ...authorization, "content-type": "application/json" };
@@ -108,7 +109,6 @@ async function startRunnerStub(
 async function startApi(context: TestContext, runnerUrl: string): Promise<{ origin: string; dataDir: string }> {
   const dataDir = resolve(process.cwd(), ".tmp", `session-kernel-teardown-${Date.now()}-${process.pid}-${Math.random().toString(16).slice(2)}`);
   await mkdir(dataDir, { recursive: true });
-  context.after(() => rm(dataDir, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 }));
   // Pin the operational log to this fixture. `createApiServer` reads the
   // directory and the threshold once, when it builds its logger, so the
   // variables only have to live for that call.
@@ -126,10 +126,10 @@ async function startApi(context: TestContext, runnerUrl: string): Promise<{ orig
     else process.env.SCIENCE_AGENT_LOG_LEVEL = previousLogLevel;
   }
   await new Promise<void>((ready) => api.listen(0, "127.0.0.1", ready));
-  context.after(() => new Promise<void>((done) => {
-    api.close(() => done());
-    api.closeAllConnections();
-  }));
+  context.after(async () => {
+    await closeApiServer(api);
+    await cleanupTempDir(dataDir, { label: "session-kernel-teardown dataDir" });
+  });
   return { origin: `http://127.0.0.1:${(api.address() as AddressInfo).port}`, dataDir };
 }
 

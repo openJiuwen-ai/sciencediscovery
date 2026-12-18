@@ -4,14 +4,15 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 
-import { createApiServer } from "./http/index.js";
+import { closeApiServer, createApiServer } from "./http/index.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 import type { ServerConfig } from "./bootstrap/config.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 
 async function listen(context: TestContext) {
   const root = resolve(process.cwd(), ".tmp", `activity-miss-${Date.now()}-${process.pid}`);
@@ -29,8 +30,8 @@ async function listen(context: TestContext) {
   const server = createApiServer(config, { mcpTransport: offlineMcpTransport });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   context.after(async () => {
-    await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); });
-    await rm(root, { force: true, recursive: true });
+    await closeApiServer(server);
+    await cleanupTempDir(root, { label: "agent-activity-missing dataDir" });
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const headers = { authorization: "Bearer test-token", "content-type": "application/json" };

@@ -4,12 +4,13 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test, describe, before, after } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import type { Server, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 
 import type { ServerConfig } from "./bootstrap/config.js";
-import { createApiServer, specialistErrorStatus } from "./http/index.js";
+import { closeApiServer, createApiServer, specialistErrorStatus } from "./http/index.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 
 type Reply = { status: number; body: { error?: string } & Record<string, unknown> };
 
@@ -37,8 +38,8 @@ describe("the Specialist routes answer a rejected input as a client error", () =
     server = createApiServer(config);
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     cleanups.push(async () => {
-      await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); });
-      await rm(root, { force: true, recursive: true });
+      await closeApiServer(server);
+      await cleanupTempDir(root, { label: "specialists-http dataDir" });
     });
     const address = server.address();
     if (address === null || typeof address === "string") {
