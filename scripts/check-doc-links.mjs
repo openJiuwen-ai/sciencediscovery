@@ -29,6 +29,7 @@ function trackedDocumentationFiles(repositoryRoot) {
     [
       "ls-files",
       "--",
+      "AGENTS.md",
       "README.md",
       "README_zh.md",
       "CONTRIBUTING.md",
