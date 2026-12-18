@@ -37,6 +37,8 @@ export class ScopeLife {
   readonly #blocked = new Map<string, Set<string>>();
   /** Artifact id of the publication that currently owns each case id. */
   readonly #sources = new Map<string, Map<string, string>>();
+  /** Claims made by a save, rebuild, or catalog adopt in this process. Disk restore is not one. */
+  readonly #confirmed = new Map<string, Set<string>>();
   readonly #revision = new Map<string, number>();
 
   generation(scopeId: string): number {
@@ -93,12 +95,35 @@ export class ScopeLife {
     const sources = this.#sources.get(scopeId) ?? new Map<string, string>();
     sources.set(caseId, sourceId);
     this.#sources.set(scopeId, sources);
+    const confirmed = this.#confirmed.get(scopeId) ?? new Set<string>();
+    confirmed.add(caseId);
+    this.#confirmed.set(scopeId, confirmed);
+  }
+
+  /**
+   * Remember a source read from disk without treating it as a live publication.
+   *
+   * A later delete may drop that row even when the restored source differs from
+   * the artifact being deleted. A save that already claimed the id keeps its claim.
+   */
+  restore(scopeId: string, caseId: string, sourceId: string): void {
+    if (this.source(scopeId, caseId)) return;
+    const sources = this.#sources.get(scopeId) ?? new Map<string, string>();
+    sources.set(caseId, sourceId);
+    this.#sources.set(scopeId, sources);
+  }
+
+  confirmed(scopeId: string, caseId: string): boolean {
+    return this.#confirmed.get(scopeId)?.has(caseId) ?? false;
   }
 
   /** Drop the claim only when it still names this publication. */
   release(scopeId: string, caseId: string, sourceId: string): void {
     const sources = this.#sources.get(scopeId);
-    if (sources?.get(caseId) === sourceId) sources.delete(caseId);
+    if (sources?.get(caseId) === sourceId) {
+      sources.delete(caseId);
+      this.#confirmed.get(scopeId)?.delete(caseId);
+    }
   }
 
   source(scopeId: string, caseId: string): string | undefined {
@@ -125,10 +150,15 @@ export class ScopeLife {
     if (adopt) {
       // A publication newer than both the deleted save and the one we were told
       // to adopt has already claimed the id. Retargeting would steal that claim.
-      if (claimed && claimed !== adopt && claimed !== expected) return "keep";
+      if (claimed && claimed !== adopt && claimed !== expected && this.confirmed(scopeId, caseId)) return "keep";
       return "adopt";
     }
-    if (claimed && expected && claimed !== expected && stored === claimed) return "keep";
+    // A claim restored from disk is not enough: the catalog may already have
+    // deleted that publication. Keep only when this process confirmed a newer
+    // save and the row already belongs to it.
+    if (claimed && expected && claimed !== expected && stored === claimed && this.confirmed(scopeId, caseId)) {
+      return "keep";
+    }
     return "drop";
   }
 
@@ -151,6 +181,7 @@ export class ScopeLife {
     this.#accepted.set(scopeId, new Set());
     this.#blocked.delete(scopeId);
     this.#sources.delete(scopeId);
+    this.#confirmed.delete(scopeId);
     return next;
   }
 
@@ -163,6 +194,7 @@ export class ScopeLife {
     this.#accepted.set(scopeId, new Set());
     this.#blocked.delete(scopeId);
     this.#sources.delete(scopeId);
+    this.#confirmed.delete(scopeId);
     return next;
   }
 
@@ -293,8 +325,9 @@ export async function notifyCaseSetChanged(directory: string, changes: readonly 
         const expected = change.sources?.[caseId];
         const claimed = clock.life.source(change.scopeId, caseId);
         // A publication other than the one being deleted has claimed the id
-        // and may already have written. Do not block that claim.
-        if (claimed && expected && claimed !== expected) {
+        // in this process and may already have written. A source restored from
+        // disk is not that publication: the catalog has already said it is gone.
+        if (claimed && expected && claimed !== expected && clock.life.confirmed(change.scopeId, caseId)) {
           stale.push(caseId);
           continue;
         }

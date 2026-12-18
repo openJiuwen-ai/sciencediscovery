@@ -309,9 +309,12 @@ export class FileCaseIndex implements CaseIndexBackend {
       if (!this.#life.current(scopeId, generation)) return;
       const scope = await this.#ready(scopeId);
       if (!this.#life.current(scopeId, generation)) return;
+      // Apply the change on a copy. Memory moves only after the file replace
+      // succeeds, so a failed rename leaves the retry something to write again.
+      const next = new Map(scope);
       let changed = false;
       for (const caseId of caseIds) {
-        const entry = scope.get(caseId);
+        const entry = next.get(caseId);
         const action = this.#life.disposition(scopeId, caseId, sources?.[caseId], entry?.sourceId, adopt?.[caseId]);
         if (action === "keep") continue;
         if (action === "adopt") {
@@ -319,17 +322,19 @@ export class FileCaseIndex implements CaseIndexBackend {
           if (!sourceId) continue;
           this.#life.claim(scopeId, caseId, sourceId);
           if (entry && entry.sourceId !== sourceId) {
-            scope.set(caseId, { ...entry, sourceId });
+            next.set(caseId, { ...entry, sourceId });
             changed = true;
           }
           continue;
         }
         if (entry) {
-          scope.delete(caseId);
+          next.delete(caseId);
           changed = true;
         }
       }
-      if (changed) await this.#write(scopeId);
+      if (!changed) return;
+      await this.#write(scopeId, next);
+      this.#entries.set(scopeId, next);
     });
   }
 
@@ -461,11 +466,9 @@ export class FileCaseIndex implements CaseIndexBackend {
         // A write that arrived while the file was loading wins over the file.
         if (typeof entry?.caseId === "string" && entry.scopeId === scopeId && !into.has(entry.caseId)) {
           into.set(entry.caseId, entry);
-          // A save may already have claimed this id before the file was read.
-          // The file is the older publication and must not take the claim back.
-          if (typeof entry.sourceId === "string" && !this.#life.source(scopeId, entry.caseId)) {
-            this.#life.claim(scopeId, entry.caseId, entry.sourceId);
-          }
+          // Disk records the last writer, not a publication the catalog still
+          // considers live. Restore the source for comparison, but do not confirm it.
+          if (typeof entry.sourceId === "string") this.#life.restore(scopeId, entry.caseId, entry.sourceId);
         }
       }
     } catch (error) {
@@ -496,8 +499,7 @@ export class FileCaseIndex implements CaseIndexBackend {
     return next;
   }
 
-  async #write(scopeId: string): Promise<void> {
-    const scope = this.#entries.get(scopeId);
+  async #write(scopeId: string, scope = this.#entries.get(scopeId)): Promise<void> {
     if (!scope) return;
     await mkdir(this.#root, { recursive: true });
     const target = resolve(this.#root, `${scopeFileName(scopeId)}.json`);

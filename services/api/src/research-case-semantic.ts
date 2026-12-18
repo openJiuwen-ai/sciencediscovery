@@ -236,9 +236,12 @@ export class SemanticCaseIndex {
       if (revision !== undefined && this.#life.revision(scopeId) !== revision) return false;
       const scope = this.#scopes.get(scopeId);
       if (!scope) return false;
+      // Apply the change on a copy. Memory moves only after the file replace
+      // succeeds, so a failed rename leaves the retry something to write again.
+      const next = new Map(scope);
       let changed = false;
       for (const caseId of caseIds) {
-        const entry = scope.get(caseId);
+        const entry = next.get(caseId);
         const action = this.#life.disposition(scopeId, caseId, sources?.[caseId], entry?.sourceId, adopt?.[caseId]);
         if (action === "keep") continue;
         if (action === "adopt") {
@@ -246,17 +249,20 @@ export class SemanticCaseIndex {
           if (!sourceId) continue;
           this.#life.claim(scopeId, caseId, sourceId);
           if (entry && entry.sourceId !== sourceId) {
-            scope.set(caseId, { ...entry, sourceId });
+            next.set(caseId, { ...entry, sourceId });
             changed = true;
           }
           continue;
         }
         if (entry) {
-          scope.delete(caseId);
+          next.delete(caseId);
           changed = true;
         }
       }
-      if (changed) await this.#persist(scopeId);
+      if (changed) {
+        await this.#persist(scopeId, next);
+        this.#scopes.set(scopeId, next);
+      }
       return true;
     });
   }
@@ -308,11 +314,9 @@ export class SemanticCaseIndex {
       for (const entry of parsed.vectors) {
         if (typeof entry?.caseId === "string" && Array.isArray(entry.vector) && !into.has(entry.caseId)) {
           into.set(entry.caseId, entry);
-          // A save may already have claimed this id before the file was read.
-          // The file is the older publication and must not take the claim back.
-          if (typeof entry.sourceId === "string" && !this.#life.source(scopeId, entry.caseId)) {
-            this.#life.claim(scopeId, entry.caseId, entry.sourceId);
-          }
+          // Disk records the last writer, not a publication the catalog still
+          // considers live. Restore the source for comparison, but do not confirm it.
+          if (typeof entry.sourceId === "string") this.#life.restore(scopeId, entry.caseId, entry.sourceId);
         }
       }
     } catch (error) {
@@ -332,8 +336,7 @@ export class SemanticCaseIndex {
     return next;
   }
 
-  async #persist(scopeId: string): Promise<void> {
-    const scope = this.#scopes.get(scopeId);
+  async #persist(scopeId: string, scope = this.#scopes.get(scopeId)): Promise<void> {
     if (!scope) return;
     await mkdir(this.#root, { recursive: true });
     const payload: ScopeFile = { model: this.#model, vectors: [...scope.values()] };

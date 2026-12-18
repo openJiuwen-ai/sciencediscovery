@@ -543,10 +543,6 @@ function dropEmbeddingFailure(scopeId: string, caseId: string): void {
 /** Publication recorded for a failed embedding, if the failure is still outstanding. */
 const embeddingFailureSource = new Map<string, string>();
 
-function workSource(scopeId: string, caseId: string): string | undefined {
-  return embeddingFailureSource.get(embeddingKey(scopeId, caseId)) ?? embeddingSource.get(embeddingKey(scopeId, caseId));
-}
-
 /** How many times a scan may re-read after a case is saved underneath it. */
 const SCAN_ATTEMPTS = 4;
 
@@ -762,6 +758,13 @@ export async function reconcileResearchCaseScope(store: SessionStore, cas: CasSt
     }
     if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: stale.length };
     if (semantic.revision(scopeId) !== revision) continue;
+    const failed = embeddingFailed.get(scopeId);
+    if (failed) {
+      for (const caseId of [...failed]) {
+        if (valid.has(caseId)) continue;
+        dropEmbeddingFailure(scopeId, caseId);
+      }
+    }
     let queued = 0;
     for (const entry of entries) {
       if (reusable.has(entry.caseId)) continue;
@@ -1029,18 +1032,18 @@ onCaseSetChanged((changes) => {
     // A settled reconcile for the old case set must not suppress the next pass.
     reconcileState.delete(change.scopeId);
     for (const caseId of change.caseIds) {
-      if (change.adopt?.[caseId]) continue;
       const key = embeddingKey(change.scopeId, caseId);
       const expected = change.sources?.[caseId];
-      const current = change.scopeId && embeddingSource.get(key);
-      // The new publication already replaced this id. Leave its queue and failure alone.
-      if (expected && current && current !== expected) continue;
-      if (expected && workSource(change.scopeId, caseId) && workSource(change.scopeId, caseId) !== expected) continue;
-      dropEmbeddingFailure(change.scopeId, caseId);
+      const live = change.adopt?.[caseId];
+      const failedSource = embeddingFailureSource.get(key);
+      // The catalog is the authority. A live replacement keeps its own failure
+      // and queue. Anything else for this case id is leftover and must go,
+      // including a failure whose source is an older save than the one deleted.
+      if (!live || (expected && failedSource === expected)) dropEmbeddingFailure(change.scopeId, caseId);
       for (let index = embeddingQueue.length - 1; index >= 0; index--) {
         const queued = embeddingQueue[index]!;
         if (queued.scopeId !== change.scopeId || queued.caseId !== caseId) continue;
-        if (expected && queued.sourceId !== expected) continue;
+        if (live && expected && queued.sourceId !== expected) continue;
         embeddingQueue.splice(index, 1);
         embeddingPending.delete(key);
         releaseEmbedding(key, queued.done);
