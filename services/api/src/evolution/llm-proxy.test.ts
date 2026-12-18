@@ -41,7 +41,7 @@ import { handleEvolveCompletion, RunTokenRegistry } from "./llm-proxy.js";
 const MODEL = { baseUrl: "http://127.0.0.1:1", id: "model-1", model: "glm-5.2", name: "GLM" };
 
 /** Just enough store for the proxy: the model and its (secret) key. */
-function fakeStore(overrides: { apiToken?: string; model?: typeof MODEL | undefined } = {}) {
+function fakeStore(overrides: { apiToken?: string | (() => string); managedCredits?: boolean; model?: typeof MODEL | undefined } = {}) {
   const recorded: ModelInvocationUsage[] = [];
   return {
     recorded,
@@ -49,7 +49,11 @@ function fakeStore(overrides: { apiToken?: string; model?: typeof MODEL | undefi
       appendModelInvocationUsage: async (record: ModelInvocationUsage) => { recorded.push(record); },
       resolveProxy: () => ({ mode: "direct" }),
       getModel: () => ("model" in overrides ? overrides.model : MODEL),
-      getModelApiToken: () => ("apiToken" in overrides ? overrides.apiToken : "sk-provider-secret"),
+      getModelApiToken: () => {
+        if (!("apiToken" in overrides)) return "sk-provider-secret";
+        return typeof overrides.apiToken === "function" ? overrides.apiToken() : overrides.apiToken;
+      },
+      isManagedCreditsModel: () => overrides.managedCredits === true,
       listProviders: () => [],
     } as never,
   };
@@ -643,10 +647,13 @@ test("a grant that names its kind and body ceiling is recorded as that kind, and
     method: "POST",
   });
 
-  const ink = tokens.issue("ink-1", "s1", "model-1", undefined, { invocationKind: "ink-reading", maxBodyBytes: 12 * 1024 * 1024 });
+  const ink = tokens.issue("ink-1", "s1", "model-1", undefined, { invocationKind: "ink-reading", maxBodyBytes: 12 * 1024 * 1024, standalone: true });
   assert.equal((await large("ink-1", ink)).status, 200);
   assert.equal(recorded[0]?.invocationKind, "ink-reading");
   assert.match(recorded[0]?.invocationId ?? "", /^ink-reading:ink-1:/);
+  // A reading is not a run: the id only keys its token, and a record with a
+  // `runId` would be listed as a run of its own on the usage page.
+  assert.equal("runId" in recorded[0]!, false, "a standalone grant's spend names no run");
 
   const search = tokens.issue("run-1", "s1", "model-1");
   const refused = await large("run-1", search);
@@ -657,4 +664,66 @@ test("a grant that names its kind and body ceiling is recorded as that kind, and
   assert.equal((await completion(origin, "run-1", search)).status, 200);
   assert.equal(recorded[1]?.invocationKind, "evolve");
   assert.match(recorded[1]?.invocationId ?? "", /^evolve:run-1:/);
+  assert.equal(recorded[1]?.runId, "run-1", "a search's spend stays with its run");
+});
+
+const INVALID_TOKEN = JSON.stringify({ error: { code: "invalid_token", message: "The access token is not valid." } });
+const answered = () => new Response(JSON.stringify({
+  choices: [{ message: { content: "x^2" } }],
+  usage: { completion_tokens: 4, prompt_tokens: 10, total_tokens: 14 },
+}), { headers: { "content-type": "application/json" }, status: 200 });
+
+test("a credits token that expired under the call is renewed and the call is sent once more", async () => {
+  // The client renews the account's token and writes it to the provider. Here
+  // that write lands while the first call is at the provider, so the wait for
+  // it ends at once and nothing in the test depends on how long a wait lasts.
+  const tokens = new RunTokenRegistry();
+  let stored = "credits-old";
+  const { recorded, store } = fakeStore({ apiToken: () => stored, managedCredits: true });
+  const presented: string[] = [];
+  const { origin } = await mount({
+    fetchImpl: (async (_url: string, init: RequestInit) => {
+      presented.push(new Headers(init.headers).get("authorization") ?? "");
+      if (presented.length > 1) return answered();
+      stored = "credits-new";
+      return new Response(INVALID_TOKEN, { headers: { "content-type": "application/json" }, status: 401 });
+    }) as never,
+    store,
+    tokens,
+  });
+
+  const response = await completion(origin, "ink-1", tokens.issue("ink-1", "s1", "model-1", undefined, { invocationKind: "ink-reading", standalone: true }));
+
+  assert.equal(response.status, 200);
+  assert.equal((await response.json() as { choices: Array<{ message: { content: string } }> }).choices[0]?.message.content, "x^2");
+  assert.deepEqual(presented, ["Bearer credits-old", "Bearer credits-new"]);
+  assert.equal(recorded.length, 1, "the answered call is the one recorded");
+});
+
+test("a 401 with no renewed token to send is forwarded as the provider gave it, after one call", async () => {
+  for (const scenario of [
+    // A custom key has no client renewal: nothing is waited for.
+    { body: INVALID_TOKEN, managedCredits: false, pattern: /invalid_token/ },
+    // Any other 401 is not about an expired token, whoever holds the key.
+    { body: JSON.stringify({ error: { message: "Incorrect API key provided" } }), managedCredits: true, pattern: /Incorrect API key provided/ },
+  ]) {
+    const tokens = new RunTokenRegistry();
+    const { recorded, store } = fakeStore({ managedCredits: scenario.managedCredits });
+    let upstreamCalls = 0;
+    const { origin } = await mount({
+      fetchImpl: (async () => {
+        upstreamCalls += 1;
+        return new Response(scenario.body, { headers: { "content-type": "application/json" }, status: 401 });
+      }) as never,
+      store,
+      tokens,
+    });
+
+    const response = await completion(origin, "run-1", tokens.issue("run-1", "s1", "model-1"));
+
+    assert.equal(response.status, 401);
+    assert.match(JSON.stringify(await response.json()), scenario.pattern);
+    assert.equal(upstreamCalls, 1);
+    assert.equal(recorded.length, 0);
+  }
 });

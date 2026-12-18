@@ -44,6 +44,7 @@ import {
   type ModelInvocationKind, type ModelInvocationUsage, type ModelThinkingEffort, type ModelThinkingMode,
 } from "@sciencediscovery/schema";
 
+import { isInvalidTokenMessage, waitForRenewedToken } from "../auth-renewal.js";
 import { readJson } from "../http/body.js";
 import { sendError, sendJson } from "../http/response.js";
 import { apiLog } from "../logging.js";
@@ -62,12 +63,21 @@ interface RunGrant {
   invocationKind?: ModelInvocationKind;
   /** The request body's ceiling; a search's grant leaves it out and keeps the API's default. */
   maxBodyBytes?: number;
+  /** The calls belong to no run: their spend is recorded without a `runId`. */
+  standalone?: true;
 }
 
 /** What a grant other than a search's says about itself. */
 export interface RunGrantOptions {
   invocationKind?: ModelInvocationKind;
   maxBodyBytes?: number;
+  /**
+   * The id the grant is issued under is not a run's. The usage ledger groups
+   * every record that has a `runId` into a run, so a caller that only needs an
+   * id to key its token by (one reading of a sketch) says so here, and its
+   * spend is listed with the other standalone invocations.
+   */
+  standalone?: boolean;
 }
 
 /**
@@ -97,6 +107,7 @@ export class RunTokenRegistry {
       ...(thinking ? { thinking: { ...thinking } } : {}),
       ...(options.invocationKind ? { invocationKind: options.invocationKind } : {}),
       ...(options.maxBodyBytes ? { maxBodyBytes: options.maxBodyBytes } : {}),
+      ...(options.standalone ? { standalone: true as const } : {}),
     });
     this.grants.set(runId, existing);
     return token;
@@ -160,10 +171,13 @@ export async function handleEvolveCompletion(
   }
 
   const model = deps.store.getModel(grant.modelId);
-  const apiToken = model ? deps.store.getModelApiToken(model.id) : undefined;
-  if (!model || !apiToken) {
+  const storedToken = model ? deps.store.getModelApiToken(model.id) : undefined;
+  if (!model || !storedToken) {
     return sendError(response, 503, "The model this run was created with has no API token");
   }
+  // The token the provider was last asked with: a renewed one replaces it, so
+  // what is redacted from a log line is the token that call carried.
+  let apiToken: string = storedToken;
 
   const { reasoning_effort: requestedEffort, ...body } = await readJson<ChatCompletionRequest & { reasoning_effort?: unknown }>(request, grant.maxBodyBytes);
   if (!Array.isArray(body.messages) || !body.messages.length) {
@@ -204,8 +218,9 @@ export async function handleEvolveCompletion(
   try {
     const controller = new AbortController();
     response.on("close", () => { if (!response.writableEnded) controller.abort(); });
-    upstream = await completeChatRequest({ ...model, ...grant.thinking, ...stageThinking, apiToken, proxy: resolveProxyForUrl(deps.store.resolveProxy(model.proxyPolicy), model.baseUrl) }, body,
-      AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(CALL_CEILING_MS)]), deps.fetchImpl, undefined, true, MAX_EVENT_STREAM_BYTES, {
+    const signal = AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(CALL_CEILING_MS)]);
+    const call = (token: string) => completeChatRequest({ ...model, ...grant.thinking, ...stageThinking, apiToken: token, proxy: resolveProxyForUrl(deps.store.resolveProxy(model.proxyPolicy), model.baseUrl) }, body,
+      signal, deps.fetchImpl, undefined, true, MAX_EVENT_STREAM_BYTES, {
         // The evolve goal reserved a smaller completion budget on the strength
         // of this explicit setting. A compatibility retry must keep it.
         preserveThinkingControl: body.thinking?.type === "disabled" && body.max_tokens !== undefined,
@@ -214,6 +229,32 @@ export async function handleEvolveCompletion(
           apiLog.info("evolve_llm_wire", { runId, ...wireLogFields(), wireRequests: diagnostics.wireRequests });
         },
       });
+    upstream = await call(apiToken);
+    if (upstream.status === 401) {
+      // A credits token is renewed by the client and written back to the
+      // provider. A call that raced the renewal waits for that write and is
+      // sent once more, under the same abort and ceiling as the first. A 401
+      // for any other reason (a rejected custom key) is forwarded unchanged.
+      const rejected = await upstream.text();
+      const renewed = isInvalidTokenMessage(rejected)
+        ? await waitForRenewedToken({
+          rejected: apiToken,
+          resolveToken: () => deps.store.getModelApiToken(model.id),
+          signal,
+          // A custom key has no client renewal to wait for.
+          ...(deps.store.isManagedCreditsModel(model.id) ? {} : { waitMs: 0 }),
+        })
+        : undefined;
+      if (renewed) {
+        apiLog.info("evolve_llm_token_renewed", { runId });
+        apiToken = renewed;
+        upstream = await call(renewed);
+      } else {
+        // The body was read to look for the reason; the caller gets it back.
+        const retryAfter = upstream.headers.get("retry-after");
+        upstream = new Response(rejected, { status: 401, ...(retryAfter ? { headers: { "retry-after": retryAfter } } : {}) });
+      }
+    }
   } catch (error) {
     inFlight.delete(began);
     const invalidResponse = error instanceof InvalidModelResponseError;
@@ -316,8 +357,8 @@ async function recordUsage(
     // run-scoped id at a constant `attemptIndex`, the ledger's idempotency key
     // made calls 2..N look like replays of call 1 and dropped them in silence —
     // one row per run, 0.8% of the run's tokens recorded (#1132). The run stays
-    // addressable through `runId` below, and `direction-draft.ts` already keys
-    // its own evolve usage per call.
+    // addressable through `runId` below (a standalone grant has none), and
+    // `direction-draft.ts` already keys its own evolve usage per call.
     invocationId: `${grant.invocationKind ?? "evolve"}:${grant.runId}:${randomUUID()}`,
     // Its own kind: a search's spend is not a chat turn, and the usage page has
     // to be able to say "this month went on evolution" rather than burying it.
@@ -326,7 +367,7 @@ async function recordUsage(
     modelProfileId: model.id,
     modelProfileName: model.name,
     outputTokens: reported.outputTokens,
-    runId: grant.runId,
+    ...(grant.standalone ? {} : { runId: grant.runId }),
     sessionId: grant.sessionId,
     startedAt,
     totalTokens: reported.totalTokens,

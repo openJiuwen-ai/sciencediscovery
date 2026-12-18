@@ -218,6 +218,9 @@ export class InkService {
       const token = this.options.tokens.issue(readingId, sessionId, model.id, { thinkingMode: "disabled" }, {
         invocationKind: "ink-reading",
         maxBodyBytes: INK_GRANT_BODY_BYTES,
+        // The reading's id keys its token; it is not a run, and the spend is
+        // not listed as one.
+        standalone: true,
       });
       let result: WorkerResult;
       try {
