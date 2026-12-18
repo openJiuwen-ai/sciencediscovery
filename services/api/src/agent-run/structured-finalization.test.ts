@@ -23,7 +23,7 @@ test("structured finalization reuses canonical history, supplies the schema and 
   const final = await finalizeStructuredResult({ ...defaults, async repair(attempt) {
     calls++;
     assert.equal(attempt.result.finalMessages, history);
-    assert.equal(attempt.timeoutMs, 60_000);
+    assert.equal(attempt.timeoutMs, 120_000); // The time the task has left, as no repair outlives its task.
     assert.match(attempt.prompt, /Preserve all scientific decisions/);
     assert.match(attempt.prompt, /"required":\["value"\]/);
     return { result, output: '{"value":2}' };
@@ -46,6 +46,19 @@ test("format repair stops after two attempts and never resets the task budget", 
   for (const options of [{ enabled: false }, { result: { ...result, suspended: true } }, { remaining: () => ({ turns: 0, ms: 5_000 }) }, { output: '{"value":1}' }]) {
     await finalizeStructuredResult({ ...defaults, ...options, async repair() { assert.fail("no repair is allowed"); } });
   }
+});
+
+test("a repair turn may take five minutes, and never more time than its task has left", async () => {
+  // A reasoning model can still be thinking a minute after its first byte. Cutting it off there blocked the workflow
+  // in a real run, after the retrieval and extraction work had already been done.
+  const allowed: number[] = [];
+  for (const ms of [600_000, 120_000, 2_000]) {
+    await finalizeStructuredResult({ ...defaults, remaining: () => ({ turns: 2, ms }), async repair(attempt) {
+      allowed.push(attempt.timeoutMs);
+      return { result, output: '{"value":2}' };
+    } });
+  }
+  assert.deepEqual(allowed, [300_000, 120_000, 2_000]);
 });
 
 test("repair runtime failures retain the original failed output and do not become a task timeout", async () => {

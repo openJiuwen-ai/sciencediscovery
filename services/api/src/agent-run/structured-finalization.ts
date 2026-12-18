@@ -9,6 +9,9 @@ import { MAX_GROUPING_PLAN_BYTES } from "./analysis-preflight.js";
 
 type HistoryResult = { finalMessages: AgentHistoryMessage[]; suspended?: boolean };
 const CHECKS = ["measure", "exposure", "population", "time_horizon", "units", "useful_statistics", "independence"];
+/** A repair turn calls no tools, but a reasoning model can think for minutes before it answers, and a repair that
+ *  times out blocks the workflow. The task's remaining time bounds the turn as well. */
+export const REPAIR_TURN_TIMEOUT_MS = 300_000;
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -84,7 +87,7 @@ export async function finalizeStructuredResult<Result extends HistoryResult>(opt
       + JSON.stringify(options.input.brief?.outputJsonSchema);
     let repaired: { result: Result; output?: string };
     try {
-      repaired = await options.repair({ attempt, result, prompt, timeoutMs: Math.min(remaining.ms, 60_000) });
+      repaired = await options.repair({ attempt, result, prompt, timeoutMs: Math.min(remaining.ms, REPAIR_TURN_TIMEOUT_MS) });
     } catch (error) {
       options.signal.throwIfAborted();
       options.onRepairFailure(error instanceof Error ? error.message : String(error));
