@@ -158,7 +158,17 @@ const SKIPPABLE = {
   "recording-done":     { domain: "api", event: "hyperbot-fixed-route-mark" },
 };
 
-const API_PAIR_SKIPPABLE = new Set(["agent-build", "skills-list", "skills-import"]);
+// Every SKIPPABLE api pair: a started or partial pair (one half in the log)
+// was NOT skipped, whatever exemption marker the session carries — never let
+// a marker mask a real hang. The three model segments joined this set with
+// the fixed-route exemption: on a fixed-route window the route mark is present
+// AND, by design, neither half of the pair is — but a window carrying the mark
+// plus ONE half of recording-done is a defect (the gateway ran and lost a
+// write), not a skipped feature, and must judge as a hang.
+const API_PAIR_SKIPPABLE = new Set([
+  "agent-build", "skills-list", "skills-import",
+  "model-dispatch", "first-byte", "recording-done",
+]);
 
 export function componentSkipped(session, component) {
   const spec = SKIPPABLE[component];

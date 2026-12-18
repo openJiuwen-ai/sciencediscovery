@@ -2202,3 +2202,53 @@ test("G3/G4: gateway mode judges hyperbot-submit and hyperbot-dispatch; fixed mo
   assert.equal(judged.find((r) => r.component === "model-dispatch")?.verdict, "skipped");
   assert.equal(judged.find((r) => r.component === "first-byte")?.verdict, "skipped");
 });
+
+test("G4: a fixed-route first chat that reached its terminal mark is ANSWERED, not ended-without-answer", () => {
+  // PR #2603 review: the answered evidence used to be the recording-done pair
+  // alone. A fixed-route run bypasses the SD gateway, so that pair never
+  // appears and a perfectly completed first chat was classed as a run that
+  // "ended without an answer" — the api gate then dropped the window and
+  // exited 3 on a healthy run. The fixed-route mark is the answered evidence
+  // on that route (see windowAnswered).
+  const base = syntheticFirstSession();
+  const dropModelLines = (s: typeof base) => s.filter((e) => !(
+    e.domain === "api" && /^(model-dispatch|first-byte|recording-done)-/.test(e.event)
+  ));
+  const noModel = dropModelLines(base);
+  const endIdx = noModel.findIndex((e) => e.domain === "api" && e.event === "first-chat-run-end-mark");
+  const mark = {
+    domain: "api", event: "hyperbot-fixed-route-mark", atMs: noModel[endIdx].atMs - 500, offsetMs: 0,
+    raw: `${new Date(noModel[endIdx].atMs - 500).toISOString()} INFO [api] event=sd-perf component=hyperbot-fixed-route phase=mark elapsed=0ms`,
+  };
+  // Drop the gateway model lines (a fixed route never emits them), then
+  // insert the route mark inside the window, before its terminal mark.
+  const fixed = [...noModel.slice(0, endIdx), mark, ...noModel.slice(endIdx)];
+  const acct = firstChatAccounting(fixed);
+  assert.equal(acct.answered, true, "a fixed-route first chat that closed must count as answered");
+  // The window is measured the same way; only the "answered" evidence differs.
+  assert.equal(typeof acct.windowMs, "number");
+});
+
+test("G4: a fixed-route LATER chat counts as a later chat (⑤b), not as cancelled", () => {
+  // Same rule on ⑤b: laterChatRows() used to require recording-done-done and
+  // filed every fixed-route later chat under "cancelled", reporting ⑤b as not
+  // applicable on a run that had a second, completed message.
+  // In the real agent the route mark is written after the run is enqueued,
+  // next to agent-build's enter (hyperbot-agent.ts), so it sits INSIDE the
+  // window it belongs to — never before the enqueue that opens the window.
+  const fixedLater = [
+    laterApi(0, "run-enqueue", "enter"),
+    laterApi(50, "hyperbot-fixed-route", "mark"),
+    laterApi(100, "run-enqueue", "done", 100),
+    laterApi(200, "agent-build", "enter"),
+    laterApi(700, "agent-build", "done", 500),
+    laterApi(7000, "first-chat-run-end", "mark", 7000), // closed; no recording-done by design
+  ];
+  // The first chat must answer too, or ⑤b is "no later chat" by another rule.
+  const first = firstSessionLines();
+  const session = sessionOf([...first, ...fixedLater]);
+  const { e2e, app } = laterRows(session);
+  assert.equal(e2e.notApplicable, undefined, "a fixed-route later chat must be a later chat");
+  assert.equal(e2e.durationMs, 7000, "its whole window is measured from the same marks");
+  assert.equal(app.chats.length, 1);
+});

@@ -1228,3 +1228,102 @@ test("G9: --agent-backend / SD_PERF_AGENT_BACKEND stamp agentBackend on the doc;
     log.cleanup();
   }
 });
+
+// --- 13. fixed-route runs answer without a recording-done pair (PR #2603 review)
+//
+// The answered evidence was the recording-done pair alone. A fixed-route run
+// (hyperbot-agent.ts: `hyperbot-fixed-route`, the route that bypasses the SD
+// model gateway) never writes that pair, so a perfectly completed first chat
+// was classed `ended-without-answer`, dropped from judgedWindows, and the gate
+// exited 3 on a healthy run — "windows exist but none produced a verdict row".
+// The route mark is the answered evidence on that route.
+
+// A fixed-route first chat: the gateway's three model segments never appear
+// (their absence is what the route mark exempts in perf-verdict.mjs), and the
+// route mark sits inside the window next to agent-build's enter, as the agent
+// writes it.
+const FIXED_ROUTE = COMPLETE.split("\n")
+  .filter((l) => !/component=(model-dispatch|first-byte|recording-done) /.test(l))
+  .map((l) => {
+    if (l.includes("component=agent-build phase=enter")) {
+      // route mark + the host-execution submit the fixed route performs
+      return [
+        "2026-11-24T12:07:56.801Z INFO [api] event=sd-perf component=hyperbot-fixed-route phase=mark elapsed=0ms",
+        l,
+      ].join("\n");
+    }
+    if (l.includes("component=agent-build phase=done")) {
+      return [
+        "2026-11-24T12:07:58.200Z INFO [api] event=sd-perf component=hyperbot-submit phase=enter elapsed=0ms",
+        l,
+        "2026-11-24T12:07:58.290Z INFO [api] event=sd-perf component=hyperbot-submit phase=done elapsed=90ms",
+      ].join("\n");
+    }
+    return l;
+  })
+  .join("\n");
+
+test("fixed route: a completed first chat without recording-done is judged, and the gate does not exit 3", () => {
+  const log = tmpLog(FIXED_ROUTE);
+  try {
+    // No --model-log: a fixed-route window has no model segment to account.
+    const r = run([log.path, "--json"]);
+    assert.notEqual(r.status, 3, `a healthy fixed-route run must not be 'no verdict row' (stdout: ${r.stdout})`);
+    const doc = JSON.parse(r.stdout);
+    const s = doc.sessions[0];
+    assert.equal(s.outcome, "answered-fixed-route",
+      "the outcome must name the evidence the verdict rests on, so the two routes stay distinguishable");
+    // The gateway model segments are exempt on the route mark, never hang.
+    for (const c of ["model-dispatch", "first-byte", "recording-done"]) {
+      const row = s.rows.find((x) => x.component === c);
+      assert.equal(row && row.verdict, "skipped", `${c} must be skipped on a fixed-route window, not hang`);
+    }
+    // The segments the route DOES run are measured.
+    const enqueue = s.rows.find((x) => x.component === "run-enqueue");
+    assert.equal(enqueue.verdict, "ok");
+    assert.equal(enqueue.durationMs, 100);
+    const submit = s.rows.find((x) => x.component === "hyperbot-submit");
+    assert.equal(submit.verdict, "ok", "the route's own submit is measured, not exempted");
+    assert.equal(submit.durationMs, 90);
+    assert.equal(s.summary.hang, 0, `a healthy fixed-route run has no hang row (rows: ${JSON.stringify(s.rows)})`);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("fixed route: a run that never closed is still a hang — the route mark exempts nothing", () => {
+  // The exemption is for a window that CLOSED. A fixed-route run with no
+  // terminal mark is the stall this gate exists to catch; the mark must not
+  // turn it green or skip it.
+  const log = tmpLog(FIXED_ROUTE.split("\n").filter((l) => !l.includes("first-chat-run-end")).join("\n"));
+  try {
+    const r = run([log.path, "--json"]);
+    const doc = JSON.parse(r.stdout);
+    assert.equal(doc.sessions[0].outcome, "never-closed", "an unclosed fixed-route window is never-closed");
+    assert.ok(doc.sessions[0].summary.hang > 0, "its missing end is a hang, not a skip");
+    assert.notEqual(r.status, 0, "the gate must stay red on an unclosed fixed-route run");
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("fixed route: a HALF recording-done pair is still judged, even with the route mark", () => {
+  // A half pair proves record() ran, which contradicts the route's "no model
+  // segment by design" — a fixed-route window carrying one is a defect, and
+  // the M5 rule (half pairs are judged, never exempt) must survive the mark.
+  const half = FIXED_ROUTE.split("\n")
+    .map((l) => l.includes("component=agent-build phase=done")
+      ? ["2026-11-24T12:07:58.200Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms", l].join("\n")
+      : l)
+    .join("\n");
+  const log = tmpLog(half);
+  try {
+    const r = run([log.path, "--json"]);
+    const doc = JSON.parse(r.stdout);
+    assert.equal(doc.sessions[0].outcome, "half-pair", "a half pair keeps its own outcome");
+    assert.ok(doc.sessions[0].summary.hang > 0,
+      `the missing half is a hang (rows: ${JSON.stringify(doc.sessions[0].rows.filter((r) => /recording|hyperbot/.test(r.component)))})`);
+  } finally {
+    log.cleanup();
+  }
+});

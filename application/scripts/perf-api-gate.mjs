@@ -228,9 +228,24 @@ function windowOutcome(window) {
   const entered = has("recording-done-enter");
   const finished = has("recording-done-done");
   const closed = has("first-chat-run-end-mark");
+  const fixedRoute = has("hyperbot-fixed-route-mark");
   // The exemption is exactly ONE shape: the run reached its terminal mark and
   // carries NO recording-done line at all.
   if (!entered && !finished) {
+    // A fixed-route window has no recording-done pair BY DESIGN: the route
+    // bypasses the SD model gateway, so `record()` never runs and the pair
+    // never appears (hyperbot-agent.ts marks the route for exactly this
+    // reason; perf-verdict.mjs already skips the model segments on it). Its
+    // absence is therefore not evidence of "not answered". Such a window is
+    // judged like any other closed window — a run that never closes is still
+    // the hang this gate exists to catch — and its outcome names the evidence
+    // it rests on, so a reader can still tell the two routes apart.
+    // KNOWN LIMIT (stated, not hidden): the terminal mark is written for every
+    // terminal status, succeeded or cancelled alike, and a fixed-route run
+    // emits no success-only marker. A fixed-route run that was cancelled is
+    // therefore judged (and may redden the gate) rather than exempted; the
+    // per-row verdicts still say which segment, if any, actually hung.
+    if (fixedRoute && closed) return { answered: true, closed, outcome: "answered-fixed-route" };
     return { answered: false, closed, outcome: closed ? "ended-without-answer" : "never-closed" };
   }
   if (entered && finished) {
@@ -422,7 +437,9 @@ function judgeRows(window, outcome, laterRows, isFirstAnswered) {
   // The first window that ANSWERED is the first chat (⑤). A cancelled or
   // failed run before it does not take that role — a run that never answered
   // is not a conversation — so ⑤ is not lost to a user pressing cancel.
-  const firstAnswered = windows.findIndex((win) => windowOutcome(win).outcome === "answered");
+  // Matched on the `answered` flag, not on one outcome string: a fixed-route
+  // window answers too (`answered-fixed-route`) and is ⑤ on its own.
+  const firstAnswered = windows.findIndex((win) => windowOutcome(win).answered);
 
   // [SD-PERF-⑤b] The LATER chats start AFTER that first ANSWERED one. The
   // parser's laterChatRows() slices chatWindows()[1..], which agrees with ⑤
