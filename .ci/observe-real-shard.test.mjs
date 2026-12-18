@@ -37,8 +37,14 @@ function host(t, journal = 'readable', slowSample = false) {
     standIn('awk', [
       '#!/usr/bin/env bash',
       'if [[ "${1:-}" == "-v" && "${2:-}" == "key=MemAvailable" && ! -e "$SLOW_MARK" ]]; then',
-      '  : > "$SLOW_MARK"',
-      '  for ((i = 0; i < 500; i++)); do [[ -e "$RELEASE" ]] && break; sleep 0.02; done',
+      ...(slowSample === 'ignored' ? [
+        "  trap '' TERM HUP INT",
+        '  : > "$SLOW_MARK"',
+        '  while :; do sleep 0.2; done',
+      ] : [
+        '  : > "$SLOW_MARK"',
+        '  for ((i = 0; i < 500; i++)); do [[ -e "$RELEASE" ]] && break; sleep 0.02; done',
+      ]),
       'fi',
       'exec "$REAL_AWK" "$@"',
       '',
@@ -160,6 +166,23 @@ test('observe-real-shard.sh stops a sampler interrupted inside sample() without 
   assert.doesNotMatch(run.stderr, /trap:/, run.stderr);
   assert.doesNotMatch(run.stderr, /unexpected EOF/, run.stderr);
   assert.ok(elapsed < 15_000, `cleanup blocked for ${elapsed} ms`);
+  assert.match(run.stdout, /\[host-observe\] \S+ end status=7\n$/);
+});
+
+test('observe-real-shard.sh kills a sampling grandchild that outlives TERM', t => {
+  const h = host(t, 'unreadable', 'ignored');
+  const shard = [
+    'for i in $(seq 1 100); do [[ -e "$SLOW_MARK" ]] && break; sleep 0.05; done',
+    'exit 7',
+  ].join('\n');
+  const started = Date.now();
+  const run = observeWithin(15_000, h.env, 'bash', '-c', shard);
+  const elapsed = Date.now() - started;
+  assert.equal(existsSync(h.SLOW_MARK), true, 'the slow sampling stub did not run');
+  assert.equal(run.error, undefined, run.error?.message);
+  assert.equal(run.status, 7, run.stderr);
+  assert.ok(elapsed < 10_000, `spawnSync did not return promptly: ${elapsed} ms`);
+  assert.doesNotMatch(run.stderr, /trap:/, run.stderr);
   assert.match(run.stdout, /\[host-observe\] \S+ end status=7\n$/);
 });
 

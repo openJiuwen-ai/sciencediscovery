@@ -115,19 +115,50 @@ follow_journal() {
   done < <("${journal[@]}" -f -n 0 -o short-iso --no-pager 2>/dev/null)
 }
 
+# Print an observer PID and all of its descendants, parents before children.
+observer_tree() {
+  local root="$1" pid child stat_path line rest state= ppid= index=0
+  local -A children=()
+  local -a pending=("$root")
+  for stat_path in /proc/[0-9]*/stat; do
+    [[ -r "$stat_path" ]] || continue
+    line=$(<"$stat_path") 2>/dev/null || continue
+    rest=${line##*) }
+    read -r state ppid _ <<< "$rest" || continue
+    [[ "$ppid" =~ ^[0-9]+$ ]] || continue
+    child=${stat_path#/proc/}
+    children["$ppid"]+="${child%/stat} "
+  done
+  while ((index < ${#pending[@]})); do
+    pid="${pending[index]}"
+    index=$((index + 1))
+    printf '%s\n' "$pid"
+    for child in ${children["$pid"]:-}; do
+      pending+=("$child")
+    done
+  done
+}
+
 stop_observer() {
-  local pid="$1" attempt
+  local pid="$1" attempt child
+  local -a snapshot=() current=()
   [[ -n "$pid" ]] || return 0
-  command -v pkill >/dev/null 2>&1 && pkill -TERM -P "$pid" 2>/dev/null
-  kill -TERM "$pid" 2>/dev/null
-  # A TERM trap normally stops an observer at once; if it does not, cleanup
-  # must not wait without a bound.
+  mapfile -t snapshot < <(observer_tree "$pid")
+  # Signal descendants before the observer itself, then escalate over both
+  # snapshots so an orphaned grandchild cannot keep the caller's pipes open.
+  for ((attempt = ${#snapshot[@]} - 1; attempt >= 0; attempt--)); do
+    kill -TERM "${snapshot[attempt]}" 2>/dev/null
+  done
+  # A TERM trap normally stops an observer at once; if it or a descendant does
+  # not, cleanup must not wait without a bound.
   for ((attempt = 0; attempt < 25; attempt++)); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.02
   done
-  command -v pkill >/dev/null 2>&1 && pkill -KILL -P "$pid" 2>/dev/null
-  kill -KILL "$pid" 2>/dev/null
+  mapfile -t current < <(observer_tree "$pid")
+  for child in "${snapshot[@]}" "${current[@]}"; do
+    kill -KILL "$child" 2>/dev/null
+  done
   wait "$pid" 2>/dev/null
 }
 
