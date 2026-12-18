@@ -161,6 +161,11 @@ test.describe("Rubric scoring on a real model", {
         await start.click();
         await expect(dialog).toBeHidden({ timeout: 60_000 });
 
+        // The dialog seeds the composer in a passive effect; wait for the
+        // seeded draft before Enter, or the empty composer swallows the key.
+        await expect(area).toHaveValue(/钙钛矿太阳能电池/u);
+        await expect(page.locator(".composer-command")).toContainText("/evolve-design");
+        await expect(page.locator(".composer-command")).toContainText("--no-confirm");
         const before = new Set((await api<DesktopRun[]>(page, sessionRuns())).map((run) => run.id));
         await area.press("Enter");
         const run = await waitForNewRun(page, fixture!.session.id, before);
