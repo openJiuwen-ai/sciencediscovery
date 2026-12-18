@@ -1148,16 +1148,28 @@ FunctionEnd
 ; directly at a drive root (D:\ScienceDiscovery) leaves its orphan in D:\logs,
 ; which is not this installer's to judge - refused.
 !define SD_BARE_ROOT_MIN_LEN 3
-Var /GLOBAL sdBareRoot
-Var /GLOBAL sdMarkerLen
-Var /GLOBAL sdInstLen
-Var /GLOBAL sdMarkerOff
-Var /GLOBAL sdMarkerTail
-Var /GLOBAL sdMarkerHdl
-Var /GLOBAL sdMarkerLine
-Var /GLOBAL sdMarkerHit
-Var /GLOBAL sdMarkerNeedle
-Var /GLOBAL sdMarkerPos
+; Declared for the uninstaller build only. electron-builder compiles the
+; script TWICE, and both runs carry -WX (every warning is an error):
+;   uninstaller pass  BUILD_UNINSTALLER is defined; installer.nsi includes
+;                     uninstaller.nsh, which expands customUnInstall
+;   installer pass    BUILD_UNINSTALLER is not defined; uninstaller.nsh is
+;                     NOT included, so customUnInstall is never expanded and
+;                     nothing references these variables - warning 6001
+;                     (never referenced) aborts the build.
+; The same shape electron-builder's own common.nsh uses for startAppArgs,
+; with the guard the other way round (that one is installer-only).
+!ifdef BUILD_UNINSTALLER
+  Var /GLOBAL sdBareRoot
+  Var /GLOBAL sdMarkerLen
+  Var /GLOBAL sdInstLen
+  Var /GLOBAL sdMarkerOff
+  Var /GLOBAL sdMarkerTail
+  Var /GLOBAL sdMarkerHdl
+  Var /GLOBAL sdMarkerLine
+  Var /GLOBAL sdMarkerHit
+  Var /GLOBAL sdMarkerNeedle
+  Var /GLOBAL sdMarkerPos
+!endif
 
 !macro customUnInstall
   ; Shortcuts always go — electron-builder's own cleanup once missed them

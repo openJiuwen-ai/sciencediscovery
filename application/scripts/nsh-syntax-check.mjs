@@ -153,57 +153,33 @@ if (!existsSync(stubPath)) {
 const makensis = findMakensis();
 const templates = findTemplates();
 const plugins = findPlugins();
-const outFile = keepOutput
-  ? join(tmpdir(), "sd-nsh-syntax-check.exe")
-  : join(tmpdir(), `sd-nsh-syntax-check-${Date.now()}.exe`);
 
 console.log(`makensis  : ${makensis}`);
 console.log(`templates : ${templates}`);
 console.log(`plugins   : ${plugins}`);
 console.log(`stub      : ${stubPath}`);
-console.log(`output    : ${outFile}`);
 console.log();
 
-// MSYS_NO_PATHCONV prevents Git Bash from rewriting -INPUTCHARSET as a path.
-const args = [
-  "-INPUTCHARSET", "UTF8",
-  `-DSD_NSI_TEMPLATES=${templates}`,
-  `-DSD_NSI_PLUGINS=${plugins}`,
-  `-DSD_NSI_OUT=${outFile}`,
-  stubPath,
+// TWO BUILDS, like the real one. electron-builder compiles the script twice
+// (NsisTarget.js: computeScriptAndSignUninstaller, then the installer), and
+// both runs carry -WX, so every warning is an error:
+//   uninstaller pass  BUILD_UNINSTALLER defined  -> uninstaller.nsh is included,
+//                     which expands customUnInstall; no installer section, no
+//                     wizard pages
+//   installer pass    BUILD_UNINSTALLER absent   -> uninstaller.nsh is NOT
+//                     included, customUnInstall is never expanded
+// One compile that expands every macro cannot see a variable declared at top
+// level and referenced only by a macro that one pass leaves out: that is
+// warning 6001 in the other pass. It shipped once - the package build failed
+// on `Variable "sdBareRoot" not referenced` while this check reported PASS -
+// so each pass is compiled and judged on its own.
+const PASSES = [
+  { name: "uninstaller", defines: ["-DBUILD_UNINSTALLER"] },
+  { name: "installer", defines: [] },
 ];
 
-let result;
-try {
-  result = spawnSync(makensis, args, {
-    cwd: winDesktopDir,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, MSYS_NO_PATHCONV: "1" },
-    timeout: 120_000,
-  });
-} catch (err) {
-  console.error(`could not run makensis: ${err.message}`);
-  process.exit(1);
-}
-if (result.error) {
-  console.error(`could not run makensis: ${result.error.message}`);
-  process.exit(1);
-}
-
-// spawnSync, not execFileSync: the inline `warning: ...` lines go to STDERR and
-// execFileSync discards stderr on success, so a success-path verdict built on
-// its return value would be reading half the output.
-const exitCode = result.status ?? 1;
-const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-
-// Print makensis output verbatim so warnings are visible.
-process.stdout.write(result.stdout ?? "");
-process.stderr.write(result.stderr ?? "");
-if (!output.endsWith("\n")) process.stdout.write("\n");
-
 // ---------------------------------------------------------------------------
-// Verdict
+// Verdict helpers (applied to ONE pass's output)
 // ---------------------------------------------------------------------------
 //
 // THE EXIT CODE IS NOT SUFFICIENT, and proving that cost a mutation run: NSIS
@@ -219,28 +195,38 @@ if (!output.endsWith("\n")) process.stdout.write("\n");
 // warning class is also "the stub does not model the real build", which is the
 // one thing this script exists to detect.
 const KNOWN_WARNINGS = [
-  // The stub inserts MUI_LANGUAGE before the page macros because it has to
-  // expand customPageAfterChangeDir (a page) after including installer.nsh.
-  /MUI_LANGUAGE\[EX\] should be inserted after the MUI_\[UN\]PAGE_\* macros/,
-  // The stub declares an uninstaller section but never writes the uninstaller.
-  /6020: Uninstaller script code found but WriteUninstaller never used/,
-  // No instfiles page in the stub; the sections are only there to expand the
-  // custom* macros so their bodies get compiled.
-  /8000: Page instfiles not used, no sections will be executed/,
   // multiUser.nsh's own state variables, set by initMultiUser — which the stub
   // deliberately does not call, because calling it would run the real
   // multi-user detection over this machine.
   /6001: Variable "(installMode|hasPerUserInstallation|hasPerMachineInstallation|PerUserInstallationFolder)" not referenced or never set/,
 ];
-
-const lines = output.split(/\r?\n/);
+// Warnings that belong to ONE pass's shape. They are whitelisted only for the
+// pass that really emits them, so a warning moving to the other pass is
+// reported rather than silently tolerated.
+// Not on either list any more, because each stopped being true of the stub:
+//   MUI_LANGUAGE should be inserted after the MUI_[UN]PAGE_* macros
+//     - the language macro now sits after the page macros, as in the real
+//       script (it is the installer pass that carries both).
+//   6020: Uninstaller script code found but WriteUninstaller never used
+//     - the uninstaller pass now writes the uninstaller, as installer.nsi does.
+const KNOWN_WARNINGS_FOR_PASS = {
+  // No instfiles page in the stub; the sections are only there to expand the
+  // custom* macros so their bodies get compiled. The uninstaller pass reports
+  // the un. spelling of the same rule.
+  installer: [
+    /8000: Page instfiles not used, no sections will be executed/,
+  ],
+  uninstaller: [
+    /8000: Uninstall page instfiles not used, no sections will be executed/,
+  ],
+};
 
 // makensis splits a single failure across several lines, and the one that names
 // the cause is not always the one starting with "Error". Measured with a
 // mutation harness (logs/neg-nsh-syntax-check.mjs, N2: an undefined macro):
-//   !insertmacro: macro named "SDNoSuchMacro" not found!   ← the actual cause
-//   Error in macro customInit on macroline 75              ← where it expanded
-//   Error in script "...stub.nsi" on line 103 -- aborting  ← where it gave up
+//   !insertmacro: macro named "SDNoSuchMacro" not found!   <- the actual cause
+//   Error in macro customInit on macroline 75              <- where it expanded
+//   Error in script "...stub.nsi" on line 103 -- aborting  <- where it gave up
 // A filter on ^Error alone reported the two locations and dropped the cause.
 const DIAGNOSTIC_PATTERNS = [
   /^Error\b/i,
@@ -252,7 +238,7 @@ const DIAGNOSTIC_PATTERNS = [
   /^unexpected\b/i,
   /\baborting creation process\b/i,
 ];
-const errorLines = lines.filter((l) => {
+const errorLinesOf = (lines) => lines.filter((l) => {
   const t = l.trim();
   if (!t) return false;
   // Warnings are judged by the whitelist below, not here — including the
@@ -266,44 +252,99 @@ const errorLines = lines.filter((l) => {
 // (one per macro expansion) and the summary is the deduplicated authoritative
 // list. Falls back to inline scanning if no summary block is present, e.g. when
 // the compile died before reaching it.
-const summaryAt = lines.findIndex((l) => /^\d+ warnings?:\s*$/.test(l.trim()));
-const warningLines = summaryAt >= 0
-  ? (() => {
-      const out = [];
-      for (let i = summaryAt + 1; i < lines.length; i += 1) {
-        if (!/^\s+\S/.test(lines[i])) break;
-        out.push(lines[i].trim());
-      }
-      return out;
-    })()
-  : lines.filter((l) => /^\s*(warning\b|!warning\b)/i.test(l)).map((l) => l.trim());
+const warningsOf = (lines) => {
+  const summaryAt = lines.findIndex((l) => /^\d+ warnings?:\s*$/.test(l.trim()));
+  if (summaryAt < 0) return lines.filter((l) => /^\s*(warning\b|!warning\b)/i.test(l)).map((l) => l.trim());
+  const out = [];
+  for (let i = summaryAt + 1; i < lines.length; i += 1) {
+    if (!/^\s+\S/.test(lines[i])) break;
+    out.push(lines[i].trim());
+  }
+  return out;
+};
 
-const unexpectedWarnings = warningLines.filter(
-  (l) => !KNOWN_WARNINGS.some((re) => re.test(l)),
-);
+// ---------------------------------------------------------------------------
+// Compile both passes and judge each
+// ---------------------------------------------------------------------------
+let failed = 0;
+for (const pass of PASSES) {
+  const outFile = keepOutput
+    ? join(tmpdir(), `sd-nsh-syntax-check-${pass.name}.exe`)
+    : join(tmpdir(), `sd-nsh-syntax-check-${pass.name}-${Date.now()}.exe`);
 
-const exitOk = exitCode === 0;
-// Size BEFORE deleting, and only on the path where makensis got far enough to
-// write it. "Can't open output file" exits non-zero with no artefact at all.
-const outBytes = existsSync(outFile) ? statSync(outFile).size : 0;
+  // MSYS_NO_PATHCONV prevents Git Bash from rewriting -INPUTCHARSET as a path.
+  const args = [
+    "-INPUTCHARSET", "UTF8",
+    `-DSD_NSI_TEMPLATES=${templates}`,
+    `-DSD_NSI_PLUGINS=${plugins}`,
+    `-DSD_NSI_OUT=${outFile}`,
+    ...pass.defines,
+    stubPath,
+  ];
 
-if (!keepOutput && outBytes > 0) {
-  try { rmSync(outFile); } catch { /* best effort */ }
+  let result;
+  try {
+    result = spawnSync(makensis, args, {
+      cwd: winDesktopDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, MSYS_NO_PATHCONV: "1" },
+      timeout: 120_000,
+    });
+  } catch (err) {
+    console.error(`could not run makensis: ${err.message}`);
+    process.exit(1);
+  }
+  if (result.error) {
+    console.error(`could not run makensis: ${result.error.message}`);
+    process.exit(1);
+  }
+
+  // spawnSync, not execFileSync: the inline `warning: ...` lines go to STDERR and
+  // execFileSync discards stderr on success, so a success-path verdict built on
+  // its return value would be reading half the output.
+  const exitCode = result.status ?? 1;
+  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+
+  // Print makensis output verbatim so warnings are visible.
+  console.log(`===== ${pass.name} pass =====`);
+  process.stdout.write(result.stdout ?? "");
+  process.stderr.write(result.stderr ?? "");
+  if (!output.endsWith("\n")) process.stdout.write("\n");
+
+  const lines = output.split(/\r?\n/);
+  const errorLines = errorLinesOf(lines);
+  const warningLines = warningsOf(lines);
+  const known = [...KNOWN_WARNINGS, ...(KNOWN_WARNINGS_FOR_PASS[pass.name] ?? [])];
+  const unexpectedWarnings = warningLines.filter(
+    (l) => !known.some((re) => re.test(l)),
+  );
+
+  const exitOk = exitCode === 0;
+  // Size BEFORE deleting, and only on the path where makensis got far enough to
+  // write it. "Can't open output file" exits non-zero with no artefact at all.
+  const outBytes = existsSync(outFile) ? statSync(outFile).size : 0;
+
+  if (!keepOutput && outBytes > 0) {
+    try { rmSync(outFile); } catch { /* best effort */ }
+  }
+
+  console.log();
+  console.log(`[${pass.name}] exit ${exitCode}, ${errorLines.length} error line(s), `
+    + `${warningLines.length} warning(s) of which ${unexpectedWarnings.length} unexpected`);
+
+  if (exitOk && errorLines.length === 0 && unexpectedWarnings.length === 0) {
+    console.log(`PASS  [${pass.name}] installer.nsh compiles clean, output ${(outBytes / 1024).toFixed(1)} KiB`);
+    continue;
+  }
+
+  failed += 1;
+  console.error(`FAIL  [${pass.name}] installer.nsh does not compile clean`);
+  for (const l of errorLines) console.error(`      error  : ${l.trim()}`);
+  for (const l of unexpectedWarnings) console.error(`      warning: ${l.trim()}`);
+  if (!exitOk && errorLines.length === 0 && unexpectedWarnings.length === 0) {
+    console.error(`      (exit ${exitCode} with no error/warning line — see makensis output above)`);
+  }
 }
 
-console.log();
-console.log(`exit ${exitCode}, ${errorLines.length} error line(s), `
-  + `${warningLines.length} warning(s) of which ${unexpectedWarnings.length} unexpected`);
-
-if (exitOk && errorLines.length === 0 && unexpectedWarnings.length === 0) {
-  console.log(`PASS  installer.nsh compiles clean, output ${(outBytes / 1024).toFixed(1)} KiB`);
-  process.exit(0);
-}
-
-console.error(`FAIL  installer.nsh does not compile clean`);
-for (const l of errorLines) console.error(`      error  : ${l.trim()}`);
-for (const l of unexpectedWarnings) console.error(`      warning: ${l.trim()}`);
-if (!exitOk && errorLines.length === 0 && unexpectedWarnings.length === 0) {
-  console.error(`      (exit ${exitCode} with no error/warning line — see makensis output above)`);
-}
-process.exit(1);
+process.exit(failed === 0 ? 0 : 1);
