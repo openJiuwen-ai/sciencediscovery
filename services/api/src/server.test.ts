@@ -12108,6 +12108,90 @@ test("deep checkpoint forwards selected MCP readiness without duplicating main n
 });
 
 
+test("subagent workspace forwards disabled selected custom MCP sources", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `subagent-disabled-mcp-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin, { name: "Subagent disabled MCP model" });
+  const saved = await jsonRequest<{ id: string; name: string }>(`${origin}/api/mcp/servers`, {
+    method: "POST",
+    headers: { ...authorization, "content-type": "application/json" },
+    body: JSON.stringify({
+      enabled: false,
+      name: "Disabled subagent MCP",
+      transport: "http",
+      url: "http://127.0.0.1:1/mcp",
+    }),
+  });
+  assert.equal(saved.response.status, 201);
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    method: "POST",
+    headers: { ...authorization, "content-type": "application/json" },
+    body: JSON.stringify({ name: "Subagent disabled MCP project" }),
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    method: "POST",
+    headers: { ...authorization, "content-type": "application/json" },
+    body: JSON.stringify({
+      approvalMode: "always_allow",
+      modelId: model.id,
+      settingsOverrides: { enabledConnectorIds: [saved.body.id] },
+      title: "Subagent disabled MCP session",
+    }),
+  });
+  assert.equal(session.response.status, 201);
+  const previousExecutor = process.env.SCIENCE_AGENT_EXECUTOR;
+  const previousAdapter = process.env.SCIENCE_AGENT_ADAPTER_URL;
+  process.env.SCIENCE_AGENT_EXECUTOR = "jiuwenswarm";
+  process.env.SCIENCE_AGENT_ADAPTER_URL = "http://unused.test";
+  context.after(() => {
+    if (previousExecutor === undefined) delete process.env.SCIENCE_AGENT_EXECUTOR;
+    else process.env.SCIENCE_AGENT_EXECUTOR = previousExecutor;
+    if (previousAdapter === undefined) delete process.env.SCIENCE_AGENT_ADAPTER_URL;
+    else process.env.SCIENCE_AGENT_ADAPTER_URL = previousAdapter;
+  });
+  const prototype = Object.getPrototypeOf(
+    createJiuwenSwarmAgentFactory({ adapterUrl: "http://unused.test" })({} as NativeAgentOptions),
+  );
+  const mainOptions: NativeAgentOptions[] = [];
+  const subagentOptions: NativeAgentOptions[] = [];
+  context.mock.method(prototype, "execute", async function(this: { options: NativeAgentOptions }) {
+    const options = this.options;
+    if (options.contextScope === "main") {
+      mainOptions.push(options);
+      const child = await options.runSubagent!({
+        description: "Check the disabled MCP connector",
+        prompt: "Return a short completion note.",
+        subagentType: "general-purpose",
+      });
+      return { finalMessages: [{ role: "assistant", content: `Delegation finished: ${child.status}` }] };
+    }
+    if (options.contextScope === "subagent") {
+      subagentOptions.push(options);
+      return { finalMessages: [{ role: "assistant", content: "SUBAGENT_COMPLETE" }] };
+    }
+    throw new Error(`unexpected agent scope ${String(options.contextScope)}`);
+  });
+  const response = await fetch(`${origin}/api/sessions/${session.body.id}/messages`, {
+    method: "POST",
+    headers: { ...authorization, "content-type": "application/json" },
+    body: JSON.stringify({ content: "Delegate a small inspection." }),
+  });
+  assert.equal(response.status, 200);
+  const stream = await response.text();
+  assert.match(stream, /"type":"run\.completed"/);
+  assert.deepEqual(mainOptions[0]?.disabledMcpSources, [
+    { sourceId: saved.body.id, name: "Disabled subagent MCP" },
+  ]);
+  assert.ok(subagentOptions.length > 0, "the parent task call must construct the subagent workspace");
+  for (const options of subagentOptions) {
+    assert.deepEqual(options.disabledMcpSources, [
+      { sourceId: saved.body.id, name: "Disabled subagent MCP" },
+    ]);
+  }
+});
+
 test("approval defaults API covers implicit first Sessions and explicit Session overrides", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `approval-defaults-api-${Date.now()}-${process.pid}`);
   await mkdir(root, { recursive: true });

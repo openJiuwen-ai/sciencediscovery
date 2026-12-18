@@ -1082,6 +1082,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           resolveModelToken: () => store.getModelApiToken(selectedModel.id),
           ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
           enabledConnectorIds: reviewerConnectorIds,
+          disabledMcpSources: mcpCatalog.disabledSources(reviewerConnectorIds),
           executePython: async () => { throw new Error("Reviewer Specialist cannot execute code"); },
           executeShell: async () => { throw new Error("Reviewer Specialist cannot execute code"); },
           ...createMcpWorkspaceTools({

@@ -14,6 +14,7 @@ import type {
   ModelProfile,
   Project,
   ReviewCheckpointResult,
+  ReviewerAuditTask,
   ScientificArtifact,
   ScientificArtifactVersion,
   Session,
@@ -25,6 +26,8 @@ import { reviewerLog } from "@sciencediscovery/provenance";
 import { createApiServer, closeApiServer } from "../http/index.js";
 import type { ServerConfig } from "../bootstrap/config.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
+import { createJiuwenSwarmAgentFactory } from "../agent-run/jiuwenswarm-agent.js";
+import type { NativeAgentOptions } from "../native-agent/index.js";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock"],
@@ -157,12 +160,15 @@ function scriptedProvider(input: WireRequest, state: {
   return { text: "Fixture title" };
 }
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, options: { executor?: "native" | "jiuwenswarm" } = {}) {
   const tmp = resolve(process.cwd(), ".tmp");
   await mkdir(tmp, { recursive: true });
   const root = await mkdtemp(resolve(tmp, "reviewer-deep-st-"));
   const oldExecutor = process.env.SCIENCE_AGENT_EXECUTOR;
-  process.env.SCIENCE_AGENT_EXECUTOR = "native";
+  const oldAdapter = process.env.SCIENCE_AGENT_ADAPTER_URL;
+  process.env.SCIENCE_AGENT_EXECUTOR = options.executor ?? "native";
+  if (options.executor === "jiuwenswarm") process.env.SCIENCE_AGENT_ADAPTER_URL = "http://unused.test";
+  else delete process.env.SCIENCE_AGENT_ADAPTER_URL;
 
   const state = { reportVersionId: "", reviewPrompts: [] as string[] };
   const requests: WireRequest[] = [];
@@ -275,6 +281,8 @@ async function fixture(context: TestContext) {
       await close(runner);
       if (oldExecutor === undefined) delete process.env.SCIENCE_AGENT_EXECUTOR;
       else process.env.SCIENCE_AGENT_EXECUTOR = oldExecutor;
+      if (oldAdapter === undefined) delete process.env.SCIENCE_AGENT_ADAPTER_URL;
+      else process.env.SCIENCE_AGENT_ADAPTER_URL = oldAdapter;
       assert.ok(root.startsWith(tmp + sep));
       await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
@@ -357,7 +365,7 @@ async function fixture(context: TestContext) {
     throw new Error(`Reviewer Deep run timed out: ${latest?.status}`);
   }
 
-  return { ok, path: sessionPath, requests, reviewPrompts: state.reviewPrompts, version, waitRun };
+  return { ok, path: sessionPath, model, requests, reviewPrompts: state.reviewPrompts, version, waitRun };
 }
 
 test("R-ST-01 Deep review runs through the real sub-agent loop and lands in the checkpoint, card and feedback", async (context) => {
@@ -424,4 +432,54 @@ test("R-ST-01 Deep review runs through the real sub-agent loop and lands in the 
   assert.match(card.content, /level: deep, deep status: completed/u);
   assert.ok(card.content.includes(SCRIPTED_FINDING));
   assert.ok(card.content.includes(SCRIPTED_RATIONALE), "The card must carry the sourced contradiction note");
+});
+
+test("manual Deep reviewer workspace carries disabled selected custom MCP sources", async (context) => {
+  const f = await fixture(context, { executor: "jiuwenswarm" });
+  const disabled = await f.ok<{ id: string; name: string }>("/api/mcp/servers", {
+    name: "Disabled reviewer MCP",
+    url: "http://127.0.0.1:1/mcp",
+    enabled: false,
+  });
+  await f.ok("/api/settings", {
+    modelId: f.model.id,
+    enabledConnectorIds: ["web", disabled.id],
+    semanticReviewEnabled: true,
+  }, "PUT", 200);
+  await f.ok(`${f.path}/reviewer-specialist/settings`, {
+    automaticReviewEnabled: false,
+    level: "deep",
+  }, "PUT", 200);
+  const prototype = Object.getPrototypeOf(
+    createJiuwenSwarmAgentFactory({ adapterUrl: "http://unused.test" })({} as NativeAgentOptions),
+  );
+  const reviewerOptions: NativeAgentOptions[] = [];
+  context.mock.method(prototype, "execute", async function(this: { options: NativeAgentOptions }) {
+    const options = this.options;
+    assert.equal(options.contextScope, "reviewer", "manual Deep review must run only its reviewer subagent");
+    reviewerOptions.push(options);
+    return {
+      finalMessages: [{
+        role: "assistant",
+        content: JSON.stringify({
+          citation: { assessment: "INCONCLUSIVE", findings: [], locatorIds: [], rationale: "Fixture reviewer", status: "INCONCLUSIVE" },
+        }),
+      }],
+    };
+  });
+  const queued = await f.ok<{ task: ReviewerAuditTask }>(
+    `${f.path}/reviewer-specialist/review`, { messageId: randomUUID() }, "POST", 202,
+  );
+  let task = queued.task;
+  const deadline = Date.now() + 20_000;
+  while (!["completed", "failed", "cancelled", "skipped", "superseded"].includes(task.status) && Date.now() < deadline) {
+    await new Promise((done) => setTimeout(done, 50));
+    task = (await f.ok<ReviewerAuditTask[]>(`${f.path}/reviewer-audit-tasks`))
+      .find((row) => row.id === queued.task.id)!;
+  }
+  assert.equal(task.status, "completed", JSON.stringify(task));
+  assert.ok(reviewerOptions.length > 0, "manual Deep review must reach the Reviewer subagent");
+  for (const options of reviewerOptions) {
+    assert.deepEqual(options.disabledMcpSources, [{ sourceId: disabled.id, name: "Disabled reviewer MCP" }]);
+  }
 });
