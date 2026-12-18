@@ -3754,20 +3754,10 @@ test("native MCP literature flow produces an audited cited summary", { tags: ["s
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
   const modelServer = await startLiteratureModel(context);
-  const searchSchema = {
-      additionalProperties: false,
-      properties: {
-        // Keep the fixture equal to the server's advertised signature: when the
-        // catalog and the server disagree, readiness omits the tool as degraded
-        // and the model has nothing to call (#1892).
-        from_date: { maxLength: 10, minLength: 10, pattern: "^\\d{4}-\\d{2}-\\d{2}$", type: "string" },
-        limit: { default: 5, maximum: 25, minimum: 1, type: "integer" },
-        query: { maxLength: 500, minLength: 1, type: "string" },
-        to_date: { maxLength: 10, minLength: 10, pattern: "^\\d{4}-\\d{2}-\\d{2}$", type: "string" },
-      },
-      required: ["query"],
-      type: "object",
-    };
+  // Keep the fixture equal to the server's advertised signature: when the
+  // catalog and the server disagree, readiness omits the tool as degraded
+  // and the model has nothing to call (#1892).
+  const searchSchema = createPublicBiomedSources(["pubmed"])[0]!.manifest.tools.search!.inputSchema;
   const pubmedCatalog = ({
         loadedAt: new Date().toISOString(),
         revision: "pubmed-test-catalog",
@@ -6310,16 +6300,7 @@ test("API runs one observable subagent through task and keeps nested task denied
         schemaHash: "prepare",
       }, {
         description: "search",
-        inputSchema: {
-          additionalProperties: false,
-          properties: {
-            limit: { default: 5, maximum: 25, minimum: 1, type: "integer" },
-            offset: { default: 0, maximum: 10000, minimum: 0, type: "integer" },
-            query: { maxLength: 500, minLength: 1, type: "string" },
-          },
-          required: ["query"],
-          type: "object",
-        },
+        inputSchema: createPublicBiomedSources(["arxiv"])[0]!.manifest.tools.search!.inputSchema,
         name: "arxiv_search",
         schemaHash: "search",
       }],
