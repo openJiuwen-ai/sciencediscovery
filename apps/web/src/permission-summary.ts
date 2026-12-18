@@ -107,6 +107,13 @@ function renderers(zh: boolean): PermissionDescriptionRenderers {
       : `Sandbox network on ${runnerId} for this Agent run: ${hosts.join(", ")}. Purpose: ${purpose}.`
         + ` Approval adds these hosts to the allowed domains of the single execution that uses that authorization, without editing the configured allowlist; allowing the same hosts again later in this Agent run stops the card from reappearing.`
         + ` Deny blocks only this sandbox channel: the configured allowlist is unchanged, and direct host execution is not subject to the sandbox network policy.`,
+    directory: ({ paths, purpose, runnerId }) => zh
+      ? `本次 Agent 运行请求把以下宿主机目录以只读方式挂载进 ${runnerId} 上的沙箱：${paths.join("、")}。用途：${purpose}。`
+        + `批准只对使用该授权的那一次执行生效：沙箱内可读取、不可写入（写入会失败），本次批准不修改任何全局设置。`
+        + `拒绝则保持现状：这些路径在沙箱内不可见。`
+      : `Mount host directories read-only into the sandbox on ${runnerId} for this Agent run: ${paths.join(", ")}. Purpose: ${purpose}.`
+        + ` Approval applies only to the single execution that uses this authorization: readable inside the sandbox, never writable (writes fail), and no global setting changes.`
+        + ` Deny keeps the status quo: these paths stay invisible to the sandbox.`,
     environment: ({ environmentId, language, manager, name, operation, runnerId }) => {
       const runner = runnerId ? (zh ? `（Runner ${runnerId}）` : ` on Runner ${runnerId}`) : "";
       switch (operation) {
