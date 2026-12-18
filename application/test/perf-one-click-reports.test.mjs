@@ -442,3 +442,158 @@ test("plan renderer: the other install branches keep their own labels too", () =
     rmSync(linux, { recursive: true, force: true });
   }
 });
+
+// --- Windows three-launch layout: ⑤ must read the launch that carried the chat ---
+// A desktop ⑤ doc stacks every launch's rows. On Windows the first launch in
+// the log is round 0 — no user data, no chat, every ⑤ row `skipped` with a
+// null duration — and the first chat happens in the launch after it. A row
+// lookup that stops at the first match reads round 0.
+const chatRow = (component, sessionIndex, sessionKind, durationMs, verdict = "ok") => ({
+  component, sessionIndex, sessionKind, verdict, durationMs, budget: 180000,
+  ...(verdict === "skipped" ? { note: "the run ended without an answer" } : {}),
+});
+// the ⑤ rows of one launch, in the shape perf-api-gate.mjs writes them
+const chatLaunch = (sessionIndex, sessionKind, answered) => [
+  chatRow("run-enqueue", sessionIndex, sessionKind, answered ? 18 : null, answered ? "ok" : "skipped"),
+  chatRow("model-dispatch", sessionIndex, sessionKind, answered ? 63 : null, answered ? "ok" : "skipped"),
+  chatRow("first-chat-e2e", sessionIndex, sessionKind, answered ? 3272 : null, answered ? "ok" : "skipped"),
+  chatRow("first-chat-app", sessionIndex, sessionKind, answered ? 3257 : null, answered ? "ok" : "skipped"),
+  chatRow("later-chat-e2e", sessionIndex, sessionKind, answered ? 577 : null, answered ? "ok" : "skipped"),
+];
+const winChatDoc = (answeredMs) => ({
+  ...docBase,
+  firstChat: { windowMs: answeredMs, complete: true, missing: [], modelCalls: 1, modelNames: ["mock"] },
+  rows: [
+    ...chatLaunch(0, "first", false), // round 0: no user data, no chat
+    ...chatLaunch(1, "first", true).map((r) => ({ ...r, durationMs: r.component === "first-chat-e2e" ? answeredMs : r.durationMs })),
+    ...chatLaunch(2, "warm", false), // the warm launch has no chat either
+  ],
+});
+
+test("plan renderer (e): a Windows ⑤ doc stacked over three launches reads the launch that answered", () => {
+  const tmp = tmpDir("win-stacked-chat");
+  try {
+    write(tmp, "perf-5-first-chat-win.json", winChatDoc(3272));
+    const html = render(tmp);
+    assert.match(html, /大指标 · first-chat-e2e 3\.27 s/, "⑤ must be the answered launch's value, not round 0's null");
+    const chatCard = html.slice(html.indexOf('<span class="r-card-title">⑤ 首对话'), html.indexOf('<span class="r-card-title">⑤b'));
+    assert.match(chatCard, /first-chat-app（去模型 · 小指标）/g, "⑤'s small rows must come from the same launch");
+    // the fixture's launch holds exactly three ⑤ small components besides the
+    // big row (first-chat-e2e) and ⑤b's own (later-chat-e2e)
+    assert.equal((chatCard.match(/<div class="r-subhead">/g) || []).length, 3,
+      "the answered launch's three small rows must all be rendered");
+    assert.match(chatCard, /展开 3 条小指标曲线/, "the hint counts the same three");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer (f): an earlier run's ⑤ history point comes from its answered launch too", () => {
+  // Two sibling runs on this machine. The earlier one's ⑤ doc is stacked the
+  // same way; if its history rows keep round 0, historyValues finds a null
+  // `skipped` first-chat-e2e and the curve loses the earlier point.
+  const parent = tmpDir("win-stacked-history");
+  const cur = join(parent, "20261218-100000");
+  const prev = join(parent, "20261217-100000");
+  try {
+    mkdirSync(prev, { recursive: true });
+    mkdirSync(cur, { recursive: true });
+    write(prev, "perf-5-first-chat-win.json", winChatDoc(4100));
+    write(cur, "perf-5-first-chat-win.json", winChatDoc(3272));
+    const html = render(cur);
+    const chatCard = html.slice(html.indexOf('<span class="r-card-title">⑤ 首对话'), html.indexOf('<span class="r-card-title">⑤b'));
+    const points = (chatCard.match(/<polyline[^>]*points="([^"]*)"/g) || [])
+      .map((p) => /points="([^"]*)"/.exec(p)[1].trim().split(/\s+/).length);
+    assert.ok(points.length >= 3, "⑤'s small curves must be drawn");
+    assert.ok(points.every((n) => n === 2),
+      `every ⑤ small curve must hold both runs' points, got ${JSON.stringify(points)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer (g): a capture in which no launch answered still renders its skipped rows", () => {
+  const tmp = tmpDir("win-stacked-unanswered");
+  try {
+    write(tmp, "perf-5-first-chat-win.json", {
+      ...docBase,
+      firstChat: { windowMs: null, complete: false, missing: ["first-chat-run-end-mark not in log"], modelCalls: 0, modelNames: [] },
+      rows: [...chatLaunch(0, "first", false), ...chatLaunch(1, "first", false), ...chatLaunch(2, "warm", false)],
+    });
+    const html = render(tmp);
+    // Nothing was measured, and the report must say so rather than pretend the gate never ran.
+    assert.match(html, /<span class="r-card-title">⑤ 首对话<\/span>/, "the ⑤ card must render");
+    assert.doesNotMatch(html, /Cannot read properties/, "no crash on an all-skipped doc");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer (h): a regressed ② still quotes the hang line as its timeout limit", () => {
+  // PR #2603 review (second round), item 2. Every install gate writes
+  // `budget = hangMs` for ALL verdicts and keeps the baseline apart in
+  // `baselineMs`; ② never goes through judgeComponent, the only writer that
+  // puts the regression line into `budget`. So a `regression` ② row must show
+  // the hang line as 超时上限 and the regression line as its own labelled fact.
+  const tmp = tmpDir("install-regression");
+  try {
+    const budget = { toleranceRatio: 1.4, install: { baselineMs: 170000, toleranceRatio: 1.4 } };
+    const budgetFile = join(tmp, "perf-budget.json");
+    writeFileSync(budgetFile, JSON.stringify(budget));
+    write(tmp, "perf-2-install-duration-win.json", {
+      ...docBase, budgetSource: budgetFile,
+      // as perf-2-install-duration-win.ps1 writes a regression row
+      rows: [{ component: "install-wizard", durationMs: 250000, verdict: "regression", budget: 300000, baselineMs: 170000, sessionKind: "install" }],
+    });
+    const html = render(tmp);
+    assert.match(html, /大指标 · 向导计时 250 s \/ 300 s（超时上限） · 回归线（基线 × 容差）238 s/,
+      "the timeout limit is the hang line; the regression line is a separate labelled fact");
+    assert.doesNotMatch(html, /238 s（超时上限）/, "the regression line must never be the timeout limit");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+// --- small-metric curves keep their earlier points (③④, the review's own example) ---
+// historyValues matches a history row by session KIND ("firstCold" / "warm" /
+// "firstChat"). smallValues used to hand it the row's numeric launch index
+// instead, which matched no stamped history row: with two same-machine runs
+// every ③④ small curve — shell-boot included — collapsed to one point. The
+// test counts the points the renderer actually draws, not the source text.
+test("plan renderer (i): with two same-machine runs every ③④ small curve holds both points", () => {
+  const parent = tmpDir("small-curve-history");
+  const cur = join(parent, "20261218-100000");
+  const prev = join(parent, "20261217-100000");
+  const SMALL = ["shell-boot", "runner-ready", "api-ready"];
+  const launchRows = (base) => [
+    firstRow("wizard-ui-ready", 0, base + 40000),
+    ...SMALL.map((c, i) => firstRow(c, 0, base + 100 * (i + 1))),
+  ];
+  const warmRows = (base) => [
+    { ...warmRow("ui-ready", base + 13000), sessionIndex: 2 },
+    ...SMALL.map((c, i) => ({ ...warmRow(c, base + 50 * (i + 1)), sessionIndex: 2 })),
+  ];
+  try {
+    mkdirSync(prev, { recursive: true });
+    mkdirSync(cur, { recursive: true });
+    for (const [d, base] of [[prev, 100], [cur, 200]]) {
+      write(d, "perf-3-cold-start-win.json", { ...docBase, rows: launchRows(base) });
+      write(d, "perf-4-warm-start-win.json", { ...docBase, rows: warmRows(base) });
+    }
+    const html = render(cur);
+    const card = (title) => html.slice(html.indexOf(`<span class="r-card-title">${title}`), html.indexOf('<span class="r-card-title">', html.indexOf(`<span class="r-card-title">${title}`) + 10));
+    // each small row is a subhead followed by its own svg polyline
+    const pointsByRow = (c) => [...c.matchAll(/<div class="r-subhead">([^<]*)[\s\S]*?<polyline[^>]*points="([^"]*)"/g)]
+      .map((m) => [m[1].replace(/（.*$/, ""), m[2].trim().split(/\s+/).length]);
+    for (const title of ["③ 首次初始化（冷启动）", "④ 热启动"]) {
+      const pts = pointsByRow(card(title));
+      assert.equal(pts.length, SMALL.length, `${title}: each small row must be drawn`);
+      for (const [name, n] of pts) {
+        assert.equal(n, 2, `${title}: ${name} must hold the earlier run's point and this run's`);
+      }
+    }
+    assert.match(pointsByRow(card("③ 首次初始化（冷启动）")).map((p) => p.join("=")).join(","), /shell-boot=2/,
+      "the review's own example, shell-boot, must keep its earlier point");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
