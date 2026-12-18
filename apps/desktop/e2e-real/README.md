@@ -26,6 +26,8 @@ collected.
 | `permission.real.spec.ts` | L3 | real `run_shell` approval, then the same Run finishes |
 | `workspace.real.spec.ts` | L3 | real upload, file list and preview |
 | `runner.real.spec.ts` | L3 | real Runner catalog: built-in Runner navigation and a connected Runner's resources |
+| `artifact-version-test.real.spec.ts` | L4 | real model artifact v1 generation, v2 revision, and Desktop workspace version visibility |
+| `reviewer-test.real.spec.ts` | L4 | real model report delivery triggering Reviewer Specialist automatic audit |
 
 Every test carries the Desktop real-suite metadata for the L3 tier.
 

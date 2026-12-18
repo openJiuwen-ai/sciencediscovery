@@ -254,7 +254,10 @@ def serve_connections(*scripts):
         index = counter["n"]
         counter["n"] += 1
         await connection.send(json.dumps({"type": "event", "event": "connection.ack", "payload": {}}))
-        request = json.loads(await connection.recv())
+        try:
+            request = json.loads(await connection.recv())
+        except websockets.ConnectionClosed:
+            return
         requests.append(request)
         if index < len(scripts):
             for frame in scripts[index](request):
@@ -298,6 +301,31 @@ async def test_a_run_that_ended_while_the_connection_was_down_is_an_error_not_a_
         port = running_server.sockets[0].getsockname()[1]
         with pytest.raises(GatewayError, match="ended while"):
             await drain(f"ws://127.0.0.1:{port}/tui", {"session_id": "s1"})
+
+
+async def test_a_failed_resume_send_reconnects_without_resubmitting_the_run(monkeypatch, caplog):
+    send = ChatRun._send
+    attempts = []
+
+    async def send_with_disconnect(run, prefix, method, params):
+        attempts.append(method)
+        if attempts == ["chat.send", "chat.resume"]:
+            raise OSError("connection reset while sending resume")
+        await send(run, prefix, method, params)
+
+    monkeypatch.setattr(ChatRun, "_send", send_with_disconnect)
+    server, requests = serve_connections(
+        lambda request: [DELTA("before disconnect")],
+        lambda request: [],
+        lambda request: [*RESUMED, DELTA("after reconnect"), DONE],
+    )
+    async with server as running_server:
+        port = running_server.sockets[0].getsockname()[1]
+        frames, _ = await drain(f"ws://127.0.0.1:{port}/tui", {"session_id": "s1"})
+    assert attempts == ["chat.send", "chat.resume", "chat.resume"]
+    assert [r["method"] for r in requests] == ["chat.send", "chat.resume"]
+    assert frames[-1] == DONE
+    assert "phase=send error_type=OSError" in caplog.text
 
 
 async def test_a_gateway_that_never_comes_back_is_a_gateway_error_after_the_retries():

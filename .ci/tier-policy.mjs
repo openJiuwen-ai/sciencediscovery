@@ -26,7 +26,7 @@ const packageJobs = new Map([
   // SD_MAC_* repo secrets, otherwise the macOS job fails its preflight.
   ['all', ['binary', 'windows-desktop', 'macos-desktop']],
 ]);
-const testJobs = ['ut', 'st', 'st-legacy', 'desktop-system', 'st-real', 'desktop-mocked', 'real-merge', 'real-scheduled'];
+const testJobs = ['client-e2e', 'windows-installed-e2e', 'ut', 'st', 'st-legacy', 'desktop-system', 'st-real', 'desktop-mocked', 'real-merge', 'real-scheduled'];
 const distributionJobs = ['binary', 'docker', 'windows-desktop', 'macos-desktop'];
 export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
 export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
@@ -238,15 +238,16 @@ export function gate(profile, needs) {
   const realJob = profile === 'merge' ? 'real-merge' : profile === 'pr' ? null : 'real-scheduled';
   if (realJob) required.push(realJob);
   const scheduled = desktopProfiles.includes(profile);
+  required.push('client-e2e');
   if (scheduled) required.push('st-real');
   // Linux and Docker distributions run on PRs and nightly/release. Both
   // desktop installers are required for nightly and release gates.
   if (distributionProfiles.includes(profile)) required.push('binary', 'docker');
-  if (scheduled) required.push('windows-desktop', 'macos-desktop');
+  if (scheduled) required.push('windows-desktop', 'windows-installed-e2e', 'macos-desktop');
   const problems = required.filter(name => needs[name]?.result !== 'success').map(name => `${name}: ${needs[name]?.result ?? 'missing'}`);
   // A scheduled job may not quietly run (or fail) outside the selected policy.
   const inactive = ['real-merge', 'real-scheduled'].filter(name => name !== realJob);
-  if (!scheduled) inactive.push('st-real', 'windows-desktop', 'macos-desktop');
+  if (!scheduled) inactive.push('st-real', 'windows-desktop', 'windows-installed-e2e', 'macos-desktop');
   for (const [job, selected] of optional) if (!selected) inactive.push(job);
   if (!distributionProfiles.includes(profile)) inactive.push('binary', 'docker');
   for (const name of inactive) {

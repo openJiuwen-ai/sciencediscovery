@@ -137,8 +137,15 @@ function downloadDocument(name: string, bytes: DocumentBytes): void {
   const anchor = document.createElement("a");
   anchor.download = name;
   anchor.href = url;
+  anchor.style.display = "none";
+  document.body.append(anchor);
   anchor.click();
-  URL.revokeObjectURL(url);
+  // Chromium/Electron consumes blob URLs asynchronously after the click.
+  // Revoking in the same task can cancel the download before it starts.
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+    anchor.remove();
+  }, 60_000);
 }
 
 export function ArtifactDialog({
@@ -707,8 +714,15 @@ function downloadScript(item: ArtifactCodeProvenance, version: number): void {
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = `artifact-v${version}-${item.runId}.${extension}`;
+  anchor.style.display = "none";
+  document.body.append(anchor);
   anchor.click();
-  URL.revokeObjectURL(url);
+  // Chromium/Electron consumes blob URLs asynchronously after the click.
+  // Revoking in the same task can cancel the download before it starts.
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+    anchor.remove();
+  }, 60_000);
 }
 
 const ENVIRONMENT_VALUE_PREVIEW = 160;

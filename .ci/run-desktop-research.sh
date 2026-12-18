@@ -5,7 +5,12 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 
-if [[ "${CI_ALLOW_REAL:-}" != 1 || ! -f "${SCIENCE_TAG_PLAN:-}" || $# -eq 0 ]]; then
+mocked=0
+if [[ "${1:-}" == --mocked ]]; then
+  mocked=1
+  shift
+fi
+if [[ $# -eq 0 ]] || { [[ "$mocked" == 0 ]] && [[ "${CI_ALLOW_REAL:-}" != 1 || ! -f "${SCIENCE_TAG_PLAN:-}" ]]; }; then
   echo 'BLOCKED: a real Desktop worker requires opt-in and a frozen shard plan' >&2
   exit 2
 fi
@@ -114,7 +119,9 @@ setsid "${stack[@]}" >> "$results/stack.log" 2>&1 &
 stack_pid=$!
 for ((seconds=0; seconds<900; seconds++)); do
   if curl --noproxy 127.0.0.1 --max-time 2 --silent --fail "$E2E_BASE_URL/health" >/dev/null; then
-    node .ci/configure-real-e2e.mjs >> "$results/stack.log" 2>&1
+    if [[ "$mocked" == 0 ]]; then
+      node .ci/configure-real-e2e.mjs >> "$results/stack.log" 2>&1
+    fi
     # The Hyperbot branch above checked the Worker contract and wired that
     # same instance into this healthy stack. Don't infer this from the plan.
     if [[ "${CI_E2E_BACKEND:-}" == hyperbot ]]; then export SCIENCE_TAG_OBSERVED_BACKEND=hyperbot; fi

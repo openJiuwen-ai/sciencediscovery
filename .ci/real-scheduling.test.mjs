@@ -38,6 +38,7 @@ function results(profile, event = 'workflow_dispatch') {
   if (!policy.macos_desktop) needs['macos-desktop'].result = 'skipped';
   if (!['daily', 'release'].includes(policy.profile)) {
     needs['st-real'].result = 'skipped';
+    needs['windows-installed-e2e'].result = 'skipped';
   }
   if (!policy.mocked) needs['desktop-mocked'].result = 'skipped';
   if (policy.st_suites === '[]') needs['st-legacy'].result = 'skipped';
@@ -81,6 +82,22 @@ test('test backend honors the repository override without selecting the package 
   }
   assert.match(jobs.docker, /\.agentExecutor == "jiuwenswarm"/);
   assert.equal(runnable('docker', results('merge')), false);
+});
+
+test('installed Windows suites run only after the daily or release installer succeeds', () => {
+  for (const profile of ['pr', 'merge', 'daily', 'release']) {
+    const needs = results(profile);
+    const scheduled = ['daily', 'release'].includes(profile);
+    assert.equal(runnable('windows-installed-e2e', needs), scheduled, profile);
+    for (const result of ['failure', 'cancelled', 'skipped']) {
+      const failedBuild = { ...needs, 'windows-desktop': { result } };
+      assert.equal(runnable('windows-installed-e2e', failedBuild), false, profile);
+    }
+    if (scheduled) {
+      const failedTests = { ...needs, 'windows-installed-e2e': { result: 'failure' } };
+      assert.ok(gate(profile, failedTests).includes('windows-installed-e2e: failure'));
+    }
+  }
 });
 
 test('macOS installer artifact matches the Nightly summary and identifies explicit Package builds', () => {
