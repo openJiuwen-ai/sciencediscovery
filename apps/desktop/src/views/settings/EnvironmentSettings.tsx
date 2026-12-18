@@ -155,9 +155,16 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
               <strong>{environment.name}</strong>
               <small>{environment.language.toUpperCase()} · {environment.kind === "starter"
                 ? text.base : externalEnvironment
-                  ? (environment.external?.installAuthorized
-                    ? text.externalAuthorized
-                    : setup.external?.readOnlyEnforced === false ? text.externalUnenforced : text.externalReadOnly)
+                  ? (() => {
+                      const standalone = environment.external?.flavor === "standalone";
+                      if (environment.external?.installAuthorized) {
+                        return standalone ? text.externalStandaloneAuthorized : text.externalAuthorized;
+                      }
+                      if (setup.external?.readOnlyEnforced === false) {
+                        return standalone ? text.externalStandaloneUnenforced : text.externalUnenforced;
+                      }
+                      return standalone ? text.externalStandaloneReadOnly : text.externalReadOnly;
+                    })()
                   : text.managed}</small>
               {externalEnvironment && environment.external
                 ? <small><code>{environment.external.interpreterPath}</code></small> : null}
@@ -206,7 +213,7 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
             <ExternalDetails environment={external} busy={disabled} onAuthorize={async authorized => {
               if (!authorized) return await run(() => api.setAuthorization(selected.id, false));
               return await new Promise<boolean>(resolve => onConfirm({
-                title: text.externalAuthorizeTitle, body: text.externalAuthorizeBody, eyebrow: selected.name, accept: text.externalAuthorize,
+                title: text.externalAuthorizeTitle, body: selected.external?.flavor === "standalone" ? text.externalAuthorizeBodyStandalone : text.externalAuthorizeBody, eyebrow: selected.name, accept: text.externalAuthorize,
                 onAccept: async () => { resolve(await run(() => api.setAuthorization(selected.id, true))); },
               }));
             }} />

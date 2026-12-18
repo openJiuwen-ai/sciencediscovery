@@ -18,7 +18,7 @@ const { test } = createTest(import.meta.url, {
 });
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -60,6 +60,20 @@ test("a real Windows venv resolves, probes and reports its inventory", async (co
   assert.equal(result.platform, "windows");
   assert.equal(result.prefixPath, prefix);
   assert.match(result.pythonVersion ?? "", /^\d+\.\d+/u);
+});
+
+test("a self-contained Windows Python installation resolves with the standalone flavor", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "external-env-win-standalone-"));
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const prefix = join(root, "赵宇", "python-sdk", "python3.11.11");
+  await mkdir(join(prefix, "Lib"), { recursive: true });
+  await writeFile(join(prefix, "Lib", "os.py"), "");
+  const interpreter = join(prefix, "python.exe");
+  await writeFile(interpreter, "MZ");
+  const location = await resolveExternalInterpreter(interpreter, "win32");
+  assert.equal(location.flavor, "standalone");
+  assert.equal(location.prefixPath, prefix);
+  assert.equal(location.interpreterPath, interpreter);
 });
 
 test("resolveExternalInterpreter rejects Windows paths the product cannot use", async () => {

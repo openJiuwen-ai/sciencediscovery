@@ -968,6 +968,40 @@ test("a failed install does not append a previous attempt's audit reason", async
   } finally { await close(view); }
 });
 
+test("a standalone Python environment says so on the card and in the authorization prompt", async () => {
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "x86_64", flavor: "standalone", inputPath: "/sdks/python3.12",
+      installAuthorized: false, interpreterPath: "/sdks/python3.12/bin/python",
+      platform: "linux", prefixPath: "/sdks/python3.12", provenanceId: "provenance",
+      pythonVersion: "3.12.1",
+      validation: { checkedAt: "", packages: [{ name: "numpy", version: "2.0.0" }], status: "valid" },
+    },
+    kind: "external",
+  };
+  let confirmation: ConfirmRequest | undefined;
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return { ...setup, external: { supported: true, readOnlyEnforced: true } };
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("/environments")) return [external];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local"
+    onConfirm={request => { confirmation = request; }} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    assert.equal(cardLabel(view, "venv"), `PYTHON · ${text.externalStandaloneReadOnly}`);
+    await act(async () => { handler(button(view, "venv"), "onClick"); });
+    await act(async () => {
+      handler(view.root.findByProps({ "aria-label": text.externalAuthorize }), "onClick");
+    });
+    assert.equal(confirmation?.body, text.externalAuthorizeBodyStandalone);
+  } finally { await close(view); }
+});
+
 test("a Runner without read-only enforcement says so in the note and on the card", async () => {
   const external: Environment = {
     ...environment("venv"),
