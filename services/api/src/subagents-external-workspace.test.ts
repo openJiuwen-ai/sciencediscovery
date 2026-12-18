@@ -845,3 +845,85 @@ test("explicit unsealed checkpoint repair strips inputs/x duplicates that match 
   const repairTask = await store.createSubagent(session.id, "run", repairPrepared);
   await prepareSubagentHandoff(store, session.id, repairTask.id, repairPrepared);
 });
+
+test("evaluation receipt reconciliation matches x and inputs/x aliases in both directions and rejects other files", async context => {
+  const { store, session } = await retainedSource(context);
+  const contract: WorkflowContract = {
+    required: ["builtin-evidence-extractor", "builtin-code-engineer", "builtin-result-evaluator"],
+    after: new Map([["builtin-code-engineer", ["builtin-evidence-extractor"]], ["builtin-result-evaluator", ["builtin-code-engineer"]]]),
+    analysisPreflight: { engineerId: "builtin-code-engineer", reviewerId: "builtin-result-evaluator" },
+  };
+
+  async function buildImplementedBranch(scopeName: string, evidencePath: string) {
+    const source = await store.createSubagent(session.id, scopeName, { description: "Extract", prompt: "Produce evidence." });
+    const sourceHandoff = await prepareSubagentHandoff(store, session.id, source.id, source.input);
+    const sourceRoot = store.agentWorkspacePath(session.id, source.id);
+    await writeFile(join(sourceRoot, "data.csv"), "value\n44\n");
+    await mkdir(join(sourceRoot, "inputs"), { recursive: true });
+    await writeFile(join(sourceRoot, "inputs/data.csv"), "value\n44\n");
+    await store.updateSubagent({ ...source, handoff: sourceHandoff, status: "completed", turnCount: 1, specialistId: "builtin-evidence-extractor" });
+    const scope = new Set([scopeName]);
+    const chooseDispatch = createAnalysisDispatcher();
+    const prepare = (input: SubagentInput) => {
+      const tasks = store.listSubagentStates(session.id, scope);
+      const routed = chooseDispatch({ input, role: input.specialistId, tasks, scope, contract, getTask: id => store.getSubagent(session.id, id), publishedPaths: () => [] });
+      return prepareAnalysisDelivery(store, session.id, routed, input.specialistId, contract, tasks);
+    };
+    const planInput = await prepare({ description: "Plan", prompt: "Plan", specialistId: "builtin-code-engineer",
+      inputSources: [{ subagentId: source.id, paths: [evidencePath] }] });
+    const planTask = await store.createSubagent(session.id, scopeName, planInput);
+    const planHandoff = await prepareSubagentHandoff(store, session.id, planTask.id, planInput);
+    const proposal = { group_by: ["metric"], comparability_fields: ["metric"],
+      dimensions: Object.fromEntries(["measure", "exposure", "population", "time_horizon", "units"].map(name => [name, { fields: [name] }])),
+      normalization_rules: ["None"], representative_groups: [{ keys: { metric: "HR" }, source_rows: ["data.csv:2"], rationale: "Check" }],
+      statistics: { minimum_group_size: 2, planned_summary: "Descriptive", singleton_policy: "Report", independence_policy: "Once" } };
+    await store.updateSubagent({ ...planTask, handoff: planHandoff, status: "completed", turnCount: 1,
+      ...validateSubagentStructuredResult(planTask.input.brief, JSON.stringify(proposal)) });
+    const reviewInput = await prepare({ description: "Review", prompt: "Review", specialistId: "builtin-result-evaluator" });
+    const reviewTask = await store.createSubagent(session.id, scopeName, reviewInput);
+    const reviewHandoff = await prepareSubagentHandoff(store, session.id, reviewTask.id, reviewInput);
+    const digest = analysisPreflightContext(reviewInput, contract, id => store.getSubagent(session.id, id), scope)
+      ?.match(/Plan SHA-256: ([a-f0-9]{64})/)?.[1];
+    assert.ok(digest);
+    const verdict = { plan_task_id: planTask.id, plan_sha256: digest, verdict: "ACCEPT",
+      checks: Object.fromEntries(["measure", "exposure", "population", "time_horizon", "units", "useful_statistics", "independence"].map(name => [name, "PASS"])),
+      reasons: ["Synthetic approval"] };
+    await store.updateSubagent({ ...reviewTask, handoff: reviewHandoff, status: "completed", turnCount: 1,
+      ...validateSubagentStructuredResult(reviewTask.input.brief, JSON.stringify(verdict)) });
+
+    const implInput = await prepare({ description: "Implement", prompt: "Implement", specialistId: "builtin-code-engineer" });
+    const implTask = await store.createSubagent(session.id, scopeName, implInput);
+    const implHandoff = await prepareSubagentHandoff(store, session.id, implTask.id, implInput);
+    const implWithHandoff = await store.updateSubagent({ ...implTask, handoff: implHandoff });
+    const implRoot = store.agentWorkspacePath(session.id, implTask.id);
+    await writeFile(join(implRoot, "grouping_plan.json"), JSON.stringify(proposal));
+    await writeFile(join(implRoot, "analysis.py"), "print(1)");
+    await writeFile(join(implRoot, "derived.csv"), "value\n44\n");
+    await writeFile(join(implRoot, "results.csv"), "count\n1\n");
+    await writeFile(join(implRoot, "summary.md"), "ok");
+    const bundle = await sealAnalysisBundle(store, implWithHandoff, {
+      code: ["analysis.py"], data: ["derived.csv"], results: ["results.csv"], summary: ["summary.md"],
+    });
+    await store.updateSubagent({ ...implWithHandoff, status: "completed", turnCount: 1,
+      handoff: { ...implHandoff, analysisBundle: bundle } });
+    return { sourceId: source.id, prepare, implSource: { subagentId: implTask.id, checkpointId: bundle.checkpointId, paths: bundle.paths } };
+  }
+
+  // Case 1: receipt recorded inputs/data.csv while evaluator explicitly selects data.csv.
+  const prefixedReceipt = await buildImplementedBranch("run-prefixed", "inputs/data.csv");
+  const evalPlain = await prefixedReceipt.prepare({ description: "Evaluate", prompt: "Evaluate", specialistId: "builtin-result-evaluator",
+    inputSources: [prefixedReceipt.implSource, { subagentId: prefixedReceipt.sourceId, paths: ["data.csv"] }] });
+  assert.deepEqual(evalPlain.inputSources?.find(item => item.subagentId === prefixedReceipt.sourceId)?.paths, ["inputs/data.csv"]);
+  await prepareSubagentHandoff(store, session.id, "eval-plain-alias", evalPlain);
+
+  // Case 2: receipt recorded data.csv while evaluator explicitly selects inputs/data.csv.
+  const plainReceipt = await buildImplementedBranch("run-plain", "data.csv");
+  const evalPrefixed = await plainReceipt.prepare({ description: "Evaluate", prompt: "Evaluate", specialistId: "builtin-result-evaluator",
+    inputSources: [plainReceipt.implSource, { subagentId: plainReceipt.sourceId, paths: ["inputs/data.csv"] }] });
+  assert.deepEqual(evalPrefixed.inputSources?.find(item => item.subagentId === plainReceipt.sourceId)?.paths, ["data.csv"]);
+  await prepareSubagentHandoff(store, session.id, "eval-prefixed-alias", evalPrefixed);
+
+  // A genuinely unapproved file must still be rejected.
+  await assert.rejects(plainReceipt.prepare({ description: "Evaluate", prompt: "Evaluate", specialistId: "builtin-result-evaluator",
+    inputSources: [plainReceipt.implSource, { subagentId: plainReceipt.sourceId, paths: ["other.csv"] }] }), /Evaluation evidence conflicts with the approved snapshot/);
+});
