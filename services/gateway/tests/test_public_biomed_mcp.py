@@ -1510,6 +1510,42 @@ class PublicBiomedMcpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lite_meta["pages"], "123-130")
         self.assertEqual(lite_meta["citedByCount"], 7)
 
+    async def test_cancelling_batch_search_cancels_all_queued_and_running_tasks(self) -> None:
+        baseline_tasks = set(asyncio.all_tasks())
+        started = asyncio.Event()
+        started_items: list[str] = []
+        cancelled_items: list[str] = []
+
+        async def runner(item: str) -> dict[str, Any]:
+            started_items.append(item)
+            started.set()
+            try:
+                await asyncio.sleep(10.0)
+            except asyncio.CancelledError:
+                cancelled_items.append(item)
+                raise
+            raise AssertionError("unreachable")
+
+        batch_task = asyncio.create_task(
+            _run_batch_search(
+                "pubmed",
+                ["q1", "q2", "q3"],
+                runner,
+                max_concurrency=1,
+                per_query_timeout=5.0,
+                batch_timeout=10.0,
+            )
+        )
+        await started.wait()
+        await asyncio.sleep(0)
+        batch_task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await batch_task
+
+        self.assertEqual(started_items, ["q1"])
+        self.assertEqual(cancelled_items, ["q1"])
+        self.assertEqual(set(asyncio.all_tasks()) - baseline_tasks, set())
+
 
 if __name__ == "__main__":
     unittest.main()
