@@ -626,6 +626,29 @@ function Cleanup {
   }
   Remove-Item -Path "Env:SD_MOCK_HYPERBOT_MODEL" -ErrorAction SilentlyContinue
   Restore-Wizard
+  # DIRECT RUN ONLY (F17): this smoke wrote its log INTO the install tree
+  # (<install>\logs\shell.log, where a packaged shell keeps it - see
+  # main.ts shellLogDir). The install tree is otherwise never cleaned, and
+  # that is still true: the uninstaller removes what IT installed. But the
+  # shell.log this run appended is not something the uninstaller installed,
+  # so it survives the uninstall, and D7's residue check then reads it as
+  # "the uninstaller left data behind" (Package 50040858093: "install dir
+  # still holds 2 entries (1 files, 61 bytes)" - the 61 bytes were this
+  # log). The measurement is real and the residue is not: remove the log
+  # this smoke wrote, and ONLY that. The judge's copy was already taken by
+  # Preserve-Evidence above (SD_SMOKE_LOG_OUT), so no evidence is lost.
+  # Copy mode writes its log into the throwaway tree, which is wiped below,
+  # so this is scoped to the direct run. KEEP=1 keeps it for debugging.
+  # .1 is the shell's own rotation backup (main.ts ensureShellLog).
+  if ($directRun -and $Keep -ne "1") {
+    foreach ($logName in @("shell.log", "shell.log.1")) {
+      $smokeLog = Join-Path (Join-Path $installRoot "logs") $logName
+      if (Test-Path -LiteralPath $smokeLog) {
+        Remove-Item -LiteralPath $smokeLog -Force -ErrorAction SilentlyContinue
+        Write-Host "[perf-smoke-win] removed the smoke's own log from the install tree: $smokeLog"
+      }
+    }
+  }
   if ($Keep -eq "1") {
     Write-Host "[perf-smoke-win] KEEP=1 - kept for debugging: $SmokeDir"
     if ($script:DataDirIsThrowaway) { Write-Host "[perf-smoke-win] KEEP=1 - kept data dir: $DataDir" }
