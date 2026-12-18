@@ -230,7 +230,10 @@ export function ConfigurationRequestCard({ request, actions, runActive: sourceRu
   const hasAction = (action: ConfigurationAction) => request.allowedActions.includes(action);
   const choices = request.protocolVersion === 3 ? request.options ?? [] : [];
   const visibleChoices = choices.filter(option => option.kind !== "dismiss");
-  const availableChoices = visibleChoices.filter(option => option.available);
+  // The compact Desktop card only classifies a persisted selection; never
+  // present task-only or alternative paths there as unsupported dead ends.
+  const offeredChoices = compact ? visibleChoices.filter(option => option.kind === "persisted_apply") : visibleChoices;
+  const availableChoices = offeredChoices.filter(option => option.available);
   const selectedOption = choices.find(option => option.id === selectedOptionId && option.available);
   const dismissOption = choices.find(option => option.kind === "dismiss" && option.available);
   const canDismiss = hasAction("dismiss") && (request.protocolVersion !== 3 || Boolean(dismissOption));
@@ -785,7 +788,7 @@ export function ConfigurationRequestCard({ request, actions, runActive: sourceRu
       }}>
       {request.protocolVersion === 3 && availableChoices.length > 1 ? <fieldset className="configuration-choice-options" disabled={!editable || runActive}>
         <legend>{m.choosePath}</legend>
-        {visibleChoices.map(option => <label className={`configuration-choice-option${selectedOptionId === option.id ? " is-selected" : ""}`} key={option.id}>
+        {offeredChoices.map(option => <label className={`configuration-choice-option${selectedOptionId === option.id ? " is-selected" : ""}`} key={option.id}>
           <input type="radio" name={`${id}-option`} value={option.id} checked={selectedOptionId === option.id} disabled={!option.available || !editable || runActive}
             onChange={() => void selectOption(option.id)} />
           <span><strong>{describeChoice(option)}</strong><small>{option.description}</small>
@@ -793,7 +796,7 @@ export function ConfigurationRequestCard({ request, actions, runActive: sourceRu
         </label>)}
       </fieldset> : request.protocolVersion === 3 && !(compact && selectedOption?.kind === "persisted_apply" && availableChoices.length === 1) ? <section className="configuration-choice-options" aria-label={m.choosePath}>
         {!availableChoices.length ? <p role="status">{m.noAvailableChoice}</p> : null}
-        {visibleChoices.map(option => <div key={option.id} aria-disabled={!option.available || undefined}>
+        {offeredChoices.map(option => <div key={option.id} aria-disabled={!option.available || undefined}>
           <p><strong>{describeChoice(option)}{option.kind === "persisted_apply" ? ` · ${m.scope[request.scope.kind]} · ${activationModeLabel}` : ""}</strong></p>
           {option.kind !== "persisted_apply" ? <p>{option.description}</p> : null}
           {!option.available ? <p>{option.unavailableReason ?? m.choiceUnavailable}</p> : selectedOptionId !== option.id

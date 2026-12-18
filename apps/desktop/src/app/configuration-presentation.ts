@@ -238,6 +238,24 @@ function classifyDesktopConfiguration(request: ConfigurationRequestView): {
   return settings[capability] ? { settingsGroup: settings[capability] } : { unsupported: true };
 }
 
+function validProtocol3Choices(request: ConfigurationRequestView): boolean {
+  const options = request.options;
+  if (!Array.isArray(options) || options.length < 2 || options.length > 8) return false;
+  const ids = new Set<string>();
+  for (const option of options) {
+    if (!option || typeof option !== "object"
+      || typeof option.id !== "string" || !/^[a-z][a-z0-9_.-]*$/.test(option.id) || ids.has(option.id)
+      || typeof option.kind !== "string" || !["persisted_apply", "run_overlay", "alternative", "dismiss"].includes(option.kind)
+      || typeof option.available !== "boolean") return false;
+    ids.add(option.id);
+  }
+  const persisted = options.filter(option => option.kind === "persisted_apply");
+  const selected = options.find(option => option.id === request.selectedOptionId);
+  return persisted.length === 1 && selected?.kind === "persisted_apply" && selected.available === true
+    && selected.id === persisted[0]!.id
+    && options.filter(option => option.kind === "dismiss" && option.available).length === 1;
+}
+
 /** A short card is an editor, not a folded version of the full settings page.
  * Reject oversized/unknown inputs rather than clip targets, lists or risk text.
  */
@@ -289,6 +307,10 @@ export function desktopConfigurationPresentation(request: ConfigurationRequestVi
   // A proven connector addition has a single visible target. Its full unchanged
   // baseline need not fit a scalar diff; the compact card receives this proof.
   const hiddenChanges = result.connectorAddition ? [] : request.changes.filter(change => !visible.some(field => field.id === change.field));
+  // Protocol 3 choices are server-owned. The compact card can confirm a
+  // persisted choice only, including a run-bound connector addition whose
+  // request also offers task-only or Web-search alternatives.
+  const validChoices = request.protocolVersion === 3 ? validProtocol3Choices(request) : true;
   if (request.schemaVersion !== 1 || request.adapterVersion !== 1
     || visible.length > 1 || new Set(request.fields.map(field => field.id)).size !== request.fields.length
     || !short(result.targetLabel, 80) || !short(request.impact.effectiveScope, 80)
@@ -299,7 +321,8 @@ export function desktopConfigurationPresentation(request: ConfigurationRequestVi
     || request.endpointAuthorization
     || request.verificationPlan.targets.length || request.verificationPlan.actions.length || request.verificationPlan.maxRequests > 0
     || request.verificationPlan.mayCharge
-    || request.protocolVersion === 3 && request.options?.filter(option => option.kind !== "dismiss").some(option => option.kind !== "persisted_apply")
+    || request.protocolVersion === 3 && (!validChoices
+      || !result.connectorAddition && request.options!.some(option => option.kind !== "dismiss" && option.kind !== "persisted_apply"))
     ) return fallback();
   const consent = configurationSecurityConsent(request);
   if (configurationNeedsSecurityConsent(capability) || "securityConsent" in request) {
