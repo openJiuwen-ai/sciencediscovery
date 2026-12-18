@@ -199,8 +199,9 @@ export async function prepareAnalysisDelivery(store: SessionStore, sessionId: st
       if (!paths.length) continue;
       const existing = inputs.find(item => item.subagentId === receipt.subagentId);
       if (existing) {
+        const pathKeys = fileKeys(paths);
         if (existing.checkpointId || existing.snapshotFromTaskId && existing.snapshotFromTaskId !== receipt.snapshotFromTaskId
-          || existing.paths.some(path => !paths.includes(path))) throw new Error("Evaluation evidence conflicts with the approved snapshot");
+          || existing.paths.some(path => !pathKeys.has(fileKey(path)))) throw new Error("Evaluation evidence conflicts with the approved snapshot");
         existing.paths = paths;
         existing.snapshotFromTaskId = receipt.snapshotFromTaskId;
       } else inputs.push({ subagentId: receipt.subagentId, paths, snapshotFromTaskId: receipt.snapshotFromTaskId });
