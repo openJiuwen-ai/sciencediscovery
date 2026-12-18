@@ -65,13 +65,28 @@ largest() {
 
 sample() {
   local phase="$1" l1 l5 l15 running swap_total swap_free
+  local stamp epoch mem_avail mem_total swap_used root_disk workspace_disk largest_rss
   if ! read -r l1 l5 l15 running _ 2>/dev/null < /proc/loadavg; then l1=? l5=? l15=? running=?/?; fi
   swap_total=$(awk '$1 == "SwapTotal:" { print $2 }' /proc/meminfo 2>/dev/null)
   swap_free=$(awk '$1 == "SwapFree:" { print $2 }' /proc/meminfo 2>/dev/null)
+  # Keep one command substitution per simple command: a signal arriving while
+  # Bash expands a printf with several $(...) at once can break its trap parser.
+  stamp=$(now)
+  epoch=$(date +%s)
+  mem_avail=$(meminfo_gib MemAvailable)
+  mem_total=$(meminfo_gib MemTotal)
+  if [[ -n "$swap_total" ]]; then
+    swap_used=$(awk -v total="$swap_total" -v free="${swap_free:-0}" 'BEGIN { printf "%d", (total - free) / 1024 }')
+  else
+    swap_used=n/a
+  fi
+  root_disk=$(disk /)
+  workspace_disk=$(disk "$workspace")
+  largest_rss=$(largest)
   printf '[host-sample] %s %s elapsed=%ss mem_avail_gib=%s/%s swap_used_mib=%s load=%s,%s,%s procs=%s root_disk=%s workspace_disk=%s largest_rss=%s\n' \
-    "$(now)" "$phase" "$(( $(date +%s) - start_epoch ))" "$(meminfo_gib MemAvailable)" "$(meminfo_gib MemTotal)" \
-    "$([[ -n "$swap_total" ]] && awk -v total="$swap_total" -v free="${swap_free:-0}" 'BEGIN { printf "%d", (total - free) / 1024 }' || printf 'n/a')" \
-    "$l1" "$l5" "$l15" "${running#*/}" "$(disk /)" "$(disk "$workspace")" "$(largest)"
+    "$stamp" "$phase" "$((epoch - start_epoch))" "$mem_avail" "$mem_total" \
+    "$swap_used" "$l1" "$l5" "$l15" "${running#*/}" \
+    "$root_disk" "$workspace_disk" "$largest_rss"
 }
 
 sample_periodically() {
@@ -101,10 +116,18 @@ follow_journal() {
 }
 
 stop_observer() {
-  local pid="$1"
+  local pid="$1" attempt
   [[ -n "$pid" ]] || return 0
   command -v pkill >/dev/null 2>&1 && pkill -TERM -P "$pid" 2>/dev/null
   kill -TERM "$pid" 2>/dev/null
+  # A TERM trap normally stops an observer at once; if it does not, cleanup
+  # must not wait without a bound.
+  for ((attempt = 0; attempt < 25; attempt++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.02
+  done
+  command -v pkill >/dev/null 2>&1 && pkill -KILL -P "$pid" 2>/dev/null
+  kill -KILL "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
 }
 
@@ -144,6 +167,11 @@ fi
 sample_periodically &
 sampler=$!
 
-say "host kernel=$(uname -r 2>/dev/null) cpus=$(nproc 2>/dev/null) boot=$(uptime -s 2>/dev/null) mem_total_gib=$(meminfo_gib MemTotal) root_disk=$(disk /) journal=${journal[*]:-unreadable}"
+host_kernel=$(uname -r 2>/dev/null)
+host_cpus=$(nproc 2>/dev/null)
+host_boot=$(uptime -s 2>/dev/null)
+host_mem_total=$(meminfo_gib MemTotal)
+host_root_disk=$(disk /)
+say "host kernel=${host_kernel} cpus=${host_cpus} boot=${host_boot} mem_total_gib=${host_mem_total} root_disk=${host_root_disk} journal=${journal[*]:-unreadable}"
 
 "$@"

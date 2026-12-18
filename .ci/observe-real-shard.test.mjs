@@ -11,6 +11,7 @@ const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux',
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = join(repository, '.ci/observe-real-shard.sh');
 const observedCommand = 'bash .ci/observe-real-shard.sh -- pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"';
+const realAwk = spawnSync('bash', ['-c', 'command -v awk'], { encoding: 'utf8' }).stdout.trim();
 
 /**
  * A throwaway PATH whose sudo never works and whose journalctl and logger stand
@@ -18,7 +19,7 @@ const observedCommand = 'bash .ci/observe-real-shard.sh -- pnpm ci:e2e:real -- -
  * the follow prints two fixed lines and then whatever logger wrote, and stops
  * once the process reading it is gone, as a real follow does on a broken pipe.
  */
-function host(t, journal = 'readable') {
+function host(t, journal = 'readable', slowSample = false) {
   mkdirSync(join(repository, '.tmp'), { recursive: true });
   const root = mkdtempSync(join(repository, '.tmp', 'observe-real-shard-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -29,6 +30,20 @@ function host(t, journal = 'readable') {
   mkdirSync(bin);
   const files = { MESSAGES: join(root, 'journal'), FOLLOW_PIDS: join(root, 'follow-pids'), LOGGER_CALLS: join(root, 'logger-calls') };
   const standIn = (name, lines) => writeFileSync(join(bin, name), lines.join('\n'), { mode: 0o755 });
+  if (slowSample) {
+    files.SLOW_MARK = join(root, 'slow-sample');
+    files.RELEASE = join(root, 'release-sample');
+    files.REAL_AWK = realAwk;
+    standIn('awk', [
+      '#!/usr/bin/env bash',
+      'if [[ "${1:-}" == "-v" && "${2:-}" == "key=MemAvailable" && ! -e "$SLOW_MARK" ]]; then',
+      '  : > "$SLOW_MARK"',
+      '  for ((i = 0; i < 500; i++)); do [[ -e "$RELEASE" ]] && break; sleep 0.02; done',
+      'fi',
+      'exec "$REAL_AWK" "$@"',
+      '',
+    ]);
+  }
   standIn('sudo', ['#!/usr/bin/env bash', 'exit 1', '']);
   standIn('logger', [
     '#!/usr/bin/env bash',
@@ -61,14 +76,31 @@ function host(t, journal = 'readable') {
   };
 }
 
-const observe = (env, ...command) => {
+const observeWithin = (timeout, env, ...command) => {
   // Non-interactive Bash reads BASH_ENV before executing the script. Runner
   // hosts may set it for their own jobs; a test subprocess must not inherit
   // shell startup code (which can install traps or alter execution).
   const isolated = { ...env };
   delete isolated.BASH_ENV;
-  return spawnSync('bash', [script, '--', ...command], { cwd: repository, env: isolated, encoding: 'utf8', timeout: 60_000 });
+  return spawnSync('bash', [script, '--', ...command], { cwd: repository, env: isolated, encoding: 'utf8', timeout });
 };
+const observe = (env, ...command) => observeWithin(60_000, env, ...command);
+
+// Runs in the shard shell: its PPID is observe-real-shard.sh, and the only other
+// child running that script is the background sampler observer.
+const findSampler = [
+  'target=',
+  'for p in /proc/[0-9]*; do',
+  '  pid="${p#/proc/}"',
+  '  [[ "$pid" == "$$" ]] && continue',
+  '  read -r _ _ _ ppid _ < "$p/stat" 2>/dev/null || continue',
+  '  [[ "$ppid" == "$PPID" ]] || continue',
+  '  grep -qa "observe-real-shard.sh" "$p/cmdline" 2>/dev/null || continue',
+  '  target="$pid"',
+  '  break',
+  'done',
+  '[[ -n "$target" ]] || { echo "no sampler observer found" >&2; exit 9; }',
+].join('\n');
 
 // A process that has exited but not been reaped still answers `kill 0`.
 const running = pid => {
@@ -108,6 +140,38 @@ test('observe-real-shard.sh samples a host without a readable journal and still 
   assert.match(run.stdout, /\[host-sample\] \S+ final /);
   assert.match(run.stdout, /\[host-observe\] \S+ end status=0\n$/);
   assert.equal(existsSync(h.FOLLOW_PIDS), false);
+});
+
+test('observe-real-shard.sh stops a sampler interrupted inside sample() without a trap parse error', t => {
+  const h = host(t, 'unreadable', true);
+  const interruptSampler = [
+    'for i in $(seq 1 100); do [[ -e "$SLOW_MARK" ]] && break; sleep 0.05; done',
+    findSampler,
+    'pkill -TERM -P "$target" 2>/dev/null',
+    'kill -TERM "$target" 2>/dev/null',
+    'sleep 0.2',
+    ': > "$RELEASE"',
+    'exit 7',
+  ].join('\n');
+  const started = Date.now();
+  const run = observe(h.env, 'bash', '-c', interruptSampler);
+  const elapsed = Date.now() - started;
+  assert.equal(run.status, 7, run.stderr);
+  assert.doesNotMatch(run.stderr, /trap:/, run.stderr);
+  assert.doesNotMatch(run.stderr, /unexpected EOF/, run.stderr);
+  assert.ok(elapsed < 15_000, `cleanup blocked for ${elapsed} ms`);
+  assert.match(run.stdout, /\[host-observe\] \S+ end status=7\n$/);
+});
+
+test('observe-real-shard.sh bounds cleanup when an observer is stopped and cannot act on TERM', t => {
+  const h = host(t, 'unreadable');
+  const stopSampler = [findSampler, 'kill -STOP "$target"', 'exit 7'].join('\n');
+  const started = Date.now();
+  const run = observeWithin(15_000, h.env, 'bash', '-c', stopSampler);
+  const elapsed = Date.now() - started;
+  assert.equal(run.status, 7, run.stderr);
+  assert.ok(elapsed < 10_000, `cleanup blocked for ${elapsed} ms`);
+  assert.match(run.stdout, /\[host-observe\] \S+ end status=7\n$/);
 });
 
 test('observe-real-shard.sh refuses to run without a shard command', () => {
