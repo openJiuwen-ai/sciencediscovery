@@ -15,6 +15,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import random
 import re
 import signal
 import socket
@@ -34,7 +35,52 @@ import httpx
 import websockets
 import yaml
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 REPO = Path(__file__).resolve().parents[2]
+
+
+@contextmanager
+def swarm_port_lock():
+    """Serialize Swarm port selection and startup binding across concurrent workers."""
+    if fcntl is None:
+        yield
+        return
+    lock_path = Path(tempfile.gettempdir()) / 'sd-swarm-journey-bind.lock'
+    with open(lock_path, 'a+', encoding='utf-8') as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def allocate_non_ephemeral_ports(services):
+    """Pick free ports outside Linux's default ephemeral range (32768-60999)."""
+    start = random.randrange(18000, 29000)
+    candidates = list(range(start, 30000)) + list(range(18000, start))
+    ports = {}
+    with ExitStack() as reservations:
+        idx = 0
+        for service in services:
+            while idx < len(candidates):
+                port = candidates[idx]
+                idx += 1
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                try:
+                    sock.bind(('127.0.0.1', port))
+                except OSError:
+                    sock.close()
+                    continue
+                reservations.enter_context(sock)
+                ports[service] = port
+                break
+            else:
+                raise RuntimeError(f'No free non-ephemeral port available for {service}')
+    return ports
 
 
 def wait(check, seconds=90):
@@ -86,29 +132,28 @@ class Swarm:
             prepare(workspace, self.env)
         # Each suite owns a different SDK home, but the SDK's automatic port
         # configuration starts with the same port group in every home.
-        with ExitStack() as reservations:
-            ports = {}
-            for service in ('agent_server', 'gateway', 'web', 'frontend'):
-                reservation = reservations.enter_context(socket.socket())
-                reservation.bind(('127.0.0.1', 0))
-                ports[service] = reservation.getsockname()[1]
+        # Hold a cross-process lock across port selection and startup binding,
+        # and avoid Linux's ephemeral range so concurrent processes/clients
+        # cannot claim the chosen ports before uvicorn binds them.
+        with swarm_port_lock():
+            ports = allocate_non_ephemeral_ports(('agent_server', 'gateway', 'web', 'frontend'))
             instances = self.home / '.jiuwenswarm/instances.yaml'
             instances.write_text(json.dumps({'instances': {'owned-st': {'workspace': str(workspace), 'ports': ports}}}),
                                  encoding='utf-8')
-        self.swarm_launcher = self.launch([self.swarm_python,'-c',"import sys;sys.argv=['jiuwenswarm-start','--name','owned-st','app'];from jiuwenswarm.start_services import main;main()"],self.env,'swarm')
-        def endpoints():
-            output=self.sdk('jiuwenswarm.start_services',['--status','owned-st'],check=False)
-            gateway=re.search(r'^\s*gateway:\s*(\d+)',output,re.M);web=re.search(r'^\s*web:\s*(\d+)',output,re.M)
-            return (int(gateway[1]),int(web[1])) if re.search(r'^Status:\s*running',output,re.M) and gateway and web else None
-        try:self.gateway_port,self.web_port=wait(endpoints,120)
-        except AssertionError:raise AssertionError(''.join(self.logs[-60:]))
-        def accepting():
-            try:
-                for endpoint in [self.gateway_port,self.web_port]:
-                    with socket.create_connection(('127.0.0.1',endpoint),timeout=.3):pass
-                return True
-            except OSError:return False
-        wait(accepting,90)
+            self.swarm_launcher = self.launch([self.swarm_python,'-c',"import sys;sys.argv=['jiuwenswarm-start','--name','owned-st','app'];from jiuwenswarm.start_services import main;main()"],self.env,'swarm')
+            def endpoints():
+                output=self.sdk('jiuwenswarm.start_services',['--status','owned-st'],check=False)
+                gateway=re.search(r'^\s*gateway:\s*(\d+)',output,re.M);web=re.search(r'^\s*web:\s*(\d+)',output,re.M)
+                return (int(gateway[1]),int(web[1])) if re.search(r'^Status:\s*running',output,re.M) and gateway and web else None
+            try:self.gateway_port,self.web_port=wait(endpoints,120)
+            except AssertionError:raise AssertionError(''.join(self.logs[-60:]))
+            def accepting():
+                try:
+                    for endpoint in [self.gateway_port,self.web_port]:
+                        with socket.create_connection(('127.0.0.1',endpoint),timeout=.3):pass
+                    return True
+                except OSError:return False
+            wait(accepting,90)
         async def first_ack():
             async with websockets.connect(f'ws://127.0.0.1:{self.gateway_port}/tui',proxy=None) as connection:
                 frame=json.loads(await asyncio.wait_for(connection.recv(),15))

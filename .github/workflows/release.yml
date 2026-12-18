@@ -89,7 +89,7 @@ on:
         description: "Real E2E workers (allowed: 1, 2, 4, 8)"
         type: choice
         options: ['1', '2', '4', '8']
-        default: '2'
+        default: '8'
       # Both are OFF by default on a dispatch, and a version-tag push carries no
       # inputs. A dispatch that wants them ticks them on. A version tag push turns
       # push-to-gitcode on by itself — releasing the tag includes mirroring it to
@@ -223,7 +223,7 @@ jobs:
       release-version: ${{ needs.version.outputs.version }}
       backend: ${{ inputs.backend || 'hyperbot' }}
       e2e-model: ${{ inputs.e2e-model || '' }}
-      max-parallel: ${{ fromJSON(inputs.max-parallel || '2') }}
+      max-parallel: ${{ fromJSON(inputs.max-parallel || '8') }}
       # Only the desktop installer job reads this, and ci.yml clamps it to a
       # profile that builds one — release is such a profile, so a dispatch that
       # asked for signing gets the signed chain and everything else stays as it
