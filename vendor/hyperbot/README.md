@@ -20,10 +20,10 @@ Pinning these client archives keeps the SDK and the server on the same host
 execution and attachment contracts.
 
 The [vendored component SBOM](./hyperbot.cdx.json) records the package versions,
-source and archive SHA-256 hashes. The npm lockfile also pins the SHA-512
-integrity. The pinned checkout has no root license file or license declaration
-in either package manifest. The SBOM leaves those licenses unspecified.
-Redistribution permission needs to be confirmed with the upstream maintainers.
+license, source, and archive SHA-256 hashes. The npm lockfile also pins the
+SHA-512 integrity. Both `0.0.3` packages declare `"license": "Apache-2.0"` in
+their package manifests and bundle `package/LICENSE`, and the SBOM records
+`Apache-2.0` accordingly.
 
 For installers and Linux binaries, the bundler applies
 [`server-skills.patch`](./server-skills.patch) to the pinned source. The patch

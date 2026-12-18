@@ -27,6 +27,7 @@ import socketserver
 import ssl
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -38,13 +39,16 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from certifi import where as certifi_where
 
+from sciencediscovery_gateway.http_errors import structured_failure
 from sciencediscovery_gateway.public_biomed_mcp import (
+    _PROVIDER_RATE_LIMITS,
     SERVER,
     _arxiv_get_paper,
     _arxiv_search,
     _get_text,
     _pdb_entry,
     _raise_for_status,
+    _run_batch_search,
     _europe_pmc_search,
     _pmc_pdf_candidate,
     _preprint_prepare_pdf,
@@ -1342,6 +1346,169 @@ class PublicBiomedMcpTests(unittest.IsolatedAsyncioTestCase):
             await _pubmed_search("a", 5, queries=["b"])
         with self.assertRaises(ValueError):
             await _europe_pmc_search(None, 5, queries=[])
+
+    async def test_batch_search_enforces_overall_deadline_and_keeps_partial_results(self) -> None:
+        async def runner(item: str) -> dict[str, Any]:
+            if item == "slow":
+                await asyncio.sleep(5.0)
+            return {
+                "data": {"hasMore": False, "nextOffset": None, "offset": 0, "returned": 1, "total": 1},
+                "records": [{"identifier": f"id:{item}", "title": item}],
+                "warnings": [],
+            }
+
+        started = time.monotonic()
+        result = await _run_batch_search(
+            "arxiv",
+            ["fast", "slow", "queued"],
+            runner,
+            max_concurrency=1,
+            per_query_timeout=2.0,
+            batch_timeout=0.06,
+        )
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.8)
+        groups = result["data"]["groups"]
+        self.assertTrue(groups[0]["ok"])
+        self.assertFalse(groups[1]["ok"])
+        self.assertFalse(groups[2]["ok"])
+        self.assertEqual([r["identifier"] for r in result["records"]], ["id:fast"])
+
+    async def test_all_failed_batch_re_raises_prioritized_structured_failure(self) -> None:
+        req = httpx.Request("GET", "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi")
+
+        async def stub(url: str, *, params=None):
+            term = params["term"]
+            if term == "q1":
+                _raise_for_status(httpx.Response(503, request=req))
+            _raise_for_status(httpx.Response(429, headers={"retry-after": "3"}, request=req))
+
+        with patch("sciencediscovery_gateway.public_biomed_mcp._get_json", new=AsyncMock(side_effect=stub)):
+            with self.assertRaises(RuntimeError) as caught:
+                await _pubmed_search(None, 5, queries=["q1", "q2"])
+        failure = structured_failure(caught.exception)
+        self.assertIsNotNone(failure)
+        assert failure is not None
+        self.assertEqual(failure.envelope["statusCode"], 429)
+        self.assertEqual(failure.envelope["retryAfterMs"], 3000)
+
+    async def test_shared_provider_limiter_paces_concurrent_pubmed_and_europe_pmc_calls(self) -> None:
+        active = 0
+        max_active = 0
+        starts: list[float] = []
+
+        async def stub(url: str, *, params=None):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            starts.append(time.monotonic())
+            try:
+                await asyncio.sleep(0.01)
+                if "esearch" in url:
+                    return {"esearchresult": {"count": "1", "idlist": ["101"]}}
+                if "esummary" in url:
+                    return {"result": {"101": {"uid": "101", "title": "Paper"}}}
+                return {"hitCount": 1, "resultList": {"result": [{"id": "101", "source": "MED", "title": "Paper"}]}}
+            finally:
+                active -= 1
+
+        self.assertEqual(_PROVIDER_RATE_LIMITS["arxiv"], (1, 3.0))
+        self.assertEqual(_PROVIDER_RATE_LIMITS["pubmed"][0], 2)
+        self.assertAlmostEqual(_PROVIDER_RATE_LIMITS["pubmed"][1], 1.0 / 3.0)
+        self.assertEqual(_PROVIDER_RATE_LIMITS["europe-pmc"], (2, 0.2))
+
+        with patch("sciencediscovery_gateway.public_biomed_mcp._get_json", new=AsyncMock(side_effect=stub)):
+            await asyncio.gather(_europe_pmc_search("a", 1), _europe_pmc_search("b", 1), _europe_pmc_search("c", 1))
+        self.assertLessEqual(max_active, 2)
+        for prev, curr in zip(starts, starts[1:]):
+            self.assertGreaterEqual(curr - prev, 0.17)
+
+    async def test_europe_pmc_pagination_handles_unaligned_offsets_and_skipped_rows(self) -> None:
+        dataset = [
+            {"id": "100", "source": "MED", "title": "Item 0"},
+            {"title": "Missing ID row"},
+            {"id": "101", "source": "MED", "title": "Item 2"},
+            {"id": "102", "source": "MED", "title": "Item 3"},
+            {"id": "103", "source": "MED", "title": "Item 4"},
+            {"id": "104", "source": "MED", "title": "Item 5"},
+        ]
+
+        async def stub(url: str, *, params=None):
+            page = int(params.get("page", 1))
+            page_size = int(params["pageSize"])
+            start = (page - 1) * page_size
+            return {
+                "hitCount": len(dataset),
+                "resultList": {"result": dataset[start:start + page_size]},
+            }
+
+        with patch("sciencediscovery_gateway.public_biomed_mcp._get_json", new=AsyncMock(side_effect=stub)):
+            first = await _europe_pmc_search("q", limit=2, offset=1)
+            second = await _europe_pmc_search("q", limit=2, offset=first["data"]["nextOffset"])
+
+        self.assertEqual([r["identifier"] for r in first["records"]], ["101", "102"])
+        self.assertEqual(first["data"]["nextOffset"], 4)
+        self.assertTrue(first["data"]["hasMore"])
+        self.assertEqual([r["identifier"] for r in second["records"]], ["103", "104"])
+        self.assertIsNone(second["data"]["nextOffset"])
+        self.assertFalse(second["data"]["hasMore"])
+
+    async def test_compact_mode_bounds_authors_and_preserves_europe_pmc_lite_fields(self) -> None:
+        many_authors = ", ".join(f"Author {i} " + ("X" * 170) for i in range(12))
+
+        async def stub_json(url: str, *, params=None):
+            if "esearch" in url:
+                return {"esearchresult": {"count": "1", "idlist": ["101"]}}
+            if "esummary" in url:
+                return {"result": {
+                    "101": {
+                        "uid": "101",
+                        "title": "PubMed " + ("β" * 600),
+                        "pubdate": "2024 Jan",
+                        "authors": [{"name": f"Author {i} " + ("Y" * 170)} for i in range(12)],
+                    },
+                }}
+            return {
+                "hitCount": 1,
+                "resultList": {"result": [{
+                    "id": "501", "source": "MED", "pmcid": "PMC501", "doi": "10.1000/lite",
+                    "title": "Lite Title " + ("α" * 600),
+                    "authorString": many_authors,
+                    "pubYear": "2025",
+                    "journalTitle": "Nature Methods",
+                    "journalVolume": "22",
+                    "journalIssue": "4",
+                    "pageInfo": "123-130",
+                    "citedByCount": 7,
+                }]},
+            }
+
+        async def stub_text(url: str, **kwargs):
+            authors_xml = "".join(f"<author><name>Author {i} " + ("Z" * 170) + "</name></author>" for i in range(12))
+            return (
+                '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">'
+                f'<entry><id>https://arxiv.org/abs/2501.00001v1</id><title>{"γ" * 600}</title>'
+                f'<published>2025-01-01T00:00:00Z</published>{authors_xml}</entry></feed>'
+            )
+
+        with patch("sciencediscovery_gateway.public_biomed_mcp._get_json", new=AsyncMock(side_effect=stub_json)), \
+             patch("sciencediscovery_gateway.public_biomed_mcp._get_text", new=AsyncMock(side_effect=stub_text)):
+            epmc = await _europe_pmc_search("q", 1, detail="compact")
+            pm = await _pubmed_search("q", 1, detail="compact")
+            ax = await _arxiv_search("q", 1, detail="compact")
+
+        for result in (epmc, pm, ax):
+            rec = result["records"][0]
+            self.assertEqual(len(rec["authors"]), 8)
+            self.assertLessEqual(len(rec["title"].encode("utf-8")), 900)
+            self.assertTrue(all(len(author.encode("utf-8")) <= 150 for author in rec["authors"]))
+
+        lite_meta = epmc["records"][0]["structuredData"]
+        self.assertEqual(lite_meta["journalTitle"], "Nature Methods")
+        self.assertEqual(lite_meta["volume"], "22")
+        self.assertEqual(lite_meta["issue"], "4")
+        self.assertEqual(lite_meta["pages"], "123-130")
+        self.assertEqual(lite_meta["citedByCount"], 7)
 
 
 if __name__ == "__main__":

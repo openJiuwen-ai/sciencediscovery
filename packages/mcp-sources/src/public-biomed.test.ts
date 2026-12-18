@@ -118,8 +118,12 @@ test("a source may widen one tool's deadline without widening the rest", () => {
   // Its siblings stay on the 30 s search budget.
   assert.equal(chembl.search_targets!.timeoutMs, 30_000);
   assert.equal(chembl.similarity_search!.timeoutMs, 30_000);
-  // A provider that never asked for more keeps the default.
-  assert.equal(sources.get("arxiv")!.manifest.tools.search!.timeoutMs, 30_000);
+  // A tool that never asked for more keeps the default.
+  assert.equal(sources.get("arxiv")!.manifest.tools.get_paper!.timeoutMs, 30_000);
+  // Batch search tools widen their deadline above the paced worst-case batch duration.
+  assert.equal(sources.get("arxiv")!.manifest.tools.search!.timeoutMs, 60_000);
+  assert.equal(sources.get("pubmed")!.manifest.tools.search!.timeoutMs, 45_000);
+  assert.equal(sources.get("europe-pmc")!.manifest.tools.search!.timeoutMs, 45_000);
 });
 
 test("the preprint DOI prefix list matches the shared external URL configuration", async () => {
