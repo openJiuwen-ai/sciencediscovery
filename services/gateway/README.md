@@ -17,7 +17,13 @@ using this environment's interpreter (`resolveMcpPython()` in
 `services/api/src/mcp/node-client.ts`), and remains authoritative for
 governance, permissions, caching, and downloads.
 
-The package therefore depends only on `mcp` and `httpx`. It once installed the
+`ink_read.py`, with its profiles in `ink_profiles.py`, is not an MCP server: the
+API runs it once per reading to read handwriting with the
+[`stevin-ink`](https://pypi.org/project/stevin-ink/) library. See
+[Handwriting and sketches](../../docs/en/core/handwriting.md).
+
+The package therefore depends only on `mcp` and `httpx` (and, for the
+handwriting reader, on `stevin-ink`). It once installed the
 `deerflow-harness` vendor package; that dependency, and the submodule it came
 from, were removed once the agent loop and the web providers had moved into
 Node. `services/gateway/tests/test_architecture_boundaries.py` fails if a

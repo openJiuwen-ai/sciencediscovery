@@ -662,6 +662,7 @@ export const EN: Text = {
     pillLocked: "You can switch models when this run finishes",
     stopHint: "Closing the page or reloading will not stop the run. Stop it here explicitly.",
     uploadFile: "Upload files",
+    sketch: "Write or sketch",
     sessionSettings: "Session settings",
     /** The action at the top of 会话设置: the way into program evolution. */
     evolveExperiment: "Program evolution experiment",
@@ -933,6 +934,45 @@ export const EN: Text = {
     /** The line under the name once the upload landed. */
     detail: (type: string, size: string) => (type === "" ? size : `${type} ${size}`),
     tray: "Attached files",
+    /** An uploaded image card's action: read the handwriting or drawing in it. */
+    read: "Read",
+    readLabel: (name: string) => `Read the handwriting or drawing in ${name}`,
+  },
+
+  sketch: {
+    title: "Write or sketch",
+    hint: "Write with a pen, a finger or the mouse. A model that reads images reads it, and you check the text before it goes into your message.",
+    canvas: "Drawing area",
+    undo: "Undo",
+    clear: "Clear",
+    read: "Read",
+    reading: "Reading…",
+    cancel: "Cancel",
+    model: "Read by",
+    profile: "Subject",
+    items: "Also list claims, definitions and questions",
+    empty: "Write or draw something first.",
+    full: "The pad is full: read what is there, or clear it.",
+    checking: "Checking whether handwriting can be read here…",
+    noVisionModel: "No configured model reads images. In Settings → Models, open a model that accepts images and turn on “Reads images”, or add one whose provider lists image input.",
+    result: "What was read",
+    kinds: { diagram: "Drawing", expression: "Formula", group: "Several lines" } as Record<string, string>,
+    /** The kinds of item the mathematics profile of `stevin-ink` lists; another kind is shown as the library names it. */
+    itemKinds: {
+      assumption: "Assumption", claim: "Claim", definition: "Definition", diagram: "Drawing",
+      example: "Example", note: "Note", other: "Other", question: "Question",
+    } as Record<string, string>,
+    shown: "The image the model was shown",
+    textLabel: "Text, with LaTeX between $ signs. Edit it before inserting.",
+    descriptionLabel: "Description",
+    itemsLabel: "Items",
+    notRead: (why: string) => `Nothing was read: ${why}`,
+    readBy: (model: string) => `Read by ${model}`,
+    insert: "Insert into message",
+    again: "Read again",
+    back: "Back to drawing",
+    /** The file name of a drawing kept with the message. */
+    fileName: (stamp: string) => `sketch-${stamp}.png`,
   },
 
   conversation: {
@@ -1662,6 +1702,11 @@ export const EN: Text = {
       saving: "Saving…",
       providerSource: "Provider response",
       /** #2139: the per-model thinking default, its effective value and source. */
+      vision: {
+        label: "Reads images",
+        hint: "Offered for reading handwriting, sketches and photos. Set from the provider's model list when it says; turn it on for a model that accepts images when the list does not say. A model that does not accept images fails the reading with the provider's error.",
+        saveFailed: "Could not save whether the model reads images. Try again.",
+      },
       thinking: {
         title: "Thinking",
         mode: "Thinking mode",

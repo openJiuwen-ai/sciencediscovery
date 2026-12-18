@@ -3988,6 +3988,11 @@
           "source": "services/api/src/research-package-http.test.ts",
           "layer": "st",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/http/body.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
         }
       ]
     },
@@ -6622,6 +6627,76 @@
           "source": "apps/desktop/tests/tool-card-handoff.test.tsx",
           "layer": "ut",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "packages/schema/src/ink.ts",
+      "risk": "P2",
+      "owner": "schema",
+      "tests": [
+        {
+          "source": "packages/schema/src/ink.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/ink/service.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/ink/service.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/server.test.ts",
+          "layer": "st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/ink-strokes.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/ink-strokes.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/SketchPad.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/sketchpad.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/sketch-reading.spec.ts",
+          "layer": "e2e",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/api/ink.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/sketchpad.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     }

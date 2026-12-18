@@ -197,6 +197,8 @@ export type ModelInvocationKind =
    *  is not a chat turn: the usage page has to be able to say "this went on
    *  evolution" rather than burying it among the turns. */
   | "evolve"
+  /** A sketch or an image read from the composer's sketchpad, through the ink worker's loopback grant. */
+  | "ink-reading"
   | "paper-vision"
   | "review-correction"
   | "semantic-review"

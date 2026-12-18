@@ -64,7 +64,11 @@ test("each chosen file is a card above the input, with its type and size", async
   const cards = page.locator(".attach-card");
   await expect(cards).toHaveCount(3);
   await expect(cards.locator(".attach-name")).toHaveText(["data.csv", "报告.pdf", "截图.png"]);
-  await expect(cards.locator(".attach-meta")).toHaveText(["CSV 8B", "PDF 8B", "PNG 8B"]);
+  // An image can be read, so its card's line of type and size ends in the button
+  // that reads it; the button is checked by its own name.
+  await expect(cards.locator(".attach-meta")).toHaveText([/^CSV 8B$/u, /^PDF 8B$/u, /^PNG 8B/u]);
+  await expect(cards.nth(0).getByRole("button", { name: /^识别 / })).toHaveCount(0);
+  await expect(cards.nth(2).getByRole("button", { name: "识别 截图.png 中的手写或图" })).toBeVisible();
   // Above the input, and inside the composer: the tray is part of what the turn
   // will carry rather than a list somewhere else on the page.
   const trayAboveInput = await page.evaluate(() => {
