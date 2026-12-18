@@ -1228,6 +1228,76 @@ function finishShownBody(): string {
   return m![1].split(/\r?\n/).filter((l) => !/^\s*;/.test(l)).join("\n");
 }
 
+/** The customUnInstall macro body, comments stripped. */
+function customUnInstallBody(): string {
+  const m = /!macro customUnInstall\r?\n([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customUnInstall macro not found in installer.nsh");
+  return m![1].split(/\r?\n/).filter((l) => !/^\s*;/.test(l)).join("\n");
+}
+
+/** customInit's own "install start" marker, as it is written: the literal
+ * text between the closing bracket of the stamp and the variable. Read out of
+ * the FileWrite line, so a reworded marker fails here instead of leaving the
+ * orphan behind again. */
+function startMarkerNeedle(): string {
+  const m = /FileWrite \$9 "\[[^\]]*\] (install start: old-install-present=)\$8\$\\r\$\\n"/.exec(installerNsh);
+  assert.ok(m, "customInit's install-start FileWrite line not found in installer.nsh");
+  return `] ${m![1]}`;
+}
+
+test("D7 uninstall: the start marker's orphan in the bare root is cleaned by the uninstaller, not by the checker", () => {
+  // customInit writes "install start" into $INSTDIR\logs BEFORE instFilesPre
+  // appends \ScienceDiscovery, so under the assisted installer that one file
+  // lands in the BARE root - one level above the dir every later write (and
+  // the uninstall) addresses. It stayed behind on every uninstall, and the CI
+  // residue check, which judges the bare root, failed on it (P-008).
+  const body = customUnInstallBody();
+  assert.ok(body.includes('StrCpy $sdBareRoot "$INSTDIR" $sdMarkerOff'),
+    "customUnInstall does not derive the bare root — the start marker's orphan is left behind");
+  // The deletion is gated on the file being OURS: the path shape alone also
+  // fits a silent install pointed at a dir that already ends with the product
+  // name, and its parent's logs\ is not this installer's.
+  assert.ok(body.includes('FileOpen $sdMarkerHdl "$sdBareRoot\\logs\\install-diagnostics.log" r'),
+    "the orphan's content is never read — a same-named file of someone else's would be deleted");
+  const needle = startMarkerNeedle();
+  assert.ok(body.includes(`StrCpy $sdMarkerNeedle "${needle}"`),
+    "the content gate no longer looks for customInit's own start marker");
+  const gateAt = body.indexOf("${If} $sdMarkerHit != \"\"");
+  const firstDeleteAt = body.indexOf("Delete \"$sdBareRoot\\logs\\install-diagnostics.log.1\"");
+  assert.ok(gateAt >= 0 && firstDeleteAt > gateAt,
+    "the deletes must sit inside the content gate");
+});
+
+test("D7 uninstall: the orphan cleanup addresses literal paths only and never the bare root itself", () => {
+  // A wrong deletion here is unrecoverable for the user, so the shape of the
+  // cleanup is pinned, not just its presence.
+  const body = customUnInstallBody();
+  // Strict suffix compare, not StrContains: the append lands at the END, and a
+  // user folder that merely CONTAINS the name must not be truncated. StrContains
+  // is also illegal here (it Calls a non-un. function in the uninstall section).
+  assert.ok(body.includes('${If} $sdMarkerTail == "\\${APP_FILENAME}"'),
+    "the bare root is not derived by a strict suffix compare");
+  assert.ok(!/\$\{StrContains\}/.test(body),
+    "StrContains expands to a Call of a non-un. function — illegal in the uninstall section");
+  const minLen = /!define SD_BARE_ROOT_MIN_LEN (\d+)/.exec(installerNsh);
+  assert.ok(minLen, "SD_BARE_ROOT_MIN_LEN not defined");
+  assert.ok(Number(minLen![1]) >= 3,
+    "SD_BARE_ROOT_MIN_LEN below 3 would accept a drive root as the bare root");
+  // Exactly two files by literal path, plus a NON-recursive RMDir of logs.
+  const deletes = body.match(/Delete "[^"]*"/g) ?? [];
+  assert.deepEqual(deletes.filter((d) => d.includes("$sdBareRoot")),
+    ["Delete \"$sdBareRoot\\logs\\install-diagnostics.log.1\"", "Delete \"$sdBareRoot\\logs\\install-diagnostics.log\""],
+    "the orphan cleanup must delete exactly the two diagnostic log files by literal path");
+  assert.ok(body.includes('RMDir "$sdBareRoot\\logs"'),
+    "the logs dir is not removed with a non-recursive RMDir");
+  assert.ok(!/RMDir \/r "\$sdBareRoot/.test(body),
+    "a recursive RMDir on the bare root would delete the user's chosen folder");
+  assert.ok(!/Delete "\$sdBareRoot\\"/.test(body),
+    "a wildcard delete under the bare root would hit files that are not ours");
+  assert.ok(!/(RMDir|Delete) "\$sdBareRoot"/.test(body),
+    "the bare root itself must never be removed — it is the user's folder");
+});
+
 test("SD-PERF-② wizard: the start tick sits in the directory-page creator, not in customInit/customInstall", () => {
   // The owner's stopwatch starts at the click that leaves the directory page.
   // A tick taken in customInit would fold in the whole wizard wait (the 18.3 s
