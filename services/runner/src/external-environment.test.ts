@@ -17,6 +17,7 @@ const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"],
 });
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -103,6 +104,30 @@ test("resolveExternalInterpreter rejects unsafe or non-environment paths", async
     () => resolveExternalInterpreter(noMarker.interpreter, "linux"),
     /not inside a venv or conda environment/,
   );
+});
+
+test("resolveExternalInterpreter accepts a self-contained Python installation", async (context) => {
+  const fixture = await makeEnvironment(context, { marker: "none" });
+  const stdlib = resolve(fixture.prefix, "lib", "python3.12");
+  await mkdir(stdlib, { recursive: true });
+  await writeFile(resolve(stdlib, "os.py"), "");
+  const location = await resolveExternalInterpreter(fixture.interpreter, "linux");
+  assert.equal(location.flavor, "standalone");
+  assert.equal(location.prefixPath, fixture.prefix);
+  const result = await probeExternalEnvironment(fixture.prefix, {
+    bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
+    platform: "linux",
+  });
+  assert.equal(result.status, "valid", result.error ?? "");
+  assert.equal(result.flavor, "standalone");
+});
+
+test("resolveExternalInterpreter still rejects a system Python prefix", async (context) => {
+  if (!existsSync("/usr/bin/python3")) {
+    context.skip("no /usr/bin/python3 on this host");
+    return;
+  }
+  await assert.rejects(() => resolveExternalInterpreter("/usr/bin/python3", "linux"), /not inside a venv or conda environment/);
 });
 
 test("resolveExternalInterpreter names a Windows Store alias instead of a missing path", async () => {

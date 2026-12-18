@@ -15,13 +15,14 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, existsSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { access, realpath, stat } from "node:fs/promises";
+import { access, readdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, posix, resolve, sep, win32 } from "node:path";
 import { promisify } from "node:util";
 
 import {
   externalEnvironmentSupport,
   type ExternalEnvironmentDetails,
+  type ExternalEnvironmentFlavor,
   type ExternalEnvironmentPackage,
   type ExternalEnvironmentPlatform,
   type ExternalEnvironmentValidationResult,
@@ -64,6 +65,7 @@ export interface ExternalInterpreterLocation {
   inputPath: string;
   interpreterPath: string;
   prefixPath: string;
+  flavor: ExternalEnvironmentFlavor;
   platform: ExternalEnvironmentPlatform;
 }
 
@@ -241,6 +243,41 @@ function isWindowsStoreAlias(interpreterPath: string, size: number): boolean {
   return size === 0 || isWindowsStoreAliasPath(interpreterPath);
 }
 
+const SYSTEM_PYTHON_PREFIXES = new Set([
+  "/", "/bin", "/lib", "/lib64", "/Library", "/opt/homebrew", "/opt/local",
+  "/sbin", "/System", "/usr", "/usr/local",
+]);
+
+/**
+ * A self-contained Python installation (python-build-standalone, a pyenv
+ * version, a Windows SDK or framework build) has no venv/conda marker but
+ * carries the standard library inside its prefix. System prefixes stay out:
+ * binding `/usr` or a Homebrew root is the case this feature deliberately
+ * refuses.
+ */
+async function isStandalonePythonInstall(
+  prefixPath: string,
+  platform: ExternalEnvironmentPlatform,
+): Promise<boolean> {
+  const paths = platformPaths(platform);
+  if (platform === "windows") {
+    if (await pathExists(paths.resolve(prefixPath, "Lib", "os.py"))) return true;
+    const entries = await readdir(prefixPath).catch(() => []);
+    return entries.some((entry) => /^python\d+\.zip$/iu.test(entry));
+  }
+  const normalized = paths.resolve(prefixPath);
+  if (SYSTEM_PYTHON_PREFIXES.has(normalized)) return false;
+  for (const libdir of ["lib", "lib64"]) {
+    const base = paths.resolve(normalized, libdir);
+    const entries = await readdir(base).catch(() => []);
+    for (const entry of entries) {
+      if (!/^python\d+\.\d+$/u.test(entry)) continue;
+      if (await pathExists(paths.resolve(base, entry, "os.py"))) return true;
+    }
+  }
+  return false;
+}
+
 interface HostProbeOutput {
   executable?: unknown;
   machine?: unknown;
@@ -348,13 +385,18 @@ export async function resolveExternalInterpreter(
   const prefixPath = externalPrefixPath(interpreterPath, platformName);
   const isConda = await pathExists(paths.resolve(prefixPath, "conda-meta"));
   const isVenv = await pathExists(paths.resolve(prefixPath, "pyvenv.cfg"));
-  if (!isConda && !isVenv) {
+  let flavor: ExternalEnvironmentFlavor;
+  if (isConda) flavor = "conda";
+  else if (isVenv) flavor = "venv";
+  else if (await isStandalonePythonInstall(prefixPath, platformName)) flavor = "standalone";
+  else {
     throw new Error(
-      "This interpreter is not inside a venv or conda environment "
-      + "(no pyvenv.cfg or conda-meta directory). Choose the environment's python executable.",
+      "This interpreter is not inside a venv or conda environment, and it is not a self-contained "
+      + "Python installation (no pyvenv.cfg, conda-meta, or bundled standard library). Choose the "
+      + "environment's python executable, or create a venv from this interpreter.",
     );
   }
-  return { inputPath, interpreterPath, platform: platformName, prefixPath };
+  return { flavor, inputPath, interpreterPath, platform: platformName, prefixPath };
 }
 
 /** Stable identity for audit; changes when the path, version, platform, arch or package inventory changes. */
@@ -535,6 +577,7 @@ function validatedResult(
     ...(warning ? { warning } : {}),
     architecture: inventory.architecture,
     checkedAt,
+    flavor: location.flavor,
     inputPath: location.inputPath,
     interpreterPath: location.interpreterPath,
     packages: inventory.packages,

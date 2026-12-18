@@ -955,6 +955,7 @@ export class EnvironmentStore {
     const createdAt = new Date().toISOString();
     const details: ExternalEnvironmentDetails = {
       architecture,
+      ...(validation.flavor ? { flavor: validation.flavor } : {}),
       inputPath: validation.inputPath,
       interpreterPath: validation.interpreterPath,
       prefixPath: validation.prefixPath,
@@ -1128,6 +1129,7 @@ export class EnvironmentStore {
     let inventory: Awaited<ReturnType<typeof externalEnvironmentInventory>>;
     try {
       inventory = await externalEnvironmentInventory({
+        flavor: details.flavor ?? "venv",
         inputPath: details.inputPath,
         interpreterPath: details.interpreterPath,
         platform: details.platform,

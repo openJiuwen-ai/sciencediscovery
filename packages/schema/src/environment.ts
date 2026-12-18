@@ -32,6 +32,9 @@ export type EnvironmentKind = "starter" | "task" | "external";
 
 export type ExternalEnvironmentPlatform = "linux" | "macos" | "windows";
 
+/** What kind of Python installation the interpreter belongs to. */
+export type ExternalEnvironmentFlavor = "conda" | "standalone" | "venv";
+
 export interface ExternalEnvironmentPackage {
   name: string;
   version: string;
@@ -63,6 +66,8 @@ export interface ExternalEnvironmentDetails {
   interpreterPath: string;
   /** Environment root; the directory that holds `bin/` or `python.exe`. */
   prefixPath: string;
+  /** Optional for records saved before flavors were recorded. */
+  flavor?: ExternalEnvironmentFlavor;
   platform: ExternalEnvironmentPlatform;
   provenanceId: string;
   pythonVersion: string;
@@ -408,6 +413,7 @@ export interface ExternalEnvironmentValidationResult {
   architecture?: string;
   checkedAt: string;
   error?: string;
+  flavor?: ExternalEnvironmentFlavor;
   inputPath: string;
   interpreterPath?: string;
   packages?: ExternalEnvironmentPackage[];
