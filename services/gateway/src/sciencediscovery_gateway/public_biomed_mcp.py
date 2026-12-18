@@ -467,11 +467,16 @@ async def _run_batch_search(
         asyncio.create_task(run_one(index, item)): (index, item)
         for index, item in enumerate(queries)
     }
-    done, pending = await asyncio.wait(tasks.keys(), timeout=effective_batch_timeout)
-    if pending:
-        for task in pending:
+    done: set[asyncio.Task[tuple[int, str, dict[str, Any] | None, str | None, BaseException | None]]] = set()
+    pending: set[asyncio.Task[tuple[int, str, dict[str, Any] | None, str | None, BaseException | None]]] = set()
+    try:
+        done, pending = await asyncio.wait(tasks.keys(), timeout=effective_batch_timeout)
+    finally:
+        unfinished = [task for task in tasks if not task.done()]
+        for task in unfinished:
             task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        if unfinished:
+            await asyncio.gather(*unfinished, return_exceptions=True)
 
     outcomes: list[tuple[int, str, dict[str, Any] | None, str | None, BaseException | None]] = [
         task.result() for task in done
