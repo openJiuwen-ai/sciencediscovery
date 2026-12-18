@@ -18,6 +18,11 @@ import { resolve } from "node:path";
  * replaces it. An embedding that started earlier and is no longer in the set is
  * dropped, even though the scope itself is still alive.
  *
+ * `blocked` is a case a deletion removed. A commit that already read it must not
+ * put it back, and `accept` does not clear the block: only the save that has
+ * re-checked the case and its evidence may call `unblock`. A rebuild keeps the
+ * block for any id it did not just publish.
+ *
  * `revision` counts changes to the case set inside a live scope. A new save does
  * not change the generation — the scope is still that scope — and neither does
  * deleting one case. A scan pins the revision it started with and must not
@@ -28,6 +33,8 @@ export class ScopeLife {
   readonly #generation = new Map<string, number>();
   readonly #retired = new Set<string>();
   readonly #accepted = new Map<string, Set<string>>();
+  /** Case ids a deletion invalidated. A stale save must not clear these. */
+  readonly #blocked = new Map<string, Set<string>>();
   readonly #revision = new Map<string, number>();
 
   generation(scopeId: string): number {
@@ -55,6 +62,23 @@ export class ScopeLife {
   /** One case is no longer valid. Other cases in the scope stay accepted. */
   unaccept(scopeId: string, caseId: string): void {
     this.#accepted.get(scopeId)?.delete(caseId);
+    const blocked = this.#blocked.get(scopeId) ?? new Set<string>();
+    blocked.add(caseId);
+    this.#blocked.set(scopeId, blocked);
+  }
+
+  /**
+   * This case may be written again.
+   *
+   * Only a save that has re-read the case and its evidence calls this. A task
+   * that started before the deletion must not: `accept` refuses a blocked id.
+   */
+  unblock(scopeId: string, caseId: string): void {
+    this.#blocked.get(scopeId)?.delete(caseId);
+  }
+
+  isBlocked(scopeId: string, caseId: string): boolean {
+    return this.#blocked.get(scopeId)?.has(caseId) ?? false;
   }
 
   /** True when `generation` is the live one and the scope has not been retired. */
@@ -74,6 +98,7 @@ export class ScopeLife {
     this.#generation.set(scopeId, next);
     this.#retired.delete(scopeId);
     this.#accepted.set(scopeId, new Set());
+    this.#blocked.delete(scopeId);
     return next;
   }
 
@@ -84,11 +109,12 @@ export class ScopeLife {
     this.#generation.set(scopeId, next);
     this.#retired.add(scopeId);
     this.#accepted.set(scopeId, new Set());
+    this.#blocked.delete(scopeId);
     return next;
   }
 
   accept(scopeId: string, generation: number, caseId: string): boolean {
-    if (!this.current(scopeId, generation)) return false;
+    if (!this.current(scopeId, generation) || this.isBlocked(scopeId, caseId)) return false;
     const accepted = this.#accepted.get(scopeId) ?? new Set<string>();
     accepted.add(caseId);
     this.#accepted.set(scopeId, accepted);
@@ -98,6 +124,8 @@ export class ScopeLife {
   /** The authoritative case set from a finished rebuild. */
   replace(scopeId: string, generation: number, caseIds: readonly string[]): boolean {
     if (!this.current(scopeId, generation)) return false;
+    const blocked = this.#blocked.get(scopeId);
+    if (blocked) for (const caseId of caseIds) blocked.delete(caseId);
     this.#accepted.set(scopeId, new Set(caseIds));
     return true;
   }
@@ -129,14 +157,19 @@ export class ScopeLife {
    * is allowed. An empty set is a statement: the rebuild found nothing.
    */
   allows(scopeId: string, generation: number, caseId: string): boolean {
-    if (!this.current(scopeId, generation)) return false;
+    if (!this.current(scopeId, generation) || this.isBlocked(scopeId, caseId)) return false;
     const accepted = this.#accepted.get(scopeId);
     if (!accepted) return true;
     return accepted.has(caseId);
   }
 }
 
-/** One scope whose case set changed. `caseIds` empty means "reread; do not drop a named case". */
+/**
+ * One scope whose case set changed.
+ *
+ * `caseIds` names every case that is no longer valid, including a case whose
+ * cited evidence was just deleted. An empty list only advances the revision.
+ */
 export type CaseSetChange = { scopeId: string; caseIds: readonly string[] };
 
 export type CaseClock = {
@@ -193,5 +226,10 @@ export async function notifyCaseSetChanged(directory: string, changes: readonly 
     }
   }
   for (const listener of caseSetListeners) listener(changes);
-  await Promise.all(tasks);
+  // Every backend runs. One failure must not skip another, and the caller hears
+  // about it only after the rest have finished so a later retry can repair the one
+  // that failed without undoing the one that succeeded.
+  const settled = await Promise.allSettled(tasks);
+  const failed = settled.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (failed) throw failed.reason;
 }

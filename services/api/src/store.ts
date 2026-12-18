@@ -810,6 +810,12 @@ export class SessionStore {
   private readonly deletedWorkspaceFiles = new Set<string>();
   private readonly deletedWorkspaceRevisions = new Set<string>();
   private readonly deletedSubagents = new Set<string>();
+  /**
+   * Derived-index cleanup that did not finish after the catalog already recorded
+   * the artifact as deleted. A later delete of the same artifact runs it again.
+   * Keyed by project and artifact; the value is the case-set change to publish.
+   */
+  private readonly pendingCaseCleanups = new Map<string, CaseSetChange[]>();
   /** Rebuilt on demand after a mutation; see `WorkspaceProvenanceIndex`. */
   private workspaceProvenanceCache?: WorkspaceProvenanceIndex;
   private settingsMutationQueue: Promise<void> = Promise.resolve();
@@ -5780,7 +5786,12 @@ export class SessionStore {
     const artifact = this.catalog.artifacts.find((candidate) => candidate.id === artifactId && candidate.projectId === projectId);
     if (!artifact) throw new SessionStoreHttpError("Artifact not found", 404);
     this.assertSessionWritable(artifact.createdInSessionId);
-    if (artifact.deletedAt) return structuredClone(artifact);
+    if (artifact.deletedAt) {
+      // The catalog deletion already committed. A previous attempt may still owe
+      // the derived indexes a cleanup; repeating the delete is how that finishes.
+      await this.#publishCaseCleanup(projectId, artifactId);
+      return structuredClone(artifact);
+    }
     const now = new Date().toISOString();
     artifact.deletedAt = now;
     artifact.updatedAt = now;
@@ -5788,18 +5799,36 @@ export class SessionStore {
     await this.saveCatalog();
     // One case leaving, or evidence a case cites, is not a scope retiring. The
     // indexes drop that case and advance the content revision so a scan that
-    // already read the old set cannot write it back.
-    await notifyCaseSetChanged(this.dataDir, changes);
+    // already read the old set cannot write it back. The catalog row stays
+    // deleted even when a derived cleanup fails; the pending record is what a
+    // second delete retries.
+    this.pendingCaseCleanups.set(this.#caseCleanupKey(projectId, artifactId), changes);
+    await this.#publishCaseCleanup(projectId, artifactId);
     return structuredClone(artifact);
+  }
+
+  #caseCleanupKey(projectId: string, artifactId: string): string {
+    return `${projectId}\u0000${artifactId}`;
+  }
+
+  /** Finish derived cleanup for an artifact the catalog already marks deleted. */
+  async #publishCaseCleanup(projectId: string, artifactId: string): Promise<void> {
+    const key = this.#caseCleanupKey(projectId, artifactId);
+    const changes = this.pendingCaseCleanups.get(key);
+    if (!changes?.length) {
+      this.pendingCaseCleanups.delete(key);
+      return;
+    }
+    await notifyCaseSetChanged(this.dataDir, changes);
+    this.pendingCaseCleanups.delete(key);
   }
 
   /**
    * Scopes whose derived case index must notice this artifact is gone.
    *
-   * Deleting the case names its ids, so only those entries are removed. Deleting
-   * evidence a case cites names the scope and no id: the next scan rereads the
-   * cases and drops whichever citation no longer resolves. Another case in the
-   * same scope stays.
+   * Deleting the case names its ids. Deleting evidence a case cites names that
+   * case too, so its pending vector work and both derived records are dropped
+   * now rather than left until a later scan. Another case in the same scope stays.
    */
   #caseSetChanges(artifact: ScientificArtifact): CaseSetChange[] {
     const versions = this.catalog.artifactVersions.filter((version) =>
@@ -5827,7 +5856,11 @@ export class SessionStore {
         candidate.id === version.artifactId && candidate.projectId === artifact.projectId);
       if (!owner || owner.originMeta?.kind !== "sd-research-case-v1") continue;
       if (owner.deletedAt && owner.id !== artifact.id) continue;
-      add(owner.createdInSessionId, owner.id === artifact.id ? versions.map((item) => item.content.hash) : []);
+      // The citing version's content hash is that case's id. Naming it here is
+      // what lets the indexes drop this case instead of only bumping the revision.
+      add(owner.createdInSessionId, owner.id === artifact.id
+        ? versions.map((item) => item.content.hash)
+        : [version.content.hash]);
     }
     return [...byScope].map(([scopeId, caseIds]) => ({ scopeId, caseIds: [...caseIds] }));
   }

@@ -84,6 +84,19 @@ function readEvidence(store: SessionStore, sessionId: string, id: string):
     sha256: version.content.hash, size: version.content.size } };
 }
 
+/**
+ * Whether this saved version is still a live case whose evidence still resolves.
+ *
+ * A content-revision change is not by itself a reason to drop the write: another
+ * case in the scope may have been saved. This is the check that tells those two
+ * apart. It reads the catalog, not the bytes, so it can run again at each commit.
+ */
+function caseStillCited(store: SessionStore, sessionId: string, version: ScientificArtifactVersion): boolean {
+  const artifact = store.getArtifact(sessionId, version.artifactId);
+  if (!artifact || artifact.deletedAt || artifact.originMeta?.kind !== RESEARCH_CASE_FORMAT) return false;
+  return (version.inputArtifactVersionIds ?? []).every((id) => Boolean(readEvidence(store, sessionId, id).evidence));
+}
+
 function evidenceRefusalMessage(id: string, refusal: EvidenceRefusal): string {
   switch (refusal) {
     case "out_of_scope": return `Evidence version ${id} is outside this research scope`;
@@ -858,9 +871,10 @@ export async function indexResearchCaseForVersion(store: SessionStore, cas: CasS
   // The case is already durable. Generation does not move — this is still the
   // same scope — so the content revision is what tells a scan already in progress
   // that its snapshot is missing this case. Touched before the slow read, with
-  // no await in between the two clocks.
-  if (index?.enabled) index.touch(scopeId);
-  if (semantic) semantic.touch(scopeId);
+  // no await in between the two clocks. The values are the revisions this save
+  // itself produced; a later change means the case set moved while we were reading.
+  const termStamp = index?.enabled ? index.touch(scopeId) : undefined;
+  const vectorStamp = semantic?.touch(scopeId);
   let card;
   try {
     card = await readCase(store, cas, sessionId, saved.version);
@@ -869,18 +883,46 @@ export async function indexResearchCaseForVersion(store: SessionStore, cas: CasS
     // case is still saved and still found by keyword; only this entry is missing.
     return;
   }
-  if (!card) return;
+  if (!card || !caseStillCited(store, sessionId, saved.version)) return;
+  const moved = (stamp: number | undefined, current: number | undefined) => stamp !== undefined && current !== stamp;
+  if (moved(termStamp, index?.revision(scopeId)) || moved(vectorStamp, semantic?.revision(scopeId))) {
+    // The set changed during the read. Re-read this version. A sibling save keeps
+    // this case publishable; deleting it, or evidence it cites, does not.
+    try {
+      card = await readCase(store, cas, sessionId, saved.version);
+    } catch {
+      return;
+    }
+    if (!card || !caseStillCited(store, sessionId, saved.version)) return;
+  }
   // A backend failure is recorded by the service rather than swallowed here, so
   // the degradation is visible on the status surface instead of disappearing.
-  if (index?.enabled) await indexResearchCase(store, index, sessionId, card, termGeneration);
+  // Unblock only after the re-check: accept/unblock is what lets a commit through,
+  // and a task that started before the deletion must not clear that block.
+  if (index?.enabled && termGeneration !== undefined && index.current(scopeId, termGeneration)
+    && caseStillCited(store, sessionId, saved.version)) {
+    index.unblock(scopeId, card.caseId);
+    await indexResearchCase(store, index, sessionId, card, termGeneration);
+  }
   // Embedding is a remote call and can take as long as its deadline allows, so it
   // is queued rather than awaited: the save returns once the case and its term
   // entry are durable, and the vector catches up. Until then recall answers from
   // the term index and the keywords, which is the degradation it already handles.
-  if (semantic && vectorGeneration !== undefined && semantic.current(scopeId, vectorGeneration)) {
-    semantic.accept(scopeId, vectorGeneration, card.caseId);
-    enqueueEmbedding({ semantic, scopeId, caseId: card.caseId, text: caseIndexText(card), generation: vectorGeneration });
+  // Checked again after the term write: that write is the window where a deletion
+  // can land, and the vector must not re-enable a case the deletion just removed.
+  if (!semantic || vectorGeneration === undefined || !semantic.current(scopeId, vectorGeneration)) return;
+  if (!caseStillCited(store, sessionId, saved.version)) return;
+  if (moved(vectorStamp, semantic.revision(scopeId))) {
+    try {
+      card = await readCase(store, cas, sessionId, saved.version);
+    } catch {
+      return;
+    }
+    if (!card || !caseStillCited(store, sessionId, saved.version)) return;
   }
+  semantic.unblock(scopeId, card.caseId);
+  if (!semantic.accept(scopeId, vectorGeneration, card.caseId)) return;
+  enqueueEmbedding({ semantic, scopeId, caseId: card.caseId, text: caseIndexText(card), generation: vectorGeneration });
 }
 
 /**
@@ -905,6 +947,11 @@ const embeddingQueue: EmbeddingWork[] = [];
 const embeddingPending = new Set<string>();
 /** The model call already running or queued for one case. A retry awaits this instead of starting another. */
 const embeddingInflight = new Map<string, Promise<void>>();
+
+/** Drop the in-flight record only when it is still this attempt, not a newer re-save. */
+function releaseEmbedding(key: string, done: Promise<void>): void {
+  if (embeddingInflight.get(key) === done) embeddingInflight.delete(key);
+}
 /**
  * Scopes that have been retired. A vector write for one of these is refused, not
  * just ignored: the queue may hold work from before the deletion, and letting it
@@ -951,6 +998,7 @@ onCaseSetChanged((changes) => {
         if (queued.scopeId !== change.scopeId || queued.caseId !== caseId) continue;
         embeddingQueue.splice(index, 1);
         embeddingPending.delete(key);
+        releaseEmbedding(key, queued.done);
         queued.finish();
       }
     }
@@ -976,7 +1024,7 @@ export function retireEmbeddingScopes(scopes: readonly string[]): void {
       if (work.scopeId !== scopeId) continue;
       const key = embeddingKey(scopeId, work.caseId);
       embeddingPending.delete(key);
-      embeddingInflight.delete(key);
+      releaseEmbedding(key, work.done);
       embeddingQueue.splice(index, 1);
       work.finish();
     }
@@ -1079,7 +1127,7 @@ async function drainEmbeddings(): Promise<void> {
         work.fail(error);
       } finally {
         embeddingPending.delete(key);
-        embeddingInflight.delete(key);
+        releaseEmbedding(key, work.done);
       }
     }
   } finally {

@@ -160,6 +160,8 @@ export interface CaseIndexBackend {
   revision(scopeId: string): number;
   /** A save advanced the case set. Scans that already started must not publish. */
   touch(scopeId: string): number;
+  /** A verified save may commit this case again. A stale task must not call this. */
+  unblock(scopeId: string, caseId: string): void;
   /** Everything a status surface needs about one scope, including failures. */
   scopeStatus(scopeId: string): Promise<CaseIndexScopeStatus>;
   /** Record a state transition for one entry, used by the build and its retry. */
@@ -213,37 +215,47 @@ export class FileCaseIndex implements CaseIndexBackend {
     return this.#life.touch(scopeId);
   }
 
+  unblock(scopeId: string, caseId: string): void {
+    this.#life.unblock(scopeId, caseId);
+  }
+
   async put(entries: readonly CaseIndexCandidate[], generation?: number): Promise<void> {
     const now = new Date().toISOString();
-    const stamps = new Map<string, number>();
+    const writes: Array<Promise<void>> = [];
     for (const entry of entries) {
       // A generation passed in was captured when the task started. Reopening here
       // would let that old task resurrect a scope that has since been deleted.
       // A direct put (no generation) is itself a new write, so it may reopen.
       const stamp = generation ?? this.#life.reopen(entry.scopeId);
-      stamps.set(entry.scopeId, stamp);
-      if (!this.#life.current(entry.scopeId, stamp)) continue;
+      if (!this.#life.current(entry.scopeId, stamp) || this.#life.isBlocked(entry.scopeId, entry.caseId)) continue;
       // Before any await: a scan queued behind this save must already see that
       // the case set changed, and must not replace the file with its old snapshot.
       this.#life.touch(entry.scopeId);
-      const scope = await this.#ready(entry.scopeId);
-      if (!this.#life.current(entry.scopeId, stamp)) continue;
-      // A save lands as work to do, not as a finished entry: the caller returns
-      // as soon as the case is durable, and the build below does the rest. Until
-      // it finishes this case is answered by the keyword path alone.
-      scope.set(entry.caseId, { scopeId: entry.scopeId, caseId: entry.caseId,
-        evidenceSignature: entry.evidenceSignature, state: "pending", text: entry.text, updatedAt: now });
+      writes.push(this.#enqueue(entry.scopeId, async () => {
+        // The deletion and this commit share the queue. A case removed while the
+        // save was reading is blocked, and this write must not put that one id back.
+        // Another case saved in the same scope is not blocked, so it still lands.
+        if (!this.#life.current(entry.scopeId, stamp) || this.#life.isBlocked(entry.scopeId, entry.caseId)) return;
+        const scope = await this.#ready(entry.scopeId);
+        if (!this.#life.current(entry.scopeId, stamp) || this.#life.isBlocked(entry.scopeId, entry.caseId)) return;
+        // A save lands as work to do, not as a finished entry: the caller returns
+        // as soon as the case is durable, and the build below does the rest. Until
+        // it finishes this case is answered by the keyword path alone.
+        scope.set(entry.caseId, { scopeId: entry.scopeId, caseId: entry.caseId,
+          evidenceSignature: entry.evidenceSignature, state: "pending", text: entry.text, updatedAt: now });
+        await this.#write(entry.scopeId);
+      }));
     }
-    await this.#flush(stamps);
+    await Promise.all(writes);
   }
 
   async mark(scopeId: string, caseId: string, state: CaseIndexState, error?: string): Promise<void> {
     const generation = this.#life.generation(scopeId);
-    if (!this.#life.current(scopeId, generation)) return;
+    if (!this.#life.current(scopeId, generation) || this.#life.isBlocked(scopeId, caseId)) return;
     const scope = await this.#ready(scopeId);
-    if (!this.#life.current(scopeId, generation)) return;
+    if (!this.#life.current(scopeId, generation) || this.#life.isBlocked(scopeId, caseId)) return;
     const entry = scope.get(caseId);
-    if (!entry) return;
+    if (!entry || this.#life.isBlocked(scopeId, caseId)) return;
     scope.set(caseId, { ...entry, state, updatedAt: new Date().toISOString(),
       ...(state === "failed" && error ? { error } : { error: undefined }) });
     await this.#flush(new Map([[scopeId, generation]]));
@@ -474,6 +486,7 @@ export class DisabledCaseIndex implements CaseIndexBackend {
   reopen(): number { return 1; }
   revision(): number { return 0; }
   touch(): number { return 1; }
+  unblock(): void {}
   async search(): Promise<CaseIndexHit[]> { return []; }
   async state(): Promise<CaseIndexState | undefined> { return undefined; }
   async states(): Promise<Array<{ caseId: string; state: CaseIndexState }>> { return []; }
@@ -545,6 +558,11 @@ export class CaseIndexService {
   /** A save advanced the case set. An in-flight rebuild must not call this. */
   touch(scopeId: string): number {
     return this.backend.touch(scopeId);
+  }
+
+  /** A verified re-save may index this case again. */
+  unblock(scopeId: string, caseId: string): void {
+    this.backend.unblock(scopeId, caseId);
   }
 
   async index(entries: readonly CaseIndexCandidate[], generation?: number): Promise<void> {

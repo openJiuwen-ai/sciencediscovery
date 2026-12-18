@@ -153,6 +153,10 @@ export class SemanticCaseIndex {
     return this.#life.accept(scopeId, generation, caseId);
   }
 
+  unblock(scopeId: string, caseId: string): void {
+    this.#life.unblock(scopeId, caseId);
+  }
+
   replaceAccepted(scopeId: string, generation: number, caseIds: readonly string[]): boolean {
     return this.#life.replace(scopeId, generation, caseIds);
   }
@@ -176,13 +180,26 @@ export class SemanticCaseIndex {
     // would let that result recreate a scope the deletion already removed.
     const stamp = generation ?? this.#life.reopen(scopeId);
     if (!this.#life.current(scopeId, stamp) || !entries.length) return;
-    const scope = await this.#ready(scopeId);
-    if (!this.#life.current(scopeId, stamp)) return;
     const now = new Date().toISOString();
-    for (const entry of entries) {
-      scope.set(entry.caseId, { caseId: entry.caseId, text: entry.text, vector: entry.vector, updatedAt: now });
+    try {
+      await this.#enqueue(scopeId, async () => {
+        if (!this.#life.current(scopeId, stamp)) return;
+        const scope = await this.#ready(scopeId);
+        if (!this.#life.current(scopeId, stamp)) return;
+        let wrote = false;
+        for (const entry of entries) {
+          // A deletion of this case, or of evidence it cites, blocks the id. The
+          // model may already have answered; that result still must not land.
+          if (this.#life.isBlocked(scopeId, entry.caseId)) continue;
+          scope.set(entry.caseId, { caseId: entry.caseId, text: entry.text, vector: entry.vector, updatedAt: now });
+          wrote = true;
+        }
+        if (wrote) await this.#persist(scopeId);
+      });
+    } catch (error) {
+      apiLog.warn("case_vectors_write_failed", { error: (error as Error).message });
+      throw error;
     }
-    await this.#flush(scopeId, stamp);
   }
 
   async remove(scopeId: string, caseIds?: readonly string[], revision?: number): Promise<boolean> {
@@ -287,19 +304,6 @@ export class SemanticCaseIndex {
     await writeFile(temporary, JSON.stringify(payload));
     await rename(temporary, target);
   }
-
-  #flush(scopeId: string, generation: number): Promise<void> {
-    // A check before the write is not enough: a deletion can land between it and the
-    // `rename`. Committing and removing through the same per-scope queue means one
-    // finishes before the other starts, and the removal advances the generation first.
-    return this.#enqueue(scopeId, async () => {
-      if (!this.#life.current(scopeId, generation)) return;
-      await this.#persist(scopeId);
-    }).catch((error: unknown) => {
-      apiLog.warn("case_vectors_write_failed", { error: (error as Error).message });
-      throw error;
-    });
-  }
 }
 
 /**
@@ -344,6 +348,11 @@ export class SemanticRecall implements CaseRecallAugmenter {
 
   accept(scopeId: string, generation: number, caseId: string): boolean {
     return this.#index.accept(scopeId, generation, caseId);
+  }
+
+  /** A verified re-save may embed this case again. A stale task must not call this. */
+  unblock(scopeId: string, caseId: string): void {
+    this.#index.unblock(scopeId, caseId);
   }
 
   replaceAccepted(scopeId: string, generation: number, caseIds: readonly string[]): boolean {
