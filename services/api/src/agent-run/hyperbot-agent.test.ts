@@ -17,6 +17,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { ServerResponse } from "node:http";
+import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1088,6 +1089,13 @@ test("Hyperbot sends one copy of a new subagent brief and keeps distinct continu
     assert.equal(budget.maxModelCalls, DEFAULT_SUBAGENT_MAX_TURNS);
     assert.deepEqual(toolResultLimits, { inlineLimit: 24_576, hostInlineLimit: 57_344, pageSize: 12_000 });
   }
+  const protocolPath = createRequire(import.meta.url).resolve("@hyperbot/contracts/worker-protocol-v1.json");
+  const protocol = JSON.parse(await readFile(protocolPath, "utf8")) as {
+    $defs: { ToolReply: { properties: { content: { maxLength: number } } } };
+  };
+  const toolReplyMaxLength = protocol.$defs.ToolReply.properties.content.maxLength;
+  assert.ok(toolReplyMaxLength >= submissions[0]!.toolResultLimits!.hostInlineLimit!,
+    `Worker ToolReply.content maxLength (${toolReplyMaxLength}) must cover hostInlineLimit`);
   assert.match(submissions[1]!.input, /^Report only the newly arrived result\./);
 });
 

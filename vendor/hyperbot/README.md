@@ -2,10 +2,12 @@
 
 The API uses two local npm archives for the host client and wire contracts.
 They were built from
-[Hyperbot `v0.0.3` (`a7ac205`)](https://github.com/ThinkFlowLab/hyperbot/tree/a7ac205c4428e0feab1f543234021c772699daed),
+[Hyperbot `5156815`](https://github.com/ThinkFlowLab/hyperbot/tree/51568153fa59947bd84d3e64f0fba17bf6853866),
 the same revision used for the bundled server. Their npm manifests declare
 `0.0.3`, which includes [Hyperbot PR #337](https://github.com/ThinkFlowLab/hyperbot/pull/337)
-(`toolResultLimits.hostInlineLimit` for host-bounded tool outputs) alongside
+(`toolResultLimits.hostInlineLimit` for host-bounded tool outputs) and
+[Hyperbot PR #363](https://github.com/ThinkFlowLab/hyperbot/pull/363)
+(`ToolReply.content` `maxLength: 128000` in the Worker wire protocol) alongside
 the earlier host execution, concurrent wait, and bounded native Skill read
 changes.
 The SD extension checks the optional `@hyperbot/skills.skillReadCapabilities`

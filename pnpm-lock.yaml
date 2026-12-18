@@ -1078,7 +1078,7 @@ packages:
       hono: ^4
 
   '@hyperbot/contracts@file:vendor/hyperbot/hyperbot-contracts-0.0.3.tgz':
-    resolution: {integrity: sha512-d74OU8W97FMFu6Q8GFiHaA83KBRDAExCAoa8X1bPAf1iwrNn9K3qRteeLgLBnqPouUthxYx5nlj54NCt4YbIDg==, tarball: file:vendor/hyperbot/hyperbot-contracts-0.0.3.tgz}
+    resolution: {integrity: sha512-NOcXMH8pxn3013I0oTG8WXmgNUk1+3vuJtV6pgxM0hqkX+ySk8E4mPqIocni7YW8XSZBvMbj1y1aIVASCtR3KQ==, tarball: file:vendor/hyperbot/hyperbot-contracts-0.0.3.tgz}
     version: 0.0.3
 
   '@hyperbot/sdk@file:vendor/hyperbot/hyperbot-sdk-0.0.3.tgz':
