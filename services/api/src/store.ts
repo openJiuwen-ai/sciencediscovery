@@ -5808,13 +5808,18 @@ export class SessionStore {
    */
   async #publishCaseCleanup(artifact: ScientificArtifact): Promise<void> {
     const changes = this.#caseSetChanges(artifact).flatMap((change) => {
-      const caseIds = change.caseIds.filter((caseId) => !this.#liveCaseSource(artifact.projectId, change.scopeId, caseId));
-      if (!caseIds.length) return [];
-      const sources = Object.fromEntries(caseIds.flatMap((caseId) => {
-        const source = change.sources?.[caseId];
-        return source ? [[caseId, source]] : [];
-      }));
-      return [{ scopeId: change.scopeId, caseIds, sources }];
+      const adopt: Record<string, string> = {};
+      const sources: Record<string, string> = {};
+      for (const caseId of change.caseIds) {
+        const expected = change.sources?.[caseId];
+        const live = this.#liveCaseSource(artifact.projectId, change.scopeId, caseId);
+        // A replacement is in the catalog. The index may still name the deleted
+        // publication; retarget it instead of leaving a row nobody will clean.
+        if (live && live !== expected) adopt[caseId] = live;
+        if (expected) sources[caseId] = expected;
+      }
+      if (!change.caseIds.length) return [];
+      return [{ scopeId: change.scopeId, caseIds: change.caseIds, sources, adopt }];
     });
     if (!changes.length) return;
     await notifyCaseSetChanged(this.dataDir, changes);
@@ -5827,6 +5832,7 @@ export class SessionStore {
    * Another artifact with the same content hash is.
    */
   #liveCaseSource(projectId: string, scopeId: string, caseId: string): string | undefined {
+    let live: { id: string; updatedAt: string } | undefined;
     for (const artifact of this.catalog.artifacts) {
       if (artifact.projectId !== projectId || artifact.deletedAt) continue;
       if (artifact.originMeta?.kind !== "sd-research-case-v1") continue;
@@ -5849,9 +5855,10 @@ export class SessionStore {
           candidate.id === version.artifactId && candidate.projectId === projectId);
         return Boolean(owner && !owner.deletedAt);
       });
-      if (evidenceLive) return artifact.id;
+      if (!evidenceLive) continue;
+      if (!live || artifact.updatedAt > live.updatedAt) live = { id: artifact.id, updatedAt: artifact.updatedAt };
     }
-    return undefined;
+    return live?.id;
   }
 
   /**

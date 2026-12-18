@@ -198,7 +198,8 @@ export class FileCaseIndex implements CaseIndexBackend {
 
   constructor(root: string) {
     this.#root = resolve(root, "case-index");
-    registerCaseClock(this, root, this.#life, (scopeId, caseIds, sources) => this.remove(scopeId, caseIds, sources));
+    registerCaseClock(this, root, this.#life, (scopeId, caseIds, sources, adopt) =>
+      this.remove(scopeId, caseIds, sources, adopt));
   }
 
   generation(scopeId: string): number {
@@ -286,7 +287,8 @@ export class FileCaseIndex implements CaseIndexBackend {
     return { scopeId, counts, entries };
   }
 
-  async remove(scopeId: string, caseIds?: readonly string[], sources?: Readonly<Record<string, string>>): Promise<void> {
+  async remove(scopeId: string, caseIds?: readonly string[], sources?: Readonly<Record<string, string>>,
+    adopt?: Readonly<Record<string, string>>): Promise<void> {
     if (!caseIds) {
       // Retired first, so a commit already queued behind this one refuses to write.
       this.#life.retire(scopeId);
@@ -301,18 +303,33 @@ export class FileCaseIndex implements CaseIndexBackend {
     this.#life.touch(scopeId);
     await this.#enqueue(scopeId, async () => {
       // Same queue as a save. A newer publication may have replaced the entry
-      // after this delete was requested; only the matching source is removed.
+      // after this delete was requested. Adopt retargets a leftover row to the
+      // live publication; a row no publication still owns is removed even when
+      // its stored source is an older save than the artifact being deleted.
       if (!this.#life.current(scopeId, generation)) return;
       const scope = await this.#ready(scopeId);
       if (!this.#life.current(scopeId, generation)) return;
+      let changed = false;
       for (const caseId of caseIds) {
-        const expected = sources?.[caseId];
-        const stored = scope.get(caseId)?.sourceId;
-        if (expected && stored && stored !== expected) continue;
-        if (expected && !this.#life.owns(scopeId, caseId, expected)) continue;
-        scope.delete(caseId);
+        const entry = scope.get(caseId);
+        const action = this.#life.disposition(scopeId, caseId, sources?.[caseId], entry?.sourceId, adopt?.[caseId]);
+        if (action === "keep") continue;
+        if (action === "adopt") {
+          const sourceId = adopt?.[caseId];
+          if (!sourceId) continue;
+          this.#life.claim(scopeId, caseId, sourceId);
+          if (entry && entry.sourceId !== sourceId) {
+            scope.set(caseId, { ...entry, sourceId });
+            changed = true;
+          }
+          continue;
+        }
+        if (entry) {
+          scope.delete(caseId);
+          changed = true;
+        }
       }
-      await this.#write(scopeId);
+      if (changed) await this.#write(scopeId);
     });
   }
 
@@ -444,7 +461,11 @@ export class FileCaseIndex implements CaseIndexBackend {
         // A write that arrived while the file was loading wins over the file.
         if (typeof entry?.caseId === "string" && entry.scopeId === scopeId && !into.has(entry.caseId)) {
           into.set(entry.caseId, entry);
-          if (typeof entry.sourceId === "string") this.#life.claim(scopeId, entry.caseId, entry.sourceId);
+          // A save may already have claimed this id before the file was read.
+          // The file is the older publication and must not take the claim back.
+          if (typeof entry.sourceId === "string" && !this.#life.source(scopeId, entry.caseId)) {
+            this.#life.claim(scopeId, entry.caseId, entry.sourceId);
+          }
         }
       }
     } catch (error) {

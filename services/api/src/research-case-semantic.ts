@@ -124,8 +124,8 @@ export class SemanticCaseIndex {
   constructor(dataDir: string, model: string) {
     this.#root = resolve(dataDir, "case-vectors");
     this.#model = model;
-    registerCaseClock(this, dataDir, this.#life, async (scopeId, caseIds, sources) => {
-      await this.remove(scopeId, caseIds, undefined, sources);
+    registerCaseClock(this, dataDir, this.#life, async (scopeId, caseIds, sources, adopt) => {
+      await this.remove(scopeId, caseIds, undefined, sources, adopt);
     });
   }
 
@@ -213,7 +213,7 @@ export class SemanticCaseIndex {
   }
 
   async remove(scopeId: string, caseIds?: readonly string[], revision?: number,
-    sources?: Readonly<Record<string, string>>): Promise<boolean> {
+    sources?: Readonly<Record<string, string>>, adopt?: Readonly<Record<string, string>>): Promise<boolean> {
     if (!caseIds) {
       // Retired first, so a commit already queued behind this one refuses to write.
       this.#life.retire(scopeId);
@@ -230,25 +230,41 @@ export class SemanticCaseIndex {
     return this.#enqueue(scopeId, async () => {
       // The ids and the delete share this queue item with a vector commit. A case
       // saved after the scan captured `revision` must keep the vector it just wrote.
+      // A leftover vector whose source is an older save is removed when no live
+      // publication remains, and retargeted when a replacement is already in the catalog.
       if (!this.#life.current(scopeId, generation)) return false;
       if (revision !== undefined && this.#life.revision(scopeId) !== revision) return false;
       const scope = this.#scopes.get(scopeId);
       if (!scope) return false;
+      let changed = false;
       for (const caseId of caseIds) {
-        const expected = sources?.[caseId];
-        const stored = scope.get(caseId)?.sourceId;
-        if (expected && stored && stored !== expected) continue;
-        if (expected && !this.#life.owns(scopeId, caseId, expected)) continue;
-        scope.delete(caseId);
+        const entry = scope.get(caseId);
+        const action = this.#life.disposition(scopeId, caseId, sources?.[caseId], entry?.sourceId, adopt?.[caseId]);
+        if (action === "keep") continue;
+        if (action === "adopt") {
+          const sourceId = adopt?.[caseId];
+          if (!sourceId) continue;
+          this.#life.claim(scopeId, caseId, sourceId);
+          if (entry && entry.sourceId !== sourceId) {
+            scope.set(caseId, { ...entry, sourceId });
+            changed = true;
+          }
+          continue;
+        }
+        if (entry) {
+          scope.delete(caseId);
+          changed = true;
+        }
       }
-      await this.#persist(scopeId);
+      if (changed) await this.#persist(scopeId);
       return true;
     });
   }
 
   /** Cases still stored for a scope, so a caller can re-embed what is missing. */
-  async known(scopeId: string): Promise<Array<{ caseId: string; text: string }>> {
-    return [...(await this.#ready(scopeId)).values()].map(({ caseId, text }) => ({ caseId, text }));
+  async known(scopeId: string): Promise<Array<{ caseId: string; text: string; sourceId?: string }>> {
+    return [...(await this.#ready(scopeId)).values()].map(({ caseId, text, sourceId }) => ({ caseId, text,
+      ...(sourceId ? { sourceId } : {}) }));
   }
 
   /** Rank a query vector against a scope's stored vectors. */
@@ -292,7 +308,11 @@ export class SemanticCaseIndex {
       for (const entry of parsed.vectors) {
         if (typeof entry?.caseId === "string" && Array.isArray(entry.vector) && !into.has(entry.caseId)) {
           into.set(entry.caseId, entry);
-          if (typeof entry.sourceId === "string") this.#life.claim(scopeId, entry.caseId, entry.sourceId);
+          // A save may already have claimed this id before the file was read.
+          // The file is the older publication and must not take the claim back.
+          if (typeof entry.sourceId === "string" && !this.#life.source(scopeId, entry.caseId)) {
+            this.#life.claim(scopeId, entry.caseId, entry.sourceId);
+          }
         }
       }
     } catch (error) {
@@ -443,12 +463,12 @@ export class SemanticRecall implements CaseRecallAugmenter {
   }
 
   async forget(scopeId: string, caseIds?: readonly string[], revision?: number,
-    sources?: Readonly<Record<string, string>>): Promise<boolean> {
-    return await this.#index.remove(scopeId, caseIds, revision, sources);
+    sources?: Readonly<Record<string, string>>, adopt?: Readonly<Record<string, string>>): Promise<boolean> {
+    return await this.#index.remove(scopeId, caseIds, revision, sources, adopt);
   }
 
   /** Cases this scope already has vectors for, so a rebuild can skip them. */
-  async known(scopeId: string): Promise<Array<{ caseId: string; text: string }>> {
+  async known(scopeId: string): Promise<Array<{ caseId: string; text: string; sourceId?: string }>> {
     return await this.#index.known(scopeId);
   }
 

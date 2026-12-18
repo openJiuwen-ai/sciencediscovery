@@ -677,7 +677,12 @@ async function publishRebuiltScope(scopeId: string, snapshot: ScopeSnapshot, ind
   const known = await semantic.known(scopeId);
   if (!semantic.current(scopeId, vectorGeneration)) return "retired";
   if (semantic.revision(scopeId) !== vectorRevision) return "stale";
-  const stale = known.map((entry) => entry.caseId).filter((caseId) => !valid.has(caseId));
+  const wanted = new Map(entries.map((entry) => [entry.caseId, entry.sourceId]));
+  const reusable = new Set(known.flatMap((entry) => {
+    const sourceId = wanted.get(entry.caseId);
+    return sourceId && (!entry.sourceId || entry.sourceId === sourceId) ? [entry.caseId] : [];
+  }));
+  const stale = known.map((entry) => entry.caseId).filter((caseId) => !reusable.has(caseId));
   if (stale.length) {
     const removed = await semantic.forget(scopeId, stale, vectorRevision);
     if (!semantic.current(scopeId, vectorGeneration)) return "retired";
@@ -688,9 +693,8 @@ async function publishRebuiltScope(scopeId: string, snapshot: ScopeSnapshot, ind
   }
   // Only what is missing is queued, so a rebuild does not re-embed a scope that
   // is already up to date.
-  const embedded = new Set(known.map((entry) => entry.caseId));
   for (const entry of entries) {
-    if (embedded.has(entry.caseId)) continue;
+    if (reusable.has(entry.caseId)) continue;
     if (!semantic.current(scopeId, vectorGeneration) || semantic.revision(scopeId) !== vectorRevision) break;
     semantic.claim(scopeId, entry.caseId, entry.sourceId);
     semantic.accept(scopeId, vectorGeneration, entry.caseId);
@@ -745,7 +749,12 @@ export async function reconcileResearchCaseScope(store: SessionStore, cas: CasSt
     const known = await semantic.known(scopeId);
     if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: 0 };
     if (semantic.revision(scopeId) !== revision) continue;
-    const stale = known.map((entry) => entry.caseId).filter((caseId) => !valid.has(caseId));
+    const wanted = new Map(entries.map((entry) => [entry.caseId, entry.sourceId]));
+    const reusable = new Set(known.flatMap((entry) => {
+      const sourceId = wanted.get(entry.caseId);
+      return sourceId && (!entry.sourceId || entry.sourceId === sourceId) ? [entry.caseId] : [];
+    }));
+    const stale = known.map((entry) => entry.caseId).filter((caseId) => !reusable.has(caseId));
     if (stale.length) {
       const removed = await semantic.forget(scopeId, stale, revision);
       if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: 0 };
@@ -753,10 +762,9 @@ export async function reconcileResearchCaseScope(store: SessionStore, cas: CasSt
     }
     if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: stale.length };
     if (semantic.revision(scopeId) !== revision) continue;
-    const embedded = new Set(known.map((entry) => entry.caseId));
     let queued = 0;
     for (const entry of entries) {
-      if (embedded.has(entry.caseId)) continue;
+      if (reusable.has(entry.caseId)) continue;
       if (!semantic.current(scopeId, generation) || semantic.revision(scopeId) !== revision) break;
       semantic.claim(scopeId, entry.caseId, entry.sourceId);
       semantic.accept(scopeId, generation, entry.caseId);
@@ -1021,6 +1029,7 @@ onCaseSetChanged((changes) => {
     // A settled reconcile for the old case set must not suppress the next pass.
     reconcileState.delete(change.scopeId);
     for (const caseId of change.caseIds) {
+      if (change.adopt?.[caseId]) continue;
       const key = embeddingKey(change.scopeId, caseId);
       const expected = change.sources?.[caseId];
       const current = change.scopeId && embeddingSource.get(key);

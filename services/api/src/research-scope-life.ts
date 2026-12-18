@@ -111,6 +111,27 @@ export class ScopeLife {
     return current === undefined || current === sourceId;
   }
 
+  /**
+   * What a queued deletion may do with the row it finds.
+   *
+   * `adopt` retargets a leftover row to the publication that replaced it.
+   * `keep` means a newer publication has already written its own row.
+   * `drop` removes a row that no publication still owns, even when the stored
+   * source is an older save than the artifact being deleted.
+   */
+  disposition(scopeId: string, caseId: string, expected: string | undefined, stored: string | undefined,
+    adopt: string | undefined): "keep" | "drop" | "adopt" {
+    const claimed = this.source(scopeId, caseId);
+    if (adopt) {
+      // A publication newer than both the deleted save and the one we were told
+      // to adopt has already claimed the id. Retargeting would steal that claim.
+      if (claimed && claimed !== adopt && claimed !== expected) return "keep";
+      return "adopt";
+    }
+    if (claimed && expected && claimed !== expected && stored === claimed) return "keep";
+    return "drop";
+  }
+
   /** True when `generation` is the live one and the scope has not been retired. */
   current(scopeId: string, generation: number): boolean {
     return !this.#retired.has(scopeId) && this.generation(scopeId) === generation;
@@ -207,12 +228,15 @@ export type CaseSetChange = {
   caseIds: readonly string[];
   /** Artifact id of the publication this deletion is allowed to remove, by case id. */
   sources?: Readonly<Record<string, string>>;
+  /** A still-valid publication of the same case id. Its index must be kept or retargeted. */
+  adopt?: Readonly<Record<string, string>>;
 };
 
 export type CaseClock = {
   directory: string;
   life: ScopeLife;
-  forget(scopeId: string, caseIds: readonly string[], sources?: Readonly<Record<string, string>>): Promise<void>;
+  forget(scopeId: string, caseIds: readonly string[], sources?: Readonly<Record<string, string>>,
+    adopt?: Readonly<Record<string, string>>): Promise<void>;
 };
 
 const caseClocks = new Set<WeakRef<CaseClock>>();
@@ -260,15 +284,25 @@ export async function notifyCaseSetChanged(directory: string, changes: readonly 
       clock.life.touch(change.scopeId);
       const stale: string[] = [];
       for (const caseId of change.caseIds) {
+        if (change.adopt?.[caseId]) {
+          // The replacement is already in the catalog. Retarget inside the queue;
+          // blocking the id here would refuse the write that publication still owes.
+          stale.push(caseId);
+          continue;
+        }
         const expected = change.sources?.[caseId];
-        // A newer publication of the same content hash already owns this id.
-        // The old delete must not block it, cancel its work, or remove its index.
-        if (expected && !clock.life.owns(change.scopeId, caseId, expected)) continue;
+        const claimed = clock.life.source(change.scopeId, caseId);
+        // A publication other than the one being deleted has claimed the id
+        // and may already have written. Do not block that claim.
+        if (claimed && expected && claimed !== expected) {
+          stale.push(caseId);
+          continue;
+        }
         if (expected) clock.life.release(change.scopeId, caseId, expected);
         clock.life.unaccept(change.scopeId, caseId);
         stale.push(caseId);
       }
-      if (stale.length) tasks.push(clock.forget(change.scopeId, stale, change.sources));
+      if (stale.length) tasks.push(clock.forget(change.scopeId, stale, change.sources, change.adopt));
     }
   }
   for (const listener of caseSetListeners) listener(changes);
