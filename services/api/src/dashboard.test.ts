@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -36,18 +36,30 @@ import {
 import { ProvenanceRecorder } from "@sciencediscovery/provenance";
 import { SessionStore } from "./store.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
+import { closeApiServer } from "./http/index.js";
 import { createApiServer, type ServerConfig } from "./server.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 
 interface Fixture {
   dataDir: string;
   recorder: ProvenanceRecorder;
   store: SessionStore;
   session: { id: string; projectId: string };
+  /** What must finish before the data directory is removed, in the order it was added. */
+  beforeRemove: Array<() => Promise<void>>;
 }
 
 async function createFixture(context: TestContext): Promise<Fixture> {
   const dataDir = await mkdtemp(resolve(tmpdir(), "sciencediscovery-dashboard-"));
-  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const beforeRemove: Array<() => Promise<void>> = [];
+  // One hook, in this order. A server that owns the directory is closed first: its startup work
+  // keeps writing into `logs/` for a while after it starts listening, and a write landing while
+  // the directory is being removed is the `ENOTEMPTY` that turned a passing case red (#2365).
+  // The removal itself is best-effort: a leftover directory is reported, never a failed case.
+  context.after(async () => {
+    for (const step of beforeRemove) await step();
+    await cleanupTempDir(dataDir, { label: "dashboard dataDir" });
+  });
   const store = new SessionStore(dataDir);
   store.setAvailableSkillIds([]);
   await store.load();
@@ -60,7 +72,7 @@ async function createFixture(context: TestContext): Promise<Fixture> {
   const project = await store.createProject("Dashboard project");
   const session = await store.createSession(project.id, "Dashboard session", { modelId: model.id });
   const recorder = new ProvenanceRecorder(dataDir, store);
-  return { dataDir, recorder, store, session };
+  return { beforeRemove, dataDir, recorder, store, session };
 }
 
 interface SeedInput {
@@ -1051,7 +1063,9 @@ async function startHttpFixture<T>(
   };
   const server = createApiServer(config, { mcpTransport: offlineMcpTransport });
   await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-  context.after(() => new Promise<void>((resolveClose) => server.close(() => resolveClose())));
+  // `closeApiServer()` also stops the server's startup work. A plain `close()` leaves it running,
+  // and it writes into the data directory after the case has ended.
+  fixture.beforeRemove.push(() => closeApiServer(server));
   return {
     authorization: "Bearer test-token",
     fixture,
