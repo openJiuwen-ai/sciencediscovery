@@ -1543,6 +1543,15 @@ export function Composer({
     setSketchStrokes([]);
   }, [sessionId]);
   const area = useRef<HTMLTextAreaElement>(null);
+  // Inserting a reading hands the keyboard to the draft. The pad's focus trap
+  // gives the focus back to whatever opened it as the pad unmounts, so the
+  // draft takes it in the effect of that commit, which runs after the trap's.
+  const focusDraftAfterPad = useRef(false);
+  useEffect(() => {
+    if (sketch || !focusDraftAfterPad.current) return;
+    focusDraftAfterPad.current = false;
+    area.current?.focus();
+  }, [sketch]);
   // A restored sentence should read as "where I left off": the caret goes to
   // its end, without pulling focus back from the project picker the reader used
   // to come here.
@@ -2232,8 +2241,8 @@ export function Composer({
         onClose={() => setSketch(undefined)}
         onInsert={(inserted, drawing) => {
           setText((draft) => appendToDraft(draft, inserted));
+          focusDraftAfterPad.current = true;
           setSketch(undefined);
-          area.current?.focus();
           if (sketch.image) return;
           // The drawing is dropped once its image is attached. An upload that is
           // refused or fails leaves it on the pad, to be inserted again.
