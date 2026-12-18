@@ -157,7 +157,7 @@ export class ResearchExportPreviews {
    */
   private readonly queues = new Map<string, Promise<unknown>>();
   private closed = false;
-  private ticking = false;
+  private tickWork?: Promise<void>;
   constructor(private readonly revision: (projectId: string, sessionId?: string) => Promise<string>,
     /**
    * @param scope Opaque per-request state, created by `defaults()` for its five
@@ -197,7 +197,9 @@ export class ResearchExportPreviews {
   private async warm(projectId: string, sessionId: string): Promise<void> {
     // Chat owns the runtime while evidence is changing. Keep watching and warm
     // the terminal revision later, without repeatedly exporting an active run.
-    if (this.closed || !await this.canWarm(projectId, sessionId)) return;
+    if (this.closed) return;
+    if (!await this.canWarm(projectId, sessionId)) return;
+    if (this.closed) return;
     // Preheat only the profile the dialog shows first. The other four are
     // complete-trajectory / complete-memory-graph materialisations of every
     // run stream and object; building them here queued five full exports per
@@ -212,14 +214,21 @@ export class ResearchExportPreviews {
     if (this.closed) throw serviceClosed();
     if (!deferWhileRunning || !options.sessionId) return undefined;
     const current = await request.initial(options.projectId, options.sessionId);
+    // The revision walk itself may have opened stores and written under
+    // `versioning/`; close() may have started while that read was pending.
+    // Do not run the busy check or admit a preview after close.
+    if (this.closed) throw serviceClosed();
     let allowed: boolean;
     if (memo?.revision === current && memo.allowed !== undefined) allowed = memo.allowed;
     else if (memo && memo.revision === undefined && memo.allowed !== undefined) allowed = memo.allowed;
-    else if (memo?.pendingRevision === current && memo.pending) allowed = await memo.pending;
-    else {
+    else if (memo?.pendingRevision === current && memo.pending) {
+      allowed = await memo.pending;
+      if (this.closed) throw serviceClosed();
+    } else {
       const pending = this.canWarm(options.projectId, options.sessionId);
       if (memo) { memo.pendingRevision = current; memo.pending = pending; }
       allowed = await pending;
+      if (this.closed) throw serviceClosed();
       if (memo?.pending === pending) { memo.revision = current; memo.allowed = allowed; memo.pending = undefined; }
     }
     if (!allowed) throw new ApiStatusError(409, "Export preview is pending", "EXPORT_PREVIEW_PENDING");
@@ -278,9 +287,11 @@ export class ResearchExportPreviews {
         // and a delayed profile must ask the store again before it starts work.
         await this.assertCanCalculate(options, deferWhileRunning, undefined, request);
         signal.throwIfAborted();
+        if (this.closed) throw serviceClosed();
         // A sibling profile may already have adopted a newer snapshot while this
         // one was queued; reuse it rather than calculating obsolete evidence.
         const current = await request.initial(options.projectId, options.sessionId);
+        if (this.closed) throw serviceClosed();
         // An older queued request may already have calculated this revision.
         // Only consume completed work here: awaiting later queue entries deadlocks.
         const currentKey = this.key(options, current);
@@ -375,17 +386,20 @@ export class ResearchExportPreviews {
     throw new ApiStatusError(409, "Export preview is pending", "EXPORT_PREVIEW_PENDING");
   }
 
+  private async runTick(): Promise<void> {
+    const cutoff = this.now() - WATCH_IDLE_MS;
+    for (const [key, watcher] of this.watching) if (watcher.lastSeenAt < cutoff) this.watching.delete(key);
+    for (const { projectId, sessionId } of [...this.watching.values()].reverse()) {
+      if (this.closed) break;
+      try { await this.warm(projectId, sessionId); } catch { /* Retry on the next tick; never block chat. */ }
+    }
+  }
+
   async tick(): Promise<void> {
-    if (this.closed || this.ticking) return;
-    this.ticking = true;
-    try {
-      const cutoff = this.now() - WATCH_IDLE_MS;
-      for (const [key, watcher] of this.watching) if (watcher.lastSeenAt < cutoff) this.watching.delete(key);
-      for (const { projectId, sessionId } of [...this.watching.values()].reverse()) {
-        if (this.closed) break;
-        try { await this.warm(projectId, sessionId); } catch { /* Retry on the next tick; never block chat. */ }
-      }
-    } finally { this.ticking = false; }
+    if (this.closed || this.tickWork) return;
+    const work = this.runTick().finally(() => { if (this.tickWork === work) this.tickWork = undefined; });
+    this.tickWork = work;
+    await work;
   }
 
   cancel(projectId: string, sessionId?: string): void {
@@ -410,7 +424,11 @@ export class ResearchExportPreviews {
   async close(): Promise<void> {
     this.closed = true; this.watching.clear(); this.entries.clear();
     for (const controller of this.controllers.keys()) controller.abort(serviceClosed());
+    const tickWork = this.tickWork;
     // Finish admitted work before its store or workspace can be disposed.
     await Promise.allSettled([...this.queues.values()]);
+    // A watcher tick awaiting its revision walk has not queued work yet. Join
+    // it too, so close() also covers the versioning/ writes inside that walk.
+    if (tickWork) await Promise.allSettled([tickWork]);
   }
 }

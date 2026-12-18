@@ -1,9 +1,14 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 import assert from "node:assert/strict";
+import { access, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { PREVIEW_EVIDENCE_MUTATED, ResearchExportPreviews, type ExportPreviewOptions } from "./research-export-previews.js";
 import { ApiStatusError } from "./http/api-status-error.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 const statusError = (status: number, code: string) => (error: unknown) =>
   error instanceof ApiStatusError && error.statusCode === status && error.code === code;
@@ -365,6 +370,110 @@ test("queued requests calculate their own snapshots without recalculating an ado
   assert.deepEqual(await previews.get(options), right);
   assert.equal(calls, 2, "the newer result is cached");
   previews.close();
+});
+
+test("close waits for an in-flight watcher tick whose revision read is pending", async () => {
+  let started!: () => void;
+  const revisionStarted = new Promise<void>((resolve) => { started = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let calculations = 0;
+  const previews = new ResearchExportPreviews(async () => {
+    started();
+    await gate;
+    return "r1";
+  }, async (_options, revision) => {
+    calculations++;
+    return { revision, estimatedBytes: 1, estimateKind: "uncompressed", files: [], omissions: [] };
+  });
+  try {
+    previews.watch("p", "s", false);
+    const ticking = previews.tick();
+    await revisionStarted;
+    let closed = false;
+    const closing = previews.close().then(() => { closed = true; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(closed, false, "close() must wait for the in-flight tick's revision walk");
+    release();
+    await Promise.all([closing, ticking]);
+    assert.equal(closed, true);
+    assert.equal(calculations, 0, "a tick whose revision arrives after close must not start a preview");
+  } finally {
+    release();
+    await previews.close();
+  }
+});
+
+test("close during a pending revision read skips the busy check and admitted work", async () => {
+  let started!: () => void;
+  const revisionStarted = new Promise<void>((resolve) => { started = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let busyChecks = 0, calculations = 0;
+  const previews = new ResearchExportPreviews(async () => {
+    started();
+    await gate;
+    return "r1";
+  }, async (_options, revision) => {
+    calculations++;
+    return { revision, estimatedBytes: 1, estimateKind: "uncompressed", files: [], omissions: [] };
+  }, async () => { busyChecks++; return true; });
+  try {
+    const pending = previews.get({ projectId: "p", sessionId: "s", level: "necessary", includeFullTrajectory: false }, true);
+    const rejected = assert.rejects(pending, statusError(503, "EXPORT_PREVIEW_SERVICE_CLOSED"));
+    await revisionStarted;
+    const closing = previews.close();
+    release();
+    await Promise.all([closing, rejected]);
+    assert.equal(busyChecks, 0, "the post-read closed check must run before canWarm()");
+    assert.equal(calculations, 0, "no calculation starts after close");
+  } finally {
+    release();
+    await previews.close();
+  }
+});
+
+test("close drains versioning initialization from a watcher tick before cleanup", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "preview-close-versioning-"));
+  let started!: () => void;
+  const revisionStarted = new Promise<void>((resolve) => { started = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let calculations = 0;
+  const previews = new ResearchExportPreviews(async () => {
+    started();
+    await gate;
+    // The write previewRevision performs: RefStore.open() initializes versioning/
+    // through VersionStore.initialize() and refs.sqlite.
+    const refs = await RefStore.open(new VersionStore(root));
+    refs.close();
+    return "r1";
+  }, async (_options, revision) => {
+    calculations++;
+    return { revision, estimatedBytes: 1, estimateKind: "uncompressed", files: [], omissions: [] };
+  });
+  try {
+    previews.watch("p", "s", false);
+    const ticking = previews.tick();
+    await revisionStarted;
+    let closed = false;
+    const closing = previews.close().then(() => { closed = true; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(closed, false, "close() joins the versioning/ write before returning");
+    release();
+    await Promise.all([closing, ticking]);
+    assert.equal(calculations, 0, "no preview work runs after the revision read settles");
+    await access(resolve(root, "versioning"));
+    assert.equal(await cleanupTempDir(root, { label: "preview-close-versioning" }), true);
+    // A late writer would recreate versioning/ after cleanup; give queued work a
+    // turn to prove close() left nothing behind.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await assert.rejects(access(root), "the data directory stays removed");
+  } finally {
+    release();
+    await previews.close();
+    await cleanupTempDir(root);
+  }
 });
 
 test("shutdown waits for admitted preview work and rejects new work", async () => {
