@@ -744,6 +744,67 @@ test("SD-PERF-③④: only components wholly inside the launch window are judged
   }
 });
 
+// --- Issue #2646: the harness must settle sidecars before killing, while the
+// gate's missing-pair HANG contract stays unchanged. These fixtures pin both
+// halves of that boundary: a truncated round (spawn without *-healthy) is
+// still red, healthy markers inside the launch window are measured, and
+// healthy markers landing after the paint stay dropped as outside-window.
+test("sidecar healthy markers: in-window is measured, post-paint is dropped, missing healthy stays HANG", () => {
+  const sidecars = ["memory-graph-ready", "evolve-ready"];
+  const healthyMarkers = ["memory-graph-healthy", "evolve-healthy"];
+  const hangOnly = { hangOnly: true };
+
+  // 1. The healthy log (as the fixed harness produces before the kill): both
+  //    sidecar pairs are complete and inside the ③ launch window -> measured.
+  const healthyJudged = judgeSession(noUserDataSession(), undefined, hangOnly);
+  for (const component of sidecars) {
+    const row = healthyJudged.rows.find((r) => r.component === component);
+    assert.equal(row?.verdict, "ok", `${component}: complete in-window pair is measured ok`);
+    assert.ok(row?.durationMs !== null && row?.durationMs !== undefined,
+      `${component}: keeps its measured duration`);
+  }
+  assert.equal(healthyJudged.summary.hang, 0);
+  assert.equal(exitCode([healthyJudged]), 0);
+
+  // 2. Healthy markers emitted AFTER UI-PAINTED (the race the harness must
+  //    prevent): the parser flags them outsideWindow and the judge drops the
+  //    ok rows rather than misreporting them as in-window measurements.
+  const afterPaintLines = noUserDataLines().map((line) => {
+    if (line.includes("memory-graph-healthy")) return line.replace(/^[^ ]+/, "2026-12-14T09:54:21.700Z");
+    if (line.includes("evolve-healthy")) return line.replace(/^[^ ]+/, "2026-12-14T09:54:21.710Z");
+    return line;
+  });
+  const afterPaintSession = splitSessions(parsePerfTimeline(afterPaintLines.join("\n")))[0];
+  const parsedAfter = componentDurations(afterPaintSession);
+  for (const component of sidecars) {
+    const row = parsedAfter.find((r) => r.component === component);
+    assert.equal(row?.outsideWindow, true, `${component}: pair ending after paint is outsideWindow`);
+  }
+  const afterPaintJudged = judgeSession(afterPaintSession, undefined, hangOnly);
+  for (const component of sidecars) {
+    assert.equal(afterPaintJudged.rows.find((r) => r.component === component), undefined,
+      `${component}: outside-window ok row is dropped, not reported as an in-window measurement`);
+  }
+  assert.equal(afterPaintJudged.summary.hang, 0);
+  assert.equal(exitCode([afterPaintJudged]), 0);
+
+  // 3. The truncated round the old harness produced (spawn, no *-healthy):
+  //    the gate must still exit 1 with a real HANG on both rows. The fix is
+  //    the harness settle, never a verdict-layer exemption for missing `to`.
+  const truncatedLines = noUserDataLines().filter((line) =>
+    !healthyMarkers.some((marker) => line.includes(marker)));
+  const truncatedSession = splitSessions(parsePerfTimeline(truncatedLines.join("\n")))[0];
+  const truncatedJudged = judgeSession(truncatedSession, undefined, hangOnly);
+  for (const [component, marker] of [["memory-graph-ready", "memory-graph-healthy"], ["evolve-ready", "evolve-healthy"]]) {
+    const row = truncatedJudged.rows.find((r) => r.component === component);
+    assert.equal(row?.verdict, "hang", `${component}: missing ${marker} is a real HANG`);
+    assert.match(row?.missing ?? "", new RegExp(marker),
+      `${component}: the hang names the missing ${marker} marker`);
+  }
+  assert.equal(truncatedJudged.summary.hang, 2, "both truncated sidecars are red");
+  assert.equal(exitCode([truncatedJudged]), 1, "the gate exits 1 on the truncated round");
+});
+
 test("SD-PERF-③: an unlabelled UI-PAINTED is still reported, and says it was not attributed", () => {
   // 14 days of archived artifacts predate the screen= label, and the history
   // chain reads them. Refusing them would blank every historical ③/④, so the
