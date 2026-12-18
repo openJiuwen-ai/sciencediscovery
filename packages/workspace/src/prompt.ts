@@ -15,6 +15,7 @@
 import type {
   ConnectorId,
   CreateSkillPackageRequest,
+  DisabledMcpSource,
   DeclareClaimInput,
   DeclareClaimResult,
   DeclareEvidenceInput,
@@ -461,6 +462,10 @@ export interface WorkspaceAgentOptions {
   modelTokenRenewalWaitMs?: number;
   createSkill?: (input: CreateSkillPackageRequest, signal?: AbortSignal) => Promise<SkillReviewDraftSummary>;
   enabledConnectorIds: ConnectorId[];
+  /** Selected custom MCP sources whose server switch is off in Settings › MCP.
+   *  Gateway-mode executors use this to explain rejected calls; it is not
+   *  inferred from catalog status, which also marks other failures unavailable. */
+  disabledMcpSources?: readonly DisabledMcpSource[];
   extraTools?: WorkspaceToolOptions["extraTools"];
   environments?: Environment[];
   environmentManagement?: WorkspaceToolOptions["environmentManagement"];

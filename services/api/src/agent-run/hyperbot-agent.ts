@@ -26,6 +26,7 @@ import { formatRunContract, modelEndpointFor, type NativeAgentHandle, type Nativ
 import { measureModelInput } from "./capability-observations.js";
 import { ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { registerHyperbotModelGateway } from "./hyperbot-model-gateway.js";
+import { disabledMcpToolResultFeedback } from "./jiuwenswarm-model-gateway.js";
 import { trackHyperbotRun } from "./hyperbot-run-recovery.js";
 import { prepareHyperbotTools } from "./hyperbot-tools.js";
 import { waitForRecording } from "./recording-wait.js";
@@ -683,6 +684,9 @@ class HyperbotAgent implements NativeAgentHandle {
             toolPolicy: this.options.toolPolicy,
             recoverTruncatedTurns: true,
             takeResearchGuidance: this.options.takeResearchGuidance,
+            ...(this.options.disabledMcpSources?.length
+              ? { toolResultFeedback: disabledMcpToolResultFeedback(this.options.disabledMcpSources) }
+              : {}),
             exposeTools: (visible, systemPrompt, history) => {
               // Consume the current replies before choosing this request's tool
               // set, so a final page immediately reopens normal execution.

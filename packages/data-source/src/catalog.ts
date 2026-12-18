@@ -15,6 +15,7 @@
 import { createHash } from "node:crypto";
 
 import type {
+  DisabledMcpSource,
   McpCatalog,
   McpCatalogTool,
   McpSourceManifest,
@@ -125,6 +126,9 @@ export class McpSourceCatalog {
      *  (review F3). Returning an override replaces the listed status; throwing
      *  marks the source unavailable with the thrown message. */
     private readonly readinessProbe?: (sourceId: string) => Promise<SourceReadinessOverride | undefined> | SourceReadinessOverride | undefined,
+    /** App-layer configuration lookup for genuinely switched-off custom MCP servers.
+     *  Kept separate from `statuses`: an enabled server can also be unavailable. */
+    private readonly disabledSourceLookup?: () => readonly DisabledMcpSource[],
   ) {}
 
   private apply(catalog: McpCatalog): McpCatalog {
@@ -266,5 +270,21 @@ export class McpSourceCatalog {
 
   listStatuses(): McpSourceStatus[] {
     return this.registry.list().map((source) => this.getStatus(source.manifest.id));
+  }
+
+  /** Genuinely switched-off sources among this selection, as reported by the
+   *  app layer's server configuration. Never inferred from catalog `status`:
+   *  an enabled server that failed or has not been discovered stays out. */
+  disabledSources(selectedSourceIds: readonly string[]): DisabledMcpSource[] {
+    if (!this.disabledSourceLookup) return [];
+    const selected = new Set(selectedSourceIds);
+    const seen = new Set<string>();
+    const result: DisabledMcpSource[] = [];
+    for (const source of this.disabledSourceLookup()) {
+      if (!selected.has(source.sourceId) || seen.has(source.sourceId)) continue;
+      seen.add(source.sourceId);
+      result.push({ sourceId: source.sourceId, name: source.name });
+    }
+    return result;
   }
 }

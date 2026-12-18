@@ -175,6 +175,12 @@ export interface McpSourceAdapter {
   validateInput(toolId: McpToolId, input: unknown): ValidationResult;
 }
 
+/** A selected custom MCP source whose server switch is off in Settings › MCP. */
+export interface DisabledMcpSource {
+  sourceId: McpSourceId;
+  name: string;
+}
+
 export interface McpSourceStatus {
   availableTools: McpToolId[];
   catalogRevision?: string;

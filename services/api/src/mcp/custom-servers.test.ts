@@ -660,3 +660,38 @@ test("fresh data dir: save and remove a custom MCP server with no prior encrypte
     await rm(dir, { recursive: true, force: true });
   }
 });
+test("disabled custom MCP sources are switched-off configs, not unavailable catalog statuses", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "custom-mcp-disabled-"));
+  const registry = createMcpSourceRegistry();
+  const manager = new CustomMcpServers(dir, registry, () => undefined, async () => undefined);
+  try {
+    await manager.load();
+    const off = await manager.save({ name: "Switched Off Echo", url: "http://127.0.0.1:1/mcp", enabled: false });
+    const failing = await manager.save({ name: "Enabled Failing Echo", url: "http://127.0.0.1:2/mcp", enabled: true });
+    const remote: McpCatalog = {
+      loadedAt: new Date().toISOString(),
+      revision: "disabled-classification",
+      servers: [
+        { id: off.id, enabled: false, transport: "http", tools: [] },
+        { id: failing.id, enabled: true, error: "connection refused", transport: "http", tools: [] },
+      ],
+    };
+    const catalog = new McpSourceCatalog(registry, {
+      catalog: async () => remote,
+      reload: async () => remote,
+      invoke: async () => { throw new Error("unused"); },
+    }, undefined, (snapshot) => manager.applyCatalog(snapshot), undefined, () => manager.discoveryRevision(), undefined,
+    () => manager.disabledSources());
+    await catalog.refresh();
+    assert.equal(catalog.getStatus(off.id).status, "unavailable");
+    assert.equal(catalog.getStatus(failing.id).status, "unavailable");
+    assert.equal(manager.list().find((item) => item.id === failing.id)?.status, "error");
+    assert.deepEqual(manager.disabledSources(), [{ sourceId: off.id, name: "Switched Off Echo" }]);
+    assert.deepEqual(catalog.disabledSources([off.id, failing.id]), [{ sourceId: off.id, name: "Switched Off Echo" }]);
+    assert.deepEqual(catalog.disabledSources([failing.id]), []);
+    assert.deepEqual(catalog.disabledSources([]), []);
+  } finally {
+    await manager.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

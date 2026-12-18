@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { ModelRequestError, type ModelTurn, type ModelUsage, type ModelWireDiagnostics, type streamModelTurn } from "@sciencediscovery/model";
 
 import { configureApiLogging } from "../logging.js";
-import { isSwarmCompaction, MODEL_RESPONSE_ID_HEADER, prepareModelGateway, startModelGateway, toModelRequest, withoutWithheldNotice, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
+import { disabledMcpToolResultFeedback, isSwarmCompaction, MODEL_RESPONSE_ID_HEADER, prepareModelGateway, startModelGateway, toModelRequest, withoutWithheldNotice, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
 import { registerVisionImage } from "@sciencediscovery/workspace";
 import { createServer } from "node:http";
 
@@ -699,6 +699,85 @@ for (const stream of [false, true]) test(`fetch challenge is withheld from the p
     assert.ok(history);
     assert.equal(JSON.parse(String(history[1]?.content)).error.code, "WEB_FETCH_ACCESS_CHALLENGE");
     assert.equal(history[3]?.content, "Abstract: Successful source.");
+  } finally { await g.close(); }
+});
+
+test("disabled selected MCP server rejection becomes structured model feedback without mutating raw history", () => {
+  const sourceId = "custom-0123456789ab";
+  const name = "Local echo";
+  const toolName = `mcp__${sourceId}__echo`;
+  const body = { messages: [
+    { role: "user", content: "Use echo." },
+    { role: "assistant", content: "", tool_calls: [{ id: "call-echo", type: "function", function: { name: toolName, arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call-echo", content: `  Ability not found in resource_mgr: ${toolName}\n` },
+  ] };
+  const original = structuredClone(body);
+  const result = toModelRequest(body, undefined, false, disabledMcpToolResultFeedback([{ sourceId, name }])).history;
+  assert.equal(result.at(-1)?.tool_call_id, "call-echo");
+  assert.deepEqual(JSON.parse(String(result.at(-1)?.content)), {
+    ok: false,
+    error: {
+      code: "MCP_SERVER_DISABLED",
+      tool: toolName,
+      server: name,
+      sourceId,
+      retryable: false,
+      dispatched: false,
+      message: `MCP server "${name}" is switched off in Settings › MCP, so ${toolName} did not run.`,
+      guidance: "Turn that server's switch on in Settings › MCP (or choose an available tool), then retry. Do not claim this tool returned results.",
+    },
+  });
+  assert.deepEqual(body, original, "raw source history remains unchanged");
+});
+
+test("disabled MCP feedback leaves non-matching, unrelated, orphan and non-disabled results unchanged", () => {
+  const sourceId = "custom-0123456789ab";
+  const toolName = `mcp__${sourceId}__echo`;
+  const feedback = disabledMcpToolResultFeedback([{ sourceId, name: "Local echo" }]);
+  const cases: Array<[string, string, string]> = [
+    ["successful output", toolName, "ECHO: hello"],
+    ["different raw text", toolName, `Ability not found in resource_mgr: ${toolName} (retry later)`],
+    ["different tool in raw text", toolName, `Ability not found in resource_mgr: mcp__${sourceId}__other`],
+    ["non-disabled source", "mcp__custom-ffffffffffff__echo", "Ability not found in resource_mgr: mcp__custom-ffffffffffff__echo"],
+    ["unrelated non-MCP tool", "fetch_webpage", "Abstract: Light drives photosynthesis."],
+    ["empty tool suffix", `mcp__${sourceId}__`, `Ability not found in resource_mgr: mcp__${sourceId}__`],
+  ];
+  for (const [label, name, content] of cases) {
+    const messages = [
+      { role: "user", content: "Run it." },
+      { role: "assistant", content: "", tool_calls: [{ id: "call", type: "function", function: { name, arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call", content },
+    ];
+    assert.deepEqual(toModelRequest({ messages }, undefined, false, feedback).history, messages, label);
+  }
+  const orphan = [
+    { role: "user", content: "Run it." },
+    { role: "tool", tool_call_id: "call", content: `Ability not found in resource_mgr: ${toolName}` },
+  ];
+  assert.deepEqual(toModelRequest({ messages: orphan }, undefined, false, feedback).history, orphan, "orphan tool message");
+});
+
+test("gateway lifecycle supplies model-wire tool-result feedback only when configured", async () => {
+  const sourceId = "custom-0123456789ab";
+  const toolName = `mcp__${sourceId}__echo`;
+  const { calls, streamer } = fakeStreamer(answer());
+  const g = await gatewayWithLifecycle(streamer, {
+    progress() {},
+    toolResultFeedback: disabledMcpToolResultFeedback([{ sourceId, name: "Local echo" }]),
+  });
+  try {
+    const response = await post(g, { messages: [
+      { role: "user", content: "Use echo." },
+      { role: "assistant", content: "", tool_calls: [{ id: "call-echo", type: "function", function: { name: toolName, arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call-echo", content: `Ability not found in resource_mgr: ${toolName}` },
+    ] });
+    assert.equal(response.status, 200);
+    await response.text();
+    const history = calls[0]?.history as Array<Record<string, unknown>>;
+    const error = JSON.parse(String(history.at(-1)?.content)).error;
+    assert.equal(error.code, "MCP_SERVER_DISABLED");
+    assert.equal(error.server, "Local echo");
+    assert.equal(error.dispatched, false);
   } finally { await g.close(); }
 });
 

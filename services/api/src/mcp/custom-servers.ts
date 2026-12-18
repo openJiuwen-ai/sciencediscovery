@@ -18,6 +18,7 @@ import { resolve } from "node:path";
 import type {
   CustomMcpServerConfig,
   CustomMcpServerDetails,
+  DisabledMcpSource,
   McpCatalog,
   McpCatalogTool,
   ResolvedProxy,
@@ -370,6 +371,13 @@ export class CustomMcpServers {
         tools: needsLogin ? [] : check?.tools ?? [],
       };
     });
+  }
+
+  /** Custom servers whose switch is off in Settings › MCP, with display names. */
+  disabledSources(): DisabledMcpSource[] {
+    return Object.entries(this.configs)
+      .filter(([, config]) => !config.enabled)
+      .map(([sourceId, config]) => ({ sourceId, name: config.name }));
   }
 
   /**
