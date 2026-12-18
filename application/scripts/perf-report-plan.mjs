@@ -32,7 +32,7 @@
 //     locally, or the CI history chain), so n grows as runs are collected.
 import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { readMetricDoc } from "./lib/perf-metrics-files.mjs";
+import { readMetricDoc, readSessionsView } from "./lib/perf-metrics-files.mjs";
 
 const argv = process.argv.slice(2);
 const positional = [];
@@ -54,10 +54,51 @@ if (!existsSync(dir)) {
 const docOf = (id) => readMetricDoc(dir, id)?.doc ?? null;
 const size = docOf("1-installer-size");
 const inst = docOf("2-install-duration");
-const cold = docOf("3-cold-start");
-const warm = docOf("4-warm-start");
-const chat = docOf("5-first-chat");
 const smoke = docOf("6-residue-scan-targets");
+
+// ③④⑤ come through the ONE normaliser the other renderers use. The raw docs
+// have three shapes — desktop gates write flat `rows`, Linux's api-only gate
+// writes the D3 `sessions[]` array, and an older run left one legacy
+// `sessions.json` holding all three metrics — and reading only `doc.rows`
+// rendered the second and third as empty cards: a Linux run with nine judged
+// rows read as 未运行. `readSessionsView` already folds all three into the
+// session-array view, so the cards below select from that instead.
+const view = readSessionsView(dir);
+const viewDoc = view.doc;
+// `cold` / `warm` keep their names because later code reads the document-level
+// fields (`budgetSource`, `machine`, …) off the same object. Each is the session
+// of its kind from the normalised view, with the view's document fields on it.
+const sessionOf = (kind) => (viewDoc?.sessions ?? []).find((s) => s?.kind === kind) ?? null;
+const withDocFields = (session) => (session ? { ...viewDoc, ...session } : null);
+const cold = withDocFields(sessionOf("first"));
+const warm = withDocFields(sessionOf("warm"));
+const viewParseError = view.parseError ?? viewDoc?.parseError ?? null;
+
+// ⑤'s rows sit in the SAME `first` session as ③'s (the view files them by
+// session kind, and the chat gate stamps its rows `first`), so the kind alone
+// cannot tell a chat row from a cold-start one. They are told apart by the
+// document they came from: the rows are read straight from ⑤'s own file, in
+// either shape it is written — flat `rows` (desktop gates) or the D3
+// `sessions[]` array (Linux's api-only gate). This is the same fallback
+// readSessionsView applies to that file; done here so the chat rows stay
+// attributable to their metric.
+const chatDoc = docOf("5-first-chat");
+const chatRowsOfDoc = (doc) => {
+  if (!doc) return [];
+  if (Array.isArray(doc.rows)) return doc.rows;
+  return (Array.isArray(doc.sessions) ? doc.sessions : [])
+    .flatMap((s) => (s?.rows ?? []).map((r) => ({ sessionKind: r.sessionKind ?? s?.kind, ...r })));
+};
+const chat = chatDoc ? { ...chatDoc, rows: chatRowsOfDoc(chatDoc) } : null;
+
+// ②'s document is not part of the session view (the view reassembles ③④⑤
+// only), but it has the same two shapes: a flat `rows` list from the desktop
+// install gates, or a `sessions[]` array. Take the rows wherever they are.
+const instRowsOf = (doc) => {
+  if (!doc) return [];
+  if (Array.isArray(doc.rows)) return doc.rows;
+  return (Array.isArray(doc.sessions) ? doc.sessions : []).flatMap((s) => s?.rows ?? []);
+};
 
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -135,6 +176,9 @@ const SPAN = {
   micromamba: "version.json piecesMB.micromamba → MB（非时间量）",
   hyperbot: "version.json piecesMB.hyperbot → MB（非时间量）",
   "install-wizard": "perf-2: 目录页点「下一步」(sd-install-wizard-tick) → 完成页出现 (SdFinishPageShown)",
+  "install-nsis": "perf-2: 安装器进程启动 → 进程退出（/S 静默安装的脚本墙钟，无日志打点）",
+  "install-dit": "perf-2: ditto 开始 → ditto 退出（把 .app 拷入目标目录的脚本墙钟，无日志打点）",
+  "install-extract": "perf-linux: `ScienceDiscovery extract --to <dir>` 启动 → 退出（脚本墙钟，无日志打点）",
   "installer-bytes": "perf-1: installer.mb（安装包文件字节，非时间量）",
   "shell-boot": "[perf] module-load → [perf] stack-spawned",
   "runner-ready": "[SD-PERF] stack runner-spawn → [SD-PERF] stack runner-healthy",
@@ -175,6 +219,9 @@ const HOW = {
   micromamba: "分项直接读 version.json piecesMB，不相加。",
   hyperbot: "Hyperbot 内嵌 runtime 分项（已含在 backend 内），直接读；基线待阶段 2 校准。",
   "install-wizard": "大指标 = 向导分支：安装器自己写下的 wizard duration（点「下一步」→ 完成页出现），不是小指标相加。",
+  "install-nsis": "大指标 = 静默分支：/S 安装从启动到退出的墙钟。与向导计时是不同的量，不可画在同一条回归线上。",
+  "install-dit": "大指标 = macOS：ditto 把 .app 拷入目标目录的墙钟，不是小指标相加。",
+  "install-extract": "大指标 = Linux：`ScienceDiscovery extract` 解包的墙钟，不是小指标相加。",
   "installer-bytes": "安装包文件字节数，直接读；仅作体量参照，不参与计时判定。",
   "shell-boot": "两个 shell 打点的墙钟差。",
   "runner-ready": "两个 stack 打点的墙钟差。",
@@ -221,7 +268,9 @@ const NEW_SET = new Set(["hyperbot", "hyperbot-ready", "hyperbot-submit", "hyper
 // Unreadable or missing budget file → no baseline resolved (rows stay 观测中,
 // the honest state), never a crash: the report must still render.
 const budgetDoc = (() => {
-  const p = chat?.budgetSource || cold?.budgetSource || warm?.budgetSource;
+  // ②'s own doc is a source too: a dir holding only the install gate (or a
+  // ② baseline the other metrics do not carry) must still resolve its lines.
+  const p = inst?.budgetSource || chat?.budgetSource || cold?.budgetSource || warm?.budgetSource;
   if (!p) return null;
   try {
     const d = JSON.parse(readFileSync(p, "utf8"));
@@ -276,11 +325,20 @@ function mkRow(r, unit, extra = {}) {
 
 // --- data assembly -----------------------------------------------------------
 const rowsOf = (doc, pick) => (doc?.rows || []).filter(pick);
+// Sessions are chosen by KIND, never by position in the log. The earlier form
+// filtered on `sessionIndex === 0 / 2 / 1`, which assumed the log holds exactly
+// three launches in the order ③, ⑤, ④; a macOS log holds two (round 0 and the
+// warm launch), so its ④ matched nothing and the card rendered empty.
+//
+// ③ keeps one positional rule on purpose: a log can hold TWO `first` launches
+// (the smoke's round 0, which has no user data and is the one the owner
+// hand-times, and round 1, which seeds wizard-state.json), and ③ is round 0.
+// A row with no sessionIndex is from a single-launch doc and is kept.
 const coldRows = rowsOf(cold, (r) => r.sessionIndex === 0 || r.sessionIndex === undefined);
-const warmRows = rowsOf(warm, (r) => r.sessionIndex === 2 || r.sessionIndex === undefined);
-const chatRows = rowsOf(chat, (r) => r.sessionIndex === 1 || r.sessionIndex === undefined);
+const warmRows = rowsOf(warm, () => true);
+const chatRows = rowsOf(chat, () => true);
 const sizeRows = size?.rows || [];
-const instRows = inst?.rows || [];
+const instRows = instRowsOf(inst);
 const acct = chat?.firstChat || null;
 
 const pick = (rows, comp) => rows.find((r) => r.component === comp);
@@ -302,9 +360,32 @@ if (!sizeRow("hyperbot")) {
   }
 
 // ② 安装时长
-const instRow = instRows[0];
+// The install gate stamps ② under four names, one per platform and branch:
+// `install-wizard` (Windows, installer-timed), `install-nsis` (Windows, /S
+// stopwatch), `install-dit` (macOS, ditto copy) and `install-extract` (Linux,
+// `ScienceDiscovery extract`). They are DIFFERENT quantities — a wizard span
+// and a silent stopwatch on one axis is a change of question, not a trend — so
+// the row keeps the component the gate wrote and is labelled as what it
+// measured. The earlier form renamed every install row to 向导计时 /
+// `install-wizard`, which mislabelled a mac or silent install.
+const INSTALL_COMPONENTS = ["install-wizard", "install-nsis", "install-dit", "install-extract"];
+const INSTALL_NAME = {
+  "install-wizard": "安装时长（向导计时）",
+  "install-nsis": "安装时长（静默 /S 计时）",
+  "install-dit": "安装时长（macOS ditto 拷入）",
+  "install-extract": "安装时长（Linux 解包）",
+};
+// the short branch name used in the ② card summary and legend
+const INSTALL_LABEL = {
+  "install-wizard": "向导计时",
+  "install-nsis": "静默 /S 计时",
+  "install-dit": "macOS ditto 拷入",
+  "install-extract": "Linux 解包",
+};
+const instRow = instRows.find((r) => INSTALL_COMPONENTS.includes(r?.component)) ?? instRows[0];
+const instComp = instRow && INSTALL_COMPONENTS.includes(instRow.component) ? instRow.component : "install-wizard";
 const g2Big = instRow
-  ? mkRow(instRow, "ms", { name: "安装时长（向导计时）", comp: "install-wizard" })
+  ? mkRow(instRow, "ms", { name: INSTALL_NAME[instComp] ?? "安装时长", comp: instComp })
   : null;
 if (g2Big) {
   // ② does not go through the event-pair parser (it reads the installer's own
@@ -473,13 +554,29 @@ const budgetVersion = (() => {
 // report can say so. A malformed source is skipped, never fatal — the
 // deliverable is the current run; history is context.
 const RUN_METRIC = { 1: "1-installer-size", 2: "2-install-duration", 3: "3-cold-start", 4: "4-warm-start", 5: "5-first-chat", "5b": "5-first-chat" };
-const RUN_COMP = { 1: "installer", 2: "install-wizard", 3: "wizard-ui-ready", 4: "ui-ready", 5: "first-chat-e2e", "5b": "later-chat-e2e" };
-const RUN_SESSION = { 1: undefined, 2: undefined, 3: 0, 4: 2, 5: 1, "5b": 1 };
+// ② follows the component THIS run measured (instComp: wizard, /S, ditto or
+// extract) — a history drawn from a different one would plot a change of
+// question as a trend. ③④⑤ are matched by session KIND, not by position:
+// see RUN_SESSION_KIND.
+const RUN_COMP = { 1: "installer", 2: instComp, 3: "wizard-ui-ready", 4: "ui-ready", 5: "first-chat-e2e", "5b": "later-chat-e2e" };
+// Which launch a history point must come from, by kind: ③ is the no-user-data
+// `first` launch, ④ the `warm` one, ⑤ the `first` launch that carried the chat.
+// The old form pinned sessionIndex 0/2/1, i.e. a three-launch log; a macOS log
+// has two, so ④ never matched and its curve was empty.
+const RUN_SESSION_KIND = { 1: undefined, 2: undefined, 3: "firstCold", 4: "warm", 5: "firstChat", "5b": "firstChat" };
 const STAMP_DIR_RE = /^\d{8}-\d{6}$/;
 const RUN_METRIC_IDS = ["1-installer-size", "2-install-duration", "3-cold-start", "4-warm-start", "5-first-chat"];
 // one run dir -> its flat gate rows (any subset of the five docs, each row
 // keeping its own sessionIndex) + the run's machine tag, or null when the
 // dir holds no readable row at all.
+// History rows are read in BOTH shapes a gate doc is written in — flat `rows`
+// and the D3 `sessions[]` array — and each row keeps its session kind, so a
+// Linux run's history is found as well as a desktop one's.
+function docRowsWithKind(doc) {
+  if (Array.isArray(doc.rows)) return doc.rows.filter((r) => r && r.component);
+  return (Array.isArray(doc.sessions) ? doc.sessions : [])
+    .flatMap((s) => (s?.rows ?? []).map((r) => (r && r.component ? { sessionKind: r.sessionKind ?? s?.kind, ...r } : [])));
+}
 function runRowsOf(runDir) {
   const rows = [];
   let machineTag = null;
@@ -488,7 +585,7 @@ function runRowsOf(runDir) {
     const doc = hit && hit.doc;
     if (!doc || doc.parseError) continue;
     if (!machineTag && typeof doc.machine === "string" && doc.machine) machineTag = doc.machine;
-    for (const r of Array.isArray(doc.rows) ? doc.rows : []) if (r && r.component) rows.push(r);
+    rows.push(...docRowsWithKind(doc));
   }
   return rows.length ? { rows, machine: machineTag } : null;
 }
@@ -548,20 +645,29 @@ const history = (() => {
   }
   return { runs, otherMachine, source };
 })();
-function historyValues(metricId, comp, sess) {
+function historyValues(metricId, comp, kind) {
   // the same component+session in every run of the chain; measured values
   // only (a hang or a skipped round is a gap, not a reading).
   const out = [];
+  // Rows stamped with a session kind are matched by it. A row from an older
+  // doc carries only its position in the log, so it falls back to the
+  // three-launch indexes the kind used to be read from (③ 0, ⑤ 1, ④ 2). ③ and
+  // ⑤ share the `first` kind, so the caller says which of the two it wants.
+  const legacyIndex = { firstCold: 0, firstChat: 1, warm: 2 }[kind];
   for (const run of history.runs) {
     if (run.label === "本次") continue;
-    const r = run.rows.find((x) => x.component === comp && (sess === undefined || x.sessionIndex === sess));
+    const r = run.rows.find((x) => x.component === comp && (
+      kind === undefined
+      || x.sessionKind === (kind === "firstCold" || kind === "firstChat" ? "first" : kind)
+      || (x.sessionKind === undefined && x.sessionIndex === legacyIndex)
+    ));
     if (r && typeof r.durationMs === "number" && r.verdict !== "hang") out.push(r.durationMs);
   }
   return out;
 }
 function curveValues(g) {
   const key = g.no === "①" ? 1 : g.no === "②" ? 2 : g.no === "③" ? 3 : g.no === "④" ? 4 : g.no === "⑤" ? 5 : "5b";
-  const out = historyValues(RUN_METRIC[key], RUN_COMP[key], RUN_SESSION[key]);
+  const out = historyValues(RUN_METRIC[key], RUN_COMP[key], RUN_SESSION_KIND[key]);
   if (g.big && typeof g.big.value === "number") out.push(g.big.value);
   return out;
 }
@@ -673,7 +779,17 @@ function hintOf(g) {
   const lineTxt = typeof line === "number" ? `${Math.round(line / 1000)} s` : "—";
   switch (g.no) {
     case "①": return `大指标 · installer ${v} / ${typeof b.budget === "number" ? Math.round(b.budget) : "—"} · 点击展开 ${g.small.length} 条小指标曲线`;
-    case "②": return `大指标 · 向导计时 ${v} / ${lineTxt}（超时上限）· 点击展开 ${g.small.length} 条小指标曲线`;
+    // ②'s "超时上限" is the hang line and nothing else. `line` above prefers
+    // the regression line whenever a baseline exists, and quoting it as the
+    // timeout limit mis-stated the gate: a 300 s budget with a 170 s baseline
+    // rendered 238 s as the limit. The regression line is a separate fact and
+    // is labelled as one.
+    case "②": {
+      const hangTxt = typeof b.budget === "number" ? `${Math.round(b.budget / 1000)} s` : "—";
+      const regressionTxt = typeof b.regressionLine === "number"
+        ? ` · 回归线（基线 × 容差）${Math.round(b.regressionLine / 1000)} s` : "";
+      return `大指标 · ${esc(INSTALL_LABEL[instComp] ?? "安装时长")} ${v} / ${hangTxt}（超时上限）${regressionTxt} · 点击展开 ${g.small.length} 条小指标曲线`;
+    }
     case "③": return `大指标 · 无数据冷启动 setup-ui-ready ${v} · startupFlow-enter → UI-PAINTED screen=setup · 展开 ${g.small.length} 条小指标曲线`;
     case "④": return `大指标 · 热启动 ui-ready ${v} · startupFlow-enter → UI-PAINTED screen=ready · 展开 ${g.small.length} 条小指标曲线`;
     case "⑤": return `大指标 · first-chat-e2e ${v} / ${lineTxt} · residual ${residual ?? "—"} ms · ${modelKindShort || "模型未知"} · 展开 ${g.small.length} 条小指标曲线`;
@@ -683,7 +799,7 @@ function hintOf(g) {
 }
 function legendOf(g) {
   const name = {
-    "①": "installer 总大小", "②": "安装耗时（向导计时）",
+    "①": "installer 总大小", "②": `安装耗时（${INSTALL_LABEL[instComp] ?? "安装时长"}）`,
     "③": "setup-ui-ready（startupFlow-enter → UI-PAINTED screen=setup）",
     "④": "ui-ready（warm · startupFlow-enter → UI-PAINTED screen=ready）",
     "⑤": "first-chat-e2e（run-enqueue-enter → first-chat-run-end）",
@@ -765,7 +881,7 @@ const noteHtml = (() => {
 // --- overall badge ------------------------------------------------------------
 const overallCls = nHang > 0 ? "bad" : nReg > 0 ? "warn" : nMiss > 0 ? "obs" : "ok";
 const overallText = `六指标：${nPass} 通过 · ${nObs6} 观测中 · ${nHang} 挂死 · ${nReg} 回归${nMiss ? ` · ${nMiss} 未采到` : ""}`;
-const ribbon = `数据：本机 perf-local 实测 ${esc(dir.split(/[\\/]/).pop())}（${esc(machine)}，${esc(genAt.replace(/\.\d+Z$/, "Z"))}）· 测试包 ${esc((size?.installer?.path || "").split(/[\\/]/).pop())} · 起止打点按 materials/用户口径-六指标起止打点.md：② 向导计时（目录页点「下一步」→ 完成页出现）；③ startupFlow-enter → UI-PAINTED screen=setup；④ startupFlow-enter → UI-PAINTED screen=ready；⑤ / ⑤b run-enqueue-enter → first-chat-run-end。曲线每个点 = 一次本机采集，n 随采集次数增长。`;
+const ribbon = `数据：本机 perf-local 实测 ${esc(dir.split(/[\\/]/).pop())}（${esc(machine)}，${esc(genAt.replace(/\.\d+Z$/, "Z"))}）· 测试包 ${esc((size?.installer?.path || "").split(/[\\/]/).pop())} · 起止打点按 materials/用户口径-六指标起止打点.md：② ${esc(INSTALL_LABEL[instComp] ?? "安装时长")}（${esc((SPAN[instComp] ?? "").replace(/^[^:]*: /, ""))}）；③ startupFlow-enter → UI-PAINTED screen=setup；④ startupFlow-enter → UI-PAINTED screen=ready；⑤ / ⑤b run-enqueue-enter → first-chat-run-end。曲线每个点 = 一次本机采集，n 随采集次数增长。`;
 
 // --- html ---------------------------------------------------------------------
 const html = `<!DOCTYPE html>

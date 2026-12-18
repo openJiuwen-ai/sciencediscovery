@@ -123,7 +123,7 @@ test("plan renderer: history curves read through the shared module, never a hard
   // path, so a directory produced on macOS (whose files carry `-mac`) drew
   // the current run alone and silently lost every earlier point. Reading
   // through readMetricDoc resolves any platform's naming.
-  assert.match(plan, /import \{ readMetricDoc \} from "\.\/lib\/perf-metrics-files\.mjs";/,
+  assert.match(plan, /import \{[^}]*\breadMetricDoc\b[^}]*\} from "\.\/lib\/perf-metrics-files\.mjs";/,
     "the plan renderer must read metric docs through the shared module");
   assert.ok(!/perf-\d-[a-z-]+-win\.json/.test(plan),
     "no metric file name may be hard-coded with a -win suffix in the plan renderer");
@@ -281,5 +281,164 @@ test("plan renderer: a row with a baseline in the budget file is 通过 with its
       `the data point must be plotted against the regression line (cy ${cy} should sit mid-chart, not on the baseline)`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// --- PR #2603 review, item 2: the plan renderer on non-Windows input shapes -------------
+//
+// Reported by reading the source: the renderer assumed a Windows input shape.
+// It read only top-level `rows`, picked sessions by hard-coded indexes 0/2/1,
+// and renamed every ② row to 向导计时 / `install-wizard`. Each test below
+// runs the REAL renderer on a directory written in one of the shapes the
+// chains actually produce, and asserts the measured value AND the correct
+// label — not an empty card and not Windows-specific text.
+const budgetPath = join(here, "scripts", "perf-budget.json");
+const docBase = { machine: "test-machine", generatedAt: "2026-12-18T00:00:00.000Z", toleranceRatio: budgetFile.toleranceRatio, budgetSource: budgetPath, mode: "full", exitCode: 0 };
+// a ③ (first) row exactly as the desktop gate writes it: sessionKind first,
+// sessionIndex = the launch's position in the log
+const firstRow = (component, sessionIndex, durationMs) => ({ component, sessionIndex, verdict: "ok", durationMs, budget: 30000, sessionKind: "first" });
+const warmRow = (component, durationMs) => ({ component, verdict: "ok", durationMs, budget: 30000, sessionKind: "warm" });
+const tmpDir = (tag) => mkdtempSync(join(tmpdir(), `perf-plan-${tag}-`));
+const write = (dir, name, doc) => writeFileSync(join(dir, name), JSON.stringify(doc));
+// the one ledger row (from its name to the end of the row) for a component
+const ledgerRow = (html, label) => {
+  const m = new RegExp(`<tr><td[^>]*>${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/td>.*?<\\/tr>`).exec(html);
+  assert.ok(m, `the ledger row "${label}" must be present`);
+  return m[0];
+};
+
+test("plan renderer (a): a Linux doc whose rows live under sessions[] renders its measured values", () => {
+  // Linux's api-only gate writes the D3 `sessions` array, not `rows`.
+  const tmp = tmpDir("linux-sessions");
+  try {
+    write(tmp, "perf-3-cold-start-linux.json", { ...docBase, sessions: [{ kind: "first", rows: [firstRow("wizard-ui-ready", 0, 40648), firstRow("agent-ready", 0, 3300)] }] });
+    write(tmp, "perf-4-warm-start-linux.json", { ...docBase, sessions: [{ kind: "warm", rows: [warmRow("ui-ready", 13841), warmRow("runner-ready", 268)] }] });
+    write(tmp, "perf-5-first-chat-linux.json", { ...docBase, sessions: [{ kind: "first", rows: [{ component: "first-chat-e2e", verdict: "ok", durationMs: 3272, budget: 180000, sessionKind: "first" }] }] });
+    const html = render(tmp);
+    assert.match(html, /大指标 · 无数据冷启动 setup-ui-ready 40\.65 s/, "③ must render its measured value from sessions[]");
+    assert.match(html, /大指标 · 热启动 ui-ready 13\.84 s/, "④ must render its measured value from sessions[]");
+    assert.match(html, /大指标 · first-chat-e2e 3\.27 s/, "⑤ must render its measured value from sessions[]");
+    // ①②⑤b have no doc in this dir and legitimately read 未采到; the three
+    // that DO have sessions[] data must not.
+    const unmeasured = html.match(/大指标 · 未采到（本次无该指标的数据）/g) || [];
+    assert.equal(unmeasured.length, 3,
+      "exactly ①②⑤b may be 未采到 — the sessions[] docs for ③④⑤ must not read as 未运行");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer (b): a legacy sessions.json holding all three metrics still renders", () => {
+  // Before the split, all three metrics read ONE `sessions.json`.
+  const tmp = tmpDir("legacy-sessions");
+  try {
+    write(tmp, "sessions.json", {
+      ...docBase,
+      sessions: [
+        { kind: "first", rows: [firstRow("wizard-ui-ready", 0, 6167)] },
+        { kind: "first", rows: [{ component: "first-chat-e2e", verdict: "ok", durationMs: 2500, budget: 180000, sessionKind: "first", sessionIndex: 1 }] },
+        { kind: "warm", rows: [{ ...warmRow("ui-ready", 1577), sessionIndex: 2 }] },
+      ],
+    });
+    const html = render(tmp);
+    assert.match(html, /大指标 · 无数据冷启动 setup-ui-ready 6\.17 s/, "③ must come from the legacy doc");
+    assert.match(html, /大指标 · 热启动 ui-ready 1\.58 s/, "④ must come from the legacy doc");
+    assert.match(html, /大指标 · first-chat-e2e 2\.5 s/, "⑤ must come from the legacy doc");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer (c): the macOS two-session layout renders ④ instead of an empty card", () => {
+  // A macOS log holds two launches — round 0 and the warm one — so there is no
+  // launch at index 2. Selecting ④ by sessionIndex === 2 matched nothing.
+  const tmp = tmpDir("mac-two-session");
+  try {
+    write(tmp, "perf-3-cold-start-mac.json", { ...docBase, rows: [firstRow("wizard-ui-ready", 0, 11270), firstRow("agent-ready", 0, 2100)] });
+    write(tmp, "perf-4-warm-start-mac.json", { ...docBase, rows: [{ ...warmRow("ui-ready", 2900), sessionIndex: 1 }, { ...warmRow("runner-ready", 300), sessionIndex: 1 }] });
+    write(tmp, "perf-5-first-chat-mac.json", { ...docBase, rows: [{ component: "first-chat-e2e", verdict: "ok", durationMs: 4100, budget: 180000, sessionKind: "first", sessionIndex: 0 }] });
+    const html = render(tmp);
+    assert.match(html, /大指标 · 热启动 ui-ready 2\.9 s/, "④ must be selected by its warm kind, whatever index the launch has");
+    assert.match(html, /大指标 · 无数据冷启动 setup-ui-ready 11\.27 s/, "③ stays the no-user-data launch");
+    assert.match(html, /大指标 · first-chat-e2e 4\.1 s/, "⑤ is read from its own doc even though it shares the first kind with ③");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer (d): a macOS install-dit row is labelled as the ditto copy, not as wizard time", () => {
+  const tmp = tmpDir("mac-install-dit");
+  try {
+    write(tmp, "perf-2-install-duration-mac.json", { ...docBase, kind: "install", installer: "ScienceDiscovery.dmg", rows: [{ component: "install-dit", durationMs: 28000, verdict: "ok", budget: 300000, sessionKind: "install" }] });
+    const html = render(tmp);
+    assert.match(html, /大指标 · macOS ditto 拷入 28 s/, "② must name the branch it measured");
+    const row = ledgerRow(html, "<b>安装时长（macOS ditto 拷入）（总）</b>");
+    assert.match(row, /<td class="num">28 s<\/td>/, "the measured ditto duration must be shown");
+    assert.match(row, /ditto 开始 → ditto 退出/, "the span must be the ditto one");
+    assert.match(row, /ditto 把 \.app 拷入目标目录的墙钟/, "the how must describe the ditto copy");
+    // The banner states each metric's marks; ②'s must be the ditto ones, not
+    // the Windows wizard's. The only permitted mention of the wizard is the
+    // silent branch's own note that it is a different quantity.
+    assert.doesNotMatch(html, /② 向导计时|安装时长（向导计时）|sd-install-wizard-tick/,
+      "a mac install must not be labelled or described as the Windows wizard");
+    assert.match(html, /② macOS ditto 拷入（ditto 开始 → ditto 退出/, "the banner's ② marks must follow the measured branch");
+    assert.match(html, /安装耗时（macOS ditto 拷入）/, "the legend must follow the measured branch");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer: ② quotes the hang line as its timeout limit and labels the regression line separately", () => {
+  // PR #2603 review, item 3. The ② summary quoted `judgedLine` as 超时上限,
+  // and for a row WITH a baseline that is the regression line (baseline ×
+  // tolerance), not the hang line: a 300 s budget with a 170 s baseline
+  // rendered 238 s as the timeout limit. The budget file ships no ② baseline
+  // yet, so the test supplies its own to exercise the branch.
+  const tmp = tmpDir("install-baseline");
+  try {
+    const budget = {
+      toleranceRatio: 1.4,
+      sessions: { install: { "install-wizard": { hangMs: 300000, baselineMs: 170000 } } },
+    };
+    const budgetFile = join(tmp, "perf-budget.json");
+    writeFileSync(budgetFile, JSON.stringify(budget));
+    write(tmp, "perf-2-install-duration-win.json", {
+      ...docBase, budgetSource: budgetFile,
+      // as judgeComponent writes an `ok` row: the hang line in `budget`
+      rows: [{ component: "install-wizard", durationMs: 150000, verdict: "ok", budget: 300000, sessionKind: "install" }],
+    });
+    const html = render(tmp);
+    assert.match(html, /大指标 · 向导计时 150 s \/ 300 s（超时上限）/,
+      "the timeout limit must be the hang line, never the regression line");
+    assert.doesNotMatch(html, /238 s（超时上限）/,
+      "the regression line (170 s × 1.4) must not be presented as the timeout limit");
+    assert.match(html, /回归线（基线 × 容差）238 s/, "the regression line is stated as its own labelled fact");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer: the other install branches keep their own labels too", () => {
+  // The same rule for the remaining two names the gates write.
+  const nsis = tmpDir("install-nsis");
+  try {
+    write(nsis, "perf-2-install-duration-win.json", { ...docBase, rows: [{ component: "install-nsis", durationMs: 76000, verdict: "ok", budget: 300000, sessionKind: "install" }] });
+    const html = render(nsis);
+    assert.match(html, /大指标 · 静默 \/S 计时 76 s/, "the silent branch is named as the silent branch");
+    assert.doesNotMatch(html, /② 向导计时|安装时长（向导计时）|sd-install-wizard-tick/,
+      "a silent install must not be labelled or described as the Windows wizard");
+    assert.match(html, /安装耗时（静默 \/S 计时）/, "the legend must follow the measured branch");
+  } finally {
+    rmSync(nsis, { recursive: true, force: true });
+  }
+  const linux = tmpDir("install-extract");
+  try {
+    write(linux, "perf-2-install-duration-linux.json", { ...docBase, rows: [{ component: "install-extract", durationMs: 9500, verdict: "ok", budget: 300000, sessionKind: "install" }] });
+    const html = render(linux);
+    assert.match(html, /大指标 · Linux 解包 9\.5 s/, "the Linux branch is named as the extract");
+    assert.match(ledgerRow(html, "<b>安装时长（Linux 解包）（总）</b>"), /ScienceDiscovery extract --to &lt;dir&gt;/,
+      "the Linux span names the real command");
+  } finally {
+    rmSync(linux, { recursive: true, force: true });
   }
 });
