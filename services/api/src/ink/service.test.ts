@@ -79,6 +79,7 @@ test("strokes are read through a grant of their own that dies with the reading",
     assert.equal(grant?.modelId, "vision-1");
     assert.equal(grant?.invocationKind, "ink-reading");
     assert.equal(grant?.maxBodyBytes, 12 * 1024 * 1024);
+    assert.equal(grant?.standalone, true, "the reading's id keys the grant and is not recorded as a run");
     assert.deepEqual(grant?.thinking, { thinkingMode: "disabled" }, "a reading never thinks, whatever the model's profile says");
     return { code: 0, stdout: { items: null, kind: "expression", ok: true, png_path: null, text: "$x^2$", why: null } };
   });
