@@ -70,6 +70,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     statusCode: text === "http429" ? 429 : 406, endpoint: "https://user:password@export.arxiv.org/api/query?token=secret", failureScope: "endpoint", retryAfterMs: 7000,
   }) }] };
   if (text === "explode") return { content: [{ type: "text", text: "synthetic failure" }], isError: true };
+  if (text.startsWith("classify:")) return { content: [{ type: "text", text: text.slice("classify:".length) }], isError: true };
   if (text === "large-error") return { content: [{ type: "text", text: "x".repeat(5_000) }], isError: true };
   if (text === "typed-precedence" || text === "typed-http-code" || text === "typed-http-404") return {
     isError: true,
@@ -825,6 +826,25 @@ test("stdio HTTP failures retain typed status and Retry-After with sanitized end
     assert.deepEqual(diagnostics.map(event => event.fields.statusCode), [429, 406]);
     assert.ok(diagnostics.every(event => event.fields.retryDecision === "return-to-broker" && event.fields.sessionId === "s"));
     assert.doesNotMatch(JSON.stringify(recorded.events), /password|token=secret/);
+  } finally { await client.close(); }
+});
+
+test("text failure classification ignores 429 inside URL ports while matching HTTP and colon status forms", async () => {
+  const { client } = fixtureClient();
+  try {
+    for (const [message, expected] of [
+      ["Error: fetch failed for http://127.0.0.1:42913/", "semantic-error"],
+      ["Error: fetch failed for http://127.0.0.1:429/", "semantic-error"],
+      ["Error: HTTP 429 too many requests", "rate-limited"],
+      ['{"status":429}', "rate-limited"],
+      ["status:429", "rate-limited"],
+    ] as const) {
+      const request = invokeRequest({ text: `classify:${message}` });
+      request.execution.retryPolicy.maxAttempts = 1;
+      const response = await client.invoke(request);
+      assert.equal(response.isError, true, message);
+      assert.equal(response.attempts[0]!.status, expected, message);
+    }
   } finally { await client.close(); }
 });
 

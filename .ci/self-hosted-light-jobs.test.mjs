@@ -60,8 +60,8 @@ const lightJobs = [...expectedLightKeys].map(key => {
   return job;
 });
 
-function evalExpression(expression, { event = 'pull_request', flag, manual, inputs = {}, policyFailed = false } = {}) {
-  const policy = route(event, 'pr', 'jiuwenswarm', null, 'linux-windows', {
+function evalExpression(expression, { event = 'pull_request', profile = 'pr', flag, manual, inputs = {}, policyFailed = false } = {}) {
+  const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows', {
     selfHostedMergeQueue: flag === 'true',
     selfHostedManual: manual === 'true',
   });
@@ -128,6 +128,18 @@ test('lightweight merge-queue jobs route to dedicated light slots only when merg
     evalExpression(gateExpr, { event: 'merge_group', flag: 'true', policyFailed: true }),
     'ubuntu-latest',
   );
+
+  for (const [event, profile] of [['schedule', 'daily'], ['workflow_dispatch', 'daily'], ['push', 'release'], ['workflow_dispatch', 'release']]) {
+    for (const { key, block } of lightJobs.filter(job => job.file === 'ci.yml')) {
+      const expr = block.match(/^    runs-on: \$\{\{ (.+) \}\}$/m)[1];
+      const routed = evalExpression(expr, { event, profile, inputs: { profile } });
+      assert.deepEqual(
+        routed,
+        key === 'ci.yml:policy' ? LIGHT_RUNNER.filter(label => label !== 'X64') : [...LIGHT_RUNNER],
+        `${key} ${event}/${profile}`,
+      );
+    }
+  }
 });
 
 test('light jobs with pnpm setup skip remote setup-node cache only when routed to light slots', () => {

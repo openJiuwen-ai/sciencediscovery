@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { createTest } from '../test/support/tagged/compat.mjs';
 import { sharedCacheEnv } from '../test/support/tagged/shared.mjs';
-import { SELF_HOSTED_ARM64_RUNNER, SELF_HOSTED_HEAVY_RUNNER, SELF_HOSTED_PR_ARM64_RUNNER, SELF_HOSTED_PR_RUNNER, route } from './tier-policy.mjs';
+import { SELF_HOSTED_ARM64_RUNNER, SELF_HOSTED_HEAVY_RUNNER, SELF_HOSTED_LIGHT_RUNNER, SELF_HOSTED_PR_ARM64_RUNNER, SELF_HOSTED_PR_RUNNER, route } from './tier-policy.mjs';
 
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -77,12 +77,18 @@ test('merge_group policy supports x86_64 and ARM64 runner routing', () => {
   assert.equal(JSON.parse(defaultOff.ut_runner), 'ubuntu-latest');
 
   for (const event of ['workflow_dispatch', 'workflow_call', 'schedule', 'push']) {
-    for (const profile of ['pr', 'merge', 'daily', 'release', 'package']) {
+    for (const profile of ['pr', 'merge', 'package']) {
       const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows', {
         selfHostedMergeQueue: true,
       });
       assert.equal(policy.self_hosted_merge_queue, false, `${event}/${profile}`);
       assert.equal(JSON.parse(policy.ut_runner), 'ubuntu-latest', `${event}/${profile}`);
+    }
+    for (const profile of ['daily', 'release']) {
+      const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows');
+      assert.equal(policy.self_hosted_merge_queue, true, `${event}/${profile}`);
+      assert.deepEqual(JSON.parse(policy.ut_runner), [...SELF_HOSTED_HEAVY_RUNNER], `${event}/${profile}`);
+      assert.deepEqual(JSON.parse(policy.light_runner), [...SELF_HOSTED_LIGHT_RUNNER], `${event}/${profile}`);
     }
   }
 });

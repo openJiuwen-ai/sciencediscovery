@@ -28,7 +28,7 @@ import { executionConfig } from './execution.mjs';
 import { checks } from './checks.mjs';
 import { planGroups, schedule, utWorkers, stWorkers, SWARM, SWARM_TAG } from './scheduler.mjs';
 import { startSwarm, withoutSwarm } from './swarm.mjs';
-import { availableParallelism, totalmem } from 'node:os';
+import { availableParallelism, tmpdir, totalmem } from 'node:os';
 
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 // Source-loaded JavaScript workspaces participate in V8 coverage as-is. Only
@@ -291,8 +291,12 @@ export async function main(args=process.argv.slice(2)) {
     SCIENCE_TEST_PYTHON:process.env.SCIENCE_TEST_PYTHON||python('gateway'),
     SCIENCE_DISCOVERY_DATA_DIR:join(outputDir,'runtime'),SCIENCE_AGENT_DATA_DIR:join(outputDir,'runtime')};
   const light=slice==='l1'||profileName==='l1';
-  const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):slice==='st'?stWorkers(process.env.CI_ST_WORKERS):1;
   const categories=query.category??(light?['ut']:slice==='shared'?['ut','st']:[slice]);
+  const stQuery=slice==='st'||(dimensions.length>0&&categories.length===1&&categories[0]==='st'&&!(query.fixture?.length===1&&query.fixture[0]==='privileged'));
+  const stLimit=stQuery
+    ?(query.status?.includes('external')?Math.min(stWorkers(process.env.CI_ST_WORKERS),4):stWorkers(process.env.CI_ST_WORKERS))
+    :1;
+  const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):stQuery?stLimit:1;
   const needUT=!light&&categories.includes('ut');
   const pythonSuites = light ? [] : pythonSourcesForCategories(categories);
   const prepareOnly=action==='prepare';
@@ -427,9 +431,10 @@ export async function main(args=process.argv.slice(2)) {
     // CI_RUNTIME_DIR, which would leave several hundred MB per job behind.
     const swarmRuntimeRoot=process.env.SCIENCE_AGENT_DATA_DIR?.trim()||process.env.CI_RUNTIME_DIR||join(outputDir,'runtime');
     const swarmState=resolve(root,swarmRuntimeRoot,'swarm');
-    const instanceCount=declaring.length?(slice==='st'?Math.min(workers,declaring.length):1):0;
+    const swarmStartLock=process.env.CI_SWARM_START_LOCK?.trim()||join(tmpdir(),'sciencediscovery-jiuwenswarm-start.lock');
+    const instanceCount=declaring.length?(stQuery?Math.min(workers,declaring.length):1):0;
     const instances=Array.from({length:instanceCount},(_,slot)=>({
-      instance:`sd-st-${slot+1}`,log:join(outputDir,`swarm-${slot+1}.log`),readyMs:null,exitCode:null,
+      instance:`sd-st-${process.pid}-${slot+1}`,log:join(outputDir,`swarm-${slot+1}.log`),readyMs:null,exitCode:null,
     }));
     const swarms=instances.map((record,slot)=>{
       const stateDir=join(swarmState,record.instance);
@@ -442,9 +447,10 @@ export async function main(args=process.argv.slice(2)) {
         // instances sharing one would be one instance with two names.
         CI_RUNTIME_DIR:stateDir,JIUWENSWARM_HOME:join(stateDir,'home'),
         // One pinned installation and one host: the wrappers take turns
-        // provisioning and starting, so each instance binds its own
-        // auto-allocated ports before the next one looks for its.
-        CI_SWARM_START_LOCK:join(swarmState,'.jiuwenswarm-start.lock'),
+        // provisioning and starting across concurrent jobs on the same host,
+        // so each instance binds its own auto-allocated ports before the next
+        // one looks for its.
+        CI_SWARM_START_LOCK:swarmStartLock,
       }});
       swarm.ready.then(()=>{record.readyMs=Date.now()-requested;},()=>{});
       return swarm;
@@ -478,7 +484,7 @@ export async function main(args=process.argv.slice(2)) {
       }
     }}));
     let completed;
-    try {completed=await schedule(tasks,{workers,signal:controller.signal,onChange:active=>{peakWorkers=Math.max(peakWorkers,active);},pools:instanceCount?{[SWARM]:instanceCount}:{},deferResources:slice==='st'&&instanceCount>1});}
+    try {completed=await schedule(tasks,{workers,signal:controller.signal,onChange:active=>{peakWorkers=Math.max(peakWorkers,active);},pools:instanceCount?{[SWARM]:instanceCount}:{},deferResources:stQuery&&instanceCount>1});}
     finally {
       process.removeListener('SIGINT',abort);process.removeListener('SIGTERM',abort);
       await Promise.all(swarms.map(async(swarm,slot)=>{instances[slot].exitCode=await swarm.stop();}));

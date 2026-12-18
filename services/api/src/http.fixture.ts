@@ -39,7 +39,13 @@ export function round2Config(root: string, overrides: Partial<ServerConfig> = {}
   };
 }
 
-export async function apiFixture(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<ServerConfig> = {}, dependencies: ApiServerDependencies = {}) {
+export async function apiFixture(
+  context: { after(fn: () => Promise<unknown>): void },
+  overrides: Partial<ServerConfig> = {},
+  dependencies: ApiServerDependencies = {},
+  options: { createServer?: typeof createApiServer } = {},
+) {
+  const createServerImpl = options.createServer ?? createApiServer;
   const root = await mkdtemp(resolve(tmpdir(), "round2-http-"));
   const config = round2Config(root, overrides);
   const allocateCallbackPort = config.port === 0 && process.env.SCIENCE_AGENT_EXECUTOR?.trim() === "jiuwenswarm";
@@ -47,19 +53,39 @@ export async function apiFixture(context: { after(fn: () => Promise<unknown>): v
   let origin = "";
   const stop = async () => { if (server) { const current = server; server = undefined; await closeApiServer(current); } };
   const start = async () => {
-    if (allocateCallbackPort) {
-      const reservation = await ownedHttp((_request, response) => response.end());
-      config.port = Number(new URL(reservation.url).port);
-      await reservation.close();
+    if (!allocateCallbackPort) {
+      server = createServerImpl(config, { mcpTransport: offlineMcpTransport,
+        measureResearchPackageCapacity: async () => ({ freeDiskBytes: Infinity, freeMemoryBytes: Infinity }), ...dependencies });
+      await new Promise<void>(done => server!.listen(config.port, "127.0.0.1", done));
+      origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      return;
     }
-    server = createApiServer(config, { mcpTransport: offlineMcpTransport,
-      measureResearchPackageCapacity: async () => ({ freeDiskBytes: Infinity, freeMemoryBytes: Infinity }), ...dependencies });
-    // The control plane hands its own origin to the sidecars it starts
-    // (`apiOrigin` is built from `config.port`), so a caller that reserves a port
-    // expects the API to answer on exactly that port. Listening on 0 would give the
-    // server a different one and every sidecar callback would be refused.
-    await new Promise<void>(done => server!.listen(config.port, "127.0.0.1", done));
-    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    // createApiServer eagerly captures apiOrigin from config.port during
+    // construction, so reserve an ephemeral port before creating the server and
+    // retry on EADDRINUSE if another process claims it before listen() binds.
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const reservation = await ownedHttp((_req, res) => { res.statusCode = 503; res.end(); });
+      const candidatePort = (reservation.server.address() as AddressInfo).port;
+      await reservation.close();
+      config.port = candidatePort;
+      const candidate = createServerImpl(config, { mcpTransport: offlineMcpTransport,
+        measureResearchPackageCapacity: async () => ({ freeDiskBytes: Infinity, freeMemoryBytes: Infinity }), ...dependencies });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          candidate.once("error", reject);
+          candidate.listen(candidatePort, "127.0.0.1", () => {
+            candidate.off("error", reject);
+            resolve();
+          });
+        });
+        server = candidate;
+        origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        return;
+      } catch (error) {
+        await closeApiServer(candidate);
+        if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || attempt === 9) throw error;
+      }
+    }
   };
   context.after(async () => {
     await stop();

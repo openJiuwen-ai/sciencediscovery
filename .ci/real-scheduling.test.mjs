@@ -173,7 +173,7 @@ test('both entry points reuse the same suite and forward its configuration', () 
     assert.match(jobs[name], /profile: \$\{\{ needs.policy.outputs.profile \}\}/);
     assert.match(jobs[name], /backend: \$\{\{ needs.policy.outputs.backend \}\}/);
     assert.match(jobs[name], /e2e-model: \$\{\{ inputs.e2e-model \|\| '' \}\}/);
-    assert.match(jobs[name], /max-parallel: \$\{\{ fromJSON\(format\('\{0\}', inputs.max-parallel \|\| 2\)\) \}\}/);
+    assert.match(jobs[name], /max-parallel: \$\{\{ fromJSON\(format\('\{0\}', inputs.max-parallel \|\| 8\)\) \}\}/);
   }
   assert.match(realWorkflow, /on:\n  workflow_call:/);
   assert.doesNotMatch(realWorkflow, /^  (push|schedule|workflow_dispatch|pull_request):/m);
@@ -183,17 +183,17 @@ test('both entry points reuse the same suite and forward its configuration', () 
   }
 });
 
-test('real concurrency defaults to two and manual CI and Release offer 1, 2, 4, or 8', () => {
+test('real concurrency defaults to eight and manual CI and Release offer 1, 2, 4, or 8', () => {
   const release = readWorkflow('release');
   for (const text of [workflow, release]) {
     const dispatch = text.split('  workflow_dispatch:\n')[1].split(/\n(?:  workflow_call:|permissions:)/)[0];
-    assert.match(dispatch, /max-parallel:\n[^]*?type: choice\n\s+options: \['1', '2', '4', '8'\]\n\s+default: '2'/);
+    assert.match(dispatch, /max-parallel:\n[^]*?type: choice\n\s+options: \['1', '2', '4', '8'\]\n\s+default: '8'/);
   }
   for (const text of [workflow.split('  workflow_call:\n')[1].split('\njobs:\n')[0], realWorkflow]) {
-    assert.match(text, /max-parallel:\n\s+description: .*\n\s+type: number\n\s+default: 2\n/);
+    assert.match(text, /max-parallel:\n\s+description: .*\n\s+type: number\n\s+default: 8\n/);
   }
   assert.doesNotMatch(readWorkflow('nightly'), /max-parallel:/, 'nightly keeps the reusable default');
-  assert.match(release, /max-parallel: \$\{\{ fromJSON\(inputs.max-parallel \|\| '2'\) \}\}/);
+  assert.match(release, /max-parallel: \$\{\{ fromJSON\(inputs.max-parallel \|\| '8'\) \}\}/);
 });
 
 test('release profile has a separate concurrency group from branch CI', () => {
