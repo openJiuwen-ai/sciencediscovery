@@ -789,3 +789,99 @@ test("plan renderer (F16): a failing row the small-metric table does not list is
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("plan renderer (F21): size rows are read in MB — a healthy size doc is 通过, not 观测中; a failing size row is still counted", () => {
+  // PR #2603 review F21: the full-row pools read EVERY group as "ms". `mkRow`
+  // only treats a healthy size row as having a baseline when unit === "MB",
+  // so a healthy perf-1 doc whose ok rows carry no `baselineMB` arrived with
+  // hasBaseline:false, and the report printed 观测中 3 for three passing rows.
+  const row = (component, durationMs, verdict = "ok") => ({ component, durationMs, verdict, budget: 900 });
+  const healthy = tmpDir("f21-healthy");
+  try {
+    write(healthy, "perf-1-installer-size-win.json", {
+      ...docBase, installer: { path: "C:\\x\\Setup.exe", mb: 500 },
+      rows: [row("installer", 500), row("backend", 400), row("python", 60)],
+    });
+    const run = spawnSync(process.execPath, [PLAN, healthy, "--out", join(healthy, "plan.html")], { encoding: "utf8" });
+    assert.equal(run.status, 0, `stderr: ${run.stderr}`);
+    assert.match(run.stdout, /obs rows 0/, "a healthy size doc has no 观测中 row");
+    const html = readFileSync(join(healthy, "plan.html"), "utf8");
+    assert.match(html, /① 安装包大小[^]*?通过/, "① reads as 通过");
+    assert.doesNotMatch(html, /观测中（基线待校准）[^0-9]*[1-9]/, "no row is counted as awaiting a baseline");
+  } finally {
+    rmSync(healthy, { recursive: true, force: true });
+  }
+  // A size row that really fails is still a failure of ①.
+  const failing = tmpDir("f21-failing");
+  try {
+    write(failing, "perf-1-installer-size-win.json", {
+      ...docBase, installer: { path: "C:\\x\\Setup.exe", mb: 1400 },
+      rows: [row("installer", 1400, "hang"), row("backend", 400), row("python", 60)],
+    });
+    const run = spawnSync(process.execPath, [PLAN, failing, "--out", join(failing, "plan.html")], { encoding: "utf8" });
+    assert.equal(run.status, 0, `stderr: ${run.stderr}`);
+    assert.match(run.stdout, /hang rows 1/, "the failing size row is counted once");
+    assert.match(run.stdout, /obs rows 0/, "and the two passing rows are not 观测中");
+  } finally {
+    rmSync(failing, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer (F22): a chat row is counted in ⑤ only — never in the ③/④ launch pools", () => {
+  // PR #2603 review F22: `readSessionsView` files the ⑤ chat rows into the
+  // `first` / `warm` session, so pooling that session whole for ③/④ put every
+  // chat row into the launch groups too. One hanging `model-dispatch` was
+  // counted twice (hang rows 2) and named on the ③ card as a cold-start
+  // failure. The launch pools now keep the launch rows only (`isChatRow` is
+  // the writers' own classification).
+  const launchRow = (component, sessionIndex) => ({ component, durationMs: 1000, verdict: "ok", budget: 30000, sessionIndex, sessionKind: sessionIndex === 0 ? "first" : "warm" });
+  const chatRowOf = (component, sessionIndex, verdict = "ok") => ({ component, durationMs: verdict === "hang" ? 90000 : 1000, verdict, budget: 60000, sessionIndex, sessionKind: "first" });
+  for (const [label, withIndex] of [["Windows: chat rows carry sessionIndex 0", true], ["Linux: chat rows carry no sessionIndex", false]]) {
+    const tmp = tmpDir("f22-chat-pool");
+    try {
+      write(tmp, "perf-3-cold-start-win.json", { ...docBase, rows: [launchRow("shell-boot", 0), launchRow("api-ready", 0), launchRow("wizard-ui-ready", 0)] });
+      write(tmp, "perf-4-warm-start-win.json", { ...docBase, rows: [launchRow("shell-boot", 2), launchRow("api-ready", 2), launchRow("ui-ready", 2)] });
+      const chatRows = [
+        chatRowOf("first-chat-e2e", 0), chatRowOf("run-enqueue", 0), chatRowOf("agent-build", 0),
+        chatRowOf("model-dispatch", 0, "hang"), // nested inside first-byte: judged, not listed
+        chatRowOf("first-byte", 0),
+      ].map((r) => (withIndex ? r : (({ sessionIndex, ...rest }) => rest)(r)));
+      const chatDoc = withIndex
+        ? { ...docBase, exitCode: 1, rows: chatRows }
+        : { ...docBase, exitCode: 1, sessions: [{ kind: "first", rows: chatRows }] };
+      write(tmp, "perf-5-first-chat-win.json", chatDoc);
+      const run = spawnSync(process.execPath, [PLAN, tmp, "--out", join(tmp, "plan.html")], { encoding: "utf8" });
+      assert.equal(run.status, 0, `${label}: stderr: ${run.stderr}`);
+      assert.match(run.stdout, /hang rows 1/, `${label}: the one hang is counted once`);
+      const html = readFileSync(join(tmp, "plan.html"), "utf8");
+      const cardOf = (title) => {
+        const from = html.indexOf(`<span class="r-card-title">${title}`);
+        assert.ok(from >= 0, `${label}: the ${title} card renders`);
+        const next = html.indexOf('<span class="r-card-title">', from + 10);
+        return html.slice(from, next < 0 ? undefined : next);
+      };
+      assert.match(cardOf("⑤ 首对话"), /model-dispatch/, `${label}: the failing chat row is named on ⑤`);
+      for (const title of ["③ 首次初始化", "④ 热启动"]) {
+        const card = cardOf(title);
+        assert.doesNotMatch(card, /model-dispatch/, `${label}: a chat row is not named on the ${title.slice(0, 1)} card`);
+        assert.doesNotMatch(card, /另有 \d+ 项不计入小指标表/, `${label}: the ${title.slice(0, 1)} card has no hidden failure to name`);
+      }
+      // The ledger (below the cards) files each row under its big metric with a
+      // `<tr …><td colspan="6"><b>③ 首次初始化（冷启动）</b>` group header, so
+      // slice the ledger by those headers: the hang must sit under ⑤ only.
+      const ledgerOf = (from, to) => {
+        const start = html.indexOf(`<b>${from}</b>`);
+        assert.ok(start >= 0, `${label}: the ledger has a ${from} group`);
+        const end = html.indexOf(`<b>${to}</b>`, start);
+        assert.ok(end > start, `${label}: the ledger has a ${to} group after ${from}`);
+        return html.slice(start, end);
+      };
+      assert.match(ledgerOf("⑤ 首对话", "⑤b 后续对话"), /【不计入小指标表】model-dispatch/, `${label}: the ledger files the chat row under ⑤`);
+      for (const [from, to] of [["③ 首次初始化（冷启动）", "④ 热启动"], ["④ 热启动", "⑤ 首对话"]]) {
+        assert.doesNotMatch(ledgerOf(from, to), /model-dispatch/, `${label}: the ledger does not file the chat row under ${from}`);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
