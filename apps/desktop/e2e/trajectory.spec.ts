@@ -17,7 +17,7 @@
  * Purpose: Assert the session header's 对话/轨迹 switch opens the ledger, reads a request's snapshot, and returns to the chat.
  * Steps:
  *   1. Open a mocked session and press 轨迹 in the session header.
- *   2. Read the request, user and tool rows and open the request's inspector.
+ *   2. Read the request, user and tool rows, the duration column and the reply's timing split, then open the request's inspector.
  *   3. Fold every turn, search a tool name back into view, then fold the calls.
  *   4. Switch to 原始 JSON, press Esc twice, and check the chat is back.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
@@ -78,8 +78,29 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(columns).toContainText("输入");
   await expect(columns).toContainText("输出");
   await expect(columns).toContainText("思考");
+  // The last column is a duration, never a clock: the reply is measured on the
+  // request that produced it (08:00:00 → 08:00:03), the tool row on its own
+  // call, and a row with no end shows a dash.
+  await expect(columns.locator("span").last()).toHaveText("耗时");
   const replyRow = board.locator(".trajectory-row[data-kind='assistant']");
   await expect(replyRow.locator(".trajectory-tokens")).toHaveText(["104,857", "1,048,576", "180"]);
+  await expect(replyRow.locator(".trajectory-time")).toHaveText("3.0 s");
+  await expect(board.locator(".trajectory-row[data-kind='tool']").first().locator(".trajectory-time")).toHaveText("5.0 s");
+  await expect(board.locator(".trajectory-row[data-kind='user'] .trajectory-time").first()).toHaveText("—");
+  for (const cell of await board.locator(".trajectory-time").all()) {
+    await expect(cell).not.toHaveText(/\d{1,2}:\d{2}:\d{2}/);
+  }
+  // The clock stays readable where the 88 px column cannot hold it.
+  await expect(replyRow.locator(".trajectory-time")).toHaveAttribute("title", /\d{1,2}:\d{2}:\d{2}/);
+  await expect(replyRow.locator(".trajectory-time")).toHaveAttribute("title", /等待首段输出 1\.0 s · 生成 2\.0 s/);
+  // The inspector reads the same numbers from the same request row.
+  await replyRow.click();
+  const inspector = board.locator(".trajectory-inspector");
+  await expect(inspector).toContainText("用时");
+  await expect(inspector).toContainText("3.0 s");
+  await inspector.getByRole("tab", { name: "计时" }).click();
+  const timingValues = inspector.locator("dd");
+  await expect(timingValues).toHaveText([/\d{1,2}:\d{2}:\d{2}/, /\d{1,2}:\d{2}:\d{2}/, "3.0 s", "1.0 s", "2.0 s"]);
   // A tool call carries no request usage, so its three cells stay empty.
   await expect(board.locator(".trajectory-row[data-kind='tool']").first().locator(".trajectory-tokens:not(.trajectory-tokens-empty)")).toHaveCount(0);
   await expect(board).toContainText("结构已读取，晶格为立方。");
@@ -98,7 +119,6 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(board.locator(".trajectory-subagent-title")).toHaveCount(0);
 
   await requestDot.click();
-  const inspector = board.locator(".trajectory-inspector");
   await expect(inspector).toBeVisible();
   await inspector.getByRole("tab", { name: "原始 JSON" }).click();
   await expect(inspector).toContainText("你是科研助手。");
