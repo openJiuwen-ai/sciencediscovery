@@ -1829,6 +1829,23 @@ jobs:
           if (-not $target) {
             Write-Host "no SD_INSTALL_DIR in the environment (install gate skipped?) — sweeping only the smoke hand-off, if any"
           } else {
+            # Before the uninstaller runs: nothing may still be executing out
+            # of the install dir. The app starts detached background workers
+            # (micromamba creating the Python environment) that are no
+            # children of the Electron process, so neither the app's exit
+            # nor the smoke's tree kill reaches them. An uninstaller that
+            # runs while they are alive cannot delete the executable they
+            # are running - Windows holds the file open - and never comes
+            # back for it: Package #62 left micromamba.exe (11.3 MB) behind
+            # with four "micromamba.exe package extract" processes still
+            # alive, while the same code passed in #60 and #61. Waiting
+            # AFTER the uninstaller cannot fix that (the poll below did wait
+            # its full 120 s and the file stayed), so the wait goes here.
+            # The path rides the env var for the F16 reason spelled out
+            # below; the hand-off is set once for both consumers.
+            $env:SD_INSTALL_DIR_RESIDUE = $target
+            powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-wait-install-idle-win.ps1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $uninst = Get-ChildItem -Path $target -Recurse -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($uninst) {
               Start-Process -FilePath $uninst.FullName -ArgumentList '/S' -Wait
@@ -1858,7 +1875,10 @@ jobs:
             # Env-var hand-off (F16 self-match half): the dir in argv would
             # put the path in the checker's own command line — S6.1 sweeps
             # command lines containing the path and would flag the checker
-            # itself on every run.
+            # itself on every run. It was set before the uninstaller ran
+            # (the idle wait reads the same variable); restated here so
+            # this step's contract with the checker stays visible where the
+            # checker is invoked.
             $env:SD_INSTALL_DIR_RESIDUE = $target
           }
           # The smoke's hand-off rides a FILE path (never the swept paths
