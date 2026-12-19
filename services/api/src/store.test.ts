@@ -44,6 +44,7 @@ import {
   isAwaitingQueueSlot,
   isConsumedRun,
   isDeliveredRun,
+  isRunnableQueuedRun,
   isSchedulableRun,
 } from "./store.js";
 import { listWorkspaceFiles, workspaceFileProvenance } from "./artifacts/index.js";
@@ -7399,5 +7400,93 @@ test("a delivered run is not a row the queue card can reorder", async (context) 
     store.reorderSessionRunQueue(session.id, [second.id, first.id]),
     (reason: unknown) => reason instanceof SessionStoreHttpError && reason.statusCode === 409,
     "a list naming a delivered run is a typed 409",
+  );
+});
+
+test("only a direct-send, delivered or system row runs while the queue is held", async (context) => {
+  // The predicate the scheduler, the restart sweep and the outer loop share.
+  // An untouched waiting row is exactly what Stop holds back; every other
+  // shape is a message the reader sent or a system row with its own check.
+  const { run, session, store } = await queuedDeliveryFixture(context, "runnable-predicate");
+  const settingsSnapshot = store.resolveRuntimeSettings(session.id).effective;
+  const second = await store.createSessionRun({ sessionId: session.id, prompt: "and me", settingsSnapshot });
+
+  assert.equal(isRunnableQueuedRun(run, false), false, "a waiting row is held while the gate is closed");
+  assert.equal(isRunnableQueuedRun(run, true), true, "and starts once the gate is open");
+
+  // directSend: a message sent while the queue was held, or a row whose immediate
+  // send was pressed. It runs on its own without reopening the gate, and it is
+  // still a queue row until the scheduler takes it.
+  const direct = await store.markSessionRunDirectSend(session.id, second.id);
+  assert.equal(direct.directSend, true);
+  assert.equal(isAwaitingQueueSlot(direct), true, "directSend is not a delivery mark: the row is still waiting");
+  assert.equal(isRunnableQueuedRun(direct, false), true, "a direct-send row runs while the queue is held");
+
+  // Delivered shapes: pressed (sendNowRequestedAt), claimed (deliveryMessageId)
+  // or written (userMessageId). Stop never withdraws them, so the scheduler
+  // must still answer them exactly once.
+  const pressed = await store.requestSessionRunDelivery(session.id, run.id);
+  assert.equal(isRunnableQueuedRun(pressed, false), true, "a pressed row runs while the queue is held");
+  const delivered = await store.markSessionRunDelivered(session.id, run.id, "message-1");
+  assert.equal(isRunnableQueuedRun(delivered, false), true, "a written row runs while the queue is held");
+  const claimed = await store.updateSessionRun(session.id, run.id, { deliveryMessageId: "message-2" });
+  assert.equal(isRunnableQueuedRun(claimed, false), true, "a claimed row runs while the queue is held");
+
+  // System rows carry their own gate checks inside the drain loop.
+  const wake = await store.createSessionRun({
+    sessionId: session.id, prompt: "wake", settingsSnapshot, automaticWake: true,
+  });
+  assert.equal(isRunnableQueuedRun(wake, false), true, "an automatic wake row keeps its own decision");
+  const continuation = await store.updateSessionRun(session.id, run.id, { configurationContinuation: { requestId: "req-1" } as never });
+  assert.equal(isRunnableQueuedRun(continuation, false), true, "a configuration continuation keeps its own decision");
+
+  // A run that is no longer schedulable is never runnable, whatever it carries.
+  const started = await store.updateSessionRun(session.id, second.id, { status: "running" });
+  assert.equal(isRunnableQueuedRun(started, true), false, "a running run is not a queued run");
+  const finished = await store.updateSessionRun(session.id, run.id, { status: "completed" });
+  assert.equal(isRunnableQueuedRun(finished, true), false, "a finished run is never runnable");
+});
+
+test("marking a waiting row direct-send touches only that row and is idempotent", async (context) => {
+  const { run, session, store } = await queuedDeliveryFixture(context, "direct-send-mark");
+  const second = await store.createSessionRun({
+    sessionId: session.id, prompt: "second", settingsSnapshot: store.resolveRuntimeSettings(session.id).effective,
+  });
+
+  const marked = await store.markSessionRunDirectSend(session.id, run.id);
+  assert.equal(marked.directSend, true);
+  assert.equal(marked.status, "queued", "it stays queued until the scheduler picks it");
+  assert.equal(marked.queueOrder, run.queueOrder, "and its place is untouched");
+  assert.equal(marked.sendNowRequestedAt, undefined, "it is not the running-state press");
+  assert.equal(marked.userMessageId, undefined, "and nothing was written to the conversation");
+
+  const again = await store.markSessionRunDirectSend(session.id, run.id);
+  assert.deepEqual(again, marked, "a second press is idempotent");
+  const runs = await store.listSessionRuns(session.id);
+  assert.equal(runs.find((entry) => entry.id === second.id)?.directSend, undefined, "no other row was touched");
+
+  // Rows that already left the waiting shape keep answering as they are.
+  await store.requestSessionRunDelivery(session.id, second.id);
+  const pressed = await store.listSessionRuns(session.id);
+  const pressedBefore = pressed.find((entry) => entry.id === second.id)!;
+  const pressedAgain = await store.markSessionRunDirectSend(session.id, second.id);
+  assert.deepEqual(pressedAgain, pressedBefore, "a pressed row is returned as it is");
+  assert.equal(pressedAgain.directSend, undefined, "and gains no direct-send mark");
+
+  await store.updateSessionRunStatus(session.id, second.id, "running");
+  const running = await store.markSessionRunDirectSend(session.id, second.id);
+  assert.equal(running.status, "running");
+  assert.equal(running.directSend, undefined, "a running row is returned as it is");
+});
+
+test("marking an unknown run or session direct-send is a 404", async (context) => {
+  const { run, session, store } = await queuedDeliveryFixture(context, "direct-send-not-found");
+  await assert.rejects(
+    () => store.markSessionRunDirectSend(session.id, "no-such-run"),
+    (error: unknown) => error instanceof SessionStoreHttpError && error.statusCode === 404,
+  );
+  await assert.rejects(
+    () => store.markSessionRunDirectSend("no-such-session", run.id),
+    (error: unknown) => error instanceof SessionStoreHttpError && error.statusCode === 404,
   );
 });

@@ -5,7 +5,7 @@
  * E2E-META
  * Purpose: Retain Desktop conversation layout, credential recovery, transcript and run-lifecycle invariants.
  * Steps:
- *   1. Hold a live response, queue the next prompt, and stop only the active run.
+ *   1. Hold a live response, queue the next prompt, stop only the active run, and verify the held queue: a new message runs alone, and Send now runs the waiting row.
  *   2. Start runs in two conversations and verify that returning to the first restores its own live stream.
  *   3. Resize an existing conversation and check transcript alignment and long-draft reachability.
  *   4. Recover from a rejected local credential on a short, narrow viewport.
@@ -70,10 +70,11 @@ async function visibleBox(locator: Locator) {
   return box;
 }
 
-test("Stop cancels the current turn and the queued follow-up takes its place", async ({ page, conversation }) => {
+test("Stop cancels the current turn and holds the waiting row until it is sent", async ({ page, conversation }) => {
   await openConversation(page);
   const firstPrompt = "Hold the first reply";
   const queuedPrompt = "Handle this follow-up next";
+  const directPrompt = "Run this while the queue is held";
   const stop = page.getByRole("button", { name: "Stop", exact: true });
 
   await send(page, firstPrompt);
@@ -99,18 +100,43 @@ test("Stop cancels the current turn and the queued follow-up takes its place", a
   const stopBox = await visibleBox(stop);
   expect(stopBox.y).toBeGreaterThanOrEqual(inputBox.y + inputBox.height);
   await stop.click();
+  expect(conversation.cancelled).toEqual([conversation.run(firstPrompt)?.record.id]);
+  // #2622: the Stop cancels only the active turn. The waiting row stays
+  // queued, stays in the card, and is not followed or started.
+  await expect(stop).toHaveCount(0);
+  await expect(page.locator(".queue-card")).toContainText(queuedPrompt);
+  expect(conversation.run(queuedPrompt)?.record.status).toBe("queued");
+  expect(conversation.reads.some(({ runId }) => runId === conversation.run(queuedPrompt)?.record.id)).toBe(false);
+  await expect(page.locator(".message.user").filter({ hasText: queuedPrompt })).toHaveCount(0);
+
+  // A message sent while the queue is held runs directly on its own; the old
+  // waiting row stays held in the card.
+  await send(page, directPrompt);
+  await expect.poll(() => conversation.run(directPrompt)?.record.status).toBe("running");
+  await expect(stop).toBeVisible();
+  await expect(page.locator(".queue-card")).toContainText(queuedPrompt);
+  conversation.publishText(directPrompt, "Direct reply in progress.");
+  await expectLiveText(page, "Direct reply in progress.");
+  conversation.finish(directPrompt, "Direct reply in progress.");
+  await expect(stop).toHaveCount(0);
+  await expect(page.locator(".queue-card")).toContainText(queuedPrompt);
+  expect(conversation.run(queuedPrompt)?.record.status).toBe("queued");
+
+  // Send now on the waiting row sends and follows that row alone.
+  const waitingRunId = conversation.run(queuedPrompt)?.record.id;
+  await page.locator(".queue-card").getByRole("button", { name: "Send now", exact: true }).click();
   await expect.poll(() => conversation.reads.some(({ runId, after }) =>
-    runId === conversation.run(queuedPrompt)?.record.id && after === 0)).toBe(true);
+    runId === waitingRunId && after === 0)).toBe(true);
   await expect(page.locator(".queue-card")).toHaveCount(0);
   await expect(stop).toBeVisible();
-  expect(conversation.cancelled).toEqual([conversation.run(firstPrompt)?.record.id]);
-
+  await expect.poll(() => conversation.run(queuedPrompt)?.record.status).toBe("running");
   conversation.publishText(queuedPrompt, "Follow-up answered.");
   conversation.finish(queuedPrompt, "Follow-up answered.");
   await expect(stop).toHaveCount(0);
   await expect(composer(page)).toBeEditable();
   await page.reload();
   await expect(page.getByText("Follow-up answered.", { exact: true })).toHaveCount(1);
+  await expect(page.getByText("Direct reply in progress.", { exact: true })).toHaveCount(1);
   await expect(page.locator(".message.user").filter({ hasText: queuedPrompt })).toHaveCount(1);
   await expect(page.locator(".queue-card")).toHaveCount(0);
 });

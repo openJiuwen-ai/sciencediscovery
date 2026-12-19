@@ -818,6 +818,35 @@ export function isSchedulableRun(run: SessionRun): boolean {
   return run.status === "queued" && !isConsumedRun(run);
 }
 
+/**
+ * Whether the scheduler may start this queued run right now (#2622).
+ *
+ * `isSchedulableRun` says the run is still work the scheduler owns; this one
+ * adds the Session's wake gate. After a Stop the gate stays closed and the
+ * waiting rows stay in the queue: they are not started until the reader sends
+ * something. Four kinds of queued run are still runnable regardless of the
+ * gate:
+ *
+ * - system rows (`configurationContinuation`, `configurationResume`,
+ *   `automaticWake`): they carry their own checks in the drain loop, which
+ *   still read the gate where each of them needs to;
+ * - `directSend` rows: a message sent while the queue was held, or a waiting
+ *   row whose 立即发送 was pressed — sent directly, on its own, without
+ *   reopening the gate;
+ * - delivered rows (`sendNowRequestedAt`, `deliveryMessageId` or
+ *   `userMessageId` set): a pressed or already written message is a message
+ *   the reader sent — it is answered once and never withdrawn by Stop.
+ *
+ * An untouched waiting row runs only while the gate is open (`canWake`).
+ */
+export function isRunnableQueuedRun(run: SessionRun, canWake: boolean): boolean {
+  if (!isSchedulableRun(run)) return false;
+  if (run.configurationContinuation || run.configurationResume || run.automaticWake) return true;
+  if (run.directSend === true) return true;
+  if (run.sendNowRequestedAt !== undefined || run.deliveryMessageId !== undefined || run.userMessageId !== undefined) return true;
+  return canWake;
+}
+
 export class SessionStore {
   private readonly researchRestoration = new AsyncLocalStorage<string>();
   /** Every unfinished run per Session, maintained as runs are written. The
@@ -8368,7 +8397,17 @@ export class SessionStore {
   async getSessionDetail(sessionId: string): Promise<SessionDetail | undefined> {
     const session = this.getSession(sessionId);
     if (!session) return undefined;
-    return { ...session, messages: await this.readMessages(sessionId) };
+    const runs = await this.listSessionRuns(sessionId);
+    // The gate lives in the catalog database and is unreadable once the store
+    // is closed: a detail read after close (test teardown, shutdown) still
+    // succeeds with no held queue instead of throwing "database is not open".
+    const queuePaused = this.database !== undefined
+      && !session.archivedAt && !this.notifications.canWake(sessionId) && runs.some(isAwaitingQueueSlot);
+    return {
+      ...session,
+      messages: await this.readMessages(sessionId),
+      queuePaused,
+    };
   }
 
   async readMessages(sessionId: string): Promise<ChatMessage[]> {
@@ -8505,6 +8544,7 @@ export class SessionStore {
     wakeAttempt?: number;
     annotationIds?: string[];
     clientOrigin?: SessionRun["clientOrigin"];
+    directSend?: boolean;
     prompt: string;
     references?: ComposerReference[];
     retryOfRunId?: string;
@@ -8527,6 +8567,7 @@ export class SessionStore {
         ...(input.wakeAfterRunId ? { wakeAfterRunId: input.wakeAfterRunId } : {}),
         ...(input.wakeAttempt !== undefined ? { wakeAttempt: input.wakeAttempt } : {}),
         ...(input.clientOrigin ? { clientOrigin: input.clientOrigin } : {}),
+        ...(input.directSend ? { directSend: true } : {}),
         annotationIds: [...new Set(input.annotationIds ?? [])],
         createdAt: new Date().toISOString(),
         id: randomUUID(),
@@ -8589,6 +8630,26 @@ export class SessionStore {
         if (order !== undefined) run.queueOrder = order;
       }
       return structuredClone(queued.toSorted((left, right) => left.queueOrder - right.queueOrder));
+    });
+  }
+
+  /** Send one waiting row directly while the Session's queue is held (#2622).
+   *
+   *  Called by the internal send-now route behind the desktop row's 立即发送
+   *  while the queue is stopped. Only an untouched waiting row is marked
+   *  (`directSend: true`): the scheduler then starts it on its own even though
+   *  the gate is closed, and the rest of the queue stays held. Nothing about
+   *  the run's place changes — no reorder, no status change, and the gate is
+   *  left closed. Every other shape (already sent, already pressed, already
+   *  running) is returned as it stands, so a second press is a no-op. */
+  async markSessionRunDirectSend(sessionId: string, runId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      if (!isAwaitingQueueSlot(run)) return structuredClone(run);
+      run.directSend = true;
+      return structuredClone(run);
     });
   }
 

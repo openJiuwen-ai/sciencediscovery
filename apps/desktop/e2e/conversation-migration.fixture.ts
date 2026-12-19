@@ -47,11 +47,22 @@ export const test = base.extend<{
     const cancelled: string[] = [];
     const submitted: string[] = [];
     const reads: { runId: string; after: number }[] = [];
+    // #2622: Stop closes the wake gate; waiting rows stay queued until the
+    // reader sends one directly (send-now) or a new message opens the gate.
+    const closedGates = new Set<string>();
 
     const runByPrompt = (prompt: string) => runs.find(({ record }) => record.prompt === prompt);
     const sessionRuns = (id: string) => runs.filter(({ record }) => record.sessionId === id);
     const session = (id: string) => mock.state.sessions.find((entry) => entry.id === id)!;
     const live = (id: string) => sessionRuns(id).find(({ record }) => record.status === "running");
+    const waiting = (record: SessionRun) => record.status === "queued"
+      && record.directSend !== true && record.sendNowRequestedAt === undefined && record.userMessageId === undefined;
+    const queueHeld = (id: string) => closedGates.has(id) && sessionRuns(id).some(({ record }) => waiting(record));
+    const runnableNext = (id: string) => sessionRuns(id)
+      .filter(({ record }) => record.status === "queued")
+      .sort((left, right) => left.record.queueOrder - right.record.queueOrder)
+      .find(({ record }) => !closedGates.has(id) || record.directSend === true
+        || record.sendNowRequestedAt !== undefined || record.userMessageId !== undefined);
 
     // Catalog refresh reads the effective Session model independently of the
     // Session detail. Keep those responses consistent when switching Sessions.
@@ -120,7 +131,10 @@ export const test = base.extend<{
         emit(run, { type: "run.cancelled", runId: id, files: [] });
       }
       run.record = { ...run.record, status, finishedAt: createdAt };
-      const next = sessionRuns(sessionId).find(({ record }) => record.status === "queued");
+      // #2622: a Stop cancels only the active run; waiting rows stay queued
+      // and are not promoted. Any other terminal status keeps the gate as it
+      // was and promotes the next runnable row.
+      const next = status === "cancelled" ? undefined : runnableNext(sessionId);
       if (next) start(next);
       emit(run, { type: "run.status", run: run.record, status });
       for (const stream of run.streams) stream.end();
@@ -131,6 +145,14 @@ export const test = base.extend<{
     // standard per-page fixture.
     const server = createServer(async (request, response) => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const detailId = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname)?.[1];
+      if (detailId) {
+        if (request.method !== "GET" || !sessions.some(({ id }) => id === detailId)) return reply(response, 404, {});
+        const record = session(detailId);
+        return reply(response, 200, {
+          ...record, messages: record.messages ?? [], queuePaused: queueHeld(detailId),
+        });
+      }
       const [, sessionId, resource] = /^\/api\/sessions\/([^/]+)\/(.+)$/.exec(url.pathname) ?? [];
       if (!sessionId || !sessions.some(({ id }) => id === sessionId)) return reply(response, 404, {});
       if (resource === "messages" && request.method === "POST") {
@@ -138,14 +160,19 @@ export const test = base.extend<{
         for await (const chunk of request) body += String(chunk);
         const { content } = JSON.parse(body) as { content: string };
         submitted.push(content);
+        // #2622: a message sent while the queue is held is direct-sent and
+        // runs on its own; the old waiting rows stay queued and held.
+        const held = queueHeld(sessionId);
         const id = "migration-run-" + (runs.length + 1);
         const record: SessionRun = {
           id, sessionId, prompt: content,
           queueOrder: runs.length, createdAt: new Date(clock + runs.length).toISOString(), status: "queued",
+          ...(held ? { directSend: true } : {}),
         };
         const entry: Run = { record, events: [{ type: "run.queued", run: record }], streams: new Set() };
         const running = live(sessionId);
         runs.push(entry);
+        if (!held) closedGates.delete(sessionId);
         if (!running) start(entry);
         follow(entry, response);
         return;
@@ -157,8 +184,28 @@ export const test = base.extend<{
         const current = live(sessionId);
         if (!current) return reply(response, 200, { cancelled: false, sessionId });
         cancelled.push(current.record.id);
+        closedGates.add(sessionId);
         finish(current, "cancelled");
         return reply(response, 202, { cancelled: true, sessionId, runId: current.record.id });
+      }
+      const sendNow = /^runs\/([^/]+)\/send-now$/.exec(resource ?? "");
+      if (sendNow && request.method === "POST") {
+        const entry = sessionRuns(sessionId).find(({ record }) => record.id === sendNow[1]);
+        if (!entry) return reply(response, 404, {});
+        if (waiting(entry.record)) {
+          entry.record = { ...entry.record, directSend: true };
+          if (!live(sessionId)) start(entry);
+        }
+        return reply(response, 200, entry.record);
+      }
+      const deliver = /^runs\/([^/]+)\/deliver$/.exec(resource ?? "");
+      if (deliver && (request.method === "POST" || request.method === "DELETE")) {
+        const entry = sessionRuns(sessionId).find(({ record }) => record.id === deliver[1]);
+        if (!entry) return reply(response, 404, {});
+        entry.record = request.method === "POST"
+          ? { ...entry.record, sendNowRequestedAt: new Date().toISOString() }
+          : { ...entry.record, sendNowRequestedAt: undefined };
+        return reply(response, 200, entry.record);
       }
       const runId = /^runs\/([^/]+)\/events$/.exec(resource ?? "")?.[1];
       const entry = sessionRuns(sessionId).find(({ record }) => record.id === runId);
@@ -175,8 +222,14 @@ export const test = base.extend<{
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const { port } = server.address() as AddressInfo;
-    const lifecycle = /\/api\/sessions\/[^/]+\/(?:messages|runs(?:\/current\/cancel|\/[^/]+\/events)?)(?:\?|$)/;
+    const lifecycle = /\/api\/sessions\/[^/]+\/(?:messages|runs(?:\/current\/cancel|\/[^/]+\/(?:events|deliver|send-now))?)(?:\?|$)/;
     await page.route(lifecycle, async (route) => {
+      const url = new URL(route.request().url());
+      await route.continue({ url: "http://127.0.0.1:" + port + url.pathname + url.search });
+    });
+    const sessionDetail = (url: URL) => /^\/api\/sessions\/[^/]+$/u.test(url.pathname);
+    await page.route(sessionDetail, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
       const url = new URL(route.request().url());
       await route.continue({ url: "http://127.0.0.1:" + port + url.pathname + url.search });
     });
@@ -197,6 +250,7 @@ export const test = base.extend<{
       });
     } finally {
       await page.unroute(lifecycle);
+      await page.unroute(sessionDetail);
       await page.unroute(sessionSettingsPath);
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

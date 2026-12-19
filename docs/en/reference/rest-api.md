@@ -92,6 +92,7 @@ Project and Session deletion is not a bodyless DELETE. First request the corresp
 | `GET /api/sessions/:sessionId/runs/:runId` | none | `200`, `SessionRun` |
 | `GET /api/sessions/:sessionId/runs/:runId/events?after=0` | `Accept: application/json` or `text/event-stream` | `200`, event array or SSE; `after` is non-negative |
 | `POST /api/sessions/:sessionId/runs/:runId/cancel` | none | `200`, cancellation result |
+| `POST /api/sessions/:sessionId/runs/:runId/send-now` | none | `200`, the `SessionRun`; `404` if unknown, `409` in a read-only Session |
 | `GET /api/sessions/:sessionId/artifacts` | none | `200`, Session Artifact array |
 
 A minimal Run requires only `content`:
@@ -103,6 +104,8 @@ A minimal Run requires only `content`:
 ```
 
 `SendMessageRequest` may also contain `annotationIds`, `references`, and `webForceRefresh`. `SessionRun.status` can be `queued`, `running`, `blocked`, `completed`, `failed`, `cancelled`, or `interrupted`.
+
+Stop (`POST /api/sessions/:sessionId/runs/current/cancel`) cancels only the current `running`/`blocked` run: the `queued` messages behind it stay in the queue as `queued` and do not start on their own; on an idle queue, Stop only holds the queue (returning `{ "cancelled": false, "sessionId": "..." }`) without touching any waiting row. While the queue is held (`SessionDetail.queuePaused === true`), sending a message delivers and runs it directly (marked `directSend: true`), not behind the old queue; the old waiting rows stay held. `POST /api/sessions/:sessionId/runs/:runId/send-now` backs the desktop queue row's **Send now** when the queue is held and idle: it marks only that waiting row `directSend: true` and schedules it, leaving the other waiting rows held; on a non-waiting row it is idempotent and returns the row. Neither Stop nor `send-now` withdraws a message already written to the conversation, and a directly sent message is answered once. The queue is persisted with the Session, so the held state survives a restart.
 
 ## Evolution searches
 

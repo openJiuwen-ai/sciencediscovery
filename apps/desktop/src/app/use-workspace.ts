@@ -83,6 +83,7 @@ import {
   updateSession,
   uploadWorkspaceFiles,
   deliverQueuedRun,
+  sendQueuedRunNow as sendQueuedRunNowRequest,
   isAwaitingQueueSlot,
 } from "../api/sessions.js";
 import { decidePermissionRequest, listPermissionRequests } from "../api/permissions.js";
@@ -788,6 +789,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     queuedRunsRef.current = next(queuedRunsRef.current);
     setQueuedRuns(queuedRunsRef.current);
   }, []);
+  /** The rows the queue card draws from a run listing: every run still waiting
+   *  for its slot, except the rows this view pressed 立即发送 on and is holding
+   *  a bubble for — the press already took those out of the card, and the
+   *  bubble stands for them until the run starts or the server writes their
+   *  message. A `directSend` row created by a message sent while the queue is
+   *  held (#2622) has no bubble: it waits behind the active run and stays in
+   *  the card until the scheduler starts it. */
+  const awaitingQueueRuns = useCallback((runs: readonly SessionRun[]): SessionRun[] =>
+    runs.filter((run) => isAwaitingQueueSlot(run)
+      && !pendingDeliveriesRef.current.some((entry) => entry.runId === run.id)), []);
   /** The open session's whole run listing, for the transcript's placement of a
    *  sentence a running answer took in. Written wherever a listing is read
    *  alongside the transcript — the placement is only as good as the listing
@@ -1914,7 +1925,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
             // remove it from the queue (the scheduler took the slot, or it was
             // cancelled); a queued snapshot puts it there.
             commitQueuedRuns((current) => current.filter((entry) => entry.id !== incoming.id)
-              .concat(isAwaitingQueueSlot(incoming) ? [incoming] : [])
+              .concat(awaitingQueueRuns([incoming]))
               .sort((left, right) => left.queueOrder - right.queueOrder));
             return;
           }
@@ -1997,7 +2008,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           void refreshReviewer(target);
         }
       },
-    [commitQueuedRuns, noteSessionRun, refreshReviewer, refreshSessionLists, updateRun],
+    [awaitingQueueRuns, commitQueuedRuns, noteSessionRun, refreshReviewer, refreshSessionLists, updateRun],
   );
 
   /** Follow an already-existing run. `live` marks it as unfinished, which is
@@ -2115,12 +2126,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       try {
         const runs = await listRuns(client, target);
         if (sessionRef.current !== target) return;
-        commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+        commitQueuedRuns(() => awaitingQueueRuns(runs));
       } catch (reason) {
         if (!isAuthFailure(reason) && sessionRef.current === target) report(reason);
       }
     },
-    [client, commitQueuedRuns, report],
+    [awaitingQueueRuns, client, commitQueuedRuns, report],
   );
 
   /** Take one queued run out of the queue. The server is the arbiter: it
@@ -2205,8 +2216,20 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         ? current
         : [...current, { content: run.prompt, runId }]);
       commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
+      // #2622: choose the request from whether a turn is actually streaming,
+      // not from cached detail — after a Stop `runningRef` clears when the
+      // terminal frame lands, while `detailsBySession` is refreshed only later
+      // by `settle()`, so a stale `queuePaused` would send an idle held row
+      // down `/deliver`, which never schedules it. With nothing streaming,
+      // always ask the server to send this row directly (`/send-now`): it
+      // marks a waiting row `directSend` and schedules it, and is idempotent
+      // for any other row. While a turn is streaming, the press stays the
+      // older request for the next turn boundary (`/deliver`).
+      const streaming = runningRef.current;
       try {
-        const sent = await deliverQueuedRun(client, target, runId);
+        const sent = streaming
+          ? await deliverQueuedRun(client, target, runId)
+          : await sendQueuedRunNowRequest(client, target, runId);
         if (sessionRef.current !== target) return;
         // Anything but `queued` means the scheduler owns it now: the message is
         // in the conversation for real, drawn by the run's own stream, so the
@@ -2214,6 +2237,27 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // duplicate.
         if (sent.status !== "queued") {
           commitPendingDeliveries((current) => current.filter((entry) => entry.runId !== runId));
+        }
+        if (!streaming) {
+          // The directly sent row is this view's turn now: follow it so its
+          // answer streams here like any other run, and let its settle hand the
+          // queue on — under the held queue that hand-off leaves waiting rows
+          // where they are, so the rest of the queue stays put. The branch is
+          // the chosen endpoint, never the stale cached `queuePaused`.
+          //
+          // A settle still closing the turn before this press may not have
+          // read yet: take the send epoch over so its writes cannot reset the
+          // run state or clear the echo this follow is opening, and clear the
+          // old run state so the followed row is adopted cleanly instead of
+          // being mistaken for a snapshot of the turn that just stopped.
+          sendEpoch.current += 1;
+          clearTimeout(configurationRetryTimer.current);
+          configurationRetryTimer.current = undefined;
+          pendingConfigurationRefresh.current = undefined;
+          configurationRefreshEpoch.current += 1;
+          resetRun();
+          setPendingMessage(undefined);
+          await followAndSettle(target, runId, true);
         }
       } catch (reason) {
         report(reason);
@@ -2224,14 +2268,14 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         try {
           const runs = await listRuns(client, target);
           if (sessionRef.current === target) {
-            commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+            commitQueuedRuns(() => awaitingQueueRuns(runs));
           }
         } catch (refreshReason) {
           report(refreshReason);
         }
       }
     },
-    [client, commitPendingDeliveries, commitQueuedRuns, report],
+    [awaitingQueueRuns, client, commitPendingDeliveries, commitQueuedRuns, followAndSettle, report, resetRun],
   );
 
   /** The queue card's drag handoff: write the new order, take the server's
@@ -2244,7 +2288,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       try {
         const queued = await reorderSessionRunQueue(client, target, orderedRunIds);
         if (sessionRef.current !== target) return;
-        commitQueuedRuns(() => queued.filter(isAwaitingQueueSlot));
+        commitQueuedRuns(() => awaitingQueueRuns(queued));
       } catch (reason) {
         report(reason);
         // Snap the card back to the server's queue before the user drags on a
@@ -2252,14 +2296,14 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         try {
           const runs = await listRuns(client, target);
           if (sessionRef.current === target) {
-            commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+            commitQueuedRuns(() => awaitingQueueRuns(runs));
           }
         } catch (refreshReason) {
           report(refreshReason);
         }
       }
     },
-    [client, commitQueuedRuns, report],
+    [awaitingQueueRuns, client, commitQueuedRuns, report],
   );
 
   /**
@@ -2325,7 +2369,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
             // leaves the list: the turn that ended is the one that was holding
             // it back, and the scheduler picks the next slot the moment this
             // status lands.
-            commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+            commitQueuedRuns(() => awaitingQueueRuns(runs));
             // The whole listing, for the transcript's placement of a sentence a
             //  running answer took in. Written beside the transcript rather than
             //  on its own: the placement joins this list to these messages, and
@@ -2350,9 +2394,18 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // the same way. Whether this settle is still the newest one — and
         // whether a send has since taken the wire — is decided at the follow
         // below, one read later, not captured here.
+        // #2622: under a held queue (a Stop left waiting rows behind) the
+        // server will not start those waiting rows at all — the gate stays
+        // closed until one is sent directly. Handing the view to one of them
+        // would subscribe to a run that never starts, so in that state only a
+        // row that is already running/blocked, or one sent directly or already
+        // delivered, counts as the queue's next turn. Waiting rows stay in the
+        // card until the reader acts on them.
+        const held = fresh.queuePaused === true;
         queuedNext = runs
           .filter((run) => (run.status === "queued" || run.status === "running" || run.status === "blocked")
-            && run.id !== finishedRunId)
+            && run.id !== finishedRunId
+            && (!held || run.status !== "queued" || run.directSend === true || !isAwaitingQueueSlot(run)))
           .sort((left, right) => left.queueOrder - right.queueOrder)
           .at(0);
       } catch (reason) {
@@ -2400,7 +2453,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         await followAndSettle(target, queuedNext.id, true);
       }
     },
-    [buildReplays, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshPanel, refreshReviewer, refreshSessionLists, report, resetRun],
+    [awaitingQueueRuns, buildReplays, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshPanel, refreshReviewer, refreshSessionLists, report, resetRun],
   );
   settleRef.current = settle;
 
@@ -2442,7 +2495,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         resetRun();
         // A queued run is not followed here — it is not live yet, and the
         // queue is what the composer draws for it until the scheduler takes it.
-        commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+        commitQueuedRuns(() => awaitingQueueRuns(runs));
         commitRunRecords(runs);
         releaseDeliveredBubbles(runs, fresh.messages);
         const live = runs.filter(entry => entry.status === "running" || entry.status === "blocked").at(-1);
@@ -2479,7 +2532,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         scheduleRetry();
       }
     })();
-  }, [buildReplays, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshModels, refreshPanel, refreshSessionLists, report, resetRun]);
+  }, [awaitingQueueRuns, buildReplays, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshModels, refreshPanel, refreshSessionLists, report, resetRun]);
 
   useEffect(() => {
     const pending = pendingConfigurationRefresh.current;
@@ -2943,7 +2996,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // scheduler takes the slot — the settle inside `followAndSettle` is
         // what hands it the slot from a re-open, the same way a send's own
         // settle does for the run it started.
-        commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
+        commitQueuedRuns(() => awaitingQueueRuns(runs));
         // The whole listing, in the same read the transcript came from: this is
         // the case P2 is about — a Session opened cold has no optimistic bubble
         // to say where a delivered sentence belongs, so the records are what
@@ -2961,7 +3014,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         report(reason);
       }
     },
-    [buildReplays, clearSession, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshPanel, refreshReviewer, refreshSessionLists, report],
+    [awaitingQueueRuns, buildReplays, clearSession, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshPanel, refreshReviewer, refreshSessionLists, report],
   );
 
   /**

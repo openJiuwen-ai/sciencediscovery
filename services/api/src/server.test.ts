@@ -569,8 +569,26 @@ async function removeTestRoot(root: string): Promise<void> {
         await jsonRequest(`${origin}/api/sessions/${session.id}/run/cancel`, { headers: authorization, method: "POST" });
       }
     }
+    // #2622: a Stop closes the Session gate and leaves the waiting rows behind
+    // it queued (held), so draining a fixture also cancels every non-terminal
+    // run by id — queued rows first or last, repeatedly, because draining a
+    // running turn can still settle a row the stop did not name.
+    const cancelRemainingRuns = async (): Promise<RuntimeStatus["sessions"]> => {
+      const sessions = (await jsonRequest<RuntimeStatus>(`${origin}/api/runtime-status`, { headers: authorization })).body.sessions;
+      for (const entry of sessions) {
+        const runs = await jsonRequest<SessionRun[]>(`${origin}/api/sessions/${encodeURIComponent(entry.sessionId)}/runs`, { headers: authorization });
+        for (const run of runs.body) {
+          if (run.status !== "queued" && run.status !== "running" && run.status !== "blocked") continue;
+          await jsonRequest(
+            `${origin}/api/sessions/${encodeURIComponent(entry.sessionId)}/runs/${encodeURIComponent(run.id)}/cancel`,
+            { headers: authorization, method: "POST" },
+          );
+        }
+      }
+      return (await jsonRequest<RuntimeStatus>(`${origin}/api/runtime-status`, { headers: authorization })).body.sessions;
+    };
     await waitUntil(
-      async () => (await jsonRequest<RuntimeStatus>(`${origin}/api/runtime-status`, { headers: authorization })).body.sessions,
+      cancelRemainingRuns,
       (sessions) => sessions.length === 0,
       { description: "Fixture teardown draining Agent turns before deleting data", describe: (sessions) => JSON.stringify(sessions) },
     );
@@ -3743,6 +3761,14 @@ test("timeout settings drive live runs, runtime status, and persistent explainab
     method: "POST",
   });
   assert.equal(cancelledRun.status, 200);
+  // Stop cancels the active run only (#2622): wait for the submitted run to be
+  // running before stopping it, instead of racing its start and having the
+  // Stop find an idle queue.
+  await waitUntil(
+    () => jsonRequest<SessionRun[]>(`${origin}/api/sessions/${cancelledSession.body.id}/runs`, { headers: authorization }),
+    ({ body }) => body.some((run) => run.status === "running"),
+    { description: "the submitted run to start", describe: ({ body }) => JSON.stringify(body.map((run) => run.status)) },
+  );
   const cancellation = await jsonRequest<{ cancelled: true; sessionId: string }>(
     `${origin}/api/sessions/${cancelledSession.body.id}/run/cancel`,
     { headers: authorization, method: "POST" },
