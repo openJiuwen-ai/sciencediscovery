@@ -421,6 +421,12 @@ $script:W0Delta = ""
 $script:Backups = @()   # @{ UserData; Backup } pairs - restore first, wipe second
 $script:JudgeLogPath = $null
 $script:SseLogPath = $null
+# P-009: Cleanup runs from the script's finally, so it must never throw or
+# exit on its own - measured on 5.1, a throw/exit in finally overrides the
+# try's exit code (gate 3 -> 1) and skips the rest of the teardown. The idle
+# wait records its failure here; the exit code is decided after Cleanup.
+$script:IdleCleanupFailure = 0   # 0 = clean, otherwise the wait script's exit code
+$script:SmokeExitCode = $null    # the gate's verdict (0/1/3), read before Cleanup runs
 
 function Kill-AppTree {
   # taskkill /T walks the whole tree (the mac smoke's BFS descendant kill
@@ -611,6 +617,49 @@ function Cleanup {
   # so the tree kill above never reaches it. It must be stopped explicitly or it
   # outlives the smoke and holds its instance ports.
   Stop-JwApp
+  # Direct run only (P-009): the app was launched from the install tree, and
+  # it starts detached background workers of its own - micromamba creating
+  # the Python environment - that are children of neither the Electron
+  # process nor anything the two kills above name. A worker that outlives
+  # this smoke keeps executing out of the install tree, and the step that
+  # uninstalls next cannot delete the executable it runs (Windows holds the
+  # file open): Package #62 left micromamba.exe behind with four
+  # "micromamba.exe package extract" processes still alive. The smoke
+  # started them, so the smoke waits for them - bounded, then stops them -
+  # instead of handing a busy install tree to the uninstaller. The same
+  # script runs again right before that uninstaller, as the belt to this
+  # braces: something started between the two would otherwise be missed.
+  # The path rides the env var (never argv - the residue check sweeps
+  # command lines for it, F16) and is cleared here rather than left to the
+  # SD_* sweep below, so a failure in between cannot leak it. A failure of
+  # the wait is remembered, NOT thrown: cleanup runs from the script's
+  # finally, where a throw would skip every step below (mock/hyperbot
+  # stop, wizard restore, throwaway wipe) and overwrite the smoke's own
+  # verdict (measured on 5.1: the gate's exit 3 became 1). Record it here
+  # and let the exit code decided after Cleanup carry it: a green gate
+  # becomes the wait's failure code, a non-zero verdict keeps its own.
+  if ($directRun -and $targetRoot) {
+    $idle = Join-Path $ScriptDir "perf-wait-install-idle-win.ps1"
+    if (Test-Path -LiteralPath $idle) {
+      $env:SD_INSTALL_DIR_RESIDUE = $targetRoot
+      $idleRc = 1
+      try {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $idle
+        $idleRc = $LASTEXITCODE
+      } catch {
+        Write-Host "[perf-smoke-win] the idle wait could not be run: $($_.Exception.Message)" -ForegroundColor Red
+      } finally {
+        Remove-Item Env:\SD_INSTALL_DIR_RESIDUE -ErrorAction SilentlyContinue
+      }
+      if ($idleRc -ne 0) {
+        $script:IdleCleanupFailure = $idleRc
+        Write-Host "[perf-smoke-win] FAIL: perf-wait-install-idle-win exited $idleRc - a process would not stop; the rest of Cleanup still runs and the exit code is decided after it" -ForegroundColor Red
+      }
+    } else {
+      $script:IdleCleanupFailure = 2
+      Write-Host "[perf-smoke-win] FAIL: $idle is missing - cannot wait out the background workers (P-009)" -ForegroundColor Red
+    }
+  }
   if ($script:MockProc -and -not $script:MockProc.HasExited) {
     cmd /c "taskkill /PID $($script:MockProc.Id) /T /F 2>nul" | Out-Null
     Start-Sleep -Seconds 1
@@ -1889,7 +1938,17 @@ try {
   # quote-escaping for paths with spaces; node + args array needs none.
   $gateLog = & node $Gate $JudgeLog @GateArgs 2>&1
   $gateLog | Write-Host
-  exit $LASTEXITCODE
+  $script:SmokeExitCode = $LASTEXITCODE
 } finally {
   Cleanup
 }
+# P-009: the exit code is decided HERE, after every cleanup step ran.
+# Cleanup only records a failed idle wait ($script:IdleCleanupFailure), so
+# the verdict the gate gave is still intact; a green one must not hide a
+# worker that would not stop (D7 would fail on that residue), and a
+# non-zero one already fails the step - it keeps its own code (3 = hang).
+if ($script:IdleCleanupFailure -and -not $script:SmokeExitCode) {
+  Write-Host "[perf-smoke-win] FAIL: a process was still running out of the install dir when the smoke ended (wait exit $($script:IdleCleanupFailure)) - D7 would fail on that residue" -ForegroundColor Red
+  exit $script:IdleCleanupFailure
+}
+exit $script:SmokeExitCode
