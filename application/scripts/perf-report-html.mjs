@@ -485,7 +485,7 @@ const ROW_HOW_OVERRIDES = {
   "processes": "独立判定：卸载后仍指向安装位置或数据目录的进程数，命中即 hang（非数值相加）。",
   "ports": "独立判定：卸载后仍由本应用进程持有的监听套接字数，命中即 hang。",
   "data-footprint": "独立判定：安装位置或数据目录剩余条目数，非空即 hang。",
-  "first-chat-e2e": "大指标 = 首对话整窗（run-enqueue-enter → first-chat-run-end-mark 的墙钟跨度），不是各段直接相加；嵌套项不参与求和（分区对账见下方表格）。",
+  "first-chat-e2e": "大指标 = 首对话整窗（run-enqueue-enter → first-chat-run-end-mark 的墙钟跨度），不是各段直接相加；下列小指标互相重叠，不可相加（整窗由互不重叠的分区对账，该核对由门禁执行，残差非 0 即判失败）。",
   "first-chat-app": "软件自身耗时 = 整窗 first-chat-e2e − 落在窗内的模型段（[model-sse-summary]）的差值。",
   "later-chat-e2e": "整窗 = 第 2 条消息 run-enqueue-enter → first-chat-run-end-mark 的墙钟跨度（含模型往返；多条取最差）。",
   "later-chat-app": "软件自身耗时 = 整窗 later-chat-e2e − 模型段（[model-sse-summary]）的差值（多条取最差）。",
@@ -1407,7 +1407,18 @@ let laterRows = [];
     const hint = laterE2e && typeof laterE2e.durationMs === "number"
       ? `后续对话（同一会话第 2 条起）· 模型 ${whichModel} · 大数字（整窗） ${fmtMs(e2eWin)} = run-enqueue-enter → first-chat-run-end-mark${spread}`
       : "后续对话（同一会话第 2 条起）· 大数字 整窗 later-chat-e2e";
-    groups.push({ id: "later-chat", title: "⑤b 后续对话", unit: "ms", rows: laterRows.filter((r) => r !== laterApp), judged: true, hint });
+    // The app row is not SHOWN, but it is still JUDGED, and the banner still
+    // counts it (the hang/reg sums above run over all of laterRows). Leaving it
+    // out of the group's rows left the badge computing over the window row
+    // alone, so a hanging app row made the banner red over a green ⑤b card
+    // (PR #2603 review, F17). It rides `failureRowsForWorst` — the channel the
+    // launch cards already use for failures they count but do not display —
+    // and `unlistedRows` hands it to the card so it can be named.
+    const hidden = laterApp ? [laterApp] : [];
+    groups.push({
+      id: "later-chat", title: "⑤b 后续对话", unit: "ms", rows: laterRows.filter((r) => r !== laterApp), judged: true, hint,
+      failureRowsForWorst: hidden, unlistedRows: hidden,
+    });
   } else if (laterNotApplicable) {
     groups.push({
       id: "later-chat", title: "⑤b 后续对话", unit: "ms",
@@ -1684,6 +1695,21 @@ function componentGlossaryHtml() {
 </details>`;
 }
 
+// The note a card prints for a row it does NOT list but whose failure it still
+// counts (PR #2603 review, F17/F18). The small-metric rule hides rows — a
+// nested segment, a computed row — without un-judging them, so the badge can
+// go red over a table that reads clean. Every card that filters its rows
+// prints this note, computed the same way: the hidden rows that carry a
+// failing verdict, named with their value. One function for all three card
+// kinds, because the first version of this rule implemented the note for the
+// launch cards only and left ⑤ and ⑤b with the contradiction.
+function unlistedFailureNote(hiddenRows, why) {
+  const failing = hiddenRows.filter((r) => r && LAUNCH_FAILURES.has(r.verdict));
+  if (failing.length === 0) return "";
+  const names = failing.map((r) => `${r.component} ${typeof r.durationMs === "number" ? fmtMs(r.durationMs) : "未量到"}`);
+  return `<p class="hint">另有 ${failing.length} 项不计入小指标表（${why}）：${esc(names.join("、"))}。它们不是这个数的组成部分，但判定仍计入总结果。</p>`;
+}
+
 function cardSection(c) {
   // The derivation line is printed in all three shapes, not just the judged
   // one: a not-run card still has a metric, and "why is this card empty" and
@@ -1745,12 +1771,10 @@ function cardSection(c) {
     // A failure on a row this card does not list still counts towards the
     // banner (see launchRowsFor). Name it here, or a red badge over a clean
     // table is the same mystery the other-round note above exists to prevent.
-    const unlistedFailures = c.rows.filter(
-      (r) => r !== spanRow && !subRows.includes(r) && LAUNCH_FAILURES.has(r.verdict),
+    const unlistedNote = unlistedFailureNote(
+      [...c.rows.filter((r) => r !== spanRow && !subRows.includes(r)), ...(c.unlistedRows ?? [])],
+      "起点或终点在这一段之外",
     );
-    const unlistedNote = unlistedFailures.length
-      ? `<p class="hint">另有 ${unlistedFailures.length} 项不计入小指标表（起点或终点在这一段之外）：${esc(unlistedFailures.map((r) => `${r.component} ${fmtMs(r.durationMs)}`).join("、"))}。它们不是这一段的组成部分，但判定仍计入总结果。</p>`
-      : "";
     return `<section class="card">
   <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}${cardBackendTag}</header>
   ${derive}
@@ -1789,19 +1813,28 @@ function cardSection(c) {
   </table>
 </section>`;
   }
-  if (c.id === "first-chat" && c.judged && c.accounting && c.accounting.complete) {
+  if (c.id === "first-chat" && c.judged) {
     // [SD-PERF-⑤] Q1 (2026-12-16): the big number is the WHOLE WINDOW
     // (first-chat-e2e, run-enqueue-enter → first-chat-run-end-mark), the
-    // owner's own timing definition. first-chat-app (window − model segment)
-    // is a small metric listed beside it, labelled 已去除模型; the two are
-    // never mixed. The model kind still leads the card (the owner's rule
-    // 「需要写清楚是真实模型还是 mock，不然谁知道」), because a window timing
-    // without knowing which model answered cannot be compared to a hand timing.
-    const a = c.accounting;
+    // owner's own timing definition; the segments beneath it are listed
+    // beside it and never mixed with it. The model kind still leads the card
+    // (the owner's rule 「需要写清楚是真实模型还是 mock，不然谁知道」), because a
+    // window timing without knowing which model answered cannot be compared
+    // to a hand timing.
+    //
+    // [SD-PERF-小指标] (PR #2603 review, F19) This branch used to require a
+    // COMPLETE first-chat ledger. A legacy sessions.json (rows only, no
+    // `firstChat`) then fell through to the generic branch below, which prints
+    // every row — the nested segments and the computed app-time row the
+    // owner's rule takes out — and did so with a hint the glossary could not
+    // back. The row filter is the owner's rule and does not depend on the
+    // ledger; only the model-kind headline does (it reads the ledger's model
+    // names). So every JUDGED ⑤ is rendered here, filtered; a doc without a
+    // ledger gets the plain headline instead of a guess.
+    const a = c.accounting && c.accounting.complete ? c.accounting : null;
     const e2eRow = c.rows.find((r) => r.component === "first-chat-e2e");
-    const appRow = c.rows.find((r) => r.component === "first-chat-app");
-    const bigVal = typeof e2eRow?.durationMs === "number" ? e2eRow.durationMs : a.windowMs;
-    const names = a.modelNames ?? [];
+    const bigVal = typeof e2eRow?.durationMs === "number" ? e2eRow.durationMs : a?.windowMs;
+    const names = a?.modelNames ?? [];
     const isMock = names.length > 0 && names.every((n) => /mock/i.test(n));
     const whichModel = names.length === 0
       ? "模型名未知（窗口内没有模型记录）"
@@ -1824,19 +1857,33 @@ function cardSection(c) {
     // thirteen rows flat — the big number among its own parts, the nested
     // segments, rows that are skipped on every run, and first-chat-app (a
     // computed row) — followed by a partition table and a nesting table that
-    // existed to explain why those rows cannot be added. With only the
-    // outermost segments listed there is nothing left to reconcile, so the
-    // accounting block goes too. Model kind stays in the headline (mock vs
-    // real is the one fact a window timing cannot be read without).
-    const subRows = submetricsOf(c.id)
+    // existed to explain why those rows cannot be added.
+    //
+    // [SD-PERF-小指标] (2026-12-19, the owner's rule) the reconciliation
+    // tables are NOT rendered: a small metric is listed only when both of its
+    // events lie inside the big number's window AND it is not nested in a
+    // listed row, and the owner asked for the model-removed app time to go.
+    // The ledger itself still reconciles (the gate asserts residual 0, and
+    // firstChatAccounting names the Hyperbot submission pair inside the
+    // idle:build->first-byte gap — PR #2603 review F3), but that is a check
+    // the gate runs, not a table the owner asked to read. PR #2603 review
+    // F19 asked for the accounting block to stay "conditional"; it is — on
+    // the owner's rule, which is the stricter of the two. Model kind stays in
+    // the headline (mock vs real is the one fact a window timing cannot be
+    // read without).
+    const shownRows = [e2eRow, ...submetricsOf(c.id)
       .map((comp) => c.rows.find((r) => r.component === comp))
-      .filter(Boolean);
-    const rowsHtml = [e2eRow, ...subRows].filter(Boolean).map((r) => rowHtml(r, c.unit)).join("");
+      .filter(Boolean)].filter(Boolean);
+    const rowsHtml = shownRows.map((r) => rowHtml(r, c.unit)).join("");
+    // ...and a hidden row that FAILED is named (F18): `c.rows` keeps every
+    // api row, so the badge is red on it — the table must say why.
+    const unlistedNote = unlistedFailureNote(c.rows.filter((r) => !shownRows.includes(r)), "嵌在已列分段内，或由整窗算出");
     return `<section class="card">
   <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}${cardBackendTag}</header>
   ${derive}
   ${headline}
   <p class="hint">小指标只列起点、终点都落在整窗之内的分段（首行是大指标本身；各行互相重叠，不可相加）。</p>
+  ${unlistedNote}
   <table>
     ${tableHead}
     <tbody>${rowsHtml}</tbody>
@@ -1881,12 +1928,16 @@ function cardSection(c) {
       : "";
     // [SD-PERF-小指标] later-chat-app is a computed row (window − model), not a
     // span between two stamped events, so it is not a small metric of this
-    // card; only the big number's own row is listed.
+    // card; only the big number's own row is listed. It is still JUDGED, and
+    // a failing app row is named here (F17) — `unlistedRows` carries it from
+    // the group, where it is also fed to the badge.
     const rowsHtml = [e2eRow].filter(Boolean).map((r) => rowHtml(r, c.unit)).join("");
+    const unlistedNote = unlistedFailureNote(c.unlistedRows ?? [], "由整窗算出，不是两个埋点之间的跨度");
     return `<section class="card">
   <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}${cardBackendTag}</header>
   ${derive}
   ${headline || `<p class="hint">${esc(c.hint || "")}</p>`}
+  ${unlistedNote}
   <table>
     ${tableHead}
     <tbody>${rowsHtml}</tbody>

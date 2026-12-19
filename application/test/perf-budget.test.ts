@@ -30,6 +30,7 @@ import {
   componentDurations,
   firstChatAccounting,
   COMPONENT_NAMES,
+  windowAnswered,
 } from "../scripts/lib/parse-perf-timeline.mjs";
 import {
   BUDGETS,
@@ -2251,4 +2252,153 @@ test("G4: a fixed-route LATER chat counts as a later chat (⑤b), not as cancell
   assert.equal(e2e.notApplicable, undefined, "a fixed-route later chat must be a later chat");
   assert.equal(e2e.durationMs, 7000, "its whole window is measured from the same marks");
   assert.equal(app.chats.length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// PR #2603 review (2026-12-18), F11 / F12 — the fixed-route exemption is one
+// exact shape, and both readers of the log must agree on where it stops.
+
+test("F11: a fixed-route window with a HALF recording-done pair is NOT answered — same verdict as the api gate", () => {
+  // `record()` writes the done only after the enter, so either half proves
+  // record() ran and the other half is a lost write. perf-api-gate's
+  // windowOutcome returns `half-pair` (answered:false) for that shape;
+  // windowAnswered used to return true whenever the route mark was present,
+  // so the two readers disagreed about one row — which the comment on
+  // windowAnswered forbids.
+  const ev = (event: string) => ({ domain: "api", event, atMs: 0, offsetMs: 0, raw: "" });
+  assert.equal(windowAnswered([ev("hyperbot-fixed-route-mark"), ev("recording-done-enter")]), false,
+    "route mark + lone enter is a half pair: judged, not exempt");
+  assert.equal(windowAnswered([ev("hyperbot-fixed-route-mark"), ev("recording-done-done")]), false,
+    "route mark + lone done is a half pair: judged, not exempt");
+  // The exemption is exactly ONE shape: the route mark and NO pair at all.
+  assert.equal(windowAnswered([ev("hyperbot-fixed-route-mark")]), true, "a fixed-route window with no pair is answered");
+  // And the ordinary shape is untouched.
+  assert.equal(windowAnswered([ev("recording-done-enter"), ev("recording-done-done")]), true, "a full pair is answered");
+  assert.equal(windowAnswered([]), false, "no evidence is not answered");
+});
+
+test("F12: a fixed-route window that also wrote a gateway first-byte half pair gets the FULL ledger, not the short one", () => {
+  // The fixed-route predicate rejected a window that wrote `first-byte-enter`
+  // but not one that wrote a lone `first-byte-done` (the lost-enter half).
+  // Such a window was handed the shorter fixed-route ledger, which reported
+  // complete:true / missing:[] / residual 0 while the parsed first-byte row
+  // hung — the JSON accounting read clean on a defect the gate had caught.
+  // Same fixture shape as G3/G4 above: drop the gateway model lines, splice
+  // the route mark into the first chat's window.
+  const base = syntheticFirstSession();
+  const dropModelLines = (s: typeof base) => s.filter((e) => !(
+    e.domain === "api" && /^(model-dispatch|first-byte|recording-done)-/.test(e.event)
+  ));
+  const stamp = (ev: string, atMs: number) => ({
+    domain: "api", event: ev, atMs, offsetMs: 0,
+    raw: `${new Date(atMs).toISOString()} INFO [api] event=sd-perf component=${ev.replace(/-[^-]+$/, "")} phase=${ev.slice(ev.lastIndexOf("-") + 1)} elapsed=0ms`,
+  });
+  const spliceBeforeEnd = (s: typeof base, events: ReturnType<typeof stamp>[]) => {
+    const endIdx = s.findIndex((e) => e.domain === "api" && e.event === "first-chat-run-end-mark");
+    return [...s.slice(0, endIdx), ...events, ...s.slice(endIdx)];
+  };
+  const mark = () => {
+    const endIdx = dropModelLines(base).findIndex((e) => e.domain === "api" && e.event === "first-chat-run-end-mark");
+    return stamp("hyperbot-fixed-route-mark", dropModelLines(base)[endIdx]!.atMs - 500);
+  };
+  const FIXED_ROUTE_KEYS = [
+    "run-enqueue", "idle:enqueue->schedule", "run-schedule",
+    "idle:schedule->build", "agent-build", "tail:build->run-end",
+  ];
+  // Healthy fixed route: the short ledger, complete.
+  const healthy = firstChatAccounting(spliceBeforeEnd(dropModelLines(base), [mark()]));
+  assert.deepEqual(healthy.parts.map((p) => p.key), FIXED_ROUTE_KEYS,
+    "precondition: a healthy fixed-route window reconciles against the short ledger");
+  assert.equal(healthy.complete, true);
+  assert.equal(healthy.residualMs, 0);
+  // Both halves of the gateway pair are a defect on this route: a lone done
+  // (the lost-enter half) ...
+  const endAt = dropModelLines(base).find((e) => e.domain === "api" && e.event === "first-chat-run-end-mark")!.atMs;
+  for (const orphanEvent of ["first-byte-done", "first-byte-enter"]) {
+    const broken = firstChatAccounting(spliceBeforeEnd(dropModelLines(base), [mark(), stamp(orphanEvent, endAt - 100)]));
+    assert.equal(broken.fixedRoute, false, `${orphanEvent}: a window that wrote a gateway first-byte event is not the fixed route`);
+    assert.deepEqual(broken.parts.map((p) => p.key).filter((k) => k === "idle:build->first-byte" || k === "first-byte"),
+      ["idle:build->first-byte", "first-byte"], `${orphanEvent}: it is handed the FULL ledger`);
+    assert.equal(broken.complete, false, `${orphanEvent}: the short ledger must not report it complete`);
+    assert.ok(broken.missing.some((m: string) => /first-byte/.test(m)), `${orphanEvent}: the missing gateway event is named in missing[]`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PR #2603 review (2026-12-18), F3 — the ledger names the Hyperbot submission
+// segments it already judges.
+
+test("F3: a Hyperbot gateway window lists hyperbot-submit/dispatch as nested in the idle:build->first-byte gap, and still reconciles to residual 0", () => {
+  // The row table judged `hyperbot-submit` and `hyperbot-dispatch`, but the
+  // ledger still carried one part labelled `idle:build->first-byte`, so the
+  // two named segments were invisible in the reconciliation table and the
+  // gap read as idle time. On the real 2026-12-19 run that gap is 2723ms of
+  // a 3296ms first chat — 13ms submit + 2710ms dispatch = the whole gap.
+  // The segments are NESTED in the gap (measured, shown, never added), so
+  // the partition stays connected and the parts still sum to the window.
+  const base = syntheticFirstSession();
+  const stamp = (ev: string, iso: string) => ({
+    domain: "api", event: ev, atMs: Date.parse(iso), offsetMs: 0,
+    raw: `${iso} INFO [api] event=sd-perf component=${ev.replace(/-[^-]+$/, "")} phase=${ev.slice(ev.lastIndexOf("-") + 1)} elapsed=0ms`,
+  });
+  const spliceBefore = (s: typeof base, before: string, events: ReturnType<typeof stamp>[]) => {
+    const idx = s.findIndex((e) => e.domain === "api" && e.event === before);
+    return [...s.slice(0, idx), ...events, ...s.slice(idx)];
+  };
+  // The fixture's agent-build-done is 12:07:58.500 and its
+  // model-dispatch-enter is 12:07:58.600: the gap is 100ms. The submission
+  // pair tiles it exactly: 50ms submit, 50ms dispatch. Spliced where the real
+  // log has it (after the build, before the gateway's first request) because
+  // the pairs match on event order.
+  const hyperbot = spliceBefore(base, "model-dispatch-enter", [
+    stamp("hyperbot-submit-enter", "2026-11-24T12:07:58.500Z"),
+    stamp("hyperbot-submit-done", "2026-11-24T12:07:58.550Z"),
+  ]);
+  const acct = firstChatAccounting(hyperbot);
+  const nested = Object.fromEntries(acct.nested.map((n) => [n.key, n]));
+  const gap = acct.parts.find((p) => p.key === "idle:build->first-byte")!;
+  assert.ok(nested["hyperbot-submit"], "the submit segment is named in the ledger");
+  assert.ok(nested["hyperbot-dispatch"], "the dispatch segment is named in the ledger");
+  assert.equal(nested["hyperbot-submit"].inside, "idle:build->first-byte", "submit is nested in the gap it tiles");
+  assert.equal(nested["hyperbot-dispatch"].inside, "idle:build->first-byte", "dispatch is nested in the gap it tiles");
+  assert.equal(nested["hyperbot-submit"].ms, 50);
+  assert.equal(nested["hyperbot-dispatch"].ms, 50);
+  assert.equal(gap.ms, 100, "the gap is still one part, measured from its own anchors");
+  assert.equal(nested["hyperbot-submit"].ms! + nested["hyperbot-dispatch"].ms!, gap.ms,
+    "the two segments tile the gap end to end on a gateway run");
+  // The contract the ledger exists for is unchanged by the added detail.
+  assert.equal(acct.complete, true);
+  assert.equal(acct.residualMs, 0, "nested detail is never added into the sum");
+  assert.equal(acct.sumMs, acct.windowMs);
+  // The row table and the ledger now agree on the same two measurements.
+  const rows = Object.fromEntries(componentDurations(hyperbot).map((r) => [r.component, r.durationMs]));
+  assert.equal(rows["hyperbot-submit"], nested["hyperbot-submit"].ms, "row table and ledger measure the same submit span");
+  assert.equal(rows["hyperbot-dispatch"], nested["hyperbot-dispatch"].ms, "row table and ledger measure the same dispatch span");
+  // A session without Hyperbot evidence lists neither, and reads nothing missing.
+  const plain = firstChatAccounting(base);
+  assert.equal(plain.nested.some((n) => n.key.startsWith("hyperbot-")), false,
+    "a JiuwenSwarm window has no Hyperbot submission and must not list one");
+  assert.equal(plain.missing.length, 0);
+  // A FIXED-route window keeps the submit segment (it happens on that route
+  // too) nested under the part that replaces the gap, and does not report the
+  // dispatch as missing: its end event is a gateway event that route skips.
+  const dropModelLines = (s: typeof base) => s.filter((e) => !(
+    e.domain === "api" && /^(model-dispatch|first-byte|recording-done)-/.test(e.event)
+  ));
+  const endIdx = dropModelLines(base).findIndex((e) => e.domain === "api" && e.event === "first-chat-run-end-mark");
+  const noModel = dropModelLines(base);
+  const fixed = firstChatAccounting([
+    ...noModel.slice(0, endIdx),
+    stamp("hyperbot-fixed-route-mark", "2026-11-24T12:07:58.500Z"),
+    stamp("hyperbot-submit-enter", "2026-11-24T12:07:58.500Z"),
+    stamp("hyperbot-submit-done", "2026-11-24T12:07:58.550Z"),
+    ...noModel.slice(endIdx),
+  ]);
+  const fixedSubmit = fixed.nested.find((n) => n.key === "hyperbot-submit")!;
+  assert.equal(fixedSubmit.inside, "tail:build->run-end", "the submit segment nests under the part that replaced the gap");
+  assert.equal(fixedSubmit.ms, 50);
+  assert.equal(fixed.nested.some((n) => n.key === "hyperbot-dispatch"), false,
+    "dispatch ends at a gateway event the fixed route never writes: not a missing measurement");
+  assert.equal(fixed.complete, true);
+  assert.equal(fixed.residualMs, 0);
 });

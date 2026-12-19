@@ -626,9 +626,20 @@ export function modelTimeInWindow(session, fromMs, toMs) {
 // Known limit, shared with the api gate: the terminal mark is written for
 // every terminal status, so a fixed-route run that was cancelled also reads
 // as answered here.
+// PR #2603 review, F11: a HALF pair is judged, and outranks the fixed-route
+// fallback. `record()` writes the done only after the enter, so either half
+// proves record() ran and the other half is a lost write (the api gate's
+// windowOutcome returns `half-pair` for it, answered:false). This reader used
+// to return true for a half pair on a fixed-route window — the two readers
+// disagreed about one row, which the comment above forbids. The route's
+// exemption applies only when the pair is absent ALTOGETHER, exactly as in
+// windowOutcome.
 export function windowAnswered(slice) {
   const has = (ev) => slice.some((e) => e.domain === "api" && e.event === ev);
-  if (has("recording-done-enter") && has("recording-done-done")) return true;
+  const entered = has("recording-done-enter");
+  const finished = has("recording-done-done");
+  if (entered && finished) return true;
+  if (entered || finished) return false; // half pair: judged, not exempt
   return has("hyperbot-fixed-route-mark");
 }
 export function chatWindows(session) {
@@ -1218,6 +1229,20 @@ const FIRST_CHAT_NESTED = [
   { key: "skills-import", inside: "agent-build", from: "skills-import-enter", to: "skills-import-done" },
   { key: "model-dispatch", inside: "first-byte", from: "model-dispatch-enter", to: "model-dispatch-done" },
   { key: "recording-done", inside: "tail:first-byte->run-end", from: "recording-done-enter", to: "recording-done-done" },
+  // [SD-PERF] G3 The two submission segments, the same pair the row table
+  // judges (`hyperbot-submit`, `hyperbot-dispatch`). On a Hyperbot gateway
+  // run they tile the `idle:build->first-byte` gap end to end — measured on
+  // 2026-12-19: 13ms + 2710ms = 2723ms = the whole gap — so a gap labelled
+  // idle is really the host execution round trip plus the wait for the first
+  // model request to reach the gateway. Listed here so the ledger shows that
+  // attribution (PR #2603 review F3: the rows existed, the ledger did not
+  // name them). NESTED, not a split of the gap: a session without Hyperbot
+  // evidence has neither pair, and the gap must stay one connected part on
+  // every route so the parts still sum to the window. `hyperbot-dispatch`
+  // ends at `model-dispatch-enter`, which a FIXED-route window never writes,
+  // so it is dropped there (see firstChatAccounting).
+  { key: "hyperbot-submit", inside: "idle:build->first-byte", from: "hyperbot-submit-enter", to: "hyperbot-submit-done" },
+  { key: "hyperbot-dispatch", inside: "idle:build->first-byte", from: "hyperbot-submit-done", to: "model-dispatch-enter" },
 ];
 
 const FIRST_CHAT_PARTITION = [...FIRST_CHAT_BEFORE_BUILD, ...FIRST_CHAT_BUILD, ...FIRST_CHAT_AFTER_BUILD];
@@ -1351,13 +1376,18 @@ export function firstChatAccounting(session, allEvents = session) {
   // design, so it reconciles against the fixed-route partition (see
   // FIRST_CHAT_FIXED_ROUTE). Three conditions, all read off the window: it
   // closed (an unclosed one is a hang whatever route it took), it carries the
-  // route mark, and no gateway first-byte event appears — a fixed-route window
-  // that also wrote one is a defect (the api gate judges it, never exempts
-  // it), and such a window must not be handed the shorter ledger.
+  // route mark, and NO gateway first-byte event appears — not the enter, not
+  // the done. The exemption is one exact shape; a window that wrote either
+  // half of the gateway pair has a defect on the very segment the short ledger
+  // leaves out (the api gate judges it, never exempts it), and handing it the
+  // short ledger reported complete:true / residual 0 on that defect. Any
+  // first-byte event, not a list of two names, so a new gateway phase is
+  // refused for the same reason.
   const inFirstWindow = firstWin && firstWin.endIdx >= 0 ? session.slice(firstWin.startIdx, firstWin.endIdx + 1) : [];
+  const isGatewayFirstByte = (e) => e.domain === "api" && e.event.startsWith("first-byte-");
   const fixedRoute = inFirstWindow.length > 0
     && inFirstWindow.some((e) => e.domain === "api" && e.event === "hyperbot-fixed-route-mark")
-    && !inFirstWindow.some((e) => e.domain === "api" && e.event === "first-byte-enter");
+    && !inFirstWindow.some(isGatewayFirstByte);
   const partition = fixedRoute
     ? FIRST_CHAT_FIXED_ROUTE
     : (withoutAgentBuild ? FIRST_CHAT_WITHOUT_AGENT_BUILD : FIRST_CHAT_PARTITION);
@@ -1365,15 +1395,42 @@ export function firstChatAccounting(session, allEvents = session) {
     const span = apiSpanMs(scope, p.from, p.to);
     return { key: p.key, kind: p.kind, ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
   });
+  const partKeys = new Set(partition.map((p) => p.key));
+  // Where a nested span sits on THIS partition. Its declared parent is the
+  // part that contains it on the full partition; a partition that replaced
+  // the parent (the fixed route folds the gateway gap into one build-to-end
+  // tail) still has the span inside the part starting at the same anchor, so
+  // it nests there instead of vanishing.
+  const insideOf = (p) => {
+    if (partKeys.has(p.inside)) return p.inside;
+    const declared = FIRST_CHAT_PARTITION.find((q) => q.key === p.inside);
+    const host = declared && partition.find((q) => q.from === declared.from);
+    return host ? host.key : null;
+  };
   const nested = FIRST_CHAT_NESTED.filter((p) => {
     if (withoutAgentBuild && p.inside === "agent-build") return false;
     if (jwSkipped && p.inside === "agent-build" && !hasApiEvent(p.from) && !hasApiEvent(p.to)) return false;
     // The gateway's nested detail has no parent on a fixed-route window.
     if (fixedRoute && (p.inside === "first-byte" || p.inside.startsWith("tail:first-byte"))) return false;
+    // A nested span is only shown under a part of this partition. Without
+    // one there is no place to nest it, and the span itself may be
+    // unmeasurable there: `hyperbot-dispatch` ends at `model-dispatch-enter`,
+    // which a fixed-route window never writes by design (the row table skips
+    // it there — G3/G4), so it is not a missing measurement.
+    const inside = insideOf(p);
+    if (inside === null) return false;
+    if (p.key === "hyperbot-dispatch" && fixedRoute) return false;
+    // The Hyperbot submission pair is Hyperbot evidence, not a requirement: a
+    // session that never ran the bundled runtime writes none of it and must
+    // not read as a missing nested measurement. Keyed on the submit ENTER —
+    // the opening of the pair — not on either endpoint: `hyperbot-dispatch`
+    // ends at `model-dispatch-enter`, which a JiuwenSwarm window writes too,
+    // and keying on "either endpoint" listed an orphan dispatch there.
+    if (p.key.startsWith("hyperbot-") && !hasApiEvent("hyperbot-submit-enter")) return false;
     return true;
   }).map((p) => {
     const span = apiSpanMs(scope, p.from, p.to);
-    return { key: p.key, inside: p.inside, ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
+    return { key: p.key, inside: insideOf(p), ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
   });
   const missing = [];
   if (window.ms === null) missing.push(`window: ${window.missing}`);

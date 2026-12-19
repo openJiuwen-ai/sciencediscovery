@@ -283,7 +283,7 @@ const HOW = {
   "model-dispatch": "嵌套在 first-byte 内（同刻 enter，不参与分区求和）。",
   "first-byte": "分区项，enter 在网关请求打开、done 在 SSE 首字节写出。",
   "recording-done": "嵌套在 tail 内（不参与分区求和），只包 completion 记录阶段。",
-  "first-chat-e2e": "大指标 = 首对话整窗（run-enqueue-enter → first-chat-run-end-mark）。不是 8 个段直接相加；它等于不相交分区项之和（residual 0，见下方对账），嵌套项 model-dispatch / recording-done 不参与求和。",
+  "first-chat-e2e": "大指标 = 首对话整窗（run-enqueue-enter → first-chat-run-end-mark）。不是各段直接相加；下列小指标互相重叠，不可相加（整窗与互不重叠的分区之和一致，该核对由门禁执行）。",
   "hyperbot-submit": "新增：enter 紧邻 agent-build-done，done 在 submitHostExecution 返回 accepted 后，墙钟差。",
   "hyperbot-dispatch": "新增：两事件墙钟差；覆盖事件流连接、host 调度、Worker 启动到首个模型请求到达网关。",
   "first-chat-app": "软件自身耗时 = 整窗 first-chat-e2e − 落在窗内的模型段（[model-sse-summary]）的差值。",
@@ -530,6 +530,17 @@ function cardVerdict(rows) {
   return best;
 }
 
+// [SD-PERF-小指标] (PR #2603 review, F16) `small` is what the card SHOWS — the
+// listed small metrics. The gate judges rows the table does not list (nested
+// segments, the computed app-time rows), and the exit code follows those
+// rows, so the counters and the ledger must be computed over everything each
+// group READ, not over what it displays. `judged` is that full set: the big
+// row, the listed rows and every other judged row of the same document that
+// belongs to this metric. Before this, a hanging `model-dispatch` (nested
+// inside first-byte, so unlisted) rendered as 「hang 失败项 0」.
+const LATER_CHAT_COMPS = new Set(["later-chat-e2e", "later-chat-app"]);
+const notListed = (shown, all) => all.filter((r) => r && !shown.includes(r));
+const mkRowAll = (rows, srcDoc) => rows.map((r) => mkRow(r, "ms", { srcDoc })).filter(Boolean);
 const groups = [
   { no: "①", title: "① 安装包大小", unit: "MB", big: g1Big, small: g1Small, kind: "size" },
   { no: "②", title: "② 安装时长", unit: "ms", big: g2Big, small: g2Small, kind: "install" },
@@ -540,6 +551,25 @@ const groups = [
   // ⑥ 卸载残留 is NOT a performance metric (owner, 2026-12-17: 「第6段不是性能，忽略它就行」) —
   // it is a pass/fail sweep with no duration, so it is left out of this report.
 ];
+// The rows each group read in full. A doc whose gate JSON failed to parse is
+// `null` and contributes nothing (same as its card).
+for (const g of groups) {
+  const pool = g.no === "③" ? coldRows
+    : g.no === "④" ? warmRows
+      : g.no === "⑤" ? chatRows.filter((r) => !LATER_CHAT_COMPS.has(r.component))
+        : g.no === "⑤b" ? chatRows.filter((r) => LATER_CHAT_COMPS.has(r.component))
+          : g.no === "①" ? (size?.rows ?? [])
+            : g.no === "②" ? (inst?.rows ?? [])
+              : [];
+  g.judged = mkRowAll(pool, g.no === "③" ? cold : g.no === "④" ? warm : g.no === "⑤" || g.no === "⑤b" ? chat : undefined);
+  // Rows the gate judged but the card does not list (and does not print as the
+  // big row). A FAILING one is named on the card — never promoted into the
+  // small-metric list, which exists to explain the big number, not to list
+  // every verdict.
+  const shownComps = new Set([g.big?.comp, ...g.small.map((r) => r.comp)]);
+  g.unlisted = g.judged.filter((r) => !shownComps.has(r.comp));
+  g.unlistedFailures = g.unlisted.filter((r) => r.verdict === "hang" || r.verdict === "regression" || r.verdict === "misordered");
+}
 // A metric is 未采到 (NOT 挂死) when its BIG row is a hang whose own note names
 // a never-logged event: a test package built before that event existed cannot
 // produce it, so the hang is an artifact of the package, not a measurement.
@@ -547,7 +577,8 @@ const groups = [
 // and are counted on the badge's hang line.
 const isUnmeasuredBig = (g) => g.big?.verdict === "hang" && typeof g.big.note === "string" && /not in log/i.test(g.big.note);
 for (const g of groups) {
-  const all = [g.big, ...g.small].filter(Boolean);
+  // [SD-PERF-小指标] (F16) count over every row the group read, listed or not.
+  const all = (g.judged?.length ? g.judged : [g.big, ...g.small]).filter(Boolean);
   // A card's verdict follows its BIG metric — that is the number the owner
   // reads. A small row that hangs (an event the test package never logged)
   // must not turn a measured big metric red; it is shown red on its own row
@@ -564,8 +595,9 @@ const nMiss = countCard("miss");
 const nHang = countCard("bad");
 const nReg = countCard("warn");
 const nObs6 = countCard("obs");
-// row-level counters (honest detail behind the six-metric badge)
-const allRows = groups.flatMap((g) => [g.big, ...g.small]).filter(Boolean);
+// row-level counters (honest detail behind the six-metric badge). Over every
+// row each group READ (F16): a hidden failing row is still a failing row.
+const allRows = groups.flatMap((g) => g.judged?.length ? g.judged : [g.big, ...g.small]).filter(Boolean);
 const hangRows = allRows.filter((r) => r.verdict === "hang").length;
 const regRows = allRows.filter((r) => r.verdict === "regression").length;
 const obsRows = allRows.filter((r) => disp(r).cls === "obs").length;
@@ -960,6 +992,18 @@ function legendOf(g) {
   return `${kind}<span><i style="background:#1d4ed8"></i>${esc(name)}</span><span><i style="background:${budgetCol}"></i>${g.no === "①" ? "预算线" : g.big && typeof g.big.regressionLine === "number" ? "回归线（基线 × 容差）" : g.big && g.big.verdict === "regression" ? "回归线" : "上限线（hang）"}</span>`;
 }
 
+// [SD-PERF-小指标] (PR #2603 review, F16) The one line a card prints for a row
+// it does not list but whose failure it still counts. The small-metric list
+// exists to explain the big number; it is not the gate's verdict list. A
+// hidden row that hangs therefore turns the row-level counters red without a
+// word on the card — this line is that word.
+function unlistedFailureLine(g) {
+  const failing = g.unlistedFailures ?? [];
+  if (failing.length === 0) return "";
+  const names = failing.map((r) => `${r.comp} ${valText(r)}`).join("、");
+  return `            <div class="r-card-hint" style="color:#b91c1c">另有 ${failing.length} 项不计入小指标表（嵌在已列分段内，或由整窗算出）：${esc(names)}。它们不是这个数的组成部分，但判定仍计入总结果。</div>`;
+}
+
 const cardsHtml = groups.map((g) => {
   const b = g.big;
   const rowsHtml = g.small.map((r) => {
@@ -973,6 +1017,7 @@ const cardsHtml = groups.map((g) => {
   return `          <div class="r-card">
             <div class="r-card-head"><span class="r-card-title">${esc(g.title)}</span>${badge(g.card)}</div>
             <div class="r-card-hint">${esc(hintOf(g))}</div>
+${unlistedFailureLine(g)}
             ${bigSvg(g)}
             <div class="r-legend" style="font-size:10.5px">${legendOf(g)}</div>
             <details style="margin-top:8px">
@@ -1003,27 +1048,37 @@ function tableRow(r, isBig) {
 }
 // Which big metric a ledger row belongs to (①…⑤b); "" for a row outside every group.
 function groupNoOf(row) {
-  const g = groups.find((x) => [x.big, ...x.small].includes(row));
+  const g = groups.find((x) => x.judged?.includes(row) || [x.big, ...x.small].includes(row));
   return g ? g.no : "";
 }
 const ledgerHtml = groups.map((g) => {
   const head = `                <tr style="background:#eff6ff"><td colspan="6"><b>${esc(g.title)}</b> <span style="font-size:11px;color:#64748b">· 大指标</span></td></tr>`;
   const big = g.big ? tableRow(g.big, true) : "";
   const small = g.small.map((r) => tableRow(r, false)).join("\n");
-  return [head, big, small].filter(Boolean).join("\n");
+  // [SD-PERF-小指标] (F16) A failing row the small-metric list does not carry
+  // is still a row the gate judged, so it stays in the ledger — marked as not
+  // being a part of the big number — rather than vanishing with the list.
+  const hidden = (g.unlistedFailures ?? []).map((r) => {
+    const tr = tableRow(r, false).replace("├ ", "├ 【不计入小指标表】");
+    return tr;
+  }).join("\n");
+  return [head, big, small, hidden].filter(Boolean).join("\n");
 }).join("\n");
 
-// partition note from the real ledger
+// [SD-PERF-小指标] (2026-12-19, the owner's rule) The ledger note used to
+// print the whole reconciliation — every partition part, every nested
+// segment with its parent, and the model-removed app time. The owner's rules
+// for the detail report apply here too, because the two reports must agree:
+// a nested segment is not listed anywhere (「小指标只选在大指标范围内的」),
+// and the model-removed app time is not shown (「软件自身耗时不保留」 — and
+// with a mock model it is the whole window minus nothing). What stays is the
+// one fact the note exists for: the window reconciled, or did not.
 const noteHtml = (() => {
   if (!acct || !acct.complete) {
     return `分区对账：本次无完整分区明细。<br>表格中“观测中”= 已有打点与判定占位、基线待真机样本校准；skipped 为豁免证据匹配，不是漏测。`;
   }
-  const parts = acct.parts || [];
-  const segs = parts.filter((p) => p.kind === "segment").map((p) => `${p.key} ${p.ms} ms`).join(" + ");
-  const gaps = parts.filter((p) => p.kind === "gap").map((p) => `${p.key} ${p.ms} ms`).join("、");
-  const nested = (acct.nested || []).map((n) => `${n.key} ${n.ms} ms（位于 ${n.inside} 内）`).join("、");
   const modelText = `${esc(modelNames.join("、"))}${modelKind ? ` — ${esc(modelKind)}${isMockBacked ? `；${MOCK_NOTE}` : ""}` : ""}`;
-  return `分区对账：windowMs ${acct.windowMs} ms = sumMs ${acct.sumMs} ms，residualMs ${acct.residualMs}（不相交分区项 ${segs.replace(/ \+ /g, " + ")}${gaps ? `；空档 ${gaps}` : ""}）；嵌套明细 ${nested} 不参与求和。大指标（整窗）${fmtMs(acct.windowMs)}，软件自身（去模型）${fmtMs(acct.appMs)} = 整窗 − 模型段 ${fmtMs(acct.modelMs)}（${acct.modelCalls} 次调用，模型 ${modelText}）。表格中“观测中”= 已有打点与判定占位、基线待阶段 2 真机样本校准；skipped 为豁免证据匹配，不是漏测。`;
+  return `分区对账：首对话整窗 ${fmtMs(acct.windowMs)} 与互不重叠的分区之和一致（residual ${acct.residualMs} ms，由门禁核对，非 0 即判失败）；嵌套在分段内的段不列出、不参与求和。模型 ${modelText}。表格中“观测中”= 已有打点与判定占位、基线待阶段 2 真机样本校准；skipped 为豁免证据匹配，不是漏测。`;
 })();
 
 // --- overall badge ------------------------------------------------------------

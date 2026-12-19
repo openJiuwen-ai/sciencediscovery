@@ -4537,13 +4537,29 @@ test("G7: the Hyperbot-only guard rows wear the 新增 marker; long-standing row
       machine: "ci-test", generatedAt: "t", kind: "cold-start", exitCode: 0,
       rows: [
         { component: "hyperbot-ready", durationMs: 12600, verdict: "observed", budget: 160000, sessionKind: "first" },
+      ],
+    }));
+    // [SD-PERF-小指标] The chat segments are api-domain rows: they live in the
+    // chat doc, not in a launch doc. This fixture used to file hyperbot-submit
+    // under ③ and relied on the ⑤ card's old generic branch (a doc with no
+    // ledger printed every row it was handed, wherever the row came from) to
+    // put its marker on screen. Since the row filter applies to every judged
+    // ⑤ (F19), the marker is asserted on a chat row the card does list —
+    // hyperbot-dispatch, one of ⑤'s listed segments. hyperbot-submit is the
+    // host round trip immediately before the dispatch and is deliberately not
+    // listed (see SUBMETRIC_OF), so it is no longer a marker witness.
+    writeFileSync(join(dir, "perf-5-first-chat-win.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "first-chat", exitCode: 0,
+      firstChat: { windowMs: 12000, sumMs: 12000, residualMs: 0, complete: true, missing: [], modelMs: 1000, appMs: 11000, modelCalls: 1, modelNames: ["sd-mock"], chatOrdinal: 1, dataDirCold: true, parts: [], nested: [] },
+      rows: [
+        { component: "first-chat-e2e", durationMs: 12000, verdict: "ok", budget: 180000, sessionKind: "first" },
         { component: "hyperbot-submit", durationMs: 412, verdict: "observed", budget: 30000, sessionKind: "first" },
+        { component: "hyperbot-dispatch", durationMs: 88, verdict: "observed", budget: null, sessionKind: "first" },
       ],
     }));
     writeFileSync(join(dir, "perf-4-warm-start-win.json"), JSON.stringify({
       machine: "ci-test", generatedAt: "t", kind: "warm-start", exitCode: 0,
       rows: [
-        { component: "hyperbot-dispatch", durationMs: 88, verdict: "observed", budget: null, sessionKind: "warm" },
         { component: "shell-boot", durationMs: 2100, verdict: "ok", budget: 8000, sessionKind: "warm" },
       ],
     }));
@@ -4551,7 +4567,7 @@ test("G7: the Hyperbot-only guard rows wear the 新增 marker; long-standing row
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
     const dot = '<span class="newdot" aria-hidden="true"></span><span class="new-tag">新增</span> ';
-    for (const c of ["hyperbot", "hyperbot-ready", "hyperbot-submit", "hyperbot-dispatch"]) {
+    for (const c of ["hyperbot", "hyperbot-ready", "hyperbot-dispatch"]) {
       assert.ok(html.includes(`<td>${dot}${c}`), `${c} must wear the 新增 marker`);
     }
     assert.ok(!html.includes(`<td>${dot}installer`) && !html.includes(`<td>${dot}shell-boot`),
@@ -4746,4 +4762,123 @@ test("G9: linux smoke reads the backend from /health agentExecutor and passes it
     "the backend is passed to perf-api-gate.mjs as --agent-backend");
   assert.ok(/perf-api-gate\.mjs" "\$API_LOG"[\s\S]{0,200}BACKEND_ARGS/.test(linux),
     "the gate invocation forwards BACKEND_ARGS");
+});
+
+// --- PR #2603 review round (2026-12-19): the small-metric table is display
+// only, and a row it hides must never take its failure with it. Three
+// findings (F17/F18/F19), each reproduced here on the shape the reviewer
+// described before the fix.
+
+const ROW = (component, durationMs, verdict = "ok") => ({ component, durationMs, verdict, budget: 180000, sessionKind: "first" });
+
+test("[小指标/F18] ⑤: a failing row the card does not list is named on the card, next to a red badge", () => {
+  // The group keeps every api row, so `worst` turns red on a hidden failure —
+  // but the table listed only the window and its segments. A red badge over a
+  // clean table is the contradiction the launch cards already prevent.
+  const dir = tmp();
+  try {
+    const doc = JSON.parse(JSON.stringify(SESSIONS_E2E));
+    doc.sessions[0].rows.push(ROW("model-dispatch", 90000, "hang"));
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(doc));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
+    const card = firstCards(html)[0];
+    assert.ok(card, "the ⑤ card renders");
+    assert.match(card, /<header><span class="title">⑤ 首对话<\/span><span class="badge"[^>]*>(超时\/超标|回归预警|挂死)[^<]*<\/span>/,
+      "the badge is red: the hidden failure still counts");
+    assert.match(card, /另有 1 项不计入小指标表[^。]*：model-dispatch 90\.0s/,
+      "the failing hidden row is named with its value");
+    assert.match(card, /判定仍计入总结果/, "the note says the hidden row's verdict still counts");
+    // ...and it is NOT promoted into the small-metric table to achieve that.
+    // (A row cell is `<td><code>name</code>gloss…</td>`, the shape the other
+    // not-listed assertions below use.)
+    assert.ok(!/<td>(?:<[^>]+>)*model-dispatch</.test(card), "the hidden row is not listed as a small metric");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[小指标/F17] ⑤b: a failing later-chat-app keeps the badge red and is named on the card", () => {
+  // later-chat-app is filtered out of the group's rows (a computed row), so
+  // `worst` no longer saw it: the banner said hang 1 while the ⑤b card said
+  // 通过 over a one-row table.
+  const dir = tmp();
+  try {
+    const doc = JSON.parse(JSON.stringify(SESSIONS_LATER));
+    const app = doc.sessions[0].rows.find((r) => r.component === "later-chat-app");
+    app.verdict = "hang";
+    app.durationMs = 4000;
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(doc));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
+    const card = laterCards(html)[0];
+    assert.ok(card, "the ⑤b card renders");
+    assert.match(card, /<header><span class="title">⑤b 后续对话<\/span><span class="badge"[^>]*>(超时\/超标|回归预警|挂死)[^<]*<\/span>/,
+      "the ⑤b badge is red, not green, when a hidden row failed");
+    assert.match(card, /另有 1 项不计入小指标表[^。]*：later-chat-app 4\.0s/,
+      "the failing hidden row is named on the ⑤b card");
+    assert.ok(!/<td>(?:<[^>]+>)*later-chat-app</.test(card), "it is still not listed as a small metric");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[小指标/F19] ⑤: a legacy doc with no first-chat ledger still gets the filtered table and its glossary", () => {
+  // The filter lived only inside the `accounting.complete` branch. A legacy
+  // sessions.json (no firstChat ledger) fell through to the generic branch and
+  // printed every row — nested segments and the computed app row included —
+  // which the plan report (always filtered) and the glossary disagreed with.
+  const dir = tmp();
+  try {
+    const doc = JSON.parse(JSON.stringify(SESSIONS_E2E));
+    delete doc.sessions[0].firstChat; // the legacy shape: rows only
+    // A nested and a computed row, both passing, both unlisted by the rule.
+    doc.sessions[0].rows.push(ROW("model-dispatch", 500), ROW("skills-list", 300));
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(doc));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
+    const card = firstCards(html)[0];
+    assert.ok(card, "the ⑤ card renders");
+    // Not-listed is asserted on the card's TABLE only: the note that names a
+    // failing hidden row (F18) legitimately carries the name outside a <td>.
+    const table = card.slice(card.indexOf("<table>"), card.indexOf("</table>"));
+    assert.ok(table, "the card has a table");
+    for (const hidden of ["model-dispatch", "skills-list", "first-chat-app"]) {
+      assert.ok(!new RegExp(`<td>(?:<[^>]+>)*${hidden}<`).test(table),
+        `${hidden} is not listed on a legacy doc`);
+    }
+    assert.ok(!/软件自己花了多久|软件自身/.test(card), "the model-removed app time is not shown on a legacy doc either");
+    assert.ok(/<td>(?:<[^>]+>)*first-chat-e2e</.test(table) && /<td>(?:<[^>]+>)*run-enqueue</.test(table),
+      "the big row and a listed segment are shown");
+    // The glossary lists only rows the report shows, so it names no hidden row.
+    const gloss = html.slice(html.indexOf("指标释义"), html.indexOf("</details>", html.indexOf("指标释义")));
+    assert.ok(!/<code>(model-dispatch|skills-list|first-chat-app)<\/code>/.test(gloss),
+      "the glossary carries no entry for a row the report does not show");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("[小指标/F3] ⑤: the e2e gloss does not promise a reconciliation table the card does not show", () => {
+  // PR #2603 review F3 fixed the LEDGER (firstChatAccounting now names the
+  // Hyperbot submission pair inside the idle:build->first-byte gap); the
+  // owner's display rule (2026-12-19) keeps that reconciliation out of the
+  // card. The row note used to say 「分区对账见下方表格」 while no such table
+  // rendered — a promise the page did not keep. The note now says the check
+  // is the gate's, which is true wherever the table is shown or not.
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
+    assert.ok(!/分区对账见下方表格/.test(html), "no promise of a table below");
+    assert.match(html, /残差非 0 即判失败/, "the reconciliation is described as the gate's check");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

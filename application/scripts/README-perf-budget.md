@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（89 项，fixture 钉死 2026-11-24 真机实数；含 ⑤b 后续对话切窗 10 项、G1/G3/G4 Hyperbot 行 6 项、sidecar 结算 1 项）
+# 单测（92 项，fixture 钉死 2026-11-24 真机实数；含 ⑤b 后续对话切窗 10 项、G1/G3/G4 Hyperbot 行 6 项、sidecar 结算 1 项、PR #2603 评审回归 3 项）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -172,15 +172,19 @@ recording-done）**不是**端到端窗口的划分，直接相加是错的：
 | `run-schedule` | 段 | 从拾取到进入 executeAgentRun |
 | `idle:schedule->build` | 间隙 | executeAgentRun 入口到 execute() |
 | `agent-build` | 段 | 上下文/插件/工具表/技能/桥/网关构建 |
-| `idle:build->first-byte` | 间隙 | 构建完成到首个上游 delta |
+| `idle:build->first-byte` | 间隙 | 构建完成到首个上游 delta（Hyperbot 网关会话上由 `hyperbot-submit` + `hyperbot-dispatch` 两段嵌套铺满，见下） |
 | `first-byte` | 段 | TTFT 代理（首字节） |
 | `tail:first-byte->run-end` | 段 | 首字节之后：剩余轮次 + 收尾 + 终态 |
 
 这 8 项两两不重叠、合起来恰好覆盖 `run-enqueue enter → run 终态`，
 所以 `sumMs === windowMs`，`residualMs === 0`——这是"对得上"的
-**可检验形式**，由单测钉死（residual 非 0 即红）。嵌套的四段
-（skills-list / skills-import / model-dispatch / recording-done）单列
-为 `nested`，只展示不参与求和——它们正是"不能相加"的原因。
+**可检验形式**，由单测钉死（residual 非 0 即红）。嵌套的段
+（skills-list / skills-import / model-dispatch / recording-done；Hyperbot
+网关会话再加 hyperbot-submit / hyperbot-dispatch）单列为 `nested`，只展示
+不参与求和——它们正是"不能相加"的原因。Hyperbot 那两段与行表判的是
+同一对事件：2026-12-19 真机 13ms + 2710ms = 2723ms，恰好铺满整个
+`idle:build->first-byte`，所以这个间隙在 Hyperbot 上不是空闲，而是提交
+往返加上等待首个模型请求到达网关。没有 Hyperbot 证据的会话不列这两段。
 
 窗口终点是一次性标记 `first-chat-run-end`（`sdPerfApiMark`），不是
 事件对的一半：run 行由 run 生命周期写一次、自己没有再发 enter，所以
