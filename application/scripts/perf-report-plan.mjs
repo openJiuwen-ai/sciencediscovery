@@ -33,6 +33,14 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { readMetricDoc, readSessionsView } from "./lib/perf-metrics-files.mjs";
+// [SD-PERF-小指标] The small metrics listed under each big one come from the
+// SAME table the detailed report reads (owner's rule 2026-12-19: only rows
+// whose two events both fall inside the big metric's window). This report
+// used to keep its own lists — ten rows for ③④ including warmup-done, whose
+// end lies past the window, and eleven for ⑤ including the nested segments
+// and the computed app-time row — so the two reports disagreed about what a
+// big number was made of.
+import { submetricsOf } from "./lib/perf-submetrics.mjs";
 
 const argv = process.argv.slice(2);
 const positional = [];
@@ -472,32 +480,34 @@ const g2Small = [];
     });
   }
 
-// ③ 首次初始化（冷启动）：大指标 wizard-ui-ready，小指标为其余 10 行
+// ③ 首次初始化（冷启动）：大指标 wizard-ui-ready，小指标只列起点、终点都在这一段里的行
 const g3BigRaw = pick(coldRows, "wizard-ui-ready");
 const g3Big = g3BigRaw ? mkRow(g3BigRaw, "ms", { name: "首次初始化（无数据冷启动）" }) : null;
 if (g3Big) g3Big.how = HOW["wizard-ui-ready"];
-const G3_SMALL = ["shell-boot", "runner-ready", "memory-graph-ready", "evolve-ready", "hyperbot-ready", "api-ready", "jw-ready", "agent-ready", "shell-ui", "warmup-done"];
+const G3_SMALL = submetricsOf("session-first");
 const g3Small = G3_SMALL.map((c) => (pick(coldRows, c) ? mkRow(pick(coldRows, c), "ms", { srcDoc: cold }) : null)).filter(Boolean);
 
-// ④ 热启动：大指标 ui-ready，小指标为其余 10 行
+// ④ 热启动：大指标 ui-ready，小指标同 ③（同一张表）
 const g4BigRaw = pick(warmRows, "ui-ready");
 const g4Big = g4BigRaw ? mkRow(g4BigRaw, "ms", { name: "热启动" }) : null;
 if (g4Big) g4Big.how = HOW["ui-ready"];
-const g4Small = G3_SMALL.map((c) => (pick(warmRows, c) ? mkRow(pick(warmRows, c), "ms", { srcDoc: warm }) : null)).filter(Boolean);
+const g4Small = submetricsOf("session-warm").map((c) => (pick(warmRows, c) ? mkRow(pick(warmRows, c), "ms", { srcDoc: warm }) : null)).filter(Boolean);
 
-// ⑤ 首对话：大指标 first-chat-e2e，小指标其余行
+// ⑤ 首对话：大指标 first-chat-e2e，小指标只列窗口内最外层的分段
 const g5BigRaw = pick(chatRows, "first-chat-e2e");
 const g5Big = g5BigRaw ? mkRow(g5BigRaw, "ms", { name: "首对话（整窗 · 含模型往返）" }) : null;
 if (g5Big) g5Big.how = HOW["first-chat-e2e"];
-const G5_SMALL = ["run-enqueue", "run-schedule", "agent-build", "skills-list", "skills-import", "hyperbot-submit", "hyperbot-dispatch", "model-dispatch", "first-byte", "recording-done", "first-chat-app"];
+const G5_SMALL = submetricsOf("first-chat");
 // ⑤b (later-chat-*) is its own sub-metric per the owner's 口径表 — it is NOT
 // one of ⑤'s small metrics and must not be folded under ⑤'s card.
-// Its only small row is the model-stripped value; the whole-window number
-// IS the big row, so repeating it as a small row would be a duplicate.
-const g5bSmall = ["later-chat-app"].map((c) => (pick(chatRows, c) ? mkRow(pick(chatRows, c), "ms", { name: "后续对话软件自身 later-chat-app（去模型）" }) : null)).filter(Boolean);
-const g5Small = G5_SMALL.map((c) => (pick(chatRows, c) ? mkRow(pick(chatRows, c), "ms", c === "first-chat-app" ? { name: "first-chat-app（去模型 · 小指标）", srcDoc: chat } : { srcDoc: chat }) : null)).filter(Boolean);
+// [SD-PERF-小指标] It lists no small row: later-chat-app (window − model) is a
+// computed value, not a span between two stamped events, and with a mock model
+// it restates the window under another name (owner, 2026-12-19: 「你的模型是
+// mock的，软件自身耗时不保留」). The whole-window number IS the big row.
+const g5bSmall = [];
+const g5Small = G5_SMALL.map((c) => (pick(chatRows, c) ? mkRow(pick(chatRows, c), "ms", { srcDoc: chat }) : null)).filter(Boolean);
 
-// ⑤b 后续对话：大指标 later-chat-e2e（整窗），小指标 later-chat-app（去模型）
+// ⑤b 后续对话：大指标 later-chat-e2e（整窗），无小指标行
 const g5bBigRaw = pick(chatRows, "later-chat-e2e");
 const g5bBig = g5bBigRaw ? mkRow(g5bBigRaw, "ms", { name: "后续对话（整窗 · 第 2 条起）" }) : null;
 if (g5bBig) g5bBig.how = HOW["later-chat-e2e"];
