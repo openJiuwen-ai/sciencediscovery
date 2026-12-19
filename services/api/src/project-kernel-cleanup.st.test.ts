@@ -13,7 +13,7 @@ import { createRunnerServer, EnvironmentStore, KernelManager } from "@sciencedis
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { apiFixture, ownedHttp } from "./http.fixture.js";
 
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock", "status:external"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock", "status:external"] });
 async function until<T>(read: () => Promise<T>, accepts: (value: T) => boolean, description: string, milliseconds = 30_000) {
   const deadline = Date.now() + milliseconds;
   do { const value = await read(); if (accepts(value)) { return value; } await new Promise(done => setTimeout(done, 25)); } while (Date.now() < deadline);

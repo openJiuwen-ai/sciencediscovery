@@ -9,10 +9,10 @@ import type { TestContext } from "node:test";
 import type { Project, Session, SessionDetail, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { repositoryPath } from "../../../test/helpers/repository.js";
-import { nativeArtifactFixture } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+  tags: ["category:st", "agent:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 type Fixture = Awaited<ReturnType<typeof cliFixture>>;
@@ -24,7 +24,7 @@ async function checked<T>(response: Response, status = 200) {
 }
 
 async function cliFixture(t: TestContext) {
-  const fixture = await nativeArtifactFixture(t);
+  const fixture = await agentArtifactFixture(t);
   const { api } = fixture;
   const cwd = resolve(api.root, "owned-cli-cwd");
   await mkdir(cwd);

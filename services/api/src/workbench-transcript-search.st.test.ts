@@ -5,14 +5,15 @@ import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type { Session, SessionDetail, SessionRun, WorkbenchSearchResponse } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+  tags: ["category:st", "agent:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 async function setup(t: TestContext) {
-  const fixture = await nativeArtifactFixture(t);
+  const fixture = await agentArtifactFixture(t);
   const session = `/api/sessions/${fixture.sessionId}`;
   const title = async (value: string) => {
     const response = await fixture.api.json(session, { title: value }, "PATCH");

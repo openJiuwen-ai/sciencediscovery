@@ -10,7 +10,7 @@ import { apiFixture } from "./http.fixture.js";
 import type { WorkspaceUploadResult } from "./workspace-upload.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:none"],
+  tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:none"],
 });
 
 async function body<T>(response: Response, status = 200): Promise<T> {

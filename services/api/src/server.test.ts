@@ -13,6 +13,9 @@
 // limitations under the License.
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { currentTest, recordAgentBackend } from "../../../test/support/tagged/context.mjs";
+import { startAgentFixtureSidecar } from "../../../test/helpers/agent-api-fixture.js";
+import { ownedHttp } from "./http.fixture.js";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -583,6 +586,59 @@ async function removeTestRoot(root: string): Promise<void> {
   await rm(root, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 });
 }
 
+async function startTaggedTestApi(
+  context: TestContext,
+  config: ServerConfig,
+  dependencies?: Parameters<typeof createApiServer>[1],
+) {
+  const backend = currentTest()?.entry.backend;
+  const reservation = backend === "hyperbot" ? await ownedHttp((_request, response) => response.end()) : undefined;
+  let closeSidecar: (() => Promise<void>) | undefined;
+  let server: ReturnType<typeof createApiServer>;
+  try {
+    if (reservation) {
+      config.port = Number(new URL(reservation.url).port);
+      closeSidecar = await startAgentFixtureSidecar(config);
+    }
+    server = createApiServer(config, dependencies);
+  } catch (error) {
+    await closeSidecar?.();
+    throw error;
+  } finally {
+    await reservation?.close();
+  }
+  const close = async () => {
+    try { await closeApiServer(server); } finally { await closeSidecar?.(); }
+  };
+  let closing: Promise<void> | undefined;
+  const cleanup = () => closing ??= close();
+  context.after(cleanup);
+  await new Promise<void>((resolveListen, reject) => {
+    server.once("error", reject);
+    server.listen(config.port, config.host, () => {
+      server.removeListener("error", reject);
+      resolveListen();
+    });
+  });
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  testApiOrigins.set(config.dataDir, { origin, close: cleanup });
+  if (backend) {
+    const health = await waitUntil(async () => {
+      const response = await fetch(`${origin}/api/health`, { headers: authorization });
+      const state = await response.json() as { liveness?: string; agentExecutor?: string; hyperbotConfigured?: boolean };
+      return { status: response.status, state };
+    }, ({ state }) => state.liveness !== "starting", {
+      description: "Agent API startup",
+      describe: ({ status, state }) => `${status} ${JSON.stringify(state)}`,
+    });
+    assert.equal(health.status, 200);
+    if (backend === "hyperbot") assert.equal(health.state.hyperbotConfigured, true);
+    assert.equal(health.state.agentExecutor, backend);
+    recordAgentBackend(backend);
+  }
+  return { origin };
+}
+
 async function startTestApi(
   context: TestContext,
   dataDir: string,
@@ -607,6 +663,10 @@ async function startTestApi(
     runner.closeAllConnections();
   }));
   const runnerOrigin = `http://127.0.0.1:${(runner.address() as AddressInfo).port}`;
+
+  if (currentTest()?.entry.backend) {
+    return startTaggedTestApi(context, { ...testConfig(dataDir, runnerOrigin), ...configOverrides }, { mcpTransport: mcpTransport ?? offlineMcpTransport });
+  }
 
   const server = createApiServer(
     { ...testConfig(dataDir, runnerOrigin), ...configOverrides },
@@ -1849,6 +1909,7 @@ async function startSkillCreatorModel(context: TestContext): Promise<{
   baseUrl: string;
   toolNames: string[][];
 }> {
+  const hyperbot = currentTest()?.entry.backend === "hyperbot";
   const toolNames: string[][] = [];
   const modelServer = createHttpServer(async (request, response) => {
     const chunks: Buffer[] = [];
@@ -1860,12 +1921,11 @@ async function startSkillCreatorModel(context: TestContext): Promise<{
     toolNames.push(body.tools?.map((tool) => tool.function?.name ?? "") ?? []);
     const toolResultCount = body.messages?.filter((message) => message.role === "tool").length ?? 0;
     const discover = toolResultCount === 0 && body.tools?.some(tool => tool.function?.name === "tool_search")
-      && !body.tools?.some(tool => tool.function?.name === "read_skill");
+      && (!body.tools?.some(tool => tool.function?.name === "read_skill")
+        || hyperbot && !body.tools?.some(tool => tool.function?.name === "create_skill"));
     const discoveryOffset = discover || body.messages?.some(message => message.tool_call_id === "call-discover-skill-creator") ? 1 : 0;
     const completionId = `chatcmpl-skill-creator-${toolResultCount}`;
-    // Exercise ScienceDiscovery's public read_skill contract on both executors.
-    // SDK-local import aliases depend on which built-in skills its distribution
-    // contains; they are not the identity of this platform-owned skill.
+    // Use the selected executor's reader for the same platform-owned skill.
     const delta = discover
       ? {
           role: "assistant",
@@ -1880,7 +1940,7 @@ async function startSkillCreatorModel(context: TestContext): Promise<{
       ? {
           role: "assistant",
           tool_calls: [{
-            function: { arguments: JSON.stringify({ skillId: "skill-creator" }), name: "read_skill" },
+            function: { arguments: JSON.stringify(hyperbot ? { name: "skill-creator" } : { skillId: "skill-creator" }), name: "read_skill" },
             id: "call-read-skill-creator",
             index: 0,
             type: "function",
@@ -2625,7 +2685,7 @@ test("loadServerConfig validates gateway timeout bounds", () => {
   );
 });
 
-test("creating a Project opens an implicit Session and refines its first-message title", { tags: ["swarm:required"] }, async (context) => {
+test("creating a Project opens an implicit Session and refines its first-message title", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `session-auto-name-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -2696,7 +2756,7 @@ test("creating a Project opens an implicit Session and refines its first-message
   assert.equal(namingModel.namingRequests.length, 1);
 });
 
-test("a Session named before its first run still gets the automatic title on that run", { tags: ["swarm:required"] }, async (context) => {
+test("a Session named before its first run still gets the automatic title on that run", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `session-pre-run-name-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -2749,7 +2809,7 @@ test("a Session named before its first run still gets the automatic title on tha
   assert.equal(namingModel.namingRequests.length, 1);
 });
 
-test("every later unnamed Session independently reuses first-message automatic naming", { tags: ["swarm:required"] }, async (context) => {
+test("every later unnamed Session independently reuses first-message automatic naming", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `later-session-auto-name-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -2825,7 +2885,7 @@ test("every later unnamed Session independently reuses first-message automatic n
   assert.equal(namingModel.namingRequests.length, firstMessages.length);
 });
 
-test("Session title refinement completes while the first task is still running", { tags: ["swarm:required"] }, async (context) => {
+test("Session title refinement completes while the first task is still running", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `session-auto-name-concurrent-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -2878,7 +2938,7 @@ test("Session title refinement completes while the first task is still running",
   assert.match(await run.text(), /"status":"completed"/);
 });
 
-test("Session title refinement persists when the naming model finishes after the run stream closes", { tags: ["swarm:required"] }, async (context) => {
+test("Session title refinement persists when the naming model finishes after the run stream closes", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `session-auto-name-after-terminal-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -2949,7 +3009,7 @@ test("Session title refinement persists when the naming model finishes after the
   assert.ok(refinedEvent.sequence > terminalEvent.sequence);
 });
 
-test("concurrent first messages keep every run and auto-name only once from queue order one", { tags: ["swarm:required"] }, async (context) => {
+test("concurrent first messages keep every run and auto-name only once from queue order one", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `session-first-message-concurrency-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -3059,7 +3119,7 @@ test("a PATCH carries one Idea Tree override, and a second PATCH clears it", asy
   assert.equal("ideaTreeOverride" in inherited.body.overrides, false);
 });
 
-test("an asynchronous title refinement never overwrites a manual rename", { tags: ["swarm:required"] }, async (context) => {
+test("an asynchronous title refinement never overwrites a manual rename", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `session-auto-name-manual-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -3111,7 +3171,7 @@ test("an asynchronous title refinement never overwrites a manual rename", { tags
   assert.equal(namingModel.namingRequests.length, 1);
 });
 
-test("a second message never triggers another naming request", { tags: ["swarm:required"] }, async (context) => {
+test("a second message never triggers another naming request", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `session-auto-name-dedupe-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -3158,7 +3218,7 @@ test("a second message never triggers another naming request", { tags: ["swarm:r
   assert.equal(namingModel.namingRequests.length, 1);
 });
 
-test("an explicitly named Session is never auto-renamed", { tags: ["swarm:required"] }, async (context) => {
+test("an explicitly named Session is never auto-renamed", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `session-explicit-name-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -3410,7 +3470,7 @@ test("runtime-status Kernel teardown is authenticated and proxied to the Runner"
   });
 });
 
-test("timeout settings drive live runs, runtime status, and persistent explainable timeout messages", { tags: ["swarm:required"] }, async (context) => {
+test("timeout settings drive live runs, runtime status, and persistent explainable timeout messages", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `timeout-runtime-status-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   const detachedReleasePath = resolve(tempRoot, "release-detached-shell");
@@ -3503,13 +3563,10 @@ test("timeout settings drive live runs, runtime status, and persistent explainab
   }));
   const modelOrigin = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
 
-  const server = createApiServer({
+  const { origin } = await startTaggedTestApi(context, {
     ...testConfig(tempRoot, runnerOrigin),
     gatewayIdleTimeoutMs: 25,
   });
-  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-  context.after(() => new Promise<void>((resolveClose) => server.close(() => resolveClose())));
-  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   const defaults = await jsonRequest<SystemTimeoutSettings>(`${origin}/api/timeout-settings`, { headers: authorization });
   assert.deepEqual(defaults.body, {
@@ -3754,7 +3811,7 @@ test("timeout settings drive live runs, runtime status, and persistent explainab
   assert.deepEqual(afterCancellation.body.sessions, []);
 });
 
-test("native MCP literature flow produces an audited cited summary", { tags: ["swarm:required"] }, async (context) => {
+test("native MCP literature flow produces an audited cited summary", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `literature-review-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -3986,6 +4043,10 @@ test("native MCP literature flow produces an audited cited summary", { tags: ["s
     // has been imported into JiuwenSwarm (see jiuwenswarm-agent.ts's installSkills).
     assert.ok(manifests.body[0]?.skillRefs.some((ref) => ref.id === "life-science-evidence-brief"));
     assert.doesNotMatch(systemPrompt, /<skill_system>/);
+  } else if (currentTest()?.entry.backend === "hyperbot") {
+    assert.ok(manifests.body[0]?.skillRefs.some(ref => ref.id === "life-science-evidence-brief"));
+    assert.match(systemPrompt, /load the Skill with read_skill/i);
+    assert.doesNotMatch(systemPrompt, /# Life-science Evidence Brief/);
   } else {
     assert.equal(manifests.body[0]?.skillRefs[0]?.id, "life-science-evidence-brief");
     assert.match(systemPrompt, /<skill_system>/);
@@ -3995,7 +4056,7 @@ test("native MCP literature flow produces an audited cited summary", { tags: ["s
   assert.match(systemPrompt, /never invent a paper or identifier/i);
 });
 
-test("workbench search and Composer references use authenticated authoritative identities", { tags: ["swarm:required"] }, async (context) => {
+test("workbench search and Composer references use authenticated authoritative identities", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `workbench-search-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -4102,7 +4163,7 @@ test("workbench search and Composer references use authenticated authoritative i
   assert.match(await invalid.text(), /Referenced Project artifact is unavailable/);
 });
 
-test("an uploaded attachment reaches the first model request at its stored path", { tags: ["swarm:required"] }, async (context) => {
+test("an uploaded attachment reaches the first model request at its stored path", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `turn-attachment-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -4167,7 +4228,7 @@ test("an uploaded attachment reaches the first model request at its stored path"
   assert.equal(message?.references?.[0]?.path, attachment.path);
 });
 
-test("GJ-02 reconnects a dropped Run event stream from the last durable event", { id: "gj02-run-sse-resume", tags: ["swarm:required"] }, async (context) => {
+test("GJ-02 reconnects a dropped Run event stream from the last durable event", { id: "gj02-run-sse-resume", tags: ["agent:required"] }, async (context) => {
   const root = resolve(process.cwd(), ".tmp", `run-sse-resume-${randomUUID()}`);
   await mkdir(root, { recursive: true });
   context.after(() => removeTestRoot(root));
@@ -4227,7 +4288,7 @@ test("GJ-02 reconnects a dropped Run event stream from the last durable event", 
   assert.deepEqual(listing.body.map(({ id, status }) => ({ id, status })), [{ id: run.body.id, status: "completed" }]);
 });
 
-test("running sessions accept queued runs and start them after the active run completes", { tags: ["swarm:required"] }, async (context) => {
+test("running sessions accept queued runs and start them after the active run completes", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `queued-runs-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -4783,7 +4844,7 @@ test("a press made while JiuwenSwarm's own sub-agents share the gateway stays qu
   );
 });
 
-test("completed runs persist the assistant message identity used by hydrated timeline deduplication", { tags: ["swarm:required"] }, async (context) => {
+test("completed runs persist the assistant message identity used by hydrated timeline deduplication", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `completed-run-message-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -5178,7 +5239,7 @@ test("the built-in Runner answers setup queries before its scientific environmen
   assert.deepEqual(authorizationBodies, [{ authorized: true }]);
 });
 
-test("an active run keeps its effective settings snapshot while later runs use updates", { timeout: 60_000, tags: ["swarm:required"] }, async (context) => {
+test("an active run keeps its effective settings snapshot while later runs use updates", { timeout: 60_000, tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `settings-snapshot-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -5726,7 +5787,7 @@ test("ART-001 a missing artifact version answers 404 on provenance and diff like
   assert.ok(diff.body.lines.some((line) => line.kind === "added" && line.text === "Corrected value."));
 });
 
-test("Agent-created Skill stays in draft until review publishes it to a Library and installs it in the catalog", { tags: ["swarm:required"] }, async (context) => {
+test("Agent-created Skill stays in draft until review publishes it to a Library and installs it in the catalog", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `agent-skill-creator-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -5947,7 +6008,7 @@ test("PDF upload extracts full text and tables into the session workspace", asyn
   assert.doesNotMatch(await readFile(resolve(tempRoot, "catalog.sqlite"), "utf8"), /ephemeral-vision-token/);
 });
 
-test("legacy Reviewer does not inject findings or block the main agent", { tags: ["swarm:required"] }, async (context) => {
+test("legacy Reviewer does not inject findings or block the main agent", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `review-loop-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -5991,7 +6052,7 @@ test("legacy Reviewer does not inject findings or block the main agent", { tags:
   assert.equal((await fetch(`${origin}/api/sessions/${session.body.id}/reviews`, { headers: authorization })).status, 404);
 });
 
-test("API runs a configured OpenAI-compatible model through the gateway and Python", { tags: ["swarm:required"] }, async (context) => {
+test("API runs a configured OpenAI-compatible model through the gateway and Python", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `api-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -6560,7 +6621,7 @@ test("API runs one observable subagent through task and keeps nested task denied
   assert.doesNotMatch(taskResultContent, /"steps"|"prompt"/);
 });
 
-test("task timeout_seconds is a hard wall-clock budget while a subagent waits on its model", { tags: ["swarm:required"] }, async (context) => {
+test("task timeout_seconds is a hard wall-clock budget while a subagent waits on its model", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `api-subagent-wall-clock-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -7679,7 +7740,7 @@ async function startTwoPythonCallModel(
   };
 }
 
-test("switching to always-allow during a run stops asking for the tool calls that follow", { tags: ["swarm:required"] }, async (context) => {
+test("switching to always-allow during a run stops asking for the tool calls that follow", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `api-toggle-to-always-allow-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -7936,7 +7997,7 @@ test("a run whose authorization wait expires fails with the question named inste
   assert.equal(requests.body[0]?.state, "expired");
 });
 
-test("the JiuwenSwarm backend ends the run on an expired authorization too", { tags: ["swarm:required"] }, async (context) => {
+test("the JiuwenSwarm backend ends the run on an expired authorization too", { tags: ["agent:required"] }, async (context) => {
   // The case above proves the native loop. This one proves the *default*
   // backend, and it exists because proving only the first was wrong (#1765).
   //
@@ -7950,7 +8011,7 @@ test("the JiuwenSwarm backend ends the run on an expired authorization too", { t
   // therefore left the shipped configuration behaving exactly as the bug
   // described, which is what this pins.
   //
-  // Declaring `swarm:required` is what puts this case on that backend: the
+  // The selected Agent backend runs this authorization-expiry case: the
   // shared runner exports SCIENCE_AGENT_EXECUTOR for the group that declares it.
   const tempRoot = resolve(process.cwd(), ".tmp", `api-swarm-permission-wait-expiry-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
@@ -8054,7 +8115,7 @@ test("the JiuwenSwarm backend ends the run on an expired authorization too", { t
   assert.equal(requests.body[0]?.state, "expired");
 });
 
-test("switching to ask during a run stops the tool calls that follow for approval", { tags: ["swarm:required"] }, async (context) => {
+test("switching to ask during a run stops the tool calls that follow for approval", { tags: ["agent:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `api-toggle-to-ask-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));

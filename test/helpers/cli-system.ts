@@ -15,12 +15,15 @@ import { repositoryPath, repositoryRoot, repositoryUrl } from "./repository.js";
 import { verifySwarmRuntime } from "../api/swarm-runtime.fixture.js";
 import { discoverOwnedModelTool } from "../../services/api/src/http.fixture.js";
 import { modelToolText } from "./swarm-model-result.fixture.js";
+import { currentTest, recordAgentBackend } from "../support/tagged/context.mjs";
+import { prepareHyperbotRuntime } from "./hyperbot-runtime.mjs";
 
 const taskPrompt = "Owned local CLI task";
 
 export async function cliSystem(t: TestContext, options: { tools?: number; hold?: boolean; model?: string;
   nextTool?: (input: Record<string, any>) => { name: string; arguments: Record<string, unknown> } | undefined | Promise<{ name: string; arguments: Record<string, unknown> } | undefined> } = {}) {
-  await verifySwarmRuntime();
+  const backend = currentTest()?.entry.backend;
+  if (backend !== "hyperbot") await verifySwarmRuntime();
   const runner = await runnerProcess(t);
   const wire: Array<Record<string, any>> = [];
   const discoveryAttempts = new WeakSet<object>();
@@ -79,9 +82,25 @@ process.once('SIGTERM',()=>{void closeApiServer(server).then(()=>process.exit(0)
   const reservation = createServer();
   await new Promise<void>(done => reservation.listen(0, "127.0.0.1", done));
   const apiPort = (reservation.address() as AddressInfo).port;
-  await new Promise<void>(done => reservation.close(() => done()));
+  const modelName = options.model ?? "owned-model";
+  const modelToken = "owned-no-external-token";
+  let agentEnvironment: NodeJS.ProcessEnv = {};
+  try {
+    if (backend === "hyperbot") {
+      const runtime = await prepareHyperbotRuntime(resolve(runner.root, "agent"),
+        { tools: true, dynamicPort: true, dataDir: runner.root });
+      const sidecar = await runtime.start(`http://127.0.0.1:${apiPort}`, {
+        url: "http://127.0.0.1:1/v1", token: modelToken, model: modelName,
+      });
+      runner.beforeStop.push(() => sidecar.close());
+      await sidecar.checkWorker();
+      agentEnvironment = runtime.env;
+    }
+  } finally {
+    await new Promise<void>(done => reservation.close(() => done()));
+  }
   const api = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", apiSource], {
-    cwd: repositoryRoot, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, SCIENCE_AGENT_DATA_DIR: runner.root,
+    cwd: repositoryRoot, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...agentEnvironment, SCIENCE_AGENT_DATA_DIR: runner.root,
       SCIENCE_AGENT_AUTH_TOKEN: runnerToken, SCIENCE_AGENT_HOST: "127.0.0.1", SCIENCE_AGENT_PORT: String(apiPort),
       SCIENCE_AGENT_JIUWENSWARM_TOOLS: "ours",
       SCIENCE_AGENT_RUNNER_URL: runner.origin, SCIENCE_AGENT_RUNNER_TOKEN: runnerToken, SCIENTIFIC_ENVS: "0",
@@ -92,7 +111,7 @@ process.once('SIGTERM',()=>{void closeApiServer(server).then(()=>process.exit(0)
   let apiOutput = "";
   api.stdout.on("data", chunk => { apiOutput += chunk; }); api.stderr.on("data", chunk => { apiOutput += chunk; });
   // Stop the API before the Runner/root cleanup, including when an assertion fails.
-  runner.beforeStop.push(async () => {
+  runner.beforeStop.unshift(async () => {
     if (api.exitCode !== null || api.signalCode !== null) return;
     const ended = once(api, "exit"); api.kill("SIGTERM");
     const timer = setTimeout(() => api.kill("SIGKILL"), 5_000);
@@ -106,8 +125,13 @@ process.once('SIGTERM',()=>{void closeApiServer(server).then(()=>process.exit(0)
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const result = await response.json(); assert.ok(response.ok, `${path}: ${response.status} ${JSON.stringify(result)}`); return result as T;
   };
-  const model = await json("/api/models", { name: "Owned protocol fixture", model: options.model ?? "owned-model",
-    baseUrl: `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`, apiToken: "owned-no-external-token" });
+  if (backend) {
+    const health = await json("/api/health");
+    if (backend === "hyperbot") assert.equal(health.hyperbotConfigured, true);
+    recordAgentBackend(health.agentExecutor);
+  }
+  const model = await json("/api/models", { name: "Owned protocol fixture", model: modelName,
+    baseUrl: `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`, apiToken: modelToken });
   const project = await json("/api/projects", { name: "Owned CLI integration" });
   const sessionId = project.firstSession.id as string;
   await json(`/api/sessions/${sessionId}/settings`, { modelId: model.id, enabledConnectorIds: [], skillSelectionMode: "selected", enabledSkillIds: [] }, "PUT");

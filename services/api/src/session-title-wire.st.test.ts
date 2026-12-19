@@ -6,11 +6,12 @@ import type { ServerResponse } from "node:http";
 import type { TestContext } from "node:test";
 import { createLocalSessionTitle, type ModelInvocationUsage, type SessionDetail, type SessionRun, type SessionUsageSummary } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
+import { ownedHttp } from "./http.fixture.js";
 import { waitFor } from "./native-artifact.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+  tags: ["category:st", "agent:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 type Body = { stream?: boolean; messages: Array<{ role: string; content: string }>; temperature?: number; thinking?: { type: string } };
@@ -65,7 +66,7 @@ async function setup(t: TestContext, modelName: string, replies: Reply[]) {
     }
   };
   t.after(async () => { release(); await model.close(); });
-  const api = await apiFixture(t);
+  const api = await agentApiFixture(t, { model: modelName, token: "owned-naming-key" });
   await read(await api.json("/api/models", {
     name: "Owned naming gateway", model: modelName, apiProtocol: "openai-chat-completions",
     apiVariant: "openai", apiToken: "owned-naming-key", baseUrl: model.url + "/v1",

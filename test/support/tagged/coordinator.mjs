@@ -133,10 +133,17 @@ export function collect({ root, files, outputDir, python = 'python3', pytestPlug
 export function nodeResults({ reportPath, entries, label }) {
   const results = [], errors = [], diagnostics = [];
   const tokens = new Map(entries.map(e => [digest(e.key), e]));
+  const observedBackends = new Map();
   if (existsSync(reportPath)) for (const line of readFileSync(reportPath, 'utf8').split('\n').filter(Boolean)) {
     let event;
     try { event = JSON.parse(line); } catch { errors.push(`MALFORMED_EVENT: ${label}`); continue; }
     if (event.type === 'diagnostic') { diagnostics.push(event.message); continue; }
+    if (event.type === 'agent-backend') {
+      const entry = tokens.get(event.token);
+      if (!entry?.backend || observedBackends.has(entry.key)) errors.push(`UNEXPECTED_AGENT_BACKEND: ${label}`);
+      else observedBackends.set(entry.key, event.backend);
+      continue;
+    }
     const token = event.name?.match(/\[science:([0-9a-f]{64})\]$/)?.[1];
     if (token) {
       const entry = tokens.get(token);
@@ -146,6 +153,7 @@ export function nodeResults({ reportPath, entries, label }) {
     } else if (event.type === 'test:fail') errors.push(`NODE_HOOK_OR_COLLECTION_FAILED: ${event.name}`);
     else if (event.type === 'test:pass' && event.kind !== 'suite') errors.push(`UNPLANNED_NODE_TEST: ${event.name}`);
   }
+  for (const result of results) if (observedBackends.has(result.key)) result.actualBackend = observedBackends.get(result.key);
   return { results, errors, diagnostics };
 }
 
@@ -178,7 +186,7 @@ export async function execute({ root, cwd = root, plan, outputDir, python = 'pyt
   if (checked.ok) {
     const groups = new Map();
     for (const entry of plan.entries) {
-      const key = `${entry.runner}:${entry.runner === "node" ? entry.source : "python"}:${canonical(entry.target)}`;
+      const key = `${entry.runner}:${entry.runner === "node" ? entry.source : "python"}:${canonical(entry.target)}:${entry.backend ?? ''}`;
       const entries = groups.get(key) ?? [];
       entries.push(entry); groups.set(key, entries);
     }
@@ -203,6 +211,11 @@ export async function execute({ root, cwd = root, plan, outputDir, python = 'pyt
         if (lcov) { mkdirSync(coverageDir, { recursive: true }); rmSync(lcov, { force: true }); }
         const rawCoverage = lcov && subprocessCoverageSources.has(files[0]) ? join(outputDir, `${name}-v8`) : undefined;
         const workerEnv = { ...env, SCIENCE_TAG_RUN_REQUEST: request };
+        if (entries[0].backend === 'hyperbot') {
+          // Fixture bindings are per API instance and come from its data directory.
+          for (const key of Object.keys(workerEnv)) if (/^SCIENCE_AGENT_HYPERBOT_/iu.test(key)) delete workerEnv[key];
+          workerEnv.SCIENCE_AGENT_EXECUTOR = 'hyperbot';
+        }
         if (rawCoverage) {
           rmSync(rawCoverage, { recursive: true, force: true });
           mkdirSync(rawCoverage);

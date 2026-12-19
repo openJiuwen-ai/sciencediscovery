@@ -1,11 +1,12 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import type { ChatMessage } from "@sciencediscovery/schema";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 
 test("R2-CAPI-013 global disable skips queued automatic review at admission and reenabling can review the same unreviewed version", { timeout: 200000 }, async context => {
-  const f = await nativeArtifactFixture(context);
+  const f = await agentArtifactFixture(context);
   const path = await f.upload("admission-input.md", "# Admission report\nOwned preliminary observation.\n");
   const published = await f.declare(path, "admission-report.md");
   const queued = (await f.tasks()).find(row => row.artifactVersionIds.includes(published.version.id))!; assert.ok(queued); assert.equal(queued.status, "queued");

@@ -57,6 +57,10 @@ function register(node) {
     } });
     await inTest(entry, async () => {
       await node.fn(wrapped);
+      if (entry.backend) {
+        assert.equal(currentTest().actualBackend, entry.backend, 'No matching Agent backend was observed');
+        context.diagnostic(`AGENT_BACKEND ${token} ${currentTest().actualBackend}`);
+      }
       if (entry.tags.includes('judge:llm')) assert.ok(currentTest().judgeCalls > 0, 'judge:llm test did not call llmAssert');
       for (const evidence of currentTest().evidence) context.diagnostic(`LLM_EVIDENCE ${JSON.stringify(evidence)}`);
     });

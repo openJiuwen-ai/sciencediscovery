@@ -1,13 +1,13 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { PermissionRequest, SessionRunEvent, RunStreamEvent } from "@sciencediscovery/schema";
-import { nativeArtifactFixture } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 
 test("R2-HTTP-RUN-001 retry repairs a genuinely failed resolution append without granting twice or duplicating durable replay", async context => {
-  const f = await nativeArtifactFixture(context);
+  const f = await agentArtifactFixture(context);
   const run = await f.start("Complete the owned permission timeline."); assert.equal((await f.settle(run)).status, "completed");
   const created = await f.api.json(`/api/sessions/${f.sessionId}/permission-requests`, { action: "artifact_download", executionId: run.id, resource: "artifact:owned-paper:pdf", summary: "Download owned paper" }, "POST");
   assert.equal(created.status, 201); const permission = (await created.json() as { request: PermissionRequest }).request; assert.ok(permission);

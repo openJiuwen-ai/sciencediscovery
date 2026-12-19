@@ -39,36 +39,63 @@ export function round2Config(root: string, overrides: Partial<ServerConfig> = {}
   };
 }
 
-export async function apiFixture(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<ServerConfig> = {}, dependencies: ApiServerDependencies = {}) {
+export async function apiFixture(
+  context: { after(fn: () => Promise<unknown>): void },
+  overrides: Partial<ServerConfig> = {},
+  dependencies: ApiServerDependencies = {},
+  prepareSidecar?: (config: ServerConfig) => Promise<() => Promise<void>>,
+) {
   const root = await mkdtemp(resolve(tmpdir(), "round2-http-"));
   const config = round2Config(root, overrides);
   const allocateCallbackPort = config.port === 0 && process.env.SCIENCE_AGENT_EXECUTOR?.trim() === "jiuwenswarm";
   let server: Server | undefined;
+  let closeSidecar: (() => Promise<void>) | undefined;
   let origin = "";
   const stop = async () => { if (server) { const current = server; server = undefined; await closeApiServer(current); } };
   const start = async () => {
-    if (allocateCallbackPort) {
-      const reservation = await ownedHttp((_request, response) => response.end());
-      config.port = Number(new URL(reservation.url).port);
-      await reservation.close();
+    const reservation = allocateCallbackPort || (prepareSidecar && config.port === 0)
+      ? await ownedHttp((_request, response) => response.end())
+      : undefined;
+    try {
+      if (reservation) config.port = Number(new URL(reservation.url).port);
+      if (prepareSidecar && !closeSidecar) closeSidecar = await prepareSidecar(config);
+      server = createApiServer(config, { mcpTransport: offlineMcpTransport,
+        measureResearchPackageCapacity: async () => ({ freeDiskBytes: Infinity, freeMemoryBytes: Infinity }), ...dependencies });
+    } finally {
+      // Keep the callback port reserved while the real runtime starts.
+      await reservation?.close();
     }
-    server = createApiServer(config, { mcpTransport: offlineMcpTransport,
-      measureResearchPackageCapacity: async () => ({ freeDiskBytes: Infinity, freeMemoryBytes: Infinity }), ...dependencies });
     // The control plane hands its own origin to the sidecars it starts
     // (`apiOrigin` is built from `config.port`), so a caller that reserves a port
     // expects the API to answer on exactly that port. Listening on 0 would give the
     // server a different one and every sidecar callback would be refused.
-    await new Promise<void>(done => server!.listen(config.port, "127.0.0.1", done));
+    const listening = server;
+    await new Promise<void>((done, reject) => {
+      listening.once("error", reject);
+      listening.listen(config.port, "127.0.0.1", () => {
+        listening.removeListener("error", reject);
+        done();
+      });
+    });
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   };
   context.after(async () => {
-    await stop();
-    // Recursive removal can see a transient ENOTEMPTY while closed handles unwind.
-    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    try {
+      try { await stop(); } finally { await closeSidecar?.(); }
+    } finally {
+      // Recursive removal can see a transient ENOTEMPTY while closed handles unwind.
+      await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    }
   });
+  const request = (path: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    if (!headers.has("authorization")) headers.set("authorization", `Bearer ${config.authToken}`);
+    // Sidecar callbacks keep the API on the same port across restarts.
+    // Do not reuse a client socket belonging to the previous server.
+    if (prepareSidecar) headers.set("connection", "close");
+    return fetch(`${origin}${path}`, { ...init, headers, signal: init.signal ?? AbortSignal.timeout(15_000) });
+  };
   await start();
-  const request = (path: string, init: RequestInit = {}) => fetch(`${origin}${path}`, { ...init,
-    headers: { authorization: `Bearer ${config.authToken}`, ...(init.headers ?? {}) }, signal: init.signal ?? AbortSignal.timeout(15_000) });
   const json = (path: string, body: unknown, method = "PUT") => request(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   return { root, config, request, json, start, stop, get origin() { return origin; } };
 }

@@ -45,6 +45,19 @@ export function validateTarget(target) {
 }
 export function instanceKey(id, target, backend) { return `${id}@${target.os}/${target.arch}${backend ? '/' + backendName(backend) : ''}`; }
 
+function executionBackend(test, execution) {
+  if (test.tags.includes('agent:required')) {
+    if (test.runner !== 'node' || test.tags.includes('swarm:required')) {
+      throw new Error(`Invalid Agent runtime declaration: ${test.id}`);
+    }
+    if (!['jiuwenswarm', 'hyperbot'].includes(execution?.backend)) {
+      throw new Error(`Agent runtime requires --backend jiuwenswarm or hyperbot: ${test.id}`);
+    }
+    return execution.backend;
+  }
+  return test.runner === 'playwright' && execution ? backendName(execution.backend) : undefined;
+}
+
 /**
  * The same plan narrowed to a subset of its own entries: same revision, same
  * selector, same targets, a digest of its own. Everything that hands part of a
@@ -81,7 +94,7 @@ export function createPlan(catalog, { revision, selector = '', targets, profile,
       const concrete = [...test.tags.filter(t => !/^(os|arch):/.test(t)),
         `os:${target.os}`, `arch:${target.arch}`];
       if (!match(concrete)) continue;
-      const backend = test.runner === 'playwright' && execution ? backendName(execution.backend) : undefined;
+      const backend = executionBackend(test, execution);
       const key = instanceKey(test.id, target, backend);
       entries.set(key, { ...test, key, target, ...(backend ? { backend } : {}), selectedTags: concrete.sort() });
     }
@@ -111,7 +124,7 @@ export function validatePlan(plan) {
     normalizeTags(entry.tags);
     validateTarget(entry.target);
     if (entry.key !== instanceKey(entry.id, entry.target, entry.backend) || keys.has(entry.key)) throw new Error('Invalid/duplicate execution identity');
-    if (entry.backend && (entry.runner !== 'playwright' || entry.backend !== plan.execution?.backend)) throw new Error('Invalid backend identity');
+    if (entry.backend !== executionBackend(entry, plan.execution)) throw new Error('Invalid backend identity');
     keys.add(entry.key);
   }
   return plan;

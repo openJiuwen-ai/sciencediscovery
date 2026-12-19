@@ -6,15 +6,13 @@ import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.js";
 import type { SessionRunEvent } from "../../packages/schema/src/index.js";
-import { nativeArtifactFixture } from "../../services/api/src/native-artifact.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 type ToolMessage = { role: string; tool_call_id?: string; content: string };
 type Item = { capabilityId?: string; id?: string; name?: string; credential?: string };
@@ -38,7 +36,7 @@ async function json<T>(response: Response, status = 200): Promise<T> {
 }
 
 async function setup(t: TestContext) {
-  const f = await nativeArtifactFixture(t, {}, undefined, {
+  const f = await agentArtifactFixture(t, {}, undefined, {
     disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id),
   });
   const scope = "/api/sessions/" + f.sessionId;

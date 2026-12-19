@@ -10,7 +10,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { cliSystem } from "../../../test/helpers/cli-system.js";
 import { observe } from "../../../test/helpers/runner-process.js";
 
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock"] });
 const records = (text: string) => text.split(/\r?\n/u).filter(line => line.startsWith("{")).map(line => JSON.parse(line));
 
 test("R2C-LAUNCH-013 actual CLI/API/model/Runner completion agrees with durable answer, files and usage", { timeout: 180_000 }, async t => {
@@ -154,7 +154,12 @@ for (const [id, answer, expectedVisits, expectedPrompts] of [
     else await assert.rejects(stat(resolve(workspace, "result.txt")), { code: "ENOENT" });
     const authorizations = await system.json(`/api/sessions/${system.sessionId}/permission-authorizations`);
     assert.ok(authorizations.length >= 1);
-    assert.ok(output.stdout.includes(expectedVisits ? "Owned CLI answer." : "Denied by the user."));
+    if (expectedVisits) {
+      assert.match(output.stdout, /Owned CLI answer\./u);
+    } else {
+      assert.ok(authorizations.some((row: { outcome: string }) => row.outcome === "denied"));
+      assert.match(output.stdout, /Denied by the user\.|Governed refusal recorded\./u);
+    }
   });
 }
 

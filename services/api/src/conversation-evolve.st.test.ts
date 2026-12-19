@@ -1,15 +1,16 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 import { EvolutionStore } from "./evolution/store.js";
 import { CandidateSources } from "./evolution/candidates.js";
 import { ownedEvolveGoal } from "./evolve.fixture.js";
 import type { EvolveRun, ResearchContinuationOperation } from "@sciencediscovery/schema";
 
 test("R2-SVC-024 a public conversation branch excludes searches still active at its selected reply and carries only already-finished immutable evidence", async context => {
-  const f = await nativeArtifactFixture(context);
+  const f = await agentArtifactFixture(context);
   assert.equal((await f.api.json("/api/memory/settings", { enabled: false })).status, 200);
   const store = new EvolutionStore(f.api.root); await store.initialize();
   const candidates = new CandidateSources(f.api.root);

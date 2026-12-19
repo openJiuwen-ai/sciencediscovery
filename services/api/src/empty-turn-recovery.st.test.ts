@@ -1,8 +1,9 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import type { SessionRun, SessionRunEvent } from "@sciencediscovery/schema";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { ownedHttp } from "./http.fixture.js";
 import { waitFor } from "./native-artifact.fixture.js";
 
 test("R2-SVC-014 actual HTTP empty-turn replay is bounded, forwards reasoning once and cancels during backoff without another request", async context => {
@@ -21,7 +22,7 @@ test("R2-SVC-014 actual HTTP empty-turn replay is bounded, forwards reasoning on
     response.end(`data: ${JSON.stringify({ id: "owned-empty", object: "chat.completion.chunk", model: "owned-empty", choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
     if (!text) emptySent?.();
   }); context.after(model.close);
-  const api = await apiFixture(context);
+  const api = await agentApiFixture(context, { model: "owned-empty", token: "owned-token" });
   assert.equal((await api.json("/api/models", { name: "owned empty recovery", model: "owned-empty", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-token", baseUrl: `${model.url}/v1` }, "POST")).status, 201);
   const created = await api.json("/api/projects", { name: "owned empty recovery" }, "POST"); assert.equal(created.status, 201);
   const { firstSession: { id: sessionId } } = await created.json() as { firstSession: { id: string } };

@@ -1,15 +1,16 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { importResearchPackage } from "@sciencediscovery/research-package";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 import { EvolutionStore } from "./evolution/store.js";
 import { CandidateSources } from "./evolution/candidates.js";
 import { ownedEvolveGoal } from "./evolve.fixture.js";
 
 test("R2-EVR-003 independent Evolve run, event and candidate changes invalidate actual export previews and stale background export revisions", async context => {
-  const f = await nativeArtifactFixture(context);
+  const f = await agentArtifactFixture(context);
   const chat = await f.start("Complete this owned conversation before the separate evolution search changes."); assert.equal((await f.settle(chat)).status, "completed");
   assert.equal((await f.api.json("/api/memory/settings", { enabled: false })).status, 200);
   assert.equal((await (await f.api.request("/api/memory/settings")).json() as { enabled: boolean }).enabled, false);

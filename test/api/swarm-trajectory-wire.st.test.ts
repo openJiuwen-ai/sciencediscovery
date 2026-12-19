@@ -7,12 +7,12 @@ import type { SessionRun, SessionRunEvent } from "../../packages/schema/src/inde
 import { object, type TrajectoryDetail, type TrajectoryIndex } from "../../packages/trajectory/src/index.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { currentTest } from "../support/tagged/context.mjs";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external", "fixture:sdk"],
 });
-before(verifySwarmRuntime);
 
 async function json<T>(response: Response, status = 200): Promise<T> {
   assert.equal(response.status, status, await response.clone().text());
@@ -20,7 +20,7 @@ async function json<T>(response: Response, status = 200): Promise<T> {
 }
 
 async function setup(t: TestContext) {
-  const f = await swarmArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   await json(await f.api.json("/api/memory/settings", { enabled: false }));
   const session = `/api/sessions/${f.sessionId}`;
   const path = `${session}/trajectory`;
@@ -52,7 +52,7 @@ test("Swarm trajectory credits the exact assembled system prompt to the external
   assert.ok(system);
   assert.equal(object(captured.context?.input).systemPrompt, system);
   assert.deepEqual(captured.context?.blocks.filter(row => row.kind === "system").map(({ source, attribution, content }) => ({ source, attribution, content })), [
-    { source: "jiuwenswarm", attribution: "recorded", content: system },
+    { source: currentTest()?.entry.backend, attribution: "recorded", content: system },
   ]);
   assert.ok(captured.context?.blocks.some(row => row.kind === "user" && row.content.includes(prompt)));
 });
