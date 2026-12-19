@@ -746,12 +746,16 @@ async function reconcileTermIndex(store: SessionStore, scopeId: string,
   const expected = terms.revision(scopeId);
   // Deleting the old source is not enough. A resave that reached the catalog
   // and then died before indexing leaves the new publication with no term row.
-  const present = new Map((await terms.known(scopeId)).map((entry) => [entry.caseId, entry.sourceId]));
+  const present = new Map((await terms.known(scopeId)).map((entry) => [entry.caseId, entry]));
   if (!terms.current(scopeId, generation)) return;
   if (terms.revision(scopeId) !== expected) return "stale";
+  // A row that exists but is still pending or building is not a finished index.
+  // The previous pass may have written it and then stopped when the revision moved.
   const missing = entries.filter((entry) => {
-    const sourceId = present.get(entry.caseId);
-    return !present.has(entry.caseId) || (sourceId !== undefined && sourceId !== entry.sourceId);
+    const row = present.get(entry.caseId);
+    if (!row) return true;
+    if (row.sourceId && row.sourceId !== entry.sourceId) return true;
+    return row.state !== "ready";
   });
   if (!missing.length) return;
   // A deleted case stays blocked until a verified save reopens it. Reconcile
@@ -760,8 +764,14 @@ async function reconcileTermIndex(store: SessionStore, scopeId: string,
   if (!writable.length) return terms.revision(scopeId) !== expected ? "stale" : undefined;
   if (terms.revision(scopeId) !== expected) return "stale";
   for (const entry of writable) terms.claim(scopeId, entry.caseId, entry.sourceId);
-  await terms.put(writable.map((entry) => ({ scopeId, caseId: entry.caseId,
-    evidenceSignature: entry.evidenceSignature, text: entry.text, sourceId: entry.sourceId })), generation, expected);
+  const absent = writable.filter((entry) => {
+    const row = present.get(entry.caseId);
+    return !row || (row.sourceId !== undefined && row.sourceId !== entry.sourceId);
+  });
+  if (absent.length) {
+    await terms.put(absent.map((entry) => ({ scopeId, caseId: entry.caseId,
+      evidenceSignature: entry.evidenceSignature, text: entry.text, sourceId: entry.sourceId })), generation, expected);
+  }
   if (!terms.current(scopeId, generation)) return;
   if (terms.revision(scopeId) !== expected) return "stale";
   for (const entry of writable) await terms.mark(scopeId, entry.caseId, "ready");
@@ -879,20 +889,35 @@ const RECONCILE_RETRY_MS = 50;
 const reconcileAttempts = new Map<string, number>();
 const reconcileRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-function scopeStillOpen(store: SessionStore, sessionId: string, scopeId: string): boolean {
-  return Boolean(store.getSession(sessionId) && researchScopeId(store, sessionId) === scopeId);
+/** A live session that can still read this scope. The initiator may already be gone. */
+function liveSessionForScope(store: SessionStore, scopeId: string, preferred?: string): string | undefined {
+  if (preferred && store.getSession(preferred) && researchScopeId(store, preferred) === scopeId) return preferred;
+  if (scopeId.startsWith("project:")) {
+    const projectId = scopeId.slice("project:".length);
+    return store.researchSessions(projectId).find((session) => researchScopeId(store, session.id) === scopeId)?.id;
+  }
+  if (scopeId.startsWith("snapshot:")) {
+    const operationId = scopeId.slice("snapshot:".length);
+    return store.researchOperationSessions(operationId).find((session) => researchScopeId(store, session.id) === scopeId)?.id;
+  }
+  return undefined;
+}
+
+function scopeStillOpen(store: SessionStore, scopeId: string, sessionId?: string): boolean {
+  return Boolean(liveSessionForScope(store, scopeId, sessionId));
 }
 
 function scheduleReconcileRetry(store: SessionStore, cas: CasStore, sessionId: string, scopeId: string,
   semantic?: SemanticRecall): void {
-  if (reconcileRetryTimers.has(scopeId) || !scopeStillOpen(store, sessionId, scopeId)) return;
+  if (reconcileRetryTimers.has(scopeId) || !scopeStillOpen(store, scopeId, sessionId)) return;
   const attempt = (reconcileAttempts.get(scopeId) ?? 0) + 1;
   reconcileAttempts.set(scopeId, attempt);
   const delay = attempt <= 3 ? RECONCILE_RETRY_MS * attempt : RECONCILE_BACKOFF_MS;
   const timer = setTimeout(() => {
     reconcileRetryTimers.delete(scopeId);
-    if (!scopeStillOpen(store, sessionId, scopeId)) return;
-    scheduleResearchCaseReconcile(store, cas, sessionId, semantic);
+    const live = liveSessionForScope(store, scopeId, sessionId);
+    if (!live) return;
+    scheduleResearchCaseReconcile(store, cas, live, semantic);
   }, delay);
   reconcileRetryTimers.set(scopeId, timer);
 }
@@ -926,7 +951,8 @@ export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore
       })
       .finally(() => {
         reconcileInflight.delete(scopeId);
-        if (reschedule) scheduleResearchCaseReconcile(store, cas, sessionId);
+        const live = liveSessionForScope(store, scopeId, sessionId);
+        if (reschedule && live) scheduleResearchCaseReconcile(store, cas, live);
         else if (failed) scheduleReconcileRetry(store, cas, sessionId, scopeId);
       });
     reconcileInflight.set(scopeId, task.then(() => undefined));
@@ -982,7 +1008,8 @@ export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore
     })
     .finally(() => {
       reconcileInflight.delete(scopeId);
-      if (reschedule) scheduleResearchCaseReconcile(store, cas, sessionId, semantic);
+      const live = liveSessionForScope(store, scopeId, sessionId);
+      if (reschedule && live) scheduleResearchCaseReconcile(store, cas, live, semantic);
       else if (failed) scheduleReconcileRetry(store, cas, sessionId, scopeId, semantic);
     });
   reconcileInflight.set(scopeId, task);

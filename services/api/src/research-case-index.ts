@@ -278,10 +278,15 @@ export class FileCaseIndex implements CaseIndexBackend {
         // A save lands as work to do, not as a finished entry: the caller returns
         // as soon as the case is durable, and the build below does the rest. Until
         // it finishes this case is answered by the keyword path alone.
-        scope.set(entry.caseId, { scopeId: entry.scopeId, caseId: entry.caseId,
+        // Apply the change on a copy. Memory moves only after the file replace
+        // succeeds, so a failed rename leaves the retry something to write again.
+        const next = new Map(scope);
+        next.set(entry.caseId, { scopeId: entry.scopeId, caseId: entry.caseId,
           evidenceSignature: entry.evidenceSignature, state: "pending", text: entry.text, updatedAt: now,
           ...(entry.sourceId ? { sourceId: entry.sourceId } : {}) });
-        await this.#write(entry.scopeId);
+        await this.#write(entry.scopeId, next);
+        if (!this.#life.current(entry.scopeId, stamp) || this.#life.isBlocked(entry.scopeId, entry.caseId)) return;
+        this.#entries.set(entry.scopeId, next);
       }));
     }
     await Promise.all(writes);
@@ -294,9 +299,18 @@ export class FileCaseIndex implements CaseIndexBackend {
     if (!this.#life.current(scopeId, generation) || this.#life.isBlocked(scopeId, caseId)) return;
     const entry = scope.get(caseId);
     if (!entry || this.#life.isBlocked(scopeId, caseId)) return;
-    scope.set(caseId, { ...entry, state, updatedAt: new Date().toISOString(),
-      ...(state === "failed" && error ? { error } : { error: undefined }) });
-    await this.#flush(new Map([[scopeId, generation]]));
+    await this.#enqueue(scopeId, async () => {
+      if (!this.#life.current(scopeId, generation) || this.#life.isBlocked(scopeId, caseId)) return;
+      const current = await this.#ready(scopeId);
+      const latest = current.get(caseId);
+      if (!latest || this.#life.isBlocked(scopeId, caseId)) return;
+      const next = new Map(current);
+      next.set(caseId, { ...latest, state, updatedAt: new Date().toISOString(),
+        ...(state === "failed" && error ? { error } : { error: undefined }) });
+      await this.#write(scopeId, next);
+      if (!this.#life.current(scopeId, generation)) return;
+      this.#entries.set(scopeId, next);
+    });
   }
 
   async scopeStatus(scopeId: string): Promise<CaseIndexScopeStatus> {
@@ -370,8 +384,8 @@ export class FileCaseIndex implements CaseIndexBackend {
   }
 
   /** Cases still stored for a scope, so reconcile can drop ones the catalog no longer has. */
-  async known(scopeId: string): Promise<Array<{ caseId: string; sourceId?: string }>> {
-    return [...(await this.#ready(scopeId)).values()].map(({ caseId, sourceId }) => ({ caseId,
+  async known(scopeId: string): Promise<Array<{ caseId: string; sourceId?: string; state: CaseIndexState }>> {
+    return [...(await this.#ready(scopeId)).values()].map(({ caseId, sourceId, state }) => ({ caseId, state,
       ...(sourceId ? { sourceId } : {}) }));
   }
 
@@ -457,8 +471,9 @@ export class FileCaseIndex implements CaseIndexBackend {
             ...(entry.sourceId ? { sourceId: entry.sourceId } : {}) });
           if (entry.sourceId) this.#life.claim(scopeId, entry.caseId, entry.sourceId);
         }
+        await this.#write(scopeId, scope);
+        if (!this.#life.current(scopeId, stamp)) return;
         this.#entries.set(scopeId, scope);
-        await this.#write(scopeId);
       }));
     }
     await Promise.all(writes);
