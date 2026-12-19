@@ -934,8 +934,11 @@ export class McpNodeClient {
       let retryAfterMs: number | undefined;
       let upstream: McpAttempt["upstream"];
       // Kept in attempt scope: the catch needs the deadline it actually gave
-      // the call to put `budgetS` on a timeout envelope (#2114).
+      // the call to put `budgetS` on a timeout envelope (#2114). Whether the
+      // invocation deadline shortened the call is kept next to it, so the
+      // envelope can tell a shortened budget from the configured ceiling.
       let attemptTimeoutMs: number | undefined;
+      let budgetShortened = false;
       failure = undefined;
       finalBlocks = undefined;
       finalStructured = undefined;
@@ -945,10 +948,16 @@ export class McpNodeClient {
       } else {
         try {
           const client = await this.session(request.serverId, server);
-          const timeout = server.toolCallTimeoutSeconds !== undefined
-            ? Math.min(remaining, server.toolCallTimeoutSeconds * 1_000)
-            : remaining;
+          const configured = server.toolCallTimeoutSeconds !== undefined
+            ? server.toolCallTimeoutSeconds * 1_000
+            : undefined;
+          const timeout = configured !== undefined ? Math.min(remaining, configured) : remaining;
           attemptTimeoutMs = timeout;
+          // The deadline only shortens the call when it is tighter than the
+          // ceiling. `timeoutSeconds` drives both in production, so the two are
+          // usually equal and the few milliseconds spent reaching the call are
+          // scheduling, not a smaller budget.
+          budgetShortened = configured === undefined || request.execution.timeoutMs < configured;
           const result = await client.callTool(
             { arguments: request.arguments as Record<string, unknown>, name: request.toolName },
             undefined,
@@ -1026,8 +1035,11 @@ export class McpNodeClient {
               ...(classified.exception ? { exception: classified.exception } : {}),
               ...(targetOrigin ? { endpoint: targetOrigin, method: "POST" } : {}),
               failureScope: "unknown",
+              // A call limited by the configured ceiling records that ceiling. A
+              // call the invocation deadline cut shorter records the budget it
+              // really had, because claiming the ceiling would overstate it.
               ...(classified.status === "timeout" && attemptTimeoutMs !== undefined
-                ? { budgetS: attemptTimeoutMs / 1_000 }
+                ? { budgetS: (budgetShortened ? attemptTimeoutMs : server.toolCallTimeoutSeconds! * 1_000) / 1_000 }
                 : {}),
             });
           }
