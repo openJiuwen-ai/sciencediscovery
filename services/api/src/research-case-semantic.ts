@@ -117,7 +117,7 @@ export class SemanticCaseIndex {
   readonly #root: string;
   readonly #scopes = new Map<string, Map<string, StoredVector>>();
   /** Each scope's in-flight file read, so concurrent first calls share one. */
-  readonly #loads = new Map<string, Promise<void>>();
+  readonly #loads = new Map<string, Promise<Map<string, StoredVector>>>();
   readonly #loadFailed = new Set<string>();
   /** Vectors from another model: unusable for search, still removable. */
   readonly #foreign = new Map<string, { model: string; vectors: StoredVector[] }>();
@@ -225,6 +225,7 @@ export class SemanticCaseIndex {
       this.#life.retire(scopeId);
       this.#scopes.delete(scopeId);
       this.#foreign.delete(scopeId);
+      this.#loads.delete(scopeId);
       this.#loadFailed.delete(scopeId);
       await this.#enqueue(scopeId, async () => {
         if (!this.#life.current(scopeId, this.#life.generation(scopeId))) {
@@ -308,6 +309,23 @@ export class SemanticCaseIndex {
       ...(sourceId ? { sourceId } : {}) }));
   }
 
+  /**
+   * Records a cleanup pass may remove, including a file from another model.
+   *
+   * Search and `known` stay empty after a model change: those vectors are not
+   * comparable. Reconcile still has to see the leftover ids, or an empty scope
+   * never writes a new file and the old one remains.
+   */
+  async listed(scopeId: string): Promise<Array<{ caseId: string; text: string; sourceId?: string }>> {
+    await this.#ready(scopeId);
+    const foreign = this.#foreign.get(scopeId);
+    if (foreign) {
+      return foreign.vectors.map(({ caseId, text, sourceId }) => ({ caseId, text,
+        ...(sourceId ? { sourceId } : {}) }));
+    }
+    return this.known(scopeId);
+  }
+
   /** Rank a query vector against a scope's stored vectors. */
   async search(scopeId: string, vector: readonly number[], limit: number): Promise<Array<{ caseId: string; score: number }>> {
     const scope = await this.#ready(scopeId);
@@ -318,24 +336,44 @@ export class SemanticCaseIndex {
   }
 
   async #ready(scopeId: string): Promise<Map<string, StoredVector>> {
-    const existing = this.#scopes.get(scopeId);
-    if (existing && !this.#loadFailed.has(scopeId)) {
-      // A scope is only usable once its file has been read. Two first queries can
-      // arrive together; without waiting, the second would read the empty map the
-      // first one is still filling and answer "nothing found".
-      await this.#loads.get(scopeId)?.catch(() => undefined);
-      if (!this.#loadFailed.has(scopeId) && this.#scopes.has(scopeId)) return this.#scopes.get(scopeId)!;
+    // A scope is only usable once its file has been read. Two first queries and a
+    // write can arrive together; they share one load, and none of them may see
+    // the empty map that used to be published before the file was in.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const published = this.#scopes.get(scopeId);
+      if (published && !this.#loads.has(scopeId) && !this.#loadFailed.has(scopeId)) return published;
+      let pending = this.#loads.get(scopeId);
+      if (!pending) {
+        pending = this.#readScope(scopeId);
+        this.#loads.set(scopeId, pending);
+      }
+      try {
+        const loaded = await pending;
+        if (this.#loads.get(scopeId) === pending) this.#loads.delete(scopeId);
+        if (this.#loads.has(scopeId) || this.#loadFailed.has(scopeId)) continue;
+        return this.#scopes.get(scopeId) ?? loaded;
+      } catch (error) {
+        if (this.#loads.get(scopeId) === pending) this.#loads.delete(scopeId);
+        if (attempt === 1) throw error;
+      }
     }
-    if (this.#loadFailed.has(scopeId)) {
-      this.#scopes.delete(scopeId);
-      this.#loads.delete(scopeId);
-      this.#loadFailed.delete(scopeId);
-    }
+    throw new Error(`case vectors load failed for ${scopeId}`);
+  }
+
+  async #readScope(scopeId: string): Promise<Map<string, StoredVector>> {
+    const generation = this.#life.generation(scopeId);
     const loaded = new Map<string, StoredVector>();
+    try {
+      await this.#load(scopeId, loaded);
+    } catch (error) {
+      this.#loadFailed.add(scopeId);
+      throw error;
+    }
+    if (!this.#life.current(scopeId, generation)) return loaded;
+    const published = this.#scopes.get(scopeId);
+    if (published) return published;
     this.#scopes.set(scopeId, loaded);
-    const load = this.#load(scopeId, loaded);
-    this.#loads.set(scopeId, load);
-    await load;
+    this.#loadFailed.delete(scopeId);
     return loaded;
   }
 
@@ -370,8 +408,6 @@ export class SemanticCaseIndex {
         return;
       }
       apiLog.warn("case_vectors_load_failed", { scopeId, error: (error as Error).message });
-      if (this.#scopes.get(scopeId) === into) this.#scopes.delete(scopeId);
-      this.#loadFailed.add(scopeId);
       throw error;
     }
   }
@@ -532,6 +568,11 @@ export class SemanticRecall implements CaseRecallAugmenter {
   /** Cases this scope already has vectors for, so a rebuild can skip them. */
   async known(scopeId: string): Promise<Array<{ caseId: string; text: string; sourceId?: string }>> {
     return await this.#index.known(scopeId);
+  }
+
+  /** Ids a cleanup pass may remove, including leftovers from another model. */
+  async listed(scopeId: string): Promise<Array<{ caseId: string; text: string; sourceId?: string }>> {
+    return await this.#index.listed(scopeId);
   }
 
   async search(query: { scopeId: string; text: string; limit: number }): Promise<Array<{ caseId: string; score: number }>> {

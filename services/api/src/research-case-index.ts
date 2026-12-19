@@ -204,7 +204,8 @@ export class FileCaseIndex implements CaseIndexBackend {
   readonly #entries = new Map<string, Map<string, CaseIndexEntry>>();
   readonly #life = new ScopeLife();
   readonly #loadFailed = new Set<string>();
-  #loadChain: Promise<void> = Promise.resolve();
+  /** One in-flight file read per scope. Readers and writers share it. */
+  readonly #loads = new Map<string, Promise<Map<string, CaseIndexEntry>>>();
 
   constructor(root: string) {
     this.#root = resolve(root, "case-index");
@@ -305,6 +306,7 @@ export class FileCaseIndex implements CaseIndexBackend {
       // Retired first, so a commit already queued behind this one refuses to write.
       this.#life.retire(scopeId);
       this.#entries.delete(scopeId);
+      this.#loads.delete(scopeId);
       this.#loadFailed.delete(scopeId);
       await this.#enqueue(scopeId, async () => {
         // A single-case commit that finished after retirement must not leave its
@@ -452,43 +454,54 @@ export class FileCaseIndex implements CaseIndexBackend {
     await Promise.all(writes);
   }
 
-  #scope(scopeId: string): Map<string, CaseIndexEntry> {
-    const cached = this.#entries.get(scopeId);
-    if (cached) return cached;
-    return this.#scopeAfterLoad(scopeId);
-  }
-
   /**
    * The scope, once its file has been read.
    *
    * A cold scope used to be handed back empty on the first read, which read as
-   * "this scope holds nothing" and made a restart look like data loss. The load
-   * is queued instead and every entry point awaits it, so a scope is either its
-   * file's contents or the empty set a never-written scope really has.
+   * "this scope holds nothing" and made a restart look like data loss. Every
+   * reader and writer waits for the same load. The map is published only after
+   * the file has been read, so a reload cannot hand an empty map to a write
+   * that would then replace the file.
    */
-  #scopeAfterLoad(scopeId: string): Map<string, CaseIndexEntry> {
-    const existing = this.#entries.get(scopeId);
-    if (existing && !this.#loadFailed.has(scopeId)) return existing;
-    if (this.#loadFailed.has(scopeId)) {
-      this.#entries.delete(scopeId);
-      this.#loadFailed.delete(scopeId);
+  async #ready(scopeId: string): Promise<Map<string, CaseIndexEntry>> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const published = this.#entries.get(scopeId);
+      if (published && !this.#loads.has(scopeId) && !this.#loadFailed.has(scopeId)) return published;
+      let pending = this.#loads.get(scopeId);
+      if (!pending) {
+        pending = this.#readScope(scopeId);
+        this.#loads.set(scopeId, pending);
+      }
+      try {
+        const loaded = await pending;
+        if (this.#loads.get(scopeId) === pending) this.#loads.delete(scopeId);
+        if (this.#loads.has(scopeId) || this.#loadFailed.has(scopeId)) continue;
+        return this.#entries.get(scopeId) ?? loaded;
+      } catch (error) {
+        if (this.#loads.get(scopeId) === pending) this.#loads.delete(scopeId);
+        if (attempt === 1) throw error;
+      }
     }
-    const loaded = new Map<string, CaseIndexEntry>();
-    this.#entries.set(scopeId, loaded);
-    this.#loadChain = this.#loadChain.then(() => this.#load(scopeId, loaded), () => this.#load(scopeId, loaded));
-    return loaded;
+    throw new Error(`case index load failed for ${scopeId}`);
   }
 
-  /** Await the file read for every scope touched so far, then read it again. */
-  async #ready(scopeId: string): Promise<Map<string, CaseIndexEntry>> {
-    this.#scope(scopeId);
-    await this.#loadChain.catch(() => undefined);
-    if (this.#loadFailed.has(scopeId) || !this.#entries.has(scopeId)) {
-      this.#scope(scopeId);
-      await this.#loadChain.catch(() => undefined);
+  async #readScope(scopeId: string): Promise<Map<string, CaseIndexEntry>> {
+    const generation = this.#life.generation(scopeId);
+    const loaded = new Map<string, CaseIndexEntry>();
+    try {
+      await this.#load(scopeId, loaded);
+    } catch (error) {
+      this.#loadFailed.add(scopeId);
+      throw error;
     }
-    if (this.#loadFailed.has(scopeId)) throw new Error(`case index load failed for ${scopeId}`);
-    return this.#entries.get(scopeId) ?? new Map();
+    // A rebuild or drop may have published while this read was in flight. A
+    // retired scope must not take the file back into memory.
+    if (!this.#life.current(scopeId, generation)) return loaded;
+    const published = this.#entries.get(scopeId);
+    if (published) return published;
+    this.#entries.set(scopeId, loaded);
+    this.#loadFailed.delete(scopeId);
+    return loaded;
   }
 
   async #load(scopeId: string, into: Map<string, CaseIndexEntry>): Promise<void> {
@@ -517,8 +530,6 @@ export class FileCaseIndex implements CaseIndexBackend {
         return;
       }
       apiLog.warn("case_index_load_failed", { scopeId, error: (error as Error).message });
-      if (this.#entries.get(scopeId) === into) this.#entries.delete(scopeId);
-      this.#loadFailed.add(scopeId);
       throw error;
     }
   }

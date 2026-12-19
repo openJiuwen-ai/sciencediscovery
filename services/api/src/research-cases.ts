@@ -724,7 +724,8 @@ async function publishRebuiltScope(scopeId: string, snapshot: ScopeSnapshot, ind
  * the whole scope.
  */
 async function reconcileTermIndex(store: SessionStore, scopeId: string,
-  entries: ReadonlyArray<{ caseId: string; sourceId: string }>, revision: number | undefined): Promise<void> {
+  entries: ReadonlyArray<{ caseId: string; evidenceSignature: string; text: string; sourceId: string }>,
+  revision: number | undefined): Promise<void> {
   const terms = termIndexFor(store.dataDir);
   if (!terms || revision === undefined) return;
   const generation = terms.generation(scopeId);
@@ -739,6 +740,24 @@ async function reconcileTermIndex(store: SessionStore, scopeId: string,
     return sourceId && (!entry.sourceId || entry.sourceId === sourceId) ? [] : [entry.caseId];
   });
   if (stale.length) await terms.remove(scopeId, stale);
+  if (!terms.current(scopeId, generation)) return;
+  // Deleting the old source is not enough. A resave that reached the catalog
+  // and then died before indexing leaves the new publication with no term row.
+  const present = new Map((await terms.known(scopeId)).map((entry) => [entry.caseId, entry.sourceId]));
+  if (!terms.current(scopeId, generation)) return;
+  const missing = entries.filter((entry) => {
+    const sourceId = present.get(entry.caseId);
+    return !present.has(entry.caseId) || (sourceId !== undefined && sourceId !== entry.sourceId);
+  });
+  if (!missing.length) return;
+  for (const entry of missing) {
+    terms.claim(scopeId, entry.caseId, entry.sourceId);
+    terms.unblock(scopeId, entry.caseId);
+  }
+  await terms.put(missing.map((entry) => ({ scopeId, caseId: entry.caseId,
+    evidenceSignature: entry.evidenceSignature, text: entry.text, sourceId: entry.sourceId })), generation);
+  if (!terms.current(scopeId, generation)) return;
+  for (const entry of missing) await terms.mark(scopeId, entry.caseId, "ready");
 }
 
 export async function reconcileResearchCaseScope(store: SessionStore, cas: CasStore, sessionId: string,
@@ -755,6 +774,7 @@ export async function reconcileResearchCaseScope(store: SessionStore, cas: CasSt
     await reconcileTermIndex(store, scopeId, entries, termRevision);
     return { scopeId, embedded: 0, removed: 0 };
   }
+  let termError: unknown;
   for (let attempt = 0; attempt < SCAN_ATTEMPTS; attempt++) {
     const generation = semantic.generation(scopeId);
     const revision = semantic.revision(scopeId);
@@ -762,22 +782,35 @@ export async function reconcileResearchCaseScope(store: SessionStore, cas: CasSt
     const captured = semantic.snapshotAccepted(scopeId);
     const { entries, unreadable } = await loadScopeCases(store, cas, sessionId);
     if (unreadable) return { scopeId, embedded: 0, removed: 0, incomplete: unreadable };
-    await reconcileTermIndex(store, scopeId, entries, termRevision);
-    if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: 0 };
+    // A term read fault must not skip the vector pass. The two files fail
+    // independently, and a later retry can finish whichever side is still behind.
+    try {
+      await reconcileTermIndex(store, scopeId, entries, termRevision);
+      termError = undefined;
+    } catch (error) {
+      termError = error;
+    }
+    if (!semantic.current(scopeId, generation)) {
+      if (termError) throw termError;
+      return { scopeId, embedded: 0, removed: 0 };
+    }
     // The case set changed while the evidence was being read. The ids known after
     // this read include cases the snapshot never saw, and deleting them is the bug.
     if (semantic.revision(scopeId) !== revision) continue;
     const valid = new Set(entries.map((entry) => entry.caseId));
     semantic.rejectCaptured(scopeId, generation, valid, captured);
-    const known = await semantic.known(scopeId);
+    // Current-model vectors can be reused. A file from another model is listed
+    // only so those leftover ids can be removed; they must not skip re-embedding.
+    const current = await semantic.known(scopeId);
+    const listed = await semantic.listed(scopeId);
     if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: 0 };
     if (semantic.revision(scopeId) !== revision) continue;
     const wanted = new Map(entries.map((entry) => [entry.caseId, entry.sourceId]));
-    const reusable = new Set(known.flatMap((entry) => {
+    const reusable = new Set(current.flatMap((entry) => {
       const sourceId = wanted.get(entry.caseId);
       return sourceId && (!entry.sourceId || entry.sourceId === sourceId) ? [entry.caseId] : [];
     }));
-    const stale = known.map((entry) => entry.caseId).filter((caseId) => !reusable.has(caseId));
+    const stale = listed.map((entry) => entry.caseId).filter((caseId) => !reusable.has(caseId));
     if (stale.length) {
       const removed = await semantic.forget(scopeId, stale, revision);
       if (!semantic.current(scopeId, generation)) return { scopeId, embedded: 0, removed: 0 };
@@ -802,8 +835,10 @@ export async function reconcileResearchCaseScope(store: SessionStore, cas: CasSt
         sourceId: entry.sourceId });
       queued++;
     }
+    if (termError) throw termError;
     return { scopeId, embedded: queued, removed: stale.length };
   }
+  if (termError) throw termError;
   return { scopeId, embedded: 0, removed: 0, stale: true };
 }
 
@@ -830,6 +865,28 @@ function noteReconcile(semantic: SemanticRecall, scopeId: string, failed: boolea
  * Longer than the desktop status interval, so a few refreshes share one attempt.
  */
 const RECONCILE_BACKOFF_MS = 30_000;
+/** A read fault at startup has no later status poll. Retry soon, then back off. */
+const RECONCILE_RETRY_MS = 50;
+const reconcileAttempts = new Map<string, number>();
+const reconcileRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function scopeStillOpen(store: SessionStore, sessionId: string, scopeId: string): boolean {
+  return Boolean(store.getSession(sessionId) && researchScopeId(store, sessionId) === scopeId);
+}
+
+function scheduleReconcileRetry(store: SessionStore, cas: CasStore, sessionId: string, scopeId: string,
+  semantic?: SemanticRecall): void {
+  if (reconcileRetryTimers.has(scopeId) || !scopeStillOpen(store, sessionId, scopeId)) return;
+  const attempt = (reconcileAttempts.get(scopeId) ?? 0) + 1;
+  reconcileAttempts.set(scopeId, attempt);
+  const delay = attempt <= 3 ? RECONCILE_RETRY_MS * attempt : RECONCILE_BACKOFF_MS;
+  const timer = setTimeout(() => {
+    reconcileRetryTimers.delete(scopeId);
+    if (!scopeStillOpen(store, sessionId, scopeId)) return;
+    scheduleResearchCaseReconcile(store, cas, sessionId, semantic);
+  }, delay);
+  reconcileRetryTimers.set(scopeId, timer);
+}
 
 /** One reconcile per scope at a time. A second caller joins the one already running. */
 export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore, sessionId: string,
@@ -837,12 +894,18 @@ export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore
   const scopeId = researchScopeId(store, sessionId);
   if (!scopeId || reconcileInflight.has(scopeId)) return;
   if (!semantic) {
+    let failed = false;
     const task = reconcileResearchCaseScope(store, cas, sessionId)
+      .then(() => { reconcileAttempts.delete(scopeId); })
       .catch((error: unknown) => {
+        failed = true;
         apiLog.warn("research_case_reconcile_failed",
           { scopeId, error: error instanceof Error ? error.message : String(error) });
       })
-      .finally(() => reconcileInflight.delete(scopeId));
+      .finally(() => {
+        reconcileInflight.delete(scopeId);
+        if (failed) scheduleReconcileRetry(store, cas, sessionId, scopeId);
+      });
     reconcileInflight.set(scopeId, task.then(() => undefined));
     return;
   }
@@ -859,6 +922,7 @@ export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore
     if (Date.now() - stamp.at < RECONCILE_BACKOFF_MS) return;
   }
   let reschedule = false;
+  let failed = false;
   const task = reconcileResearchCaseScope(store, cas, sessionId, semantic)
     .then((result) => {
       if (result.stale) {
@@ -872,6 +936,7 @@ export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore
         return;
       }
       if (result.embedded === 0) {
+        reconcileAttempts.delete(scopeId);
         noteReconcile(semantic, scopeId, false);
         return;
       }
@@ -885,12 +950,14 @@ export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore
       noteReconcile(semantic, scopeId, true);
     })
     .catch((error: unknown) => {
+      failed = true;
       apiLog.warn("research_case_reconcile_failed",
         { scopeId, error: error instanceof Error ? error.message : String(error) });
     })
     .finally(() => {
       reconcileInflight.delete(scopeId);
       if (reschedule) scheduleResearchCaseReconcile(store, cas, sessionId, semantic);
+      else if (failed) scheduleReconcileRetry(store, cas, sessionId, scopeId, semantic);
     });
   reconcileInflight.set(scopeId, task);
 }
