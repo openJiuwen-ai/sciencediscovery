@@ -32,7 +32,7 @@
 //     locally, or the CI history chain), so n grows as runs are collected.
 import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { readMetricDoc, readSessionsView } from "./lib/perf-metrics-files.mjs";
+import { readMetricDoc, readSessionsView, isChatRow } from "./lib/perf-metrics-files.mjs";
 // [SD-PERF-小指标] The small metrics listed under each big one come from the
 // SAME table the detailed report reads (owner's rule 2026-12-19: only rows
 // whose two events both fall inside the big metric's window). This report
@@ -540,7 +540,12 @@ function cardVerdict(rows) {
 // inside first-byte, so unlisted) rendered as 「hang 失败项 0」.
 const LATER_CHAT_COMPS = new Set(["later-chat-e2e", "later-chat-app"]);
 const notListed = (shown, all) => all.filter((r) => r && !shown.includes(r));
-const mkRowAll = (rows, srcDoc) => rows.map((r) => mkRow(r, "ms", { srcDoc })).filter(Boolean);
+// (PR #2603 review F21) Each row is read with ITS group's unit. ① is measured
+// in MB: `mkRow` only treats a healthy size row as having a baseline when the
+// unit is "MB", so reading every group as "ms" turned a healthy size doc whose
+// rows carry no `baselineMB` into 观测中 — and computed its regression line in
+// milliseconds.
+const mkRowAll = (rows, unit, srcDoc) => rows.map((r) => mkRow(r, unit, { srcDoc })).filter(Boolean);
 const groups = [
   { no: "①", title: "① 安装包大小", unit: "MB", big: g1Big, small: g1Small, kind: "size" },
   { no: "②", title: "② 安装时长", unit: "ms", big: g2Big, small: g2Small, kind: "install" },
@@ -553,15 +558,24 @@ const groups = [
 ];
 // The rows each group read in full. A doc whose gate JSON failed to parse is
 // `null` and contributes nothing (same as its card).
+//
+// (PR #2603 review F22) ③/④ read the LAUNCH rows only. `readSessionsView`
+// files the ⑤ chat rows into the `first` / `warm` session by sessionKind, so
+// the merged session carries both; pooling it whole put every chat row into
+// the launch groups as well, and one hanging `model-dispatch` was counted
+// twice (once in ③, once in ⑤) and named on the ③ card as a cold-start
+// failure. `isChatRow` is the same classification the writers use to file the
+// rows, so the split has one source. A chat row is counted in ⑤/⑤b only.
+const launchRowsOnly = (rows) => rows.filter((r) => !isChatRow(r.component));
 for (const g of groups) {
-  const pool = g.no === "③" ? coldRows
-    : g.no === "④" ? warmRows
+  const pool = g.no === "③" ? launchRowsOnly(coldRows)
+    : g.no === "④" ? launchRowsOnly(warmRows)
       : g.no === "⑤" ? chatRows.filter((r) => !LATER_CHAT_COMPS.has(r.component))
         : g.no === "⑤b" ? chatRows.filter((r) => LATER_CHAT_COMPS.has(r.component))
           : g.no === "①" ? (size?.rows ?? [])
             : g.no === "②" ? (inst?.rows ?? [])
               : [];
-  g.judged = mkRowAll(pool, g.no === "③" ? cold : g.no === "④" ? warm : g.no === "⑤" || g.no === "⑤b" ? chat : undefined);
+  g.judged = mkRowAll(pool, g.unit, g.no === "③" ? cold : g.no === "④" ? warm : g.no === "⑤" || g.no === "⑤b" ? chat : undefined);
   // Rows the gate judged but the card does not list (and does not print as the
   // big row). A FAILING one is named on the card — never promoted into the
   // small-metric list, which exists to explain the big number, not to list
