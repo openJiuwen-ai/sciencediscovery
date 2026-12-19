@@ -123,3 +123,7 @@
   font-size: 12px;
   margin: 0 0 10px;
 }
+
+.export-history-filters input[type="search"],
+.export-history-filters select { box-sizing: border-box; height: 36px; }
+.export-history-filters input[type="search"] { border-radius: 12px; }
