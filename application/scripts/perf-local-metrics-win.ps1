@@ -18,14 +18,19 @@
 #                the mac chain's exact flow; NSIS-uninstalls the install
 #                gate's tree afterwards is NOT this step's job: the
 #                residue question after a real session is what (6) asks)
-#   5. report         perf-report-html.mjs       (single-file HTML)
+#   5. reports        perf-report-plan.mjs        (the six-metric report:
+#                                                big-metric cards + ledger)
+#                     perf-report-html.mjs       (detailed version: log
+#                                                evidence + CI chain overview)
 #
 # OUTPUT: application/release/perf-local/<timestamp>/ holding the D3 JSONs
 # (perf-1-installer-size-win.json / perf-2-install-duration-win.json /
 # perf-3-cold-start-win.json / perf-4-warm-start-win.json /
 # perf-5-first-chat-win.json / perf-6-uninstall-residue-win.json /
 # perf-6-residue-scan-targets-win.json), every gate's captured log (*.log),
-# and perf_report.html.
+# and TWO single-file HTML reports (the Chinese-named win-install-package
+# report and its "-detailed" twin; see $ReportFileName below - kept as code
+# points because ps1-static-guard forbids non-ASCII source in PS 5.1 scripts).
 #
 # A gate FAILING does not abort the chain (each step's rc is recorded and
 # the rest still run). The script's own exit code is the WORST gate code
@@ -75,6 +80,16 @@ $ReleaseDir = Join-Path $AppRoot "release"
 # sessions found" - a usage error about a healthy build). -Encoding
 # utf8NoBOM is PS 7+ only, so UTF8Encoding($false) is the portability floor.
 $script:utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+# [SD-PERF] G7: the HTML reports' output names, "<win><install><pkg>
+# <perf><report>.html" (win-install-package perf report) and the same plus
+# "<-><detailed><version>". Spelled as code points, NOT literals:
+# ps1-static-guard rejects any non-ASCII char in a .ps1 (PS 5.1 reads BOM-less
+# sources as ANSI and mangles them). perf-report-plan.mjs owns the default
+# name; this script only spells it so the final step can print both paths.
+$script:ReportBaseName = (-join ([char[]]@(0x77,0x69,0x6E,0x5B89,0x88C5,0x5305,0x6027,0x80FD,0x62A5,0x544A)))
+$script:DetailSuffix = (-join ([char[]]@(0x2D,0x8BE6,0x7EC6,0x7248)))
+$script:ReportFileName = $script:ReportBaseName + ".html"
 
 # --- installer discovery ---------------------------------------------------------
 if (-not $Installer) {
@@ -301,10 +316,22 @@ if ($installDir -and (Test-Path $installDir)) {
   }
 }
 
-# --- 5. HTML report ------------------------------------------------------------
-Step "5/5 HTML report"
-$rc = Tee-Run (Join-Path $out "report-build.log") { node (Join-Path $ScriptDir "perf-report-html.mjs") $out }
+# --- 5. HTML reports -----------------------------------------------------------
+# Two reports from the same JSONs, both single-file and offline:
+#   - the plan report (perf-report-plan.mjs): the owner's six-metric layout -
+#     big-metric cards with curves, then the current-test ledger with the
+#     start/end marks of each metric. This is the one to read; it also labels
+#     whether the chat numbers came from a mock or a real model.
+#   - the detailed report (perf-report-html.mjs): the log evidence panels
+#     and the CI chain overview. Kept for forensics, not for reading verdicts.
+# Each renderer runs in its OWN Tee-Run: the block's last native command must
+# be the renderer itself (see Tee-Run), so the two cannot share one block.
+Step "5/5 HTML reports"
+$rc = Tee-Run (Join-Path $out "report-build.log") { node (Join-Path $ScriptDir "perf-report-plan.mjs") $out }
 Note-Rc "report" $rc
+$detailPath = Join-Path $out ($script:ReportBaseName + $script:DetailSuffix + ".html")
+$rc = Tee-Run (Join-Path $out "report-build-detail.log") { node (Join-Path $ScriptDir "perf-report-html.mjs") $out --out $detailPath }
+Note-Rc "report (detailed)" $rc
 
-Step "done - report: $(Join-Path $out 'perf_report.html') (worst gate code: $script:worst)"
+Step "done - report: $(Join-Path $out $script:ReportFileName) - detailed: $detailPath (worst gate code: $script:worst)"
 exit $script:worst

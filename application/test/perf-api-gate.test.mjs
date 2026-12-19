@@ -990,3 +990,389 @@ test("⑤b: the budget table carries both later-chat rows in all three session t
   // The window row and the app row share the first chat's hang ceiling.
   assert.equal(budget.sessions.first["later-chat-app"].hangMs, budget.sessions.first["first-chat-app"].hangMs);
 });
+
+// --- ⑤b (G12): multi-window slicing edge cases --------------------------------
+// `laterChatRows()` (parse-perf-timeline.mjs) cuts chatWindows()[1..] as the
+// later chats and picks the WORST app-own time among them. The gate must relay
+// each of those facts, not just the single-healthy-chat happy path.
+
+/** One later-chat window at LATER_BASE + offsetMs: enqueue -> segments -> mark.
+ *  `modelMs` is the model segment inside the window (starts at 900ms); 0 means
+ *  the window closed with NO model record at all (the segment pair is still
+ *  emitted — only the [model-sse-summary] record is absent, which is the
+ *  "closed window, unknown model time" shape). */
+function laterWindow(offsetMs, windowMs, modelMs = 0) {
+  const at = (ms, c, p, e = 0) =>
+    `${laterIso(offsetMs + ms)} INFO [api] event=sd-perf component=${c} phase=${p} elapsed=${e}ms`;
+  return [
+    at(0, "run-enqueue", "enter"),
+    at(100, "run-enqueue", "done", 100),
+    at(200, "run-schedule", "enter"),
+    at(300, "run-schedule", "done", 100),
+    at(400, "agent-build", "enter"),
+    at(500, "skills-list", "enter"),
+    at(600, "skills-list", "done", 100),
+    at(600, "skills-import", "enter"),
+    at(602, "skills-import", "done", 2),
+    at(700, "agent-build", "done", 300),
+    at(800, "first-byte", "enter"),
+    at(900, "model-dispatch", "enter"),
+    at(900 + modelMs, "model-dispatch", "done", modelMs),
+    at(900 + modelMs + 100, "first-byte", "done", modelMs + 200),
+    at(windowMs - 200, "recording-done", "enter"),
+    at(windowMs - 100, "recording-done", "done", 100),
+    at(windowMs, "first-chat-run-end", "mark", windowMs),
+  ];
+}
+
+/** A [model-sse-summary] record for the later window at `offsetMs`. The
+ *  requestId is unique per window: modelTimeInWindow de-duplicates by it, so
+ *  two windows sharing one id would silently drop the second model segment. */
+function laterModelRecord(offsetMs, modelMs, id) {
+  return `[model-sse-summary] ${JSON.stringify({
+    requestId: id,
+    endpoint: "http://127.0.0.1:16228/v1/chat/completions",
+    protocol: "openai-chat-completions",
+    model: "sd-mock",
+    attempts: 1,
+    retries: 0,
+    httpStatus: 200,
+    startedAt: laterIso(offsetMs + 900),
+    completedAt: laterIso(offsetMs + 900 + modelMs),
+    elapsedMs: modelMs,
+    timeToFirstByteMs: modelMs,
+    purpose: "task",
+  })}`;
+}
+
+/** tmpLog with the FIRST chat's model record plus any extra ones. */
+function tmpLogWithModels(text, extraRecords = []) {
+  const log = tmpLog(text);
+  const first = readFileSync(log.modelPath, "utf8").trimEnd();
+  writeFileSync(log.modelPath, [first, ...extraRecords].join("\n") + "\n");
+  return log;
+}
+
+test("⑤b: two answered later chats report the WORST app-own time, and the e2e row names the same chat", () => {
+  // Window A: 7000ms, model 2000 -> app 5000. Window B: 9000ms, model 1000 -> app 8000.
+  // B is the worst on app-own time even though A is not; the gate must pick B
+  // for BOTH rows (never A's window with B's app time).
+  const lines = [
+    COMPLETE,
+    ...laterWindow(0, 7000, 2000),
+    ...laterWindow(20000, 9000, 1000),
+  ].join("\n") + "\n";
+  const log = tmpLogWithModels(lines, [
+    laterModelRecord(0, 2000, "fixture-later-model-a"),
+    laterModelRecord(20000, 1000, "fixture-later-model-b"),
+  ]);
+  try {
+    const res = run([...withModel(log), "--json"]);
+    assert.equal(res.status, 0, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    const doc = JSON.parse(res.stdout);
+    assert.equal(doc.sessions.length, 3, "first chat + two later chats = three windows");
+    const last = doc.sessions[2];
+    const e2e = last.rows.find((r) => r.component === "later-chat-e2e");
+    const app = last.rows.find((r) => r.component === "later-chat-app");
+    assert.ok(e2e && app, `rows: ${JSON.stringify(last.rows.map((r) => r.component))}`);
+    assert.equal(app.durationMs, 8000, "the LARGER app-own time wins (worst, not best)");
+    assert.equal(app.windowMs, 9000, "the app row describes window B");
+    assert.equal(app.modelMs, 1000, "window B's model segment, not A's 2000");
+    assert.equal(e2e.durationMs, 9000, "the e2e row is the SAME chat (window B), never a mix of two");
+    assert.equal(app.verdict, "ok");
+    assert.equal(e2e.verdict, "ok");
+    assert.ok(Array.isArray(app.chats) && app.chats.length === 2, "both windows stay visible in chats");
+    assert.deepEqual(app.chats.map((c) => c.appMs), [5000, 8000]);
+    // The later rows are judged once, on the last window.
+    assert.equal(doc.sessions[0].rows.some((r) => r.component.startsWith("later-chat")), false);
+    assert.equal(doc.sessions[1].rows.some((r) => r.component.startsWith("later-chat")), false);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("⑤b: a closed later window with no model record reports its e2e span, but no app split", () => {
+  const lines = [COMPLETE, ...laterWindow(0, 7000, 0)].join("\n") + "\n";
+  const log = tmpLog(lines); // only the FIRST chat's model record — the later window has none
+  try {
+    const res = run([...withModel(log), "--json"]);
+    const doc = JSON.parse(res.stdout);
+    const later = doc.sessions[1];
+    const e2e = later.rows.find((r) => r.component === "later-chat-e2e");
+    const app = later.rows.find((r) => r.component === "later-chat-app");
+    assert.ok(e2e && app, `rows: ${JSON.stringify(later.rows.map((r) => r.component))}`);
+    // The e2e span is pure wall-clock between two marks: measured the moment
+    // the window closes, whether or not a model record overlaps it.
+    assert.equal(e2e.verdict, "ok");
+    assert.equal(e2e.durationMs, 7000, "the closed window's wall-clock span");
+    // The app row cannot subtract a model that was never recorded: it reports
+    // notApplicable (skipped, never a fabricated 7000 - 0).
+    assert.equal(app.verdict, "skipped");
+    assert.equal(app.notApplicable, true);
+    assert.equal(app.durationMs, null);
+    assert.match(app.note ?? "", /no \[model-sse-summary\] record overlaps/);
+    assert.equal(later.summary.notApplicable, 1);
+    // The gate still goes red: an ANSWERED window with no model record is the
+    // accounting layer's `no-model-record` failure (the later window's own
+    // ⑤ could not be measured), same rule as the first chat.
+    assert.equal(res.status, 1);
+    assert.deepEqual(doc.accounting.failed.map((f) => f.reason), ["no-model-record"]);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("⑤b: every later run ended without answering is not applicable, not a hang", () => {
+  const cancelled = laterWindow(0, 7000, 2000).filter(
+    (l) => !l.includes("component=recording-done"),
+  );
+  const lines = [COMPLETE, ...cancelled].join("\n") + "\n";
+  const log = tmpLogWithModels(lines, [laterModelRecord(0, 2000, "fixture-later-cancelled")]);
+  try {
+    const res = run([...withModel(log), "--json"]);
+    assert.equal(res.status, 0, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    const doc = JSON.parse(res.stdout);
+    assert.equal(doc.sessions.length, 2);
+    const later = doc.sessions[1];
+    const e2e = later.rows.find((r) => r.component === "later-chat-e2e");
+    const app = later.rows.find((r) => r.component === "later-chat-app");
+    for (const r of [e2e, app]) {
+      assert.equal(r.verdict, "skipped");
+      assert.equal(r.notApplicable, true, "a cancelled later run is not a conversation");
+      assert.equal(r.durationMs, null);
+      assert.match(r.note ?? "", /without answering/);
+    }
+    // A cancelled run is never filed as a later chat's timing, and it does
+    // not count as an exemption either.
+    assert.equal(later.summary.skipped, 8, "only the cancelled run's own measured rows are exempt");
+    assert.equal(later.summary.hang, 0);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("⑤b (G12): the first ANSWERED window is ⑤ and is never double-counted as ⑤b", () => {
+  const base = [COMPLETE, ...laterWindow(0, 7000, 2000)].join("\n") + "\n";
+  const log = tmpLogWithModels(base, [laterModelRecord(0, 2000, "fixture-later-model-a")]);
+  try {
+    const res = run([...withModel(log), "--json"]);
+    assert.equal(res.status, 0, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    const doc = JSON.parse(res.stdout);
+    const [first, later] = doc.sessions;
+    assert.equal(later.rows.find((r) => r.component === "later-chat-e2e").durationMs, 7000);
+    assert.equal(first.rows.find((r) => r.component === "first-chat-e2e").durationMs, 11900);
+  } finally {
+    log.cleanup();
+  }
+
+  // The field shape from the api gate's own header: two runs ended without
+  // answering, THEN the one that answered. That answered run is ⑤ — it must
+  // NOT also be ⑤b (the same 11900/8900 filed under two names).
+  // Move the answered chat to the THIRD window (two cancelled ones in front).
+  const cancelled = COMPLETE.split("\n").filter((l) => l && !l.includes("component=recording-done"));
+  const answeredLines = COMPLETE.split("\n").filter((l) => l);
+  const shift = (lines, deltaMs) => lines.map((l) => {
+    const m = /^(\S+) (.*)$/.exec(l);
+    return `${new Date(Date.parse(m[1]) + deltaMs).toISOString()} ${m[2]}`;
+  });
+  const retryLines = [
+    ...shift(cancelled, -7 * 60 * 1000),
+    ...shift(cancelled, -5 * 60 * 1000),
+    ...answeredLines,
+    ...laterWindow(0, 7000, 2000),
+  ].join("\n") + "\n";
+  const log2 = tmpLogWithModels(retryLines, [laterModelRecord(0, 2000, "fixture-later-model-a")]);
+  try {
+    const res = run([...withModel(log2), "--json"]);
+    assert.equal(res.status, 0, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    const doc = JSON.parse(res.stdout);
+    assert.equal(doc.sessions.length, 4, "two cancelled + answered + one later chat");
+    const answered = doc.sessions[2];
+    const later = doc.sessions[3];
+    // The answered window is ⑤ only: its numbers are NOT repeated as ⑤b.
+    assert.equal(answered.rows.find((r) => r.component === "first-chat-e2e").durationMs, 11900);
+    assert.equal(answered.rows.some((r) => r.component.startsWith("later-chat")), false,
+      "the answered window is ⑤ — ⑤b lives only on the last window");
+    // The real later chat is ⑤b.
+    assert.equal(later.rows.find((r) => r.component === "later-chat-e2e").durationMs, 7000);
+    assert.equal(later.rows.find((r) => r.component === "later-chat-app").durationMs, 5000);
+    assert.equal(later.rows.some((r) => /^first-chat-/.test(r.component)), false,
+      "the later window is ⑤b — it is not a second first chat");
+  } finally {
+    log2.cleanup();
+  }
+});
+
+// [SD-PERF] G9: the api gate records which backend the artifact measured when
+// the smoke (or a direct caller) passes it — read from /health's
+// agentExecutor on Linux by perf-smoke-linux.sh. Absent either source the
+// field is null: never a guessed backend.
+test("G9: --agent-backend / SD_PERF_AGENT_BACKEND stamp agentBackend on the doc; absent leaves null", () => {
+  const log = tmpLog(COMPLETE);
+  try {
+    const viaFlag = run([...withModel(log), "--json", "--agent-backend", "HyperBot"]);
+    assert.equal(viaFlag.status, 0, `stdout: ${viaFlag.stdout}\nstderr: ${viaFlag.stderr}`);
+    assert.equal(JSON.parse(viaFlag.stdout).agentBackend, "hyperbot",
+      "the flag is trimmed + lowercased, matching the size doc's normalisation");
+
+    const viaEnv = run([...withModel(log), "--json"], { SD_PERF_AGENT_BACKEND: "jiuwenswarm" });
+    assert.equal(viaEnv.status, 0, `stdout: ${viaEnv.stdout}\nstderr: ${viaEnv.stderr}`);
+    assert.equal(JSON.parse(viaEnv.stdout).agentBackend, "jiuwenswarm",
+      "the env fallback covers a direct gate invocation without the smoke");
+
+    const bare = run([...withModel(log), "--json"]);
+    assert.equal(bare.status, 0, `stdout: ${bare.stdout}\nstderr: ${bare.stderr}`);
+    assert.equal(JSON.parse(bare.stdout).agentBackend, null,
+      "nothing recorded ⇒ null, never a guessed backend");
+  } finally {
+    log.cleanup();
+  }
+});
+
+// --- 13. fixed-route runs answer without a recording-done pair (PR #2603 review)
+//
+// The answered evidence was the recording-done pair alone. A fixed-route run
+// (hyperbot-agent.ts: `hyperbot-fixed-route`, the route that bypasses the SD
+// model gateway) never writes that pair, so a perfectly completed first chat
+// was classed `ended-without-answer`, dropped from judgedWindows, and the gate
+// exited 3 on a healthy run — "windows exist but none produced a verdict row".
+// The route mark is the answered evidence on that route.
+
+// A fixed-route first chat: the gateway's three model segments never appear
+// (their absence is what the route mark exempts in perf-verdict.mjs), and the
+// route mark sits inside the window next to agent-build's enter, as the agent
+// writes it.
+const FIXED_ROUTE = COMPLETE.split("\n")
+  .filter((l) => !/component=(model-dispatch|first-byte|recording-done) /.test(l))
+  .map((l) => {
+    if (l.includes("component=agent-build phase=enter")) {
+      // route mark + the host-execution submit the fixed route performs
+      return [
+        "2026-11-24T12:07:56.801Z INFO [api] event=sd-perf component=hyperbot-fixed-route phase=mark elapsed=0ms",
+        l,
+      ].join("\n");
+    }
+    if (l.includes("component=agent-build phase=done")) {
+      return [
+        "2026-11-24T12:07:58.200Z INFO [api] event=sd-perf component=hyperbot-submit phase=enter elapsed=0ms",
+        l,
+        "2026-11-24T12:07:58.290Z INFO [api] event=sd-perf component=hyperbot-submit phase=done elapsed=90ms",
+      ].join("\n");
+    }
+    return l;
+  })
+  .join("\n");
+
+test("fixed route: a completed first chat without recording-done is judged, and the gate exits 0", () => {
+  const log = tmpLog(FIXED_ROUTE);
+  try {
+    // No --model-log: a fixed-route window has no model segment to account.
+    const r = run([log.path, "--json"]);
+    // A healthy completed run is GREEN, not merely "not exit 3". The earlier
+    // form of this assertion (status !== 3) passed while the gate exited 1:
+    // the model segments were skipped, but the ledger still demanded them,
+    // read `complete: false`, and accountingVerdict filed the run as
+    // `incomplete`. Exit 0 is the contract; anything else is a regression.
+    assert.equal(r.status, 0, `a healthy fixed-route run must be green (stdout: ${r.stdout})`);
+    const doc = JSON.parse(r.stdout);
+    const s = doc.sessions[0];
+    assert.equal(s.outcome, "answered-fixed-route",
+      "the outcome must name the evidence the verdict rests on, so the two routes stay distinguishable");
+    // The gateway model segments are exempt on the route mark, never hang.
+    for (const c of ["model-dispatch", "first-byte", "recording-done"]) {
+      const row = s.rows.find((x) => x.component === c);
+      assert.equal(row && row.verdict, "skipped", `${c} must be skipped on a fixed-route window, not hang`);
+    }
+    // The segments the route DOES run are measured.
+    const enqueue = s.rows.find((x) => x.component === "run-enqueue");
+    assert.equal(enqueue.verdict, "ok");
+    assert.equal(enqueue.durationMs, 100);
+    const submit = s.rows.find((x) => x.component === "hyperbot-submit");
+    assert.equal(submit.verdict, "ok", "the route's own submit is measured, not exempted");
+    assert.equal(submit.durationMs, 90);
+    assert.equal(s.summary.hang, 0, `a healthy fixed-route run has no hang row (rows: ${JSON.stringify(s.rows)})`);
+    // The ledger reconciles: the route skips no time, so its parts still sum
+    // to the window. `complete` is what accountingVerdict judges, and a false
+    // here is the exit-1 this test used to let through.
+    const ledger = s.firstChat;
+    assert.equal(ledger.complete, true, `the fixed-route ledger must be complete (missing: ${JSON.stringify(ledger.missing)})`);
+    assert.equal(ledger.missing.length, 0);
+    assert.equal(ledger.windowMs, 11900);
+    assert.equal(ledger.sumMs, ledger.windowMs, "parts sum to the window on the fixed route too");
+    assert.equal(ledger.residualMs, 0);
+    assert.deepEqual(ledger.parts.map((p) => p.key), [
+      "run-enqueue", "idle:enqueue->schedule", "run-schedule",
+      "idle:schedule->build", "agent-build", "tail:build->run-end",
+    ], "the fixed-route partition joins the build straight to the run end");
+    // PR #2603 review F3: the ledger names the submission segments the row
+    // table judges. On this route the submit pair runs (asserted above), so
+    // it is nested detail WITH a parent — under the tail that replaced the
+    // gateway gap. The dispatch is not listed: its end event is the gateway's
+    // model-dispatch-enter, which this route never writes.
+    assert.deepEqual(ledger.nested.map((p) => p.key), ["skills-list", "skills-import", "hyperbot-submit"],
+      "only nested detail that has a parent on this route is listed");
+    const nestedSubmit = ledger.nested.find((p) => p.key === "hyperbot-submit");
+    assert.equal(nestedSubmit.inside, "tail:build->run-end", "the submit segment nests under the part that replaced the gap");
+    assert.equal(nestedSubmit.ms, submit.durationMs, "the ledger and the row table measure the same submit span");
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("fixed route: a run that never closed is still a hang — the route mark exempts nothing", () => {
+  // The exemption is for a window that CLOSED. A fixed-route run with no
+  // terminal mark is the stall this gate exists to catch; the mark must not
+  // turn it green or skip it.
+  const log = tmpLog(FIXED_ROUTE.split("\n").filter((l) => !l.includes("first-chat-run-end")).join("\n"));
+  try {
+    const r = run([log.path, "--json"]);
+    const doc = JSON.parse(r.stdout);
+    assert.equal(doc.sessions[0].outcome, "never-closed", "an unclosed fixed-route window is never-closed");
+    assert.ok(doc.sessions[0].summary.hang > 0, "its missing end is a hang, not a skip");
+    assert.notEqual(r.status, 0, "the gate must stay red on an unclosed fixed-route run");
+    // And the ledger says so too: the fixed-route partition is chosen only for
+    // a CLOSED window, so an unclosed one is still filed as incomplete.
+    assert.equal(doc.sessions[0].firstChat.complete, false);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("fixed route: the route mark never excuses a missing build segment", () => {
+  // The shorter ledger covers only what the route skips (the gateway's model
+  // segments). Everything the route DOES run is still required: drop its
+  // agent-build pair and the window is incomplete, exactly as on the gateway
+  // route. The mark must not widen into "any missing segment is fine".
+  const log = tmpLog(FIXED_ROUTE.split("\n").filter((l) => !l.includes("component=agent-build phase=done")).join("\n"));
+  try {
+    const r = run([log.path, "--json"]);
+    assert.notEqual(r.status, 0, "a fixed-route window missing its build is not green");
+    const doc = JSON.parse(r.stdout);
+    assert.equal(doc.sessions[0].firstChat.complete, false);
+    assert.ok(doc.sessions[0].firstChat.missing.some((m) => /agent-build|tail:build/.test(m)),
+      `the ledger names the missing build part (missing: ${JSON.stringify(doc.sessions[0].firstChat.missing)})`);
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("fixed route: a HALF recording-done pair is still judged, even with the route mark", () => {
+  // A half pair proves record() ran, which contradicts the route's "no model
+  // segment by design" — a fixed-route window carrying one is a defect, and
+  // the M5 rule (half pairs are judged, never exempt) must survive the mark.
+  const half = FIXED_ROUTE.split("\n")
+    .map((l) => l.includes("component=agent-build phase=done")
+      ? ["2026-11-24T12:07:58.200Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms", l].join("\n")
+      : l)
+    .join("\n");
+  const log = tmpLog(half);
+  try {
+    const r = run([log.path, "--json"]);
+    const doc = JSON.parse(r.stdout);
+    assert.equal(doc.sessions[0].outcome, "half-pair", "a half pair keeps its own outcome");
+    assert.ok(doc.sessions[0].summary.hang > 0,
+      `the missing half is a hang (rows: ${JSON.stringify(doc.sessions[0].rows.filter((r) => /recording|hyperbot/.test(r.component)))})`);
+  } finally {
+    log.cleanup();
+  }
+});

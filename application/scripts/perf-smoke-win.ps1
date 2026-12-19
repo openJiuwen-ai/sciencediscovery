@@ -409,12 +409,24 @@ $script:AppProc = $null
 $script:MockProc = $null
 $script:HyperbotProc = $null
 $script:HyperbotEnvKeys = @()
+# [SD-PERF] G7: which backend this package carries and which Hyperbot fixture
+# the smoke used. Reported in the scan-targets hand-off so the report can say
+# what the run measured (backend hyperbot / jiuwenswarm, fixture
+# bundled-runtime / stub / external / none). Values: see $script:HyperbotFixture.
+$script:HyperbotFixture = "none"
+$script:AgentBackend = $null
 # Round 0's delta, captured before round 1 re-seeds $LogOffset (see its launch
 # site). Empty when round 0 is skipped via SD_SMOKE_NO_WIZARD_ROUND=1.
 $script:W0Delta = ""
 $script:Backups = @()   # @{ UserData; Backup } pairs - restore first, wipe second
 $script:JudgeLogPath = $null
 $script:SseLogPath = $null
+# P-009: Cleanup runs from the script's finally, so it must never throw or
+# exit on its own - measured on 5.1, a throw/exit in finally overrides the
+# try's exit code (gate 3 -> 1) and skips the rest of the teardown. The idle
+# wait records its failure here; the exit code is decided after Cleanup.
+$script:IdleCleanupFailure = 0   # 0 = clean, otherwise the wait script's exit code
+$script:SmokeExitCode = $null    # the gate's verdict (0/1/3), read before Cleanup runs
 
 function Kill-AppTree {
   # taskkill /T walks the whole tree (the mac smoke's BFS descendant kill
@@ -523,13 +535,29 @@ function Test-HyperbotPackage([string]$InstallRoot) {
   } catch { return $false }
 }
 
+function Read-AgentBackend([string]$InstallRoot) {
+  $manifest = Join-Path $InstallRoot "resources\version.json"
+  if (-not (Test-Path $manifest)) { return $null }
+  try {
+    $v = Get-Content -Raw $manifest | ConvertFrom-Json
+    if ($v.agentBackend) { return [string]$v.agentBackend }
+    return $null
+  } catch { return $null }
+}
+
 function Start-HyperbotFixture([string]$InstallRoot) {
+  # [SD-PERF] G7: record WHICH fixture answers Hyperbot in this run - the
+  # report must tell a measured bundled runtime from the mock stub (a stub
+  # chat cannot be compared with a real-model hand timing, and the two must
+  # not share a trend line). One of: bundled-runtime / stub / external / none.
+  $script:AgentBackend = Read-AgentBackend $InstallRoot
   if ($env:SD_SMOKE_HYPERBOT -eq "0") {
     Write-Host "[perf-smoke-win] SD_SMOKE_HYPERBOT=0 - skipping Hyperbot stub"
     return
   }
   if ($env:SCIENCE_AGENT_HYPERBOT_URL) {
     Write-Host "[perf-smoke-win] SCIENCE_AGENT_HYPERBOT_URL already set - using the operator's Hyperbot"
+    $script:HyperbotFixture = "external"
     return
   }
   if (-not (Test-HyperbotPackage $InstallRoot)) {
@@ -538,6 +566,7 @@ function Start-HyperbotFixture([string]$InstallRoot) {
   }
   if (Test-Path -LiteralPath (Join-Path $InstallRoot "resources\backend\hyperbot\bin\node.exe")) {
     Write-Host "[perf-smoke-win] Using the bundled Hyperbot runtime"
+    $script:HyperbotFixture = "bundled-runtime"
     return
   }
   $hbLog = Join-Path $SmokeDir "mock-hyperbot.log"
@@ -575,6 +604,7 @@ function Start-HyperbotFixture([string]$InstallRoot) {
     $script:HyperbotEnvKeys += $k
   }
   Write-Host "[perf-smoke-win] Hyperbot stub ready at 127.0.0.1:$hbPort (injected SCIENCE_AGENT_HYPERBOT_* for the app process)"
+  $script:HyperbotFixture = "stub"
 }
 
 function Cleanup {
@@ -587,6 +617,49 @@ function Cleanup {
   # so the tree kill above never reaches it. It must be stopped explicitly or it
   # outlives the smoke and holds its instance ports.
   Stop-JwApp
+  # Direct run only (P-009): the app was launched from the install tree, and
+  # it starts detached background workers of its own - micromamba creating
+  # the Python environment - that are children of neither the Electron
+  # process nor anything the two kills above name. A worker that outlives
+  # this smoke keeps executing out of the install tree, and the step that
+  # uninstalls next cannot delete the executable it runs (Windows holds the
+  # file open): Package #62 left micromamba.exe behind with four
+  # "micromamba.exe package extract" processes still alive. The smoke
+  # started them, so the smoke waits for them - bounded, then stops them -
+  # instead of handing a busy install tree to the uninstaller. The same
+  # script runs again right before that uninstaller, as the belt to this
+  # braces: something started between the two would otherwise be missed.
+  # The path rides the env var (never argv - the residue check sweeps
+  # command lines for it, F16) and is cleared here rather than left to the
+  # SD_* sweep below, so a failure in between cannot leak it. A failure of
+  # the wait is remembered, NOT thrown: cleanup runs from the script's
+  # finally, where a throw would skip every step below (mock/hyperbot
+  # stop, wizard restore, throwaway wipe) and overwrite the smoke's own
+  # verdict (measured on 5.1: the gate's exit 3 became 1). Record it here
+  # and let the exit code decided after Cleanup carry it: a green gate
+  # becomes the wait's failure code, a non-zero verdict keeps its own.
+  if ($directRun -and $targetRoot) {
+    $idle = Join-Path $ScriptDir "perf-wait-install-idle-win.ps1"
+    if (Test-Path -LiteralPath $idle) {
+      $env:SD_INSTALL_DIR_RESIDUE = $targetRoot
+      $idleRc = 1
+      try {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $idle
+        $idleRc = $LASTEXITCODE
+      } catch {
+        Write-Host "[perf-smoke-win] the idle wait could not be run: $($_.Exception.Message)" -ForegroundColor Red
+      } finally {
+        Remove-Item Env:\SD_INSTALL_DIR_RESIDUE -ErrorAction SilentlyContinue
+      }
+      if ($idleRc -ne 0) {
+        $script:IdleCleanupFailure = $idleRc
+        Write-Host "[perf-smoke-win] FAIL: perf-wait-install-idle-win exited $idleRc - a process would not stop; the rest of Cleanup still runs and the exit code is decided after it" -ForegroundColor Red
+      }
+    } else {
+      $script:IdleCleanupFailure = 2
+      Write-Host "[perf-smoke-win] FAIL: $idle is missing - cannot wait out the background workers (P-009)" -ForegroundColor Red
+    }
+  }
   if ($script:MockProc -and -not $script:MockProc.HasExited) {
     cmd /c "taskkill /PID $($script:MockProc.Id) /T /F 2>nul" | Out-Null
     Start-Sleep -Seconds 1
@@ -602,6 +675,29 @@ function Cleanup {
   }
   Remove-Item -Path "Env:SD_MOCK_HYPERBOT_MODEL" -ErrorAction SilentlyContinue
   Restore-Wizard
+  # DIRECT RUN ONLY (F17): this smoke wrote its log INTO the install tree
+  # (<install>\logs\shell.log, where a packaged shell keeps it - see
+  # main.ts shellLogDir). The install tree is otherwise never cleaned, and
+  # that is still true: the uninstaller removes what IT installed. But the
+  # shell.log this run appended is not something the uninstaller installed,
+  # so it survives the uninstall, and D7's residue check then reads it as
+  # "the uninstaller left data behind" (Package 50040858093: "install dir
+  # still holds 2 entries (1 files, 61 bytes)" - the 61 bytes were this
+  # log). The measurement is real and the residue is not: remove the log
+  # this smoke wrote, and ONLY that. The judge's copy was already taken by
+  # Preserve-Evidence above (SD_SMOKE_LOG_OUT), so no evidence is lost.
+  # Copy mode writes its log into the throwaway tree, which is wiped below,
+  # so this is scoped to the direct run. KEEP=1 keeps it for debugging.
+  # .1 is the shell's own rotation backup (main.ts ensureShellLog).
+  if ($directRun -and $Keep -ne "1") {
+    foreach ($logName in @("shell.log", "shell.log.1")) {
+      $smokeLog = Join-Path (Join-Path $installRoot "logs") $logName
+      if (Test-Path -LiteralPath $smokeLog) {
+        Remove-Item -LiteralPath $smokeLog -Force -ErrorAction SilentlyContinue
+        Write-Host "[perf-smoke-win] removed the smoke's own log from the install tree: $smokeLog"
+      }
+    }
+  }
   if ($Keep -eq "1") {
     Write-Host "[perf-smoke-win] KEEP=1 - kept for debugging: $SmokeDir"
     if ($script:DataDirIsThrowaway) { Write-Host "[perf-smoke-win] KEEP=1 - kept data dir: $DataDir" }
@@ -1824,7 +1920,14 @@ try {
     # PS 5.1: Set-Content -Encoding utf8 writes a BOM the report's node
     # JSON.parse chokes on - WriteAllText + UTF8Encoding($false) is BOM-less.
     New-Item -ItemType Directory -Force -Path $env:SD_PERF_JSON_DIR -ErrorAction SilentlyContinue | Out-Null
-    $pathsJson = @{ appCopy = $targetRoot; dataDir = $DataDir; smokeDir = $SmokeDir } | ConvertTo-Json -Compress
+    # [SD-PERF] G7: agentBackend + fixture ride the same hand-off (the report
+    # reads this file today for smokeInfo; the two extra keys let it say which
+    # backend was measured and whether a bundled runtime or the stub answered).
+    $pathsJson = @{
+      appCopy = $targetRoot; dataDir = $DataDir; smokeDir = $SmokeDir
+      agentBackend = $(if ($script:AgentBackend) { $script:AgentBackend } else { $null })
+      fixture = $script:HyperbotFixture
+    } | ConvertTo-Json -Compress
     [System.IO.File]::WriteAllText((Join-Path $env:SD_PERF_JSON_DIR "perf-6-residue-scan-targets-win.json"), $pathsJson, $script:utf8NoBom)
   }
 
@@ -1835,7 +1938,17 @@ try {
   # quote-escaping for paths with spaces; node + args array needs none.
   $gateLog = & node $Gate $JudgeLog @GateArgs 2>&1
   $gateLog | Write-Host
-  exit $LASTEXITCODE
+  $script:SmokeExitCode = $LASTEXITCODE
 } finally {
   Cleanup
 }
+# P-009: the exit code is decided HERE, after every cleanup step ran.
+# Cleanup only records a failed idle wait ($script:IdleCleanupFailure), so
+# the verdict the gate gave is still intact; a green one must not hide a
+# worker that would not stop (D7 would fail on that residue), and a
+# non-zero one already fails the step - it keeps its own code (3 = hang).
+if ($script:IdleCleanupFailure -and -not $script:SmokeExitCode) {
+  Write-Host "[perf-smoke-win] FAIL: a process was still running out of the install dir when the smoke ended (wait exit $($script:IdleCleanupFailure)) - D7 would fail on that residue" -ForegroundColor Red
+  exit $script:IdleCleanupFailure
+}
+exit $script:SmokeExitCode

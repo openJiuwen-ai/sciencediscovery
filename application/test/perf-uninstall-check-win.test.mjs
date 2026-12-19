@@ -24,7 +24,7 @@
 // (F16). SD_INSTALL_DIR_RESIDUE is the env-var hand-off for that reason.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -240,4 +240,200 @@ test("ci.yml: D7 sweeps the smoke's throwaway paths as well as the install dir",
   // A smoke that died before its hand-off must degrade, not skip the check.
   assert.match(d7, /reduced coverage/, "the no-hand-off case must say so out loud");
   assert.match(d7, /nothing to sweep/, "and having neither source must skip cleanly");
+});
+
+
+// --- [SD-PERF] G8: the uninstall sweep explicitly covers the embedded
+// Hyperbot runtime (headless node, Python Worker, smoke stub) and their
+// listeners. Static pins over the .ps1 (it is Windows-only) + the behaviour
+// case below runs the real script on Windows with a live headless-shaped
+// process and proves the hit. The shapes are ANCHORED on the swept refs so a
+// real installation on a dev box is never mistaken for residue (F22), and the
+// smoke-only stub (sd-mock-hyperbot.mjs) is the one reference-free shape:
+// its command line carries no swept path at all.
+test("win uninstall checker G8: Hyperbot headless/Worker shapes are anchored on the swept refs", () => {
+  // 1. the shape matcher exists and is used by the S6.1 process sweep
+  assert.match(ps1, /function Test-HyperbotResidue\(\[string\]\$Text, \[string\[\]\]\$Refs\)/,
+    "G8: the explicit Hyperbot shape matcher must exist");
+  assert.match(ps1, /\$byShape = Test-HyperbotResidue \$proc\.CommandLine \$sweepRefs/,
+    "G8: the S6.1 sweep must call the matcher with the swept refs");
+  // 2. anchored, never a global name match (a real install would false-positive)
+  assert.match(ps1, /\$Text\.IndexOf\(\$ref, \[System\.StringComparison\]::OrdinalIgnoreCase\) -lt 0\) \{ continue \}/,
+    "G8: the anchored shapes require the swept ref (case-insensitive) in the command line");
+  // 3. the three anchored runtime shapes + the smoke stub
+  assert.match(ps1, /hyperbot\[\\\\\/\]bin\[\\\\\/\]node\(\\\.exe\)\?/,
+    "G8: backend\\hyperbot\\bin\\node(.exe) must be matched");
+  assert.match(ps1, /hyperbot\[\\\\\/\]server\[\\\\\/\]dist\[\\\\\/\]headless\\\.js/,
+    "G8: hyperbot\\server\\dist\\headless.js must be matched");
+  assert.match(ps1, /hyperbot\[\\\\\/\]worker\[\\\\\/\]worker\\\.py/,
+    "G8: hyperbot\\worker\\worker.py must be matched");
+  assert.match(ps1, /sd-mock-hyperbot\\\.mjs/,
+    "G8: the smoke-only stub is matched reference-free (its argv names no swept path)");
+  // 4. the Worker is also caught by parentage (a stdio-fed Worker has no path)
+  assert.match(ps1, /\$childOf\[/,
+    "G8: a descendant of a Hyperbot hit is residue by parentage");
+  // 5. the hit joins the same $procHits set, so S6.2 covers its listeners
+  assert.match(ps1, /if \(\$byShape\) \{ \$hyperbotPids\[\[string\]\$proc\.ProcessId\] = \$true \}/,
+    "G8: Hyperbot hits must be tagged as such");
+  assert.match(ps1, /listeners owned by install-dir or Hyperbot processes/,
+    "G8: the S6.2 port sweep must name the Hyperbot owners it covers");
+});
+
+
+// --- [SD-PERF] G8 behaviour: a live Hyperbot stub process (the smoke's
+// sd-mock-hyperbot.mjs) is caught even though its command line names no
+// swept path at all - the old sweep was blind to it.
+test("win uninstall checker G8 behaviour: a live Hyperbot stub is residue by shape", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("perf-6-uninstall-residue-win.ps1 is Windows-only (Get-CimInstance/netstat/%APPDATA%); this case runs in the Windows packaging job");
+    return;
+  }
+  const exe = findPowerShell();
+  assert.ok(exe, "Windows without powershell/pwsh cannot exercise the checker");
+  const stub = join(here, "scripts", "sd-mock-hyperbot.mjs");
+  const empty = mkdtempSync(join(tmpdir(), "sd-g8-empty-"));
+  const child = spawn(process.execPath, [stub, "0"], { stdio: "ignore", windowsHide: true });
+  try {
+    const { status, out } = runChecker(exe, empty);
+    assert.equal(status, 1, `a live Hyperbot stub must fail D7:\n${out}`);
+    assert.equal(verdictOf(out, "processes"), "hang", `processes must read hang:\n${out}`);
+    assert.match(out, /\(hyperbot runtime\)/, "the residue line must name the Hyperbot runtime class");
+    assert.equal(verdictOf(out, "ports"), "hang", `the stub's listener is swept via the same pid set:\n${out}`);
+    assert.equal(verdictOf(out, "data-footprint"), "ok", `the empty dir is still clean:\n${out}`);
+  } finally {
+    try { child.kill(); } catch { }
+    try { rmSync(empty, { recursive: true, force: true }); } catch { }
+  }
+});
+
+// --- P-009: a process running out of the install dir must not be alive when
+// the uninstaller runs.
+//
+// The defect this pins: the packaged app starts detached background workers
+// (micromamba creating the Python environment) that are children of neither
+// the Electron process nor anything the smoke's tree kill names. An
+// uninstaller that runs while they are alive cannot delete the executable
+// they run (Windows holds the file open) and never comes back for it. In
+// Package #62 the Windows job failed its D7 residue check on exactly that:
+// four "micromamba.exe package extract" processes and the 11.3 MB
+// micromamba.exe they were running, while the same code passed in #60/#61.
+//
+// Layers:
+//   1. ci.yml: the idle wait runs BEFORE the uninstaller, from the same
+//      env-var hand-off, and its failure stops the job;
+//   2. the smoke: direct-run Cleanup waits for the workers it started;
+//   3. behaviour on Windows: the wait script really waits out a finishing
+//      worker and really stops a straggler.
+const idlePath = join(here, "scripts", "perf-wait-install-idle-win.ps1");
+const idle = readFileSync(idlePath, "utf8");
+const smokePs1 = readFileSync(join(here, "scripts", "perf-smoke-win.ps1"), "utf8");
+
+test("P-009 ci.yml: the install dir is made idle BEFORE the uninstaller runs", () => {
+  const d7 = ciStep("Uninstall residue check (D7) — processes, ports, footprint");
+  const iEnv = d7.indexOf("$env:SD_INSTALL_DIR_RESIDUE = $target");
+  const iWait = d7.indexOf("perf-wait-install-idle-win.ps1");
+  const iUninst = d7.indexOf("Filter 'Uninstall*.exe'");
+  const iChecker = d7.indexOf("perf-6-uninstall-residue-win.ps1");
+  assert.ok(iEnv > 0, "the install dir must ride the env var (F16: never argv)");
+  assert.ok(iWait > iEnv, "the idle wait must be called after the hand-off is set");
+  assert.ok(iWait < iUninst,
+    "the idle wait must run BEFORE the uninstaller: waiting after it cannot free a file the uninstaller already failed to delete");
+  assert.ok(iChecker > iUninst, "the residue checker must still run after the uninstall");
+  assert.match(d7, /if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/,
+    "a worker that would not stop must stop the job before the uninstaller runs");
+});
+
+test("P-009 smoke: a direct run waits for the background workers it started", () => {
+  const at = smokePs1.indexOf("function Cleanup {");
+  assert.ok(at > 0, "Cleanup not found in the smoke");
+  const body = smokePs1.slice(at, smokePs1.indexOf("\n}", at) + 2);
+  assert.match(body, /if \(\$directRun -and \$targetRoot\) \{/,
+    "only the direct run shares the install tree with the uninstaller (and only with a root to watch)");
+  assert.ok(body.indexOf("Stop-JwApp") < body.indexOf("perf-wait-install-idle-win.ps1"),
+    "the wait must come after the app and jw are stopped");
+  assert.match(body, /SD_INSTALL_DIR_RESIDUE = \$targetRoot/,
+    "the smoke hands the watched dir over by env var, like the CI step");
+  assert.match(body, /Remove-Item Env:\\SD_INSTALL_DIR_RESIDUE/,
+    "the hand-off must be cleared again so it cannot leak into later steps");
+  assert.match(body, /\$script:IdleCleanupFailure = \$idleRc/,
+    "a worker that would not stop must be recorded, not thrown (Cleanup runs from the finally)");
+  assert.doesNotMatch(body, /throw "perf-wait-install-idle-win/,
+    "Cleanup must not throw on the wait failure: a throw in finally skips the rest of the teardown and overwrites the gate's exit code");
+  assert.doesNotMatch(body, /\bexit \$idleRc\b/,
+    "Cleanup must not exit on the wait failure either: an exit in finally overwrites the gate's exit code");
+  assert.doesNotMatch(body, /if \(\$LASTEXITCODE -ne 0\) \{ (throw|exit) /,
+    "the wait result must be recorded, not thrown or exited from inside Cleanup");
+  // and the recorded failure reaches the process exit code AFTER cleanup ran
+  const afterFinally = smokePs1.slice(smokePs1.lastIndexOf("} finally {"));
+  assert.match(afterFinally, /if \(\$script:IdleCleanupFailure -and -not \$script:SmokeExitCode\)/,
+    "a green gate must not hide a worker that would not stop; a non-zero verdict keeps its own code");
+  assert.match(afterFinally, /exit \$script:IdleCleanupFailure/, "the recorded failure must become the step's exit code");
+  assert.ok(afterFinally.indexOf("exit $script:IdleCleanupFailure") < afterFinally.indexOf("exit $script:SmokeExitCode"),
+    "the failure branch must precede the pass-through exit");
+});
+
+test("P-009 wait script: bounded wait, then stop, then confirm; argv never carries the path", () => {
+  assert.ok(!/\[string\]\$InstallDir/.test(idle),
+    "the install dir must come from SD_INSTALL_DIR_RESIDUE, never from argv (F16 self-match)");
+  assert.match(idle, /\$env:SD_INSTALL_DIR_RESIDUE/);
+  const iWait = idle.indexOf("Get-Date).AddSeconds($WaitSeconds)");
+  const iStop = idle.indexOf("Stop-Process -Id $p.ProcessId -Force");
+  assert.ok(iWait > 0 && iStop > iWait, "wait first, then stop what is still alive");
+  assert.match(idle, /Get-CimInstance Win32_Process/, "the sweep is by command line, like the checker's");
+  assert.match(idle, /ParentProcessId/, "this script's own ancestry must be excluded");
+});
+
+test("P-009 behaviour: the wait script waits out a finishing worker and stops a straggler", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("perf-wait-install-idle-win.ps1 is Windows-only (Get-CimInstance/Stop-Process); this case runs in the Windows packaging job");
+    return;
+  }
+  const exe = findPowerShell();
+  assert.ok(exe, "Windows without powershell/pwsh cannot exercise the wait script");
+  // a stand-in worker: a node process whose command line names the watched
+  // dir (as argv), the same shape as micromamba's "package extract ... <dir>"
+  const root = mkdtempSync(join(tmpdir(), "sd-idle-test-"));
+  const startWorker = (seconds) => spawn(process.execPath, ["-e", `setTimeout(() => {}, ${seconds * 1000})`, root], { stdio: "ignore", windowsHide: true });
+  const alive = () => {
+    const r = spawnSync(exe, ["-NoProfile", "-Command",
+      `@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('${root}') }).Count`],
+      { encoding: "utf8" });
+    return Number((r.stdout || "0").trim());
+  };
+  const runIdle = (waitSeconds) => {
+    const sw = Date.now();
+    const r = spawnSync(exe, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", idlePath, "-WaitSeconds", String(waitSeconds)], {
+      encoding: "utf8",
+      env: { ...process.env, SD_INSTALL_DIR_RESIDUE: root },
+    });
+    return { status: r.status, out: `${r.stdout || ""}${r.stderr || ""}`, seconds: (Date.now() - sw) / 1000 };
+  };
+  let child;
+  try {
+    const first = runIdle(5);
+    assert.equal(first.status, 0, `nothing to wait for must be exit 0:\n${first.out}`);
+
+    // (a) a worker that finishes INSIDE the window: the wait returns early
+    child = startWorker(4);
+    assert.ok(alive() >= 1, "the stand-in worker must be visible before the wait");
+    const second = runIdle(40);
+    assert.equal(second.status, 0, `a worker finishing on its own must pass:\n${second.out}`);
+    assert.ok(second.seconds < 25, `the wait must return when the worker is gone (took ${second.seconds}s, window 40s)`);
+    assert.match(second.out, /they finished on their own/,
+      "a worker that exits inside the window must be waited out, not killed the moment it is seen");
+    assert.doesNotMatch(second.out, /stopping them/, "an early exit must not be reported as a force stop");
+
+    // (b) a worker that OUTLIVES the window: stopped, and none is left
+    child = startWorker(300);
+    assert.ok(alive() >= 1, "the straggler must be visible before the wait");
+    const third = runIdle(4);
+    assert.equal(third.status, 0, `a straggler that stops must read clean:\n${third.out}`);
+    assert.match(third.out, /still alive after 4s - stopping them/, "the straggler must be stopped, not waited on forever");
+    assert.equal(alive(), 0, "no process may still reference the install dir after the wait");
+  } finally {
+    try { child && child.kill(); } catch { }
+    spawnSync(exe, ["-NoProfile", "-Command",
+      `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${root}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`], { encoding: "utf8" });
+    try { rmSync(root, { recursive: true, force: true }); } catch { }
+  }
 });

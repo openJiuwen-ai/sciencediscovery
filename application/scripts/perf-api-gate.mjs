@@ -21,11 +21,12 @@
 //   duplicated here; see `judgeRows` for the one deliberate difference.
 //
 // Usage:
-//   node application/scripts/perf-api-gate.mjs <api.log> [--model-log <serve.log>] [--json] [--hang-only]
+//   node application/scripts/perf-api-gate.mjs <api.log> [--model-log <serve.log>] [--agent-backend <hyperbot|jiuwenswarm>] [--json] [--hang-only]
 //
 // Env:
 //   SD_PERF_MACHINE   machine tag (default "unknown")
 //   SD_PERF_JSON_DIR  write perf-5-first-chat-linux.json here (best-effort)
+//   SD_PERF_AGENT_BACKEND  --agent-backend fallback (the smoke passes the flag)
 //
 // Exit:
 //   0  judged, no hang, no misordered pair, and every window reconciles
@@ -57,7 +58,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const OUT_FILE = "perf-5-first-chat-linux.json";
 
 function usage() {
-  console.log("usage: node scripts/perf-api-gate.mjs <api.log> [--model-log <serve.log>] [--json] [--hang-only]");
+  console.log("usage: node scripts/perf-api-gate.mjs <api.log> [--model-log <serve.log>] [--agent-backend <hyperbot|jiuwenswarm>] [--json] [--hang-only]");
 }
 
 function failUsage(msg) {
@@ -76,6 +77,7 @@ const jsonOut = argv.includes("--json");
 const hangOnly = argv.includes("--hang-only");
 const positional = [];
 let modelLogPath = null;
+let agentBackendArg = null;
 for (let i = 0; i < argv.length; i += 1) {
   const arg = argv[i];
   if (arg === "--model-log") {
@@ -85,9 +87,25 @@ for (let i = 0; i < argv.length; i += 1) {
     i += 1;
     continue;
   }
+  // [SD-PERF] G9: the backend the artifact measured, passed by
+  // perf-smoke-linux.sh after reading /health's agentExecutor. Recorded on
+  // the doc so the report names hyperbot vs jiuwenswarm even without a size
+  // doc; the env fallback SD_PERF_AGENT_BACKEND keeps a direct invocation
+  // (CI / a manual gate run) able to say the same thing.
+  if (arg === "--agent-backend") {
+    const value = argv[i + 1];
+    if (!value || value.startsWith("--")) failUsage("--agent-backend needs a value");
+    agentBackendArg = value;
+    i += 1;
+    continue;
+  }
   if (arg.startsWith("--")) continue;
   positional.push(arg);
 }
+const rawAgentBackend = agentBackendArg ?? process.env.SD_PERF_AGENT_BACKEND ?? null;
+const agentBackend = typeof rawAgentBackend === "string" && rawAgentBackend.trim()
+  ? rawAgentBackend.trim().toLowerCase()
+  : null;
 const logPath = positional[0];
 if (!logPath) failUsage("missing <api.log> path");
 
@@ -210,9 +228,24 @@ function windowOutcome(window) {
   const entered = has("recording-done-enter");
   const finished = has("recording-done-done");
   const closed = has("first-chat-run-end-mark");
+  const fixedRoute = has("hyperbot-fixed-route-mark");
   // The exemption is exactly ONE shape: the run reached its terminal mark and
   // carries NO recording-done line at all.
   if (!entered && !finished) {
+    // A fixed-route window has no recording-done pair BY DESIGN: the route
+    // bypasses the SD model gateway, so `record()` never runs and the pair
+    // never appears (hyperbot-agent.ts marks the route for exactly this
+    // reason; perf-verdict.mjs already skips the model segments on it). Its
+    // absence is therefore not evidence of "not answered". Such a window is
+    // judged like any other closed window — a run that never closes is still
+    // the hang this gate exists to catch — and its outcome names the evidence
+    // it rests on, so a reader can still tell the two routes apart.
+    // KNOWN LIMIT (stated, not hidden): the terminal mark is written for every
+    // terminal status, succeeded or cancelled alike, and a fixed-route run
+    // emits no success-only marker. A fixed-route run that was cancelled is
+    // therefore judged (and may redden the gate) rather than exempted; the
+    // per-row verdicts still say which segment, if any, actually hung.
+    if (fixedRoute && closed) return { answered: true, closed, outcome: "answered-fixed-route" };
     return { answered: false, closed, outcome: closed ? "ended-without-answer" : "never-closed" };
   }
   if (entered && finished) {
@@ -404,17 +437,32 @@ function judgeRows(window, outcome, laterRows, isFirstAnswered) {
   // The first window that ANSWERED is the first chat (⑤). A cancelled or
   // failed run before it does not take that role — a run that never answered
   // is not a conversation — so ⑤ is not lost to a user pressing cancel.
-  const firstAnswered = windows.findIndex((win) => windowOutcome(win).outcome === "answered");
+  // Matched on the `answered` flag, not on one outcome string: a fixed-route
+  // window answers too (`answered-fixed-route`) and is ⑤ on its own.
+  const firstAnswered = windows.findIndex((win) => windowOutcome(win).answered);
 
-const judged = windowsWithModel.map((w, i) => {
+  // [SD-PERF-⑤b] The LATER chats start AFTER that first ANSWERED one. The
+  // parser's laterChatRows() slices chatWindows()[1..], which agrees with ⑤
+  // only when window 0 answered. With a cancelled/failed run in front, the
+  // answered window is ⑤ AND would also be filed as ⑤b — the same number
+  // under two names. Slicing the source events at the first answered window
+  // makes laterChatRows() see its windows[0] as ⑤ and windows[1..] as ⑤b,
+  // the same rule the desktop path applies to a plain log. When nothing
+  // answered (firstAnswered < 0) the source stays whole, so an all-unanswered
+  // / all-unclosed log keeps its existing later-chat report.
+  const laterSource = firstAnswered > 0
+    ? [...events.slice(starts[firstAnswered]), ...modelEvents]
+    : [...events, ...modelEvents];
+  const laterDurations = componentDurations(laterSource)
+    .filter((d) => LATER_CHAT_COMPONENTS.includes(d.component));
+
+  const judged = windowsWithModel.map((w, i) => {
   // windowOutcome reads only api events, so it runs on the api-only slice —
   // the appended model events are irrelevant to it and must not change which
   // shape a window is classified as.
   const outcome = windowOutcome(windows[i]);
   const isLast = i === windowsWithModel.length - 1;
-  const laterRows = isLast
-    ? componentDurations([...events, ...modelEvents]).filter((d) => LATER_CHAT_COMPONENTS.includes(d.component))
-    : [];
+  const laterRows = isLast ? laterDurations : [];
   // Only windows AFTER the first answered one drop their ⑤ rows. A window
   // BEFORE it (cancelled, failed, never closed) keeps them: a never-closed
   // run's `first-chat-e2e` is the hang this gate must report, and the
@@ -490,6 +538,9 @@ const doc = {
   machine: process.env.SD_PERF_MACHINE || "unknown",
   generatedAt: new Date().toISOString(),
   log: logPath,
+  // [SD-PERF] G9: which backend this artifact measured (hyperbot /
+  // jiuwenswarm), null when neither the flag nor the env said.
+  agentBackend,
   // [SD-PERF-⑤] Which file the model records came from. A reader of an artifact
   // needs to know whether ⑤ was measurable at all, and "null" is the honest
   // answer when the collector did not feed one.

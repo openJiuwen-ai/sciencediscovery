@@ -381,6 +381,9 @@ function shellSession({ at, provisioning, screen, wizard = false }) {
   const lines = [`${at(0)} INFO [perf] module-load elapsed=0ms`];
   if (wizard) lines.push(`${at(432)} INFO [perf] wizard-mode-enter elapsed=432ms`);
   if (wizard) lines.push(`${at(9000)} INFO [perf] wizard-next-click elapsed=9000ms`);
+  // [用户口径 B 2026-12-16] ③ 起点 = startupFlow-enter（加载页出现），
+  // 与 wizard-next-click 同刻落在夹具里，保证 ③ 窗口 27000-9000=18000。
+  if (wizard) lines.push(`${at(9000)} INFO [perf] startupFlow-enter elapsed=9000ms`);
   if (provisioning !== undefined) {
     lines.push(`${at(11241)} INFO [perf] bootstrapPackaged-enter elapsed=11241ms provisioning=${provisioning}`);
   }
@@ -433,7 +436,7 @@ test("three launches: BOTH cold starts are measured, and the screen distinction 
     // round 0 landed on setup: its ui-ready must NOT report a number (that span
     // belongs to the other cold start), and its wizard-ui-ready must.
     assert.equal(wizardRows[0].verdict, "ok", "round 0 measures the no-user-data cold start");
-    assert.equal(wizardRows[0].durationMs, 18000, "wizard-next-click -> UI-PAINTED(screen=setup)");
+    assert.equal(wizardRows[0].durationMs, 18000, "startupFlow-enter -> UI-PAINTED(screen=setup)（B 口径）");
     assert.equal(wizardRows[0].sessionIndex, 0);
     assert.equal(uiRows[0].sessionIndex, 1, "the workspace round's ui-ready is round 1's, not round 0's");
 

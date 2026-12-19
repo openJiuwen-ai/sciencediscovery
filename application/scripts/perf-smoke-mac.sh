@@ -162,6 +162,34 @@ EXE_NAME="${EXE_NAME:-ScienceDiscovery}"
 [ -x "$APP/Contents/MacOS/$EXE_NAME" ] || die "no executable in .app at $APP/Contents/MacOS/$EXE_NAME" 2
 step "smoke target: $APP"
 
+# [SD-PERF] G9: which backend this package carries, read from the .app's build
+# manifest (Contents/Resources/version.json — the win smoke's
+# resources\version.json is the same file; assemble-backend stamps
+# agentBackend into it). Recorded on the scan-targets hand-off so the report
+# can name the backend this run measured even when a size doc is absent.
+# Empty when the manifest or field is missing: "not recorded", never a guess.
+AGENT_BACKEND="$(/usr/bin/python3 -c 'import json,sys
+try:
+    v = json.load(open(sys.argv[1]))
+    b = v.get("agentBackend")
+    print(b.strip().lower() if isinstance(b, str) and b.strip() else "")
+except Exception:
+    print("")' "$APP/Contents/Resources/version.json" 2>/dev/null || true)"
+AGENT_BACKEND="$(printf '%s' "$AGENT_BACKEND" | tr -cd 'a-z-')"
+# The fixture vocabulary is the win smoke's (bundled-runtime / stub / external
+# / none). This smoke never starts a mock Hyperbot stub and launches with
+# env -i (no operator URL reaches the app), so a Hyperbot package that ships
+# its bundled runtime is bundled-runtime and anything else is none.
+HYPERBOT_FIXTURE="none"
+if [ "$AGENT_BACKEND" = "hyperbot" ] && [ -e "$APP/Contents/Resources/backend/hyperbot/bin/node" ]; then
+  HYPERBOT_FIXTURE="bundled-runtime"
+fi
+if [ -n "$AGENT_BACKEND" ]; then
+  step "backend: $AGENT_BACKEND (fixture: $HYPERBOT_FIXTURE)"
+else
+  step "backend: not recorded in $APP/Contents/Resources/version.json (no agentBackend field)"
+fi
+
 # --- rail 3: single-instance lock preflight -----------------------------------
 # SD_SMOKE_SKIP_LOCK=1 bypasses this preflight for mock/validation runs
 # only (a mock .app is a plain script and holds no Electron lock, but the
@@ -885,8 +913,17 @@ fi
 # this file: the copied .app and the seeded dataDir. Best-effort.
 if [ -n "${SD_PERF_JSON_DIR:-}" ]; then
   mkdir -p "$SD_PERF_JSON_DIR" 2>/dev/null || true
-  printf '{"appCopy":"%s","dataDir":"%s","smokeDir":"%s"}\n' \
-    "$APP_DIR/$(basename "$APP")" "$DATA_DIR" "$SMOKE_DIR" \
+  # [SD-PERF] G9: agentBackend + fixture ride the same hand-off the win smoke
+  # writes (its G7 keys) — the report reads them to name the backend and the
+  # fixture a run measured (stub vs bundled runtime must not share a trend).
+  # agentBackend is a JSON null when the manifest recorded none.
+  if [ -n "$AGENT_BACKEND" ]; then
+    AGENT_BACKEND_JSON="\"$AGENT_BACKEND\""
+  else
+    AGENT_BACKEND_JSON="null"
+  fi
+  printf '{"appCopy":"%s","dataDir":"%s","smokeDir":"%s","agentBackend":%s,"fixture":"%s"}\n' \
+    "$APP_DIR/$(basename "$APP")" "$DATA_DIR" "$SMOKE_DIR" "$AGENT_BACKEND_JSON" "$HYPERBOT_FIXTURE" \
     > "$SD_PERF_JSON_DIR/perf-6-residue-scan-targets-mac.json" 2>/dev/null \
     || printf '[perf-smoke] residue scan targets write failed (residue check will use the release .app)\n' >&2
 fi

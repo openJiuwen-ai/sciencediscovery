@@ -13,7 +13,7 @@
 bash scripts/perf-local-metrics.sh --dmg <path-to-DMG>
 #   DMG 缺省依次找 application/release/*-mac*.dmg、$SD_PERF_DMG_DIR
 #   --skip-smoke        只跑安装时长+包大小+报告（快速模式）
-#   输出 release/perf-local/<时间戳>/（D3 JSON + 各门禁日志 + perf_report.html）
+#   输出 release/perf-local/<时间戳>/（D3 JSON + 各门禁日志 + win安装包性能报告.html）
 #   冒烟需 App 未在运行（Electron 单实例锁）；单门禁失败不中断链
 
 # 判定一份 shell.log（出包冒烟后跑；退出码 0=过 / 1=挂死 / 2=用法错 / 3=零判定行）
@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（83 项，fixture 钉死 2026-11-24 真机实数；含 ⑤b 后续对话切窗 10 项）
+# 单测（92 项，fixture 钉死 2026-11-24 真机实数；含 ⑤b 后续对话切窗 10 项、G1/G3/G4 Hyperbot 行 6 项、sidecar 结算 1 项、PR #2603 评审回归 3 项）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -97,24 +97,27 @@ shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切
 - **两次冷启动是两行、两个口径**（SD-PERF-③）：`UI-PAINTED` 行带
   `screen=setup|ready` 标签（主进程白名单后写日志），`ui-ready` 只认
   工作台（`screen=ready`），新增的 `wizard-ui-ready` 量
-  「点『下一步』→ 自定义模型配置页」（`wizard-next-click` →
-  `UI-PAINTED screen=setup`）。手工掐秒表的两段是：
+  「正在准备工作环境」→「选择一个模型提供方」（`startupFlow-enter` →
+  `UI-PAINTED screen=setup`，**B 口径 2026-12-16 用户确认**；起点与 ④
+  同源，靠终点屏幕区分两种启动）。手工掐秒表的两段是：
 
   | 口径 | 手测 | 起点 | 终点 | 门禁行 |
   | --- | --- | --- | --- | --- |
   | 有数据冷启动 | 15.04s | 「正在准备工作环境」= `startupFlow-enter` | 对话界面 | `ui-ready` |
-  | 无用户数据冷启动 | 18s | 点「下一步」= `wizard-next-click` | 自定义模型配置页 | `wizard-ui-ready` |
+  | 无用户数据冷启动 | 18s（B 口径复算 11.4s） | 「正在准备工作环境」= `startupFlow-enter` | 「选择一个模型提供方」= `UI-PAINTED screen=setup` | `wizard-ui-ready` |
 
-  起点差的不只是名字：`wizard-next-click` 打在 confirm handler **顶部**，
-  之后还要探测并创建数据目录才到 `startupFlow-enter`，所以原来的
-  `ui-ready` 量不到手测那一段。屏幕不符 / 没走向导时报 `notApplicable`
-  → `skipped`，**不报 hang**（否则每次健康启动都红）；`wizard-mode-enter`
-  在场而缺 `wizard-next-click` 时，note 会写明「向导开了但没记到点击」
-  （包早于该打点，或用户没点），不会谎称没走向导。旧日志的
-  `UI-PAINTED` 没有标签时仍被接受并打 `unlabelled` 标记——14 天历史链
-  还要读它们，但那行会说明终点屏幕未经确认。`wizard-ui-ready` 与
-  `ui-ready` / `agent-ready` 的窗口高度重叠，故和 `ui-ready` 一样不进
-  ③④ 卡片的合计。
+  B 口径把起点从 `wizard-next-click` 移到 `startupFlow-enter`：`main.ts`
+  的 `startupFlow()` 开头先 `startupFlowEnteredAt ??= Date.now();
+  SD_PERF("startupFlow-enter")` 紧接 `void showLoading()`，与「正在准备
+  工作环境」加载页出现同步；而 `wizard-next-click` 打在 confirm handler
+  **顶部**，之后还有目录探测/创建才轮到 `startupFlow`，按用户口径
+  「从加载页到配置页」的起点应为加载页。屏幕不符时报 `notApplicable`
+  → `skipped`，**不报 hang**（否则每次健康启动都红）；缺
+  `startupFlow-enter` 的老日志/夹具走 `wizardOnly` 兜底（notApplicable，
+  不误红）。旧日志的 `UI-PAINTED` 没有标签时仍被接受并打 `unlabelled`
+  标记——14 天历史链还要读它们，但那行会说明终点屏幕未经确认。
+  `wizard-ui-ready` 与 `ui-ready` / `agent-ready` 的窗口高度重叠，故和
+  `ui-ready` 一样不进 ③④ 卡片的合计。
 - **两条冷启动各需各的前提，冒烟因此是三轮**（SD-PERF-③）：落屏由两个
   正交维度决定——`wizard-state.json` 在不在（决定 shell 向导开不开）与
   catalog 里有没有模型（`bootstrap.ts` 的 `resolveCatalog` 只在
@@ -128,11 +131,12 @@ shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切
 
   **round 1 预置 catalog 是必需的，不是冗余**：不预置时 round 1 用全新
   数据目录（catalog 空）会落到 `setup` 屏，而 `ui-ready` 只认 `ready`——
-  于是 `ui-ready` 变 `notApplicable`、`wizard-ui-ready` 又没有点击打点，
-  **CI 每天两条 ③ 一条都量不出来**，且 `notApplicable` 判 `skipped`
-  不判 hang，不报警。
+  于是 `ui-ready` 变 `notApplicable`，**CI 每天两条 ③ 一条都量不出来**，
+  且 `notApplicable` 判 `skipped` 不判 hang，不报警。
   round 0 的「下一步」由 `scripts/click-wizard-next.mjs` 走 CDP 送达
-  （驱动渲染进程自己的 click handler）；键盘 Enter 对该页无效
+  （驱动渲染进程自己的 click handler）——B 口径下 ③ 的起点是
+  `startupFlow-enter`，不再依赖点击打点，但点击仍要走完向导才能让
+  `UI-PAINTED screen=setup` 出现；键盘 Enter 对该页无效
   （`type="button"`、无 `<form>`、无 keydown 监听）、`SendMessage(BM_CLICK)`
   只作用于原生 `#32770` 控件、直接调 IPC 会跳过页面自己的
   `if (!lastCheckOk) return` 守卫——三条都被排除，理由见该文件头部。
@@ -168,15 +172,19 @@ recording-done）**不是**端到端窗口的划分，直接相加是错的：
 | `run-schedule` | 段 | 从拾取到进入 executeAgentRun |
 | `idle:schedule->build` | 间隙 | executeAgentRun 入口到 execute() |
 | `agent-build` | 段 | 上下文/插件/工具表/技能/桥/网关构建 |
-| `idle:build->first-byte` | 间隙 | 构建完成到首个上游 delta |
+| `idle:build->first-byte` | 间隙 | 构建完成到首个上游 delta（Hyperbot 网关会话上由 `hyperbot-submit` + `hyperbot-dispatch` 两段嵌套铺满，见下） |
 | `first-byte` | 段 | TTFT 代理（首字节） |
 | `tail:first-byte->run-end` | 段 | 首字节之后：剩余轮次 + 收尾 + 终态 |
 
 这 8 项两两不重叠、合起来恰好覆盖 `run-enqueue enter → run 终态`，
 所以 `sumMs === windowMs`，`residualMs === 0`——这是"对得上"的
-**可检验形式**，由单测钉死（residual 非 0 即红）。嵌套的四段
-（skills-list / skills-import / model-dispatch / recording-done）单列
-为 `nested`，只展示不参与求和——它们正是"不能相加"的原因。
+**可检验形式**，由单测钉死（residual 非 0 即红）。嵌套的段
+（skills-list / skills-import / model-dispatch / recording-done；Hyperbot
+网关会话再加 hyperbot-submit / hyperbot-dispatch）单列为 `nested`，只展示
+不参与求和——它们正是"不能相加"的原因。Hyperbot 那两段与行表判的是
+同一对事件：2026-12-19 真机 13ms + 2710ms = 2723ms，恰好铺满整个
+`idle:build->first-byte`，所以这个间隙在 Hyperbot 上不是空闲，而是提交
+往返加上等待首个模型请求到达网关。没有 Hyperbot 证据的会话不列这两段。
 
 窗口终点是一次性标记 `first-chat-run-end`（`sdPerfApiMark`），不是
 事件对的一半：run 行由 run 生命周期写一次、自己没有再发 enter，所以
@@ -329,7 +337,7 @@ dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI �
 
 - **已就绪**（本 PR）：机制件 + CLI + 单测，纯函数零行为变化。
 - **本地一键**（本 PR）：`perf-local-metrics.sh` 把 CI 跑的门禁链原样搬到
-  本地（对现成 DMG，无需先构建），产 `perf_report.html` 单文件离线报告
+  本地（对现成 DMG，无需先构建），产 `win安装包性能报告.html` 单文件离线报告
   （六指标卡片 + 证据日志）；真机全链验证过（本分支自出包，arm64 DMG，
   六指标六项全部实测）；且首跑即在残留检查中抓到真实孤儿进程（app 侧
   退出清理缺口，单独跟踪）。**macOS 侧已真机跑通全链；Windows 侧是结构

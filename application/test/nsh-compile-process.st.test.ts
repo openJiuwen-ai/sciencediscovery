@@ -61,8 +61,12 @@ test("the actual installer macro compile accepts only the known stub warnings an
   const result = compile(t, fixture);
   if (!result) return;
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /exit 0, 0 error line\(s\), [1-9]\d* warning\(s\) of which 0 unexpected/);
-  assert.match(result.stdout, /PASS  installer\.nsh compiles clean/);
+  // electron-builder compiles the script twice and both runs carry -WX, so
+  // both passes are compiled and each is judged on its own.
+  assert.match(result.stdout, /\[uninstaller\] exit 0, 0 error line\(s\), [1-9]\d* warning\(s\) of which 0 unexpected/);
+  assert.match(result.stdout, /\[installer\] exit 0, 0 error line\(s\), [1-9]\d* warning\(s\) of which 0 unexpected/);
+  assert.match(result.stdout, /PASS  \[uninstaller\] installer\.nsh compiles clean/);
+  assert.match(result.stdout, /PASS  \[installer\] installer\.nsh compiles clean/);
   assert.deepEqual(await readdir(fixture.output), []);
 });
 
@@ -71,11 +75,13 @@ test("keep mode publishes a real installer image in the caller's private tempora
   const result = compile(t, fixture, ["--keep"]);
   if (!result) return;
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(await readdir(fixture.output), ["sd-nsh-syntax-check.exe"]);
-  const image = await readFile(join(fixture.output, "sd-nsh-syntax-check.exe"));
-  assert.equal(image.subarray(0, 2).toString("ascii"), "MZ");
-  const headerOffset = image.readUInt32LE(0x3c);
-  assert.equal(image.subarray(headerOffset, headerOffset + 4).toString("ascii"), "PE\0\0");
+  assert.deepEqual((await readdir(fixture.output)).sort(), ["sd-nsh-syntax-check-installer.exe", "sd-nsh-syntax-check-uninstaller.exe"]);
+  for (const name of await readdir(fixture.output)) {
+    const image = await readFile(join(fixture.output, name));
+    assert.equal(image.subarray(0, 2).toString("ascii"), "MZ", `${name} is not a PE image`);
+    const headerOffset = image.readUInt32LE(0x3c);
+    assert.equal(image.subarray(headerOffset, headerOffset + 4).toString("ascii"), "PE\0\0", `${name} has no PE header`);
+  }
 });
 
 test("a warning from a real zero-exit NSIS compiler fails the gate and still cleans the throwaway image", async t => {
@@ -105,7 +111,8 @@ test("the actual compiler's undefined macro diagnostic preserves the macro name 
 
 test("nonzero output publication from the real compiler fails the gate and keeps the conflicting directory", async t => {
   const fixture = await stage(t);
-  const blocker = join(fixture.output, "sd-nsh-syntax-check.exe");
+  // The first pass publishes under its own name, so it is the one that collides.
+  const blocker = join(fixture.output, "sd-nsh-syntax-check-uninstaller.exe");
   await mkdir(blocker);
   await writeFile(join(blocker, "owned-marker"), "keep competing directory");
   const result = compile(t, fixture, ["--keep"]);

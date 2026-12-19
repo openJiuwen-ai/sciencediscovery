@@ -42,9 +42,17 @@ const glossaryUrl = (f) => pathToFileURL(join(here, "scripts", "lib", f)).href;
 const {
   METRIC_GLOSSARY, LAUNCH_COMPONENTS, glossaryOf, glossaryHtml, cardDerivationHtml,
 } = await import(glossaryUrl("perf-metric-glossary.mjs"));
-const { API_DOMAIN_COMPONENTS, COMPONENT_NAMES } = await import(glossaryUrl("parse-perf-timeline.mjs"));
+const { API_DOMAIN_COMPONENTS, COMPONENT_NAMES, pairOf } = await import(glossaryUrl("parse-perf-timeline.mjs"));
+// [SD-PERF-小指标] the small-metric table is checked against the pair table
+const { SUBMETRIC_OF, SUBMETRIC_WINDOW, submetricsOf, isSubmetricOf } = await import(glossaryUrl("perf-submetrics.mjs"));
 
 const htmlOf = (file) => readFileSync(join(here, "scripts", file), "utf8");
+// The size gate's piece list is not exported (it is a script), so it is read
+// from its budget table by text — the same way this suite reads the renderers.
+const SIZE_PIECES = [...htmlOf("perf-1-installer-size.mjs").matchAll(/^\s{6}("?)(installer|backend|hyperbot|python|micromamba|envs-template)\1:\s*\{/gm)]
+  .map((m) => m[2]);
+// Same for ⑥: its three sweeps are emitted by the residue scripts, not paired.
+const RESIDUE_SWEEPS = ["processes", "ports", "data-footprint"];
 
 // The escaper the renderers actually pass. A glossary test that escaped with
 // its own helper would pass while the real document emitted raw prose.
@@ -317,7 +325,7 @@ test("every rendered card carries its derivation line, in all three card shapes"
       for (const [name, body] of Object.entries(shape.files())) writeFileSync(join(dir, name), body);
       const res = spawnSync(process.execPath, [join(here, "scripts", "perf-report-html.mjs"), dir], { encoding: "utf8" });
       assert.equal(res.status, 0, `${shape.name}: stderr: ${res.stderr}`);
-      const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+      const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
       const lines = [...html.matchAll(/<p class="derive">([^<]*)<\/p>/g)].map((m) => m[1]);
       assert.equal(lines.length, shape.expectLines,
         `${shape.name}: one derivation line per card — a branch that dropped it shows up here`);
@@ -336,4 +344,96 @@ test("every rendered card carries its derivation line, in all three card shapes"
       rmSync(dir, { recursive: true, force: true });
     }
   }
+});
+
+// [SD-PERF-小指标] (owner's rule, 2026-12-19: 「只选在大指标范围的小指标」)
+//
+// The small metrics used to be "every other row the launch produced": the ③
+// card listed thirteen rows under a 25.9s headline, several of them not part
+// of that number at all (warmup-done ends AFTER the screen is painted), the
+// nested ones doubled the explanation (skills-list inside agent-build), and
+// the computed app-time row restated the headline under another name with a
+// mock model. The table in perf-submetrics.mjs is the fix; these tests pin
+// it against the pair table so it cannot drift back.
+
+test("小指标: every listed small metric is a real paired component, and every card id is one the report renders", () => {
+  // A component the pair table does not know cannot be placed inside any
+  // window, so a typo in the table would silently list nothing.
+  const CARD_IDS = ["size", "install", "session-first", "session-warm", "first-chat", "later-chat", "uninstall"];
+  assert.deepEqual(Object.keys(SUBMETRIC_OF).sort(), [...CARD_IDS].sort(), "the table has an entry per card and nothing else");
+  for (const [card, comps] of Object.entries(SUBMETRIC_OF)) {
+    for (const c of comps) {
+      // ①⑥ are not time spans (bytes / sweeps), so they are not in PAIRS.
+      // They must still be rows their own gate actually emits: ①'s pieces are
+      // declared in the size gate's budget table, ⑥'s sweeps by the residue
+      // scripts (both platforms emit the same three names).
+      if (card === "size") {
+        assert.ok(SIZE_PIECES.includes(c), `size: ${c} is a piece the size gate weighs`);
+      } else if (card === "uninstall") {
+        // win.ps1 writes `component = "x"`; mac.sh appends `x|verdict`.
+        const emitted = (script) => new RegExp(`component = "${c}"|^\\s*rows\\+=\\("${c}\\|`, "m").test(htmlOf(script));
+        for (const script of ["perf-6-uninstall-residue-win.ps1", "perf-6-uninstall-residue-mac.sh"]) {
+          assert.ok(emitted(script), `uninstall: ${c} is a sweep ${script} emits`);
+        }
+        assert.ok(RESIDUE_SWEEPS.includes(c), `uninstall: ${c} is one of the three residue sweeps`);
+      } else {
+        assert.ok(pairOf(c), `${card}: ${c} is paired by the pair table`);
+      }
+    }
+  }
+  // Display order is the owner's reading order: the big number first, then
+  // the parts in the order the machine goes through them.
+  assert.deepEqual(submetricsOf("first-chat"), ["run-enqueue", "run-schedule", "agent-build", "hyperbot-dispatch", "first-byte"]);
+  assert.equal(isSubmetricOf("first-chat", "hyperbot-dispatch"), true);
+  assert.equal(isSubmetricOf("first-chat", "hyperbot-submit"), false, "the host round trip is not listed twice with the dispatch it precedes");
+  assert.equal(isSubmetricOf("session-first", "warmup-done"), false, "a row that ends after the window is not a part of it");
+  assert.deepEqual(submetricsOf("later-chat"), [], "⑤b lists no segment: the parser stamps none for a later chat");
+  assert.deepEqual(submetricsOf("no-such-card"), []);
+});
+
+test("小指标: for ③④⑤, every listed small metric's two events lie INSIDE the big metric's own window", () => {
+  // The containment is stated in EVENTS, on the two orderings the product
+  // actually stamps them in (materials/用户口径-六指标起止打点.md). A row is a
+  // part of the big number only when its start is not before the window's
+  // start AND its end is not after the window's end, on that ordering.
+  const LAUNCH_ORDER = [
+    "module-load", "startupFlow-enter", "stack-spawned", "hyperbot-start", "hyperbot-ready",
+    "runner-spawn", "runner-healthy", "api-spawn", "HEALTH-200", "memory-graph-spawn", "memory-graph-healthy",
+    "evolve-spawn", "evolve-healthy", "AGENT-READY", "loadUi-loadURL", "UI-PAINTED", "warmup-first-chat",
+  ];
+  const CHAT_ORDER = [
+    "run-enqueue-enter", "run-enqueue-done", "run-schedule-enter", "run-schedule-done",
+    "agent-build-enter", "skills-list", "skills-import", "agent-build-done", "hyperbot-submit-enter",
+    "hyperbot-submit-done", "model-dispatch-enter", "first-byte-enter", "first-byte-done", "recording-done",
+    "first-chat-run-end-mark",
+  ];
+  const ORDER = { "session-first": LAUNCH_ORDER, "session-warm": LAUNCH_ORDER, "first-chat": CHAT_ORDER };
+  // The origin the launch window uses when the log has a wizard stamp; the
+  // fallback (module-load) is the same origin the sub-rows fall back to.
+  const originOf = (pair, card) => (card.startsWith("session") ? (pair.fromFallback ?? pair.from) : pair.from)[1];
+  for (const [card, windowComp] of Object.entries(SUBMETRIC_WINDOW)) {
+    const win = pairOf(windowComp);
+    assert.ok(win, `${card}: the window component ${windowComp} is paired`);
+    const order = ORDER[card];
+    const ws = order.indexOf(originOf(win, card));
+    const we = order.indexOf(win.to[1]);
+    assert.ok(ws >= 0 && we >= 0 && ws < we, `${card}: the window is a span on the event order`);
+    for (const comp of SUBMETRIC_OF[card]) {
+      const p = pairOf(comp);
+      const a = order.indexOf((p.fromFallback ?? p.from)[1]);
+      const b = order.indexOf(p.to[1]);
+      assert.ok(a >= 0 && b >= 0, `${card}: ${comp}'s events are on the order`);
+      assert.ok(a >= ws && b <= we,
+        `${card}: ${comp} (${p.from[1]} → ${p.to[1]}) must lie inside ${windowComp} (${ws}..${we} on the order), got ${a}..${b}`);
+    }
+    // The rows the rule EXCLUDES, pinned by name so re-adding one fails here.
+    for (const outside of card.startsWith("session") ? ["warmup-done"] : ["recording-done"]) {
+      assert.ok(!isSubmetricOf(card, outside), `${card}: ${outside} lies outside the window and is not a small metric`);
+    }
+  }
+  // ③ and ④ end on DIFFERENT screens, so the same event closes both windows;
+  // a sub-row ending on UI-PAINTED (shell-ui) is inside both by construction.
+  assert.equal(pairOf("wizard-ui-ready").toScreen, "setup");
+  assert.equal(pairOf("ui-ready").toScreen, "ready");
+  assert.equal(pairOf("wizard-ui-ready").from[1], "startupFlow-enter", "③ starts where the owner's stopwatch starts");
 });

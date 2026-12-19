@@ -144,9 +144,31 @@ const SKIPPABLE = {
   "agent-build":        { domain: "stack", event: "jw-skipped" },
   "skills-list":        { domain: "stack", event: "jw-skipped" },
   "skills-import":      { domain: "stack", event: "jw-skipped" },
+  // [SD-PERF] G1：内嵌 Hyperbot 就绪段。非 Hyperbot 会话（JiuwenSwarm / 源码
+  // 模式 / 外部 URL）由 start-stack 发 hyperbot-skipped，判 skipped 不判 hang。
+  // 注：hyperbot-submit 无豁免项——没有 Hyperbot 证据的会话解析器本来就不
+  // 出行（见 parse-perf-timeline.mjs 的 hyperbotOnly emit 判断），而只要有
+  // 提交打点，缺 done 就是真半对，必须判 hang。
+  "hyperbot-ready":     { domain: "stack", event: "hyperbot-skipped" },
+  "hyperbot-dispatch":  { domain: "api", event: "hyperbot-fixed-route-mark" },
+  // [SD-PERF] G4：fixed 路由不走 SD 网关，模型段不存在 → 由 hyperbot-fixed-route
+  // mark 豁免，不判 hang。
+  "model-dispatch":     { domain: "api", event: "hyperbot-fixed-route-mark" },
+  "first-byte":         { domain: "api", event: "hyperbot-fixed-route-mark" },
+  "recording-done":     { domain: "api", event: "hyperbot-fixed-route-mark" },
 };
 
-const API_PAIR_SKIPPABLE = new Set(["agent-build", "skills-list", "skills-import"]);
+// Every SKIPPABLE api pair: a started or partial pair (one half in the log)
+// was NOT skipped, whatever exemption marker the session carries — never let
+// a marker mask a real hang. The three model segments joined this set with
+// the fixed-route exemption: on a fixed-route window the route mark is present
+// AND, by design, neither half of the pair is — but a window carrying the mark
+// plus ONE half of recording-done is a defect (the gateway ran and lost a
+// write), not a skipped feature, and must judge as a hang.
+const API_PAIR_SKIPPABLE = new Set([
+  "agent-build", "skills-list", "skills-import",
+  "model-dispatch", "first-byte", "recording-done",
+]);
 
 export function componentSkipped(session, component) {
   const spec = SKIPPABLE[component];

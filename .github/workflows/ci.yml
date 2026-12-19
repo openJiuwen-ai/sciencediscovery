@@ -1667,7 +1667,9 @@ jobs:
           retention-days: 7
 
       # D4/D5/D7 (six-metric guard, Windows side): installer size + payload
-      # composition, silent-install duration, and post-uninstall residue.
+      # composition, install duration (wizard-driven, installer-timed — Q3:
+      # the default for every package, hyperbot included), and post-uninstall
+      # residue.
       # All gates emit D3-unified JSON rows; SD_PERF_MACHINE tags every row.
       # D3 collection: each gate files its JSON under perf-metrics/ (the
       # job-level env), uploaded at the end of the job.
@@ -1704,7 +1706,26 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-2-install-duration-win.ps1 -Installer $installer -InstallDir $installDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:SD_PACKAGE_BACKEND -eq 'hyperbot') {
-            node application/scripts/verify-packaged-hyperbot.mjs (Join-Path $installDir 'resources')
+            # The WIZARD install (Q3) does not land flat under $installDir.
+            # electron-builder's instFilesPre (assistedInstaller.nsh:32-46)
+            # appends "\<APP_FILENAME>" whenever $INSTDIR lacks the product
+            # name, and that page callback only exists in the wizard flow -
+            # upstream's /S install never runs it, which is why the flat
+            # spelling used to be the right one. With /D=D:\ProgramData\SD the
+            # wizard installs to D:\ProgramData\SD\ScienceDiscovery (the same
+            # fact perf-smoke-win.ps1 documents for its recursive exe search).
+            # Resolve the root that is actually on disk; the flat spelling is
+            # still accepted so a root that already carries the product name,
+            # or a silent run, keeps working.
+            $resources = @((Join-Path $installDir 'resources'), (Join-Path (Join-Path $installDir 'ScienceDiscovery') 'resources')) |
+              Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (-not $resources) {
+              Write-Host "no installed resources directory under $installDir (looked at '<root>\resources' and '<root>\ScienceDiscovery\resources') - the install did not land a payload"
+              Get-ChildItem -LiteralPath $installDir -Force -ErrorAction SilentlyContinue | Select-Object -First 20 Name, Length, LastWriteTime | Format-Table -AutoSize | Out-String | Write-Host
+              exit 1
+            }
+            Write-Host "installed resources: $resources"
+            node application/scripts/verify-packaged-hyperbot.mjs $resources
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
@@ -1808,6 +1829,23 @@ jobs:
           if (-not $target) {
             Write-Host "no SD_INSTALL_DIR in the environment (install gate skipped?) — sweeping only the smoke hand-off, if any"
           } else {
+            # Before the uninstaller runs: nothing may still be executing out
+            # of the install dir. The app starts detached background workers
+            # (micromamba creating the Python environment) that are no
+            # children of the Electron process, so neither the app's exit
+            # nor the smoke's tree kill reaches them. An uninstaller that
+            # runs while they are alive cannot delete the executable they
+            # are running - Windows holds the file open - and never comes
+            # back for it: Package #62 left micromamba.exe (11.3 MB) behind
+            # with four "micromamba.exe package extract" processes still
+            # alive, while the same code passed in #60 and #61. Waiting
+            # AFTER the uninstaller cannot fix that (the poll below did wait
+            # its full 120 s and the file stayed), so the wait goes here.
+            # The path rides the env var for the F16 reason spelled out
+            # below; the hand-off is set once for both consumers.
+            $env:SD_INSTALL_DIR_RESIDUE = $target
+            powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-wait-install-idle-win.ps1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $uninst = Get-ChildItem -Path $target -Recurse -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($uninst) {
               Start-Process -FilePath $uninst.FullName -ArgumentList '/S' -Wait
@@ -1837,7 +1875,10 @@ jobs:
             # Env-var hand-off (F16 self-match half): the dir in argv would
             # put the path in the checker's own command line — S6.1 sweeps
             # command lines containing the path and would flag the checker
-            # itself on every run.
+            # itself on every run. It was set before the uninstaller ran
+            # (the idle wait reads the same variable); restated here so
+            # this step's contract with the checker stays visible where the
+            # checker is invoked.
             $env:SD_INSTALL_DIR_RESIDUE = $target
           }
           # The smoke's hand-off rides a FILE path (never the swept paths

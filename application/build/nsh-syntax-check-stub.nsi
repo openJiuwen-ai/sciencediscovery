@@ -104,7 +104,11 @@ InstallDir "$LOCALAPPDATA\Programs"
 ;                    into the shared header (nsisScriptGenerator.js:29-38). The
 ;                    shape is reproduced verbatim below; a hand-rolled variant
 ;                    would compile while proving nothing about the real one.
+; Installer pass only, exactly as installer.nsi:30-33 declares it inside the
+; !else of !ifdef BUILD_UNINSTALLER: only the install section assigns it.
+!ifndef BUILD_UNINSTALLER
 Var launchLink
+!endif
 
 !macro _isUpdated _a _b _t _f
   ${StdUtils.TestParameter} $R9 "updated"
@@ -116,7 +120,13 @@ Var launchLink
 !include "FileFunc.nsh"
 !include "${SD_NSI_TEMPLATES}\multiUser.nsh"
 !include "${SD_NSI_TEMPLATES}\include\StdUtils.nsh"
+; Installer pass only, like the real build: assistedInstaller.nsh:24 includes
+; StrContains.nsh, and that whole file sits inside !ifndef BUILD_UNINSTALLER
+; (:7). In the uninstaller pass nothing references it, and an included-but-
+; unreferenced function is warning 6010 under -WX.
+!ifndef BUILD_UNINSTALLER
 !include "${SD_NSI_TEMPLATES}\include\StrContains.nsh"
+!endif
 
 ; The second flag the patched templates test: electron-builder's NsisTarget.js
 ; emits it via scriptGenerator.flags([...]) for every real build, before the
@@ -151,6 +161,40 @@ Var launchLink
 ; The file under test — next to this stub, so the script-dir lookup finds it.
 !include "installer.nsh"
 
+; TWO PASSES, like the real build. electron-builder compiles the script twice
+; (NsisTarget.js computeScriptAndSignUninstaller + the main build), and both
+; runs pass -WX, so every warning is an error:
+;   uninstaller pass  -DBUILD_UNINSTALLER: installer.nsi includes
+;                     uninstaller.nsh, which expands customUnInstall. The
+;                     installer section and the wizard pages do not exist
+;                     (assistedInstaller.nsh:7 !ifndef BUILD_UNINSTALLER).
+;   installer pass    no define: uninstaller.nsh is NOT included, so
+;                     customUnInstall is never expanded.
+; A stub that expands every macro in ONE compile cannot see a variable that is
+; declared at top level and referenced only by a macro one pass leaves out:
+; that is warning 6001 under -WX in the other pass, and it shipped - the
+; package build failed on `Variable "sdBareRoot" not referenced` while this
+; check reported PASS. scripts/nsh-syntax-check.mjs runs this stub twice, once
+; per pass, and judges both.
+!ifdef BUILD_UNINSTALLER
+  ; installer.nsi:13-18. The real uninstaller pass declares its own pages: with
+  ; a customUnInstallSection macro defined (installer.nsh has one) it inserts
+  ; MUI_UNPAGE_COMPONENTS. Without any page MUI2.nsh's mui.* variables are
+  ; never referenced (6001), which the real pass never reports.
+  !define MUI_COMPONENTSPAGE_NODESC
+  !insertmacro MUI_UNPAGE_COMPONENTS
+  ; installer.nsi:43 !insertmacro addLangs runs in both passes.
+  !insertmacro MUI_LANGUAGE "SimpChinese"
+  ; installer.nsi:63-66. A lone un. section is not a valid script ("no sections
+  ; specified"): the uninstaller is written from an installer section, which is
+  ; the one installer section this pass has.
+  Section "install"
+    WriteUninstaller "${SD_NSI_OUT}"
+  SectionEnd
+  Section "un.install"
+    !insertmacro customUnInstall
+  SectionEnd
+!else
 ; Page directives must precede any Section, so expand the page macros here (they
 ; also define their callback Functions).
 !insertmacro customPageAfterChangeDir
@@ -181,7 +225,4 @@ Section "install"
   StrCpy $launchLink "$INSTDIR\ScienceDiscovery.exe"
   !insertmacro customInstall
 SectionEnd
-
-Section "un.install"
-  !insertmacro customUnInstall
-SectionEnd
+!endif

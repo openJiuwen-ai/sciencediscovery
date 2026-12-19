@@ -345,12 +345,24 @@ export function readSessionsView(dir) {
     }
     return byKind[kind];
   };
+  // Rows of one metric doc, in either shape it is written: the flat `rows`
+  // the desktop gates emit, or the D3 `sessions[]` array the api-only gate
+  // emits. A row from the array keeps its session's kind when it carries none.
+  // ⑤ was the first metric read this way (a Linux ⑤ with nine judged rows
+  // rendered as 未运行 before it); ③④ need it too, because the same split
+  // writes every metric on Linux.
+  const rowsOfHit = (hit) => {
+    if (!hit || hit.legacy) return [];
+    if (Array.isArray(hit.doc.rows)) return hit.doc.rows;
+    return (Array.isArray(hit.doc.sessions) ? hit.doc.sessions : [])
+      .flatMap((s) => (s?.rows ?? []).map((r) => ({ sessionKind: r.sessionKind ?? s?.kind, ...r })));
+  };
   // ③④'s rows carry sessionKind on each row (the writers stamp it); the
   // session object needs the kind too, and when a doc was written without the
   // per-row stamp the doc's own kind is the fallback.
   for (const [hit, kind] of [[cold, "first"], [warm, "warm"]]) {
     if (!hit) continue;
-    for (const r of hit.doc.rows || []) ensure(r.sessionKind || kind).rows.push(r);
+    for (const r of rowsOfHit(hit)) ensure(r.sessionKind || kind).rows.push(r);
   }
   // ⑤'s rows merge into whichever session produced them: the renderer's ⑤ block
   // collects api rows PER session and merges across rounds, so a chat row must
@@ -407,6 +419,10 @@ export function readSessionsView(dir) {
       mode: pick("mode") ?? null,
       toleranceRatio: pick("toleranceRatio") ?? null,
       budgetSource: pick("budgetSource") ?? null,
+      // [SD-PERF] G9: the api gate stamps agentBackend (read from /health's
+      // agentExecutor on Linux); the renderer reads it as a backend source
+      // when neither the size doc nor the smoke hand-off carries one.
+      agentBackend: pick("agentBackend") ?? null,
       sessions,
       exitCode: pick("exitCode") ?? null,
     },

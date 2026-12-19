@@ -1142,6 +1142,35 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; customUnInstall's bare-root cleanup (the start marker's orphan). A bare root
+; must be longer than a drive root: "D:" (2) and "D:\" (3) are both refused,
+; so the shortest accepted bare root is "D:\x" (4). An appended install dir
+; directly at a drive root (D:\ScienceDiscovery) leaves its orphan in D:\logs,
+; which is not this installer's to judge - refused.
+!define SD_BARE_ROOT_MIN_LEN 3
+; Declared for the uninstaller build only. electron-builder compiles the
+; script TWICE, and both runs carry -WX (every warning is an error):
+;   uninstaller pass  BUILD_UNINSTALLER is defined; installer.nsi includes
+;                     uninstaller.nsh, which expands customUnInstall
+;   installer pass    BUILD_UNINSTALLER is not defined; uninstaller.nsh is
+;                     NOT included, so customUnInstall is never expanded and
+;                     nothing references these variables - warning 6001
+;                     (never referenced) aborts the build.
+; The same shape electron-builder's own common.nsh uses for startAppArgs,
+; with the guard the other way round (that one is installer-only).
+!ifdef BUILD_UNINSTALLER
+  Var /GLOBAL sdBareRoot
+  Var /GLOBAL sdMarkerLen
+  Var /GLOBAL sdInstLen
+  Var /GLOBAL sdMarkerOff
+  Var /GLOBAL sdMarkerTail
+  Var /GLOBAL sdMarkerHdl
+  Var /GLOBAL sdMarkerLine
+  Var /GLOBAL sdMarkerHit
+  Var /GLOBAL sdMarkerNeedle
+  Var /GLOBAL sdMarkerPos
+!endif
+
 !macro customUnInstall
   ; Shortcuts always go — electron-builder's own cleanup once missed them
   ; (ghost installs from other locations had re-created them).
@@ -1164,6 +1193,94 @@ FunctionEnd
     ${EndIf}
     !insertmacro DeleteFastThenHelper "$INSTDIR"
   ${EndIf}
+
+  ; The start marker's orphan. customInit writes "install start" into
+  ; $INSTDIR\logs BEFORE instFilesPre appends \${APP_FILENAME}, so under the
+  ; assisted installer that one file lands in the BARE root, one level above
+  ; the real install dir - and every later write (and this uninstall) addresses
+  ; only the appended dir. Nothing else ever removed it: a user who installed
+  ; to the default root and uninstalled kept <root>\logs\install-diagnostics.log
+  ; forever, and the CI residue check (D7, which judges the bare root) failed
+  ; on it.
+  ;
+  ; The bare root is derived by a STRICT suffix test, not ${StrContains}: the
+  ; append adds "\<APP_FILENAME>" at the END, so only an $INSTDIR that ends
+  ; with exactly that is an appended one. A user folder that merely CONTAINS
+  ; the name (D:\ScienceDiscovery\SD) was never appended, and truncating it
+  ; would address someone else's directory.
+  ; Refused outright: no suffix match, or a bare root that is empty or a drive
+  ; root (D:\ScienceDiscovery is an appended dir at the drive root - the
+  ; orphan would sit in D:\logs, which is not ours to judge).
+  ;
+  ; The path shape alone is still not proof. A SILENT install pointed at a dir
+  ; that already ends with the product name (D:\Apps\ScienceDiscovery) has the
+  ; same shape as an appended one, yet nothing was appended and no orphan was
+  ; written - its parent's logs\ is not this installer's. So the file itself
+  ; must vouch: only a log whose first line carries customInit's own
+  ; "install start" marker is deleted. Anything else under that name is left
+  ; exactly as it was.
+  ; Only the diagnostic log files are addressed, by literal path. The rotated
+  ; .1 is removed only together with a confirmed main log, never on its own
+  ; name. The logs dir goes only when EMPTY (RMDir never recurses), and the
+  ; bare root itself is never touched - it is the user's chosen folder, not
+  ; ours.
+  StrCpy $sdBareRoot ""
+  StrLen $sdMarkerLen "\${APP_FILENAME}"
+  StrLen $sdInstLen "$INSTDIR"
+  IntOp $sdMarkerOff $sdInstLen - $sdMarkerLen
+  ${If} $sdMarkerOff > ${SD_BARE_ROOT_MIN_LEN}
+    StrCpy $sdMarkerTail "$INSTDIR" $sdMarkerLen $sdMarkerOff
+    ${If} $sdMarkerTail == "\${APP_FILENAME}"
+      StrCpy $sdBareRoot "$INSTDIR" $sdMarkerOff
+    ${EndIf}
+  ${EndIf}
+  StrCpy $sdMarkerLine ""
+  ClearErrors
+  ${If} $sdBareRoot != ""
+    FileOpen $sdMarkerHdl "$sdBareRoot\logs\install-diagnostics.log" r
+    ${IfNot} ${Errors}
+      FileRead $sdMarkerHdl $sdMarkerLine
+      FileClose $sdMarkerHdl
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
+  ${If} $sdMarkerLine != ""
+    ; Substring search with plain instructions: ${StrContains} expands to a
+    ; Call of a NON-un. function, which NSIS refuses inside the uninstall
+    ; section ("Call must be used with function names starting with un.").
+    ; The needle is compared at every offset of the line; the hour is not
+    ; zero-padded, so the marker does not sit at a fixed column.
+    StrCpy $sdMarkerNeedle "] install start: old-install-present="
+    StrLen $sdMarkerLen $sdMarkerNeedle
+    StrLen $sdInstLen $sdMarkerLine
+    IntOp $sdMarkerOff $sdInstLen - $sdMarkerLen
+    StrCpy $sdMarkerHit ""
+    ${If} $sdMarkerOff >= 0
+      ${For} $sdMarkerPos 0 $sdMarkerOff
+        StrCpy $sdMarkerTail "$sdMarkerLine" $sdMarkerLen $sdMarkerPos
+        ${If} $sdMarkerTail == $sdMarkerNeedle
+          StrCpy $sdMarkerHit "yes"
+          ${ExitFor}
+        ${EndIf}
+      ${Next}
+    ${EndIf}
+    ClearErrors
+    ${If} $sdMarkerHit != ""
+      Delete "$sdBareRoot\logs\install-diagnostics.log.1"
+      Delete "$sdBareRoot\logs\install-diagnostics.log"
+      RMDir "$sdBareRoot\logs"
+      ClearErrors
+    ${EndIf}
+  ${EndIf}
+  StrCpy $sdBareRoot ""
+  StrCpy $sdMarkerLen ""
+  StrCpy $sdInstLen ""
+  StrCpy $sdMarkerOff ""
+  StrCpy $sdMarkerTail ""
+  StrCpy $sdMarkerLine ""
+  StrCpy $sdMarkerHit ""
+  StrCpy $sdMarkerNeedle ""
+  StrCpy $sdMarkerPos ""
 
   ; Resolve the user's data dir — the shell mirrors the wizard's
   ; choice into data-dir.txt (plain text; NSIS has no JSON). Fallback is the

@@ -3,9 +3,12 @@
 #
 # S6.1 processes (Win32_Process command lines referencing the install dir
 #      OR the smoke's throwaway paths - shell, start-stack, packaged python
-#      workers, a leaked mock node)
-# S6.2 ports      (netstat -ano LISTENING whose owning PID is one of the
-#      S6.1 processes - owner evidence, never blind port numbers)
+#      workers, a leaked mock node; plus the [SD-PERF] G8 explicit Hyperbot
+#      runtime shapes: backend\hyperbot\bin\node.exe, the headless service
+#      script, the Python Worker worker.py and the smoke's stub script)
+# S6.1 pid set -> S6.2 ports (netstat -ano LISTENING whose owning PID is one of the
+#      S6.1 processes - owner evidence, never blind port numbers; the
+#      Hyperbot hits join the same pid set, so their listeners are swept too)
 # S6.3 data footprint (the install dir still HOLDS DATA after "uninstall"
 #      - files/bytes, not the mere existence of the root directory - AND
 #      the real userData's wizard-state.json no longer pointing at the
@@ -98,6 +101,40 @@ $iso = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
 $rows = @()
 $code = 0
 
+# --- [SD-PERF] G8: the embedded Hyperbot runtime shapes -------------------------
+# $sweepRefs substring matching (case-sensitive Contains) is not enough for the
+# embedded runtime, and a bare-name sweep would be a false-positive machine (a
+# dev box with a REAL ScienceDiscovery installed owns hyperbot\bin\node.exe
+# too - F22: never blind-match names, the reference is the evidence). So the
+# explicit shapes are ANCHORED on a swept ref, with one exception:
+#   (a) anchored: a command line under a swept ref that is any of
+#       backend\hyperbot\bin\node(.exe) / hyperbot\server\dist\headless.js /
+#       hyperbot\worker\worker.py (scripts/lib/hyperbot-desktop.mjs spawns the
+#       first two; the service spawns the Worker under HYPERBOT_PYTHON)
+#   (b) reference-free, smoke-owned: the WIN SMOKE's throwaway stub
+#       sd-mock-hyperbot.mjs (perf-smoke-win.ps1: Start-Process cmd /c node
+#       "$hbScript" 0). It lives in the repo scripts dir, so its command line
+#       names NO swept path at all - a leaked stub was invisible to the old
+#       sweep. It is smoke-only (the packaged app never runs it), so matching
+#       it by file name cannot hit a real installation.
+# Case-insensitive (-match) for (a): a user's install can be D:\programdata\SD
+# while the recorded sweep ref was C:\... spelling, and Windows paths are
+# case-insensitive. Hits join the same $procHits set, so the S6.2 port sweep
+# (owner PIDs from S6.1) covers their listeners with no separate port list.
+function Test-HyperbotResidue([string]$Text, [string[]]$Refs) {
+  if (-not $Text) { return $false }
+  if ($Text -match 'sd-mock-hyperbot\.mjs') { return $true }
+  foreach ($ref in $Refs) {
+    if (-not $ref) { continue }
+    if ($Text.IndexOf($ref, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+    if ($Text -match 'hyperbot[\\/]bin[\\/]node(\.exe)?' -or
+        $Text -match 'hyperbot[\\/]server[\\/]dist[\\/]headless\.js' -or
+        $Text -match 'hyperbot[\\/]worker[\\/]worker\.py' -or
+        $Text -match 'hyperbot[\\/]server[\\/]dist[\\/]main\.js') { return $true }
+  }
+  $false
+}
+
 # --- S6.1 process sweep ---------------------------------------------------------
 Write-Host "perf-6-uninstall-residue-win: S6.1 process sweep ($($sweepRefs -join ' | '))"
 # Self-exclusion (F16): the checker's OWN process tree must never count as
@@ -121,15 +158,60 @@ while ($p) {
   if ($parent -and $myTree.ContainsKey([string]$parent.ProcessId)) { break }
   $p = $parent
 }
-$procHits = Get-CimInstance Win32_Process -Filter "Name != 'System Idle Process'" -ErrorAction SilentlyContinue |
-  Where-Object {
-    $proc = $_
-    $_.CommandLine -and -not $myTree.ContainsKey([string]$proc.ProcessId) -and
-    ($sweepRefs | Where-Object { $_ -and $proc.CommandLine.Contains($_) })
+$allProcs = @(Get-CimInstance Win32_Process -Filter "Name != 'System Idle Process'" -ErrorAction SilentlyContinue)
+$procHits = @()
+$hyperbotPids = @{}
+foreach ($proc in $allProcs) {
+  if (-not $proc.CommandLine) { continue }
+  if ($myTree.ContainsKey([string]$proc.ProcessId)) { continue }
+  $byRef = [bool]($sweepRefs | Where-Object { $_ -and $proc.CommandLine.Contains($_) })
+  $byShape = Test-HyperbotResidue $proc.CommandLine $sweepRefs
+  if ($byRef -or $byShape) {
+    $procHits += $proc
+    if ($byShape) { $hyperbotPids[[string]$proc.ProcessId] = $true }
   }
+}
+# [SD-PERF] G8: the Worker is a CHILD of the headless service (the headless
+# node spawns worker.py under the bundled python; the child's own command line
+# need not carry the install dir or the script name - it can be fed over
+# stdio). Any descendant of a Hyperbot hit is therefore residue by parentage,
+# found via ParentProcessId from the same snapshot (no fresh CIM query in the
+# loop). Their listeners join the S6.2 pid set too.
+if ($procHits.Count -gt 0) {
+  $childOf = @{}
+  foreach ($proc in $allProcs) {
+    $parentId = [string]$proc.ParentProcessId
+    if (-not $childOf.ContainsKey($parentId)) { $childOf[$parentId] = @() }
+    $childOf[$parentId] += $proc
+  }
+  $known = @{}
+  foreach ($h in $procHits) { $known[[string]$h.ProcessId] = $true }
+  $queue = @($procHits | ForEach-Object { [string]$_.ProcessId })
+  while ($queue.Count -gt 0) {
+    $cur = $queue[0]
+    $queue = @($queue | Select-Object -Skip 1)
+    if (-not $childOf.ContainsKey($cur)) { continue }
+    foreach ($kid in $childOf[$cur]) {
+      $kidId = [string]$kid.ProcessId
+      if ($known.ContainsKey($kidId)) { continue }
+      if ($myTree.ContainsKey($kidId)) { continue }
+      # a console host is not a runtime left behind: conhost/OpenConsole are
+      # created by Windows for any console child and exit with it. Counting
+      # them would put noise in the residue list without changing the verdict.
+      if ($kid.Name -match '^(conhost|OpenConsole)\.exe$') { continue }
+      $known[$kidId] = $true
+      $procHits += $kid
+      $queue += $kidId
+    }
+  }
+}
 if ($procHits) {
   Write-Host "perf-6-uninstall-residue-win: RESIDUE processes:"
-  $procHits | ForEach-Object { Write-Host "  pid=$($_.ProcessId) $($_.Name)" }
+  $procHits | ForEach-Object {
+    $tag = if ($hyperbotPids.ContainsKey([string]$_.ProcessId)) { " (hyperbot runtime)" } else { "" }
+    Write-Host "  pid=$($_.ProcessId) $($_.Name)$tag"
+    Write-Host "    cmd=$($_.CommandLine)"
+  }
   $rows += @{ component = "processes"; verdict = "hang" }
   $code = 1
 } else {
@@ -137,7 +219,7 @@ if ($procHits) {
 }
 
 # --- S6.2 port sweep (owners from S6.1's PID set; LISTENING only) -----------------
-Write-Host "perf-6-uninstall-residue-win: S6.2 port sweep (listeners owned by install-dir processes)"
+Write-Host "perf-6-uninstall-residue-win: S6.2 port sweep (listeners owned by install-dir or Hyperbot processes)"
 $hitPids = @{}
 if ($procHits) { $procHits | ForEach-Object { $hitPids[[string]$_.ProcessId] = $true } }
 $portHits = @()
@@ -188,6 +270,18 @@ if ($installReal -and (Test-Path -LiteralPath $installReal)) {
   Write-Host "perf-6-uninstall-residue-win: S6.3 install dir entries=$($entries.Count) files=$($files.Count) bytes=$bytes"
   if ($entries.Count -gt 0) {
     Write-Host "perf-6-uninstall-residue-win: RESIDUE install dir still holds $($entries.Count) entries ($($files.Count) files, $bytes bytes)"
+    # Name what is left (first 20, path relative to the install root). A
+    # count alone sent three package runs hunting for a 60-byte file through
+    # the whole job log; the listing is the evidence the next fix needs.
+    $shown = 0
+    foreach ($e in $entries) {
+      if ($shown -ge 20) { Write-Host "perf-6-uninstall-residue-win:   ... $($entries.Count - 20) more"; break }
+      $rel = $e.FullName.Substring($installReal.Length).TrimStart('\')
+      $kind = if ($e.PSIsContainer) { 'dir ' } else { 'file' }
+      $len = if ($e.PSIsContainer) { '' } else { " $($e.Length) bytes" }
+      Write-Host "perf-6-uninstall-residue-win:   $kind  $rel$len"
+      $shown++
+    }
     $footprintResidue = $true
   } else {
     Write-Host "perf-6-uninstall-residue-win: NOTE empty (0 entries) - data footprint is clean"

@@ -203,6 +203,13 @@ const entry = {
     rows: g.rows.map((r) => ({
       component: r.component,
       sessionKind: r.sessionKind,
+      // The launch's position in the log, when the gate stamped one. A desktop
+      // ⑤ doc stacks every launch's rows and two of them share the `first`
+      // kind (round 0 — no chat, every row skipped — and the launch that
+      // answered); without this the chain cannot tell them apart, and a reader
+      // picking "the first `first` row" gets round 0's null. Older chain
+      // entries have no such field and readers cope without it.
+      ...(r.sessionIndex === undefined ? {} : { sessionIndex: r.sessionIndex }),
       durationMs: r.durationMs ?? null,
       verdict: r.verdict,
     })),

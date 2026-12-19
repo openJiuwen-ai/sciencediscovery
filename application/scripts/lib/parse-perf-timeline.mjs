@@ -320,9 +320,9 @@ function netOfWizardDwell(pair, fromEvent, toEvent, durationMs, window) {
 //
 // The owner's instruction (2026-12-15): 「冷启动，热启动都知道打点位置了，就把
 // 打点之间的小指标取出来，其他外面的指标忽略」. The window is the launch
-// itself:
+// itself (2026-12-16 确认 B 口径：③ 起点 = startupFlow-enter):
 //
-//   ③ 冷启动（无用户数据）  wizard-next-click → UI-PAINTED(screen=setup)
+//   ③ 冷启动（无用户数据）  startupFlow-enter → UI-PAINTED(screen=setup)
 //   ④ 热启动                startupFlow-enter → UI-PAINTED(screen=ready)
 //
 // Only components whose start AND end both lie inside that window are
@@ -332,11 +332,12 @@ function netOfWizardDwell(pair, fromEvent, toEvent, durationMs, window) {
 // reader asking "what took the 18.3s" must not be handed rows that are not
 // inside those 18.3s.
 //
-// Resolution reuses the same pair table as the window row itself: the wizard
-// window is wizard-ui-ready's pair when the launch clicked 「下一步」, otherwise
-// ui-ready's pair. A session that never painted has no window at all — the
-// filter then falls back to reporting every row so a missing UI-PAINTED is
-// still visible as a hang rather than silently emptying the card.
+// Resolution reuses the same pair table as the window row itself: the window
+// is the pair matching the screen this launch painted — setup → ③
+// (wizard-ui-ready), ready → ④ (ui-ready). A session that never painted has
+// no window at all — the filter then falls back to reporting every row so a
+// missing UI-PAINTED is still visible as a hang rather than silently emptying
+// the card.
 function resolvePairIdx(session, pair) {
   const from = (pair.fromFallback
     && session.some((e) => e.domain === pair.fromFallback[0] && e.event === pair.fromFallback[1]))
@@ -352,8 +353,11 @@ function resolvePairIdx(session, pair) {
 function launchWindowOf(session) {
   const wizardPair = PAIRS.find((p) => p.component === "wizard-ui-ready");
   const uiPair = PAIRS.find((p) => p.component === "ui-ready");
-  const hasWizardClick = session.some((e) => e.domain === "shell" && e.event === "wizard-next-click");
-  const primary = hasWizardClick ? wizardPair : uiPair;
+  // ③/④ 同起点 startupFlow-enter，窗口靠终点画的屏区分：画 setup → ③，
+  // 画 ready → ④。先看本次启动实际画了哪个屏（无 screen 标签的老日志按
+  // ready 走，与 ui-ready 的无标签兼容一致）。
+  const painted = session.find((e) => e.domain === "shell" && e.event === "UI-PAINTED");
+  const primary = painted?.screen === "setup" ? wizardPair : uiPair;
   const idx = resolvePairIdx(session, primary) ?? resolvePairIdx(session, uiPair);
   if (!idx) return null;
   return {
@@ -390,6 +394,32 @@ export function componentDurations(session) {
     ? session.slice(0, firstChat.endIdx >= 0 ? firstChat.endIdx + 1 : session.length)
     : session;
   for (const pair of PAIRS) {
+    // [SD-PERF] G1/G3 Hyperbot-only rows describe the EMBEDDED Hyperbot
+    // runtime (stack readiness, submit round trip, dispatch). Emit them only
+    // when the session's own lines prove Hyperbot actually ran:
+    //   - hyperbot-ready is a STACK pair: the stack emits hyperbot-start /
+    //     hyperbot-ready when it starts the bundled runtime, and
+    //     hyperbot-skipped when it does not (external URL / JiuwenSwarm /
+    //     source mode). The skipped marker keeps the row (componentSkipped
+    //     turns it into skipped) so an external-runtime launch never reads
+    //     as a hang; no stack stamp at all means "not a Hyperbot launch" and
+    //     the row does not exist.
+    //   - hyperbot-submit / hyperbot-dispatch are API pairs: they exist only
+    //     when the api side wrote a hyperbot stamp (submit enter/done or the
+    //     fixed-route mark), or when the bundled runtime started (stack
+    //     hyperbot-start). A JiuwenSwarm / source-mode / old log has neither
+    //     and emits no row (same shape as a Linux api-only judgement emitting
+    //     no shell rows).
+    if (pair.hyperbotOnly) {
+      const stackHas = (ev) => session.some((e) => e.domain === "stack" && e.event === ev);
+      const apiHas = (ev) => session.some((e) => e.domain === "api" && e.event === ev);
+      const emit = pair.component === "hyperbot-ready"
+        ? (stackHas("hyperbot-start") || stackHas("hyperbot-ready") || stackHas("hyperbot-skipped"))
+        : (stackHas("hyperbot-start") || stackHas("hyperbot-ready")
+          || apiHas("hyperbot-submit-enter") || apiHas("hyperbot-submit-done")
+          || apiHas("hyperbot-fixed-route-mark"));
+      if (!emit) continue;
+    }
     // Only launch-domain pairs belong to the launch window: api-domain rows
     // are the first-chat measurement, a different window entirely, so the
     // launch window never classifies them.
@@ -585,6 +615,33 @@ export function modelTimeInWindow(session, fromMs, toMs) {
  * @param {Array} session - one session's PerfEvent[]
  * @returns {Array<{startIdx:number, endIdx:number}>}
  */
+// Whether one CLOSED chat window answered, judged on its own events only.
+// The answered evidence is the `recording-done` pair, which rides `record()`
+// on the gateway's success path. A FIXED-route window (hyperbot-agent.ts emits
+// `hyperbot-fixed-route` when the run bypasses the SD model gateway) never
+// produces that pair by design — perf-verdict.mjs already skips its model
+// segments on that mark — so on a fixed-route window the pair's absence is not
+// evidence of "not answered" and the window counts as answered. Same rule as
+// perf-api-gate.mjs windowOutcome; the two must not disagree about a row.
+// Known limit, shared with the api gate: the terminal mark is written for
+// every terminal status, so a fixed-route run that was cancelled also reads
+// as answered here.
+// PR #2603 review, F11: a HALF pair is judged, and outranks the fixed-route
+// fallback. `record()` writes the done only after the enter, so either half
+// proves record() ran and the other half is a lost write (the api gate's
+// windowOutcome returns `half-pair` for it, answered:false). This reader used
+// to return true for a half pair on a fixed-route window — the two readers
+// disagreed about one row, which the comment above forbids. The route's
+// exemption applies only when the pair is absent ALTOGETHER, exactly as in
+// windowOutcome.
+export function windowAnswered(slice) {
+  const has = (ev) => slice.some((e) => e.domain === "api" && e.event === ev);
+  const entered = has("recording-done-enter");
+  const finished = has("recording-done-done");
+  if (entered && finished) return true;
+  if (entered || finished) return false; // half pair: judged, not exempt
+  return has("hyperbot-fixed-route-mark");
+}
 export function chatWindows(session) {
   const windows = [];
   for (let i = 0; i < session.length; i++) {
@@ -734,9 +791,10 @@ function laterChatRows(session, later) {
     // conversation and has no model record to subtract; counting it as a
     // "later chat" would file a cancelled turn's wall-clock under ⑤b. The
     // recording-done pair is the answered evidence (same rule perf-api-gate's
-    // windowOutcome applies to tell a cancelled run from an answered one).
+    // windowOutcome applies to tell a cancelled run from an answered one); a
+    // fixed-route window answers without it (see windowAnswered).
     const slice = session.slice(w.startIdx, w.endIdx + 1);
-    const answered = slice.some((e) => e.domain === "api" && e.event === "recording-done-done");
+    const answered = windowAnswered(slice);
     if (!answered) {
       unanswered.push(session[w.startIdx].atMs);
       continue;
@@ -876,16 +934,21 @@ function missing(pair, end, from = pair.from, session = null) {
       durationMs: null,
       notApplicable: true,
       missing: opened
-        ? `${from[1]} (${from[0]}) not in log, but wizard-mode-enter is — the wizard opened and no click was recorded: either the user never pressed 「下一步」, or this build predates the ${from[1]} stamp. The row cannot be measured from this log.`
+        ? `${from[1]} (${from[0]}) not in log, but wizard-mode-enter is — the wizard opened and startup never began: this build predates the ${from[1]} stamp (or the launch is parked on the wizard page). The row cannot be measured from this log.`
         : `${from[1]} (${from[0]}) not in log — this launch did not go through the first-run wizard, so the row does not apply`,
     };
   }
+  // [SD-PERF] G1/G3 hyperbotOnly pairs reach this function only on sessions
+  // that carry Hyperbot runtime evidence (componentDurations skips the others),
+  // so the generic "event not in log" below is the honest statement: the
+  // runtime ran and the event never arrived — a hang.
   return {
     component: pair.component,
     durationMs: null,
     missing: `${end} event ${ev[1]} (${ev[0]}) not in log`,
   };
 }
+
 
 // Same domain -> offset difference (domain-local, exact). Cross domain ->
 // wall-clock difference (both lines carry or inherit ISO timestamps).
@@ -976,7 +1039,20 @@ const PAIRS = [
   // hang. That distinction is load-bearing: the smoke's round 1 seeds
   // wizard-state.json with step=done precisely to SKIP the wizard, so without
   // the flag every existing CI run would red on a row that never applied.
-  { component: "wizard-ui-ready", from: ["shell", "wizard-next-click"], to: ["shell", "UI-PAINTED"], toScreen: "setup", wizardOnly: true },
+  // [SD-PERF-③ · 用户口径 B 2026-12-16]
+  // ③ 无用户数据冷启动：「正在准备工作环境」加载页出现 → 「选择一个模型提供方」
+  // 配置页画出 = startupFlow-enter → UI-PAINTED(screen=setup)。
+  // 起点不用 wizard-next-click：main.ts 的 startupFlow() 开头先
+  // `startupFlowEnteredAt ??= Date.now(); SD_PERF("startupFlow-enter")` 紧接
+  // `void showLoading()`，与加载页出现同步；而 wizard-next-click 打在 confirm
+  // handler 顶部，后面还有目录探测/创建才轮到 startupFlow，按用户口径属于
+  // 启动耗时的起点应为加载页。与 ④ ui-ready 同起点，靠 toScreen 区分
+  // setup / ready（两种启动分属两行，各不混报）。
+  // 不再需要 wizardOnly：startupFlow-enter 每次启动都有；有数据启动画的是
+  // ready 屏，由 toScreen 逻辑给出 notApplicable（画错屏），不是 hang。
+  // 保留 wizardOnly=false? 先保留 true 行为：缺 startupFlow-enter 的老日志/夹具
+  // 不能变成 hang；实际启动 startupFlow-enter 一定存在。
+  { component: "wizard-ui-ready", from: ["shell", "startupFlow-enter"], to: ["shell", "UI-PAINTED"], toScreen: "setup", wizardOnly: true },
   // shell-ui is the interface's OWN render cost: loadUi-loadURL -> UI-PAINTED.
   // Both are SD_PERF lines sharing sdPerfT0, so the subtraction is exact (the
   // legacy `loadUi` line is Date.now()-appStartAt — a different origin, and
@@ -1024,6 +1100,18 @@ const PAIRS = [
   // the window — the accounting below names the gaps instead, and this row
   // is the total every gap reconciles against.
   { component: "first-chat-e2e", from: ["api", "run-enqueue-enter"], to: ["api", "first-chat-run-end-mark"] },
+  // [SD-PERF] G1 Hyperbot 内嵌 runtime 就绪段（D1 §4）：stack 已有打点
+  // start-stack.mjs:837/850，此前未进 PAIRS / 预算。hang 线取 160s(win)/100s
+  // 之外（代码超时 win150/其他90，留余量）。只在打包 Hyperbot 会话出现；
+  // JiuwenSwarm 会话没有 hyperbot-* 事件 → 由 hyperbot-skipped 豁免。
+  { component: "hyperbot-ready", from: ["stack", "hyperbot-start"], to: ["stack", "hyperbot-ready"], hyperbotOnly: true },
+  // [SD-PERF] G3 提交 host execution 往返（agent-build 关闭 → 提交返回）。
+  // 此前落在 idle:build->first-byte 匿名 gap 里，慢在哪无可归因。
+  { component: "hyperbot-submit", from: ["api", "hyperbot-submit-enter"], to: ["api", "hyperbot-submit-done"], hyperbotOnly: true },
+  // [SD-PERF] G3 提交返回到首个模型请求到达网关（含事件流连接 / Worker 启动）。
+  // 终点复用网关已有 model-dispatch-enter；fixed 路由不出该段 → 由
+  // hyperbot-fixed-route mark 豁免（G4）。
+  { component: "hyperbot-dispatch", from: ["api", "hyperbot-submit-done"], to: ["api", "model-dispatch-enter"], hyperbotOnly: true },
 ];
 
 /**
@@ -1044,6 +1132,18 @@ const DERIVED_COMPONENTS = ["first-chat-app", "later-chat-e2e", "later-chat-app"
 export const LATER_CHAT_COMPONENTS = ["later-chat-e2e", "later-chat-app"];
 
 export const COMPONENT_NAMES = [...PAIRS.map((p) => p.component), ...DERIVED_COMPONENTS];
+
+/** The raw pair of a component — its from/to events (and the origin fallback
+ * / screen a pair carries), or null for a component the table does not pair.
+ *
+ * The ONLY read access to PAIRS by shape. A consumer that must reason about
+ * where a span sits relative to another (the small-metric containment test in
+ * perf-metric-glossary.test.mjs) needs the events, not the readable phrase
+ * `pairEventsOf` returns, and must not reach into the table by hand — a second
+ * reader of PAIRS is a second place the table's shape gets assumed. */
+export function pairOf(component) {
+  return PAIRS.find((p) => p.component === component) ?? null;
+}
 
 /** The two events a component pairs, as one readable phrase.
  *
@@ -1129,6 +1229,20 @@ const FIRST_CHAT_NESTED = [
   { key: "skills-import", inside: "agent-build", from: "skills-import-enter", to: "skills-import-done" },
   { key: "model-dispatch", inside: "first-byte", from: "model-dispatch-enter", to: "model-dispatch-done" },
   { key: "recording-done", inside: "tail:first-byte->run-end", from: "recording-done-enter", to: "recording-done-done" },
+  // [SD-PERF] G3 The two submission segments, the same pair the row table
+  // judges (`hyperbot-submit`, `hyperbot-dispatch`). On a Hyperbot gateway
+  // run they tile the `idle:build->first-byte` gap end to end — measured on
+  // 2026-12-19: 13ms + 2710ms = 2723ms = the whole gap — so a gap labelled
+  // idle is really the host execution round trip plus the wait for the first
+  // model request to reach the gateway. Listed here so the ledger shows that
+  // attribution (PR #2603 review F3: the rows existed, the ledger did not
+  // name them). NESTED, not a split of the gap: a session without Hyperbot
+  // evidence has neither pair, and the gap must stay one connected part on
+  // every route so the parts still sum to the window. `hyperbot-dispatch`
+  // ends at `model-dispatch-enter`, which a FIXED-route window never writes,
+  // so it is dropped there (see firstChatAccounting).
+  { key: "hyperbot-submit", inside: "idle:build->first-byte", from: "hyperbot-submit-enter", to: "hyperbot-submit-done" },
+  { key: "hyperbot-dispatch", inside: "idle:build->first-byte", from: "hyperbot-submit-done", to: "model-dispatch-enter" },
 ];
 
 const FIRST_CHAT_PARTITION = [...FIRST_CHAT_BEFORE_BUILD, ...FIRST_CHAT_BUILD, ...FIRST_CHAT_AFTER_BUILD];
@@ -1137,6 +1251,22 @@ const FIRST_CHAT_WITHOUT_AGENT_BUILD = [
   { key: "idle:schedule->first-byte", kind: "gap", from: "run-schedule-done", to: "first-byte-enter" },
   ...FIRST_CHAT_AFTER_BUILD,
 ];
+
+// [SD-PERF-⑤] A FIXED-route window (hyperbot-agent.ts emits
+// `hyperbot-fixed-route` when the run bypasses the SD model gateway) never
+// writes the gateway's model segments: no `first-byte` pair, and so no
+// `first-byte-done` to open the tail. On the full partition those three parts
+// are "missing", the ledger reads `complete: false`, and accountingVerdict
+// files a healthy completed run as `incomplete` — the gate exits 1 on a run
+// whose every real segment measured clean. The route does not skip time, it
+// spends it elsewhere: after the build, the whole run runs to the terminal
+// mark. That tail is one part here, so the chain stays connected and the
+// parts still sum to the window (the reconciliation the ledger exists for).
+// Selected by the window's own events (see firstChatAccounting), never by a
+// caller flag, and only for a window that carries the route mark: a gateway
+// run missing its first-byte pair is a hang and must stay one.
+const FIRST_CHAT_FIXED_ROUTE_TAIL = { key: "tail:build->run-end", kind: "segment", from: "agent-build-done", to: "first-chat-run-end-mark" };
+const FIRST_CHAT_FIXED_ROUTE = [...FIRST_CHAT_BEFORE_BUILD, ...FIRST_CHAT_BUILD.slice(0, 2), FIRST_CHAT_FIXED_ROUTE_TAIL];
 
 export const FIRST_CHAT_PARTITION_KEYS = FIRST_CHAT_PARTITION.map((p) => p.key);
 
@@ -1242,18 +1372,65 @@ export function firstChatAccounting(session, allEvents = session) {
   const withoutAgentBuild = jwSkipped
     && !hasApiEvent("agent-build-enter")
     && !hasApiEvent("agent-build-done");
-  const partition = withoutAgentBuild ? FIRST_CHAT_WITHOUT_AGENT_BUILD : FIRST_CHAT_PARTITION;
+  // A closed window that took the fixed route has no gateway model segments by
+  // design, so it reconciles against the fixed-route partition (see
+  // FIRST_CHAT_FIXED_ROUTE). Three conditions, all read off the window: it
+  // closed (an unclosed one is a hang whatever route it took), it carries the
+  // route mark, and NO gateway first-byte event appears — not the enter, not
+  // the done. The exemption is one exact shape; a window that wrote either
+  // half of the gateway pair has a defect on the very segment the short ledger
+  // leaves out (the api gate judges it, never exempts it), and handing it the
+  // short ledger reported complete:true / residual 0 on that defect. Any
+  // first-byte event, not a list of two names, so a new gateway phase is
+  // refused for the same reason.
+  const inFirstWindow = firstWin && firstWin.endIdx >= 0 ? session.slice(firstWin.startIdx, firstWin.endIdx + 1) : [];
+  const isGatewayFirstByte = (e) => e.domain === "api" && e.event.startsWith("first-byte-");
+  const fixedRoute = inFirstWindow.length > 0
+    && inFirstWindow.some((e) => e.domain === "api" && e.event === "hyperbot-fixed-route-mark")
+    && !inFirstWindow.some(isGatewayFirstByte);
+  const partition = fixedRoute
+    ? FIRST_CHAT_FIXED_ROUTE
+    : (withoutAgentBuild ? FIRST_CHAT_WITHOUT_AGENT_BUILD : FIRST_CHAT_PARTITION);
   const parts = partition.map((p) => {
     const span = apiSpanMs(scope, p.from, p.to);
     return { key: p.key, kind: p.kind, ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
   });
+  const partKeys = new Set(partition.map((p) => p.key));
+  // Where a nested span sits on THIS partition. Its declared parent is the
+  // part that contains it on the full partition; a partition that replaced
+  // the parent (the fixed route folds the gateway gap into one build-to-end
+  // tail) still has the span inside the part starting at the same anchor, so
+  // it nests there instead of vanishing.
+  const insideOf = (p) => {
+    if (partKeys.has(p.inside)) return p.inside;
+    const declared = FIRST_CHAT_PARTITION.find((q) => q.key === p.inside);
+    const host = declared && partition.find((q) => q.from === declared.from);
+    return host ? host.key : null;
+  };
   const nested = FIRST_CHAT_NESTED.filter((p) => {
     if (withoutAgentBuild && p.inside === "agent-build") return false;
     if (jwSkipped && p.inside === "agent-build" && !hasApiEvent(p.from) && !hasApiEvent(p.to)) return false;
+    // The gateway's nested detail has no parent on a fixed-route window.
+    if (fixedRoute && (p.inside === "first-byte" || p.inside.startsWith("tail:first-byte"))) return false;
+    // A nested span is only shown under a part of this partition. Without
+    // one there is no place to nest it, and the span itself may be
+    // unmeasurable there: `hyperbot-dispatch` ends at `model-dispatch-enter`,
+    // which a fixed-route window never writes by design (the row table skips
+    // it there — G3/G4), so it is not a missing measurement.
+    const inside = insideOf(p);
+    if (inside === null) return false;
+    if (p.key === "hyperbot-dispatch" && fixedRoute) return false;
+    // The Hyperbot submission pair is Hyperbot evidence, not a requirement: a
+    // session that never ran the bundled runtime writes none of it and must
+    // not read as a missing nested measurement. Keyed on the submit ENTER —
+    // the opening of the pair — not on either endpoint: `hyperbot-dispatch`
+    // ends at `model-dispatch-enter`, which a JiuwenSwarm window writes too,
+    // and keying on "either endpoint" listed an orphan dispatch there.
+    if (p.key.startsWith("hyperbot-") && !hasApiEvent("hyperbot-submit-enter")) return false;
     return true;
   }).map((p) => {
     const span = apiSpanMs(scope, p.from, p.to);
-    return { key: p.key, inside: p.inside, ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
+    return { key: p.key, inside: insideOf(p), ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
   });
   const missing = [];
   if (window.ms === null) missing.push(`window: ${window.missing}`);
@@ -1291,8 +1468,7 @@ export function firstChatAccounting(session, allEvents = session) {
     // log can carry several chats), and a later window's recording-done must
     // not vouch for this one.
     const inWindow = session.slice(fromIdx, toIdx + 1);
-    answered = inWindow.some((e) => e.domain === "api" && e.event === "recording-done-enter")
-      && inWindow.some((e) => e.domain === "api" && e.event === "recording-done-done");
+    answered = windowAnswered(inWindow);
     // [SD-PERF-⑤] WHICH chat this is, counted over the caller's FULL event
     // list rather than this window. The owner's own vocabulary is
     // 「首对话」 vs 「后续对话」 and the two are different measurements: on a
@@ -1352,7 +1528,17 @@ export function firstChatAccounting(session, allEvents = session) {
     // for failing to produce a Jiuwen artefact. ⑤'s row still says "not
     // measured" for such a window (judgeRows); only the accounting failure
     // is waived.
-    modelRecordMissing: !jwSkipped && window.ms !== null && modelCalls === 0,
+    //
+    // The same holds for a window that took the FIXED route (`fixedRoute`
+    // above): it bypasses the gateway by design, so it never writes a model
+    // record either. Judged on the window's own route mark, so a fixed-route
+    // window is green even when the session carries no `jw-skipped` marker.
+    modelRecordMissing: !jwSkipped && !fixedRoute && window.ms !== null && modelCalls === 0,
+    // Whether THIS window reconciled against the fixed-route partition: it
+    // closed, it carries the route mark, and it wrote no gateway first-byte.
+    // Rides the ledger so accountingVerdict can tell a route that has no
+    // model record by design from a gateway run whose record was lost.
+    fixedRoute,
     // Whether THIS window produced an answer at all, read the same way the api
     // gate's windowOutcome() reads it: `recording-done` only rides record(),
     // which only runs on the success path, so a user-cancelled or 502'd run
