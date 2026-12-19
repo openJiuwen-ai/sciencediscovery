@@ -134,6 +134,9 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
    *  posted, which is where the marked channel is visible on the wire. */
   const bodies: string[] = [];
   let streamCount = 0;
+  /** Whether the session's detail reports a held queue (#2622): set by the
+   *  case before the action it is testing, like the server's `queuePaused`. */
+  let queuePaused = false;
   /** The runs the server holds: the case's declarations, plus whatever a
    *  stream confirmed queued — the honest read after a queued submit. */
   let runs = [...(options.runs ?? [])];
@@ -159,13 +162,28 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
       if (/^\/api\/sessions\/[^/]+$/.test(path)) {
         const id = path.split("/").at(-1)!;
         catalog.remember(id);
-        return Promise.resolve(detail([], id));
+        return Promise.resolve({ ...(detail([], id) as object), ...(queuePaused ? { queuePaused: true } : {}) });
+      }
+      if (path.endsWith("/runs/current/cancel") && init?.method === "POST") {
+        // An idle Stop found nothing running: it cancels nothing and the
+        // queue stays exactly where it is.
+        return Promise.resolve({ cancelled: false });
       }
       if (path.endsWith("/cancel") && init?.method === "POST") {
         // The cancel answer says the run left the queue as asked.
         const run = runs.find((entry) => path.includes(`/runs/${(entry as { id: string }).id}/`));
         runs = runs.filter((entry) => (entry as { id: string }).id !== (run as { id: string } | undefined)?.id);
         return Promise.resolve({ ...(run as object), status: "cancelled" });
+      }
+      if (path.endsWith("/send-now") && init?.method === "POST") {
+        // A waiting row sent directly while the queue is held (#2622): the
+        // run is marked `directSend` and stays in its queued listing until the
+        // scheduler starts it; the rest of the queue is untouched.
+        const run = runs.find((entry) => path.includes(`/runs/${(entry as { id: string }).id}/send-now`)) as
+          { id: string; [key: string]: unknown } | undefined;
+        if (!run) return Promise.reject(new Error(`send-now for an unknown run: ${path}`));
+        run.directSend = true;
+        return Promise.resolve({ ...run, status: "queued" });
       }
       if (path.endsWith("/deliver") && (init?.method === "POST" || init?.method === "DELETE")) {
         // The press ↑ marks the run (POST) and the withdraw clears the mark
@@ -212,6 +230,9 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
     recordQueued,
     set runs(next: unknown[]) {
       runs = next;
+    },
+    set queuePaused(next: boolean) {
+      queuePaused = next;
     },
     get streamCount() {
       return streamCount;
@@ -1207,7 +1228,10 @@ test("sendQueuedRunNow draws the bubble and empties the row in the same frame", 
     "the bubble stands for the message, and nothing under it says it is only waiting",
   );
   assert.deepEqual(harness.workspace.state.queuedRuns, [], "and the row is gone from the queue");
-  assert.ok(backend.seen.some((entry) => entry === "POST /api/sessions/s/runs/q1/deliver"), "the press went out");
+  assert.ok(backend.seen.some((entry) => entry === "POST /api/sessions/s/runs/q1/send-now"),
+    "an idle press asks the server to send the row directly");
+  assert.equal(backend.seen.some((entry) => entry.endsWith("/runs/q1/deliver")), false,
+    "the deliver path belongs to a streaming turn, and nothing is streaming here");
   close();
 });
 
@@ -1217,9 +1241,13 @@ test("a delivery the server already acted on hands the message over without a bu
   // that stood in for it goes rather than lingering beside it as a duplicate.
   const queued = queuedRun("q1", "already moving", 1);
   const backend = queueBackend({ runs: [queued] });
-  steerRequest(backend, (path) => path.endsWith("/runs/q1/deliver")
-    ? Promise.resolve({ ...(queued as object), status: "running" })
-    : undefined);
+  steerRequest(backend, (path) => {
+    if (!path.endsWith("/runs/q1/send-now")) return undefined;
+    // The scheduler already took the row: the server lists it as running.
+    const taken = { ...(queued as object), directSend: true, status: "running" };
+    backend.runs = [taken];
+    return Promise.resolve(taken);
+  });
   const harness = mount(backend.client);
   const close = await harness.open();
 
@@ -1238,7 +1266,7 @@ test("a refused delivery takes the bubble back and restores the row", async () =
   // guessed — so the panel matches the server after a press that never landed.
   const queued = queuedRun("q1", "never left", 1);
   const backend = queueBackend({ runs: [queued] });
-  steerRequest(backend, (path) => path.endsWith("/runs/q1/deliver")
+  steerRequest(backend, (path) => path.endsWith("/runs/q1/send-now")
     ? Promise.reject(new Error("RUN_NOT_QUEUED"))
     : undefined);
   const harness = mount(backend.client);
@@ -1268,7 +1296,7 @@ test("a second press of the same row does nothing while the first is waiting", a
     await harness.workspace.actions.sendQueuedRunNow("q1");
   });
 
-  const presses = backend.seen.filter((entry) => entry === "POST /api/sessions/s/runs/q1/deliver");
+  const presses = backend.seen.filter((entry) => entry === "POST /api/sessions/s/runs/q1/send-now");
   assert.equal(presses.length, 1, "one press, one write");
   assert.deepEqual(harness.workspace.state.queuedRuns, [], "the row is gone once");
   close();
@@ -1498,6 +1526,267 @@ test("the settle that ends a turn refreshes the records that place its sentence"
 
   closeWires();
   await act(async () => {
+    await tick();
+  });
+  close();
+});
+
+// ── #2622: a Stop leaves the queue held ─────────────────────────────────────
+//
+// After a Stop with waiting rows behind the active run, the server keeps the
+// waiting rows queued and does not start them. The desktop must not hand the
+// view to a run that will never start, must leave every row in the card, and
+// must send a row directly — on its own — only when the reader asks for it.
+
+test("a Stop leaves the waiting rows in the card and does not hand the view to one", async () => {
+  // The live turn ends while another message waits behind it and the session
+  // detail says the queue is held. The settle's hand-off must not follow a
+  // run that never starts: no follow wire is opened, the row stays in the
+  // card, and nothing starts on its own.
+  let liveWire: { push: (lateEvent: unknown) => void; close: () => void } | undefined;
+  const waiting = queuedRun("q1", "stays held", 2);
+  const backend = queueBackend({
+    runs: [waiting],
+    streams: [
+      runWire((wire) => { liveWire = wire; }, "live", "first", 1),
+    ],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open({ wait: false });
+  await sendAndSettle(harness.workspace.actions, "first");
+  assert.equal(harness.workspace.state.running, true, "the live turn is running");
+
+  // The Stop: the wire ends cancelled, the run list now holds the waiting row
+  // as it is and the session detail says the queue is held.
+  backend.queuePaused = true;
+  backend.runs = [{ ...(queuedRun("live", "first", 1) as object), status: "cancelled" }, waiting];
+  await act(async () => {
+    endWire(liveWire, "live", "first", 1);
+    for (let round = 0; round < 12; round += 1) await tick();
+  });
+
+  assert.equal(backend.streamCount, 1, "no follow wire was opened for the held row");
+  assert.equal(harness.workspace.state.running, false, "nothing is running on its own");
+  assert.equal(harness.workspace.state.run.runId, undefined, "the view did not adopt the held row");
+  assert.deepEqual(
+    harness.workspace.state.queuedRuns.map((run) => run.id),
+    ["q1"],
+    "the waiting row stays in the card exactly as it was",
+  );
+  closeWires();
+  await act(async () => {
+    await tick();
+  });
+  close();
+});
+
+test("sending a message while the queue is held runs that message alone and leaves the old rows in the card", async () => {
+  // With the queue held and nothing running, an ordinary send must take the
+  // ordinary live path — its own wire, `running` true, its own echo — while
+  // the waiting rows stay in the card. The old ones are not followed and not
+  // removed.
+  let newWire: { push: (lateEvent: unknown) => void; close: () => void } | undefined;
+  const waiting = queuedRun("q1", "old waiting", 2);
+  const backend = queueBackend({
+    runs: [waiting],
+    streams: [
+      runWire((wire) => { newWire = wire; }, "fresh", "new message", 3),
+    ],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  backend.queuePaused = true;
+  await openOther(harness.workspace.actions);
+  await act(async () => {
+    await harness.workspace.actions.openSession("s");
+    await tick();
+  });
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1"], "the old row opens in the card");
+
+  // A new message while the queue is held: an ordinary live send, not a
+  // queued submit — the old row is not behind this turn's run.
+  await sendAndSettle(harness.workspace.actions, "new message");
+
+  assert.equal(harness.workspace.state.running, true, "the new message is running on its own");
+  assert.equal(harness.workspace.state.run.runId, "fresh", "its own run is the live run");
+  assert.deepEqual(harness.workspace.state.pendingMessage, { content: "new message" }, "the send's own echo is on screen");
+  assert.deepEqual(
+    harness.workspace.state.queuedRuns.map((run) => run.id),
+    ["q1"],
+    "the old waiting row is still in the card while the new message runs",
+  );
+  assert.equal(backend.streamCount, 1, "only the new message's wire was opened; the held row was not followed");
+
+  // The new turn ends: the settle must still not hand the view to the held
+  // row, and it stays in the card.
+  backend.queuePaused = true;
+  backend.runs = [{ ...(queuedRun("fresh", "new message", 3) as object), status: "completed" }, waiting];
+  await act(async () => {
+    endWire(newWire, "fresh", "new message", 3);
+    for (let round = 0; round < 12; round += 1) await tick();
+  });
+  assert.equal(harness.workspace.state.running, false, "the new turn ended");
+  assert.equal(backend.streamCount, 1, "the held row was not followed after the new turn ended");
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1"], "and still sits in the card");
+  closeWires();
+  await act(async () => {
+    await tick();
+  });
+  close();
+});
+
+test("a waiting row sent with 立即发送 while the queue is held goes out as send-now and is followed", async () => {
+  // Nothing is running and the queue is held: the press must not be the older
+  // deliver request (which only marks the row for a running answer that is not
+  // there). It asks the server to send the row on its own, the row leaves the
+  // card at once with its bubble, the view follows the run it started, and the
+  // other waiting row stays in the card.
+  let followWire: { push: (lateEvent: unknown) => void; close: () => void } | undefined;
+  const backend = queueBackend({
+    runs: [queuedRun("q1", "send this one", 1), queuedRun("q2", "still held", 2)],
+    streams: [
+      runWire((wire) => { followWire = wire; }, "q1", "send this one", 1),
+    ],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open({ wait: false });
+  backend.queuePaused = true;
+  await openOther(harness.workspace.actions);
+  await act(async () => {
+    await harness.workspace.actions.openSession("s");
+    await tick();
+  });
+  assert.equal(harness.workspace.state.detail?.queuePaused, true, "the session is held");
+
+  await act(async () => {
+    void harness.workspace.actions.sendQueuedRunNow("q1");
+    for (let round = 0; round < 12; round += 1) await tick();
+  });
+
+  assert.ok(backend.seen.includes("POST /api/sessions/s/runs/q1/send-now"), "the press asked the server to send the row directly");
+  assert.equal(backend.seen.some((entry) => entry.endsWith("/runs/q1/deliver")), false, "the older deliver path was not used");
+  assert.equal(backend.streamCount, 1, "the view followed the directly sent row");
+  assert.equal(harness.workspace.state.run.runId, "q1", "the live run is the sent row");
+  assert.equal(harness.workspace.state.running, true, "and it is running");
+  assert.deepEqual(
+    harness.workspace.state.queuedRuns.map((run) => run.id),
+    ["q2"],
+    "the sent row left the card and the other waiting row stayed",
+  );
+
+  // The directly sent row ends: the other row is still held and stays put.
+  backend.runs = [{ ...(queuedRun("q1", "send this one", 1) as object), status: "completed" }, queuedRun("q2", "still held", 2)];
+  await act(async () => {
+    endWire(followWire, "q1", "send this one", 1);
+    for (let round = 0; round < 12; round += 1) await tick();
+  });
+  assert.equal(backend.streamCount, 1, "the remaining held row was not followed");
+  assert.equal(harness.workspace.state.running, false, "the sent row ended");
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q2"], "the other row is still in the card");
+  closeWires();
+  await act(async () => {
+    await tick();
+  });
+  close();
+});
+
+test("after a Stop whose detail read failed, Send now still goes out as send-now and is followed", async () => {
+  // F1: after a Stop the terminal frame clears `runningRef` before the settle
+  // refreshes the cached SessionDetail — and not at all if that read fails —
+  // while the server reports `queuePaused: true`. The idle press must choose
+  // the endpoint from the streaming state, never from the stale cache: it asks
+  // the server to send the row directly and follows the run it starts.
+  let liveWire: { push: (lateEvent: unknown) => void; close: () => void } | undefined;
+  let failNextDetail = false;
+  const waiting = queuedRun("q1", "held row", 2);
+  const backend = queueBackend({
+    runs: [waiting],
+    streams: [
+      runWire((wire) => { liveWire = wire; }, "live", "first", 1),
+      runWire(() => {}, "q1", "held row", 2),
+    ],
+  });
+  steerRequest(backend, (path) => {
+    if (failNextDetail && /^\/api\/sessions\/[^/]+$/.test(path)) {
+      failNextDetail = false;
+      return Promise.reject(new Error("temporary detail read failure"));
+    }
+    return undefined;
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  await sendAndSettle(harness.workspace.actions, "first");
+  assert.equal(harness.workspace.state.running, true, "the live turn is running");
+
+  // The Stop: the wire ends terminal, the waiting row stays queued and the
+  // server now reports the queue as held. The settle's detail read fails, so
+  // the cached SessionDetail never learns about `queuePaused`.
+  failNextDetail = true;
+  backend.queuePaused = true;
+  backend.runs = [{ ...(queuedRun("live", "first", 1) as object), status: "cancelled" }, waiting];
+  await act(async () => {
+    endWire(liveWire, "live", "first", 1);
+    for (let round = 0; round < 12; round += 1) await tick();
+  });
+  assert.equal(harness.workspace.state.running, false, "the stopped turn cleared the streaming state");
+  assert.notEqual(harness.workspace.state.detail?.queuePaused, true, "the cached detail is stale");
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1"], "the waiting row stays in the card");
+
+  // The idle press: send-now, not deliver, and the started run is followed.
+  await act(async () => {
+    void harness.workspace.actions.sendQueuedRunNow("q1");
+    for (let round = 0; round < 12; round += 1) await tick();
+  });
+  assert.ok(backend.seen.includes("POST /api/sessions/s/runs/q1/send-now"),
+    "the press asked the server to send the row directly");
+  assert.equal(backend.seen.some((entry) => entry.endsWith("/runs/q1/deliver")), false,
+    "the stale cached detail did not send it down the deliver path");
+  assert.equal(backend.streamCount, 2, "the sent row was followed");
+  assert.equal(harness.workspace.state.run.runId, "q1", "the live run is the sent row");
+  assert.equal(harness.workspace.state.running, true, "and it is running");
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "the sent row left the card");
+  closeWires();
+  await act(async () => {
+    await tick();
+  });
+  close();
+});
+
+test("a message sent while a directly sent run streams stays in the card until it starts", async () => {
+  // F2: with the queue held, a new message is marked `directSend` by the
+  // server. Sent while another direct-send run is streaming, it queues behind
+  // that run and must remain visible in the card until the scheduler starts
+  // it — the reader cannot tell a hidden waiting message from a lost one.
+  let liveWire: { push: (lateEvent: unknown) => void; close: () => void } | undefined;
+  const waiting = queuedRun("q1", "old waiting", 2);
+  const second = { ...(queuedRun("q2", "second while held", 3) as object), directSend: true };
+  const backend = queueBackend({
+    runs: [waiting],
+    streams: [
+      runWire((wire) => { liveWire = wire; }, "fresh", "new message", 1),
+      () => sse([{ run: second, type: "run.queued" }]),
+    ],
+  });
+  backend.queuePaused = true;
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  await sendAndSettle(harness.workspace.actions, "new message");
+  assert.equal(harness.workspace.state.running, true, "the direct-send run is streaming");
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1"], "the old row is held");
+
+  backend.runs = [waiting, second];
+  await sendAndSettle(harness.workspace.actions, "second while held");
+  assert.deepEqual(
+    harness.workspace.state.queuedRuns.map((run) => run.id),
+    ["q1", "q2"],
+    "the queued direct-send row is visible in the card beside the held row",
+  );
+  assert.equal(harness.workspace.state.run.runId, "fresh", "the streaming run is untouched");
+
+  backend.runs = [{ ...(queuedRun("fresh", "new message", 1) as object), status: "completed" }, waiting];
+  closeWires();
+  await act(async () => {
+    await tick();
     await tick();
   });
   close();

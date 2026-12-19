@@ -336,6 +336,14 @@ export interface ChatMessage {
 
 export interface SessionDetail extends Session {
   messages: ChatMessage[];
+  /** True while the Session has stopped its queue: the Stop gate is closed
+   *  and at least one untouched waiting row remains held in the queue.
+   *
+   *  Internal state only (#2622). No surface renders it as a badge, hint or
+   *  button — the queue rows stay exactly as they were — and the Web client
+   *  ignores it. The desktop reads it to avoid following a held row after a
+   *  stop and to make the row's 立即发送 a direct send while the queue is held. */
+  queuePaused?: boolean;
 }
 
 export interface WorkspaceFile {
@@ -670,6 +678,15 @@ export interface SessionRun {
    *  Persisted rather than kept in memory so a restart between the press and
    *  the boundary does not silently drop the request. */
   sendNowRequestedAt?: string;
+  /** Set when the Session's queue is held (Stop closed the wake gate and
+   *  waiting rows remain) and this run was sent while it was: a new message
+   *  typed during the hold, or a waiting row whose 立即发送 was pressed.
+   *
+   *  The run is sent directly — it starts on its own and does not wait for the
+   *  held queue, and it does not reopen the gate: the old waiting rows stay
+   *  held after it ends. Absent on every ordinary run. Persisted in the run
+   *  record (no migration: absent means false). */
+  directSend?: boolean;
   status: SessionRunStatus;
   userMessageId?: string;
   webForceRefresh?: boolean;

@@ -249,6 +249,24 @@ export function deliverQueuedRun(client: ApiClient, sessionId: string, runId: st
 }
 
 /**
+ * Send one waiting row on its own while the queue is held (#2622).
+ *
+ * Unlike `deliverQueuedRun`, which only records a press for the running answer
+ * to pick up at its next turn boundary, this asks the server to start the row
+ * directly: the run is marked `directSend` and the scheduler starts it at once.
+ * The gate stays closed, so every other waiting row stays held where it is.
+ * Used by the queue card's 立即发送 whenever no turn is streaming — the idle
+ * held queue after a Stop, and any other idle queue where the route is
+ * idempotent for a row that is not waiting.
+ */
+export function sendQueuedRunNow(client: ApiClient, sessionId: string, runId: string): Promise<SessionRun> {
+  return client.request<SessionRun>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/send-now`,
+    { method: "POST" },
+  );
+}
+
+/**
  * True for a run that belongs in the queue card: it is still waiting for its
  * turn, has NOT been pressed ↑, and has not been handed over yet.
  *
@@ -272,7 +290,13 @@ export function deliverQueuedRun(client: ApiClient, sessionId: string, runId: st
  * says. Together the two fields describe the whole of "still in the card".
  */
 export function isAwaitingQueueSlot(run: SessionRun): boolean {
-  return run.status === "queued" && run.sendNowRequestedAt === undefined && run.userMessageId === undefined;
+  // `directSend` is not a delivery mark (#2622): the server's own predicate
+  // keeps a directly sent row in the queue until the scheduler actually starts
+  // it, and a row sent while the queue is held can wait behind the active run.
+  // It therefore stays in the card, like any other row waiting for its slot,
+  // until it starts or leaves `queued`.
+  return run.status === "queued"
+    && run.sendNowRequestedAt === undefined && run.userMessageId === undefined;
 }
 
 /**

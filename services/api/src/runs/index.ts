@@ -185,7 +185,7 @@ import { ideaTreeLeadInstructions, ideaTreeRoleInstructions } from "../idea-tree
 import { createIdeaTreeArtifactResolver } from "../idea-tree/artifact-resolver.js";
 import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 
-import { isAwaitingQueueSlot, isDeliveredRun, isSchedulableRun, SessionStore, SessionStoreHttpError } from "../store.js";
+import { isAwaitingQueueSlot, isDeliveredRun, isRunnableQueuedRun, isSchedulableRun, SessionStore, SessionStoreHttpError } from "../store.js";
 import { RunnerClient } from "@sciencediscovery/executor";
 import { classifyRunFailure, runFailureMessage } from "../run-failure.js";
 import { runnerNpuBrokerEnabled } from "./runner-health.js";
@@ -3983,12 +3983,10 @@ export async function sessionHasActiveRunExceptConfigurationWait(
 
 async function findCurrentCancelableRun(store: SessionStore, sessionId: string): Promise<SessionRun | undefined> {
   const runs = await store.listSessionRuns(sessionId);
-  // A delivered run is not what Stop is for: its message is already in the
-  // conversation, and stopping it would take back an answer the reader can
-  // see being written. What is still cancellable is the running turn, or a row
-  // that has not been handed over yet.
-  return runs.find((run) => run.status === "running" || run.status === "blocked")
-    ?? runs.find(isAwaitingQueueSlot);
+  // Stop cancels the running turn, or a blocked one. Queued rows are not a
+  // Stop target any more (#2622): after a Stop the queue is held as it is, so
+  // an idle Stop only closes the gate and leaves every waiting row in place.
+  return runs.find((run) => run.status === "running" || run.status === "blocked");
 }
 
 export async function cancelQueuedRunBeforeExecution(
@@ -4745,9 +4743,17 @@ async function createQueuedRunInner(
     settingsSnapshot.enabledSkillIds = [...new Set([...settingsSnapshot.enabledSkillIds, "skill-creator"])];
   }
   const queuedOrigin = clientTurnOrigin(body);
+  // While the queue is held (Stop closed the wake gate and waiting rows
+  // remain, #2622) a new message is sent directly: it runs on its own, the old
+  // waiting rows stay held, and the gate is left closed. With no waiting row
+  // left the Stop has nothing to hold — the message resumes the gate and runs
+  // as it always has.
+  const existingRuns = await store.listSessionRuns(sessionId);
+  const queueHeld = !store.notifications.canWake(sessionId) && existingRuns.some(isAwaitingQueueSlot);
   let run = await store.createSessionRun({
     annotationIds: body.annotationIds,
     ...(queuedOrigin ? { clientOrigin: queuedOrigin } : {}),
+    ...(queueHeld ? { directSend: true } : {}),
     prompt,
     references,
     sessionId,
@@ -4762,7 +4768,7 @@ async function createQueuedRunInner(
     CONFIGURATION_PENDING_STATES.has(request.state) && Boolean(request.runId) && !request.runId.startsWith("user-request:"));
   const resumingConfiguration = (await store.listSessionRuns(sessionId)).some((candidate) =>
     !isTerminalRunStatus(candidate.status) && (candidate.configurationWait || candidate.configurationResume));
-  if (!pendingConfiguration && !resumingConfiguration) store.notifications.resume(sessionId, wakeGeneration);
+  if (!pendingConfiguration && !resumingConfiguration && !queueHeld) store.notifications.resume(sessionId, wakeGeneration);
   const unread = store.notifications.prepareDelivery({ sessionId, agentId: "main" });
   if (unread) run = await store.updateSessionRun(sessionId, run.id, { notificationDelivery: unread });
   const renamedSession = await applyInitialSessionTitle(store, run);
@@ -5003,7 +5009,15 @@ export function scheduleSessionRuns(
         if (isEvidenceSessionReadOnly(store.getSession(sessionId))) return;
         const runs = await store.listSessionRuns(sessionId);
         if (runs.some((run) => run.status === "blocked" && run.configurationWait)) return;
-        const next = runs.find(isSchedulableRun);
+        // Skip the gate read unless a queued row could actually run: canWake
+        // touches SQLite, and a fire-and-forget schedule may reach here after
+        // the store has closed (#2622).
+        if (!runs.some(isSchedulableRun)) return;
+        // A held queue (#2622): after a Stop the gate stays closed and waiting
+        // rows are not started. A directly sent run (directSend) or an already
+        // sent message still runs; system rows keep their own checks below.
+        const canWake = store.notifications.canWake(sessionId);
+        const next = runs.find((run) => isRunnableQueuedRun(run, canWake));
         if (!next) return;
         currentRun = next;
         // [SD-PERF] api run-schedule enter (see the comment block above):
@@ -5295,8 +5309,10 @@ export function scheduleSessionRuns(
           const remaining = await store.listSessionRuns(sessionId);
           if (scheduledSessions.has(sessionId)) return;
           scheduledSessions.set(sessionId, owner);
-          if (!remaining.some(isSchedulableRun)
-            || remaining.some((run) => run.status === "blocked" && run.configurationWait)) return;
+          if (remaining.some((run) => run.status === "blocked" && run.configurationWait)) return;
+          if (!remaining.some(isSchedulableRun)) return;
+          const remainingCanWake = store.notifications.canWake(sessionId);
+          if (!remaining.some((run) => isRunnableQueuedRun(run, remainingCanWake))) return;
         } catch (reason) {
           // A new owner may have started during the final re-read. Its recovery
           // is independent; this old task must not reschedule or clear its lock.

@@ -61,7 +61,7 @@ import type { EvolveRuntimeFactory } from "../runs/index.js";
 import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, scheduleSessionRuns } from "../runs/index.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
-import { isSchedulableRun, SessionStore } from "../store.js";
+import { isRunnableQueuedRun, SessionStore } from "../store.js";
 import { NativeWebProviderClient, WebBroker } from "@sciencediscovery/data-source";
 import { nativeConfigurationChoiceRecord } from "../configuration/native-choices.js";
 import type { ServerConfig } from "./config.js";
@@ -902,8 +902,12 @@ export async function initializePlatformServices(
     for (const session of store.listSessions(project.id, "all")) {
       // Only work the scheduler would actually start wakes it. A delivered run
       // whose message a running answer already read is not that: starting it
-      // after a restart would ask the model the same sentence again.
-      if (!(await store.listSessionRuns(session.id)).some(isSchedulableRun)) continue;
+      // after a restart would ask the model the same sentence again. A held
+      // queue (#2622) stays held across a restart: its waiting rows are skipped
+      // while the Stop gate is closed, and only a directly sent run (or a
+      // system row) wakes the scheduler.
+      const canWake = store.notifications.canWake(session.id);
+      if (!(await store.listSessionRuns(session.id)).some((run) => isRunnableQueuedRun(run, canWake))) continue;
       scheduleSessionRuns(
         store,
         runnerClient,

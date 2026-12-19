@@ -16,7 +16,7 @@ Current mocked, system, native, real, API and unit evidence below is source-insp
 
 ## New Desktop cases
 
-- Stop cancels the current turn and the queued follow-up takes its place
+- Stop cancels the current turn and holds the waiting row until it is sent
 - two live conversations keep separate answers and returning replays the first live turn
 - a long draft stays scrollable inside the composer and leaves the transcript readable
 - conversation and composer stay aligned as the window narrows

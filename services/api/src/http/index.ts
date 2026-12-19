@@ -5249,6 +5249,26 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
 
+      // Send one waiting row directly while the queue is held (#2622). Internal
+      // route for the desktop row's 立即发送 during a stop: the run is marked
+      // `directSend` and started on its own, while the gate stays closed and
+      // the rest of the queue stays held. No reorder, no gate change; a run
+      // that is not a waiting row is returned as it stands (idempotent).
+      const sessionRunSendNowMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/send-now$/);
+      if (sessionRunSendNowMatch && request.method === "POST") {
+        const sessionId = decodePathParam(sessionRunSendNowMatch[1]!, "sessionId");
+        const runId = decodePathParam(sessionRunSendNowMatch[2]!, "runId");
+        if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
+        store.assertSessionWritable(sessionId);
+        const run = await store.markSessionRunDirectSend(sessionId, runId);
+        scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
+          artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
+          ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
+          config, memoryGraphClient, evolveRuntimeFactory);
+        sendJson(response, 200, run);
+        return;
+      }
+
       const sessionRunCancelMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/cancel$/);
       if (sessionRunCancelMatch && request.method === "POST") {
         const sessionId = sessionRunCancelMatch[1]!;
