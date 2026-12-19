@@ -20,6 +20,7 @@ import type { ApiServerDependencies } from "./http/index.js";
 import { ApiStatusError } from "./http/api-status-error.js";
 import { ResearchExportPreviews } from "./research-export-previews.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
+import { cleanupTempDir } from "./testing/temp-dir.js";
 import { SAMPLE_SESSION_MARKER } from "./sample-session/index.js";
 import { createServer } from "node:http";
 import { researchHistoryFixture, researchTrajectoryFixture } from "../../../test/support/research-package.fixture.js";
@@ -98,7 +99,7 @@ async function fixture(context: TestContext, graphAvailable = false, sampleSessi
     ...dependencies,
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  context.after(async () => { await closeApiServer(server); await new Promise<void>((done) => graph.close(() => done())); await rm(root, { force: true, recursive: true }); });
+  context.after(async () => { await closeApiServer(server); await new Promise<void>((done) => graph.close(() => done())); await cleanupTempDir(root, { label: "research-package-http dataDir" }); });
   let origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const restart = async () => {
     await closeApiServer(server);
