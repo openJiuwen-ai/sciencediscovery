@@ -725,39 +725,46 @@ async function publishRebuiltScope(scopeId: string, snapshot: ScopeSnapshot, ind
  */
 async function reconcileTermIndex(store: SessionStore, scopeId: string,
   entries: ReadonlyArray<{ caseId: string; evidenceSignature: string; text: string; sourceId: string }>,
-  revision: number | undefined): Promise<void> {
+  revision: number | undefined): Promise<"stale" | void> {
   const terms = termIndexFor(store.dataDir);
   if (!terms || revision === undefined) return;
   const generation = terms.generation(scopeId);
   // A save during the catalog read advanced the revision. Dropping ids the
   // snapshot never saw would delete the case that save just indexed.
-  if (!terms.current(scopeId, generation) || terms.revision(scopeId) !== revision) return;
+  if (!terms.current(scopeId, generation) || terms.revision(scopeId) !== revision) return "stale";
   const wanted = new Map(entries.map((entry) => [entry.caseId, entry.sourceId]));
   const known = await terms.known(scopeId);
-  if (!terms.current(scopeId, generation) || terms.revision(scopeId) !== revision) return;
+  if (!terms.current(scopeId, generation) || terms.revision(scopeId) !== revision) return "stale";
   const stale = known.flatMap((entry) => {
     const sourceId = wanted.get(entry.caseId);
     return sourceId && (!entry.sourceId || entry.sourceId === sourceId) ? [] : [entry.caseId];
   });
   if (stale.length) await terms.remove(scopeId, stale);
   if (!terms.current(scopeId, generation)) return;
+  // Our own cleanup advances the revision. A later change is a catalog update
+  // this snapshot did not see, and filling from it would restore a deleted case.
+  const expected = terms.revision(scopeId);
   // Deleting the old source is not enough. A resave that reached the catalog
   // and then died before indexing leaves the new publication with no term row.
   const present = new Map((await terms.known(scopeId)).map((entry) => [entry.caseId, entry.sourceId]));
   if (!terms.current(scopeId, generation)) return;
+  if (terms.revision(scopeId) !== expected) return "stale";
   const missing = entries.filter((entry) => {
     const sourceId = present.get(entry.caseId);
     return !present.has(entry.caseId) || (sourceId !== undefined && sourceId !== entry.sourceId);
   });
   if (!missing.length) return;
-  for (const entry of missing) {
-    terms.claim(scopeId, entry.caseId, entry.sourceId);
-    terms.unblock(scopeId, entry.caseId);
-  }
-  await terms.put(missing.map((entry) => ({ scopeId, caseId: entry.caseId,
-    evidenceSignature: entry.evidenceSignature, text: entry.text, sourceId: entry.sourceId })), generation);
+  // A deleted case stays blocked until a verified save reopens it. Reconcile
+  // must not clear that block from an older catalog snapshot.
+  const writable = missing.filter((entry) => !terms.isBlocked(scopeId, entry.caseId));
+  if (!writable.length) return terms.revision(scopeId) !== expected ? "stale" : undefined;
+  if (terms.revision(scopeId) !== expected) return "stale";
+  for (const entry of writable) terms.claim(scopeId, entry.caseId, entry.sourceId);
+  await terms.put(writable.map((entry) => ({ scopeId, caseId: entry.caseId,
+    evidenceSignature: entry.evidenceSignature, text: entry.text, sourceId: entry.sourceId })), generation, expected);
   if (!terms.current(scopeId, generation)) return;
-  for (const entry of missing) await terms.mark(scopeId, entry.caseId, "ready");
+  if (terms.revision(scopeId) !== expected) return "stale";
+  for (const entry of writable) await terms.mark(scopeId, entry.caseId, "ready");
 }
 
 export async function reconcileResearchCaseScope(store: SessionStore, cas: CasStore, sessionId: string,
@@ -771,7 +778,9 @@ export async function reconcileResearchCaseScope(store: SessionStore, cas: CasSt
     const termRevision = termIndexFor(store.dataDir)?.revision(scopeId);
     const { entries, unreadable } = await loadScopeCases(store, cas, sessionId);
     if (unreadable) return { scopeId, embedded: 0, removed: 0, incomplete: unreadable };
-    await reconcileTermIndex(store, scopeId, entries, termRevision);
+    if (await reconcileTermIndex(store, scopeId, entries, termRevision) === "stale") {
+      return { scopeId, embedded: 0, removed: 0, stale: true };
+    }
     return { scopeId, embedded: 0, removed: 0 };
   }
   let termError: unknown;
@@ -785,7 +794,7 @@ export async function reconcileResearchCaseScope(store: SessionStore, cas: CasSt
     // A term read fault must not skip the vector pass. The two files fail
     // independently, and a later retry can finish whichever side is still behind.
     try {
-      await reconcileTermIndex(store, scopeId, entries, termRevision);
+      if (await reconcileTermIndex(store, scopeId, entries, termRevision) === "stale") continue;
       termError = undefined;
     } catch (error) {
       termError = error;
@@ -895,8 +904,21 @@ export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore
   if (!scopeId || reconcileInflight.has(scopeId)) return;
   if (!semantic) {
     let failed = false;
+    let reschedule = false;
     const task = reconcileResearchCaseScope(store, cas, sessionId)
-      .then(() => { reconcileAttempts.delete(scopeId); })
+      .then((result) => {
+        if (result.stale) {
+          reschedule = true;
+          return;
+        }
+        // An incomplete CAS read must not clean anything, and it must not be
+        // treated as a finished pass. The next attempt can see a complete catalog.
+        if (result.incomplete) {
+          failed = true;
+          return;
+        }
+        reconcileAttempts.delete(scopeId);
+      })
       .catch((error: unknown) => {
         failed = true;
         apiLog.warn("research_case_reconcile_failed",
@@ -904,7 +926,8 @@ export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore
       })
       .finally(() => {
         reconcileInflight.delete(scopeId);
-        if (failed) scheduleReconcileRetry(store, cas, sessionId, scopeId);
+        if (reschedule) scheduleResearchCaseReconcile(store, cas, sessionId);
+        else if (failed) scheduleReconcileRetry(store, cas, sessionId, scopeId);
       });
     reconcileInflight.set(scopeId, task.then(() => undefined));
     return;
@@ -929,7 +952,10 @@ export function scheduleResearchCaseReconcile(store: SessionStore, cas: CasStore
         reschedule = true;
         return;
       }
-      if (result.incomplete) return;
+      if (result.incomplete) {
+        failed = true;
+        return;
+      }
       const pending = embeddingFailed.get(scopeId)?.size ?? 0;
       if (pending > 0) {
         noteReconcile(semantic, scopeId, true);

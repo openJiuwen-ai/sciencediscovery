@@ -145,7 +145,7 @@ export type CaseIndexRetryResult = {
  * adapter arrive later without touching recall.
  */
 export interface CaseIndexBackend {
-  put(entries: readonly CaseIndexCandidate[], generation?: number): Promise<void>;
+  put(entries: readonly CaseIndexCandidate[], generation?: number, revision?: number): Promise<void>;
   remove(scopeId: string, caseIds?: readonly string[], sources?: Readonly<Record<string, string>>): Promise<void>;
   search(query: CaseIndexQuery): Promise<CaseIndexHit[]>;
   state(scopeId: string, caseId: string): Promise<CaseIndexState | undefined>;
@@ -231,6 +231,10 @@ export class FileCaseIndex implements CaseIndexBackend {
     return this.#life.revision(scopeId);
   }
 
+  isBlocked(scopeId: string, caseId: string): boolean {
+    return this.#life.isBlocked(scopeId, caseId);
+  }
+
   touch(scopeId: string): number {
     return this.#life.touch(scopeId);
   }
@@ -243,7 +247,7 @@ export class FileCaseIndex implements CaseIndexBackend {
     this.#life.claim(scopeId, caseId, sourceId);
   }
 
-  async put(entries: readonly CaseIndexCandidate[], generation?: number): Promise<void> {
+  async put(entries: readonly CaseIndexCandidate[], generation?: number, revision?: number): Promise<void> {
     const now = new Date().toISOString();
     const writes: Array<Promise<void>> = [];
     for (const entry of entries) {
@@ -252,16 +256,22 @@ export class FileCaseIndex implements CaseIndexBackend {
       // A direct put (no generation) is itself a new write, so it may reopen.
       const stamp = generation ?? this.#life.reopen(entry.scopeId);
       if (!this.#life.current(entry.scopeId, stamp) || this.#life.isBlocked(entry.scopeId, entry.caseId)) continue;
+      // A pinned revision belongs to a reconcile restoring derived rows. That
+      // write is not a catalog change, so it must not advance the revision, and
+      // a deletion that already moved the revision must refuse the commit.
+      if (revision !== undefined && this.#life.revision(entry.scopeId) !== revision) continue;
       // Before any await: a scan queued behind this save must already see that
       // the case set changed, and must not replace the file with its old snapshot.
-      this.#life.touch(entry.scopeId);
+      if (revision === undefined) this.#life.touch(entry.scopeId);
       writes.push(this.#enqueue(entry.scopeId, async () => {
         // The deletion and this commit share the queue. A case removed while the
         // save was reading is blocked, and this write must not put that one id back.
         // Another case saved in the same scope is not blocked, so it still lands.
         if (!this.#life.current(entry.scopeId, stamp) || this.#life.isBlocked(entry.scopeId, entry.caseId)) return;
+        if (revision !== undefined && this.#life.revision(entry.scopeId) !== revision) return;
         const scope = await this.#ready(entry.scopeId);
         if (!this.#life.current(entry.scopeId, stamp) || this.#life.isBlocked(entry.scopeId, entry.caseId)) return;
+        if (revision !== undefined && this.#life.revision(entry.scopeId) !== revision) return;
         // A later publication of the same content hash owns the id. This write
         // belongs to the earlier one and must not replace it.
         if (entry.sourceId && !this.#life.owns(entry.scopeId, entry.caseId, entry.sourceId)) return;
