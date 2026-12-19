@@ -918,7 +918,14 @@
   color: var(--text-strong);
 }
 
-.evolve-create-cancel:hover { background: var(--surface-soft); }
+.evolve-create-cancel:hover:not(:disabled) { background: var(--surface-soft); }
+
+.evolve-create-cancel:disabled {
+  border-color: #dbdbdb;
+  background: #f0f0f0;
+  color: #c2c2c2;
+  cursor: not-allowed;
+}
 
 .evolve-create-submit {
   border: 1px solid var(--text-strong);
