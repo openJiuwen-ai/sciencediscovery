@@ -78,6 +78,11 @@ import { glossaryHtml, cardDerivationHtml } from "./lib/perf-metric-glossary.mjs
 // gates judge against, so a report row can never name an event pair the parser
 // does not actually pair. Derived / non-pair rows carry overrides below.
 import { pairEventsOf } from "./lib/parse-perf-timeline.mjs";
+// [SD-PERF-小指标] WHICH small metrics belong under which big one lives in
+// lib/perf-submetrics.mjs (one table, read by this report and checked against
+// the pair table by a test). Only rows whose two events both fall inside the
+// big metric's own window are a breakdown of it.
+import { submetricsOf, isSubmetricOf } from "./lib/perf-submetrics.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -310,6 +315,7 @@ const LATER_CHAT = ["later-chat-e2e", "later-chat-app"];
 // lib/perf-metric-glossary.mjs only; this comment deliberately does not quote
 // it, because the drift test greps this file for it.)
 const LAUNCH_SPAN_COMPONENT = { first: "wizard-ui-ready", warm: "ui-ready" };
+
 
 // What each component MEASURES, in the report's own words. A row that says
 // "agent-build 2.6s" is a number without a claim: the reader cannot tell
@@ -1334,9 +1340,10 @@ let laterRows = [];
     groups.push({
       id: "first-chat", title: "⑤ 首对话", unit: "ms",
       rows: apiRows, judged: true,
-      hint: acct
-        ? `${provenance}大数字（整窗） ${fmtMs(acct.windowMs)} = run-enqueue-enter → first-chat-run-end-mark · 小指标 软件自身 ${fmtMs(acct.appMs)}（已去除模型）= 整窗 ${fmtMs(acct.windowMs)} − 模型段 ${fmtMs(acct.modelMs)}（${acct.modelCalls} 次调用）· 整窗 = 各部分之和 ${fmtMs(acct.sumMs)}（余量 ${acct.residualMs}ms，0 即对得上）· 8 段互相嵌套，不可相加 · 两轮判定按组件合并（差者胜出，另轮判定注于备注）`
-        : "api 域 10 组件（run-enqueue → first-chat-app）· 大数字取 first-chat-e2e（整窗）· first-chat-app 另列小指标（已去除模型）· 8 段互相嵌套，不可相加 · 两轮判定按组件合并（差者胜出，另轮判定注于备注）",
+      // [SD-PERF-小指标] the card lists the window row and its outermost
+      // in-window segments only; there is no partition to reconcile and no
+      // model-removed row, so the hint names just the window and the rule.
+      hint: `${provenance}大数字（整窗）${typeof acct?.windowMs === "number" ? ` ${fmtMs(acct.windowMs)}` : ""} = run-enqueue-enter → first-chat-run-end-mark · 小指标为窗口内的最外层分段，互相重叠，不可相加 · 两轮判定按组件合并（差者胜出，另轮判定注于备注）`,
       ...(acct ? { accounting: acct } : {}),
     });
   } else if (apiRows.length > 0) {
@@ -1387,13 +1394,20 @@ let laterRows = [];
       : modelNames.map((n) => (/mock/i.test(n) ? `${n}（打桩 mock，非真实模型）` : `${n}（真实模型）`)).join("、");
     const chats = Array.isArray(laterApp?.chats) ? laterApp.chats : [];
     const spread = chats.length > 1
-      ? ` · 共 ${chats.length} 条后续对话，取软件自身耗时最大的一条（各条整窗：${chats.map((c) => (typeof c.windowMs === "number" ? fmtMs(c.windowMs) : "未量到")).join(" / ")}）`
+      ? ` · 共 ${chats.length} 条后续对话，取整窗最大的一条（各条整窗：${chats.map((c) => (typeof c.windowMs === "number" ? fmtMs(c.windowMs) : "未量到")).join(" / ")}）`
       : "";
     const e2eWin = laterE2e?.durationMs ?? laterApp?.windowMs;
+    // [SD-PERF-小指标] later-chat-app is a computed row (window − model), not a
+    // stamped span, so it is not listed; the card carries the window row only.
+    // The parser files `modelNames` on the app row alone, so the kind (mock vs
+    // real) is copied onto the window row here — a headline that cannot say
+    // which model answered is the gap the model-kind rule exists to close.
+    if (laterE2e && laterApp?.modelNames && !laterE2e.modelNames) laterE2e.modelNames = laterApp.modelNames;
+    if (laterE2e && Array.isArray(laterApp?.chats) && !laterE2e.chats) laterE2e.chats = laterApp.chats;
     const hint = laterE2e && typeof laterE2e.durationMs === "number"
-      ? `后续对话（同一会话第 2 条起）· 模型 ${whichModel} · 大数字（整窗） ${fmtMs(e2eWin)} = run-enqueue-enter → first-chat-run-end-mark · 小指标 软件自身 ${fmtMs(laterApp?.durationMs)}（已去除模型）= 整窗 ${fmtMs(laterApp?.windowMs ?? e2eWin)} − 模型段 ${fmtMs(laterApp?.modelMs)}（${laterApp?.modelCalls ?? 0} 次调用）${spread}`
-      : "后续对话（同一会话第 2 条起）· 两行：大数字 整窗 later-chat-e2e / 小指标 软件自身 later-chat-app（已去除模型）";
-    groups.push({ id: "later-chat", title: "⑤b 后续对话", unit: "ms", rows: laterRows, judged: true, hint });
+      ? `后续对话（同一会话第 2 条起）· 模型 ${whichModel} · 大数字（整窗） ${fmtMs(e2eWin)} = run-enqueue-enter → first-chat-run-end-mark${spread}`
+      : "后续对话（同一会话第 2 条起）· 大数字 整窗 later-chat-e2e";
+    groups.push({ id: "later-chat", title: "⑤b 后续对话", unit: "ms", rows: laterRows.filter((r) => r !== laterApp), judged: true, hint });
   } else if (laterNotApplicable) {
     groups.push({
       id: "later-chat", title: "⑤b 后续对话", unit: "ms",
@@ -1635,13 +1649,37 @@ function accountingHtml(acct, apiRows) {
 // so two functions called `glossaryHtml` in one module was a duplicate
 // declaration — a SyntaxError, not a shadow.
 function componentGlossaryHtml() {
+  // [SD-PERF-小指标] Gloss ONLY the rows this report actually lists, grouped
+  // under the big metric each one belongs to. The table used to print every
+  // entry of COMPONENT_GLOSS (41 rows) regardless of what ran, so a reader
+  // hunting one row's meaning met ten they had never seen — including rows
+  // for another platform (install-dit on Windows) or another backend.
   const entry = ([name, text]) => `<tr><td><code>${esc(name)}</code></td><td>${esc(text)}</td></tr>`;
+  const CARD_TITLE = { size: "① 安装包大小", install: "② 安装时长", "session-first": "③ 首次初始化", "session-warm": "④ 热启动", "first-chat": "⑤ 首对话", "later-chat": "⑤b 后续对话", uninstall: "⑥ 卸载残留" };
+  const rowsOf = (id) => cards.find((g) => g.id === id)?.rows ?? [];
+  const section = (id, names) => {
+    const listed = names.filter((n) => rowsOf(id).some((r) => r.component === n) && COMPONENT_GLOSS[n]);
+    if (listed.length === 0) return "";
+    return `<tr class="gloss-group"><th colspan="2">${esc(CARD_TITLE[id] ?? id)}</th></tr>${listed.map((n) => entry([n, COMPONENT_GLOSS[n]])).join("")}`;
+  };
+  const body = [
+    section("size", ["installer", ...submetricsOf("size")]),
+    // ② has no small metrics: whatever row the card shows IS the big number
+  // (install-wizard on Windows, install-dit on macOS, install-nsis when a
+  // silent install was asked for), so its gloss is whatever row is present.
+  section("install", rowsOf("install").map((r) => r.component)),
+    section("session-first", [LAUNCH_SPAN_COMPONENT.first, ...submetricsOf("session-first")]),
+    section("session-warm", [LAUNCH_SPAN_COMPONENT.warm, ...submetricsOf("session-warm")]),
+    section("first-chat", ["first-chat-e2e", ...submetricsOf("first-chat")]),
+    section("later-chat", ["later-chat-e2e"]),
+    section("uninstall", submetricsOf("uninstall")),
+  ].join("");
   return `<details class="card wide gloss" open>
-  <summary><span class="title">指标释义：每一行测的是什么</span><span class="chev">▾</span></summary>
-  <p class="hint">每一行都是<b>两个埋点事件之间的墙钟差</b>，不是采样也不是累加。起点 / 终点事件写在释义里，可回查日志原文。</p>
+  <summary><span class="title">指标释义：报告里每一行测的是什么</span><span class="chev">▾</span></summary>
+  <p class="hint">按大指标分组，只列本报告实际显示的行。每行都是<b>两个埋点事件之间的墙钟差</b>，不是采样也不是累加。</p>
   <table>
     <thead><tr><th>组件</th><th>测的是什么</th></tr></thead>
-    <tbody>${Object.entries(COMPONENT_GLOSS).map(entry).join("")}</tbody>
+    <tbody>${body}</tbody>
   </table>
 </details>`;
 }
@@ -1680,31 +1718,50 @@ function cardSection(c) {
     }
     const target = LAUNCH_SPAN_COMPONENT[c.id === "session-first" ? "first" : "warm"];
     const spanRow = c.rows.find((r) => r.component === target && typeof r.durationMs === "number");
-    const restRows = c.rows.filter((r) => r !== spanRow);
+    // [SD-PERF-小指标] ONLY the listed small metrics, in the table's order — the
+    // card used to print every other row of the launch as "窗口内其余 N 个组
+    // 件", including warmup-done whose end lies past the window, so the heading
+    // promised a containment the rows did not have. Rows outside SUBMETRIC_OF
+    // are still judged and still counted in the banner; they are not a
+    // breakdown of this number, so they are not shown as one.
+    const subRows = submetricsOf(c.id)
+      .map((comp) => c.rows.find((r) => r.component === comp))
+      .filter(Boolean);
+    const restCount = subRows.length;
     const headline = spanRow
       ? `<div class="span-headline">
   <span class="span-label">人工掐秒表量的那一段</span>
   <span class="span-value">${fmtMs(spanRow.durationMs)}</span>
   <span class="span-what">${esc(COMPONENT_GLOSS[target] ?? target)}</span>
 </div>
-  <p class="hint">下列组件只列「起点、终点都落在这段窗口内」的（窗口外的不属于用户等的这一段，已忽略）。</p>`
+  <p class="hint">小指标只列起点、终点都落在这一段里的（大指标有差异时，用它看是哪一段变了；各行互相重叠，不可相加）。</p>`
       : `<p class="hint">本次启动没有测到 <code>${esc(target)}</code>（未到达该行量取的界面），所以这张卡没有可比的数。</p>`;
     // Failures from the other `first` round are counted in the banner but
     // their rows are not shown here (a different launch, see launchRowsFor).
     // Say so on the card: a red banner whose card reads clean is a mystery.
-    const otherRoundLine = c.otherNote
+    const otherNoteLine = c.otherNote
       ? `<p class="hint">${esc(c.otherNote)}</p>`
+      : "";
+    // A failure on a row this card does not list still counts towards the
+    // banner (see launchRowsFor). Name it here, or a red badge over a clean
+    // table is the same mystery the other-round note above exists to prevent.
+    const unlistedFailures = c.rows.filter(
+      (r) => r !== spanRow && !subRows.includes(r) && LAUNCH_FAILURES.has(r.verdict),
+    );
+    const unlistedNote = unlistedFailures.length
+      ? `<p class="hint">另有 ${unlistedFailures.length} 项不计入小指标表（起点或终点在这一段之外）：${esc(unlistedFailures.map((r) => `${r.component} ${fmtMs(r.durationMs)}`).join("、"))}。它们不是这一段的组成部分，但判定仍计入总结果。</p>`
       : "";
     return `<section class="card">
   <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}${cardBackendTag}</header>
   ${derive}
   ${headline}
-  ${otherRoundLine}
-  <details class="comp-fold">
-    <summary><span>窗口内其余 ${restRows.length} 个组件（起点终点都在窗口内 · 拆开看哪一段慢 · 互相重叠，不可相加）</span><span class="chev" aria-hidden="true">▸</span></summary>
+  ${otherNoteLine}
+  ${unlistedNote}
+  <details class="comp-fold"${restCount === 0 ? " hidden" : ""}>
+    <summary><span>小指标 ${restCount} 项（都在这一段之内 · 拆开看是哪一段变了 · 互相重叠，不可相加）</span><span class="chev" aria-hidden="true">▸</span></summary>
     <table>
       ${tableHead}
-      <tbody>${restRows.map((r) => rowHtml(r, c.unit)).join("")}</tbody>
+      <tbody>${subRows.map((r) => rowHtml(r, c.unit)).join("")}</tbody>
     </table>
   </details>
 </section>`;
@@ -1759,21 +1816,31 @@ function cardSection(c) {
   <span class="span-label">首对话整窗（含模型往返）</span>
   <span class="span-value">${fmtMs(bigVal)}</span>
   ${kindTag}
-  <span class="span-what">${esc(whichModel)} · 整窗 = run-enqueue-enter → first-chat-run-end-mark${isMock ? " —— mock 几乎不花时间，所以整窗与软件自身耗时接近；这个数不能和真实模型的手测整段直接比" : ""}</span>
-</div>
-  <p class="hint">小指标（另列，不混用）：<b>软件自身耗时</b> ${fmtMs(a.appMs)}（已去除模型）= 整窗 ${fmtMs(a.windowMs)} − 模型段 ${fmtMs(a.modelMs)}（${a.modelCalls} 次调用）</p>`
+  <span class="span-what">${esc(whichModel)} · 整窗 = run-enqueue-enter → first-chat-run-end-mark${isMock ? " —— mock 几乎不花时间，这个数不能和真实模型的手测整段直接比" : ""}</span>
+</div>`
       : "";
-    const rowsHtml = c.rows.map((r) => rowHtml(r, c.unit)).join("");
+    // [SD-PERF-小指标] The big number's own row leads; beneath it ONLY the
+    // listed small metrics, in the table's order. The card used to print all
+    // thirteen rows flat — the big number among its own parts, the nested
+    // segments, rows that are skipped on every run, and first-chat-app (a
+    // computed row) — followed by a partition table and a nesting table that
+    // existed to explain why those rows cannot be added. With only the
+    // outermost segments listed there is nothing left to reconcile, so the
+    // accounting block goes too. Model kind stays in the headline (mock vs
+    // real is the one fact a window timing cannot be read without).
+    const subRows = submetricsOf(c.id)
+      .map((comp) => c.rows.find((r) => r.component === comp))
+      .filter(Boolean);
+    const rowsHtml = [e2eRow, ...subRows].filter(Boolean).map((r) => rowHtml(r, c.unit)).join("");
     return `<section class="card">
   <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}${cardBackendTag}</header>
   ${derive}
   ${headline}
-  <p class="hint">${esc(c.hint || "")}</p>
+  <p class="hint">小指标只列起点、终点都落在整窗之内的分段（首行是大指标本身；各行互相重叠，不可相加）。</p>
   <table>
     ${tableHead}
     <tbody>${rowsHtml}</tbody>
   </table>
-  ${accountingHtml(c.accounting, c.rows)}
 </section>`;
   }
   if (c.id === "later-chat" && c.judged) {
@@ -1784,11 +1851,12 @@ function cardSection(c) {
     // to the spread it came from.
     // [SD-PERF-⑤b] Q2 (2026-12-16): same rule as ⑤ — the big number is the
     // WHOLE WINDOW of the worst later chat (later-chat-e2e, run-enqueue-enter
-    // → first-chat-run-end-mark), wearing the model-kind tag; later-chat-app
-    // (model removed) is a small metric listed beneath it, never mixed in.
+    // → first-chat-run-end-mark), wearing the model-kind tag.
+    // [SD-PERF-小指标] later-chat-app is not listed (computed row); modelNames
+    // and chats were copied onto the window row where the card is assembled.
     const e2eRow = c.rows.find((r) => r.component === "later-chat-e2e");
-    const appRow = c.rows.find((r) => r.component === "later-chat-app");
-    const names = appRow?.modelNames ?? [];
+    const appRow = c.rows.find((r) => r.component === "later-chat-app") ?? e2eRow;
+    const names = e2eRow?.modelNames ?? [];
     const isMock = names.length > 0 && names.every((n) => /mock/i.test(n));
     const whichModel = names.length === 0
       ? "模型名未知（窗口内没有模型记录）"
@@ -1800,7 +1868,7 @@ function cardSection(c) {
         : `<span class="model-kind kind-real">真实模型</span>`;
     const chats = Array.isArray(appRow?.chats) ? appRow.chats : [];
     const spread = chats.length > 1
-      ? ` · 共 ${chats.length} 条后续对话，取软件自身耗时最大的一条（各条整窗：${chats.map((x) => (typeof x.windowMs === "number" ? fmtMs(x.windowMs) : "未量到")).join(" / ")}）`
+      ? ` · 共 ${chats.length} 条后续对话，取整窗最大的一条（各条整窗：${chats.map((x) => (typeof x.windowMs === "number" ? fmtMs(x.windowMs) : "未量到")).join(" / ")}）`
       : "";
     const bigVal = typeof e2eRow?.durationMs === "number" ? e2eRow.durationMs : appRow?.windowMs;
     const headline = typeof bigVal === "number"
@@ -1808,11 +1876,13 @@ function cardSection(c) {
   <span class="span-label">后续对话整窗（含模型往返）</span>
   <span class="span-value">${fmtMs(bigVal)}</span>
   ${kindTag}
-  <span class="span-what">${esc(whichModel)} · 整窗 = run-enqueue-enter → first-chat-run-end-mark${isMock ? " —— mock 几乎不花时间，所以整窗与软件自身耗时接近；这个数不能和真实模型的手测整段直接比" : ""}${esc(spread)}</span>
-</div>
-  <p class="hint">小指标（另列，不混用）：<b>软件自身耗时（后续对话）</b> ${fmtMs(appRow?.durationMs)}（已去除模型）= 整窗 ${fmtMs(appRow?.windowMs ?? bigVal)} − 模型段 ${fmtMs(appRow?.modelMs)}（${appRow?.modelCalls ?? 0} 次调用）</p>`
+  <span class="span-what">${esc(whichModel)} · 整窗 = run-enqueue-enter → first-chat-run-end-mark${isMock ? " —— mock 几乎不花时间，这个数不能和真实模型的手测整段直接比" : ""}${esc(spread)}</span>
+</div>`
       : "";
-    const rowsHtml = c.rows.map((r) => rowHtml(r, c.unit)).join("");
+    // [SD-PERF-小指标] later-chat-app is a computed row (window − model), not a
+    // span between two stamped events, so it is not a small metric of this
+    // card; only the big number's own row is listed.
+    const rowsHtml = [e2eRow].filter(Boolean).map((r) => rowHtml(r, c.unit)).join("");
     return `<section class="card">
   <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}${cardBackendTag}</header>
   ${derive}
@@ -1918,7 +1988,18 @@ function trendSectionHtml() {
     // visible lines). Keep the at-a-glance curve, drop the copy behind the
     // fold; the row keeps its sparkline and its numbers.
     const rowChartDuplicatesMetricCurve = (c.id === "size" || c.id === "install") && c.rows.length === 1;
-    c.rows.forEach((r, ri) => {
+    // [SD-PERF-小指标] The trend's component list follows the same table as the
+    // current-run tables: the big number's own row plus the listed small
+    // metrics, nothing else. A curve for a row that is not part of the big
+    // number is a line the reader cannot map onto the headline above it.
+    const trendRows = c.rows.filter((r) => {
+      if (c.id === "session-first" || c.id === "session-warm") return r.component === LAUNCH_SPAN_COMPONENT[c.id === "session-first" ? "first" : "warm"] || isSubmetricOf(c.id, r.component);
+      if (c.id === "first-chat") return r.component === "first-chat-e2e" || isSubmetricOf(c.id, r.component);
+      if (c.id === "later-chat") return r.component === "later-chat-e2e";
+      if (c.id === "size") return r.component === "installer" || isSubmetricOf(c.id, r.component);
+      return true;
+    });
+    trendRows.forEach((r, ri) => {
       const sessionKind = r.sessionKind ?? "";
       let series;
       if (c.id === "first-chat" || c.id === "later-chat") {
@@ -2200,9 +2281,9 @@ function trendSectionHtml() {
                 : c.id === "session-first" ? "用户感知耗时（「正在准备工作环境」→「选择一个模型提供方」）"
                   : "用户感知耗时（「正在准备工作环境」→ 对话界面）";
         const semHint = isWindow
-          ? "点 = 首对话整窗实测（run-enqueue-enter → first-chat-run-end-mark，含模型往返；非各段求和——八段互相嵌套，不可相加）· 点色 = 该轮最差判定 · 虚线 = 窗口预算 · 去模型的 first-chat-app 另列小指标"
+          ? "点 = 首对话整窗实测（run-enqueue-enter → first-chat-run-end-mark，含模型往返；非各段求和——各段互相重叠，不可相加）· 点色 = 该轮最差判定 · 虚线 = 窗口预算 · 小指标曲线折叠在下方"
           : isLater
-            ? "点 = 后续对话整窗实测（run-enqueue-enter → first-chat-run-end-mark，含模型往返；同一会话第 2 条起）· 点色 = 该轮最差判定 · 多条后续对话取最差 · 去模型的 later-chat-app 另列小指标"
+            ? "点 = 后续对话整窗实测（run-enqueue-enter → first-chat-run-end-mark，含模型往返；同一会话第 2 条起）· 点色 = 该轮最差判定 · 多条后续对话取最差"
             : isLaunch
               ? "点 = 人工掐秒表量的那一段（单行实测，非各组件求和——组件互相重叠，相加会重复计算）· 点色 = 该行判定 · 虚线 = 该行预算 · 窗口内组件折叠在下方"
               : "点 = 主组件行 · 点色 = 当次判定 · 虚线 = 预算 · 组件明细折叠在下方";
@@ -2367,6 +2448,7 @@ const html = `<!DOCTYPE html>
   details.comp-fold[open] > summary { border-bottom: 1px solid #e2e8f0; }
   details.comp-fold[open] > summary .chev { transform: rotate(90deg); }
   details.comp-fold > table { margin: 0; width: 100%; }
+  .gloss-group th { text-align: left; font-weight: 600; font-size: 12px; color: #334155; background: #f1f5f9; padding: 6px 10px; border-top: 2px solid #cbd5e1; }
   /* The top-of-report explainer. It sits OUTSIDE the .grid class on purpose: the
      grid is two columns of equal cards, and a four-column table forced into one
      of them would be unreadable. (Same backtick rule as above.) */

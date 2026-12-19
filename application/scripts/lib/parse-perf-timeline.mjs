@@ -1122,6 +1122,18 @@ export const LATER_CHAT_COMPONENTS = ["later-chat-e2e", "later-chat-app"];
 
 export const COMPONENT_NAMES = [...PAIRS.map((p) => p.component), ...DERIVED_COMPONENTS];
 
+/** The raw pair of a component — its from/to events (and the origin fallback
+ * / screen a pair carries), or null for a component the table does not pair.
+ *
+ * The ONLY read access to PAIRS by shape. A consumer that must reason about
+ * where a span sits relative to another (the small-metric containment test in
+ * perf-metric-glossary.test.mjs) needs the events, not the readable phrase
+ * `pairEventsOf` returns, and must not reach into the table by hand — a second
+ * reader of PAIRS is a second place the table's shape gets assumed. */
+export function pairOf(component) {
+  return PAIRS.find((p) => p.component === component) ?? null;
+}
+
 /** The two events a component pairs, as one readable phrase.
  *
  * A verdict that says "this pair is inverted" is only actionable if it names

@@ -452,10 +452,18 @@ const chatRow = (component, sessionIndex, sessionKind, durationMs, verdict = "ok
   component, sessionIndex, sessionKind, verdict, durationMs, budget: 180000,
   ...(verdict === "skipped" ? { note: "the run ended without an answer" } : {}),
 });
-// the ⑤ rows of one launch, in the shape perf-api-gate.mjs writes them
+// the ⑤ rows of one launch, in the shape perf-api-gate.mjs writes them.
+// [SD-PERF-小指标] Only the window's outermost segments are LISTED as small
+// metrics (lib/perf-submetrics.mjs), so the fixture carries those: run-enqueue,
+// run-schedule, agent-build, hyperbot-dispatch and first-byte. model-dispatch
+// (nested inside first-byte) and first-chat-app (a computed value) stay in the
+// fixture as rows the gate emits, to prove the report does not list them.
 const chatLaunch = (sessionIndex, sessionKind, answered) => [
   chatRow("run-enqueue", sessionIndex, sessionKind, answered ? 18 : null, answered ? "ok" : "skipped"),
+  chatRow("run-schedule", sessionIndex, sessionKind, answered ? 12 : null, answered ? "ok" : "skipped"),
+  chatRow("agent-build", sessionIndex, sessionKind, answered ? 190 : null, answered ? "ok" : "skipped"),
   chatRow("model-dispatch", sessionIndex, sessionKind, answered ? 63 : null, answered ? "ok" : "skipped"),
+  chatRow("first-byte", sessionIndex, sessionKind, answered ? 84 : null, answered ? "ok" : "skipped"),
   chatRow("first-chat-e2e", sessionIndex, sessionKind, answered ? 3272 : null, answered ? "ok" : "skipped"),
   chatRow("first-chat-app", sessionIndex, sessionKind, answered ? 3257 : null, answered ? "ok" : "skipped"),
   chatRow("later-chat-e2e", sessionIndex, sessionKind, answered ? 577 : null, answered ? "ok" : "skipped"),
@@ -477,12 +485,19 @@ test("plan renderer (e): a Windows ⑤ doc stacked over three launches reads the
     const html = render(tmp);
     assert.match(html, /大指标 · first-chat-e2e 3\.27 s/, "⑤ must be the answered launch's value, not round 0's null");
     const chatCard = html.slice(html.indexOf('<span class="r-card-title">⑤ 首对话'), html.indexOf('<span class="r-card-title">⑤b'));
-    assert.match(chatCard, /first-chat-app（去模型 · 小指标）/g, "⑤'s small rows must come from the same launch");
-    // the fixture's launch holds exactly three ⑤ small components besides the
-    // big row (first-chat-e2e) and ⑤b's own (later-chat-e2e)
-    assert.equal((chatCard.match(/<div class="r-subhead">/g) || []).length, 3,
-      "the answered launch's three small rows must all be rendered");
-    assert.match(chatCard, /展开 3 条小指标曲线/, "the hint counts the same three");
+    // The listed small rows must come from the ANSWERED launch: round 0 carries
+    // the same components as `skipped`/null, so a lookup that stops at the first
+    // match renders nothing. [SD-PERF-小指标] the evidence is a segment that is
+    // listed under the new rule (the computed first-chat-app row is not).
+    assert.match(chatCard, /<div class="r-subhead">run-schedule[^<]*/g, "⑤'s small rows must come from the same launch");
+    // the fixture's answered launch holds four LISTED ⑤ small segments besides
+    // the big row (first-chat-e2e); model-dispatch (nested) and first-chat-app
+    // (computed) are rows the gate emits but the report must not list.
+    assert.equal((chatCard.match(/<div class="r-subhead">/g) || []).length, 4,
+      "the answered launch's four listed small rows must all be rendered");
+    assert.match(chatCard, /展开 4 条小指标曲线/, "the hint counts the same four");
+    assert.doesNotMatch(chatCard, /<div class="r-subhead">(model-dispatch|first-chat-app)/,
+      "a nested segment and the computed app-time row are not small metrics");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -563,7 +578,11 @@ test("plan renderer (i): with two same-machine runs every ③④ small curve hol
   const parent = tmpDir("small-curve-history");
   const cur = join(parent, "20261218-100000");
   const prev = join(parent, "20261217-100000");
-  const SMALL = ["shell-boot", "runner-ready", "api-ready"];
+  // [SD-PERF-小指标] rows the ③④ cards LIST under the owner's rule (both events
+  // inside the launch window). shell-boot is not one of them any more — its
+  // origin (module-load) precedes the window's (startupFlow-enter) — so the
+  // evidence is a listed row instead; the behaviour under test is unchanged.
+  const SMALL = ["runner-ready", "api-ready", "shell-ui"];
   const launchRows = (base) => [
     firstRow("wizard-ui-ready", 0, base + 40000),
     ...SMALL.map((c, i) => firstRow(c, 0, base + 100 * (i + 1))),
@@ -591,8 +610,8 @@ test("plan renderer (i): with two same-machine runs every ③④ small curve hol
         assert.equal(n, 2, `${title}: ${name} must hold the earlier run's point and this run's`);
       }
     }
-    assert.match(pointsByRow(card("③ 首次初始化（冷启动）")).map((p) => p.join("=")).join(","), /shell-boot=2/,
-      "the review's own example, shell-boot, must keep its earlier point");
+    assert.match(pointsByRow(card("③ 首次初始化（冷启动）")).map((p) => p.join("=")).join(","), /shell-ui=2/,
+      "the review's own example — a small curve keeping its earlier point — holds for a listed row (shell-ui)");
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }

@@ -862,25 +862,28 @@ test("trend: a chain entry with no timestamp is not labelled with its run id", (
 test("trend: skipped rows leave gaps — an exemption is never a curve point", () => {
   const { parent, dir } = trendFixture();
   try {
-    // run 1: shell-boot measured, run-enqueue measured (chat sent)
+    // run 1: runner-ready measured, run-enqueue measured (chat sent).
+    // runner-ready, not shell-boot: the trend lists only the big number's own
+    // row and its listed small metrics, and shell-boot is not one (it is a
+    // segment of agent-ready). See SUBMETRIC_OF in perf-report-html.mjs.
     mkdirSync(join(parent, "20261201-100000"), { recursive: true });
     writeFileSync(join(parent, "20261201-100000", "sessions.json"), JSON.stringify({
       machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
       sessions: [{
         kind: "first", summary: { ok: 2, regression: 0, hang: 0, blocked: 0, skipped: 0 },
         rows: [
-          { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "runner-ready", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
           { component: "run-enqueue", durationMs: 310, verdict: "ok", budget: 10000, sessionKind: "first" },
         ],
       }],
     }));
-    // current: chat NOT sent — run-enqueue skipped, shell-boot still measured
+    // current: chat NOT sent — run-enqueue skipped, runner-ready still measured
     writeFileSync(join(dir, "sessions.json"), JSON.stringify({
       machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
       sessions: [{
         kind: "first", summary: { ok: 1, regression: 0, hang: 0, blocked: 0, skipped: 1 },
         rows: [
-          { component: "shell-boot", durationMs: 6400, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "runner-ready", durationMs: 6400, verdict: "ok", budget: 30000, sessionKind: "first" },
           { component: "run-enqueue", durationMs: null, verdict: "skipped", budget: 10000, sessionKind: "first", note: "no chat in this session" },
         ],
       }],
@@ -893,7 +896,7 @@ test("trend: skipped rows leave gaps — an exemption is never a curve point", (
     assert.ok(firstCard, "the ③ trend card renders");
     // shell-boot has 2 measured points → a polyline (curve) exists
     const shellBody = firstCard.split("<tbody>")[1];
-    assert.ok(shellBody.includes("<polyline"), "shell-boot's two measured points connect as a line");
+    assert.ok(shellBody.includes("<polyline"), "runner-ready's two measured points connect as a line");
     // the ⑤ merge: previous run-enqueue ok(310ms) vs current skipped →
     // skipped (sev 0) never beats ok(2) — the ok point IS the curve's data
     const chatCard = trend.split(`<details class="card trend"`).find((s) => s.includes("⑤ 首对话"));
@@ -1254,7 +1257,10 @@ test("trend ⑤: skipped api rows render with reasons; model-call rows carry the
       assert.ok(chat2, "the ⑤ card renders for measured runs");
       assert.ok(chat2.includes("模型调用"), "measured model rows wear the 模型调用 tag");
       assert.ok(chat2.includes("model-tag"), "the tag class is present");
-      assert.ok(chat2.includes("9.2s"), "the latest model cost value renders");
+      // model-dispatch is nested inside first-byte, so only first-byte is a listed
+      // small metric (SUBMETRIC_OF); the model cost the trend shows is its row.
+      assert.ok(chat2.includes("5.1s"), "the latest model cost value renders");
+      assert.ok(!chat2.includes("9.2s"), "the nested model-dispatch row is not charted on its own");
       // F49 pins on the measured chain too: banner must stay OFF here
       assert.ok(!chat2.includes("chat-exempt"), "F49: measured chain never wears the exemption banner");
     } finally {
@@ -2511,7 +2517,7 @@ test("F59: --machine-filter=off (the form the report prints) executes, not just 
     const mk = (machine, ms) => JSON.stringify({
       machine, generatedAt: "t", mode: "full", exitCode: 0,
       sessions: [{ kind: "first", rows: [
-        { component: "shell-boot", durationMs: ms, verdict: "ok", budget: 30000, sessionKind: "first" },
+        { component: "runner-ready", durationMs: ms, verdict: "ok", budget: 30000, sessionKind: "first" },
       ] }],
     });
     writeFileSync(join(parent, "20261201-100000", "sessions.json"), mk("other-box", 9000));
@@ -3026,7 +3032,13 @@ const SESSIONS_E2E = {
   exitCode: 0,
 };
 
-test("⑤ renders the end-to-end window row and the reconciliation residual", () => {
+test("⑤ renders the end-to-end window row with only the in-window segments beneath it", () => {
+  // [SD-PERF-小指标] (2026-12-19) The card lists the big number's own row and
+  // the outermost segments inside the window — nothing else. It used to add a
+  // partition table ("整窗 = 各部分之和 … 余量 0ms"), a nesting table and the
+  // computed first-chat-app row (window − model). Those existed to explain why
+  // the thirteen rows below the number could not be added; with only the
+  // non-nested segments listed there is nothing left to reconcile.
   const dir = tmp();
   try {
     writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
@@ -3034,25 +3046,19 @@ test("⑤ renders the end-to-end window row and the reconciliation residual", ()
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
     assert.ok(html.includes("first-chat-e2e"), "the window must be a visible row, not a hidden artifact");
-    // The reconciliation reads as an equality with a zero residual — that is
-    // the literal claim "the end-to-end time and the parts add up".
-    //
-    // The wording changed when the owner settled metric 5's definition
-    // (2026-12-15): ⑤ watches how long the SOFTWARE itself took, so the
-    // headline is now the window minus the model segment and the sentence
-    // leads with that. The equality this pin exists to protect is unchanged —
-    // it is the 整窗 = 各部分之和 half, which must still be stated with its
-    // residual. Pinning the old "端到端 12.0s = ..." spelling would have made
-    // this test fail on the very change it was supposed to allow.
-    assert.match(html, /整窗 = 各部分之和 12\.0s/, "the hint states the reconciliation");
-    assert.match(html, /余量 0ms/, "and the residual, which is what makes it checkable");
-    // The split itself must be visible with its numbers, not just the label:
-    // app 11.0s = window 12.0s - model 1.0s. A card that said 已去除模型
-    // without showing what was removed would be unverifiable by eye.
-    assert.match(html, /软件自身 11\.0s（已去除模型）= 整窗 12\.0s − 模型段 1\.0s（1 次调用）/,
-      "the hint states the split with its numbers");
-    // and it must NOT claim the segments simply add up — they are nested.
-    assert.ok(html.includes("8 段互相嵌套，不可相加"), "the nesting caveat travels with the numbers");
+    // The listed small metrics are the window's outermost segments that this
+    // fixture carries (it has no run-schedule row, so none is rendered).
+    for (const c of ["run-enqueue", "agent-build", "first-byte"]) {
+      assert.ok(html.includes(`<td>${c}`), `${c} is listed under the window`);
+    }
+    // Nested segments (inside agent-build / first-byte / the tail) and the
+    // computed app-time row are not a breakdown of the big number.
+    for (const c of ["skills-list", "skills-import", "model-dispatch", "recording-done", "first-chat-app"]) {
+      assert.ok(!new RegExp(`<td>(?:<[^>]+>)*${c}<`).test(html), `${c} is not listed as a small metric`);
+    }
+    assert.ok(!/各部分之和/.test(html), "no partition equality is printed: nothing is being reconciled");
+    assert.ok(!/软件自身/.test(html), "the model-removed app time is not shown (a computed row, and meaningless with a mock model)");
+    assert.ok(html.includes("不可相加"), "the card still says the listed rows overlap and must not be added");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -3080,10 +3086,13 @@ test("⑤ names the model kind beside its number: a mock run is labelled mock in
     // beneath it — never the big number.
     assert.match(html, /<span class="span-label">首对话整窗（含模型往返）<\/span>\s*<span class="span-value">12\.0s<\/span>\s*<span class="model-kind kind-mock">mock 模型（打桩）<\/span>/,
       "the big number (whole window) wears a mock tag");
-    assert.match(html, /<p class="hint">小指标（另列，不混用）：<b>软件自身耗时<\/b> 11\.0s（已去除模型）= 整窗 12\.0s − 模型段 1\.0s（1 次调用）<\/p>/,
-      "the model-removed app time is a separately labelled small metric, never the big number");
-    assert.match(html, /mock 几乎不花时间，所以整窗与软件自身耗时接近；这个数不能和真实模型的手测整段直接比/,
-      "a mock run says why window ≈ app time and that it is not comparable to a real-model timing");
+    // [SD-PERF-小指标] the model-removed app time is no longer listed (it is a
+    // computed row, and with a mock model it restates the window). What must
+    // remain is the caveat that a mock window is not comparable to a hand
+    // timing — it now rides the headline alone.
+    assert.ok(!/软件自身耗时/.test(html), "the model-removed app time is not listed");
+    assert.match(html, /mock 几乎不花时间，这个数不能和真实模型的手测整段直接比/,
+      "a mock run says its window is not comparable to a real-model timing");
     // The curve: a reader who only sees the chart is told the kind too.
     assert.match(html, /指标曲线 · 首对话整窗（含模型往返 · mock 模型（打桩））/,
       "the curve's label names the mock");
@@ -3118,7 +3127,7 @@ test("⑤ names the model kind beside its number: a real-model run is labelled �
   }
 });
 
-test("⑤'s metric curve shows the app's own time, never a sum of nested segments", () => {
+test("⑤'s metric curve shows the whole window, never a sum of nested segments", () => {
   // The metric-level curve only renders once the history carries more than
   // one run (a single point is not a trend), so this uses the two-run
   // fixture shape the other trend tests use.
@@ -3139,13 +3148,14 @@ test("⑤'s metric curve shows the app's own time, never a sum of nested segment
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    // The label names the quantity the curve plots. The owner's definition of
-    // ⑤ is the software's OWN time (the window minus the model segment), so
-    // that is what the curve must be labeled with — a label still reading
-    // "端到端窗口" would plot one quantity under another quantity's name, which
-    // is the exact mismatch this metric's provenance work exists to prevent.
-    assert.ok(html.includes("软件自身耗时"), "the metric curve is labeled as the app's own time");
-    assert.ok(html.includes("已去除模型"), "and says the model segment was removed");
+    // The label names the quantity the curve plots. ⑤'s big number is the
+    // WHOLE WINDOW (first-chat-e2e), so that is what the curve must be
+    // labeled with — a label reading another quantity's name would plot one
+    // thing under another's name, the exact mismatch this pin prevents.
+    // [SD-PERF-小指标] it is never labeled 软件自身耗时: that computed row is no
+    // longer a listed metric.
+    assert.match(html, /指标曲线 · 首对话整窗（含模型往返[^）]*）/, "the metric curve is labeled as the whole window");
+    assert.ok(!/软件自身耗时/.test(html), "the curve is not labeled with the model-removed time");
     assert.match(html, /非各段求和/, "and says outright that it is not a sum of segments");
   } finally {
     rmSync(parent, { recursive: true, force: true });
@@ -3667,34 +3677,40 @@ test("⑤ explains the big metric is a span, not a sum of the rows", () => {
     assert.match(html, /墙钟跨度/, "it is described as a wall-clock span");
     // Strip tags first: the sentence wraps 不是 in a <b>, so the raw HTML has
     // tags between the words and a bare regex over it never matches.
-    assert.match(stripTags(html), /不是\s*下面各行相加/, "and explicitly NOT a sum of the rows below");
-    // The partition is what adds up: segments + named gaps, residual 0.
-    assert.match(html, /不相交分区/, "the disjoint partition is what reconciles");
-    assert.ok(stripTags(html).includes("idle:enqueue->schedule"), "the named gaps appear, not just segments");
-    assert.match(html, /余量 0ms/, "the residual stays visible");
+
+    // [SD-PERF-小指标] (2026-12-19) the partition table, its named gaps and the
+    // residual went with the nesting table: only the outermost segments are
+    // listed now, so there is no column left whose sum needs reconciling. The
+    // card still says the rows overlap.
+    assert.ok(!/不相交分区/.test(html), "no partition table: nothing is being reconciled");
+    assert.ok(!/余量 \d+ms/.test(html), "no residual line without a partition");
+    assert.ok(html.includes("互相重叠，不可相加"), "the card says the listed rows overlap and must not be added");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("⑤ names which segments are nested and must not be added", () => {
+test("⑤ lists nested segments nowhere, so there is nothing to add by mistake", () => {
+  // [SD-PERF-小指标] (2026-12-19) This used to pin the nesting table — the
+  // report listed every segment and then explained, per row, which outer
+  // segment contained it and how much a naive sum would over-count. The
+  // owner's rule is the direct one: a small metric is listed only when both
+  // of its events lie inside the big number's window AND it is not nested in
+  // a listed row. So the fixture's skills-list (inside agent-build) must not
+  // appear at all, and neither may the arithmetic that used to excuse it.
   const dir = tmp();
   try {
     writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    // The fixture nests skills-list inside agent-build; the report must say
-    // which outer segment contains it rather than leaving the row unexplained.
-    assert.ok(html.includes("⊂ agent-build"), "the containing segment is named");
-    assert.match(html, /不参与求和/, "and the nested row is marked as never added");
-    // The overage is computed from THIS run's rows, so the caveat is concrete.
-    assert.match(html, /多算/, "the double-count is quantified, not just warned about");
-    // 100 + 1500 + 3000 + 12000 = 16600 against a 12000 window: 4600 over,
-    // which is 38.3%. Both numbers are computed from THIS fixture's rows, so
-    // a rendering change that quietly alters the arithmetic turns these red.
-    assert.ok(html.includes("16.6s"), "the naive column sum is shown");
-    assert.ok(html.includes("38.3%"), "and the overage percentage follows from it");
+    assert.ok(!html.includes("⊂ agent-build"), "no nesting table: nested rows are not listed");
+    // (match a row head: the words skills-list still occur inside agent-build's
+    // own gloss, which says the segment contains it)
+    assert.ok(!/<td>skills-list</.test(html), "a segment nested in agent-build is not shown");
+    assert.ok(!/多算/.test(html), "no double-count arithmetic: nothing is being added");
+    // The outer segment it used to hide inside is still there on its own.
+    assert.ok(html.includes("<td>agent-build</td>"), "the outer segment remains as the small metric");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -3790,16 +3806,17 @@ test("every component row carries its own gloss, so the answer is where the numb
     // and this assertion first pinned THAT one, so it failed against a
     // renderer that was already correct. Two tables, one key, similar prose:
     // a reader of this test has to know which table the row gloss comes from.
-    assert.match(
-      html,
-      /<td>agent-build<div class="row-gloss">构建 agent → 构建完成（内含 skills-list 与 skills-import）<\/div>/,
-      "agent-build's row explains agent-build",
-    );
-    assert.match(
-      html,
-      /<td>skills-list<div class="row-gloss">[^<]*嵌套在 agent-build 内[^<]*<\/div>/,
-      "skills-list's row says it is nested, so nobody adds it to the total",
-    );
+      assert.match(
+        html,
+        /<td>agent-build<div class="row-gloss">构建 agent → 构建完成（内含 skills-list 与 skills-import）<\/div>/,
+        "agent-build's row explains agent-build",
+      );
+      // [SD-PERF-小指标] a segment nested inside a listed row is not itself a
+      // small metric, so there is no skills-list row to gloss; the outer
+      // row's own gloss still names it, so a reader knows what it contains.
+      // (the string skills-list still occurs INSIDE the gloss of agent-build -
+      // it says the segment contains it - so match a row head, not any text)
+      assert.ok(!/<td>skills-list</.test(html), "a nested segment has no row of its own");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -3868,10 +3885,15 @@ test("W13: a mac/win-shaped report glosses the six components that had none", ()
         `${name} has a row, so it must carry its own gloss`,
       );
     }
-    // install-nsis is win-only, so no mac fixture has that row — but the
-    // glossary table at the bottom must still define it, or a win report
-    // falls back to a bare row.
-    assert.ok(html.includes("<code>install-nsis</code>"), "the glossary defines the win-only component");
+      // [SD-PERF-小指标] the glossary lists only the rows THIS report shows,
+      // grouped under the big metric each belongs to — not the whole
+      // component dictionary. install-nsis is win-only and has no row in
+      // this mac fixture, so it is defined nowhere here; a win report that
+      // does carry the row glosses it under its own name (it is in
+      // COMPONENT_GLOSS, which the grouped table reads).
+      assert.ok(!html.includes("<code>install-nsis</code>"), "the glossary does not define a component this report has no row for");
+      assert.ok(html.includes("<code>install-dit</code>"), "the glossary defines the row this report does have");
+      assert.match(html, /<tr class="gloss-group"><th colspan="2">① 安装包大小<\/th>/, "rows are grouped under their big metric");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -4254,7 +4276,7 @@ const SESSIONS_LATER = {
 const laterCards = (html) => html.split('<section class="card"').slice(1).filter((s) => s.includes("⑤b 后续对话"));
 const firstCards = (html) => html.split('<section class="card"').slice(1).filter((s) => s.includes("⑤ 首对话"));
 
-test("[SD-PERF-⑤b] a measured later chat renders its own ⑤b card: big number = later-chat-app, mock-labelled, with the spread", () => {
+test("[SD-PERF-⑤b] a measured later chat renders its own ⑤b card: big number = later-chat-e2e, mock-labelled, with the spread", () => {
   const dir = tmp();
   try {
     writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_LATER));
@@ -4264,16 +4286,17 @@ test("[SD-PERF-⑤b] a measured later chat renders its own ⑤b card: big number
     const card = laterCards(html)[0];
     assert.ok(card, "the ⑤b card renders");
     // [SD-PERF-⑤b] Q2 (2026-12-16): the big number is the WHOLE WINDOW of the
-    // worst later chat (later-chat-e2e 7000ms); later-chat-app (5000ms, model
-    // removed) is a separately labelled small metric — never the big number.
+    // worst later chat (later-chat-e2e 7000ms).
     assert.match(card, /<span class="span-label">后续对话整窗（含模型往返）<\/span>\s*<span class="span-value">7\.0s<\/span>\s*<span class="model-kind kind-mock">mock 模型（打桩）<\/span>/,
       "big number = later-chat-e2e 7000ms with a mock tag");
-    assert.match(card, /<p class="hint">小指标（另列，不混用）：<b>软件自身耗时（后续对话）<\/b> 5\.0s（已去除模型）= 整窗 7\.0s − 模型段 2\.0s（1 次调用）<\/p>/,
-      "the model-removed later-chat-app is a separately labelled small metric");
-    assert.match(card, /共 2 条后续对话，取软件自身耗时最大的一条（各条整窗：5\.0s \/ 7\.0s）/,
+    // [SD-PERF-小指标] later-chat-app (window − model) is a computed row, not a
+    // stamped span, so it is not listed as a small metric.
+    assert.ok(!card.includes("软件自身耗时"), "the model-removed later-chat-app is not listed");
+    assert.match(card, /共 2 条后续对话，取整窗最大的一条（各条整窗：5\.0s \/ 7\.0s）/,
       "every chat's window is listed so the worst is seen next to the spread");
-    // ⑤ and ⑤b never mix rows.
-    assert.ok(card.includes("later-chat-app") && card.includes("later-chat-e2e"), "⑤b carries both later-chat rows");
+    // ⑤ and ⑤b never mix rows; ⑤b carries the window row only.
+    assert.ok(card.includes("later-chat-e2e"), "⑤b carries its window row");
+    assert.ok(!/<td>later-chat-app/.test(card), "⑤b does not list the computed app-time row");
     assert.ok(!card.includes("first-chat-app") && !card.includes("first-chat-e2e"), "⑤b never carries a first-chat row");
     const five = firstCards(html)[0];
     assert.ok(five, "the ⑤ card still renders");
@@ -4597,9 +4620,9 @@ test("G7: the current-test table carries 起止打点 (real event pair) and 备�
     writeFileSync(join(dir, "perf-3-cold-start-win.json"), JSON.stringify({
       machine: "ci-test", generatedAt: "t", kind: "cold-start", exitCode: 0,
       rows: [
-        { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+        { component: "runner-ready", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
         { component: "hyperbot-ready", durationMs: 12600, verdict: "observed", budget: 160000, sessionKind: "first" },
-        { component: "api-ready", durationMs: 3000, verdict: "ok", budget: 8000, sessionKind: "first" },
+        { component: "api-ready", durationMs: 3000, verdict: "ok", budget: 8000, sessionKind: "first", note: "cross-domain pair 豁免" },
         { component: "jw-ready", durationMs: null, verdict: "skipped", budget: 20000, sessionKind: "first", note: "jw-skipped 豁免" },
       ],
     }));
@@ -4623,10 +4646,16 @@ test("G7: the current-test table carries 起止打点 (real event pair) and 备�
       });
       return row ? /<td class="span-cell"><code>([^<]+)<\/code><\/td>/.exec(row)?.[1] : undefined;
     };
-    assert.equal(spanOf("shell-boot"), "module-load → stack-spawned", "pair-row span is the real `from → to` events");
+    // runner-ready, not shell-boot: only the big number's row and its listed
+      // small metrics are rendered (SUBMETRIC_OF), and shell-boot is not one.
+      assert.equal(spanOf("runner-ready"), "runner-spawn → runner-healthy", "pair-row span is the real `from → to` events");
+      assert.equal(spanOf("shell-boot"), undefined, "a row that is not a small metric of ③ is not rendered");
     assert.equal(spanOf("hyperbot-ready"), "hyperbot-start → hyperbot-ready", "G1 pair row names its real events");
     assert.equal(spanOf("api-ready"), "api-spawn → HEALTH-200", "cross-domain pair names both events");
-    assert.equal(spanOf("jw-ready"), "spawn-jw-app → IS-UP", "a skipped row still states its pair");
+    // jw-ready is skipped on every Hyperbot run and is not a listed small
+      // metric, so it has no row; a listed row that was skipped would still
+      // state its pair (rowHtml reads the pair table for every row it renders).
+      assert.equal(spanOf("jw-ready"), undefined, "an always-skipped row outside the window rule is not rendered");
     assert.match(spanOf("installer") ?? "", /statSync\(installer\)\.size → MB/,
       "a non-timing row says so instead of faking an arrow");
     assert.match(spanOf("hyperbot") ?? "", /piecesMB\.hyperbot → MB/,
@@ -4645,7 +4674,9 @@ test("G7: the current-test table carries 起止打点 (real event pair) and 备�
     // carry one.
     assert.match(html, /<td class="note">大指标 = setup\.exe 文件字节直接读取/,
       "installer's 备注（计算方式） says how the big number is read");
-    assert.match(html, /<td class="note">[^<]*jw-skipped 豁免/, "the gate's own note rides along in 备注（计算方式）");
+    // (the note carrier is api-ready, a listed small metric; jw-ready is
+    // skipped on every run and is no longer rendered - see SUBMETRIC_OF.)
+    assert.match(html, /<td class="note">[^<]*cross-domain pair 豁免/, "the gate's own note rides along in 备注（计算方式）");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
