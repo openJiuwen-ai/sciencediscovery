@@ -30,10 +30,12 @@ import { cleanupTempDir } from "../testing/temp-dir.js";
 import type { McpCatalog } from "@sciencediscovery/schema";
 import type { McpTransportClient } from "@sciencediscovery/data-source";
 
-test("Docker forwards both documented LLM Wiki settings", () => {
+test("Docker forwards the documented LLM Wiki and Stevin settings", () => {
   const compose = readFileSync(new URL("../../../../docker-compose.yml", import.meta.url), "utf8");
   const example = readFileSync(new URL("../../../../.env.docker.example", import.meta.url), "utf8");
-  for (const key of ["SCIENCE_AGENT_LLM_WIKI_URL", "SCIENCE_AGENT_LLM_WIKI_TOKEN"]) {
+  for (const key of [
+    "SCIENCE_AGENT_LLM_WIKI_URL", "SCIENCE_AGENT_LLM_WIKI_TOKEN", "SCIENCE_AGENT_STEVIN_URL", "SCIENCE_AGENT_STEVIN_TOKEN",
+  ]) {
     assert.match(compose, new RegExp(`^\\s+${key}: "\\$\\{${key}:-\\}"`, "m"));
     assert.match(example, new RegExp(`^${key}=`, "m"));
   }
@@ -161,7 +163,7 @@ test("MCP source API exposes only native MCP sources", async (context) => {
   }>;
   assert.deepEqual(sources.map((source) => source.manifest.id).sort(), [
     "arxiv", "biorxiv", "chembl", "clinvar", "ensembl", "europe-pmc",
-    "geo", "llm-wiki", "medrxiv", "pdb", "pubmed", "reactome", "uniprot",
+    "geo", "llm-wiki", "medrxiv", "pdb", "pubmed", "reactome", "stevin", "uniprot",
   ]);
   assert.equal(sources.find((source) => source.manifest.id === "uniprot")?.status.status, "ready");
   assert.equal(sources.find((source) => source.manifest.id === "llm-wiki")?.status.status, "misconfigured");

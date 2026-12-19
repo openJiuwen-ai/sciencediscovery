@@ -103,6 +103,10 @@
               "label": "llm-wiki"
             },
             {
+              "id": "stevin",
+              "label": "stevin"
+            },
+            {
               "id": "web",
               "label": "web"
             }
@@ -253,6 +257,10 @@
             {
               "id": "llm-wiki",
               "label": "llm-wiki"
+            },
+            {
+              "id": "stevin",
+              "label": "stevin"
             },
             {
               "id": "web",

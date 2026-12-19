@@ -1261,6 +1261,18 @@
       ]
     },
     {
+      "source": "packages/mcp-sources/src/stevin.ts",
+      "risk": "P2",
+      "owner": "mcp-sources",
+      "tests": [
+        {
+          "source": "packages/mcp-sources/src/stevin.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/mcp-sources/src/uniprot-plugin.ts",
       "risk": "P2",
       "owner": "mcp-sources",
