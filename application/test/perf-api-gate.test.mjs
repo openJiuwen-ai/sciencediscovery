@@ -1304,8 +1304,16 @@ test("fixed route: a completed first chat without recording-done is judged, and 
       "run-enqueue", "idle:enqueue->schedule", "run-schedule",
       "idle:schedule->build", "agent-build", "tail:build->run-end",
     ], "the fixed-route partition joins the build straight to the run end");
-    assert.deepEqual(ledger.nested.map((p) => p.key), ["skills-list", "skills-import"],
+    // PR #2603 review F3: the ledger names the submission segments the row
+    // table judges. On this route the submit pair runs (asserted above), so
+    // it is nested detail WITH a parent — under the tail that replaced the
+    // gateway gap. The dispatch is not listed: its end event is the gateway's
+    // model-dispatch-enter, which this route never writes.
+    assert.deepEqual(ledger.nested.map((p) => p.key), ["skills-list", "skills-import", "hyperbot-submit"],
       "only nested detail that has a parent on this route is listed");
+    const nestedSubmit = ledger.nested.find((p) => p.key === "hyperbot-submit");
+    assert.equal(nestedSubmit.inside, "tail:build->run-end", "the submit segment nests under the part that replaced the gap");
+    assert.equal(nestedSubmit.ms, submit.durationMs, "the ledger and the row table measure the same submit span");
   } finally {
     log.cleanup();
   }

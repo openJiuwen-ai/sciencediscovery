@@ -751,3 +751,41 @@ test("plan renderer (m): a completed but unanswered window before the answered o
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// --- PR #2603 review (2026-12-19), F16: the plan report hides a failing row the
+// small-metric table does not list. The table is display only — the gate still
+// judges every row — so the row-level counters and the ledger must be computed
+// from ALL judged rows, and a failing unlisted row must be named on its card.
+test("plan renderer (F16): a failing row the small-metric table does not list is still counted and named", () => {
+  const tmp = tmpDir("unlisted-failure");
+  try {
+    const row = (component, durationMs, verdict) => ({ component, durationMs, verdict, budget: 180000, sessionIndex: 1, sessionKind: "first" });
+    write(tmp, "perf-5-first-chat-win.json", {
+      ...docBase,
+      firstChat: { windowMs: 3272, complete: true, missing: [], modelCalls: 1, modelNames: ["mock"] },
+      rows: [
+        row("run-enqueue", 18, "ok"),
+        row("run-schedule", 12, "ok"),
+        row("agent-build", 190, "ok"),
+        // nested inside first-byte: judged, not listed
+        row("model-dispatch", 90000, "hang"),
+        row("first-byte", 84, "ok"),
+        row("first-chat-e2e", 3272, "ok"),
+        // computed (window - model): judged, not listed
+        row("first-chat-app", 3257, "ok"),
+      ],
+    });
+    const html = render(tmp);
+    assert.match(html, /hang 失败项 <b>1<\/b>/, "the hidden hang is counted, not dropped");
+    // `render` returns only the HTML; the console line needs the process.
+    const run = spawnSync(process.execPath, [PLAN, tmp, "--out", join(tmp, "..", "plan-out2.html")], { encoding: "utf8" });
+    assert.equal(run.status, 0, `perf-report-plan.mjs must exit 0 (stderr: ${run.stderr})`);
+    assert.match(run.stdout, /hang rows 1/, "the console line counts it too");
+    const chatCard = html.slice(html.indexOf('<span class="r-card-title">⑤ 首对话'), html.indexOf('<span class="r-card-title">⑤b'));
+    assert.match(chatCard, /model-dispatch/, "the failing hidden row is named on the ⑤ card");
+    assert.doesNotMatch(chatCard, /<div class="r-subhead">[^<]*model-dispatch/,
+      "and it is still not listed as a small-metric curve");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
