@@ -50,7 +50,7 @@ on:
         description: "Real E2E workers for this manual run (allowed: 1, 2, 4, 8)"
         type: choice
         options: ['1', '2', '4', '8']
-        default: '2'
+        default: '8'
   workflow_call:
     inputs:
       skip-coverage:
@@ -99,7 +99,7 @@ on:
       max-parallel:
         description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4, 8)"
         type: number
-        default: 2
+        default: 8
 
 # Keyed on the calling workflow and ref so different pipelines can run on the
 # same branch. The release profile has its own group per event so manual L5
@@ -119,7 +119,7 @@ jobs:
   # Routing must survive a failing L1 check so L4/L5 can still collect real evidence.
   policy:
     name: Select CI policy
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) && github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login && github.actor == github.event.pull_request.user.login && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'pr' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'merge' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) && (github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login || (github.event.pull_request.head.repo.full_name == github.event.pull_request.base.repo.full_name && github.event.pull_request.head.repo.owner.login == github.event.pull_request.base.repo.owner.login)) && github.actor == github.event.pull_request.user.login && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'pr' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'merge' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || ((github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch') && (inputs.profile == 'daily' || inputs.profile == 'release') && '["self-hosted","Linux","sciencediscovery-light"]') || '"ubuntu-latest"') }}
     # A cold self-hosted runner must download and cache the pinned Node runtime
     # before policy can run; allow time for the release asset on either architecture.
     timeout-minutes: 15
@@ -239,7 +239,7 @@ jobs:
       profile: ${{ needs.policy.outputs.profile }}
       backend: ${{ needs.policy.outputs.backend }}
       e2e-model: ${{ inputs.e2e-model || '' }}
-      max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 2)) }}
+      max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 8)) }}
 
   real-scheduled:
     name: L4/L5 real E2E
@@ -253,7 +253,7 @@ jobs:
       profile: ${{ needs.policy.outputs.profile }}
       backend: ${{ needs.policy.outputs.backend }}
       e2e-model: ${{ inputs.e2e-model || '' }}
-      max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 2)) }}
+      max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 8)) }}
 
   st-real:
     name: Real model ST
@@ -514,6 +514,7 @@ jobs:
     timeout-minutes: 90
     env:
       CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
+      CI_ST_MAX_GROUPS: "999"
     steps:
       - uses: actions/checkout@v4
 

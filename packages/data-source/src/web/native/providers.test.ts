@@ -212,6 +212,10 @@ test("provider error documents are reported as failures, not cached content", ()
   assert.equal(isErrorDocument('{"results": []}'), false);
   assert.equal(isErrorDocument('[{"title": "ok"}]'), false);
   assert.equal(errorDocumentCode("Error: HTTP 429 too many requests"), "rate-limited");
+  assert.equal(errorDocumentCode('{"status":429}'), "rate-limited");
+  assert.equal(errorDocumentCode("status:429"), "rate-limited");
+  assert.notEqual(errorDocumentCode("Error: fetch failed for http://127.0.0.1:42913/"), "rate-limited");
+  assert.notEqual(errorDocumentCode("Error: fetch failed for http://127.0.0.1:429/"), "rate-limited");
   assert.equal(errorDocumentCode("Error: unauthorized"), "unauthorized");
   assert.equal(errorDocumentCode("Error: request timed out"), "timeout");
   assert.equal(errorDocumentCode("Error: nothing matched"), "semantic-error");

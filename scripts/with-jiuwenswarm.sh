@@ -100,7 +100,13 @@ fi
 "$repository_root/scripts/jiuwenswarm.sh" setup 8>&- >> "$log" 2>&1 || blocked "JiuwenSwarm could not be installed"
 if ! "$repository_root/scripts/jiuwenswarm.sh" status 8>&- >/dev/null 2>&1; then
   jiuwenswarm_started=1
-  "$repository_root/scripts/jiuwenswarm.sh" start 8>&- >> "$log" 2>&1 || blocked "JiuwenSwarm did not start"
+  if ! "$repository_root/scripts/jiuwenswarm.sh" start 8>&- >> "$log" 2>&1; then
+    instance_log="$JIUWENSWARM_HOME/jiuwenswarm-$JIUWENSWARM_INSTANCE.log"
+    if [[ -f "$instance_log" ]]; then
+      { printf '--- tail of %s ---\n' "$instance_log"; tail -18 "$instance_log"; } >> "$log" 2>&1
+    fi
+    blocked "JiuwenSwarm did not start"
+  fi
 fi
 # Runtime ports are only required once the instance is running.
 load_endpoints || blocked "the started instance has no endpoints"
@@ -140,18 +146,19 @@ with socket.socket() as listener, socket.socket() as unused_legacy:
 PYTHON
 adapter_pid=$!
 adapter_port=""
+adapter_ready=0
 for _ in $(seq 1 60); do
   kill -0 "$adapter_pid" 2>/dev/null || blocked "the adapter exited"
   if [[ -z "$adapter_port" ]]; then
     adapter_port="$(sed -n 's/^SD_BOUND_ADAPTER_PORT=\([0-9][0-9]*\)$/\1/p' "$log" | tail -1)"
   fi
-  if [[ -n "$adapter_port" ]] && curl --noproxy 127.0.0.1 --silent --fail "http://127.0.0.1:$adapter_port/agent/info" >/dev/null 2>&1; then
+  if [[ -n "$adapter_port" ]] && curl --noproxy 127.0.0.1 --silent --fail "http://127.0.0.1:$adapter_port/agent/info" 2>/dev/null | grep -q '"reachable": *true'; then
+    adapter_ready=1
     break
   fi
   sleep 0.5
 done
-[[ -n "$adapter_port" ]] && curl --noproxy 127.0.0.1 --silent --fail "http://127.0.0.1:$adapter_port/agent/info" | grep -q '"reachable": *true' \
-  || blocked "the adapter does not reach JiuwenSwarm"
+[[ "$adapter_ready" -eq 1 ]] || blocked "the adapter does not reach JiuwenSwarm"
 
 export SCIENCE_AGENT_EXECUTOR=jiuwenswarm
 export SCIENCE_AGENT_ADAPTER_URL="http://127.0.0.1:$adapter_port"

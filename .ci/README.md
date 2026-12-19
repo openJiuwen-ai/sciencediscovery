@@ -267,20 +267,28 @@ Desktop mocked checks to the `sciencediscovery` pool. Credential-free
 policy, L1, coverage, gate, and real plan/accounting jobs use
 `sciencediscovery-light`. `CI_SELF_HOSTED_REAL_E2E=true` additionally routes
 credentialed L3 workers to `sciencediscovery` when both variables are enabled.
-The `nightly-research` Environment still supplies credentials. Scheduled
-research and distribution jobs use GitHub-hosted runners.
+`daily` and `release` profiles (`schedule`, tag `push`, `workflow_call`, and
+`workflow_dispatch`) route directly to the persistent `sciencediscovery` and
+`sciencediscovery-light` pools without requiring `CI_SELF_HOSTED_MANUAL`, and
+`external-st` routes `standard` and `sdk` shards to `sciencediscovery` while
+keeping `privileged` on `ubuntu-24.04`. The `nightly-research` Environment
+still supplies credentials. Distribution jobs use GitHub-hosted runners.
 
 Turn on merge-queue routing after the light and heavy runner pools are
 available and warm. The self-hosted jobs reuse the local `/ci-cache` and
 require working Bubblewrap and Chromium system dependencies. Clearing
-`CI_SELF_HOSTED_MERGE_QUEUE` affects newly queued runs. Requeue runs waiting on
-an unavailable pool. The job-completed hook clears temporary run data.
+`CI_SELF_HOSTED_MERGE_QUEUE` only affects newly queued merge-queue runs; to
+roll back `daily`, `release`, or `external-st` self-hosted routing, revert the
+corresponding routing change in `.ci/tier-policy.mjs` and the workflow files.
+Requeue runs waiting on an unavailable pool. The job-completed hook clears
+temporary run data.
 
 #### Self-hosted routing for trusted pull requests
 
 The policy job samples the `sciencediscovery-pr` pool when the PR’s
-author has association `OWNER`, `MEMBER`, or `COLLABORATOR`, the author owns
-the head repository, and the triggering GitHub actor is that author.
+author has association `OWNER`, `MEMBER`, or `COLLABORATOR`, the head branch
+lives in either the author’s own fork or the base repository itself, and the
+triggering GitHub actor is that author.
 The policy log records the decision. Register PR runners only with the `sciencediscovery-pr` pool label and keep
 their `/ci-cache` and `/runner-state` mounts separate from the merge-queue
 pools. Use the job-completed hook to clear temporary state. Distribution jobs

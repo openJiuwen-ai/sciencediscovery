@@ -123,7 +123,8 @@ export function errorDocumentCode(content: string): ProviderErrorCode {
   const message = content.toLowerCase();
   if (message.includes("timed out") || message.includes("timeout")) return "timeout";
   if (["401", "403", "unauthor", "forbidden"].some((marker) => message.includes(marker))) return "unauthorized";
-  if (["429", "rate limit", "too many requests"].some((marker) => message.includes(marker))) return "rate-limited";
+  const messageWithoutUrls = message.replace(/https?:\/\/[^\s"'<>]+/g, "");
+  if (/(?<!\d)429(?!\d)/.test(messageWithoutUrls) || ["rate limit", "too many requests"].some((marker) => message.includes(marker))) return "rate-limited";
   if (["500", "502", "503", "504", "server error"].some((marker) => message.includes(marker))) return "server-error";
   return "semantic-error";
 }

@@ -75,12 +75,18 @@ test("R2C-LAUNCH-011 actual Swarm exit during gateway grace cannot return a dead
   const child = spawn(definition.command, definition.args, { cwd: definition.cwd, env: definition.env, stdio: ["ignore", "pipe", "pipe"] });
   let output = ""; child.stdout.on("data", chunk => { output += chunk; }); child.stderr.on("data", chunk => { output += chunk; });
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) { const done = once(child, "exit"); child.kill("SIGTERM"); await done; } });
-  const pending = waitForGateway(system.paths, system.context.baseEnv, () => child.exitCode !== null || child.signalCode !== null);
-  // Observe the real SDK's status until it reports ports, then stop its controller
-  // during the production six-second grace; no fake clock or status output.
-  await observe(async () => (await run(system.python, ["-c", "import sys;sys.argv=['jiuwenswarm-start','--status','sciencediscovery'];from jiuwenswarm.start_services import main;main()"],
-    { env: definition.env, timeout: 10_000 }).catch(() => ({ stdout: "" }))).stdout, text => /^Status:\s*running/mu.test(text), "real Swarm status running", 120_000);
-  await new Promise(done => setTimeout(done, 2500));
-  const ended = once(child, "exit"); child.kill("SIGTERM"); await ended;
-  await assert.rejects(pending, /exited/u, output);
+  let killed = false;
+  const error = await waitForGateway(system.paths, system.context.baseEnv, () => child.exitCode !== null || child.signalCode !== null, {
+    portAccepts: async () => {
+      if (!killed) {
+        killed = true;
+        const ended = once(child, "exit");
+        child.kill("SIGTERM");
+        await ended;
+      }
+      return false;
+    },
+  }).then(() => null, (cause: unknown) => cause);
+  assert.ok(error instanceof Error, `expected waitForGateway to reject\n${output}`);
+  assert.match(error.message, /exited/u, output);
 });

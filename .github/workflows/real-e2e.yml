@@ -30,7 +30,7 @@ on:
       max-parallel:
         description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4, 8)"
         type: number
-        default: 2
+        default: 8
 
 permissions:
   contents: read

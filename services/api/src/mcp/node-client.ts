@@ -330,7 +330,8 @@ function classifyError(error: unknown): ErrorClassification {
   if (lowered.includes("timed out") || lowered.includes("timeout")) {
     return withRetry({ status: "timeout", failureKind: "timeout", ...(exception ? { exception } : {}) });
   }
-  if (lowered.includes("429") || lowered.includes("rate limit") || lowered.includes("too many requests")) {
+  const loweredWithoutUrls = lowered.replace(/https?:\/\/[^\s"'<>]+/g, "");
+  if (/(?<!\d)429(?!\d)/.test(loweredWithoutUrls) || lowered.includes("rate limit") || lowered.includes("too many requests")) {
     return withRetry({ status: "rate-limited" });
   }
   if (["connection", "transport", "network", "broken pipe", "reset by peer", "closed", "spawn"].some((marker) => lowered.includes(marker))) {

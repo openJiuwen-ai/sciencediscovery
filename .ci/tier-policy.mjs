@@ -54,9 +54,15 @@ export function pullRequestTrust(payload, actor) {
     return { trusted: false, reason: `author association ${pr.author_association ?? 'missing'} is not ${TRUSTED_PR_ASSOCIATIONS.join('/')}` };
   }
   const headOwner = pr.head?.repo?.owner?.login;
-  if (headOwner !== author) return { trusted: false, reason: `head repository owner ${headOwner ?? 'missing'} is not the author ${author}` };
+  const baseOwner = pr.base?.repo?.owner?.login;
+  const headFullName = pr.head?.repo?.full_name;
+  const baseFullName = pr.base?.repo?.full_name;
+  const sameRepo = Boolean(headFullName && baseFullName && headFullName === baseFullName && headOwner === baseOwner);
+  if (headOwner !== author && !sameRepo) {
+    return { trusted: false, reason: `head repository owner ${headOwner ?? 'missing'} is not the author ${author}` };
+  }
   if (actor !== author) return { trusted: false, reason: `triggering actor ${actor || 'missing'} is not the author ${author}` };
-  return { trusted: true, reason: `${author} (${pr.author_association}) pushed to their own fork` };
+  return { trusted: true, reason: `${author} (${pr.author_association}) pushed to ${sameRepo ? 'the base repository' : 'their own fork'}` };
 }
 
 export function route(
@@ -72,10 +78,16 @@ export function route(
   // candidates always receive L3, even when there is just one queued PR.
   const profile = event === 'pull_request' ? 'pr' : event === 'merge_group' ? 'merge' : requested;
   // Merge-queue self-hosted jobs are explicitly opted in. Trusted PRs use a
-  // separate pool, independent of the merge-queue variable. A manual run joins
-  // the pool its requested profile belongs to, and only when opted in.
+  // separate pool, independent of the merge-queue variable. Manual pr/merge
+  // dispatches opt in via CI_SELF_HOSTED_MANUAL. Daily and release runs
+  // (scheduled, tag push, workflow_call, or manual dispatch) unconditionally
+  // route to the self-hosted pools.
   const manual = event === 'workflow_dispatch' && selfHostedManual === true;
-  const self_hosted_merge_queue = (event === 'merge_group' && selfHostedMergeQueue === true) || (manual && profile === 'merge');
+  const scheduledOrRelease = ['schedule', 'push', 'workflow_call', 'workflow_dispatch'].includes(event)
+    && (profile === 'daily' || profile === 'release');
+  const self_hosted_merge_queue = (event === 'merge_group' && selfHostedMergeQueue === true)
+    || (manual && profile === 'merge')
+    || scheduledOrRelease;
   const self_hosted_pr = (event === 'pull_request' && trustedPr === true) || (manual && profile === 'pr');
   const self_hosted = self_hosted_merge_queue || self_hosted_pr;
   const target_arch = self_hosted_merge_queue || self_hosted_pr

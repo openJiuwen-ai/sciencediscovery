@@ -68,6 +68,17 @@ test('only an owner, member or collaborator pushing to their own fork is a trust
   // The head branch must be in the author's own fork, not someone else's.
   assert.equal(pullRequestTrust(prEvent({ headOwner: 'mallory' }), 'alice').trusted, false);
   assert.equal(pullRequestTrust(prEvent({ headOwner: 'openJiuwen-ai' }), 'alice').trusted, false);
+  // A member pushing to a branch in the base repository itself is also trusted.
+  const sameRepoPr = {
+    pull_request: {
+      user: { login: 'alice' },
+      author_association: 'MEMBER',
+      head: { repo: { owner: { login: 'openJiuwen-ai' }, full_name: 'openJiuwen-ai/sciencediscovery' } },
+      base: { repo: { owner: { login: 'openJiuwen-ai' }, full_name: 'openJiuwen-ai/sciencediscovery' } },
+    },
+  };
+  assert.equal(pullRequestTrust(sameRepoPr, 'alice').trusted, true);
+  assert.equal(pullRequestTrust(sameRepoPr, 'mallory').trusted, false);
   // A deleted head fork carries no repository.
   assert.equal(pullRequestTrust(prEvent({ headOwner: null }), 'alice').trusted, false);
   // Someone else pushed to the member's branch: a fork collaborator, or a
@@ -148,7 +159,7 @@ test('the architecture sampled by the policy job pins the PR pool, and its targe
 
 test('trustedPr never routes other events, and the merge queue keeps its own pools', () => {
   for (const event of ['workflow_dispatch', 'workflow_call', 'schedule', 'push']) {
-    for (const profile of ['pr', 'merge', 'daily', 'release', 'package']) {
+    for (const profile of ['pr', 'merge', 'package']) {
       const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows', {
         selfHostedMergeQueue: true, trustedPr: true,
       });
@@ -157,6 +168,13 @@ test('trustedPr never routes other events, and the merge queue keeps its own poo
       for (const key of ['ut_runner', 'light_runner']) {
         assert.equal(JSON.parse(policy[key]), 'ubuntu-latest', `${event}/${profile} ${key}`);
       }
+    }
+    for (const profile of ['daily', 'release']) {
+      const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows', {
+        trustedPr: true,
+      });
+      assert.equal(policy.self_hosted_pr, false, `${event}/${profile}`);
+      assert.equal(policy.self_hosted, true, `${event}/${profile}`);
     }
   }
   const queue = policyFor('merge_group', { mergeQueue: true });
@@ -183,6 +201,26 @@ test('ci.yml routes trusted PR jobs to the PR pool after sampling the shared run
   const policyRuns = runsOf(ci.policy);
   assert.deepEqual(evaluate(policyRuns, { policy: trusted }), [...SELF_HOSTED_PR_POLICY_RUNNER]);
   assert.equal(evaluate(policyRuns, { policy: untrusted }), 'ubuntu-latest');
+  const evaluatePolicy = (eventPayload, actor) =>
+    runInNewContext(policyRuns, {
+      github: { event_name: 'pull_request', actor, event: eventPayload },
+      contains: (items, value) => items.includes(value),
+      vars: {},
+      matrix: {},
+      needs: { policy: { outputs: {} } },
+      fromJSON: JSON.parse,
+    }, { timeout: 100 });
+  const sameRepoPr = (association = 'MEMBER') => ({
+    pull_request: {
+      user: { login: 'alice' },
+      author_association: association,
+      head: { repo: { owner: { login: 'openJiuwen-ai' }, full_name: 'openJiuwen-ai/sciencediscovery' } },
+      base: { repo: { owner: { login: 'openJiuwen-ai' }, full_name: 'openJiuwen-ai/sciencediscovery' } },
+    },
+  });
+  assert.deepEqual(evaluatePolicy(sameRepoPr('MEMBER'), 'alice'), [...SELF_HOSTED_PR_POLICY_RUNNER]);
+  assert.equal(evaluatePolicy(sameRepoPr('MEMBER'), 'mallory'), 'ubuntu-latest');
+  assert.equal(evaluatePolicy(sameRepoPr('CONTRIBUTOR'), 'alice'), 'ubuntu-latest');
   assert.doesNotMatch(ci.policy, /CI_SELF_HOSTED_PR/);
   for (const output of ['self_hosted_pr', 'self_hosted', 'light_runner']) {
     assert.match(ci.policy, new RegExp(`${output}: \\$\\{\\{ steps\\.policy\\.outputs\\.${output} \\}\\}`), output);
