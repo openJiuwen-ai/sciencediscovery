@@ -2,29 +2,14 @@
 
 The API uses two local npm archives for the host client and wire contracts.
 They were built from
-[Hyperbot `1598c88`](https://github.com/ThinkFlowLab/hyperbot/tree/1598c88166eedfb6dd45aaf0d3b35e8181556747),
+[Hyperbot `5156815`](https://github.com/ThinkFlowLab/hyperbot/tree/51568153fa59947bd84d3e64f0fba17bf6853866),
 the same revision used for the bundled server. Their npm manifests declare
-`0.0.2`. The pinned source includes the host execution and native attachment
-changes from [Hyperbot PR #106](https://github.com/ThinkFlowLab/hyperbot/pull/106),
-the JSON read receipt fix from [Hyperbot PR #108](https://github.com/ThinkFlowLab/hyperbot/pull/108),
-the MCP read deadline and failure receipt fixes from
-[Hyperbot PR #109](https://github.com/ThinkFlowLab/hyperbot/pull/109),
-opt-in concurrent host tool waits from
-[Hyperbot PR #110](https://github.com/ThinkFlowLab/hyperbot/pull/110),
-and a Worker reminder as a run approaches its configured tool-iteration limit
-from [Hyperbot PR #111](https://github.com/ThinkFlowLab/hyperbot/pull/111).
-The server revision also fixes webpage evidence receipts and supports 12 attached
-Skill resources and includes bounded opt-in native reads from
-[Hyperbot PR #120](https://github.com/ThinkFlowLab/hyperbot/pull/120). The contracts archive was repacked from this commit to keep Worker
-validation aligned with the native Skill read limits. Relative to `1f13db3`,
-only `package/worker-protocol-v1.json` changed in the extracted package.
-Its three `maxLength` values changed from 8192 to 36864 for the enclosing
-content, 7168 to 32768 for Markdown, and 4096 to 16384 for resource content.
-The upstream npm manifest still declares `0.0.2`. The revision and SHA-256
-identify this build, since the package version alone is ambiguous.
-The contracts SHA-256 changed from
-`58866633e658479fd61109b7ec77ca37b468d8c76b9cfed45477148fb1fff89c` to
-`92c5cd37d8ef0a0f2b0d049ce3905c099a33e2e688396e65763d70e26172ae2c`.
+`0.0.3`, which includes [Hyperbot PR #337](https://github.com/ThinkFlowLab/hyperbot/pull/337)
+(`toolResultLimits.hostInlineLimit` for host-bounded tool outputs) and
+[Hyperbot PR #363](https://github.com/ThinkFlowLab/hyperbot/pull/363)
+(`ToolReply.content` `maxLength: 128000` in the Worker wire protocol) alongside
+the earlier host execution, concurrent wait, and bounded native Skill read
+changes.
 The SD extension checks the optional `@hyperbot/skills.skillReadCapabilities`
 export before enabling larger native Skill files. Servers without that export
 keep the legacy split documents. This pinned revision supports the capability
@@ -37,10 +22,10 @@ Pinning these client archives keeps the SDK and the server on the same host
 execution and attachment contracts.
 
 The [vendored component SBOM](./hyperbot.cdx.json) records the package versions,
-source and archive SHA-256 hashes. The npm lockfile also pins the SHA-512
-integrity. The pinned checkout has no root license file or license declaration
-in either package manifest. The SBOM leaves those licenses unspecified.
-Redistribution permission needs to be confirmed with the upstream maintainers.
+license, source, and archive SHA-256 hashes. The npm lockfile also pins the
+SHA-512 integrity. Both `0.0.3` packages declare `"license": "Apache-2.0"` in
+their package manifests and bundle `package/LICENSE`, and the SBOM records
+`Apache-2.0` accordingly.
 
 For installers and Linux binaries, the bundler applies
 [`server-skills.patch`](./server-skills.patch) to the pinned source. The patch

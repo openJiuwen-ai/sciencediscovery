@@ -1,5 +1,5 @@
 diff --git a/apps/server/package.json b/apps/server/package.json
-index e96f698..43b50e4 100644
+index 057b987..dbb3884 100644
 --- a/apps/server/package.json
 +++ b/apps/server/package.json
 @@ -14,7 +14,8 @@
@@ -13,7 +13,7 @@ index e96f698..43b50e4 100644
    "optionalDependencies": {
      "@hyperbot/computer": "workspace:*"
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 2d32db8..62bb0f1 100644
+index f67ab0a..f07c8c5 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -51,6 +51,9 @@ importers:

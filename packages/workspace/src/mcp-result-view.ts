@@ -184,7 +184,7 @@ function compactRecord(
 function searchMetadata(result: JsonObject): JsonObject {
   const data = object(result.data);
   if (!data) return {};
-  const keys = ["query", "returned", "total", "offset", "hasMore", "nextOffset", "sortBy", "sortOrder"];
+  const keys = ["query", "batch", "detail", "queryCount", "returned", "total", "offset", "hasMore", "nextOffset", "sortBy", "sortOrder"];
   return Object.fromEntries(keys.filter((key) => data[key] !== undefined).map((key) => [key, data[key]]));
 }
 

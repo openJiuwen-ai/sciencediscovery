@@ -69,6 +69,9 @@ const objectSchema = (properties: Record<string, unknown>, required: string[]) =
 });
 const text = (maxLength = 500) => ({ maxLength, minLength: 1, type: "string" });
 const limit = { default: 5, maximum: 25, minimum: 1, type: "integer" };
+const searchOffset = { default: 0, maximum: 10_000, minimum: 0, type: "integer" };
+const searchQueries = { items: text(), maxItems: 8, minItems: 1, type: "array" };
+const searchDetail = { default: "full", enum: ["compact", "full"], type: "string" };
 const accession = (pattern: string) => ({ maxLength: 80, minLength: 1, pattern, type: "string" });
 // A retrieval window is declared here or the model cannot send it at all; the
 // connectors forward it to the provider instead of filtering what came back
@@ -151,15 +154,18 @@ export const PUBLIC_BIOMED_SOURCE_DEFINITIONS: SourceDefinition[] = [
         resultType: "artifact-plan",
       },
       search: {
-        description: "Search arXiv metadata and abstracts.",
+        description: "Search arXiv metadata and abstracts. Provide either query or queries (up to 8 per call), and optional detail=\"compact\" for title/year/identifier shortlists.",
         inputSchema: objectSchema({
+          detail: searchDetail,
           limit,
-          offset: { default: 0, maximum: 10_000, minimum: 0, type: "integer" },
+          offset: searchOffset,
+          queries: searchQueries,
           query: text(),
           ...retrievalWindow,
-        }, ["query"]),
+        }, []),
         keywords: ["arXiv", "preprint", "e-print"],
         priority: 90,
+        timeoutMs: 60_000,
       },
     },
   },
@@ -184,10 +190,18 @@ export const PUBLIC_BIOMED_SOURCE_DEFINITIONS: SourceDefinition[] = [
         resultType: "artifact-plan",
       },
       search: {
-        description: "Search PubMed metadata and abstracts.",
-        inputSchema: objectSchema({ limit, query: text(), ...retrievalWindow }, ["query"]),
+        description: "Search PubMed metadata and abstracts. Provide either query or queries (up to 8 per call), and optional detail=\"compact\" for title/year/identifier shortlists.",
+        inputSchema: objectSchema({
+          detail: searchDetail,
+          limit,
+          offset: searchOffset,
+          queries: searchQueries,
+          query: text(),
+          ...retrievalWindow,
+        }, []),
         keywords: ["PubMed", "PMID", "biomedical literature"],
         priority: 95,
+        timeoutMs: 45_000,
       },
     },
   },
@@ -212,10 +226,18 @@ export const PUBLIC_BIOMED_SOURCE_DEFINITIONS: SourceDefinition[] = [
         resultType: "artifact-plan",
       },
       search: {
-        description: "Search Europe PMC core metadata and abstracts.",
-        inputSchema: objectSchema({ limit, query: text(), ...retrievalWindow }, ["query"]),
+        description: "Search Europe PMC core metadata and abstracts. Provide either query or queries (up to 8 per call), and optional detail=\"compact\" for title/year/identifier shortlists.",
+        inputSchema: objectSchema({
+          detail: searchDetail,
+          limit,
+          offset: searchOffset,
+          queries: searchQueries,
+          query: text(),
+          ...retrievalWindow,
+        }, []),
         keywords: ["Europe PMC", "PMCID", "open access literature"],
         priority: 93,
+        timeoutMs: 45_000,
       },
     },
   },
@@ -502,6 +524,13 @@ function validateAgainstSchema(schema: Record<string, unknown>, input: unknown):
   for (const required of (schema.required as string[] | undefined) ?? []) {
     if (object[required] === undefined) issues.push({ message: "is required", path: required });
   }
+  if ("query" in properties && "queries" in properties) {
+    if (object.query !== undefined && object.queries !== undefined) {
+      issues.push({ message: "cannot be combined with queries", path: "query" });
+    } else if (object.query === undefined && object.queries === undefined) {
+      issues.push({ message: "is required when queries is omitted", path: "query" });
+    }
+  }
   for (const [key, value] of Object.entries(object)) {
     const property = properties[key];
     if (!property) {
@@ -511,8 +540,30 @@ function validateAgainstSchema(schema: Record<string, unknown>, input: unknown):
     if (property.type === "string" && typeof value !== "string") issues.push({ message: "must be a string", path: key });
     if (property.type === "integer" && !Number.isInteger(value)) issues.push({ message: "must be an integer", path: key });
     if (property.type === "array" && !Array.isArray(value)) issues.push({ message: "must be an array", path: key });
-    if (typeof value === "string" && property.pattern && !new RegExp(String(property.pattern), "i").test(value)) {
-      issues.push({ message: "has an invalid format", path: key });
+    if (typeof value === "string") {
+      if (typeof property.minLength === "number" && value.length < property.minLength) issues.push({ message: "is too short", path: key });
+      if (typeof property.maxLength === "number" && value.length > property.maxLength) issues.push({ message: "is too large", path: key });
+      if (property.pattern && !new RegExp(String(property.pattern), "i").test(value)) {
+        issues.push({ message: "has an invalid format", path: key });
+      }
+    }
+    if (Array.isArray(value)) {
+      if (typeof property.minItems === "number" && value.length < property.minItems) issues.push({ message: "has too few items", path: key });
+      if (typeof property.maxItems === "number" && value.length > property.maxItems) issues.push({ message: "has too many items", path: key });
+      const itemSchema = property.items as Record<string, unknown> | undefined;
+      if (itemSchema) {
+        value.forEach((item, index) => {
+          const itemPath = `${key}[${index}]`;
+          if (itemSchema.type === "string" && typeof item !== "string") {
+            issues.push({ message: "must be a string", path: itemPath });
+            return;
+          }
+          if (typeof item === "string") {
+            if (typeof itemSchema.minLength === "number" && item.length < itemSchema.minLength) issues.push({ message: "is too short", path: itemPath });
+            if (typeof itemSchema.maxLength === "number" && item.length > itemSchema.maxLength) issues.push({ message: "is too large", path: itemPath });
+          }
+        });
+      }
     }
     if (Array.isArray(property.enum) && !property.enum.includes(value)) issues.push({ message: "has an unsupported value", path: key });
     if (typeof value === "number" && typeof property.minimum === "number" && value < property.minimum) issues.push({ message: "is too small", path: key });
