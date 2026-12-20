@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 import type { SessionDetail, SessionRun } from "../../packages/schema/src/index.js";
 import type { AgentTimer } from "../../services/api/src/agent-notifications.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
-import { runnerProcess, runnerToken } from "../helpers/runner-process.js";
+import { registerSharedRunnerCleanup, runnerProcess, runnerToken } from "../helpers/runner-process.js";
 import { createTest } from "../support/tagged/compat.mjs";
 import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
@@ -30,8 +31,16 @@ async function json<T>(response: Response, status = 200): Promise<T> {
 }
 
 async function setup(t: TestContext) {
-  const runner = await runnerProcess(t, { sandboxProvider: "bubblewrap" }, undefined, undefined, { SD_ST_RECORD_HTTP: "1" });
-  const f = await swarmArtifactFixture(t, { dataDir: runner.root, runnerUrl: runner.origin, runnerToken });
+  const sharedRoot = await mkdtemp(resolve(tmpdir(), "sd-runner-system-"));
+  const runnerCleanup: Array<() => Promise<unknown>> = [];
+  const apiCleanup: Array<() => Promise<unknown>> = [];
+  // Both services use this root. Keep their hooks under one owner so the
+  // API finishes writing before the Runner stops and the root is removed.
+  registerSharedRunnerCleanup(t, { root: sharedRoot, apiCleanup, runnerCleanup });
+  const runner = await runnerProcess({ after: cleanup => { runnerCleanup.push(cleanup); } },
+    { sandboxProvider: "bubblewrap" }, sharedRoot, undefined, { SD_ST_RECORD_HTTP: "1" });
+  const f = await swarmArtifactFixture({ after: cleanup => { apiCleanup.push(cleanup); } },
+    { dataDir: sharedRoot, runnerUrl: runner.origin, runnerToken });
   const root = `/api/sessions/${f.sessionId}`;
   await json(await f.api.json(root, { approvalMode: "always_allow" }, "PATCH"));
   const read = <T>(path: string) => f.api.request(root + path).then(response => json<T>(response));
