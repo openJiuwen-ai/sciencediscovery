@@ -3,12 +3,12 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 import type { ExecutionLogPage, ExecutionRecovery, RecoveryContext, SessionRun, SessionRunEvent, WorkspaceFileProvenance } from "../../packages/schema/src/index.js";
-import { runnerProcess, runnerToken } from "../helpers/runner-process.js";
+import { registerSharedRunnerCleanup, runnerProcess, runnerToken } from "../helpers/runner-process.js";
 import { createTest } from "../support/tagged/compat.mjs";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
@@ -28,15 +28,7 @@ async function setup(t: TestContext) {
   const apiCleanup: Array<() => Promise<unknown>> = [];
   // Both services use this root. Keep their hooks under one owner so the
   // API finishes writing before the Runner stops and the root is removed.
-  t.after(async () => {
-    const errors: unknown[] = [];
-    for (const cleanup of [...apiCleanup.reverse(), ...runnerCleanup]) {
-      try { await cleanup(); } catch (error) { errors.push(error); }
-    }
-    if (errors.length) throw new AggregateError(errors,
-      `Shared Runner fixture did not shut down cleanly; preserved ${root}: ${errors.map(String).join("; ")}`);
-    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-  });
+  registerSharedRunnerCleanup(t, { root, apiCleanup, runnerCleanup });
   const runner = await runnerProcess({ after: cleanup => { runnerCleanup.push(cleanup); } },
     { sandboxProvider: "bubblewrap" }, root, undefined, { SD_ST_RECORD_HTTP: "1" }, { requireGracefulShutdown: true });
   const f = await swarmArtifactFixture({ after: cleanup => { apiCleanup.push(cleanup); } },
