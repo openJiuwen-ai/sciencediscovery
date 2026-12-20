@@ -375,7 +375,9 @@ test("the import action defaults to no project and allows an existing project", 
       await dialog.getByRole("button", { name: "导入", exact: true }).click();
       // The import reports what it did, so a closed dialog is never mistaken for
       // an import that silently did nothing (#1626).
-      await expect(page.getByRole("status").filter({ hasText: "研究包已导入。" })).toBeVisible();
+      // Toasts stack for 5 s, so the inbox import from the previous step can
+      // still be on screen beside this one; check the newest toast.
+      await expect(page.getByRole("status").filter({ hasText: "研究包已导入。" }).last()).toBeVisible();
       // Import opens the read-only snapshot; it does not auto-create a writable copy.
       await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
       await expect(page.locator(".side-sub.is-active .side-session-name")).toHaveText("恢复的研究");
