@@ -13,6 +13,7 @@ import { cleanupJourney, createProjectAndSession } from "../../../test/helpers/j
 import { runTestCleanup } from "../../../test/helpers/test-failure.ts";
 import { drbApi, positiveNumber } from "../../../test/helpers/deepresearchbench.ts";
 import { deliveryOutcome, evolutionScorecard } from "../../../test/helpers/evolve-result.mjs";
+import { EvolveCompressionWait } from "../../../test/helpers/evolve-compression-wait.ts";
 import { apiBaseUrl, authorizationHeader } from "../../../test/e2e-auth.ts";
 import type { ModelApiVariant } from "@sciencediscovery/schema";
 import { THINKING_CONTROL_VARIANTS, THINKING_EFFORT_VARIANTS } from "@sciencediscovery/schema";
@@ -103,9 +104,13 @@ test("PUCT-COMPRESS documented text compression search", {
     await page.screenshot({ path: info.outputPath("selected-puct.png") });
 
     const send = async (text: string, useSeededDraft = false) => {
-      const before = new Set((await api<any[]>(`${prefix}/runs`)).map(run => run.id));
+      // Desktop draws Stop instead of Send while a run (including auto-continue) is active.
+      const sendButton = page.locator(".composer").getByRole("button", { name: /^(Send|Add to queue|发送|加入队列)$/ });
+      await expect(sendButton, "Composer should be idle with a Send button before the next turn").toBeVisible({ timeout: 30_000 });
       if (!useSeededDraft) await box.fill(text, { timeout: 15_000 });
-      await page.getByRole("button", { name: /^(Send|Add to queue|发送|加入队列)$/ }).click({ timeout: 15_000 });
+      await expect(sendButton, "Composer Send button should be enabled before the next turn").toBeEnabled({ timeout: 15_000 });
+      const before = new Set((await api<any[]>(`${prefix}/runs`)).map(run => run.id));
+      await sendButton.click({ timeout: 15_000 });
       let created: any;
       // Slash commands may expand into skill context, so compare persisted identities, not rewritten prompt text.
       await expect.poll(async () => {
@@ -115,24 +120,29 @@ test("PUCT-COMPRESS documented text compression search", {
       metrics.turns.push({ id: created.id, prompt: text });
       return created.id as string;
     };
-    runId = await send(`/evolve-design --algorithm puct ${task}`, true);
+    const initialRunId = await send(`/evolve-design --algorithm puct ${task}`, true);
+    runId = initialRunId;
     const deadline = Date.now() + budget;
     let confirmations = 0;
     let complete = false;
+    const waiter = new EvolveCompressionWait(initialRunId);
     while (Date.now() < deadline) {
-      const run = (await api<any[]>(`${prefix}/runs`)).find(run => run.id === runId);
+      const runs = await api<any[]>(`${prefix}/runs`);
       searches = await api<any[]>(`/api/evolve/runs?sessionId=${fixture.session.id}`);
-      metrics.run = run; metrics.searches = searches;
+      const decision = waiter.observe(runs, searches, Date.now());
+      runId = decision.runId;
+      metrics.run = decision.run; metrics.searches = searches;
       await save("evolve-metrics.json", metrics);
-      if (run && ["failed", "cancelled"].includes(run.status)) throw new Error(`Main run ${run.status}: ${run.error ?? "see trajectory"}`);
-      if (run?.status === "completed") {
-        if (!searches.length) {
-          if (confirmations++ >= 4) throw new Error("No search started after four design-checkpoint replies");
-          runId = await send("你决定，按文档推荐规模直接跑；使用 PUCT，完成余下检查点并启动搜索。");
-        } else if (searches.every(search => !["pending", "running"].includes(search.status))) {
-          complete = true;
-          break;
-        }
+      if (decision.action === "failed") throw new Error(decision.error);
+      if (decision.action === "complete") {
+        complete = true;
+        break;
+      }
+      if (decision.action === "send") {
+        if (confirmations++ >= 4) throw new Error("No search started after four design-checkpoint replies");
+        const nextRunId = await send("你决定，按文档推荐规模直接跑；使用 PUCT，完成余下检查点并启动搜索。");
+        waiter.adopt(nextRunId);
+        runId = nextRunId;
       }
       await new Promise(resolve => setTimeout(resolve, 10_000));
     }
