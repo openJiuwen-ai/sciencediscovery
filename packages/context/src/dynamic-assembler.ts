@@ -2,9 +2,9 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 import type { ModelInput, WireToolSpec } from "@sciencediscovery/model";
-import type { ContextAssembler, ContextAssembly, ContextRecovery, RuntimeMessage } from "@sciencediscovery/runtime-core";
+import { ContextInputBudgetError, type ContextAssembler, type ContextAssembly, type ContextRecovery, type RuntimeMessage } from "@sciencediscovery/runtime-core";
 
-import { applyContextBudget, type ContextBudgetConfig } from "./budget.js";
+import { applyContextBudget, type ContextBudgetConfig, type ContextBudgetSources } from "./budget.js";
 import {
   ContextCollectionError,
   type AgentScope,
@@ -44,8 +44,19 @@ export interface DynamicRenderedContext<TMessage extends RuntimeMessage = Runtim
   tools: WireToolSpec[];
 }
 
+/** The effective budget and estimate used to accept or reject one assembly. */
+export interface ContextBudgetObservation {
+  estimatedInputTokens?: number;
+  maxInputTokens?: number;
+  modelContextTokens?: number;
+  outputReserveTokens?: number;
+  sources?: ContextBudgetSources;
+  windowTokens?: number;
+}
+
 export interface DynamicContextTrace<TMessage extends RuntimeMessage = RuntimeMessage> {
   admitted?: CollectedContext<TMessage>;
+  budget?: ContextBudgetObservation;
   collection?: ContextCollectionReport<TMessage>;
   error?: string;
   modelInput?: ModelInput<TMessage>;
@@ -112,6 +123,7 @@ implements ContextAssembler<TMessage, ModelInput<TMessage>> {
     };
     let collection: ContextCollectionReport<TMessage> | undefined;
     let admitted: CollectedContext<TMessage> | undefined;
+    let budget: ContextBudgetObservation | undefined;
     let rendered: DynamicRenderedContext<TMessage> | undefined;
     try {
       const collect = async (visibleHistory: readonly TMessage[]) => {
@@ -139,16 +151,27 @@ implements ContextAssembler<TMessage, ModelInput<TMessage>> {
         (total, message) => total + this.tokenEstimator.estimateMessage(message),
         0,
       );
+      const configuredWindow = this.options.budget.windowTokens;
+      budget = {
+        ...(this.options.budget.modelContextTokens !== undefined
+          ? { modelContextTokens: this.options.budget.modelContextTokens }
+          : {}),
+        ...(this.options.budget.outputReserveTokens !== undefined
+          ? { outputReserveTokens: this.options.budget.outputReserveTokens }
+          : {}),
+        ...(configuredWindow !== undefined ? { windowTokens: configuredWindow } : {}),
+        ...(this.options.budget.sources ? { sources: this.options.budget.sources } : {}),
+      };
       const modelInputLimit = this.options.budget.modelContextTokens !== undefined
         ? this.options.budget.modelContextTokens - (this.options.budget.outputReserveTokens ?? 0)
         : undefined;
       if (modelInputLimit !== undefined && modelInputLimit <= 0) {
         throw new Error("Context output reserve leaves no tokens for model input");
       }
-      const configuredWindow = this.options.budget.windowTokens;
       const maxTokens = configuredWindow === undefined
         ? modelInputLimit
         : modelInputLimit === undefined ? configuredWindow : Math.min(configuredWindow, modelInputLimit);
+      if (maxTokens !== undefined) budget = { ...budget, maxInputTokens: maxTokens };
       const pressureTokens = maxTokens === undefined ? undefined : Math.max(
         1,
         Math.floor(maxTokens * this.options.budget.compactionPressurePercent / 100)
@@ -228,10 +251,20 @@ implements ContextAssembler<TMessage, ModelInput<TMessage>> {
           : {}),
         reservedTokens,
       }, this.tokenEstimator);
-      if (maxTokens !== undefined && window.statistics.estimatedInputTokens > maxTokens) {
-        throw new Error(
-          `Required model input needs approximately ${window.statistics.estimatedInputTokens} tokens, exceeding the model-aware input budget ${maxTokens} after output reservation`,
-        );
+      const estimatedInputTokens = window.statistics.estimatedInputTokens;
+      if (budget) budget = { ...budget, estimatedInputTokens };
+      if (maxTokens !== undefined && estimatedInputTokens > maxTokens) {
+        throw new ContextInputBudgetError({
+          estimatedInputTokens,
+          maxInputTokens: maxTokens,
+          ...(this.options.budget.modelContextTokens !== undefined
+            ? { modelContextTokens: this.options.budget.modelContextTokens }
+            : {}),
+          ...(this.options.budget.outputReserveTokens !== undefined
+            ? { outputReserveTokens: this.options.budget.outputReserveTokens }
+            : {}),
+          ...(configuredWindow !== undefined ? { windowTokens: configuredWindow } : {}),
+        });
       }
       const modelInput: ModelInput<TMessage> = {
         history: window.history,
@@ -257,13 +290,13 @@ implements ContextAssembler<TMessage, ModelInput<TMessage>> {
       };
       if (this.options.mode === "shadow") {
         await this.options.onTrace?.({
-          admitted, collection, mode: "shadow", modelInput: legacy.modelInput,
+          admitted, budget, collection, mode: "shadow", modelInput: legacy.modelInput,
           recovery: input.recovery, rendered, turn: input.turn, used: "legacy",
         });
         return legacy;
       }
       await this.options.onTrace?.({
-        admitted, collection, mode: "dynamic", modelInput,
+        admitted, budget, collection, mode: "dynamic", modelInput,
         recovery: input.recovery, rendered, turn: input.turn, used: "dynamic",
       });
       return { history, modelInput };
@@ -271,7 +304,7 @@ implements ContextAssembler<TMessage, ModelInput<TMessage>> {
       if (error instanceof ContextCollectionError) collection = error.report;
       const message = error instanceof Error ? error.message : String(error);
       await this.options.onTrace?.({
-        admitted, collection, error: message, mode: this.options.mode,
+        admitted, budget, collection, error: message, mode: this.options.mode,
         modelInput: legacy.modelInput, recovery: input.recovery, rendered, turn: input.turn,
         used: this.options.mode === "shadow" ? "legacy" : "dynamic",
       });

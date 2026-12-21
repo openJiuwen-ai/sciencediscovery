@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 
 
 import { isPreambleWithoutAnswer } from "./preamble.js";
-import { AgentLoop, ExternalWaitController, RuntimeBuilder, reduceRunState, type RunEvent, type RuntimeMessage } from "./runtime.js";
+import { AgentLoop, ContextInputBudgetError, ExternalWaitController, RuntimeBuilder, reduceRunState, type RunEvent, type RuntimeMessage } from "./runtime.js";
 
 interface Input { history: RuntimeMessage[] }
 interface Usage { tokens: number }
@@ -414,6 +414,89 @@ test("a second provider input overflow is surfaced without an infinite recovery 
   });
   await assert.rejects(() => loop.run([], new AbortController().signal, () => undefined), /still too large/u);
   assert.equal(calls, 2);
+});
+
+test("an assembler input-budget rejection enters one forced rebuild and retries the turn", async () => {
+  const assemblies: Array<string | undefined> = [];
+  const events: RunEvent<never>[] = [];
+  let afterAssembly = 0;
+  let calls = 0;
+  const rejection = new ContextInputBudgetError({
+    estimatedInputTokens: 69_655,
+    maxInputTokens: 65_536,
+    modelContextTokens: 131_072,
+    outputReserveTokens: 65_536,
+  });
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 1,
+    contextAssembler: {
+      async assemble({ history, recovery }) {
+        assemblies.push(recovery?.reason);
+        if (!recovery) throw rejection;
+        const compacted = [...history, { role: "summary", content: "compacted" }];
+        return { history: compacted, modelInput: { history: compacted } };
+      },
+    },
+    modelClient: {
+      async invoke(input) {
+        calls += 1;
+        assert.equal(input.history.at(-1)?.role, "summary");
+        return { assistantMessage: { role: "assistant", content: "done" }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { throw new Error("not called"); } },
+    turnLifecycle: {
+      async beforeTurn() {},
+      async afterAssembly() { afterAssembly += 1; },
+      async afterTurn() {},
+    },
+    eventSink: (event) => events.push(event),
+  });
+  const result = await loop.run([{ role: "user", content: "research" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 1);
+  assert.equal(afterAssembly, 1, "a failed assembly must not run the after-assembly lifecycle");
+  assert.deepEqual(assemblies, [undefined, "model-input-overflow"]);
+  assert.deepEqual(
+    events.filter((event) => event.type === "context_recovery")
+      .map((event) => ({ attempt: event.attempt, reason: event.reason })),
+    [{ attempt: 1, reason: "model-input-overflow" }],
+  );
+  assert.equal(events.filter((event) => event.type === "turn_start").length, 1);
+  assert.equal(result.history.at(-1)?.content, "done");
+});
+
+test("a second assembler input-budget rejection is surfaced without unbounded recovery", async () => {
+  let assemblies = 0;
+  let calls = 0;
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 1,
+    contextAssembler: {
+      async assemble() {
+        assemblies += 1;
+        throw new ContextInputBudgetError({
+          estimatedInputTokens: 69_655,
+          maxInputTokens: 65_536,
+          modelContextTokens: 131_072,
+          outputReserveTokens: 65_536,
+        });
+      },
+    },
+    modelClient: {
+      async invoke() { calls += 1; throw new Error("not called"); },
+    },
+    toolDispatcher: { async execute() { throw new Error("not called"); } },
+  });
+  await assert.rejects(
+    () => loop.run([{ role: "user", content: "research" }], new AbortController().signal, () => undefined),
+    (error: unknown) => error instanceof ContextInputBudgetError
+      && error.code === "CONTEXT_INPUT_BUDGET_EXCEEDED"
+      && /approximately 69655 tokens, exceeding the model-aware input budget 65536 after output reservation/u.test(error.message)
+      && error.details.estimatedInputTokens === 69_655
+      && error.details.maxInputTokens === 65_536,
+  );
+  assert.equal(assemblies, 2);
+  assert.equal(calls, 0);
 });
 
 test("a truncated tool-call-free turn is retried with output-limit feedback before completing", async () => {

@@ -14,6 +14,7 @@
 
 export {
   AgentLoop,
+  ContextInputBudgetError,
   ExternalWaitController,
   MODEL_TURN_CEILING,
   RuntimeBuilder,
@@ -25,6 +26,7 @@ export {
   type AgentLoopPhase,
   type ContextAssembler,
   type ContextAssembly,
+  type ContextInputBudgetDetails,
   type ContextRecovery,
   type ExternalWaitHandle,
   type ModelClient,

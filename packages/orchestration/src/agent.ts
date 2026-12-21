@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 import type { ModelUsage } from "@sciencediscovery/model";
-import type { AgentEventEvidence, SubagentUsage, ModelInputMetrics, SkillFallbackObservation } from "@sciencediscovery/schema";
+import type { AgentEventEvidence, SubagentUsage, ModelInputMetrics, ModelUsageContextBudget, SkillFallbackObservation } from "@sciencediscovery/schema";
 import type { AgentToolResult } from "@sciencediscovery/tools";
 
 export type AssistantMessageEvent =
@@ -19,7 +19,7 @@ export type AgentEvent = { evidence?: AgentEventEvidence } & (
   | { assistantMessageEvent: AssistantMessageEvent; type: "message_update" }
   /** The model invoke attempt settled (completed, failed, or was aborted). */
   | { responseId: string; turn: number; type: "response_settled" }
-  | { type: "model_usage"; usage?: ModelUsage; usageReported: boolean }
+  | { type: "model_usage"; usage?: ModelUsage; usageReported: boolean; contextBudget?: ModelUsageContextBudget }
   | { args: Record<string, unknown>; toolCallId: string; toolName: string; type: "tool_execution_start" }
   | { chunk: string; toolCallId: string; toolName: string; type: "tool_execution_progress" }
   | { isError: boolean; result: AgentToolResult; toolCallId: string; toolName: string; type: "tool_execution_end" }

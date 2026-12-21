@@ -39,6 +39,7 @@ import {
   hasConversation,
   resolveArtifactCitations,
   skillAuthoringCommandPrompt,
+  modelUsageRunEvent,
   splitArtifactVersionSuffix,
   webSearchReadyForRun,
 } from "./index.js";
@@ -50,6 +51,37 @@ test("a later run backfills the first real user goal, not a wake notice", () => 
   assert.equal(firstUserAuthoredMessage([wake, first], later)?.id, "first");
   assert.equal(firstUserAuthoredMessage([], wake), undefined);
   assert.equal(firstUserAuthoredMessage([wake], later)?.id, "later");
+});
+
+test("a reported model usage carries the turn context budget onto the persisted event", () => {
+  const usage = { inputTokens: 42_000, outputTokens: 120, totalTokens: 42_120, cacheReadTokens: null, cacheWriteTokens: null };
+  const contextBudget = {
+    actualInputTokens: 42_000,
+    deviationRatio: 42_000 / 30_000,
+    deviationTokens: 12_000,
+    estimatedInputTokens: 30_000,
+    maxInputTokens: 65_536,
+    modelContextTokens: 81_920,
+    outputReserveTokens: 16_384,
+    windowTokens: 65_536,
+    sources: { modelContextTokens: "model-config" as const, outputReserveTokens: "default" as const, windowTokens: "env" as const },
+  };
+  const reported = {
+    type: "model_usage" as const,
+    usageReported: true,
+    usage,
+    contextBudget,
+  };
+  assert.deepEqual(modelUsageRunEvent(reported, 2), {
+    type: "model.usage",
+    turn: 2,
+    usage,
+    contextBudget,
+  });
+  assert.equal(modelUsageRunEvent({ ...reported, usageReported: false }, 2), undefined);
+  const withoutBudget = modelUsageRunEvent({ type: "model_usage", usageReported: true, usage }, 3);
+  assert.equal(withoutBudget?.type, "model.usage");
+  assert.equal(withoutBudget !== undefined && "contextBudget" in withoutBudget, false);
 });
 
 // Regression for the artifact-chip failure: some models collapse the

@@ -73,6 +73,7 @@ import {
   createSubagentProfile,
   resolveSubagentConfig,
   SubagentPool,
+  type AgentEvent,
   type AgentHistoryMessage,
 } from "@sciencediscovery/orchestration";
 import { normalizeWorkspaceRelativePath, projectArtifactContent, resolveWorkspaceFile } from "@sciencediscovery/workspace";
@@ -332,6 +333,25 @@ function stampEnforcedBound(
   const enforced = handle?.enforcedMaxModelTurns;
   if (enforced === undefined) delete subagent.effectiveMaxTurns;
   else subagent.effectiveMaxTurns = enforced;
+}
+
+/**
+ * Maps an agent's reported model usage to the persisted `model.usage` event
+ * (#2660). A turn reports nothing when its usage was not measured, so it has
+ * no event to persist; the context budget, when present, travels with the
+ * usage so run-events carry both the estimate and the actual billed tokens.
+ */
+export function modelUsageRunEvent(
+  event: Extract<AgentEvent, { type: "model_usage" }>,
+  turn: number,
+): RunStreamEvent | undefined {
+  if (capturedModelUsage(event).usageStatus !== "reported") return undefined;
+  return {
+    type: "model.usage",
+    turn,
+    usage: event.usage!,
+    ...(event.contextBudget ? { contextBudget: event.contextBudget } : {}),
+  };
 }
 
 export function cloneRunEventDetails(details: unknown): unknown | undefined {
@@ -3389,7 +3409,7 @@ async function executeAgentRun(
       // a reported turn is published.
       if (captured.usageStatus !== "reported") return;
       modelTurnsRecorded += 1;
-      void publish({ type: "model.usage", turn: turnNumber, usage: event.usage! });
+      void publish(modelUsageRunEvent(event, turnNumber)!);
       return;
     }
     if (event.type === "turn_start") {

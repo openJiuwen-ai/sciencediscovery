@@ -73,6 +73,34 @@ export interface ContextRecovery {
   reason: "model-input-overflow" | "output-limit" | "preamble";
 }
 
+export interface ContextInputBudgetDetails {
+  /** Conservative estimate of the rendered model input. */
+  estimatedInputTokens: number;
+  /** Effective input ceiling after output reservation. */
+  maxInputTokens: number;
+  modelContextTokens?: number;
+  outputReserveTokens?: number;
+  windowTokens?: number;
+}
+
+/**
+ * Raised by a ContextAssembler when its own estimate exceeds the effective
+ * input budget. Carrying structured figures lets the runtime enter the same
+ * one-shot recovery path as a provider-side context-window overflow.
+ */
+export class ContextInputBudgetError extends Error {
+  readonly code = "CONTEXT_INPUT_BUDGET_EXCEEDED";
+  readonly details: ContextInputBudgetDetails;
+
+  constructor(details: ContextInputBudgetDetails) {
+    super(
+      `Required model input needs approximately ${details.estimatedInputTokens} tokens, exceeding the model-aware input budget ${details.maxInputTokens} after output reservation`,
+    );
+    this.name = "ContextInputBudgetError";
+    this.details = details;
+  }
+}
+
 export interface ContextAssembler<TMessage extends RuntimeMessage, TModelInput> {
   assemble(input: {
     history: readonly TMessage[];
@@ -421,38 +449,62 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
           this.emit({ type: "user_message_inserted", turn, count: arriving.length });
         }
         this.transition("assembling_context", turn);
-        let assembly = await this.options.contextAssembler.assemble({
-          history: this.state.history,
-          signal,
-          turn,
-          onProgress,
-        });
-        this.raiseForAbort(signal);
-        this.state.history = [...assembly.history];
-        if (this.options.turnLifecycle) await this.options.turnLifecycle.afterAssembly({ turn, assembly: structuredClone(assembly) });
-        this.raiseForAbort(signal);
-
-        this.transition("calling_model", turn);
+        const assembleForTurn = async (recovery?: ContextRecovery) => {
+          const assembled = await this.options.contextAssembler.assemble({
+            history: this.state.history,
+            ...(recovery ? { recovery } : {}),
+            signal,
+            turn,
+            onProgress,
+          });
+          this.raiseForAbort(signal);
+          this.state.history = [...assembled.history];
+          if (this.options.turnLifecycle) await this.options.turnLifecycle.afterAssembly({ turn, assembly: structuredClone(assembled) });
+          this.raiseForAbort(signal);
+          return assembled;
+        };
+        const isInputOverflow = (error: unknown): boolean =>
+          error instanceof ContextInputBudgetError
+          || Boolean(this.options.modelClient.isInputTooLargeError?.(error));
+        const recoverFromInputOverflow = async (): Promise<ContextAssembly<TMessage, TModelInput>> => {
+          if (this.state.phase !== "assembling_context") this.transition("assembling_context", turn);
+          recoveryAttempt += 1;
+          this.emit({ type: "context_recovery", attempt: recoveryAttempt, reason: "model-input-overflow", turn });
+          const recovered = await assembleForTurn({ attempt: recoveryAttempt, reason: "model-input-overflow" });
+          this.transition("calling_model", turn);
+          return recovered;
+        };
+        // The assembler's own model-aware budget check runs before the provider
+        // call. Treat it like a provider-side overflow: one forced rebuild, then
+        // surface the failure if the rebuilt input still cannot fit.
+        let assembly!: ContextAssembly<TMessage, TModelInput>;
+        let prepared: ContextAssembly<TMessage, TModelInput> | undefined;
+        try {
+          prepared = await this.options.contextAssembler.assemble({
+            history: this.state.history,
+            signal,
+            turn,
+            onProgress,
+          });
+        } catch (error) {
+          if (!isInputOverflow(error) || signal.aborted) throw error;
+          assembly = await recoverFromInputOverflow();
+        }
+        if (prepared) {
+          assembly = prepared;
+          this.raiseForAbort(signal);
+          this.state.history = [...assembly.history];
+          if (this.options.turnLifecycle) await this.options.turnLifecycle.afterAssembly({ turn, assembly: structuredClone(assembly) });
+          this.raiseForAbort(signal);
+          this.transition("calling_model", turn);
+        }
         this.emit({ type: "turn_start", turn });
         let modelTurn: ModelTurn<TMessage, TUsage>;
         try {
           modelTurn = await this.invokeModel(assembly.modelInput, signal, turn, onProgress);
         } catch (error) {
-          if (!this.options.modelClient.isInputTooLargeError?.(error) || signal.aborted) throw error;
-          this.transition("assembling_context", turn);
-          recoveryAttempt += 1;
-          this.emit({ type: "context_recovery", attempt: recoveryAttempt, reason: "model-input-overflow", turn });
-          assembly = await this.options.contextAssembler.assemble({
-            history: this.state.history,
-            recovery: { attempt: recoveryAttempt, reason: "model-input-overflow" },
-            signal,
-            turn,
-            onProgress,
-          });
-          this.state.history = [...assembly.history];
-          if (this.options.turnLifecycle) await this.options.turnLifecycle.afterAssembly({ turn, assembly: structuredClone(assembly) });
-          this.raiseForAbort(signal);
-          this.transition("calling_model", turn);
+          if (!isInputOverflow(error) || signal.aborted) throw error;
+          assembly = await recoverFromInputOverflow();
           modelTurn = await this.invokeModel(assembly.modelInput, signal, turn, onProgress);
         }
         if (modelTurn.usage !== undefined) recordUsage(modelTurn.usage);

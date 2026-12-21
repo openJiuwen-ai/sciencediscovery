@@ -183,11 +183,14 @@ assistant 工具调用和紧随其后的工具结果保持为一个原子单元�
 若失败则保留确定性裁剪，不会用更大的总结替换历史。
 
 即使 Provider 仍以 context-window overflow 拒绝请求，adapter 也会归一化该错误。Runtime Core 会让
-Assembler 执行一次强制压力处理，并恰好重试同一 LLM 轮次一次。第二次 overflow 会直接暴露，不能造成
-无限重试循环。
+Assembler 执行一次强制压力处理，并恰好重试同一 LLM 轮次一次；Assembler 自己基于模型窗口的输入预算
+拒绝也进入同一条一次性恢复路径。第二次 overflow 会直接暴露，不能造成无限重试循环。trace 记录生效窗口、
+输出预留、各自来源和输入估算；每条落盘的 `model.usage` 记录同时携带这些数值、Provider 实际计费的
+inputTokens 以及估算偏差。
 
-内置的 `ConservativeTokenEstimator` 有意高估中英文混合科研文本。Model Provider 可以通过
-`TokenEstimator` 接口注入精确 tokenizer，而无需改变 Assembler。
+内置的 `ConservativeTokenEstimator` 有意保持与 Provider 无关：ASCII 文本（英文、JSON 工具 schema、
+源码）约按 4 字符/token 估算，中文等非 ASCII 文本按 1 token/码点估算，避免低估中文为主的输入。
+Model Provider 可以通过 `TokenEstimator` 接口注入精确 tokenizer，而无需改变 Assembler。
 
 ## Context trace
 

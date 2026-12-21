@@ -5,6 +5,14 @@ import type { RuntimeMessage } from "@sciencediscovery/runtime-core";
 
 import type { CollectedContext, ContextDiagnostic } from "./contributor.js";
 
+export type ContextBudgetTokenSource = "env" | "model-config" | "model-policy" | "default";
+
+export interface ContextBudgetSources {
+  modelContextTokens: ContextBudgetTokenSource;
+  outputReserveTokens: ContextBudgetTokenSource;
+  windowTokens?: "env";
+}
+
 export interface ContextBudgetConfig {
   attachmentMaxCharacters: number;
   contributedMessageBudgetCharacters: number;
@@ -24,6 +32,8 @@ export interface ContextBudgetConfig {
   outputReserveTokens?: number;
   promptBudgetCharacters: number;
   sectionMaxCharacters: number;
+  /** Where the effective window and reserve came from, when resolved from configuration. */
+  sources?: ContextBudgetSources;
   windowMessages?: number;
   windowRounds?: number;
   windowTokens?: number;
@@ -80,6 +90,13 @@ export function resolveContextBudget(
     "SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS",
     defaults.outputReserveTokens ?? DEFAULTS.outputReserveTokens,
   )!;
+  const modelContextSource: ContextBudgetTokenSource = env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS?.trim()
+    ? "env"
+    : defaults.modelContextTokens !== undefined ? "model-config" : "default";
+  const outputReserveSource: ContextBudgetTokenSource = env.SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS?.trim()
+    ? "env"
+    : defaults.outputReserveTokens !== undefined ? "model-policy" : "default";
+  const windowTokens = positiveInteger(env, "SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS");
   if (outputReserveTokens >= modelContextTokens) {
     throw new Error("SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS must be smaller than SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS");
   }
@@ -117,15 +134,18 @@ export function resolveContextBudget(
     outputReserveTokens,
     promptBudgetCharacters: positiveInteger(env, "SCIENCE_AGENT_CONTEXT_PROMPT_BUDGET_CHARS", DEFAULTS.promptBudgetCharacters)!,
     sectionMaxCharacters: positiveInteger(env, "SCIENCE_AGENT_CONTEXT_SECTION_MAX_CHARS", DEFAULTS.sectionMaxCharacters)!,
+    sources: {
+      modelContextTokens: modelContextSource,
+      outputReserveTokens: outputReserveSource,
+      ...(windowTokens !== undefined ? { windowTokens: "env" as const } : {}),
+    },
     ...(positiveInteger(env, "SCIENCE_AGENT_CONTEXT_WINDOW_MESSAGES") !== undefined
       ? { windowMessages: positiveInteger(env, "SCIENCE_AGENT_CONTEXT_WINDOW_MESSAGES")! }
       : {}),
     ...(positiveInteger(env, "SCIENCE_AGENT_CONTEXT_WINDOW_ROUNDS") !== undefined
       ? { windowRounds: positiveInteger(env, "SCIENCE_AGENT_CONTEXT_WINDOW_ROUNDS")! }
       : {}),
-    ...(positiveInteger(env, "SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS") !== undefined
-      ? { windowTokens: positiveInteger(env, "SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS")! }
-      : {}),
+    ...(windowTokens !== undefined ? { windowTokens } : {}),
   };
 }
 
