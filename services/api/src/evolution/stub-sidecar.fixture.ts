@@ -25,7 +25,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 
-import { materializeStubRoundItems, stubRoundItem } from "./round-artifact.js";
+import { materializeStubRoundItems, stubRoundItem, stubRoundVersionId } from "./round-artifact.js";
 
 export type StubRoundMode =
   | "complete"
@@ -85,7 +85,11 @@ export async function startStubSidecar(dataDir: string): Promise<{
         }
         if (mode !== "no-round") {
           let items = mode === "missing-artifact"
-            ? ["A", "B"].map((itemId) => ({ ...stubRoundItem(itemId), sha256: "missing" }))
+            ? ["A", "B"].map((itemId) => ({
+              ...stubRoundItem(runId, itemId),
+              versionId: stubRoundVersionId(runId, itemId),
+              sha256: "missing",
+            }))
             : await materializeStubRoundItems(dataDir, runId);
           if (mode === "hash-mismatch") {
             items = items.map((item) => ({ ...item, sha256: `mismatch-${item.itemId}` }));

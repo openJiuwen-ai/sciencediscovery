@@ -15,8 +15,8 @@
 /**
  * Local files for one compute-round item.
  *
- * The first synthetic stub round writes these files during the run. Publication
- * hashes the bytes on disk; a catalog entry alone is not enough.
+ * Version ids include the source run. Publication and reuse hash the bytes on
+ * disk. A catalog entry alone is not enough for a file-backed version.
  */
 
 import { createHash } from "node:crypto";
@@ -25,13 +25,29 @@ import { resolve } from "node:path";
 
 import type { RoundManifestItem } from "./round-commit.js";
 import type { ResolveRoundVersion, ResolvedRoundVersion } from "./round-manifest.js";
-import { assertValidRunId } from "./store.js";
+import { assertValidRunId, type EvolutionStore } from "./store.js";
 
 const VERSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const ARTIFACT_INDEX_FORMAT = "sd-evolve-round-artifacts-v1";
 
 export const STUB_FIRST_ROUND_ITEMS = ["A", "B"] as const;
 
-export function stubRoundItem(itemId: string): RoundManifestItem {
+export type RoundArtifactRecord = {
+  versionId: string;
+  sha256: string;
+  content: string;
+};
+
+type ArtifactIndex = {
+  format: typeof ARTIFACT_INDEX_FORMAT;
+  versions: Record<string, string>;
+};
+
+export function stubRoundVersionId(runId: string, itemId: string): string {
+  return `ver-${runId}-${itemId}`;
+}
+
+export function stubRoundItem(runId: string, itemId: string): RoundManifestItem {
   return {
     itemId,
     inputDigest: `digest-${itemId}`,
@@ -40,7 +56,7 @@ export function stubRoundItem(itemId: string): RoundManifestItem {
     configDigest: "cfg-1",
     randomness: "seed-0",
     status: "completed",
-    versionId: `ver-${itemId}`,
+    versionId: stubRoundVersionId(runId, itemId),
     sha256: "",
     dependsOn: [],
   };
@@ -54,8 +70,37 @@ export function roundArtifactPath(dataDir: string, runId: string, versionId: str
   return resolve(dataDir, "evolution", "runs", runId, "round-artifacts", versionId);
 }
 
+function artifactIndexPath(dataDir: string, runId: string): string {
+  assertValidRunId(runId);
+  return resolve(dataDir, "evolution", "runs", runId, "round-artifacts", "index.json");
+}
+
 export function hashRoundArtifact(content: Buffer | string): string {
   return createHash("sha256").update(content).digest("hex");
+}
+
+async function readArtifactIndex(dataDir: string, runId: string): Promise<ArtifactIndex> {
+  try {
+    const parsed = JSON.parse(await readFile(artifactIndexPath(dataDir, runId), "utf8")) as ArtifactIndex;
+    if (parsed.format !== ARTIFACT_INDEX_FORMAT || !parsed.versions || typeof parsed.versions !== "object") {
+      return { format: ARTIFACT_INDEX_FORMAT, versions: {} };
+    }
+    return parsed;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { format: ARTIFACT_INDEX_FORMAT, versions: {} };
+    }
+    throw error;
+  }
+}
+
+async function writeArtifactIndex(dataDir: string, runId: string, versions: Record<string, string>): Promise<void> {
+  const directory = resolve(dataDir, "evolution", "runs", runId, "round-artifacts");
+  await mkdir(directory, { recursive: true });
+  await writeFile(artifactIndexPath(dataDir, runId), `${JSON.stringify({
+    format: ARTIFACT_INDEX_FORMAT,
+    versions,
+  } satisfies ArtifactIndex, null, 2)}\n`, "utf8");
 }
 
 export async function writeRoundArtifact(
@@ -67,7 +112,11 @@ export async function writeRoundArtifact(
   const path = roundArtifactPath(dataDir, runId, versionId);
   await mkdir(resolve(path, ".."), { recursive: true });
   await writeFile(path, content, "utf8");
-  return { versionId, sha256: hashRoundArtifact(content) };
+  const sha256 = hashRoundArtifact(content);
+  const index = await readArtifactIndex(dataDir, runId);
+  index.versions[versionId] = sha256;
+  await writeArtifactIndex(dataDir, runId, index.versions);
+  return { versionId, sha256 };
 }
 
 export async function resolveRoundArtifact(
@@ -84,10 +133,48 @@ export async function resolveRoundArtifact(
   }
 }
 
+export async function versionIsFileBacked(dataDir: string, runId: string, versionId: string): Promise<boolean> {
+  const index = await readArtifactIndex(dataDir, runId);
+  if (index.versions[versionId]) return true;
+  return Boolean(await resolveRoundArtifact(dataDir, runId, versionId));
+}
+
 export function artifactResolver(dataDir: string, runId: string, fallback?: ResolveRoundVersion): ResolveRoundVersion {
   return async (versionId) => {
     const local = await resolveRoundArtifact(dataDir, runId, versionId);
     if (local) return local;
+    if (await versionIsFileBacked(dataDir, runId, versionId)) return undefined;
+    return fallback?.(versionId);
+  };
+}
+
+export async function runLineage(store: EvolutionStore, runId: string): Promise<string[]> {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  let current: string | undefined = runId;
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    ids.push(current);
+    const run = await store.readRun(current);
+    current = run?.resumedFromRunId;
+  }
+  return ids;
+}
+
+export function lineageArtifactResolver(
+  store: EvolutionStore,
+  runId: string,
+  fallback?: ResolveRoundVersion,
+): ResolveRoundVersion {
+  return async (versionId) => {
+    const dataDir = store.dataDir;
+    let fileBacked = false;
+    for (const id of await runLineage(store, runId)) {
+      const local = await resolveRoundArtifact(dataDir, id, versionId);
+      if (local) return local;
+      if (await versionIsFileBacked(dataDir, id, versionId)) fileBacked = true;
+    }
+    if (fileBacked) return undefined;
     return fallback?.(versionId);
   };
 }
@@ -98,13 +185,52 @@ export async function materializeStubRoundItems(
 ): Promise<RoundManifestItem[]> {
   const items: RoundManifestItem[] = [];
   for (const itemId of STUB_FIRST_ROUND_ITEMS) {
+    const versionId = stubRoundVersionId(runId, itemId);
     const written = await writeRoundArtifact(
       dataDir,
       runId,
-      `ver-${itemId}`,
+      versionId,
       `stub-round:${runId}:${itemId}`,
     );
-    items.push({ ...stubRoundItem(itemId), versionId: written.versionId, sha256: written.sha256 });
+    items.push({ ...stubRoundItem(runId, itemId), versionId: written.versionId, sha256: written.sha256 });
   }
   return items;
+}
+
+export async function collectManifestArtifacts(
+  store: EvolutionStore,
+  runId: string,
+  versionIds: string[],
+): Promise<RoundArtifactRecord[]> {
+  const records: RoundArtifactRecord[] = [];
+  const seen = new Set<string>();
+  for (const versionId of versionIds) {
+    if (!versionId || seen.has(versionId) || !VERSION_ID_PATTERN.test(versionId)) continue;
+    seen.add(versionId);
+    for (const id of await runLineage(store, runId)) {
+      try {
+        const content = await readFile(roundArtifactPath(store.dataDir, id, versionId), "utf8");
+        records.push({ versionId, sha256: hashRoundArtifact(content), content });
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+  }
+  return records;
+}
+
+export async function restoreRunArtifacts(
+  dataDir: string,
+  runId: string,
+  artifacts: RoundArtifactRecord[] | undefined,
+): Promise<void> {
+  if (!artifacts?.length) return;
+  for (const artifact of artifacts) {
+    if (!VERSION_ID_PATTERN.test(artifact.versionId) || typeof artifact.content !== "string") continue;
+    const written = await writeRoundArtifact(dataDir, runId, artifact.versionId, artifact.content);
+    if (artifact.sha256 && artifact.sha256 !== written.sha256) {
+      throw new Error(`restored artifact hash does not match: ${artifact.versionId}`);
+    }
+  }
 }

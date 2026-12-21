@@ -25,7 +25,12 @@ import type { EvolveEventRecord, EvolveRun } from "@sciencediscovery/schema";
 import { apiLog } from "../logging.js";
 import { artifactResolver } from "./round-artifact.js";
 import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
-import { canInheritCompletedRounds, writeRoundVersion } from "./round-continue.js";
+import {
+  canInheritCompletedRounds,
+  versionScopeForRun,
+  writeRoundVersion,
+  writeScopedRoundVersion,
+} from "./round-continue.js";
 import { publishRoundManifest, readLastReusableManifest } from "./round-manifest.js";
 import type { EvolutionStore } from "./store.js";
 
@@ -78,7 +83,12 @@ export async function publishComputeRound(
     if (item.status !== "completed" || !item.versionId || !item.sha256) continue;
     const resolved = await resolveVersion(item.versionId);
     if (resolved && resolved.versionId === item.versionId && resolved.sha256 === item.sha256) {
-      await writeRoundVersion(dataDir, resolved);
+      const scopeId = versionScopeForRun(run);
+      if (scopeId) {
+        await writeScopedRoundVersion(dataDir, scopeId, resolved);
+      } else {
+        await writeRoundVersion(dataDir, resolved);
+      }
     }
   }
 
