@@ -460,21 +460,23 @@ describe("the settings directory", () => {
     assert.ok(markup.includes('id="settings-nav-option-proxies"'));
   });
 
-  it("lists the Hyperbot connection page when the backend reports Hyperbot", () => {
-    const hyperbotMarkup = renderToStaticMarkup(
-      <SystemSettingsDialog
-        actions={{} as unknown as WorkspaceActions}
-        client={client}
-        group="general"
-        onClose={noConfirm}
-        onGroupChange={noConfirm}
-        onShowGuide={noConfirm}
-        signedIn
-        state={{ hyperbot: { configured: false, missing: ["url", "token"] } } as unknown as WorkspaceState}
-      />,
-    );
-    assert.ok(hyperbotMarkup.includes('id="settings-nav-option-hyperbot"'));
-  });
+  for (const configured of [false, true]) {
+    it(`does not list the Hyperbot connection page (configured=${configured})`, () => {
+      const hyperbotMarkup = renderToStaticMarkup(
+        <SystemSettingsDialog
+          actions={{} as unknown as WorkspaceActions}
+          client={client}
+          group="general"
+          onClose={noConfirm}
+          onGroupChange={noConfirm}
+          onShowGuide={noConfirm}
+          signedIn
+          state={{ hyperbot: { configured, missing: configured ? [] : ["url", "token"] } } as unknown as WorkspaceState}
+        />,
+      );
+      assert.ok(!hyperbotMarkup.includes('id="settings-nav-option-hyperbot"'));
+    });
+  }
 
   it("has no footer: every page writes on the press", () => {
     // 通用, 模型, 技能, MCP, 专家, 网络 and 远程 all write as they are changed,

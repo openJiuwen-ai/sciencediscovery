@@ -3569,7 +3569,7 @@ export const EN: Text = {
     unauthorized: "The model service rejected the credentials and the run has stopped. Check the API key and access permissions in System settings' model registry, then retry. If you use the HUAWEI ID credits model, sign in again from the account page first.",
     "invalid-tool-call": "The model's tool call arguments could not be parsed. That call was not executed and the run has stopped. Retry; if this persists, switch models.",
     "model-credential-missing": "This model has no saved API key, so the run cannot start. Add one in Settings › Models and try again.",
-    "hyperbot-unconfigured": "This build runs on Hyperbot, but its connection is incomplete, so the message could not run. Open Settings › Hyperbot connection, fill in the missing fields and send the message again.",
+    "hyperbot-unconfigured": "This build runs on Hyperbot, but its connection is incomplete, so the message could not run. Ask your administrator to complete the Hyperbot connection, then send the message again.",
     unknown: "The task stopped before it could finish. Retry; if it fails again, open the technical details to investigate.",
     retry: "Retry this turn",
     /** The card's settings control: the button is named after its destination,

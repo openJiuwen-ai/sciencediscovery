@@ -572,7 +572,7 @@ test("a stream gap refetches instead of losing nodes and a stale frame cannot re
 
 
 
-test("an incomplete Hyperbot connection opens its own settings pane", async ({ page, journey }) => {
+test("an incomplete Hyperbot connection does not offer removed settings", async ({ page, journey }) => {
   const raw = "Hyperbot connection is incomplete: SCIENCEDISCOVERY_HYPERBOT_URL is missing";
   let turn = 0;
   const session = makeSession({ title: "未配置的 Hyperbot" });
@@ -580,8 +580,7 @@ test("an incomplete Hyperbot connection opens its own settings pane", async ({ p
   const mock = await installMockApi(page, {
     sessions: [session],
     runsBySession: { [session.id]: runs },
-    // This build's executor is Hyperbot, so the settings directory lists its
-    // connection page.
+    // Exercise the removed entry with a Hyperbot backend.
     healthExtra: { hyperbotConfigured: false, hyperbotMissing: ["url", "token"] },
   });
   await page.addInitScript(({ key, token }) => {
@@ -599,14 +598,7 @@ test("an incomplete Hyperbot connection opens its own settings pane", async ({ p
   await page.route(`**/api/sessions/${session.id}/idea-tree/graph*`, route => route.fulfill({
     body: JSON.stringify({ graph: null, hasIdeaTreeRun: false, treeIds: [] }), contentType: "application/json", status: 200,
   }));
-  // The pane must be the real pane, not the mock's "not mocked" error: an
-  // incomplete connection is exactly the state this failure class describes.
-  await page.route("**/api/hyperbot/connection", route => route.fulfill({
-    body: JSON.stringify({ enabled: true, configured: false, missing: ["url", "token"], source: null, hasToken: false, hasGatewayToken: false }),
-    contentType: "application/json", status: 200,
-  }));
-  // The build runs on Hyperbot and its connection is incomplete, so the run
-  // fails before any model call. The stable code is what names the pane.
+  // The incomplete Hyperbot connection fails before any model call.
   await page.route(`**/api/sessions/${session.id}/messages`, async route => {
     turn++;
     const { content } = route.request().postDataJSON() as { content: string };
@@ -649,56 +641,36 @@ test("an incomplete Hyperbot connection opens its own settings pane", async ({ p
   };
 
   journey.scenario({
-    goal: "Hyperbot 连接不完整时，失败卡片说明原因，并直接打开对应的 Hyperbot 连接设置页。",
+    goal: "Hyperbot 连接不完整时，失败卡片说明原因，且不再提供已移除的设置页入口。",
     preconditions: ["Desktop Vite 页面", "每页独立的内存 API/SSE mock，无真实后端或模型", "Hyperbot 后端缺少连接信息"],
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await openSession();
 
-  await journey.step("中文界面读懂未配置的 Hyperbot", "卡片标题和正文用中文说明 Hyperbot 连接不完整，并给出 设置 › Hyperbot 连接 的入口。", async () => {
-    await page.locator("#composer-textarea").fill("Summarize the last experiment");
-    await page.getByRole("button", { name: "发送", exact: true }).click();
-    await expect(cards).toHaveCount(1);
-    await expect(cards.locator("h3")).toHaveText("Hyperbot 还未配置");
-    await expect(cards.locator(".run-failure-summary")).toContainText("设置 › Hyperbot 连接");
-    await expect(cards.getByRole("button", { name: "去设置 › Hyperbot 连接", exact: true })).toBeVisible();
-    await expect(cards.locator("pre")).toBeHidden();
-  });
-
-  await journey.step("中文界面打开 Hyperbot 连接设置", "点击入口后设置对话框直接停在 Hyperbot 连接页。", async () => {
-    await cards.getByRole("button", { name: "去设置 › Hyperbot 连接", exact: true }).click();
-    const settings = page.locator(".config-panel");
-    await expect(settings).toBeVisible();
-    await expect(settings.locator("#settings-nav-option-hyperbot")).toHaveAttribute("aria-current", "page");
-    await expect(settings.locator(".settings-detail-header h3")).toHaveText("Hyperbot 连接");
-    // The pane itself reads its connection state; the nav entry alone is not
-    // enough to say the control landed on a usable page.
-    await expect(settings).not.toContainText("not mocked");
-    await expect(settings.getByText("未配置", { exact: true })).toBeVisible();
-    await expect(settings.getByRole("button", { name: "保存", exact: true })).toBeVisible();
-    // Leave the dialog open: the step's frame is the evidence that the control
-    // landed on this pane.
-  });
-
-  await journey.step("英文界面重放同一失败", "切换界面语言并重新打开会话后，同一历史失败卡片用英文说明原因，入口仍然可点。", async () => {
+  for (const [locale, title, guidance] of [
+    ["zh-CN", "Hyperbot 还未配置", "请联系管理员"],
+    ["en", "Hyperbot is not configured", "Ask your administrator"],
+  ]) {
+    await journey.step(`${locale}: read the failure without a removed settings shortcut`, "The failure explains the missing connection and offers no Hyperbot settings action.", async () => {
+      await page.evaluate(value => localStorage.setItem("sciencediscovery-desktop:locale", value), locale);
+      await openSession();
+      if (await cards.count() === 0) {
+        await page.locator("#composer-textarea").fill("Summarize the last experiment");
+        await page.getByRole("button", { name: locale === "en" ? "Send" : "发送", exact: true }).click();
+      }
+      await expect(cards).toHaveCount(1);
+      await expect(cards.locator("h3")).toHaveText(title);
+      await expect(cards.locator(".run-failure-summary")).toContainText(guidance);
+      await expect(cards.locator(".run-failure-settings")).toHaveCount(0);
+      await expect(cards.locator("pre")).toBeHidden();
+    });
+    await journey.step(`${locale}: inspect the settings directory`, "Hyperbot connection is absent while the remaining connection settings stay available.", async () => {
+      await page.getByRole("button", { name: locale === "en" ? "Settings" : "设置", exact: true }).click();
+      const settings = page.locator(".config-panel");
+      await expect(settings).toBeVisible();
+      await expect(settings.locator("#settings-nav-option-hyperbot")).toHaveCount(0);
+      await expect(settings.locator("#settings-nav-option-proxies")).toBeVisible();
+    });
     await page.keyboard.press("Escape");
-    await expect(page.locator(".config-panel")).toHaveCount(0);
-    await page.evaluate(() => localStorage.setItem("sciencediscovery-desktop:locale", "en"));
-    await openSession();
-    await expect(cards).toHaveCount(1);
-    await expect(cards.locator("h3")).toHaveText("Hyperbot is not configured");
-    await expect(cards.locator(".run-failure-summary")).toContainText("Settings › Hyperbot connection");
-    await expect(cards.getByRole("button", { name: "Open Settings › Hyperbot connection", exact: true })).toBeVisible();
-  });
-
-  await journey.step("英文界面打开 Hyperbot 连接设置", "英文界面点击入口后同样停在 Hyperbot connection 页。", async () => {
-    await cards.getByRole("button", { name: "Open Settings › Hyperbot connection", exact: true }).click();
-    const settings = page.locator(".config-panel");
-    await expect(settings).toBeVisible();
-    await expect(settings.locator("#settings-nav-option-hyperbot")).toHaveAttribute("aria-current", "page");
-    await expect(settings.locator(".settings-detail-header h3")).toHaveText("Hyperbot connection");
-    await expect(settings).not.toContainText("not mocked");
-    await expect(settings.getByText("Not configured", { exact: true })).toBeVisible();
-    await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeVisible();
-  });
+  }
 });
