@@ -469,6 +469,31 @@ export async function readCommittedRoundManifest(
   return readPointedManifest(dataDir, runId, pointer);
 }
 
+/**
+ * Whether a ledger commit already has a readable published manifest.
+ *
+ * A missing pointer means the round was not published. A pointer whose file is
+ * missing, unreadable, or bound to a different commit is damaged and must not
+ * be treated as unpublished.
+ */
+export async function inspectRoundPublication(
+  dataDir: string,
+  runId: string,
+  engineRound: number,
+  commitId: string,
+): Promise<"unpublished" | "published" | "damaged"> {
+  const pointer = { engineRound, commitId };
+  const state = await readState(dataDir, runId);
+  if (!isCommitted(state, pointer)) return "unpublished";
+  const existing = await inspectManifest(roundManifestPath(dataDir, runId, engineRound, commitId));
+  if (existing.status !== "ok") return "damaged";
+  const accepted = await acceptedPointer(dataDir, runId, pointer);
+  if (!accepted || !identityMatches(existing.manifest, accepted) || !pointerMatches(existing.manifest, runId, pointer)) {
+    return "damaged";
+  }
+  return "published";
+}
+
 export function reusableItemIds(manifest: PublishedRoundManifest | undefined): string[] {
   return manifest?.items.filter((item) => item.reusable).map((item) => item.itemId) ?? [];
 }

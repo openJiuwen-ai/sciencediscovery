@@ -26,7 +26,7 @@
  * will read. It does not publish a result manifest.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -91,6 +91,8 @@ export type RoundCommit = {
   engineRound: number;
   commitId: string;
   endSequence: number;
+  /** SHA-256 of the accepted event. Recovery refuses a log line that no longer matches. */
+  eventDigest?: string;
 };
 
 /**
@@ -136,6 +138,20 @@ type CommitFile = {
  * Classify a progress signal so a message turn or a finished run cannot be
  * mistaken for a compute-round commit.
  */
+function stableJson(value: unknown): string {
+  if (value === undefined) return "null";
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(",")}]`;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).filter((key) => record[key] !== undefined).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`).join(",")}}`;
+}
+
+/** Digest of one progress event. Key order does not change the result. */
+export function roundEventDigest(event: unknown): string {
+  return createHash("sha256").update(stableJson(event), "utf8").digest("hex");
+}
+
 export function classifyProgress(signal: { type?: string; kind?: string }): ProgressKind | undefined {
   if (signal.kind === "message" || signal.type === "observe_turn" || signal.type === "message") return "message";
   if (signal.type === "round_completed" || signal.kind === "compute") return "compute";
@@ -278,6 +294,7 @@ export class RoundCommitLog {
         engineRound,
         commitId,
         endSequence,
+        eventDigest: roundEventDigest(event),
       };
       await this.write(runId, [...commits, commit]);
       return { accepted: true, commit };

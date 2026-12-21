@@ -33,6 +33,7 @@ import {
   ENGINE_ROUND_CAPABILITIES,
   ROUND_MANIFEST_FORMAT,
   RoundCommitLog,
+  roundEventDigest,
 } from "./round-commit.js";
 import { EvolutionStore, makeEventRecords } from "./store.js";
 
@@ -112,11 +113,15 @@ test("only a complete round_completed event creates a commit", async () => {
     assert.equal(incomplete.accepted, false);
     assert.equal((await log.read(run.id)).length, 0);
 
-    const first = await log.accept(run.id, { type: "round_completed", engineRound: 1, commitId: "c1" }, 4);
+    const firstEvent = { type: "round_completed", engineRound: 1, commitId: "c1" };
+    const first = await log.accept(run.id, firstEvent, 4);
     assert.equal(first.accepted, true);
-    assert.deepEqual(await log.lastComplete(run.id), {
-      runId: run.id, engineRound: 1, commitId: "c1", endSequence: 4,
-    });
+    const last = await log.lastComplete(run.id);
+    assert.equal(last?.runId, run.id);
+    assert.equal(last?.engineRound, 1);
+    assert.equal(last?.commitId, "c1");
+    assert.equal(last?.endSequence, 4);
+    assert.equal(last?.eventDigest, roundEventDigest(firstEvent));
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }

@@ -66,7 +66,7 @@ import {
   type RoundItemExecutor,
 } from "./round-continue.js";
 import type { ResolveRoundVersion } from "./round-manifest.js";
-import { publishComputeRound } from "./round-publish.js";
+import { publishComputeRound, recoverUnpublishedRounds } from "./round-publish.js";
 
 export type EvolveRunSubscriber = (record: EvolveEventRecord) => void;
 
@@ -558,6 +558,7 @@ export class EvolveOrchestrator {
    * never shows a run that has been "running" since last Tuesday.
    */
   async adoptOrphanedRuns(): Promise<number> {
+    await recoverUnpublishedRounds(this.store);
     const runs = await this.store.listRuns();
     let adopted = 0;
     for (const run of runs) {
