@@ -1010,18 +1010,16 @@ export function ModelMenu({
 
   return (
     <>
-      {thinking === undefined ? null : (
+      {/* No line on an endpoint with no thinking control: no thinking field is
+          on the wire at all, so naming a pair would describe a value the
+          request never carries. */}
+      {thinking === undefined || thinking.source === "endpoint" ? null : (
         <p className="model-menu-thinking" title={TEXT.composer.thinkingHint}>
-          {thinking.source === "endpoint"
-            // This endpoint has no field for thinking, so no pair is on the
-            // wire at all. Showing `provider default · high` here would name a
-            // value the request never carries.
-            ? TEXT.composer.thinkingUnsent
-            : TEXT.composer.thinkingEffective(
-              TEXT.settings.model.thinking.modes[thinking.mode] ?? thinking.mode,
-              thinking.effort,
-              TEXT.settings.model.thinking.source[thinking.source],
-            )}
+          {TEXT.composer.thinkingEffective(
+            TEXT.settings.model.thinking.modes[thinking.mode] ?? thinking.mode,
+            thinking.effort,
+            TEXT.settings.model.thinking.source[thinking.source],
+          )}
         </p>
       )}
       <div className="model-menu-list" ref={list}>

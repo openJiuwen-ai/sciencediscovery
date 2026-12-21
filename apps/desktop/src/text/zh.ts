@@ -650,9 +650,6 @@ export const ZH = {
     thinkingEffective: (mode: string, effort: string | undefined, source: string) =>
       `思考：${mode}${effort === undefined ? "" : ` · ${effort}`}（${source}）`,
     thinkingHint: "这条会话下一次运行会使用这个思考设置；跟随服务商默认时不发送思考参数。模型自己的默认值在 设置 › 模型 里配置。",
-    /** #2139: shown instead of the pair when the endpoint cannot express thinking
-     *  at all, so no field of it goes on the wire. */
-    thinkingUnsent: "思考：不发送（这个端点没有思考控制）",
     /** Beside the disabled send button while the draft is only an Idea Tree
      *  command: the command without a task cannot start a research (#1631). */
     ideaTreeTaskMissing: "请先补充研究任务再发送：只有研究思路树命令无法开始研究。",
