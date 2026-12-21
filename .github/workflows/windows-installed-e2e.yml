@@ -133,19 +133,42 @@ jobs:
       E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
       E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
       E2E_LLM_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
+      BIOMNI_JUDGE_BASE_URL: ${{ vars.E2E_JUDGE_BASE_URL }}
+      BIOMNI_JUDGE_MODEL: ${{ vars.E2E_JUDGE_MODEL }}
+      BIOMNI_JUDGE_API_KEY: ${{ secrets.E2E_JUDGE_TOKEN }}
+      E2E_BIOMNI_RUN_TIMEOUT_MS: "3600000"
       CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results/windows-l5
     steps:
+      - name: Initialize benchmark data path
+        shell: pwsh
+        run: |
+          $dataRoot = Join-Path $env:RUNNER_TEMP 'biomni-data'
+          New-Item -ItemType Directory -Force -Path $dataRoot | Out-Null
+          "BIOMNI_DATA_ROOT=$dataRoot" >> $env:GITHUB_ENV
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
           name: windows-desktop-installer
           path: installer
-      - name: Prepare Playwright
+      - name: Prepare authorized benchmark and Playwright
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         shell: pwsh
         run: |
+          python -c "import sys; sys.path.insert(0, 'test/benchmarks/biomnibench-da'); from rubrics import local_rubric_path; print('Windows rubric pin preflight:', local_rubric_path('da-13-3'))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install huggingface-hub==0.34.4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($case in @('da-13-3')) {
+            python test/benchmarks/biomnibench-da/prepare.py download --root $env:BIOMNI_DATA_ROOT --case $case
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           node test/sync-e2e.mjs --write
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm ci --prefix .e2e
