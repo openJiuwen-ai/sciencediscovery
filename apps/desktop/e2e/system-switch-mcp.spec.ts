@@ -68,17 +68,16 @@ async function prepareDesktopPage(page: Page, product: Product): Promise<void> {
   page.setDefaultNavigationTimeout(60_000);
 }
 
-/** Open the Desktop entry directly onto one session. */
+/** Open the Desktop entry directly onto one session and wait until that session is active. */
 async function openSession(page: Page, product: Product, session: SessionRef): Promise<void> {
-  const url = `${product.desktop}/?project=${encodeURIComponent(session.projectId)}&session=${encodeURIComponent(session.id)}`;
-  await page.goto(url);
+  await page.goto(product.desktop);
   await expect(page.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
-  const heading = page.locator(".task-head-title");
-  const row = page.locator(".side-session").filter({ hasText: session.title });
-  const active = async () => await heading.isVisible() && await heading.textContent() === session.title;
-  const landing = page.locator(".landing #composer-textarea");
-  await expect.poll(async () => await active() || await landing.isVisible() || await row.isVisible(), { timeout: 60_000 }).toBe(true);
-  if (!await active() && !await landing.isVisible() && await row.isVisible()) await row.click();
+  const main = page.locator("main.main-area");
+  const isTarget = async () => (await main.getAttribute("data-session-id")) === session.id;
+  const row = page.locator(".side-session").filter({ hasText: session.title }).first();
+  await expect.poll(async () => await isTarget() || await row.isVisible(), { timeout: 60_000 }).toBe(true);
+  if (!await isTarget()) await row.click();
+  await expect(main).toHaveAttribute("data-session-id", session.id, { timeout: 60_000 });
 }
 
 /** Open 设置 on the MCP group, which lives in the primary rail. */
@@ -99,18 +98,23 @@ async function closeDesktopSettings(page: Page, dialog: Locator): Promise<void> 
   await expect(dialog).toHaveCount(0);
 }
 
+async function waitForMcpTool(product: Product, serverId: string, toolName: string): Promise<{ id: string; mcpToolName: string }> {
+  let tool: { id: string; mcpToolName: string } | undefined;
+  await expect.poll(async () => {
+    const tools = await product.api(`/api/mcp/sources/${encodeURIComponent(serverId)}/tools`) as Array<{ id: string; mcpToolName: string }>;
+    tool = tools.find((item) => item.mcpToolName === toolName);
+    return Boolean(tool);
+  }, { message: `waiting for ${toolName} tool on ${serverId}`, timeout: 120_000 }).toBe(true);
+  return tool!;
+}
+
 /** Register one connected custom server that points at the echo fixture, and wait until its tools are published. */
 async function addEchoServer(product: Product, name: string, url: string) {
   const server = await product.api("/api/mcp/servers", {
     enabled: true, name, timeoutSeconds: 5, transport: "http", url,
   }, "POST") as ServerDetails;
-  let echo: { id: string; name: string } | undefined;
-  await expect.poll(async () => {
-    const detail = await product.api(`/api/mcp/servers/${encodeURIComponent(server.id)}`) as ServerDetails;
-    echo = detail.tools?.find((tool) => tool.name === "echo");
-    return Boolean(echo);
-  }, { message: `waiting for echo tool on ${server.id}`, timeout: 60_000 }).toBe(true);
-  return { connectorId: server.sourceId ?? server.id, echo: echo!, serverId: server.id };
+  const echo = await waitForMcpTool(product, server.id, "echo");
+  return { connectorId: server.sourceId ?? server.id, echo, serverId: server.id };
 }
 
 async function waitForRunTerminal(product: Product, sessionId: string, runId: string, timeoutMs = 180_000) {
@@ -124,12 +128,28 @@ async function waitForRunTerminal(product: Product, sessionId: string, runId: st
   return last;
 }
 
-function conversation(product: Product, stub: Stub) {
+async function sendThroughComposer(page: Page, product: Product, sessionId: string, prompt: string): Promise<{ id: string }> {
+  const runsPath = `/api/sessions/${encodeURIComponent(sessionId)}/runs`;
+  const before = new Set((await product.api(runsPath) as Array<{ id: string }>).map((run) => run.id));
+  const composer = page.locator("#composer-textarea");
+  await expect(composer).toBeVisible({ timeout: 60_000 });
+  await composer.fill(prompt);
+  await composer.press("Enter");
+  let created: { id: string } | undefined;
+  await expect.poll(async () => {
+    const runs = await product.api(runsPath) as Array<{ id: string }>;
+    created = runs.find((run) => !before.has(run.id));
+    return Boolean(created);
+  }, { message: `waiting for new run in session ${sessionId}`, timeout: 60_000 }).toBe(true);
+  return created!;
+}
+
+function conversation(page: Page, product: Product, stub: Stub) {
   let turnStart = 0;
   return {
     async start(sessionId: string, prompt: string): Promise<{ id: string }> {
       turnStart = stub.calls.length;
-      return await product.api(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, { content: prompt }, "POST") as { id: string };
+      return sendThroughComposer(page, product, sessionId, prompt);
     },
     async finish(sessionId: string, runId: string): Promise<Answered> {
       const run = await waitForRunTerminal(product, sessionId, runId, 180_000);
@@ -157,10 +177,14 @@ async function createOwnedSession(product: Product, options: {
   const projectId = created.project?.id ?? created.id!;
   const sessionId = created.firstSession.id;
   await product.api(`/api/sessions/${encodeURIComponent(sessionId)}`, {
-    ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
     modelId: model.id,
     title: options.sessionTitle,
   }, "PATCH");
+  if (options.approvalMode) {
+    await product.api(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      approvalMode: options.approvalMode,
+    }, "PATCH");
+  }
   return { modelId: model.id, projectId, session: { id: sessionId, projectId, title: options.sessionTitle } };
 }
 
@@ -198,6 +222,7 @@ test.describe("system-switch-mcp.spec", { tag }, () => {
     let owned: Awaited<ReturnType<typeof createOwnedSession>> | undefined;
     let serverId: string | undefined;
     let trialSession: string | undefined;
+    let trialProjectId: string | undefined;
     let stub: Stub | undefined;
 
     try {
@@ -234,7 +259,7 @@ test.describe("system-switch-mcp.spec", { tag }, () => {
       const invocations = (sessionId: string) => product.api(`/api/sessions/${encodeURIComponent(sessionId)}/mcp/invocations`) as Promise<Invocation[]>;
       const cardOf = (settings: Locator) => settings.locator(".settings-card").filter({ hasText: name });
       const serviceSwitch = (card: Locator) => card.getByRole("switch", { name: `${name} · 启用服务`, exact: true });
-      const talk = conversation(product, stub);
+      const talk = conversation(page, product, stub);
       const answer = (text: string) => page.locator(".message.assistant").filter({ hasText: text }).last();
 
       const callSucceeds = async (text: string, finalStep: number) => {
@@ -262,13 +287,8 @@ test.describe("system-switch-mcp.spec", { tag }, () => {
         await expect(card).toContainText(on ? "已连接" : "已停用", { timeout: 60_000 });
         await expect.poll(serverIsEnabled, { message: `the server should report itself ${on ? "enabled" : "disabled"}` }).toBe(on);
         if (on) {
-          let echoId = "";
-          await expect.poll(async () => {
-            const detail = await product.api(`/api/mcp/servers/${encodeURIComponent(registered)}`) as ServerDetails;
-            echoId = detail.tools?.find((tool) => tool.name === "echo")?.id ?? "";
-            return Boolean(echoId);
-          }, { timeout: 60_000 }).toBe(true);
-          expect(`mcp__${registered}__${echoId}`, "the server offers its tool under the same name after it is enabled again").toBe(mcpTool);
+          const reEnabledEcho = await waitForMcpTool(product, registered, "echo");
+          expect(`mcp__${registered}__${reEnabledEcho.id}`, "the server offers its tool under the same name after it is enabled again").toBe(mcpTool);
         }
         return { card, settings };
       };
@@ -282,10 +302,12 @@ test.describe("system-switch-mcp.spec", { tag }, () => {
         await card.getByRole("menuitem", { name: "去试试", exact: true }).click();
         const trial = await (await createdSession).json() as { id: string; projectId: string };
         trialSession = trial.id;
+        trialProjectId = trial.projectId;
         const title = `${name} trial`;
-        await product.api(`/api/sessions/${encodeURIComponent(trialSession)}`, { approvalMode: "always_allow", title }, "PATCH");
+        await product.api(`/api/sessions/${encodeURIComponent(trialSession)}`, { title }, "PATCH");
+        await product.api(`/api/sessions/${encodeURIComponent(trialSession)}`, { approvalMode: "always_allow" }, "PATCH");
         await expect(settings).toHaveCount(0);
-        await openSession(page, product, { id: trialSession, projectId: trial.projectId, title });
+        await openSession(page, product, { id: trialSession, projectId: trialProjectId, title });
         await callSucceeds(first, 2);
         await expect(answer(`MCP ON: ${first.toUpperCase()}`)).toBeVisible();
       });
@@ -296,7 +318,7 @@ test.describe("system-switch-mcp.spec", { tag }, () => {
       });
 
       await test.step("Ask for the tool while the server is off", async () => {
-        await openSession(page, product, { id: trialSession!, projectId: owned!.projectId, title: `${name} trial` });
+        await openSession(page, product, { id: trialSession!, projectId: trialProjectId!, title: `${name} trial` });
         const created = await talk.start(trialSession!, `Use the echo tool of ${name} to uppercase "${off}".`);
         const refused = await talk.finish(trialSession!, created.id);
         const outcome = outcomeOf(refused);
@@ -316,7 +338,7 @@ test.describe("system-switch-mcp.spec", { tag }, () => {
       await test.step("Turn the switch back on and call the tool again", async () => {
         const { settings } = await turn(true);
         await closeDesktopSettings(page, settings);
-        await openSession(page, product, { id: trialSession!, projectId: owned!.projectId, title: `${name} trial` });
+        await openSession(page, product, { id: trialSession!, projectId: trialProjectId!, title: `${name} trial` });
         await callSucceeds(again, 2);
         await expect(answer(`MCP ON AGAIN: ${again.toUpperCase()}`)).toBeVisible();
       });
@@ -372,7 +394,7 @@ test.describe("system-switch-mcp.spec", { tag }, () => {
         sessionTitle: "MCP offered",
       });
       const sessionId = owned.session.id;
-      const talk = conversation(product, stub);
+      const talk = conversation(page, product, stub);
 
       await test.step("Ask for the tool of a server the conversation has not selected", async () => {
         await openSession(page, product, owned!.session);
