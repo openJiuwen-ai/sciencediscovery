@@ -23,6 +23,7 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 import type { CheckResult, CheckStep, UpdateCardModel } from "./updater.ts";
+import type { UpdateChannel } from "./release-manifest.ts";
 import { cardBottomPx } from "./update-card-position.ts";
 
 const TOKEN_KEY = "sciencediscovery-token";
@@ -785,6 +786,11 @@ contextBridge.exposeInMainWorld("sdShell", {
      *  animating a scripted sequence, so what it shows is a request that
      *  really went out. */
     checkProgress: (): Promise<CheckStep | null> => ipcRenderer.invoke("sd-shell:update-check-progress"),
+    /** Option A: 设置 › 关于 › 更新渠道. release = 正式版 (default), daily = 开发版. */
+    channel: (): Promise<UpdateChannel> => ipcRenderer.invoke("sd-shell:update-channel-get"),
+    /** Persist the chosen channel; a transfer/pending install replies busy. */
+    setChannel: (channel: UpdateChannel): Promise<{ ok: boolean; channel: UpdateChannel; reason?: "busy" }> =>
+      ipcRenderer.invoke("sd-shell:update-channel-set", channel),
     onUpdate: (callback: (model: UpdateCardModel) => void): (() => void) => {
       const listener = (_event: unknown, value: UpdateCardModel): void => callback(value);
       ipcRenderer.on("sd-shell:update-card", listener);

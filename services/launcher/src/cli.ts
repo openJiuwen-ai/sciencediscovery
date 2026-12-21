@@ -28,6 +28,7 @@ import { parseEnvFile, invocationArguments, parseInvocation, USAGE } from "./cli
 import { migrateLegacyDirectory } from "./directory-migration.js";
 import { readPayloadLocator } from "./payload-container.js";
 import { resolvePayload } from "./payload-store.js";
+import { runUpdateCommand } from "./release-update.js";
 import { runCommand } from "./run.js";
 import { serve } from "./serve.js";
 import { extractTar } from "./tar-extract.js";
@@ -99,6 +100,25 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       { settings: invocation.settings, runSettings: invocation.runSettings!, baseEnv: process.env },
       write,
     );
+    return exitCode;
+  }
+
+  // Self-update reads the payload manifest without unpacking the payload and
+  // logs status/progress to stderr. The check/update result is stdout, either
+  // human lines or one JSON document with --json.
+  if (invocation.command === "update") {
+    const update = invocation.updateSettings;
+    if (!update) throw new Error("update options are missing");
+    const { exitCode } = await runUpdateCommand({
+      channel: update.channel,
+      check: update.check,
+      json: update.json,
+      dataDir: invocation.settings.dataDir,
+      env: process.env,
+      onProgress: write,
+      onOutput: (message) => process.stdout.write(`${message}\n`),
+      onJson: (payload) => process.stdout.write(`${JSON.stringify(payload)}\n`),
+    });
     return exitCode;
   }
 

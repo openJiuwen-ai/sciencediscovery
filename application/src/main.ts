@@ -5,7 +5,7 @@
 // token invisible to the user (401 → token-entry fallback page), and close
 // hides to tray (real quit via tray menu — the full running-task
 // confirmation drain is out of scope for this feature).
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, session, shell as electronShell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, safeStorage, session, shell as electronShell, Tray } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -46,14 +46,12 @@ import {
 import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
 import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
-import { classifyInstallMarker, drainBlockedDialog, fileInstallMarkerStore, INSTALL_MARKER_TTL_MS, setupAutoUpdate, updateEnabled, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
+import { classifyInstallMarker, drainBlockedDialog, fileInstallMarkerStore, INSTALL_MARKER_TTL_MS, setupAutoUpdate, updateEnabled, fileChannelStore, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
+import { parseUpdateChannel, type UpdateChannel } from "./release-manifest.ts";
+import { createReleaseUpdater, parseVersionJson } from "./release-updater.ts";
 import { type AgentInfo } from "./agent-ready.ts";
-// electron-updater exports a PLATFORM SINGLETON (NsisUpdater on win /
-// MacUpdater on darwin) — use it as-is, never `new`. esbuild bundles this
-// CJS package into the main.cjs just fine (pure JS deps: semver/js-yaml/
-// fs-extra). The update feed URL comes from the app-embedded publish
-// config (electron-builder.yml, B4-2) — nothing here names a URL.
-import { autoUpdater } from "electron-updater";
+// Option A: the updater reads the OBS release.yaml manifest (fixed URL in
+// release-manifest.ts) instead of electron-updater's semver-only feed.
 
 // Bundled as CJS by esbuild: the app path is the shell root in dev (`electron .`).
 const shellDir = app.getAppPath();
@@ -236,6 +234,11 @@ let updateCardRepaint: (() => void) | null = null;
 /** [W42] The settings page's「检查更新」trigger. Null in dev builds (no
  *  updater) — the page then says so instead of offering a dead button. */
 let updateCheckNow: (() => void) | null = null;
+/** Option A: persisted 正式版/开发版 channel and the setter hook owned by the
+ *  updater closure. Both live in main so the About page can read/write the
+ *  choice over IPC and the same store feeds the updater's manifest check. */
+const updateChannelStore = fileChannelStore(app.getPath("userData"));
+let updateChannelSet: ((channel: UpdateChannel) => { ok: boolean; channel: UpdateChannel; reason?: "busy" }) | null = null;
 /** [W42] Last manual-check outcome, pulled by the settings page after it
  *  clicks. Kept in the main process because the check resolves there. */
 let lastCheckResult: CheckResult | null = null;
@@ -2030,6 +2033,16 @@ ipcMain.handle("sd-shell:update-check-result", () => lastCheckResult);
 // once the verdict landed, so the renderer stops narrating on its own without
 // a second piece of state to keep in sync.
 ipcMain.handle("sd-shell:update-check-progress", () => lastCheckStep);
+// Option A: 设置 › 关于 › 更新渠道. The setter is registered by
+// setupAutoUpdate; dev builds (updater not armed) still persist the choice.
+ipcMain.handle("sd-shell:update-channel-get", () => updateChannelStore.read());
+ipcMain.handle("sd-shell:update-channel-set", (_event, value: unknown) => {
+  const channel = parseUpdateChannel(value);
+  if (channel === null) throw new Error(`invalid update channel: ${String(value)}`);
+  if (updateChannelSet !== null) return updateChannelSet(channel);
+  updateChannelStore.write(channel);
+  return { ok: true, channel };
+});
 
 // [SD-PERF] The renderer says "the loading page is gone, the first real
 // screen is drawn" — the moment a user would call "the app is open". This is
@@ -2792,14 +2805,31 @@ void app.whenReady().then(async () => {
   createWindow();
   SD_PERF("window-created");
 
-  // Auto-update (B4-3, F11 conservative policy — D4 §5): armed only in
-  // packaged builds; the update-source URL comes from the publish section
-  // embedded by electron-builder (B4-2's yml block is the frozen truth).
-  // Dev builds never hit the feed.
+  // Auto-update (Option A): armed only in packaged builds; the check reads
+  // the OBS release.yaml manifest instead of electron-updater's frozen feed.
+  // The channel (正式版 / 开发版) comes from the user's About-page choice.
+  // Dev builds never hit the manifest.
   if (updateEnabled(app.isPackaged)) {
+    const releaseUpdater = createReleaseUpdater({
+      channel: () => updateChannelStore.read(),
+      readIdentity: () => {
+        try {
+          return parseVersionJson(readFileSync(join(process.resourcesPath, "version.json"), "utf8"));
+        } catch {
+          return {};
+        }
+      },
+      appVersion: () => app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      userDataDir: app.getPath("userData"),
+      log,
+      fetch: ((input: RequestInfo | URL, init?: RequestInit) => net.fetch(input as never, init as never)) as typeof fetch,
+      quitApp: () => app.quit(),
+    });
     setupAutoUpdate({
       app,
-      autoUpdater,
+      autoUpdater: releaseUpdater,
       log,
       // [W41] The ready card replaces the old modal prompt. The main process
       // owns the model; the renderer (shell overlay in preload.ts) paints it.
@@ -2882,6 +2912,10 @@ void app.whenReady().then(async () => {
       // pull it right after the click returns; a manual check is silent in
       // the log-only sense the periodic one is, so this is the only channel.
       registerCheckNow: (checkNow) => { updateCheckNow = checkNow; },
+      // Option A: About › 更新渠道. The setter owns channel persistence,
+      // resets any old-channel offer, and immediately re-checks the new one.
+      channelStore: updateChannelStore,
+      registerChannelSetter: (setter) => { updateChannelSet = setter; },
       onCheckResult: (result) => {
         // Clear the step in the SAME assignment as the verdict: the renderer
         // reads both, and a verdict paired with a leftover step would keep the

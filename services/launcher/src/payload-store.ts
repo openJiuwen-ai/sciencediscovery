@@ -29,7 +29,7 @@ import { createZstdDecompress } from "node:zlib";
 
 import { PAYLOAD_MANIFEST_FILE, parsePayloadManifest, type PayloadManifest } from "./payload-manifest.js";
 import { readPayloadLocator, type PayloadLocator } from "./payload-container.js";
-import { extractTar } from "./tar-extract.js";
+import { extractTar, readTarEntry } from "./tar-extract.js";
 import { migrateLegacyDirectory } from "./directory-migration.js";
 import {
   hasRenamedEnvironmentValue,
@@ -74,6 +74,10 @@ export function payloadCacheRoot(
 async function readManifest(root: string): Promise<PayloadManifest> {
   const manifestPath = join(root, PAYLOAD_MANIFEST_FILE);
   return parsePayloadManifest(await readFile(manifestPath, "utf8"), manifestPath);
+}
+
+function isNotFound(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 }
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -166,4 +170,66 @@ export async function resolvePayload(options: PayloadStoreOptions = {}): Promise
     await extractPayload(containerPath, locator, root, options.onProgress);
   }
   return { manifest: await readManifest(root), root };
+}
+
+/**
+ * Read only the payload manifest, for callers that do not need the extracted
+ * payload. `update` uses this before replacing the binary: it consults
+ * `SCIENCE_DISCOVERY_PAYLOAD_DIR`, then an already-extracted cache entry, and
+ * otherwise streams the embedded tar just far enough to read `manifest.json`.
+ * Unpacking the whole payload first would write hundreds of megabytes only for
+ * the old binary to be replaced immediately afterwards.
+ */
+export async function readPayloadManifest(options: PayloadStoreOptions = {}): Promise<PayloadManifest> {
+  const env = options.env ?? process.env;
+  const explicit = renamedEnvironmentValue(
+    env,
+    "SCIENCE_DISCOVERY_PAYLOAD_DIR",
+    "SCIENCE_AGENT_PAYLOAD_DIR",
+    options.onProgress,
+  );
+  if (explicit) {
+    const root = resolve(explicit);
+    if (!(await isDirectory(root))) {
+      throw new Error(`SCIENCE_DISCOVERY_PAYLOAD_DIR points at ${root}, which is not a directory.`);
+    }
+    return readManifest(root);
+  }
+
+  const containerPath = resolve(options.containerPath ?? process.execPath);
+  const locator = await readPayloadLocator(containerPath);
+  if (!locator) {
+    throw new Error(
+      `${containerPath} has no embedded runtime payload.\n`
+      + "Run the released single-file binary, or set SCIENCE_DISCOVERY_PAYLOAD_DIR to an extracted payload.",
+    );
+  }
+
+  const cachedManifest = join(payloadCacheRoot(env, options.onProgress), locator.id, PAYLOAD_MANIFEST_FILE);
+  let cached: string | undefined;
+  try {
+    cached = await readFile(cachedManifest, "utf8");
+  } catch (error) {
+    if (!isNotFound(error)) {
+      throw new Error(`Could not read ${cachedManifest}: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+  if (cached !== undefined) return parsePayloadManifest(cached, cachedManifest);
+
+  options.onProgress?.("Reading the current version from the embedded payload...");
+  const compressed = createReadStream(containerPath, {
+    start: locator.offset,
+    end: locator.offset + locator.size - 1,
+  });
+  const decompressed = createZstdDecompress();
+  compressed.on("error", (error) => decompressed.destroy(error));
+  compressed.pipe(decompressed);
+  try {
+    const raw = await readTarEntry(decompressed, PAYLOAD_MANIFEST_FILE);
+    if (!raw) throw new Error(`${containerPath} has no embedded ${PAYLOAD_MANIFEST_FILE}.`);
+    return parsePayloadManifest(raw.toString("utf8"), `${containerPath} (embedded ${PAYLOAD_MANIFEST_FILE})`);
+  } finally {
+    compressed.destroy();
+    decompressed.destroy();
+  }
 }

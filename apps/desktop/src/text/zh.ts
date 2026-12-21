@@ -1605,9 +1605,10 @@ export const ZH = {
      *  (through the shell) or, without a shell, from `/health`. A missing
      *  version says 未知 — never 0.0.0 or an empty row.
      *
-     *  The page is that one line, and it carries the manual update check: it is
-     *  the page that says which version is running, so "is there a newer one"
-     *  belongs beside it. */
+     *  The version line carries the manual update check: it is the page that
+     *  says which version is running, so "is there a newer one" belongs beside
+     *  it. Below it, a shell that supports the release.yaml updater also offers
+     *  the update channel (release / daily, default release). */
     about: {
       /** The line of the page: the running version, and the button that asks
        *  whether a newer one exists. */
@@ -1618,7 +1619,7 @@ export const ZH = {
         // 进行中按壳层实际发出的请求分步说明（W45）；shell 没报告的瞬间用「连接」句。
         stepWaiting: "正在连接更新服务器…",
         stepResolveRelease: "正在获取发布版本列表…",
-        stepFetchManifest: "正在读取更新清单 latest.yml…",
+        stepFetchManifest: "正在读取更新清单 release.yaml…",
         stepFetchArtifact: "正在获取安装包信息…",
         // 没有连接桌面程序（用浏览器打开设置页）时，这一行只有一句说明。
         unavailable: "没有连接到桌面程序，无法检查更新",
@@ -1626,6 +1627,8 @@ export const ZH = {
         // 「已是最新版本」不重复版本号：版本号显示在同一行的左边。
         upToDate: (_current: string) => "已是最新版本",
         available: (version: string) => `发现新版本 ${withV(version)}，左下角已显示提示`,
+        /** 内联 bridge（Linux 客户端）没有左下角提示卡片：可用更新不能指向它。 */
+        availableInline: (version: string) => `发现新版本 ${withV(version)}`,
         busy: "正在下载或等待安装，请稍候",
         // 失败分五类，因为对策完全不同：网络问题让用户重试；发布页缺少
         // 文件让用户别白试——「断网」与「代理不可用」程序分不出来，两种都写上。
@@ -1634,6 +1637,28 @@ export const ZH = {
         feedMissing: "发布页缺少更新文件：非本机网络问题，请联系发布者重新上传安装包",
         unknown: "更新服务器返回了无法识别的内容：请稍后重试，仍不行请联系发布者",
         inactive: "当前运行的是开发版，没有可用的更新来源",
+        // 内联 bridge 提供 apply() 时，可用更新由本行安装；Electron 没有 apply，
+        // 这些文案只在 Linux 客户端出现。
+        install: "安装更新",
+        installing: "正在安装…",
+        installed: "更新已下载并安装，请重启 ScienceDiscovery 后生效",
+        restartRequired: "重启后生效",
+        installFailed: "安装更新失败，请重试",
+      },
+      /** 更新渠道：正式版（release）稳定优先，开发版（daily）可提前体验新功能。
+       *  默认正式版；下载或安装占用更新器时壳层会拒绝切换。 */
+      channel: {
+        title: "更新渠道",
+        options: {
+          release: { label: "正式版", description: "适合日常使用、稳定优先" },
+          daily: { label: "开发版", description: "可提前体验新功能，但可能不稳定" },
+        },
+        /** 页面上把选项名和说明连成一句，如「正式版：适合日常使用、稳定优先」。 */
+        optionLine: (label: string, description: string) => `${label}：${description}`,
+        // 切换进行中、下载/安装占用更新器、其他失败三种提示。
+        switching: "正在切换…",
+        busy: "正在下载或安装，暂不能切换渠道",
+        failed: "渠道切换失败，请重试",
       },
       unknown: "未知",
       loading: "正在读取构建信息…",

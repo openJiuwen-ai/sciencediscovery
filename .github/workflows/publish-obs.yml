@@ -31,6 +31,12 @@
 # pointing at an object nobody can download, and a build whose own packages are
 # not readable fails the job before any note is touched.
 #
+# The bucket root release.yaml is the desktop updater's manifest. Once the
+# uploaded links verify, .ci/obs-release-manifest.mjs moves this build's
+# channel (release or daily), keeps the other one, refuses to move either
+# channel backwards, and reads the manifest back from its public URL. The IAM
+# user therefore writes the root object as well as daily/ and release/.
+#
 # Repository settings this job reads:
 #   variables  OBS_BUCKET            bucket name
 #              OBS_ENDPOINT          obs.<region>.myhuaweicloud.com
@@ -127,8 +133,9 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      # Shallow, and only for .ci/obs-release-note.mjs: every file this job
-      # publishes comes from the gate's artifacts, not from this checkout.
+      # Shallow, and only for .ci/obs-release-note.mjs and
+      # .ci/obs-release-manifest.mjs: every file this job publishes comes from
+      # the gate's artifacts, not from this checkout.
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -342,6 +349,31 @@ jobs:
             echo "readable ${OBS_BASE}/${OBS_PREFIX}/${name} (${length} bytes)"
           done
 
+      # The packages are in OBS and publicly readable, so the updater manifest
+      # at the bucket root can now move. It moves before the notes, and only
+      # after every link above verified: the script keeps the other channel,
+      # refuses to move its own channel backwards, re-reads before uploading,
+      # and verifies the public copy. A failure here fails the job, because a
+      # manifest pointing at an object nobody can download would be worse than
+      # a stale one.
+      - name: Update the release manifest
+        if: ${{ inputs.kind == 'release' || inputs.kind == 'daily' }}
+        run: |
+          set -euo pipefail
+          config="$RUNNER_TEMP/obsutil-config"
+          ( umask 077 && : > "$config" )
+          trap 'rm -f "$config"' EXIT
+          "$RUNNER_TEMP/obsutil" config -i="$OBS_ACCESS_KEY_ID" -k="$OBS_SECRET_ACCESS_KEY" -e="$OBS_ENDPOINT" -config="$config"
+          node .ci/obs-release-manifest.mjs \
+            --channel "$OBS_KIND" \
+            --label "$OBS_LABEL" \
+            --upload-dir upload \
+            --prefix "$OBS_PREFIX" \
+            --obsutil "$RUNNER_TEMP/obsutil" \
+            --config "$config" \
+            --public-base-url "$OBS_BASE" \
+            --output manifest.yaml | tee -a manifest-report.txt
+
       - name: Point the Daily Builds table at OBS
         if: ${{ inputs.kind == 'daily' }}
         run: |
@@ -486,7 +518,7 @@ jobs:
             else
               echo "The upload set was never assembled; see the failed step above."
             fi
-            for report in daily-report.txt release-report.txt; do
+            for report in daily-report.txt release-report.txt manifest-report.txt; do
               if [ -s "$report" ]; then
                 echo
                 echo '```'

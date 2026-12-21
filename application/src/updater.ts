@@ -14,6 +14,7 @@
 import type { App } from "electron";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DEFAULT_UPDATE_CHANNEL, parseUpdateChannel, type UpdateChannel } from "./release-manifest.ts";
 
 /** Policy constants (F11: conservative). Pure. */
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6h
@@ -145,6 +146,7 @@ export type CheckStep =
 export function checkStepForUrl(url: string): CheckStep {
   if (/\/releases\.atom(?:\?|$)/i.test(url)) return "resolve-release";
   if (/latest[\w.-]*\.ya?ml(?:\?|$)/i.test(url)) return "fetch-manifest";
+  if (/\/release\.ya?ml(?:\?|$)/i.test(url)) return "fetch-manifest";
   if (/\.(?:blockmap|exe|dmg|zip|AppImage)(?:\?|$)/i.test(url)) return "fetch-artifact";
   // GitHub resolves a tag through HTML pages before it ever reaches the
   // artifact: `/releases/latest` redirects to `/releases/tag/<tag>`, and both
@@ -218,6 +220,19 @@ export function classifyCheckFailure(error: unknown): CheckFailureReason {
     "SELF_SIGNED_CERT_IN_CHAIN",
   ]);
   if (transport.has(code)) return "network";
+  if (code === "ERR_UPDATE_MANIFEST_NOT_FOUND" || code === "ERR_UPDATE_PACKAGE_MISSING") return "feed-missing";
+  if (code === "ERR_UPDATE_NETWORK") return "network";
+  if (code === "ERR_UPDATE_TIMEOUT") return "timeout";
+  if (
+    code === "ERR_UPDATE_MANIFEST_INVALID"
+    || code === "ERR_UPDATE_PLATFORM_UNSUPPORTED"
+    || code === "ERR_UPDATE_LOCAL_VERSION_UNKNOWN"
+    || code === "ERR_UPDATE_LOCAL_BUILD_DATE_UNKNOWN"
+    || code === "ERR_UPDATE_CHECKSUM_MISMATCH"
+    || code === "ERR_UPDATE_INSTALL_FAILED"
+  ) {
+    return "unknown";
+  }
   if (/fetch failed|net::ERR_|getaddrinfo|socket hang up/i.test(message)) return "network";
   // The updater's own timeout wording; a 5xx is also "try again later" from
   // the user's point of view, but that is a server problem we must not blame
@@ -479,6 +494,37 @@ export interface DismissStore {
   write(versions: Set<string>): void;
 }
 
+/** The userData-relative file that remembers the chosen update channel. */
+export const UPDATE_CHANNEL_FILE = "update-channel";
+
+/** Where the chosen 正式版/开发版 channel lives between sessions. */
+export interface ChannelStore {
+  read(): UpdateChannel;
+  write(channel: UpdateChannel): void;
+}
+
+/** On-disk channel store. An unreadable/invalid file falls back to release;
+ *  a failed write propagates so the settings row can report that the choice
+ *  was not saved. */
+export function fileChannelStore(userDataDir: string): ChannelStore {
+  const file = join(userDataDir, UPDATE_CHANNEL_FILE);
+  return {
+    read() {
+      try {
+        return parseUpdateChannel(readFileSync(file, "utf8")) ?? DEFAULT_UPDATE_CHANNEL;
+      } catch {
+        return DEFAULT_UPDATE_CHANNEL;
+      }
+    },
+    write(channel) {
+      if (channel !== "release" && channel !== "daily") {
+        throw new Error(`invalid update channel: ${String(channel)}`);
+      }
+      writeFileSync(file, `${channel}\n`, "utf8");
+    },
+  };
+}
+
 /** The on-disk store, for the packaged app. Best-effort on both sides: an
  *  unreadable file reads as "nothing dismissed" and a failed write leaves
  *  the old file in place — neither may break an update check. */
@@ -639,6 +685,10 @@ export interface AutoUpdaterLike {
   httpExecutor?: {
     createRequest: (options: unknown, callback: (...args: unknown[]) => void) => unknown;
   };
+  /** Option A's release.yaml updater has no HTTP executor to instrument;
+   *  setupAutoUpdate assigns this callback so the custom updater can report
+   *  the step it is on (manual checks narrate it; background checks stay quiet). */
+  onCheckStep?: (step: CheckStep) => void;
 }
 
 /** Wiring options for setupAutoUpdate (the thin IO layer). */
@@ -710,6 +760,13 @@ export interface SetupOptions {
    *  correct behaviour for a background probe, and the opposite for a
    *  button someone just clicked. */
   onCheckResult?: (result: CheckResult) => void;
+  /** Option A channel switching: persisted channel and the hook the main
+   *  process calls when the user picks 正式版/开发版 in 关于. The setter
+   *  returns the effective channel; a transfer/pending install rejects the
+   *  switch with reason "busy" so the running update is never mixed with
+   *  another channel's manifest. */
+  channelStore?: ChannelStore;
+  registerChannelSetter?: (setter: (channel: UpdateChannel) => { ok: boolean; channel: UpdateChannel; reason?: "busy" }) => void;
   /** [W45] Progress of a manual check, for the settings row to narrate while
    *  it runs. Separate from onCheckResult because these are interim, not
    *  verdicts: the row keeps showing the last step until the verdict lands.
@@ -1042,6 +1099,10 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       return original(options, callback);
     };
   }
+  // Option A's release.yaml updater has no HTTP executor to instrument; it
+  // calls this callback instead. Only manual checks narrate (narrate()
+  // ignores everything while `narrating` is false).
+  autoUpdater.onCheckStep = (step: CheckStep) => narrate(step);
 
   const runCheck = (): void => {
     hasCheckedAlready = true;
@@ -1074,7 +1135,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   //
   // It still refuses to start a SECOND transfer or to drop a pending
   // install: those are real states, not scheduling opinions.
-  opts.registerCheckNow?.(() => {
+  const runManualCheck = (): void => {
     if (downloadInFlight || pendingInstall || installing) {
       log("update: manual check ignored — a transfer, a pending install or an install is in flight");
       opts.onCheckResult?.({ kind: "busy" });
@@ -1125,6 +1186,30 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       log(`update: manual check failed: ${String(err)}`);
       opts.onCheckResult?.({ kind: "error", reason: classifyCheckFailure(err), detail: String(err) });
     });
+  };
+  opts.registerCheckNow?.(runManualCheck);
+
+  // Option A: 正式版/开发版 chosen in 关于. Persist first, then drop any
+  // offer that belonged to the previous channel and run one check against
+  // the new manifest view. While a download/install is in flight the switch
+  // is refused rather than mixing two channels' bytes.
+  const channelStore = opts.channelStore;
+  opts.registerChannelSetter?.((channel) => {
+    const current = channelStore?.read() ?? DEFAULT_UPDATE_CHANNEL;
+    if (downloadInFlight || pendingInstall || installing) {
+      log("update: channel switch ignored — a transfer or a pending install is in flight");
+      return { ok: false, channel: current, reason: "busy" as const };
+    }
+    channelStore?.write(channel);
+    if (phase !== "idle") {
+      offeredVersion = "";
+      setPhase("idle");
+    }
+    dismissedVersions.clear();
+    rememberDismissed(dismissedVersions);
+    log(`update: channel switched to ${channel}`);
+    runManualCheck();
+    return { ok: true, channel };
   });
 
   autoUpdater.on("update-available", (info: unknown) => {

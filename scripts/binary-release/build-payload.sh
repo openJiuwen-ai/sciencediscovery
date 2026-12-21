@@ -550,11 +550,38 @@ read -r uv_version uv_project uv_wheel_filename uv_wheel_sha256 < <(node -e '
   console.log([manifest.uv.version, manifest.uv.project, entry.filename, entry.sha256].join(" "));
 ' "$script_dir/runtimes.json" "$architecture")
 
+# Build identity for the Linux self-updater. appVersion is the shell package
+# version (the release channel compares release.yaml latest_version against it),
+# while builtAt and buildDate describe the same instant in UTC and Asia/Shanghai
+# so the daily channel does not depend on the build host timezone. Shanghai has
+# been UTC+8 without daylight saving since 1991, so a fixed offset is exact.
+build_metadata="$(node -e '
+  const fs = require("node:fs");
+  const packagePath = process.argv[1];
+  const pkg = JSON.parse(fs.readFileSync(packagePath, "utf8"));
+  const version = typeof pkg.version === "string" ? pkg.version.trim() : "";
+  if (!version) {
+    console.error(`${packagePath} has no version field`);
+    process.exit(1);
+  }
+  const now = new Date();
+  const builtAt = now.toISOString();
+  const buildDate = new Date(now.getTime() + 8 * 60 * 60 * 1000)
+    .toISOString().slice(0, 10).replace(/-/g, "");
+  console.log([version, builtAt, buildDate].join(" "));
+' "$repository_root/application/package.json")"
+read -r app_version built_at build_date <<<"$build_metadata"
+[[ -n "$app_version" && -n "$built_at" && -n "$build_date" ]] \
+  || { echo "Could not derive appVersion, builtAt and buildDate for the payload manifest." >&2; exit 1; }
+
 cat >"$output/manifest.json" <<EOF
 {
   "formatVersion": 2,
   "product": "sciencediscovery",
   "version": "$version",
+  "appVersion": "$app_version",
+  "builtAt": "$built_at",
+  "buildDate": "$build_date",
   "agentBackend": "$backend",
   "architecture": "$architecture",
   "runtimeArchitecture": "$runtime_architecture",

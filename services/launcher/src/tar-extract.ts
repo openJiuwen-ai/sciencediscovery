@@ -141,6 +141,89 @@ class BlockReader {
     }
     return target;
   }
+
+  /** Discard exactly `length` bytes without retaining them for a caller. */
+  async skip(length: number): Promise<void> {
+    let remaining = length;
+    if (this.buffered.length > 0) {
+      const take = Math.min(this.buffered.length, remaining);
+      this.buffered = this.buffered.subarray(take);
+      remaining -= take;
+    }
+    while (remaining > 0) {
+      const next = await this.source.next();
+      if (next.done) {
+        throw new Error(`Truncated payload: ${remaining} bytes missing before a complete entry`);
+      }
+      const chunk = next.value;
+      if (chunk.length <= remaining) {
+        remaining -= chunk.length;
+      } else {
+        this.buffered = Buffer.from(chunk.subarray(remaining));
+        remaining = 0;
+      }
+    }
+  }
+}
+
+const ENTRY_READ_LIMIT_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Stream a tar archive until one regular file is found, without writing any
+ * other entry to disk. The self-updater uses this to read `manifest.json` from
+ * the embedded payload: unpacking the whole payload just to learn the current
+ * version would write hundreds of megabytes before replacing the binary that
+ * carries it.
+ */
+export async function readTarEntry(source: Readable, entryName: string): Promise<Buffer | undefined> {
+  const target = entryName.replace(/^\.\//, "").replace(/\/+$/, "");
+  const reader = new BlockReader(source[Symbol.asyncIterator]() as AsyncIterator<Buffer>);
+  let pendingLongName: string | undefined;
+  let consecutiveEmptyBlocks = 0;
+
+  for (;;) {
+    const block = await reader.read(BLOCK_BYTES);
+    if (!block) return undefined;
+    if (isZeroBlock(block)) {
+      if (++consecutiveEmptyBlocks >= 2) return undefined;
+      continue;
+    }
+    consecutiveEmptyBlocks = 0;
+
+    const header = parseHeader(block);
+    if (header.typeFlag === "L" || header.typeFlag === "K") {
+      const value = (await reader.read(Math.ceil(header.size / BLOCK_BYTES) * BLOCK_BYTES))
+        ?.subarray(0, header.size).toString("utf8").replace(/\0+$/, "");
+      if (value === undefined) throw new Error("Truncated payload while reading a long archive name");
+      if (header.typeFlag === "L") pendingLongName = value;
+      continue;
+    }
+    if (header.typeFlag === "x" || header.typeFlag === "g") {
+      const padded = Math.ceil(header.size / BLOCK_BYTES) * BLOCK_BYTES;
+      const body = await reader.read(padded);
+      if (!body) throw new Error("Truncated payload while reading an extended archive header");
+      for (const match of body.toString("utf8").matchAll(/\d+ (path|linkpath)=([^\n]*)\n/g)) {
+        if (match[1] === "path") pendingLongName = match[2];
+      }
+      continue;
+    }
+
+    const name = pendingLongName ?? header.name;
+    pendingLongName = undefined;
+    const normalized = name.replace(/^\.\//, "").replace(/\/+$/, "");
+    const padded = Math.ceil(header.size / BLOCK_BYTES) * BLOCK_BYTES;
+
+    if ((header.typeFlag === "0" || header.typeFlag === "\0" || header.typeFlag === "7")
+      && normalized === target) {
+      if (header.size > ENTRY_READ_LIMIT_BYTES) {
+        throw new Error(`Archive entry ${name} is too large to read as ${entryName}`);
+      }
+      const body = await reader.read(padded);
+      if (!body) throw new Error(`Truncated payload while reading ${name}`);
+      return body.subarray(0, header.size);
+    }
+    if (padded > 0) await reader.skip(padded);
+  }
 }
 
 /** Extract a tar stream into `destination`, creating parent directories. */

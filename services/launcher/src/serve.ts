@@ -197,6 +197,12 @@ export function planServices(context: ServicePlanContext): ServiceDefinition[] {
     ...baseEnv,
     SCIENCE_AGENT_AUTH_TOKEN: credentials.authToken.token,
     SCIENCE_AGENT_DATA_DIR: settings.dataDir,
+    // [About] Share the payload identity with the API so the shared About page
+    // can show the installed version on the Linux single-file deployment too.
+    ...(manifest.appVersion !== undefined ? { SD_BUILD_APP_VERSION: manifest.appVersion } : {}),
+    ...(manifest.builtAt !== undefined ? { SD_BUILD_AT: manifest.builtAt } : {}),
+    // [Linux update] The API invokes this binary for `update --check/--json`.
+    SCIENCE_DISCOVERY_UPDATE_BINARY: baseEnv.SCIENCE_DISCOVERY_UPDATE_BINARY?.trim() || process.execPath,
     // The Linux binary is the one launch path that does not go through the
     // Electron shell, which injects this default itself. Without it the
     // loopback bootstrap route cannot verify an account token and sign-in ends

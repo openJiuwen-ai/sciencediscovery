@@ -1,4 +1,10 @@
-# Self-hosted / archived update feed (W43)
+# Self-hosted / archived update feed (W43) — superseded
+
+> **Superseded for desktop updates by [release-manifest-updater.md](./release-manifest-updater.md) (Option A).**
+> ScienceDiscovery now reads the OBS `release.yaml` manifest directly; the
+> `electron-updater` / `latest.yml` path below is retired for the app and kept
+> for historical reference (and for `scripts/build-win.mjs`, which still exists
+> for building self-hosted installers).
 
 How to build an installer that looks for updates in a directory you control,
 instead of the GitHub release feed. Every claim below was checked against the
@@ -78,7 +84,7 @@ fails **silently**, which is worse. Measured:
 1. Configs merge with builder-util's `deepAssign`, whose array semantics are
    concat, not replace:
 
-   ```
+   ```text
    deepAssign({ publish: [A] }, { publish: [B] })  →  [A, B]
    ```
 

@@ -40,8 +40,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { EN } from "../src/text/en.js";
-import { TEXT } from "../src/text.js";
-import { UpdateCheckRow } from "../src/views/settings/UpdateCheckRow.js";
+import { setLanguage, TEXT } from "../src/text.js";
+import { describe, UpdateCheckRow, type UpdateApplyResult } from "../src/views/settings/UpdateCheckRow.js";
 import { act, create } from "./support/dom-renderer.js";
 
 // react-test-renderer warns on every mount without this, and the warning is
@@ -85,7 +85,11 @@ function withBridge(update: Record<string, unknown>): void {
   setWindow({ sdShell: { update: { ...update, checkProgress: progress } } });
 }
 
-afterEach(() => { setWindow(undefined); });
+afterEach(() => {
+  setWindow(undefined);
+  // A case may switch the language; the next one starts from Chinese.
+  setLanguage("zh-CN");
+});
 
 /** Every string a rendered tree puts on screen, flattened. */
 function textOf(node: unknown): string {
@@ -102,6 +106,13 @@ function textOf(node: unknown): string {
 function actionButtons(view: { root: { findAllByType: (type: string) => { props: Record<string, unknown> }[] } }) {
   return view.root.findAllByType("button")
     .filter((node) => String(node.props.className ?? "").includes("secondary-button"));
+}
+
+/** Let every queued microtask (a check, an install, a language change) settle. */
+async function flush(): Promise<void> {
+  await act(async () => {
+    for (let tick = 0; tick < 8; tick += 1) await Promise.resolve();
+  });
 }
 
 test("W42: no shell bridge — the row says so instead of offering a dead button", () => {
@@ -283,6 +294,20 @@ test("W45: the four step sentences exist in both dictionaries and English has no
   const zhSteps = new Set(["stepWaiting", "stepResolveRelease", "stepFetchManifest", "stepFetchArtifact"]
     .map((k) => TEXT.settings.about.update[k as keyof typeof TEXT.settings.about.update] as string));
   assert.equal(zhSteps.size, 4, "the four step sentences must differ");
+});
+
+test("the fetch-manifest step names release.yaml, the updater's manifest", () => {
+  // The project's own release.yaml updater replaced electron-updater's
+  // latest.yml feed, so the step narration must not send a reader looking for
+  // a file the release no longer carries.
+  const zh = TEXT.settings.about.update.stepFetchManifest;
+  const en = EN.settings.about.update.stepFetchManifest;
+  assert.match(zh, /release\.yaml/u, "the Chinese step must name release.yaml");
+  assert.match(en, /release\.yaml/u, "the English step must name release.yaml");
+  assert.equal(zh.includes("latest.yml"), false, "the Chinese step still names latest.yml");
+  assert.equal(en.includes("latest.yml"), false, "the English step still names latest.yml");
+  assert.equal(zh, "正在读取更新清单 release.yaml…");
+  assert.equal(en, "Reading the update manifest release.yaml…");
 });
 
 test("D2 place 2: each outcome carries its mark — a tick for good news, a dot for everything else", async () => {
@@ -547,4 +572,254 @@ test("D2 place 6: before a click the line is only the version and the button", (
     "the line must not carry a \"!\" mark any more");
   assert.equal(html.includes("about-update-result"), false,
     "no outcome is drawn before a check has run");
+});
+
+test("inline: the available sentence stops pointing at the bottom-left card; the install button needs apply", async () => {
+  const result = { kind: "available", version: "0.4.3" } as const;
+
+  // Electron: no inline, no apply. The old sentence and the old check button.
+  withBridge({ checkNow: async () => result, checkResult: async () => null });
+  let renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
+  try {
+    let [button] = actionButtons(renderer);
+    await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+    const text = textOf(renderer.toJSON());
+    const sentence = renderer.root.findAllByProps({ className: "about-update-sentence" })[0]?.children.join("");
+    assert.equal(sentence, t.available("0.4.3"), `Electron must keep the card sentence, got: ${sentence}`);
+    assert.ok(text.includes("左下角"), "the Electron sentence still points at the bottom-left card");
+    [button] = actionButtons(renderer);
+    assert.ok(button.children.includes(t.action), "without apply the button stays 检查更新");
+    assert.equal(button.children.includes(t.install), false, "without apply there is no install button");
+  } finally {
+    await act(async () => { renderer.unmount(); });
+  }
+
+  // Inline bridge without apply: the sentence no longer names a card, but there
+  // is still nothing to install with, so the check button stays.
+  withBridge({ checkNow: async () => result, checkResult: async () => null, inline: true });
+  renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
+  try {
+    let [button] = actionButtons(renderer);
+    await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+    const text = textOf(renderer.toJSON());
+    const sentence = renderer.root.findAllByProps({ className: "about-update-sentence" })[0]?.children.join("");
+    assert.equal(sentence, t.availableInline("0.4.3"), `inline must use its own available sentence, got: ${sentence}`);
+    assert.equal(text.includes(t.available("0.4.3")), false, "inline must not point at the bottom-left card");
+    assert.equal(text.includes("左下角"), false, "the inline sentence must not mention 左下角");
+    [button] = actionButtons(renderer);
+    assert.ok(button.children.includes(t.action), "inline without apply still checks");
+    assert.equal(button.children.includes(t.install), false, "inline without apply has no install button");
+  } finally {
+    await act(async () => { renderer.unmount(); });
+  }
+
+  // Inline bridge with apply: the same sentence, and the button becomes install.
+  withBridge({ checkNow: async () => result, checkResult: async () => null, inline: true, apply: async () => ({ ok: true }) });
+  renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
+  try {
+    let [button] = actionButtons(renderer);
+    await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+    const text = textOf(renderer.toJSON());
+    const sentence = renderer.root.findAllByProps({ className: "about-update-sentence" })[0]?.children.join("");
+    assert.equal(sentence, t.availableInline("0.4.3"));
+    assert.equal(text.includes("左下角"), false);
+    [button] = actionButtons(renderer);
+    assert.ok(button.children.includes(t.install), "an available update with apply must offer 安装更新");
+    assert.equal(button.props.disabled, false);
+    assert.equal(button.children.includes(t.action), false, "the check button is replaced by install");
+  } finally {
+    await act(async () => { renderer.unmount(); });
+  }
+});
+
+test("installing: the button calls apply, disables with 正在安装…, then reports success and waits for restart", async () => {
+  let applied = 0;
+  let settle: (value: UpdateApplyResult) => void = () => undefined;
+  const pending = new Promise<UpdateApplyResult>((resolve) => { settle = resolve; });
+  withBridge({
+    checkNow: async () => ({ kind: "available", version: "0.4.4" }),
+    checkResult: async () => null,
+    inline: true,
+    apply: async () => { applied += 1; return await pending; },
+  });
+  const renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
+  try {
+    let [button] = actionButtons(renderer);
+    await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+    [button] = actionButtons(renderer);
+    assert.ok(button.children.includes(t.install), "the found update must offer 安装更新");
+    assert.equal(applied, 0, "checking alone must not call apply");
+    assert.ok(textOf(renderer.toJSON()).includes(t.availableInline("0.4.4")),
+      "the available sentence stays beside the install button");
+
+    await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+    assert.equal(applied, 1, "clicking 安装更新 must call apply once");
+    [button] = actionButtons(renderer);
+    assert.equal(button.props.disabled, true, "the button must be disabled while installing");
+    assert.ok(button.children.includes(t.installing), "the button must read 正在安装…");
+    assert.ok(textOf(renderer.toJSON()).includes(t.installing), "the installing label must be on screen");
+    // A press while installing must not start a second apply.
+    await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+    assert.equal(applied, 1, "a double press while installing must not call apply again");
+
+    await act(async () => {
+      settle({ ok: true, version: "0.4.4", restartRequired: true });
+      await pending;
+    });
+    await flush();
+    [button] = actionButtons(renderer);
+    assert.equal(button.props.disabled, true, "after a successful install the button waits for the restart");
+    assert.ok(button.children.includes(t.restartRequired), "the button must read 重启后生效");
+    const text = textOf(renderer.toJSON());
+    assert.ok(text.includes(t.installed), `the success sentence is missing, got: ${text}`);
+    assert.equal(text.includes(t.installing), false, "the installing label is gone once the answer lands");
+    const line = renderer.root.findAllByProps({ role: "status" })[0];
+    assert.ok(line, "the success sentence must be on the outcome line");
+    assert.ok(String(line.props.className).includes("is-ok"), "the success sentence is drawn as good news");
+    const mark = line.findAllByProps({ className: "about-update-sign" })[0];
+    assert.ok(mark, "the success sentence needs its mark");
+    assert.equal(mark.children.join(""), "✓", "the success sentence carries the tick");
+    // Pressing the disabled button again cannot reinstall.
+    await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+    assert.equal(applied, 1, "the disabled post-install button must not call apply again");
+  } finally {
+    await act(async () => { renderer.unmount(); });
+  }
+});
+
+test("an installable update stays visible past the usual withdrawal window", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  withBridge({
+    checkNow: async () => ({ kind: "available", version: "0.4.5" }),
+    checkResult: async () => null,
+    inline: true,
+    apply: async () => ({ ok: true }),
+  });
+  const renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
+  try {
+    let [button] = actionButtons(renderer);
+    await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+    assert.ok(textOf(renderer.toJSON()).includes(t.availableInline("0.4.5")));
+    await act(async () => { context.mock.timers.tick(6_000); });
+    [button] = actionButtons(renderer);
+    assert.ok(button.children.includes(t.install), "the install button must not be withdrawn after a few seconds");
+    assert.ok(textOf(renderer.toJSON()).includes(t.availableInline("0.4.5")),
+      "the available sentence must stay with the install button");
+  } finally {
+    await act(async () => { renderer.unmount(); });
+  }
+});
+
+test("a failed install reports 安装更新失败，请重试 and the same button retries it", async () => {
+  const failures: { name: string; first: () => Promise<UpdateApplyResult> }[] = [
+    { name: "refused", first: async () => ({ ok: false, message: "disk full" }) },
+    { name: "threw", first: async () => { throw new Error("IPC channel closed"); } },
+  ];
+  for (const failure of failures) {
+    let attempts = 0;
+    withBridge({
+      checkNow: async () => ({ kind: "available", version: "0.4.6" }),
+      checkResult: async () => null,
+      inline: true,
+      apply: async () => {
+        attempts += 1;
+        if (attempts === 1) return await failure.first();
+        return { ok: true, version: "0.4.6", restartRequired: true };
+      },
+    });
+    const renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
+    try {
+      let [button] = actionButtons(renderer);
+      await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+      [button] = actionButtons(renderer);
+      await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+      await flush();
+      [button] = actionButtons(renderer);
+      assert.equal(attempts, 1, `${failure.name}: the failed install was attempted once`);
+      assert.equal(button.props.disabled, false, `${failure.name}: the button must be usable again for the retry`);
+      assert.ok(button.children.includes(t.install), `${failure.name}: the retry button reads 安装更新`);
+      const failedText = textOf(renderer.toJSON());
+      assert.ok(failedText.includes(t.installFailed),
+        `${failure.name}: expected 安装更新失败，请重试, got: ${failedText}`);
+      assert.equal(t.installFailed, "安装更新失败，请重试");
+      assert.equal(failedText.includes(t.installed), false, `${failure.name}: a failure must not read as success`);
+      const failedLine = renderer.root.findAllByProps({ role: "status" })[0];
+      assert.ok(failedLine, `${failure.name}: the failure needs an outcome line`);
+      assert.ok(String(failedLine.props.className).includes("is-bad"), `${failure.name}: the failure must be drawn as bad news`);
+
+      // Retry: the same button calls apply again, and this time it succeeds.
+      await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+      await flush();
+      [button] = actionButtons(renderer);
+      assert.equal(attempts, 2, `${failure.name}: the retry must call apply again`);
+      assert.equal(button.props.disabled, true, `${failure.name}: the retry succeeded, so the button waits for restart`);
+      assert.ok(button.children.includes(t.restartRequired), `${failure.name}: the retry button reads 重启后生效`);
+      const retriedText = textOf(renderer.toJSON());
+      assert.ok(retriedText.includes(t.installed), `${failure.name}: the retry must report success`);
+      assert.equal(retriedText.includes(t.installFailed), false, `${failure.name}: the failure sentence is replaced by success`);
+    } finally {
+      await act(async () => { renderer.unmount(); });
+    }
+  }
+});
+
+test("the inline install wording exists in both dictionaries and renders in English", async () => {
+  const zh = TEXT.settings.about.update;
+  const en = EN.settings.about.update;
+  // The Chinese copy agreed for the inline bridge.
+  assert.equal(zh.install, "安装更新");
+  assert.equal(zh.installing, "正在安装…");
+  assert.equal(zh.installed, "更新已下载并安装，请重启 ScienceDiscovery 后生效");
+  assert.equal(zh.restartRequired, "重启后生效");
+  assert.equal(zh.installFailed, "安装更新失败，请重试");
+  assert.equal(zh.availableInline("0.4.3"), "发现新版本 v0.4.3");
+  assert.equal(zh.availableInline("v0.4.3"), zh.availableInline("0.4.3"), "the inline sentence must not double the v");
+  assert.equal(zh.availableInline("0.4.3").includes("左下角"), false, "the inline sentence must not point at the bottom-left card");
+  assert.equal(zh.available("0.4.3").includes("左下角"), true, "the Electron sentence keeps the card hint");
+  assert.equal(describe({ kind: "available", version: "0.4.3" }, zh, true), zh.availableInline("0.4.3"),
+    "describe must choose the inline sentence when inline is true");
+  assert.equal(describe({ kind: "available", version: "0.4.3" }, zh), zh.available("0.4.3"),
+    "describe must keep the card sentence by default");
+
+  // English says the same thing and leaves no Chinese behind.
+  const cjk = /[\u3400-\u9fff]/u;
+  assert.equal(en.availableInline("0.4.3"), "Version v0.4.3 is available");
+  assert.equal(en.availableInline("0.4.3").includes("bottom-left"), false, "the English inline sentence must not point at the card");
+  assert.equal(en.available("0.4.3").includes("bottom-left"), true, "the English Electron sentence keeps the card hint");
+  for (const key of ["install", "installing", "installed", "restartRequired", "installFailed"] as const) {
+    assert.ok(en[key].length > 0, `en update.${key} is empty`);
+    assert.equal(cjk.test(en[key]), false, `en update.${key} contains Chinese: ${en[key]}`);
+  }
+
+  // An English run of the install flow: available → installing → installed.
+  let settle: (value: UpdateApplyResult) => void = () => undefined;
+  const pending = new Promise<UpdateApplyResult>((resolve) => { settle = resolve; });
+  setLanguage("en");
+  withBridge({
+    checkNow: async () => ({ kind: "available", version: "0.4.7" }),
+    checkResult: async () => null,
+    inline: true,
+    apply: async () => await pending,
+  });
+  const renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
+  try {
+    let [button] = actionButtons(renderer);
+    await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+    let text = textOf(renderer.toJSON());
+    assert.ok(text.includes(en.availableInline("0.4.7")), `English available sentence missing, got: ${text}`);
+    assert.equal(text.includes("bottom-left"), false, "the English inline page must not mention the bottom-left card");
+    [button] = actionButtons(renderer);
+    assert.ok(button.children.includes(en.install), "the English button must read Install update");
+    await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+    text = textOf(renderer.toJSON());
+    assert.ok(text.includes(en.installing), "the English installing label is missing");
+    await act(async () => { settle({ ok: true }); await pending; });
+    await flush();
+    text = textOf(renderer.toJSON());
+    assert.ok(text.includes(en.installed), "the English success sentence is missing");
+    assert.ok(text.includes(en.restartRequired), "the English restart label is missing");
+    assert.equal(cjk.test(text), false, `the English row contains Chinese: ${text}`);
+  } finally {
+    await act(async () => { renderer.unmount(); });
+  }
 });

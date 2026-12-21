@@ -73,6 +73,7 @@ Repository settings for .github/workflows/publish-obs.yml
     OBS_SECRET_ACCESS_KEY
     GITCODE_TOKEN          already used by publish-gitcode.yml
 
-The key only needs to write and read objects under ${bucket}/daily/ and
-${bucket}/release/; an account-wide administrator key works but is not needed.
+The key needs to write and read the root object ${bucket}/release.yaml as well
+as objects under ${bucket}/daily/ and ${bucket}/release/; an account-wide
+administrator key works but is not needed.
 SETTINGS

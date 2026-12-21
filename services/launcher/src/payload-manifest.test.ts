@@ -101,4 +101,25 @@ describe("payload manifest parsing", () => {
       /embeds Hyperbot without agentBackend/,
     );
   });
+
+  test("accepts and validates the Linux updater build metadata fields", () => {
+    const manifest = parsePayloadManifest(JSON.stringify({
+      ...base,
+      appVersion: "0.4.3",
+      buildDate: "20261217",
+      builtAt: "2026-12-17T04:00:00.000Z",
+      formatVersion: 1,
+    }), "manifest.json");
+    assert.equal(manifest.appVersion, "0.4.3");
+    assert.equal(manifest.buildDate, "20261217");
+    assert.equal(manifest.builtAt, "2026-12-17T04:00:00.000Z");
+    assert.throws(
+      () => parsePayloadManifest(JSON.stringify({ ...base, formatVersion: 1, appVersion: 42 }), "manifest.json"),
+      /invalid appVersion field/,
+    );
+    assert.throws(
+      () => parsePayloadManifest(JSON.stringify({ ...base, formatVersion: 1, builtAt: "  " }), "manifest.json"),
+      /invalid builtAt field/,
+    );
+  });
 });
