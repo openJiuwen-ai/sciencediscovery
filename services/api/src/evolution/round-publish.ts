@@ -26,13 +26,20 @@ import { apiLog } from "../logging.js";
 import {
   artifactResolver,
   decodeRoundArtifactBytes,
+  diagnosticRoundVersionId,
   hashRoundArtifact,
   readRoundArtifactBytes,
-  diagnosticRoundVersionId,
+  recordRoundArtifactIndex,
   resolveRoundArtifact,
   writeRoundArtifact,
 } from "./round-artifact.js";
-import { RoundCommitLog, roundEventDigest, type RoundCommit, type RoundManifestItem } from "./round-commit.js";
+import {
+  isRoundCommit,
+  RoundCommitLog,
+  roundEventDigest,
+  type RoundCommit,
+  type RoundManifestItem,
+} from "./round-commit.js";
 import {
   canInheritCompletedRounds,
   versionScopeForRun,
@@ -40,7 +47,7 @@ import {
   writeScopedRoundVersion,
 } from "./round-continue.js";
 import { inspectRoundPublication, publishRoundManifest, readLastReusableManifest } from "./round-manifest.js";
-import type { EvolutionStore } from "./store.js";
+import { withEvolutionRunLock, type EvolutionStore } from "./store.js";
 
 const DIAGNOSTIC_CONTENT_LIMIT = 4096;
 const DIAGNOSTIC_ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,32}$/;
@@ -223,7 +230,10 @@ async function materializeDiagnosticItems(
   }
   for (const entry of planned) {
     if (!entry.write) continue;
-    if (await existingWriteMatches(dataDir, runId, entry.write) === "same") continue;
+    if (await existingWriteMatches(dataDir, runId, entry.write) === "same") {
+      await recordRoundArtifactIndex(dataDir, runId, entry.write.versionId, entry.write.sha256);
+      continue;
+    }
     await writeRoundArtifact(dataDir, runId, entry.write.versionId, entry.write.content);
     if (await existingWriteMatches(dataDir, runId, entry.write) !== "same") {
       return {
@@ -242,9 +252,18 @@ async function readTrustedRoundEvent(
 ): Promise<EvolveEventRecord | undefined> {
   const found = (await store.readEvents(runId)).find((record) => record.sequence === commit.endSequence);
   if (!found || found.event.type !== "round_completed") return undefined;
+  if (commit.runId !== runId) return undefined;
   if (found.event.engineRound !== commit.engineRound || found.event.commitId !== commit.commitId) return undefined;
-  if (commit.eventDigest && roundEventDigest(found.event) !== commit.eventDigest) return undefined;
+  if (!commit.eventDigest || roundEventDigest(found.event) !== commit.eventDigest) return undefined;
   return found;
+}
+
+/** Unpublished recovery needs the ledger identity and the digest stored at accept time. */
+function recoveryAllowed(commit: RoundCommit, runId: string): boolean {
+  return isRoundCommit(commit)
+    && commit.runId === runId
+    && typeof commit.eventDigest === "string"
+    && /^[a-f0-9]{64}$/.test(commit.eventDigest);
 }
 
 function sameStoredEvent(left: EvolveEventRecord, right: EvolveEventRecord): boolean {
@@ -275,6 +294,10 @@ export async function publishComputeRound(
   let source = record;
   const resuming = !accepted.accepted;
   if (resuming) {
+    if (!recoveryAllowed(commit, run.id)) {
+      apiLog.info("evolve_round_commit_skipped", { reason: "round commit is not recoverable", runId: run.id });
+      return;
+    }
     const trusted = await readTrustedRoundEvent(store, run.id, commit);
     if (!trusted || !sameStoredEvent(record, trusted)) {
       apiLog.info("evolve_round_commit_skipped", { reason: accepted.reason, runId: run.id });
@@ -288,22 +311,35 @@ export async function publishComputeRound(
     source = trusted;
   }
 
+  await writeAcceptedRound(store, run, commit, source, resuming, false);
+}
+
+async function writeAcceptedRound(
+  store: EvolutionStore,
+  run: EvolveRun,
+  commit: RoundCommit,
+  source: EvolveEventRecord,
+  resuming: boolean,
+  lockHeld: boolean,
+): Promise<boolean> {
+  if (!await store.readRun(run.id)) return false;
+  const dataDir = store.dataDir;
   const persistContent = eventSuppliesContent(source) && (resuming || diagnosticPersistEnabled(run));
   const materialized = persistContent
     ? await materializeDiagnosticItems(dataDir, run.id, commit.engineRound, commit.commitId, source)
     : undefined;
   if (persistContent && !materialized) {
     apiLog.info("evolve_round_publish_skipped", { reason: "round_completed has no items", runId: run.id });
-    return;
+    return false;
   }
   if (resuming && materialized?.conflict) {
     apiLog.info("evolve_round_recover_refused", { reason: "existing bytes differ", runId: run.id });
-    return;
+    return false;
   }
   const items = materialized ? materialized.items : eventItems(source);
   if (!items) {
     apiLog.info("evolve_round_publish_skipped", { reason: "round_completed has no items", runId: run.id });
-    return;
+    return false;
   }
 
   const resolveVersion = artifactResolver(dataDir, run.id);
@@ -323,13 +359,14 @@ export async function publishComputeRound(
     }
   }
 
-  const published = await publishRoundManifest(dataDir, commit, sourcedItems, resolveVersion);
+  if (!await store.readRun(run.id)) return false;
+  const published = await publishRoundManifest(dataDir, commit, sourcedItems, resolveVersion, { lockHeld });
   if (!published.published) {
     apiLog.info("evolve_round_publish_skipped", {
       reason: published.reason ?? "manifest was not published",
       runId: run.id,
     });
-    return;
+    return false;
   }
   const reusable = await readLastReusableManifest(dataDir, run.id);
   apiLog.info("evolve_round_published", {
@@ -338,6 +375,7 @@ export async function publishComputeRound(
     reusable: Boolean(reusable),
     runId: run.id,
   });
+  return true;
 }
 
 /**
@@ -352,20 +390,31 @@ export async function recoverUnpublishedRounds(store: EvolutionStore): Promise<n
   for (const run of runs) {
     if (!canInheritCompletedRounds(run.goal)) continue;
     try {
-      const commits = await new RoundCommitLog(store.dataDir).read(run.id);
-      for (const commit of commits) {
-        const publication = await inspectRoundPublication(
-          store.dataDir, run.id, commit.engineRound, commit.commitId,
-        );
-        if (publication !== "unpublished") continue;
-        const trusted = await readTrustedRoundEvent(store, run.id, commit);
-        if (!trusted) continue;
-        await publishComputeRound(store, run, trusted);
-        const after = await inspectRoundPublication(
-          store.dataDir, run.id, commit.engineRound, commit.commitId,
-        );
-        if (after === "published") recovered += 1;
-      }
+      recovered += await withEvolutionRunLock(store.dataDir, run.id, async () => {
+        const live = await store.readRun(run.id);
+        if (!live) return 0;
+        const ledger = new RoundCommitLog(store.dataDir);
+        let filled = 0;
+        for (const commit of await ledger.read(run.id)) {
+          if (!recoveryAllowed(commit, run.id)) continue;
+          const publication = await inspectRoundPublication(
+            store.dataDir, run.id, commit.engineRound, commit.commitId,
+          );
+          if (publication !== "unpublished") continue;
+          const trusted = await readTrustedRoundEvent(store, run.id, commit);
+          if (!trusted) continue;
+          const stillThere = (await ledger.read(run.id)).some((item) =>
+            item.runId === commit.runId
+            && item.engineRound === commit.engineRound
+            && item.commitId === commit.commitId
+            && item.endSequence === commit.endSequence
+            && item.eventDigest === commit.eventDigest);
+          if (!stillThere || !await store.readRun(run.id)) continue;
+          const wrote = await writeAcceptedRound(store, live, commit, trusted, true, true);
+          if (wrote) filled += 1;
+        }
+        return filled;
+      });
     } catch (error) {
       apiLog.warn("evolve_round_recover_failed", {
         reason: error instanceof Error ? error.message : String(error),

@@ -386,6 +386,7 @@ export async function publishRoundManifest(
   commit: RoundCommit,
   items: RoundManifestItem[],
   resolveVersion: ResolveRoundVersion,
+  options: { lockHeld?: boolean } = {},
 ): Promise<PublishRoundManifestResult> {
   if (!isRoundCommit(commit)) {
     return { published: false, reason: "round commit is not the accepted ledger record" };
@@ -400,7 +401,7 @@ export async function publishRoundManifest(
   const preview = await readState(dataDir, commit.runId);
   const resolved = isCommitted(preview, pointer) ? undefined : await resolveManifest(commit, items, resolveVersion);
 
-  return withEvolutionRunLock(dataDir, commit.runId, async () => {
+  const publishLocked = async () => {
     const current = await acceptedCommit(dataDir, commit);
     if (!current) {
       return { published: false, reason: "round commit is not the accepted ledger record" };
@@ -434,7 +435,9 @@ export async function publishRoundManifest(
     await writeAtomic(path, manifest);
     await writeAtomic(statePath(dataDir, commit.runId), nextState(state, commit, manifest));
     return { published: true, manifest };
-  });
+  };
+  if (options.lockHeld) return publishLocked();
+  return withEvolutionRunLock(dataDir, commit.runId, publishLocked);
 }
 
 export async function readLastCompleteManifest(

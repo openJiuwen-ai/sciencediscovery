@@ -156,6 +156,22 @@ async function writeArtifactIndex(dataDir: string, runId: string, versions: Reco
   }
 }
 
+/** Record an existing file in the index. Matching bytes are not written again. */
+export async function recordRoundArtifactIndex(
+  dataDir: string,
+  runId: string,
+  versionId: string,
+  sha256: string,
+): Promise<void> {
+  const directory = resolve(dataDir, "evolution", "runs", runId, "round-artifacts");
+  await ARTIFACT_INDEX_LOCKS.run(directory, async () => {
+    const index = await readArtifactIndex(dataDir, runId);
+    if (index.versions[versionId] === sha256) return;
+    index.versions[versionId] = sha256;
+    await writeArtifactIndex(dataDir, runId, index.versions);
+  });
+}
+
 export async function writeRoundArtifact(
   dataDir: string,
   runId: string,
