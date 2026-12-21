@@ -2198,6 +2198,33 @@ jobs:
       # throwaway paths, not the packed release .app (no surviving process
       # can reference that). Fall back to the release .app only when the
       # smoke did not hand off paths (older flow / smoke skipped).
+      #
+      # [SD-PERF] P-009 (mac twin): BEFORE the sweep, wait out the detached
+      # background workers (micromamba creating the Python environment, ppid=1
+      # survivors the smoke's tree kill cannot reach). The smoke's own cleanup
+      # already runs the idle wait once; this is the belt to those braces —
+      # something started between the smoke's exit and here (or a worker that
+      # outlived the smoke's window) would otherwise be reported as PRODUCT
+      # residue the harness created. The path rides the env var, never argv
+      # (F16: the sweep below matches command lines). Failure stops the job:
+      # a tree that cannot go idle must not be swept as if it had.
+      - name: Wait out install-dir workers before the residue sweep
+        env:
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          PATHS="$SD_PERF_JSON_DIR/perf-6-residue-scan-targets-mac.json"
+          if [ -f "$PATHS" ]; then
+            SMOKE_DIR="$(node -e "const p=JSON.parse(require('fs').readFileSync('$PATHS','utf8')); console.log(p.smokeDir||'')" 2>/dev/null || true)"
+            if [ -n "$SMOKE_DIR" ]; then
+              SD_INSTALL_DIR_RESIDUE="$SMOKE_DIR" \
+                bash application/scripts/perf-wait-install-idle-mac.sh
+            else
+              echo "no smokeDir in the hand-off — skipping the idle wait (older flow)"
+            fi
+          else
+            echo "no residue-scan-targets hand-off — skipping the idle wait (smoke did not run)"
+          fi
+
       - name: Uninstall residue check (processes, ports, data footprint)
         env:
           SD_PERF_MACHINE: macos-15-arm64

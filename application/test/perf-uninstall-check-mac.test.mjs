@@ -251,3 +251,73 @@ test("mac uninstall checker behaviour: no matching process reads ok, exits 0 and
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// --- [SD-PERF] G8 (mac twin): the embedded Hyperbot runtime shapes -------------
+// Behavioural cases for the hyperbot-shape arm. They live in THIS file (not
+// the smoke-rounds file) on purpose: `node --test` runs test FILES in
+// parallel, and the stub's reference-free match would fire on a stub
+// spawned by a sibling file's case — the two files' cases collided exactly
+// that way before the move. Within one file the cases run serially, so the
+// stub is dead before the clean case above re-runs (and this block sits
+// after it, completing before the file exits).
+
+test("mac uninstall checker behaviour: a leaked hyperbot stub reads hang with its pid (the reference-free arm)", async (t) => {
+  if (process.platform === "win32") {
+    t.skip("perf-6-uninstall-residue-mac.sh is a bash script run by the macOS D7 job; this case runs on Linux/macOS");
+    return;
+  }
+  const root = mkdtempSync(join(tmpdir(), "sd-mac-hb-"));
+  const app = join(root, "fake.app");
+  mkdirSync(app, { recursive: true });
+  // the stub: its argv names the repo scripts dir — NO swept path at all,
+  // which is exactly why the win twin's (b) exception exists.
+  const child = spawn(process.execPath, [join(here, "scripts", "sd-mock-hyperbot.mjs"), "0"], { stdio: "ignore" });
+  try {
+    await waitForVisible(child.pid, "sd-mock-hyperbot.mjs");
+    const { status, out } = runChecker(app, "");
+
+    assert.equal(status, 1, `a leaked stub must fail D7:\n${out}`);
+    assert.equal(verdictOf(out, "processes"), "hang", `processes must read hang:\n${out}`);
+    // the arm names the pid in every round and in the report
+    assert.match(
+      out,
+      new RegExp(`S6\\.1 round 1/6: still referenced[^\n]*hyperbot-shape \\[${child.pid}\\]`),
+      `round 1 must name the stub's pid in the hyperbot-shape arm:\n${out}`,
+    );
+    assert.match(out, /RESIDUE hyperbot-shape pids:/,
+      `the report must name the hyperbot-shape arm:\n${out}`);
+  } finally {
+    child.kill("SIGKILL");
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("mac uninstall checker behaviour: an anchored hyperbot runtime shape reads hang (the ref+shape arm)", async (t) => {
+  if (process.platform === "win32") {
+    t.skip("perf-6-uninstall-residue-mac.sh is a bash script run by the macOS D7 job; this case runs on Linux/macOS");
+    return;
+  }
+  // A process whose argv carries BOTH a swept ref (the .app path) and a
+  // hyperbot runtime shape — the anchored arm. Faked with a bash exec -a
+  // argv rewrite so no real runtime is needed.
+  const root = mkdtempSync(join(tmpdir(), "sd-mac-hb2-"));
+  const app = join(root, "fake.app");
+  mkdirSync(app, { recursive: true });
+  const fakeArgv = `node ${app}/Contents/Resources/backend/hyperbot/bin/node server.js`;
+  const child = spawn("bash", ["-c", `exec -a ${JSON.stringify(fakeArgv)} sleep 300`], { stdio: "ignore" });
+  try {
+    await waitForVisible(child.pid, "hyperbot/bin/node");
+    const { status, out } = runChecker(app, "");
+
+    assert.equal(status, 1, `a leaked runtime node must fail D7:\n${out}`);
+    assert.equal(verdictOf(out, "processes"), "hang", `processes must read hang:\n${out}`);
+    assert.match(
+      out,
+      new RegExp(`hyperbot-shape \\[${child.pid}\\]`),
+      `the hyperbot-shape arm names the runtime node's pid:\n${out}`,
+    );
+  } finally {
+    child.kill("SIGKILL");
+    rmSync(root, { recursive: true, force: true });
+  }
+});
