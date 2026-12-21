@@ -1775,6 +1775,23 @@ export function sandboxCommandPath(launch: SandboxLaunch, linuxPath: string, hos
   return launch.sandbox === "bubblewrap" ? linuxPath : hostPath;
 }
 
+/**
+ * The interpreter path inside bubblewrap's `/opt/science-env` mount. A managed
+ * or venv environment has `bin/python`; a standalone installation may only
+ * have `bin/python3.12`, so keep its path relative to the prefix.
+ */
+export function runtimeSandboxInterpreterPath(
+  runtime: { interpreterPath: string; prefixPath: string },
+  language: string,
+): string {
+  if (language !== "python") return "/opt/science-env/bin/R";
+  const rel = relative(runtime.prefixPath, runtime.interpreterPath);
+  if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+    return ["/opt/science-env", ...rel.split(sep)].join("/");
+  }
+  return "/opt/science-env/bin/python";
+}
+
 const sandboxProcessGroups = new WeakSet<ChildProcessWithoutNullStreams>();
 
 /**
@@ -2053,7 +2070,7 @@ export async function executePython(
     runtime
       ? sandboxCommandPath(
           launch,
-          `/opt/science-env/bin/${language === "python" ? "python" : "R"}`,
+          runtimeSandboxInterpreterPath(runtime, language),
           runtime.interpreterPath,
         )
       : hostPython ?? "/usr/bin/python3",

@@ -22,7 +22,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
-import { environmentPrefixBindArguments, externalShellPrefix } from "./executor.js";
+import { environmentPrefixBindArguments, externalShellPrefix, runtimeSandboxInterpreterPath } from "./executor.js";
 import {
   externalEnvironmentProvenanceId,
   externalEnvironmentRevisionId,
@@ -122,12 +122,69 @@ test("resolveExternalInterpreter accepts a self-contained Python installation", 
   assert.equal(result.flavor, "standalone");
 });
 
+test("a standalone prefix with only bin/python3.12 resolves by root and runs in bubblewrap", async (context) => {
+  const fixture = await makeEnvironment(context, { marker: "none" });
+  await rm(fixture.interpreter);
+  const versioned = resolve(fixture.prefix, "bin", "python3.12");
+  await writeFile(versioned, fakeInterpreter("3.12.4"));
+  await chmod(versioned, 0o755);
+  const stdlib = resolve(fixture.prefix, "lib", "python3.12");
+  await mkdir(stdlib, { recursive: true });
+  await writeFile(resolve(stdlib, "os.py"), "");
+
+  const fromRoot = await resolveExternalInterpreter(fixture.prefix, "linux");
+  assert.equal(fromRoot.interpreterPath, versioned);
+  assert.equal(fromRoot.flavor, "standalone");
+  const fromInterpreter = await resolveExternalInterpreter(versioned, "linux");
+  assert.equal(fromInterpreter.prefixPath, fixture.prefix);
+
+  const result = await probeExternalEnvironment(versioned, {
+    bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
+    platform: "linux",
+  });
+  assert.equal(result.status, "valid", result.error ?? "");
+  assert.equal(runtimeSandboxInterpreterPath({ interpreterPath: versioned, prefixPath: fixture.prefix }, "python"),
+    "/opt/science-env/bin/python3.12");
+});
+
+test("a free-threaded CPython stdlib directory counts as standalone", async (context) => {
+  const fixture = await makeEnvironment(context, { marker: "none" });
+  const stdlib = resolve(fixture.prefix, "lib", "python3.13t");
+  await mkdir(stdlib, { recursive: true });
+  await writeFile(resolve(stdlib, "os.py"), "");
+  const location = await resolveExternalInterpreter(fixture.interpreter, "linux");
+  assert.equal(location.flavor, "standalone");
+});
+
+test("runtimeSandboxInterpreterPath maps the interpreter relative to the prefix", () => {
+  assert.equal(
+    runtimeSandboxInterpreterPath({ interpreterPath: "/envs/sci/bin/python", prefixPath: "/envs/sci" }, "python"),
+    "/opt/science-env/bin/python",
+  );
+  assert.equal(
+    runtimeSandboxInterpreterPath({ interpreterPath: "/envs/sci/bin/python3.12", prefixPath: "/envs/sci" }, "python"),
+    "/opt/science-env/bin/python3.12",
+  );
+  assert.equal(
+    runtimeSandboxInterpreterPath({ interpreterPath: "/other/python", prefixPath: "/envs/sci" }, "python"),
+    "/opt/science-env/bin/python",
+  );
+});
+
 test("resolveExternalInterpreter still rejects a system Python prefix", async (context) => {
   if (!existsSync("/usr/bin/python3")) {
     context.skip("no /usr/bin/python3 on this host");
     return;
   }
-  await assert.rejects(() => resolveExternalInterpreter("/usr/bin/python3", "linux"), /not inside a venv or conda environment/);
+  // A symlink whose real path is the system root must be refused too.
+  const root = await mkdtemp(resolve(tmpdir(), "external-env-link-"));
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const link = resolve(root, "python-sdk");
+  await symlink("/usr", link);
+  await assert.rejects(() => resolveExternalInterpreter(resolve(link, "bin", "python3"), "linux"),
+    /not inside a venv or conda environment/);
+  await assert.rejects(() => resolveExternalInterpreter("/usr/bin/python3", "linux"),
+    /not inside a venv or conda environment/);
 });
 
 test("resolveExternalInterpreter names a Windows Store alias instead of a missing path", async () => {
