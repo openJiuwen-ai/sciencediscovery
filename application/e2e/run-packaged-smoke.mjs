@@ -120,13 +120,6 @@ async function run() {
   const runDir = resolve(resultsRoot, "desktop-runs", "packaged");
   mkdirSync(runDir, { recursive: true });
 
-  if (opts.biomni) {
-    const reason = "no Windows BiomniBench L5 cases are currently enabled (da-13-3 is temporarily disabled)";
-    console.error(`BLOCKED: ${reason}`);
-    writeSummary(resultsRoot, { mode: "packaged-l5", status: "blocked", result: "BLOCKED", reason, exitCode: 2 });
-    return 2;
-  }
-
   if (process.platform !== "win32" && process.platform !== "darwin") {
     const reason = `packaged Electron smoke requires win32 or darwin (current: ${process.platform})`;
     console.error(`BLOCKED: ${reason}`);
@@ -139,7 +132,7 @@ async function run() {
     if (opts.drb59 || opts.gaia) {
       if (process.platform !== "win32") missing.push("Windows host");
       if (opts.gaia && !process.env.GAIA_INPUT_DIR?.trim()) missing.push("GAIA_INPUT_DIR");
-    } else if (opts.biomni) {
+    } else if (opts.biomni || process.platform === "win32") {
       missing.push(...["BIOMNI_DATA_ROOT", "BIOMNI_JUDGE_BASE_URL", "BIOMNI_JUDGE_MODEL", "BIOMNI_JUDGE_API_KEY"].filter(k => !process.env[k]?.trim()));
       if (process.platform !== "win32") missing.push("Windows host");
     }
@@ -295,8 +288,8 @@ async function run() {
     }
 
     const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
-    const expected = opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
-      : opts.tier === "l5" ? (process.platform === "win32" ? 3 : 6) : 2;
+    const expected = opts.drb59 || opts.gaia ? 1 : opts.biomni ? 1
+      : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6) : 2;
     const passed = pw.status === 0 && uninstallOk && installedProcessesStopped && report?.stats?.expected === expected
       && report.stats.unexpected === 0 && report.stats.skipped === 0 && report.stats.flaky === 0;
     writeSummary(resultsRoot, {
