@@ -2,7 +2,8 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 import type { SandboxKind, ShellExecutionDiagnostic } from "@sciencediscovery/schema";
-import { isAbsolute, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { isAbsolute, resolve, win32 } from "node:path";
 
 /**
  * What the diagnostic knows about the command that failed. Optional so callers
@@ -16,6 +17,12 @@ export interface ShellFailureContext {
   cwd?: string;
   platform?: NodeJS.Platform;
   writableRoots?: string[];
+  /**
+   * True when the command's python executable resolves on the Runner's PATH to
+   * the Microsoft Store App Execution Alias. Only the Runner sees PATH, so it
+   * supplies this evidence for the exit-49 alias shape.
+   */
+  pythonAliasOnPath?: boolean;
 }
 
 /**
@@ -465,31 +472,91 @@ function unboundVariable(
  * On Windows the `python`/`python3` App Execution Alias prints a Microsoft
  * Store message when run through cmd, and under MSYS/Git Bash it exits 49 with
  * no stderr. Both shapes mean the interpreter is a stub, not a real Python
- * that ran and failed.
+ * that ran and failed. The bare exit-49 shape is only attributed when PATH
+ * resolves the invoked command to the alias: a real interpreter may itself
+ * exit 49 without writing stderr.
  */
+const PYTHON_INVOCATION = /(?:^|[\s;&|("'`])((?:[^\s;&|()"']*[\\/])?python(?:3(?:\.\d+)?)?(?:\.exe)?)(?=$|[\s;&|)"'`])/giu;
+
+function pythonInvocations(command: string): string[] {
+  return [...command.matchAll(PYTHON_INVOCATION)].map((match) => match[1]!);
+}
+
+function isWindowsStorePythonAliasPath(candidate: string): boolean {
+  const normalized = candidate.replaceAll("/", "\\").toLowerCase();
+  return /(?:^|\\)microsoft\\windowsapps\\python(?:\d+(?:\.\d+)?)?(?:\.exe)?$/u.test(normalized);
+}
+
+/**
+ * Whether an invoked python command resolves on a Windows PATH to the
+ * Microsoft Store App Execution Alias. `exists` is injectable so the PATH
+ * resolution can be unit-tested without a Windows host.
+ */
+export function resolvesToWindowsStorePythonAlias(
+  command: string,
+  pathEnv: string,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync,
+): boolean {
+  if (platform !== "win32") return false;
+  const invocations = pythonInvocations(command);
+  if (invocations.length === 0) return false;
+  return invocations.some((invocation) => {
+    if (/[\\/]/u.test(invocation)) return isWindowsStorePythonAliasPath(invocation);
+    const extensions = /\.exe$/iu.test(invocation) ? [""] : ["", ".exe", ".com", ".cmd", ".bat"];
+    for (const directory of pathEnv.split(";")) {
+      const folder = directory.trim().replace(/^"(.*)"$/u, "$1");
+      if (!folder) continue;
+      for (const extension of extensions) {
+        const candidate = win32.join(folder, invocation + extension);
+        if (exists(candidate)) return isWindowsStorePythonAliasPath(candidate);
+      }
+    }
+    return false;
+  });
+}
+
+/** The Shell-failure context for one direct-shell run, including PATH evidence for the Store alias. */
+export function directShellFailureContext(
+  command: string,
+  cwd: string,
+  platform: NodeJS.Platform,
+  pathEnv: string,
+  exists: (path: string) => boolean = existsSync,
+): ShellFailureContext {
+  return {
+    command,
+    cwd,
+    platform,
+    ...(platform === "win32" && resolvesToWindowsStorePythonAlias(command, pathEnv, platform, exists)
+      ? { pythonAliasOnPath: true }
+      : {}),
+  };
+}
+
 function windowsStorePythonAlias(
   exitCode: number,
   stderr: string,
   sandbox: SandboxKind | undefined,
   context?: ShellFailureContext,
 ): ShellExecutionDiagnostic | undefined {
-  if (exitCode === 0) return undefined;
+  if (exitCode === 0 || context?.platform !== "win32") return undefined;
   const storeMessage = /Python was not found;[^\r\n]*Microsoft Store|Microsoft\\WindowsApps\\python(?:\d+(?:\.\d+)?)?\.exe/iu
     .test(stderr);
   const command = context?.command ?? "";
   const invokesPython = /(?:^|[\s;&|("'`])(?:[^\s;&|()"']*[\\/])?python(?:3(?:\.\d+)?)?(?:\.exe)?(?:$|[\s;&|)"'`])/iu
     .test(command);
-  // An empty-stderr exit 49 is only attributed to the Store alias for a
-  // direct Windows shell that actually invoked python.
-  const bareAliasExit = context?.platform === "win32"
-    && sandbox === "none"
+  // An empty-stderr exit 49 is attributed to the Store alias only when the
+  // Runner found the invoked python on PATH inside Microsoft\WindowsApps.
+  const bareAliasExit = sandbox === "none"
     && exitCode === 49
     && stderr.trim().length === 0
-    && invokesPython;
+    && invokesPython
+    && context?.pythonAliasOnPath === true;
   if (!storeMessage && !bareAliasExit) return undefined;
   return {
     code: "WINDOWS_STORE_PYTHON_ALIAS",
-    instruction: "Python resolved to the Microsoft Store App Execution Alias, not a real interpreter, so nothing ran. Use run_python (the managed scientific environment) or invoke the environment's real python.exe explicitly instead of retrying python3 under the shell.",
+    instruction: "Python resolved to the Microsoft Store App Execution Alias, not a real interpreter, so nothing ran. Use run_shell with a selected environment (pass an environment_id copied from environment_list, or invoke that environment's real python.exe explicitly) instead of retrying python3 under the shell; check_runner shows whether the Shell route is ready.",
   };
 }
 

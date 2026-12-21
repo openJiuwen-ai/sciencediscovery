@@ -308,6 +308,26 @@ test("none-provider run_shell keeps the sandboxed shell's errexit and pipefail c
   assert.doesNotMatch(result.stdout, /SHOULD_NOT_RUN/);
 });
 
+test("none-provider run_shell reports an unset Bash variable with its name", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const result = await executeShell(
+    noneConfig(dataDir),
+    {
+      agentId: "main",
+      code: 'echo "$MISSING_VAR"',
+      executionId: "shell-none-unbound",
+      permissionEpoch: epoch(),
+      workspaceRoot,
+    },
+    undefined, undefined, gatewaysFor(context, dataDir),
+  );
+  assert.notEqual(result.exitCode, 0);
+  assert.equal(result.diagnostic?.code, "SHELL_UNBOUND_VARIABLE");
+  assert.equal(result.diagnostic?.command, "MISSING_VAR");
+  assert.match(result.diagnostic?.instruction ?? "", /missing environment input/u);
+  assert.match(result.stderr, /MISSING_VAR: unbound variable/u);
+});
+
 test("none-provider readiness reports the host shell it will actually run", async () => {
   const capability = await new RunnerReadiness("none", "unused", hostShellCapability).get();
   assert.equal(capability.ready, true);
