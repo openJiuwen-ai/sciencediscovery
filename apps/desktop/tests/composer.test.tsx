@@ -609,6 +609,36 @@ test("the composer selects a model profile by ID when its display name differs f
   }
 });
 
+test("the model menu hides the thinking line on an endpoint with no thinking control", () => {
+  const endpoint = renderToStaticMarkup(
+    <ModelMenu
+      models={[{ id: "m1", model: "gpt-4o", name: "Plain Chat" } as never]}
+      onAdd={() => {}}
+      onSelect={() => {}}
+      providers={[]}
+      selectedId="m1"
+      thinking={{ mode: "auto", source: "endpoint" }}
+    />,
+  );
+  // No thinking field reaches the wire, so no line describes a pair — but the
+  // menu and its model row still render.
+  assert.doesNotMatch(endpoint, /model-menu-thinking/u);
+  assert.match(endpoint, /class="model-option-label">Plain Chat</u);
+
+  // A model that does carry thinking keeps the effective pair and its source.
+  const model = renderToStaticMarkup(
+    <ModelMenu
+      models={[{ id: "m1", model: "deepseek-chat", name: "DeepSeek Chat" } as never]}
+      onAdd={() => {}}
+      onSelect={() => {}}
+      providers={[]}
+      selectedId="m1"
+      thinking={{ effort: "high", mode: "enabled", source: "model" }}
+    />,
+  );
+  assert.match(model, /<p class="model-menu-thinking"[^>]*>思考：开启 · high（模型默认）<\/p>/u);
+});
+
 test("the credits model's row carries the 「积分」 badge and the others do not", () => {
   // #2474: the menu has to say which row spends the signed-in account's
   // credits. Two providers serve the same model name here; only the account

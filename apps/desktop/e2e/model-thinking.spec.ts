@@ -9,7 +9,7 @@
  *   4. Open the composer's model menu: the effective pair and its source are shown.
  *   5. Send a message: the run starts with that model, so the journey reaches a run.
  *   6. On an endpoint with no thinking control, the settings row shows only the
- *      short unsupported sentence and the menu says nothing is sent instead of
+ *      short unsupported sentence and the menu shows no thinking line instead of
  *      naming a pair.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
@@ -149,9 +149,9 @@ test("a model's thinking default is configured in settings and shown before a ru
   await expect(page.locator(".message.assistant").last()).toContainText("晶格常数是 5.43 Å。");
 });
 
-test("an endpoint without a thinking control says that nothing is sent", async ({ page }) => {
-  // `openai` has no thinking field on its wire protocol. The menu states that
-  // nothing is sent instead of naming a pair — a line reading
+test("an endpoint without a thinking control shows no thinking line", async ({ page }) => {
+  // `openai` has no thinking field on its wire protocol. No pair is on the
+  // wire at all, so the menu shows no thinking line — a line reading
   // `provider default · high` here would describe a value no request carries.
   await installMockApi(page, {
     models: [{ ...MODEL, apiVariant: "openai", id: "model-1", name: "Plain Chat" }],
@@ -166,9 +166,9 @@ test("an endpoint without a thinking control says that nothing is sent", async (
   await page.goto("/");
   await page.locator(".side-session-name").first().click();
   await page.locator(".composer-model-pill").click();
-  const menuLine = page.locator(".model-menu-thinking");
-  await expect(menuLine).toContainText("思考：不发送");
-  await expect(menuLine).not.toContainText("·");
+  await expect(page.locator(".composer-dropdown.is-models")).toBeVisible();
+  await expect(page.locator(".model-option-label", { hasText: "Plain Chat" })).toBeVisible();
+  await expect(page.locator(".model-menu-thinking")).toHaveCount(0);
 });
 
 test("an endpoint without a thinking control shows only the short sentence in settings", async ({ page }) => {

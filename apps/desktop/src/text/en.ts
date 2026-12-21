@@ -641,9 +641,6 @@ export const EN: Text = {
     thinkingEffective: (mode: string, effort: string | undefined, source: string) =>
       `Thinking: ${mode}${effort === undefined ? "" : ` · ${effort}`} (${source})`,
     thinkingHint: "The next run of this conversation uses this thinking setting; following the provider default sends no thinking field. The model's own default is configured in Settings › Models.",
-    /** #2139: shown instead of the pair when the endpoint cannot express thinking
-     *  at all, so no field of it goes on the wire. */
-    thinkingUnsent: "Thinking: not sent (this endpoint has no thinking control)",
     /** Beside the disabled send button while the draft is only an Idea Tree
      *  command: the command without a task cannot start a research (#1631). */
     ideaTreeTaskMissing: "Add the research task to send: a bare Idea Tree command cannot start a research.",

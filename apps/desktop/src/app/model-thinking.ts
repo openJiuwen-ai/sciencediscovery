@@ -272,7 +272,8 @@ export function effectiveThinking(
   // A profile with neither a protocol nor a base URL cannot be resolved into a
   // variant — the schema helper infers the protocol from `baseUrl`, so it must
   // not be reached with `baseUrl` absent. Treat it the same as an endpoint with
-  // no thinking control: nothing about thinking is sent, and the menu says so.
+  // no thinking control: nothing about thinking is sent, and the menu shows no
+  // thinking line.
   if (profile.apiProtocol === undefined && typeof profile.baseUrl !== "string") {
     return { mode: "auto", source: "endpoint" };
   }
