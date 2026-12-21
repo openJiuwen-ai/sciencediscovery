@@ -51,7 +51,7 @@ export function compactTokens(value) {
 function caseId(entry) {
   const title = decodeURIComponent(entry.id);
   return title.match(/\bBiomniBench-(da-\d+-\d+)\b/)?.[1]
-    ?? title.match(/\b(?:DRB-\d+|TC-E2E-01|PUCT-COMPRESS)\b/)?.[0] ?? entry.id;
+    ?? title.match(/\b(?:DRB-\d+|TC-E2E-01|PUCT-COMPRESS|DNA-DESIGN-01)\b/)?.[0] ?? entry.id;
 }
 function matches(doc, entry, id) {
   if (doc.key) return doc.key === entry.key;

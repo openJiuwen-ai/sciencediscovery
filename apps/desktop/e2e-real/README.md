@@ -138,5 +138,6 @@ The Desktop real entry also owns the benchmark-specific browser journeys. They u
 | `literature-review-immune-liver.real.spec.ts` | L4 | Live literature-only Desktop journey with report, counts, chart, and contradiction checks |
 | `evolve-compression.real.spec.ts` | L4 | PUCT text-compression tutorial execution and independent search score recording |
 | `evolve-srbench.real.spec.ts` | L4 | LLM-SRBench seeded problem, Desktop evolve design flow, and PUCT result delivery |
+| `dna-design.real.spec.ts` | L4 | Constrained 42-aa fusion-peptide coding-DNA design; hard-constraint validation and preferred-codon/GC score above 0.8 |
 
 These cases are opt-in and can be long-running. The CI wrapper applies the profile-specific grep before collection, so an L4 benchmark cannot enter the merge profile and an L5 Biomni task cannot enter the daily profile.
