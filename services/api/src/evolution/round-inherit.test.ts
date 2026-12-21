@@ -13,18 +13,20 @@
 // limitations under the License.
 
 /**
- * E05: inheritance is accepted only by executor-side counts.
+ * E05: inheritance is accepted by executor-side counts and verified bytes.
  *
  * After A and B finish and stay unchanged, a continuation may execute C once.
+ * C must receive the verified A and B contents and persist the executor output.
  * Disabling retrieval, reopening the store, and importing a writable copy must
- * keep the same counts. A crash before the child receipt is written can only
- * see the previous complete parent manifest.
+ * keep the same counts and bytes. A crash before the child receipt is written
+ * can only see the previous complete parent manifest.
  */
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import type { EvolveGoal } from "@sciencediscovery/schema";
@@ -33,11 +35,14 @@ import { exportEvolveRuns, restoreEvolveRuns } from "./package.js";
 import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
 import {
   CountingRoundExecutor,
+  ContinueRoundError,
   continueFromCommittedRound,
   writeRoundVersion,
   writeScopedRoundVersion,
   type ContinueItemSpec,
+  type RoundItemExecutionContext,
 } from "./round-continue.js";
+import { hashRoundArtifact, readLineageArtifactContent, writeRoundArtifact } from "./round-artifact.js";
 import { publishRoundManifest, readLastCompleteManifest } from "./round-manifest.js";
 import { EvolutionStore } from "./store.js";
 
@@ -218,6 +223,260 @@ test("an unpublished leftover round cannot replace the last complete parent", as
     assert.equal(continued.executor.count("B"), 0);
     assert.equal(continued.executor.count("C"), 1);
     assert.equal((await readLastCompleteManifest(dataDir, parentId))?.commitId, "c1");
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+function digest(content: string): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+function fileSpec(itemId: string, dependsOn: string[] = [], inputDigest = `digest-${itemId}`): ContinueItemSpec {
+  return {
+    itemId,
+    inputDigest,
+    programVersion: "prog-1",
+    modelVersion: "model-1",
+    configDigest: "cfg-1",
+    randomness: "seed-0",
+    dependsOn,
+  };
+}
+
+async function seedFileParent(
+  dataDir: string,
+  store: EvolutionStore,
+  sessionId: string,
+  contents: Record<string, string>,
+): Promise<string> {
+  await store.initialize();
+  const run = await store.createRun({ goal: goal(), sessionId, projectId: "project-1" });
+  const accepted = await new RoundCommitLog(dataDir).accept(run.id, {
+    type: "round_completed", engineRound: 1, commitId: "c1",
+  }, 4);
+  assert.equal(accepted.accepted, true);
+  if (!accepted.accepted) throw new Error("file parent was not accepted");
+  const items: RoundManifestItem[] = [];
+  for (const [itemId, content] of Object.entries(contents)) {
+    const versionId = `ver-${run.id}-${itemId}`;
+    const written = await writeRoundArtifact(dataDir, run.id, versionId, content);
+    items.push({
+      ...fileSpec(itemId),
+      status: "completed",
+      versionId: written.versionId,
+      sha256: written.sha256,
+      artifactSource: "file",
+    });
+  }
+  const published = await publishRoundManifest(dataDir, accepted.commit, items, async (versionId) => {
+    const item = items.find((entry) => entry.versionId === versionId);
+    return item?.sha256 ? { versionId, sha256: item.sha256 } : undefined;
+  });
+  assert.equal(published.published, true);
+  await store.finishRun(run.id, "succeeded");
+  return run.id;
+}
+
+function contentExecutor() {
+  const calls: string[] = [];
+  const outputs = new Map<string, string>();
+  return {
+    calls,
+    outputs,
+    executor: {
+      async execute(item: ContinueItemSpec, context?: RoundItemExecutionContext) {
+        calls.push(item.itemId);
+        const payload = (context?.inputs ?? []).map((input) => {
+          assert.equal(typeof input.content, "string");
+          assert.equal(hashRoundArtifact(input.content!), input.sha256);
+          return input.content;
+        }).join("|");
+        const content = `${item.itemId}=${payload}`;
+        outputs.set(item.itemId, content);
+        return { content, sha256: digest(content) };
+      },
+    },
+  };
+}
+
+async function readItemContent(store: EvolutionStore, runId: string, itemId: string): Promise<{ content: string; sha256: string }> {
+  const last = await readLastCompleteManifest(store.dataDir, runId);
+  const item = last?.items.find((entry) => entry.itemId === itemId);
+  assert.ok(item?.versionId && item.sha256);
+  const content = await readLineageArtifactContent(store, runId, item!.versionId!);
+  assert.equal(typeof content, "string");
+  return { content: content!, sha256: item!.sha256! };
+}
+
+test("synthetic continue writes executor bytes from verified A and B into C and D", async () => {
+  const dataDir = temporaryDataDir("round-inherit-bytes");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parentId = await seedFileParent(dataDir, store, "session-1", { A: "alpha", B: "beta" });
+    const first = contentExecutor();
+    const continued = await continueFromCommittedRound(store, parentId, {
+      requestId: "req-bytes-c",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [fileSpec("A"), fileSpec("B"), fileSpec("C", ["A", "B"])],
+    }, { executor: first.executor });
+    assert.deepEqual(first.calls, ["C"]);
+    assert.deepEqual(continued.executionCounts, { A: 0, B: 0, C: 1 });
+    const childC = await readItemContent(store, continued.childRun.id, "C");
+    assert.equal(childC.content, "C=alpha|beta");
+    assert.equal(childC.sha256, digest(childC.content));
+    assert.equal((await readItemContent(store, continued.childRun.id, "A")).content, "alpha");
+    assert.equal((await readItemContent(store, continued.childRun.id, "B")).content, "beta");
+
+    const second = contentExecutor();
+    const next = await continueFromCommittedRound(store, continued.childRun.id, {
+      requestId: "req-bytes-d",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c-req-bytes-c",
+      items: [fileSpec("A"), fileSpec("B"), fileSpec("C", ["A", "B"]), fileSpec("D", ["C"])],
+    }, { executor: second.executor });
+    assert.deepEqual(second.calls, ["D"]);
+    assert.deepEqual(next.executionCounts, { A: 0, B: 0, C: 0, D: 1 });
+    const childD = await readItemContent(store, next.childRun.id, "D");
+    assert.equal(childD.content, "D=C=alpha|beta");
+    assert.equal(childD.sha256, digest(childD.content));
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("changing B recomputes only B and dependents and rewrites their bytes", async () => {
+  const dataDir = temporaryDataDir("round-inherit-bytes-changed-b");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parentId = await seedFileParent(dataDir, store, "session-1", { A: "alpha", B: "beta" });
+    const first = contentExecutor();
+    const continued = await continueFromCommittedRound(store, parentId, {
+      requestId: "req-bytes-base",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [fileSpec("A"), fileSpec("B"), fileSpec("C", ["B"]), fileSpec("D", ["C"])],
+    }, { executor: first.executor });
+    assert.deepEqual(first.calls, ["C", "D"]);
+    const changed = contentExecutor();
+    const next = await continueFromCommittedRound(store, continued.childRun.id, {
+      requestId: "req-bytes-changed-b",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c-req-bytes-base",
+      items: [fileSpec("A"), fileSpec("B", [], "digest-B-changed"), fileSpec("C", ["B"]), fileSpec("D", ["C"])],
+    }, { executor: changed.executor });
+    assert.deepEqual(changed.calls, ["B", "C", "D"]);
+    assert.deepEqual(next.executionCounts, { A: 0, B: 1, C: 1, D: 1 });
+    assert.equal((await readItemContent(store, next.childRun.id, "A")).content, "alpha");
+    assert.equal((await readItemContent(store, next.childRun.id, "B")).content, "B=");
+    assert.equal((await readItemContent(store, next.childRun.id, "C")).content, "C=B=");
+    assert.equal((await readItemContent(store, next.childRun.id, "D")).content, "D=C=B=");
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("replay, cold reopen and retrieval switches keep the same child bytes", async () => {
+  for (const retrievalEnabled of [false, true]) {
+    const dataDir = temporaryDataDir(`round-inherit-bytes-replay-${retrievalEnabled}`);
+    const store = new EvolutionStore(dataDir);
+    try {
+      const parentId = await seedFileParent(dataDir, store, "session-1", { A: "alpha", B: "beta" });
+      const runner = contentExecutor();
+      const request = {
+        requestId: `req-bytes-replay-${retrievalEnabled}`,
+        sessionId: "session-1",
+        engineRound: 1,
+        commitId: "c1",
+        retrievalEnabled,
+        items: [fileSpec("A"), fileSpec("B"), fileSpec("C", ["A", "B"])],
+      };
+      const first = await continueFromCommittedRound(store, parentId, request, { executor: runner.executor });
+      const cold = new EvolutionStore(dataDir);
+      await cold.initialize();
+      const replay = await continueFromCommittedRound(cold, parentId, request, { executor: runner.executor });
+      assert.equal(replay.childRun.id, first.childRun.id);
+      assert.deepEqual(runner.calls, ["C"]);
+      const stored = await readItemContent(cold, first.childRun.id, "C");
+      assert.equal(stored.content, "C=alpha|beta");
+      assert.equal(stored.sha256, digest(stored.content));
+    } finally {
+      await rm(dataDir, { force: true, recursive: true });
+    }
+  }
+});
+
+test("a writable copy detached from the original directory still hands C bytes to D", async () => {
+  const sourceDir = temporaryDataDir("round-inherit-bytes-copy-source");
+  const copyDir = temporaryDataDir("round-inherit-bytes-copy-target");
+  const source = new EvolutionStore(sourceDir);
+  const copy = new EvolutionStore(copyDir);
+  try {
+    const parentId = await seedFileParent(sourceDir, source, "session-source", { A: "alpha", B: "beta" });
+    const first = contentExecutor();
+    const continued = await continueFromCommittedRound(source, parentId, {
+      requestId: "req-bytes-copy-c",
+      sessionId: "session-source",
+      engineRound: 1,
+      commitId: "c1",
+      items: [fileSpec("A"), fileSpec("B"), fileSpec("C", ["A", "B"])],
+    }, { executor: first.executor });
+    const packed = await exportEvolveRuns(source, ["session-source"]);
+    const restored = await restoreEvolveRuns(
+      copy,
+      { sessionId: "session-copy", projectId: "project-copy", writableCopy: true },
+      { runs: packed.runs },
+    );
+    const copyChildId = restored.runIds.get(continued.childRun.id)!;
+    await rename(resolve(sourceDir, "evolution", "runs", parentId), resolve(sourceDir, `offline-${parentId}`));
+    await rename(resolve(sourceDir, "evolution", "runs", continued.childRun.id), resolve(sourceDir, `offline-${continued.childRun.id}`));
+    const next = contentExecutor();
+    const result = await continueFromCommittedRound(copy, copyChildId, {
+      requestId: "req-bytes-copy-d",
+      sessionId: "session-copy",
+      engineRound: 1,
+      commitId: "c-req-bytes-copy-c",
+      items: [fileSpec("A"), fileSpec("B"), fileSpec("C", ["A", "B"]), fileSpec("D", ["C"])],
+    }, { executor: next.executor });
+    assert.deepEqual(next.calls, ["D"]);
+    assert.equal((await readItemContent(copy, result.childRun.id, "C")).content, "C=alpha|beta");
+    assert.equal((await readItemContent(copy, result.childRun.id, "D")).content, "D=C=alpha|beta");
+  } finally {
+    await rm(sourceDir, { force: true, recursive: true });
+    await rm(copyDir, { force: true, recursive: true });
+  }
+});
+
+test("missing or mismatched executor output cannot be marked successful", async () => {
+  const dataDir = temporaryDataDir("round-inherit-bytes-reject");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parentId = await seedFileParent(dataDir, store, "session-1", { A: "alpha", B: "beta" });
+    const request = {
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [fileSpec("A"), fileSpec("B"), fileSpec("C", ["A", "B"])],
+    };
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parentId, { ...request, requestId: "req-bytes-missing" }, {
+        executor: { async execute() { return { content: undefined as unknown as string, sha256: "00" }; } },
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+    );
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parentId, { ...request, requestId: "req-bytes-mismatch" }, {
+        executor: { async execute() { return { content: "C=alpha|beta", sha256: "00" }; } },
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+    );
+    const children = (await store.listRuns("session-1")).filter((run) => run.resumedFromRunId === parentId);
+    assert.equal(children.every((run) => run.status !== "succeeded"), true);
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }

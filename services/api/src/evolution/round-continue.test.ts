@@ -511,7 +511,8 @@ test("dependency changes, cycles and execution order are enforced before schedul
       executor: {
         async execute(item) {
           ordered.push(item.itemId);
-          return { versionId: `new-${item.itemId}`, sha256: "newhash" };
+          const content = `ordered:${item.itemId}`;
+          return { content, sha256: createHash("sha256").update(content).digest("hex") };
         },
       },
     });
@@ -1239,7 +1240,8 @@ test("revoke during C does not schedule dependent D and does not rerun", async (
       async execute(item: ContinueItemSpec) {
         seen.push(item.itemId);
         if (item.itemId === "C") await hold.wait();
-        return { versionId: `fresh-${item.itemId}`, sha256: `hash-${item.itemId}` };
+        const content = `fresh:${item.itemId}`;
+        return { content, sha256: createHash("sha256").update(content).digest("hex") };
       },
     };
     const request = {
