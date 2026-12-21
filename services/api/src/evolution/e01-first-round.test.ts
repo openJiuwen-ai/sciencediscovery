@@ -23,7 +23,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -498,5 +498,95 @@ test("a writable copy reuses restored first-round files after the original run d
     assert.equal(result.executionCounts.A, 0);
     assert.equal(result.executionCounts.B, 0);
     assert.equal(result.recomputed.length, 1);
+  });
+});
+
+test("losing the artifact index, directory, or parent run does not reuse missing file sources", async () => {
+  for (const mode of ["lost-both", "lost-directory", "lost-parent"] as const) {
+    await withServer("complete", async ({ request, restart, root }) => {
+      const { sessionId, run } = await startEmptyRun(request);
+      await waitRun(request, sessionId, run.id);
+      let id = run.id;
+      if (mode === "lost-parent") id = (await continueRun(request, run.id, sessionId, "e01-lost-parent-prior")).childRun.id;
+      const dir = resolve(root, "evolution", "runs", run.id, "round-artifacts");
+      const artifactA = roundArtifactPath(root, run.id, stubRoundVersionId(run.id, "A"));
+      if (mode === "lost-both") {
+        await rename(artifactA, resolve(root, "offline-A"));
+        await rename(resolve(dir, "index.json"), resolve(root, "offline-index"));
+      }
+      if (mode === "lost-directory") await rename(dir, resolve(root, "offline-dir"));
+      if (mode === "lost-parent") await rename(resolve(root, "evolution", "runs", run.id), resolve(root, "offline-parent"));
+      await restart();
+      const result = await continueRun(request, id, sessionId, `e01-${mode}`);
+      assert.equal(result.reused.includes("A"), false, mode);
+      assert.equal(result.executionCounts.A, 1, mode);
+      if (mode === "lost-both") {
+        assert.equal(result.executionCounts.B, 0);
+        assert.ok(result.reused.includes("B"));
+      } else {
+        assert.equal(result.reused.includes("B"), false, mode);
+      }
+    });
+  }
+});
+
+test("a writable copy of a continued run restores local parent links and reuses n3", async () => {
+  await withServer("complete", async ({ request, rawRequest, restart, root }) => {
+    const { projectId, sessionId, run } = await startEmptyRun(request);
+    await waitRun(request, sessionId, run.id);
+    const first = await continueRun(request, run.id, sessionId, "e01-copy-child-prior");
+    const added = first.recomputed[0]!;
+    const exported = Buffer.from(await (await rawRequest(
+      `/api/projects/${projectId}/research-package?sessionId=${sessionId}&level=complete`,
+    )).arrayBuffer());
+    const target = await request("/api/projects", {
+      method: "POST", body: JSON.stringify({ name: "e01-copy-child" }),
+    }) as { id: string; firstSession: { id: string } };
+    const imported = await rawRequest(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+      method: "POST", body: exported,
+    });
+    assert.equal(imported.ok, true, await imported.text());
+    const started = await request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
+      method: "POST", body: JSON.stringify({ requestId: "e01-copy-child-research" }),
+    }) as ResearchContinuationOperation;
+    const copied = await waitUntil(async () =>
+      await request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
+    (operation) => operation.state !== "copying", { intervalMs: 50, description: "e01 continued copy" });
+    assert.equal(copied.state, "ready", copied.error);
+    const copySessionId = copied.entrySessionId!;
+    const copyRuns = await request(`/api/evolve/runs?sessionId=${copySessionId}`) as EvolveRun[];
+    assert.equal(copyRuns.length, 2);
+    for (const id of [run.id, first.childRun.id]) {
+      await rename(resolve(root, "evolution", "runs", id), resolve(root, `offline-${id}`));
+    }
+    await restart();
+    const copyChild = copyRuns.find((entry) => entry.resumedFromRunId);
+    assert.ok(copyChild);
+    assert.ok(copyRuns.some((entry) => entry.id === copyChild!.resumedFromRunId));
+    const plan = await request(`/api/evolve/runs/${copyChild!.id}/round`) as {
+      lastRound: { items: Array<{ itemId: string; versionId?: string }> };
+    };
+    assert.ok(plan.lastRound.items.some((item) => item.itemId === added));
+    const result = await continueRun(request, copyChild!.id, copySessionId, "e01-copy-child-continue");
+    assert.deepEqual(result.reused.slice().sort(), ["A", "B", added].sort());
+    assert.equal(result.executionCounts.A, 0);
+    assert.equal(result.executionCounts.B, 0);
+    assert.equal(result.executionCounts[added], 0);
+    assert.equal(result.recomputed.length, 1);
+    assert.equal(result.executionCounts[result.recomputed[0]!], 1);
+
+    const versionA = plan.lastRound.items.find((item) => item.itemId === "A")?.versionId;
+    assert.ok(versionA);
+    const copyAfter = await request(`/api/evolve/runs?sessionId=${copySessionId}`) as EvolveRun[];
+    for (const entry of copyAfter) {
+      await unlink(roundArtifactPath(root, entry.id, versionA!)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+    }
+    const afterLoss = await continueRun(request, result.childRun.id, copySessionId, "e01-copy-child-loss");
+    assert.equal(afterLoss.reused.includes("A"), false);
+    assert.equal(afterLoss.executionCounts.A, 1);
+    assert.equal(afterLoss.executionCounts.B, 0);
+    assert.ok(afterLoss.recomputed.includes(added));
   });
 });
