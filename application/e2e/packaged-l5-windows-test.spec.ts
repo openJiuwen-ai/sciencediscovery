@@ -24,18 +24,23 @@
  *      Natural-language statistical analysis -> Python execution -> declared Markdown deliverable in Workspace panel.
  *   2. idea-tree-water-treatment-catalyst-research (from test/journey-idea-tree-l5.spec.ts):
  *      Autonomous Idea Tree research (water-treatment Fe-Mn catalysts) -> Task panel tree & reload persistence.
+ *   3. evolve-srbench-symbolic-regression (adapted from apps/desktop/e2e-real/evolve-srbench.real.spec.ts):
+ *      Upload LLM-SRBench fixture to the session workspace -> ask the live LLM to write & verify `evolve_init.py` -> open Workspace panel.
+ *      (Narrower Windows slice than the Linux spec: full `/evolve-design` PUCT search and candidate inspection are deferred to a follow-up PR.)
  */
-import { rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { expect, test, type Page, type Response } from "@playwright/test";
 
-import type { IdeaResearchSummary, SessionRun } from "../../packages/schema/src/index.ts";
+import type { IdeaResearchSummary, SessionRun, WorkspaceUploadResult } from "../../packages/schema/src/index.ts";
 import { readDeclaredArtifact } from "./declared-artifact.ts";
 import { openNewDraftAndSubmit, openWorkspacePanel, prepareElectronRealSession } from "./packaged-windows-real.ts";
 import {
   ensureFullAccessPermission,
   ensureModelSelectedInWindow,
   openNewSessionThroughUi,
+  skipBlocked,
 } from "./support.ts";
 import {
   collectRunTimeoutDiagnosticsMessage,
@@ -256,6 +261,89 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
       await ideaCard.click();
       await expect(ideaPanel).toBeVisible({ timeout: 30_000 });
       await win.screenshot({ path: info.outputPath("idea-tree-water-treatment-04-reloaded.png") });
+    } finally {
+      await client.close();
+      rmSync(workRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+    }
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Narrowed Windows slice adapted from apps/desktop/e2e-real/evolve-srbench.real.spec.ts — upload the LLM-SRBench dataset to a real Windows Electron Session workspace, ask the live LLM to draft and verify `evolve_init.py`, and confirm the workspace panel opens. (Full `/evolve-design` PUCT search, candidate inspection, and reload assertions are deferred to a follow-up PR.)
+   * Steps:
+   *   1. Launch the packaged Windows Electron client, register the live LLM, and verify the SRBench fixture file exists.
+   *   2. Create a Session, upload `lsr_transform_i.34.1_2_0.json` to the workspace and verify upload completes (`.attach-card.is-uploaded`).
+   *   3. Submit the `evolve_init.py` task to the same Session, wait for the Run to complete, and open the Workspace panel.
+   * Environment: Packaged Windows Electron client (ScienceDiscovery.exe) with embedded HyperBot + Evolve stack and live LLM.
+   * Type: real
+   * LLM: Live OpenAI-compatible model configured by E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
+   * WebSearch: none requested
+   * PaperSources: none requested
+   * MCP: Built-in HyperBot workspace & code execution tools.
+   * OtherExternal: Configured live LLM endpoint.
+   * Credentials: CI_ALLOW_REAL=1, E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
+   * CostSideEffects: Billable live LLM calls; isolated temporary userData and dataDir removed in finally.
+   */
+  test("evolve-srbench-symbolic-regression", async ({}, info) => {
+    test.setTimeout(900_000);
+    const fixturePath = resolve("test/fixtures/srbench/lsr_transform_i.34.1_2_0.json");
+    if (!existsSync(fixturePath)) {
+      skipBlocked(info, `missing SRBench fixture: ${fixturePath}`);
+    }
+
+    const { client, headers, workRoot, modelProfileId } = await prepareElectronRealSession(info);
+
+    try {
+      const win = client.window;
+      await win.screenshot({ path: info.outputPath("evolve-srbench-01-loaded.png") });
+
+      // Upload SRBench fixture into the draft session before submitting the prompt.
+      const srbenchBytes = readFileSync(fixturePath);
+      expect(srbenchBytes.byteLength).toBeGreaterThan(0);
+
+      let uploadSession: string | undefined;
+      let uploadedPath: string | undefined;
+      const messageResponse = await openNewDraftAndSubmit(
+        win,
+        modelProfileId,
+        "请基于已上传到当前 workspace 的 LLM-SRBench 数据文件 lsr_transform_i.34.1_2_0.json（输入变量 omega, c, v）设计一个简洁的符号回归初始程序与评估脚本，写入 workspace 下的 evolve_init.py 并验证运行，不要联网下载。",
+        async () => {
+          const uploaded = win.waitForResponse(response =>
+            response.request().method() === "POST"
+              && /^\/api\/sessions\/[^/]+\/workspace\/upload$/.test(new URL(response.url()).pathname),
+          { timeout: 30_000 });
+          const [uploadResponse] = await Promise.all([
+            uploaded,
+            win.locator(".composer-file-input").setInputFiles(fixturePath),
+          ]);
+          expect(uploadResponse.ok(), "SRBench fixture upload must succeed").toBe(true);
+          const result = await uploadResponse.json() as WorkspaceUploadResult;
+          const file = result.uploaded.find(item => item.originalName === "lsr_transform_i.34.1_2_0.json");
+          if (!file?.path || file.status === "failed") {
+            throw new Error("Uploaded SRBench fixture is missing from the session workspace");
+          }
+          uploadedPath = file.path;
+          uploadSession = new URL(uploadResponse.url()).pathname.replace(/\/workspace\/upload$/u, "");
+          await expect(win.locator(".attach-card.is-failed")).toHaveCount(0);
+          await expect(win.locator(".attach-card.is-uploaded").filter({ hasText: "lsr_transform_i.34.1_2_0.json" }).first()).toBeVisible({ timeout: 20_000 });
+        },
+      );
+      const sessionPath = new URL(messageResponse.url()).pathname.replace(/\/messages$/u, "");
+      expect(sessionPath, "The prompt must be submitted to the session that owns the SRBench fixture").toBe(uploadSession);
+
+      const terminal = await waitForSubmittedRunCompleted(win, messageResponse, headers, modelProfileId, 600_000, info);
+      expect(terminal.status).toBe("completed");
+      await win.screenshot({ path: info.outputPath("evolve-srbench-02-completed.png") });
+
+      await openWorkspacePanel(win);
+      const sessionBase = `${client.apiOrigin}/api/sessions/${encodeURIComponent(terminal.sessionId)}`;
+      const storedFixture = await fetch(`${sessionBase}/file?path=${encodeURIComponent(uploadedPath!)}`, { headers });
+      expect(storedFixture.ok, `uploaded SRBench fixture must be readable in the session workspace (HTTP ${storedFixture.status})`).toBe(true);
+      expect(Buffer.from(await storedFixture.arrayBuffer()).equals(srbenchBytes), "uploaded SRBench fixture bytes must match").toBe(true);
+      const produced = await fetch(`${sessionBase}/file?path=${encodeURIComponent("evolve_init.py")}`, { headers });
+      expect(produced.ok, `evolve_init.py must exist in the session workspace (HTTP ${produced.status})`).toBe(true);
+      expect((await produced.text()).trim().length).toBeGreaterThan(0);
+      await win.screenshot({ path: info.outputPath("evolve-srbench-03-workspace.png") });
     } finally {
       await client.close();
       rmSync(workRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
