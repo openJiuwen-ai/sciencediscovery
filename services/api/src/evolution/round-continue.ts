@@ -129,8 +129,9 @@ type ContinueIntent = {
   format: typeof CONTINUE_RECEIPT_FORMAT;
   requestId: string;
   identity: string;
-  status: "started" | "done";
+  status: "started" | "done" | "failed";
   childRunId?: string;
+  reason?: string;
 };
 
 type ReceiptInspection =
@@ -401,13 +402,36 @@ export class CountingRoundExecutor implements RoundItemExecutor {
 
   async execute(item: ContinueItemSpec): Promise<ResolvedRoundVersion> {
     this.counts.set(item.itemId, this.count(item.itemId) + 1);
-    const version = {
-      versionId: `ver-${item.itemId}-${item.inputDigest}`,
-      sha256: `hash-${item.itemId}-${item.inputDigest}`,
+    return {
+      versionId: continueRoundVersionId("executor", item),
+      sha256: "",
     };
-    if (this.dataDir) await writeRoundVersion(this.dataDir, version);
-    return version;
   }
+}
+
+/** Bounded continue artifact id. Structured fields avoid concatenation collisions
+ *  and keep 64-character item names and digests inside the 128-character limit. */
+export function continueRoundVersionId(
+  childRunId: string,
+  item: Pick<ContinueItemSpec, "itemId" | "inputDigest">,
+): string {
+  return `ver-${createHash("sha256").update(JSON.stringify({
+    childRunId,
+    itemId: item.itemId,
+    inputDigest: item.inputDigest,
+  })).digest("hex")}`;
+}
+
+function continueRoundArtifactContent(
+  childRunId: string,
+  item: Pick<ContinueItemSpec, "itemId" | "inputDigest">,
+): string {
+  return JSON.stringify({
+    kind: "continue",
+    childRunId,
+    itemId: item.itemId,
+    inputDigest: item.inputDigest,
+  });
 }
 
 function sessionScope(session: { projectId: string; researchSnapshot?: { operationId: string } }): string {
@@ -833,6 +857,9 @@ export async function continueFromCommittedRound(
         if (intent.identity !== requestIdentity(parentRunId, request)) {
           throw new ContinueRoundError("continue requestId already belongs to a different request", 409);
         }
+        if (intent.status === "failed") {
+          throw new ContinueRoundError(intent.reason ?? "continue request failed", 409);
+        }
         throw new ContinueRoundError("continue request already started and cannot be executed again", 409);
       }
 
@@ -881,14 +908,50 @@ export async function continueFromCommittedRound(
         childRunId: child.id,
       } satisfies ContinueIntent);
 
-      const produced = new Map<string, ResolvedRoundVersion>();
-      const childItems: RoundManifestItem[] = [];
-      const executionCounts: Record<string, number> = {};
-      for (const item of dependencyOrder(request.items)) {
-        const decision = plan.find((entry) => entry.itemId === item.itemId)!;
-        if (decision.decision === "reuse") {
-          executionCounts[item.itemId] = 0;
-          const previous = manifest.items.find((entry) => entry.itemId === item.itemId);
+      try {
+        const produced = new Map<string, ResolvedRoundVersion>();
+        const childItems: RoundManifestItem[] = [];
+        const executionCounts: Record<string, number> = {};
+        for (const item of dependencyOrder(request.items)) {
+          const decision = plan.find((entry) => entry.itemId === item.itemId)!;
+          if (decision.decision === "reuse") {
+            executionCounts[item.itemId] = 0;
+            const previous = manifest.items.find((entry) => entry.itemId === item.itemId);
+            childItems.push({
+              itemId: item.itemId,
+              inputDigest: item.inputDigest,
+              programVersion: item.programVersion,
+              modelVersion: item.modelVersion,
+              configDigest: item.configDigest,
+              randomness: item.randomness,
+              status: "completed",
+              versionId: decision.versionId,
+              sha256: decision.sha256,
+              dependsOn: item.dependsOn,
+              ...(item.caseId ? { caseId: item.caseId } : {}),
+              ...(previous?.artifactSource === "file" ? { artifactSource: "file" as const } : {}),
+            });
+            continue;
+          }
+          // Recheck before each new execution. An item already started may
+          // finish; a later dependent item must not start after revocation.
+          await assertContinueAccess(store, parentRunId, request, options.sessions);
+          await executor.execute(item);
+          const version = await writeRoundArtifact(
+            dataDir,
+            child.id,
+            continueRoundVersionId(child.id, item),
+            continueRoundArtifactContent(child.id, item),
+          );
+          produced.set(version.versionId, version);
+          if (isolated && versionScope) {
+            await writeScopedRoundVersion(dataDir, versionScope, version);
+          } else {
+            await writeRoundVersion(dataDir, version);
+          }
+          executionCounts[item.itemId] = executor instanceof CountingRoundExecutor
+            ? executor.count(item.itemId)
+            : (executionCounts[item.itemId] ?? 0) + 1;
           childItems.push({
             itemId: item.itemId,
             inputDigest: item.inputDigest,
@@ -897,100 +960,82 @@ export async function continueFromCommittedRound(
             configDigest: item.configDigest,
             randomness: item.randomness,
             status: "completed",
-            versionId: decision.versionId,
-            sha256: decision.sha256,
+            versionId: version.versionId,
+            sha256: version.sha256,
             dependsOn: item.dependsOn,
             ...(item.caseId ? { caseId: item.caseId } : {}),
-            ...(previous?.artifactSource === "file" ? { artifactSource: "file" as const } : {}),
+            artifactSource: "file",
           });
-          continue;
         }
-        // Recheck before each new execution. An item already started may
-        // finish; a later dependent item must not start after revocation.
-        await assertContinueAccess(store, parentRunId, request, options.sessions);
-        const executed = await executor.execute(item);
-        const version = await writeRoundArtifact(
-          dataDir,
-          child.id,
-          executed.versionId,
-          `continue:${child.id}:${item.itemId}:${executed.versionId}`,
-        );
-        produced.set(version.versionId, version);
-        if (isolated && versionScope) {
-          await writeScopedRoundVersion(dataDir, versionScope, version);
-        } else {
-          await writeRoundVersion(dataDir, version);
+
+        const commitId = childCommitId(request.requestId);
+        const appended = await store.appendEvents(child.id, [{
+          createdAt: new Date().toISOString(),
+          event: { type: "round_completed", engineRound: 1, commitId },
+          sequence: 1,
+        }]);
+        const accepted = await new RoundCommitLog(dataDir).accept(child.id, {
+          type: "round_completed", engineRound: 1, commitId,
+        }, appended.lastSeq);
+        if (!accepted.accepted) {
+          throw new ContinueRoundError(accepted.reason, 409);
         }
-        executionCounts[item.itemId] = executor instanceof CountingRoundExecutor
-          ? executor.count(item.itemId)
-          : (executionCounts[item.itemId] ?? 0) + 1;
-        childItems.push({
-          itemId: item.itemId,
-          inputDigest: item.inputDigest,
-          programVersion: item.programVersion,
-          modelVersion: item.modelVersion,
-          configDigest: item.configDigest,
-          randomness: item.randomness,
-          status: "completed",
-          versionId: version.versionId,
-          sha256: version.sha256,
-          dependsOn: item.dependsOn,
-          ...(item.caseId ? { caseId: item.caseId } : {}),
-          artifactSource: "file",
+        const published = await publishRoundManifest(dataDir, accepted.commit, childItems, async (versionId) => {
+          const local = produced.get(versionId);
+          if (local) return local;
+          return resolveVersion(versionId);
         });
-      }
+        if (!published.published) {
+          throw new ContinueRoundError(published.reason ?? "child round manifest was not published", 409);
+        }
 
-      const commitId = childCommitId(request.requestId);
-      const appended = await store.appendEvents(child.id, [{
-        createdAt: new Date().toISOString(),
-        event: { type: "round_completed", engineRound: 1, commitId },
-        sequence: 1,
-      }]);
-      const accepted = await new RoundCommitLog(dataDir).accept(child.id, {
-        type: "round_completed", engineRound: 1, commitId,
-      }, appended.lastSeq);
-      if (!accepted.accepted) {
-        throw new ContinueRoundError(accepted.reason, 409);
+        const finished = await store.finishRun(child.id, "succeeded");
+        const result: ContinueRoundResult = {
+          parentRunId: parent.id,
+          parentEngineRound: request.engineRound,
+          parentCommitId: request.commitId,
+          childRun: finished,
+          plan,
+          executionCounts,
+          reused: plan.filter((item) => item.decision === "reuse").map((item) => item.itemId),
+          recomputed: plan.filter((item) => item.decision === "recompute").map((item) => item.itemId),
+          retrievalEnabled: request.retrievalEnabled !== false,
+          requestId: request.requestId,
+        };
+        await writeReceipt(dataDir, request.requestId, {
+          format: CONTINUE_RECEIPT_FORMAT,
+          requestId: request.requestId,
+          identity: requestIdentity(parentRunId, request),
+          result,
+        });
+        await writeAtomic(intentPath(dataDir, request.requestId), {
+          format: CONTINUE_RECEIPT_FORMAT,
+          requestId: request.requestId,
+          identity: requestIdentity(parentRunId, request),
+          status: "done",
+          childRunId: finished.id,
+        } satisfies ContinueIntent);
+        // A finished child stays recorded. If the session lost write permission
+        // while the round ran, do not return that result and do not rerun.
+        await assertContinueAccess(store, parentRunId, request, options.sessions);
+        return result;
+      } catch (error) {
+        const current = await store.readRun(child.id);
+        if (current && (current.status === "pending" || current.status === "running")) {
+          const reason = error instanceof Error ? error.message : "continue request failed";
+          await store.finishRun(child.id, "failed", reason).catch(() => undefined);
+          await writeAtomic(intentPath(dataDir, request.requestId), {
+            format: CONTINUE_RECEIPT_FORMAT,
+            requestId: request.requestId,
+            identity: requestIdentity(parentRunId, request),
+            status: "failed",
+            childRunId: child.id,
+            reason,
+          } satisfies ContinueIntent).catch(() => undefined);
+        }
+        if (error instanceof ContinueRoundError) throw error;
+        throw new ContinueRoundError(error instanceof Error ? error.message : "continue request failed", 409);
       }
-      const published = await publishRoundManifest(dataDir, accepted.commit, childItems, async (versionId) => {
-        const local = produced.get(versionId);
-        if (local) return local;
-        return resolveVersion(versionId);
-      });
-      if (!published.published) {
-        throw new ContinueRoundError(published.reason ?? "child round manifest was not published", 409);
-      }
-
-      const finished = await store.finishRun(child.id, "succeeded");
-      const result: ContinueRoundResult = {
-        parentRunId: parent.id,
-        parentEngineRound: request.engineRound,
-        parentCommitId: request.commitId,
-        childRun: finished,
-        plan,
-        executionCounts,
-        reused: plan.filter((item) => item.decision === "reuse").map((item) => item.itemId),
-        recomputed: plan.filter((item) => item.decision === "recompute").map((item) => item.itemId),
-        retrievalEnabled: request.retrievalEnabled !== false,
-        requestId: request.requestId,
-      };
-      await writeReceipt(dataDir, request.requestId, {
-        format: CONTINUE_RECEIPT_FORMAT,
-        requestId: request.requestId,
-        identity: requestIdentity(parentRunId, request),
-        result,
-      });
-      await writeAtomic(intentPath(dataDir, request.requestId), {
-        format: CONTINUE_RECEIPT_FORMAT,
-        requestId: request.requestId,
-        identity: requestIdentity(parentRunId, request),
-        status: "done",
-        childRunId: finished.id,
-      } satisfies ContinueIntent);
-      // A finished child stays recorded. If the session lost write permission
-      // while the round ran, do not return that result and do not rerun.
-      await assertContinueAccess(store, parentRunId, request, options.sessions);
-      return result;
     });
   });
 }
