@@ -239,6 +239,122 @@ export function listResidueProcesses(needle) {
   return hits;
 }
 
+function sleep(ms) {
+  return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+}
+
+// [SD-PERF P-009, linux sync of the Windows rule]: wait until no process
+// still runs out of the extract tree, stopping the stragglers, BEFORE the
+// tree is removed. The Windows twin is perf-wait-install-idle-win.ps1; the
+// rule is the same (WAIT -> STOP -> CONFIRM) but the defect shape differs
+// by platform:
+//
+//   Windows: an uninstaller cannot delete the executable a live process is
+//   running (the file is held open), so the tree is left behind for good.
+//   That is why the wait must run before the uninstaller there.
+//
+//   Linux: rm unlinks files a live process is running just fine, so the
+//   directory goes away either way - but the worker keeps running off the
+//   unlinked inode with the extract path still in its argv, and the residue
+//   sweep below then correctly reports `processes: hang` for a straggler
+//   that could have been waited out or stopped. Package #62's Windows run
+//   showed the app starts detached environment workers (micromamba) that
+//   survive the parent; the same launcher code runs here.
+//
+// Why this is a function in THIS file rather than a sibling .sh the CI
+// calls separately (the Windows shape): Linux has no external uninstaller
+// to gate - the "uninstall" IS the `rm(extractDir)` two lines below, inside
+// this same program. Waiting in here is atomic with the removal, needs no
+// env-var hand-off, and no ci.yml change. The residue sweep stays the
+// referee: whatever this function cannot stop simply falls through to the
+// hang verdict below - a bug in the wait can never read as a false green.
+//
+// The needle never rides argv (F16): it is the mkdtemp'd extractDir held in
+// a local, and listResidueProcesses already skips this process's own pid.
+// The caller chain (CI bash -> node) carries no extract path either, so
+// there is nothing to exclude beyond that.
+export async function waitExtractIdle(
+  needle,
+  {
+    listResidueFn = listResidueProcesses,
+    killFn = (pid, signal) => process.kill(pid, signal),
+    waitSeconds = 60,
+    confirmSeconds = 30,
+    pollMs = 2000,
+    log = (message) => console.log(message),
+  } = {},
+) {
+  const sweep = () => listResidueFn(needle);
+  let procs = sweep();
+  if (procs.length === 0) {
+    log(`perf-wait-extract-idle-linux: no process references ${needle}`);
+    return procs;
+  }
+  log(
+    `perf-wait-extract-idle-linux: ${procs.length} process(es) still reference ${needle} - waiting up to ${waitSeconds}s for them to finish`,
+  );
+  for (const p of procs) {
+    log(`perf-wait-extract-idle-linux:   pid=${p.pid} ${p.cmdline}`);
+  }
+
+  // 1. WAIT: a bounded window so a normal run is not interrupted mid-way.
+  const waitDeadline = Date.now() + waitSeconds * 1000;
+  while (Date.now() < waitDeadline) {
+    await sleep(pollMs);
+    procs = sweep();
+    if (procs.length === 0) {
+      log("perf-wait-extract-idle-linux: they finished on their own");
+      return procs;
+    }
+  }
+
+  // 2. STOP: TERM first (Linux convention - the worker may clean up), then
+  // whatever is still alive gets SIGKILLed during CONFIRM. The caller is
+  // about to remove the whole tree, so a half-created environment under it
+  // does not matter.
+  log(
+    `perf-wait-extract-idle-linux: ${procs.length} still alive after ${waitSeconds}s - stopping them (the extract tree is about to be removed)`,
+  );
+  for (const p of procs) {
+    try {
+      killFn(p.pid, "SIGTERM");
+      log(`perf-wait-extract-idle-linux:   sent SIGTERM pid=${p.pid}`);
+    } catch (error) {
+      log(`perf-wait-extract-idle-linux:   could not signal pid=${p.pid}: ${error.message}`);
+    }
+  }
+
+  // 3. CONFIRM: a kill that returned is not proof the process is gone, and a
+  // detached worker can be re-spawned - re-sweep until none is left.
+  const confirmDeadline = Date.now() + confirmSeconds * 1000;
+  while (Date.now() < confirmDeadline) {
+    procs = sweep();
+    if (procs.length === 0) {
+      log(`perf-wait-extract-idle-linux: no process references ${needle} any more`);
+      return procs;
+    }
+    for (const p of procs) {
+      try {
+        killFn(p.pid, "SIGKILL");
+      } catch {
+        // already gone between sweep and signal
+      }
+    }
+    await sleep(pollMs);
+  }
+
+  procs = sweep();
+  if (procs.length === 0) {
+    log(`perf-wait-extract-idle-linux: no process references ${needle} any more`);
+    return procs;
+  }
+  log(`perf-wait-extract-idle-linux: RESIDUE - ${procs.length} process(es) would not stop:`);
+  for (const p of procs) {
+    log(`perf-wait-extract-idle-linux:   pid=${p.pid} cmd=${p.cmdline}`);
+  }
+  return procs;
+}
+
 function writeDocs(dir, docs) {
   if (!dir) return;
   mkdirSync(dir, { recursive: true });
@@ -253,6 +369,7 @@ export async function collectLinuxBinaryMetrics({
   jsonDir,
   runExtractFn = runExtract,
   listResidueFn = listResidueProcesses,
+  waitIdleFn = waitExtractIdle,
   now = () => new Date(),
 }) {
   const st = statSync(binary);
@@ -347,6 +464,20 @@ export async function collectLinuxBinaryMetrics({
     rows: [installRow],
     exitCode: installExit,
   };
+
+  // [SD-PERF P-009, linux sync]: make the extract tree idle BEFORE removing
+  // it. The residue sweep after the rm stays the referee - a straggler this
+  // wait could not stop falls through to `processes: hang` below, never a
+  // false green. In the Windows twin the uninstaller needs an empty tree to
+  // delete into; here the rm unlinks regardless, but an alive worker keeps
+  // the deleted path in its argv and reddens the sweep, so the wait buys
+  // the same guarantee one step earlier.
+  const idleResidue = await waitIdleFn(extractDir);
+  if (idleResidue.length > 0) {
+    console.error(
+      `perf-linux-binary-metrics: RESIDUE pre-uninstall - ${idleResidue.length} process(es) would not stop; the residue verdict below will carry the failure`,
+    );
+  }
 
   await rm(extractDir, { recursive: true, force: true });
   const procs = listResidueFn(extractDir);
