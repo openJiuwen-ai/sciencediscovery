@@ -1301,3 +1301,41 @@ test("without revocation C and D execute once and retry stays idempotent", async
     await rm(dataDir, { force: true, recursive: true });
   }
 });
+
+test("a failed continue leaves no pending child and the same request stays failed", async () => {
+  const dataDir = temporaryDataDir("round-continue-failed-child");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const request = {
+      requestId: "req-failed-child",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    const first = await continueFromCommittedRound(store, parent.runId, request, {
+      resolveVersion: resolver(parent.versions),
+      executor: {
+        async execute() {
+          throw new Error("synthetic artifact write failed");
+        },
+      },
+    }).catch((error: unknown) => error);
+    assert.ok(first instanceof ContinueRoundError);
+    const runs = await store.listRuns("session-1");
+    assert.equal(runs.some((run) => run.status === "pending" || run.status === "running"), false);
+    assert.equal(runs.filter((run) => run.resumedFromRunId === parent.runId && run.status === "failed").length, 1);
+    const retry = await continueFromCommittedRound(store, parent.runId, request, {
+      resolveVersion: resolver(parent.versions),
+      executor: new CountingRoundExecutor(dataDir),
+    }).catch((error: unknown) => error);
+    assert.ok(retry instanceof ContinueRoundError);
+    assert.equal((await store.listRuns("session-1")).length, 2);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});

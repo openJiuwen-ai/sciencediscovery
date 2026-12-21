@@ -590,3 +590,139 @@ test("a writable copy of a continued run restores local parent links and reuses 
     assert.ok(afterLoss.recomputed.includes(added));
   });
 });
+
+test("continue outputs keep distinct bounded identities across restart and import", async () => {
+  await withServer("complete", async ({ request, requestRaw, rawRequest, restart }) => {
+    const { projectId, sessionId, run } = await startEmptyRun(request);
+    await waitRun(request, sessionId, run.id);
+    const firstPlan = await request(`/api/evolve/runs/${run.id}/round`) as {
+      lastRound: { engineRound: number; commitId: string; items: Array<{ itemId: string; versionId?: string }> };
+      nextItems: Array<{ itemId: string; inputDigest: string; dependsOn: string[] }>;
+    };
+    assert.deepEqual(firstPlan.lastRound.items.map((item) => item.itemId), ["A", "B"]);
+    assert.ok(firstPlan.lastRound.items.every((item) => item.versionId === stubRoundVersionId(run.id, item.itemId)));
+
+    const twoOutputs = firstPlan.nextItems.map((item) => ({ ...item }));
+    const added = twoOutputs[twoOutputs.length - 1]!;
+    Object.assign(added, { itemId: "report-1", inputDigest: "batch-a" });
+    twoOutputs.push({ ...added, itemId: "report", inputDigest: "1-batch-a" });
+    const collided = await request(`/api/evolve/runs/${run.id}/continue`, {
+      method: "POST",
+      body: JSON.stringify({
+        requestId: "e01-two-outputs",
+        sessionId,
+        engineRound: firstPlan.lastRound.engineRound,
+        commitId: firstPlan.lastRound.commitId,
+        items: twoOutputs,
+      }),
+    }) as { childRun: { id: string }; executionCounts: Record<string, number> };
+    await restart();
+    const twoPlan = await request(`/api/evolve/runs/${collided.childRun.id}/round`) as {
+      lastRound: { items: Array<{ itemId: string; versionId?: string; sha256?: string }> };
+    };
+    const reportIds = twoPlan.lastRound.items.filter((item) => item.itemId === "report-1" || item.itemId === "report");
+    assert.equal(new Set(reportIds.map((item) => item.versionId)).size, 2);
+    assert.equal(new Set(reportIds.map((item) => item.sha256)).size, 2);
+    const afterTwo = await continueRun(request, collided.childRun.id, sessionId, "e01-two-outputs-next");
+    assert.equal(afterTwo.executionCounts["report-1"], 0);
+    assert.equal(afterTwo.executionCounts.report, 0);
+    assert.equal(afterTwo.recomputed.length, 1);
+
+    const longPlan = await request(`/api/evolve/runs/${run.id}/round`) as {
+      lastRound: { engineRound: number; commitId: string };
+      nextItems: Array<{ itemId: string; inputDigest: string }>;
+    };
+    const longItems = longPlan.nextItems.map((item) => ({ ...item }));
+    Object.assign(longItems[longItems.length - 1]!, {
+      itemId: `output-${"1".repeat(57)}`,
+      inputDigest: "a".repeat(64),
+    });
+    const long = await requestRaw(`/api/evolve/runs/${run.id}/continue`, {
+      method: "POST",
+      body: JSON.stringify({
+        requestId: "e01-long-id",
+        sessionId,
+        engineRound: longPlan.lastRound.engineRound,
+        commitId: longPlan.lastRound.commitId,
+        items: longItems,
+      }),
+    });
+    assert.equal(long.status, 201, JSON.stringify(long.body));
+    const longChild = (long.body as { childRun: { id: string } }).childRun.id;
+    await restart();
+    const afterLong = await continueRun(request, longChild, sessionId, "e01-long-id-next");
+    assert.equal(afterLong.executionCounts[`output-${"1".repeat(57)}`], 0);
+    assert.equal(afterLong.recomputed.length, 1);
+
+    const siblingPlan = await request(`/api/evolve/runs/${run.id}/round`) as {
+      lastRound: { engineRound: number; commitId: string };
+      nextItems: unknown;
+    };
+    const firstSibling = await request(`/api/evolve/runs/${run.id}/continue`, {
+      method: "POST",
+      body: JSON.stringify({
+        requestId: "e01-sibling-a",
+        sessionId,
+        engineRound: siblingPlan.lastRound.engineRound,
+        commitId: siblingPlan.lastRound.commitId,
+        items: siblingPlan.nextItems,
+      }),
+    }) as { childRun: { id: string } };
+    const secondSibling = await request(`/api/evolve/runs/${run.id}/continue`, {
+      method: "POST",
+      body: JSON.stringify({
+        requestId: "e01-sibling-b",
+        sessionId,
+        engineRound: siblingPlan.lastRound.engineRound,
+        commitId: siblingPlan.lastRound.commitId,
+        items: siblingPlan.nextItems,
+      }),
+    }) as { childRun: { id: string } };
+    const siblingA = await request(`/api/evolve/runs/${firstSibling.childRun.id}/round`) as {
+      lastRound: { items: Array<{ itemId: string; versionId?: string; sha256?: string }> };
+    };
+    const siblingB = await request(`/api/evolve/runs/${secondSibling.childRun.id}/round`) as {
+      lastRound: { items: Array<{ itemId: string; versionId?: string; sha256?: string }> };
+    };
+    const outA = siblingA.lastRound.items.find((item) => item.itemId === "n3");
+    const outB = siblingB.lastRound.items.find((item) => item.itemId === "n3");
+    assert.ok(outA?.versionId && outB?.versionId);
+    assert.notEqual(outA!.versionId, outB!.versionId);
+
+    const exported = Buffer.from(await (await rawRequest(
+      `/api/projects/${projectId}/research-package?sessionId=${sessionId}&level=complete`,
+    )).arrayBuffer());
+    const target = await request("/api/projects", {
+      method: "POST", body: JSON.stringify({ name: "e01-result-id-copy" }),
+    }) as { id: string; firstSession: { id: string } };
+    const imported = await rawRequest(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+      method: "POST", body: exported,
+    });
+    assert.equal(imported.ok, true, await imported.text());
+    const started = await request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
+      method: "POST", body: JSON.stringify({ requestId: "e01-result-id-copy" }),
+    }) as ResearchContinuationOperation;
+    const copied = await waitUntil(async () =>
+      await request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
+    (operation) => operation.state !== "copying", { intervalMs: 50, description: "e01 result-id copy" });
+    assert.equal(copied.state, "ready", copied.error);
+    const copyRuns = await request(`/api/evolve/runs?sessionId=${copied.entrySessionId!}`) as EvolveRun[];
+    let copyChild: EvolveRun | undefined;
+    for (const entry of copyRuns) {
+      const plan = await request(`/api/evolve/runs/${entry.id}/round`) as {
+        lastRound: { items: Array<{ itemId: string }> } | null;
+      };
+      if (plan.lastRound?.items.some((item) => item.itemId === "n3") && entry.resumedFromRunId) {
+        copyChild = entry;
+        break;
+      }
+    }
+    assert.ok(copyChild);
+    await restart();
+    const afterCopy = await continueRun(request, copyChild!.id, copied.entrySessionId!, "e01-result-id-copy-next");
+    assert.equal(afterCopy.executionCounts.A, 0);
+    assert.equal(afterCopy.executionCounts.B, 0);
+    assert.equal(afterCopy.executionCounts.n3, 0);
+    assert.equal(afterCopy.recomputed.length, 1);
+  });
+});
