@@ -737,6 +737,12 @@ Evolve 桌面运行详情可读取最后一次完整提交的轮次，并对合�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.37.md`。
 
+### 2026-12-22 Evolve-Protea V01（桌面通道开关、降级与重启复用）
+
+同一会话的桌面历史面板读取本地合成 HTTP。通道关闭或不可用时明确降级。打开合成序列通道后，结构通道仍可关闭。服务重启后，继续子运行时已沿用项执行计数保持 0。HTTP 层等价用例见既有联合回归。原生 MMseqs2 与 Foldseek 仍未验证。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.38.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究

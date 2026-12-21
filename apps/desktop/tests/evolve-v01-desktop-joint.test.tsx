@@ -1,0 +1,295 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * V01: one session talks from the desktop panels to local synthetic HTTP.
+ *
+ * Channel switches and degradation are shown by the real history panel.
+ * Restart reuse counts come from the real continue receipt. HTTP-only
+ * equivalents already live in v01-joint-http.test.ts and v01-synthetic.test.ts.
+ */
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, {
+  tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
+});
+import assert from "node:assert/strict";
+import { spawn, execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import React from "react";
+import type { EvolveRun } from "@sciencediscovery/schema";
+
+import { setLanguage, TEXT } from "../src/text.js";
+import { EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js";
+import { HistoryChannelStatus } from "../src/views/HistoryChannelStatus.js";
+import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+
+Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
+
+const runFile = promisify(execFile);
+const helper = fileURLToPath(new URL("../../../services/api/src/evolution/v01-desktop-http.fixture.ts", import.meta.url));
+
+async function waitFor(check: () => boolean, label: string): Promise<void> {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    if (check()) return;
+    await act(async () => { await new Promise((resolveWait) => setTimeout(resolveWait, 25)); });
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+async function startHelper(root: string, mode = "none"): Promise<{ origin: string; stop: () => Promise<void> }> {
+  const child = spawn(process.execPath, ["--import", "tsx", helper, "start", root, mode], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+  const origin = await new Promise<string>((resolveOrigin, reject) => {
+    const timer = setTimeout(() => reject(new Error(`helper did not start: ${stderr}`)), 30_000);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      const line = chunk.toString().trim().split("\n")[0];
+      if (!line) return;
+      clearTimeout(timer);
+      resolveOrigin((JSON.parse(line) as { origin: string }).origin);
+    });
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`helper exited ${code}: ${stderr}`));
+    });
+  });
+  return {
+    origin,
+    stop: async () => {
+      child.kill("SIGTERM");
+      await new Promise<void>((resolveStop) => {
+        const timer = setTimeout(resolveStop, 2_000);
+        child.on("exit", () => { clearTimeout(timer); resolveStop(); });
+      });
+    },
+  };
+}
+
+test("the same session shows desktop channel degradation and reuses counts after restart", async () => {
+  setLanguage("zh-CN");
+  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-joint-"));
+  let server = await startHelper(root, "none");
+  const receipts: Array<{
+    reused: string[];
+    recomputed: string[];
+    executionCounts: Record<string, number>;
+    childRun: { id: string };
+  }> = [];
+  const client = {
+    request: async (path: string, init: RequestInit = {}) => {
+      const response = await fetch(`${server.origin}${path}`, {
+        ...init,
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          authorization: "Bearer test-token",
+          ...(init.body ? { "content-type": "application/json" } : {}),
+          ...(init.headers ?? {}),
+        },
+      });
+      const text = await response.text();
+      assert.equal(response.ok, true, `${path}: ${response.status} ${text}`);
+      const body = text ? JSON.parse(text) : undefined;
+      if (path.endsWith("/continue") && init.body) receipts.push(body);
+      return body;
+    },
+  };
+
+  let history: ReactTestRenderer | undefined;
+  let panel: ReactTestRenderer | undefined;
+  try {
+    const created = await client.request("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name: "v01-desktop-joint" }),
+    }) as { id: string; firstSession: { id: string } };
+    const sessionId = created.firstSession.id;
+    const seeded = await runFile(process.execPath, [
+      "--import", "tsx", helper, "seed", root, sessionId, created.id,
+    ]);
+    const runId = (JSON.parse(seeded.stdout) as { runId: string }).runId;
+    await server.stop();
+    const historySeed = await runFile(process.execPath, [
+      "--import", "tsx", helper, "seed-history", root, sessionId,
+    ]);
+    server = await startHelper(root, "none");
+    const versionId = (JSON.parse(historySeed.stdout) as { versionId: string; sha256: string }).versionId;
+    const sha256 = (JSON.parse(historySeed.stdout) as { versionId: string; sha256: string }).sha256;
+    const saved = await client.request(`/api/sessions/${sessionId}/research-cases`, {
+      method: "POST",
+      body: JSON.stringify({
+        goal: "align", action: "search", outcome: "hit", conditions: "batch A",
+        limitations: "one sequence", evidenceVersionIds: [versionId],
+      }),
+    }) as { caseId: string };
+    await client.request(`/api/sessions/${sessionId}/research-history/import`, {
+      method: "POST",
+      body: JSON.stringify({
+        mappings: [{
+          channel: "sequence",
+          externalId: "mmseqs-1",
+          versionId,
+          sourceId: "source-a",
+          caseId: saved.caseId,
+          evidenceVersionId: versionId,
+          sha256,
+        }],
+      }),
+    });
+
+    await act(async () => {
+      history = create(<HistoryChannelStatus client={client as never} sessionId={sessionId} />);
+    });
+    await waitFor(
+      () => Boolean(history?.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.researchHistory.query)[0]),
+      "history query button",
+    );
+    const selectSeq = async () => {
+      await waitFor(
+        () => history!.root.findAll((node) => node.type === "option")
+          .some((node) => String(node.props.children) === "seq.fa"),
+        "seq.fa option",
+      );
+      const artifactSelect = history!.root.findAll((node) => node.type === "select")[0]!;
+      const seq = artifactSelect.findAll((node) => node.type === "option")
+        .find((node) => String(node.props.children) === "seq.fa");
+      assert.ok(seq);
+      await act(async () => { artifactSelect.props.onChange({ target: { value: seq.props.value } }); });
+      await waitFor(
+        () => Boolean(history?.root.findAll((node) =>
+          node.type === "button" && String(node.props.children) === TEXT.researchHistory.query)[0]
+          && !history.root.findAll((node) =>
+            node.type === "button" && String(node.props.children) === TEXT.researchHistory.query)[0]!.props.disabled),
+        "seq.fa versions ready",
+      );
+    };
+    await selectSeq();
+    let html = JSON.stringify(history!.toJSON());
+    assert.ok(html.includes(TEXT.researchHistory.nativeUnverified));
+    assert.ok(html.includes("序列通道不可用") || html.includes(TEXT.researchHistory.unavailable(
+      TEXT.researchHistory.sequence, "native MMseqs2 is unverified",
+    )));
+    await act(async () => {
+      history!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.researchHistory.query)[0]!.props.onClick();
+    });
+    await waitFor(() => JSON.stringify(history!.toJSON()).includes(TEXT.researchHistory.noHits)
+      || JSON.stringify(history!.toJSON()).includes("已关闭"), "degraded query");
+    html = JSON.stringify(history!.toJSON());
+    assert.ok(html.includes(TEXT.researchHistory.noHits));
+    assert.equal(html.includes(TEXT.researchHistory.citation("seq.fa", 1, sha256)), false);
+    assert.ok(html.includes("已关闭") || html.includes("不可用"));
+
+    await act(async () => history!.unmount());
+    history = undefined;
+    await server.stop();
+    server = await startHelper(root, "sequence");
+
+    await act(async () => {
+      history = create(<HistoryChannelStatus client={client as never} sessionId={sessionId} />);
+    });
+    await waitFor(
+      () => Boolean(history?.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.researchHistory.query)[0]),
+      "history query button after channel switch",
+    );
+    await selectSeq();
+    const probed = await client.request(`/api/sessions/${sessionId}/research-history/query`, {
+      method: "POST",
+      body: JSON.stringify({ object: { versionId }, channels: ["sequence", "structure"] }),
+    }) as { hits: Array<{ caseId: string }>; channels: Array<{ channel: string; status: string }> };
+    assert.equal(probed.hits[0]?.caseId, saved.caseId);
+    assert.equal(probed.channels.find((item) => item.channel === "sequence")?.status, "hits");
+    assert.equal(probed.channels.find((item) => item.channel === "structure")?.status, "closed");
+    await act(async () => {
+      history!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.researchHistory.query)[0]!.props.onClick();
+    });
+    await waitFor(
+      () => history!.root.findAll((node) => node.props.className === "history-hit-case")
+        .some((node) => String(node.props.children) === saved.caseId),
+      "verified sequence hit",
+    );
+    html = JSON.stringify(history!.toJSON());
+    assert.ok(html.includes(saved.caseId));
+    assert.ok(html.includes("结构通道已关闭") || html.includes("已关闭"));
+    assert.equal(html.includes("已通过"), false);
+
+    const run = (await client.request(`/api/evolve/runs?sessionId=${sessionId}`) as EvolveRun[])
+      .find((item) => item.id === runId);
+    assert.ok(run);
+    await act(async () => {
+      panel = create(<EvolveContinuePanel
+        client={client as never}
+        onError={(message) => { throw new Error(message); }}
+        onRunChanged={() => {}}
+        run={run}
+      />);
+    });
+    await waitFor(
+      () => Boolean(panel?.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]),
+      "continue button",
+    );
+    await act(async () => {
+      panel!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+    });
+    await waitFor(() => receipts.length === 1, "first continue receipt");
+    const added = receipts[0]!.recomputed[0]!;
+    assert.equal(receipts[0]!.executionCounts[added], 1);
+    const childId = receipts[0]!.childRun.id;
+
+    await act(async () => panel!.unmount());
+    panel = undefined;
+    await server.stop();
+    server = await startHelper(root, "sequence");
+
+    const child = (await client.request(`/api/evolve/runs?sessionId=${sessionId}`) as EvolveRun[])
+      .find((item) => item.id === childId);
+    assert.ok(child);
+    await act(async () => {
+      panel = create(<EvolveContinuePanel
+        client={client as never}
+        onError={(message) => { throw new Error(message); }}
+        onRunChanged={() => {}}
+        run={child}
+      />);
+    });
+    await waitFor(
+      () => Boolean(panel?.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]),
+      "continue button after restart",
+    );
+    await act(async () => {
+      panel!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+    });
+    await waitFor(() => receipts.length === 2, "restart continue receipt");
+    for (const itemId of receipts[1]!.reused) assert.equal(receipts[1]!.executionCounts[itemId], 0);
+    assert.equal(receipts[1]!.recomputed.length, 1);
+    assert.equal(receipts[1]!.executionCounts[receipts[1]!.recomputed[0]!], 1);
+  } finally {
+    if (history) await act(async () => history!.unmount());
+    if (panel) await act(async () => panel!.unmount());
+    await server.stop();
+    await rm(root, { force: true, recursive: true });
+  }
+});

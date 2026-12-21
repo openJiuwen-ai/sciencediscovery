@@ -15,20 +15,24 @@
 /**
  * Local synthetic HTTP helper for the desktop continue joint test.
  *
- * `start <dataDir>` prints the origin and keeps the server alive.
+ * `start <dataDir> [none|sequence]` prints the origin and keeps the server alive.
  * `seed <dataDir> <sessionId> <projectId>` writes a stub run whose last
  * committed round is A and B. Counts still come from the real continue entry.
+ * `seed-history <dataDir> <sessionId>` writes one artifact version for history queries.
  */
 
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CasStore } from "@sciencediscovery/cas";
 import type { EvolveGoal } from "@sciencediscovery/schema";
 
 import type { ServerConfig } from "../bootstrap/config.js";
 import { closeApiServer, createApiServer } from "../http/index.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
+import { SessionStore } from "../store.js";
 import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
 import { writeRoundVersion, type ContinueItemSpec } from "./round-continue.js";
 import { publishRoundManifest } from "./round-manifest.js";
@@ -106,7 +110,30 @@ async function seedPublishedRun(dataDir: string, sessionId: string, projectId: s
   return run.id;
 }
 
-async function start(dataDir: string): Promise<void> {
+async function historyObjectId(dataDir: string): Promise<string> {
+  try {
+    const raw = JSON.parse(await readFile(resolve(dataDir, "v01-history.json"), "utf8")) as { versionId?: string };
+    return raw.versionId ?? "";
+  } catch {
+    return "";
+  }
+}
+
+async function seedHistory(dataDir: string, sessionId: string): Promise<{ versionId: string; sha256: string }> {
+  const sessions = new SessionStore(dataDir);
+  sessions.setAvailableSkillIds([]);
+  await sessions.load();
+  const cas = new CasStore(dataDir);
+  const ref = await cas.put(">seq\nACDE");
+  const created = await sessions.createArtifactVersion({
+    sessionId, kind: "dataset", mediaType: "text/plain", logicalName: "seq.fa", content: ref,
+  });
+  const versionId = created.version.id;
+  await writeFile(resolve(dataDir, "v01-history.json"), JSON.stringify({ versionId, sha256: ref.hash }));
+  return { versionId, sha256: ref.hash };
+}
+
+async function start(dataDir: string, mode = "none"): Promise<void> {
   const graph = createServer((_request, response) => {
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify({ ok: true, status: "healthy", reason: "not_available" }));
@@ -131,7 +158,24 @@ async function start(dataDir: string): Promise<void> {
     memoryGraph: { url: `http://127.0.0.1:${(graph.address() as AddressInfo).port}`, internalToken: "test" },
     evolve: { url: `http://127.0.0.1:${(evolve.address() as AddressInfo).port}`, internalToken: "test" },
   };
-  const server = createApiServer(config, { mcpTransport: offlineMcpTransport });
+  const server = createApiServer(config, {
+    mcpTransport: offlineMcpTransport,
+    ...(mode === "sequence" ? {
+      historyAdapters: {
+        sequence: {
+          async search() {
+            return [{
+              channel: "sequence" as const,
+              externalId: "mmseqs-1",
+              objectId: await historyObjectId(dataDir),
+              generation: 1,
+              basis: { metric: "bits", value: 42, unit: "bit" },
+            }];
+          },
+        },
+      },
+    } : {}),
+  });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   process.stdout.write(`${JSON.stringify({ origin })}\n`);
@@ -149,11 +193,13 @@ const invoked = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(im
 if (invoked) {
   const [command, dataDir, sessionId, projectId, commitId] = process.argv.slice(2);
   if (command === "start" && dataDir) {
-    await start(dataDir);
+    await start(dataDir, sessionId);
   } else if (command === "seed" && dataDir && sessionId && projectId) {
     const runId = await seedPublishedRun(dataDir, sessionId, projectId, commitId);
     process.stdout.write(`${JSON.stringify({ runId })}\n`);
+  } else if (command === "seed-history" && dataDir && sessionId) {
+    process.stdout.write(`${JSON.stringify(await seedHistory(dataDir, sessionId))}\n`);
   } else {
-    throw new Error("usage: start <dataDir> | seed <dataDir> <sessionId> <projectId> [commitId]");
+    throw new Error("usage: start <dataDir> [none|sequence] | seed <dataDir> <sessionId> <projectId> [commitId] | seed-history <dataDir> <sessionId>");
   }
 }
