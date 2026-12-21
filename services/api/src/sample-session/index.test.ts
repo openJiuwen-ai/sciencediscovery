@@ -19,7 +19,7 @@ import type { WorkspaceFileProvenance, WorkspaceFileRevision } from "@sciencedis
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, rename, rm, stat } from "node:fs/promises";
+import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { SessionStore } from "../store.js";
@@ -264,9 +264,17 @@ test("an older install with the attachment at the workspace root is repaired by 
   const workspace = resolve(root, "projects", project.id, "sessions", session.id, "workspace");
 
   // What an install seeded with the old payload left: the input table sits at
-  // the workspace root and its provenance is unknown.
+  // the workspace root with unknown provenance, and its stored transcript's
+  // first question predates the new bundled payload.
   const oldPath = "subspace_score_table.csv";
   await rename(resolve(workspace, "data", "subspace_score_table.csv"), resolve(workspace, oldPath));
+  const oldQuestionAt = "2026-10-28T08:28:30.442Z";
+  const messagesPath = resolve(root, "messages", `${session.id}.json`);
+  const storedMessages = JSON.parse(await readFile(messagesPath, "utf8")) as Array<Record<string, unknown>>;
+  const firstUser = storedMessages.find((message) => message.role === "user" && message.kind === "message");
+  assert.ok(firstUser);
+  firstUser.createdAt = oldQuestionAt;
+  await writeFile(messagesPath, JSON.stringify(storedMessages, null, 2));
   const metadata = await stat(resolve(workspace, oldPath));
   const fileId = randomUUID();
   const revision: WorkspaceFileRevision = {
@@ -304,6 +312,10 @@ test("an older install with the attachment at the workspace root is repaired by 
   assert.equal(await seedSampleSession(store), false);
   const repaired = store.getWorkspaceFileProvenance(session.id, oldPath);
   assert.equal(repaired?.currentRevision.origin, "upload");
+  assert.ok(
+    Date.parse(repaired!.currentRevision.createdAt) <= Date.parse(oldQuestionAt),
+    "the repaired upload is stamped at or before the Session's own first question",
+  );
   assert.equal(store.listSessions(project.id, "all").length, 1);
   assert.equal(await seedSampleSession(store), false);
   assert.equal(store.getWorkspaceFileProvenance(session.id, oldPath)?.currentRevision.id, repaired?.currentRevision.id);
