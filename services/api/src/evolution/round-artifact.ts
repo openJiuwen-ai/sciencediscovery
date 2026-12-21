@@ -125,18 +125,26 @@ export async function writeRoundArtifact(
   return { versionId, sha256 };
 }
 
+export async function readRoundArtifactContent(
+  dataDir: string,
+  runId: string,
+  versionId: string,
+): Promise<string | undefined> {
+  try {
+    return await readFile(roundArtifactPath(dataDir, runId, versionId), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 export async function resolveRoundArtifact(
   dataDir: string,
   runId: string,
   versionId: string,
 ): Promise<ResolvedRoundVersion | undefined> {
-  try {
-    const content = await readFile(roundArtifactPath(dataDir, runId, versionId));
-    return { versionId, sha256: hashRoundArtifact(content) };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
+  const content = await readRoundArtifactContent(dataDir, runId, versionId);
+  return content === undefined ? undefined : { versionId, sha256: hashRoundArtifact(content) };
 }
 
 export async function versionIsFileBacked(dataDir: string, runId: string, versionId: string): Promise<boolean> {
@@ -181,6 +189,18 @@ export async function runLineage(store: EvolutionStore, runId: string): Promise<
     current = run?.resumedFromRunId;
   }
   return ids;
+}
+
+export async function readLineageArtifactContent(
+  store: EvolutionStore,
+  runId: string,
+  versionId: string,
+): Promise<string | undefined> {
+  for (const id of await runLineage(store, runId)) {
+    const content = await readRoundArtifactContent(store.dataDir, id, versionId);
+    if (content !== undefined) return content;
+  }
+  return undefined;
 }
 
 export function lineageArtifactResolver(

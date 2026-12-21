@@ -38,7 +38,13 @@ import {
   type ResolveRoundVersion,
   type ResolvedRoundVersion,
 } from "./round-manifest.js";
-import { lineageArtifactResolver, writeRoundArtifact } from "./round-artifact.js";
+import {
+  hashRoundArtifact,
+  lineageArtifactResolver,
+  readLineageArtifactContent,
+  readRoundArtifactContent,
+  writeRoundArtifact,
+} from "./round-artifact.js";
 import { EvolutionStore, isValidRunId, withEvolutionRunLock } from "./store.js";
 
 export const CONTINUE_RECEIPT_FORMAT = "sd-evolve-continue-v1";
@@ -94,8 +100,25 @@ export type ContinueSessionGuard = {
 
 export type ContinueAuthorizeItem = (item: ContinueItemSpec, run: EvolveRun) => Promise<boolean> | boolean;
 
+export type RoundItemInput = {
+  itemId: string;
+  versionId: string;
+  sha256: string;
+  content?: string;
+};
+
+export type RoundItemExecutionContext = {
+  inputs: RoundItemInput[];
+};
+
+export type RoundItemExecutionResult = {
+  content: string;
+  sha256?: string;
+  versionId?: string;
+};
+
 export type RoundItemExecutor = {
-  execute(item: ContinueItemSpec): Promise<ResolvedRoundVersion>;
+  execute(item: ContinueItemSpec, context?: RoundItemExecutionContext): Promise<RoundItemExecutionResult>;
 };
 
 export type ContinueRoundResult = {
@@ -412,12 +435,11 @@ export class CountingRoundExecutor implements RoundItemExecutor {
     return Object.fromEntries(this.counts);
   }
 
-  async execute(item: ContinueItemSpec): Promise<ResolvedRoundVersion> {
+  async execute(item: ContinueItemSpec, context?: RoundItemExecutionContext): Promise<RoundItemExecutionResult> {
     this.counts.set(item.itemId, this.count(item.itemId) + 1);
-    return {
-      versionId: continueRoundVersionId("executor", item),
-      sha256: "",
-    };
+    const payload = (context?.inputs ?? []).map((input) => input.content ?? `${input.itemId}:${input.sha256}`).join("|");
+    const content = payload ? `${item.itemId}:${item.inputDigest}:${payload}` : `${item.itemId}:${item.inputDigest}`;
+    return { content, sha256: hashRoundArtifact(content) };
   }
 }
 
@@ -434,16 +456,77 @@ export function continueRoundVersionId(
   })).digest("hex")}`;
 }
 
-function continueRoundArtifactContent(
+async function verifiedArtifactContent(
+  store: EvolutionStore,
+  runId: string,
+  versionId: string,
+  sha256: string,
+  required: boolean,
+): Promise<string | undefined> {
+  const content = await readLineageArtifactContent(store, runId, versionId);
+  if (content === undefined) {
+    if (required) throw new ContinueRoundError(`continue artifact ${versionId} is missing`, 409);
+    return undefined;
+  }
+  if (hashRoundArtifact(content) !== sha256) {
+    throw new ContinueRoundError(`continue artifact ${versionId} does not match its digest`, 409);
+  }
+  return content;
+}
+
+async function collectVerifiedInputs(
+  store: EvolutionStore,
   childRunId: string,
-  item: Pick<ContinueItemSpec, "itemId" | "inputDigest">,
-): string {
-  return JSON.stringify({
-    kind: "continue",
+  item: ContinueItemSpec,
+  childItems: RoundManifestItem[],
+): Promise<RoundItemInput[]> {
+  const inputs: RoundItemInput[] = [];
+  for (const dependency of item.dependsOn) {
+    const upstream = childItems.find((entry) => entry.itemId === dependency);
+    if (!upstream?.versionId || !upstream.sha256) {
+      throw new ContinueRoundError(`dependency ${dependency} is unreadable`, 409);
+    }
+    const content = await verifiedArtifactContent(
+      store,
+      childRunId,
+      upstream.versionId,
+      upstream.sha256,
+      upstream.artifactSource === "file",
+    );
+    inputs.push({
+      itemId: upstream.itemId,
+      versionId: upstream.versionId,
+      sha256: upstream.sha256,
+      ...(content !== undefined ? { content } : {}),
+    });
+  }
+  return inputs;
+}
+
+async function persistExecutorOutput(
+  dataDir: string,
+  childRunId: string,
+  item: ContinueItemSpec,
+  executed: RoundItemExecutionResult | undefined,
+): Promise<ResolvedRoundVersion> {
+  if (!executed || typeof executed.content !== "string") {
+    throw new ContinueRoundError(`continue item ${item.itemId} did not return artifact content`, 409);
+  }
+  const digest = hashRoundArtifact(executed.content);
+  if (executed.sha256 && executed.sha256 !== digest) {
+    throw new ContinueRoundError(`continue item ${item.itemId} digest does not match its output`, 409);
+  }
+  const version = await writeRoundArtifact(
+    dataDir,
     childRunId,
-    itemId: item.itemId,
-    inputDigest: item.inputDigest,
-  });
+    continueRoundVersionId(childRunId, item),
+    executed.content,
+  );
+  const stored = await readRoundArtifactContent(dataDir, childRunId, version.versionId);
+  if (stored !== executed.content || version.sha256 !== digest || hashRoundArtifact(stored ?? "") !== digest) {
+    throw new ContinueRoundError(`continue item ${item.itemId} stored output failed verification`, 409);
+  }
+  return version;
 }
 
 function sessionScope(session: { projectId: string; researchSnapshot?: { operationId: string } }): string {
@@ -1063,6 +1146,16 @@ export async function continueFromCommittedRound(
           if (decision.decision === "reuse") {
             executionCounts[item.itemId] = 0;
             const previous = manifest.items.find((entry) => entry.itemId === item.itemId);
+            if (!decision.versionId || !decision.sha256) {
+              throw new ContinueRoundError(`continue item ${item.itemId} is missing a reusable version`, 409);
+            }
+            await verifiedArtifactContent(
+              store,
+              child.id,
+              decision.versionId,
+              decision.sha256,
+              previous?.artifactSource === "file",
+            );
             childItems.push({
               itemId: item.itemId,
               inputDigest: item.inputDigest,
@@ -1082,13 +1175,9 @@ export async function continueFromCommittedRound(
           // Recheck before each new execution. An item already started may
           // finish; a later dependent item must not start after revocation.
           await assertContinueAccess(store, parentRunId, request, options.sessions);
-          await executor.execute(item);
-          const version = await writeRoundArtifact(
-            dataDir,
-            child.id,
-            continueRoundVersionId(child.id, item),
-            continueRoundArtifactContent(child.id, item),
-          );
+          const inputs = await collectVerifiedInputs(store, child.id, item, childItems);
+          const executed = await executor.execute(item, { inputs });
+          const version = await persistExecutorOutput(dataDir, child.id, item, executed);
           produced.set(version.versionId, version);
           if (isolated && versionScope) {
             await writeScopedRoundVersion(dataDir, versionScope, version);
