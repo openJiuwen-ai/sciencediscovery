@@ -44,6 +44,22 @@ function localReason(run: EvolveRun): string | undefined {
   return undefined;
 }
 
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/** Stable continue identity for one parent run and committed round.
+ *  Short legal concatenations stay readable. Longer identities hash so the
+ *  request id cannot grow past the server limit across chained continues. */
+export async function continueRequestId(runId: string, engineRound: number, commitId: string): Promise<string> {
+  const legacy = `desktop-${runId}-${commitId}`;
+  if (legacy.length <= 128 && REQUEST_ID_PATTERN.test(legacy)) return legacy;
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`${runId}\n${engineRound}\n${commitId}`),
+  );
+  const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `desktop-${hex}`;
+}
+
 export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Props) {
   const [plan, setPlan] = useState<EvolveContinuePlan | undefined>();
   const [result, setResult] = useState<EvolveContinueResult | undefined>();
@@ -73,7 +89,9 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
 
   const submit = useCallback(async (): Promise<void> => {
     if (busy || !plan?.canContinue || !plan.lastRound) return;
-    if (!requestId.current) requestId.current = `desktop-${run.id}-${plan.lastRound.commitId}`;
+    if (!requestId.current) {
+      requestId.current = await continueRequestId(run.id, plan.lastRound.engineRound, plan.lastRound.commitId);
+    }
     setBusy(true);
     try {
       const next = await continueEvolveRun(client, run.id, {

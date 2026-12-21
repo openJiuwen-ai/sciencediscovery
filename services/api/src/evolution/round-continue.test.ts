@@ -37,12 +37,13 @@ import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
 import {
   CountingRoundExecutor,
   ContinueRoundError,
+  childCommitId,
   continueFromCommittedRound,
   readRoundVersionCatalog,
   writeRoundVersion,
   type ContinueItemSpec,
 } from "./round-continue.js";
-import { publishRoundManifest } from "./round-manifest.js";
+import { publishRoundManifest, readLastCompleteManifest } from "./round-manifest.js";
 import { handleContinueRun, handleGetContinuePlan } from "./routes.js";
 import { EvolveSidecarClient } from "./sidecar.js";
 import { EvolutionStore } from "./store.js";
@@ -818,6 +819,20 @@ for (const length of [125, 126, 128]) {
       });
       assert.equal(replay.childRun.id, first.childRun.id);
       assert.equal(executor.count("C"), 1);
+      if (length === 128) {
+        const last = await readLastCompleteManifest(dataDir, first.childRun.id);
+        assert.ok(last);
+        assert.equal(last.commitId, childCommitId(request.requestId));
+        assert.equal(last.commitId.length <= 128, true);
+        const next = await continueFromCommittedRound(store, first.childRun.id, {
+          ...request,
+          requestId: "next-after-long",
+          commitId: last.commitId,
+          items: [spec("A"), spec("B"), spec("C"), spec("D")],
+        }, { executor });
+        assert.equal(next.recomputed.includes("D"), true);
+        assert.equal(executor.count("D"), 1);
+      }
     } finally {
       await rm(dataDir, { force: true, recursive: true });
     }

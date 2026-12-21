@@ -417,6 +417,17 @@ function validRequestId(value: unknown): value is string {
   return typeof value === "string" && REQUEST_ID_PATTERN.test(value);
 }
 
+const COMMIT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/** Child commit ids stay bounded. Short request ids keep the readable
+ *  `c-<requestId>` form used by existing receipts. Longer ids hash so a
+ *  chained continue cannot inherit a truncated or growing commit id. */
+export function childCommitId(requestId: string): string {
+  const candidate = `c-${requestId}`;
+  if (candidate.length <= 128 && COMMIT_ID_PATTERN.test(candidate)) return candidate;
+  return `c-${createHash("sha256").update(requestId).digest("hex")}`;
+}
+
 function text(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
@@ -914,7 +925,7 @@ export async function continueFromCommittedRound(
         });
       }
 
-      const commitId = `c-${request.requestId}`.slice(0, 128);
+      const commitId = childCommitId(request.requestId);
       const appended = await store.appendEvents(child.id, [{
         createdAt: new Date().toISOString(),
         event: { type: "round_completed", engineRound: 1, commitId },

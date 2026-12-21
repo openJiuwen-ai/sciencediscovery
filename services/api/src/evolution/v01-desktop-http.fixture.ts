@@ -83,12 +83,12 @@ function publishedItem(itemId: string, versionId: string, sha256: string): Round
   return { ...spec(itemId), status: "completed", versionId, sha256 };
 }
 
-async function seedPublishedRun(dataDir: string, sessionId: string, projectId: string): Promise<string> {
+async function seedPublishedRun(dataDir: string, sessionId: string, projectId: string, commitId = "c1"): Promise<string> {
   const store = new EvolutionStore(dataDir);
   await store.initialize();
   const run = await store.createRun({ goal: goal(), sessionId, projectId });
   const accepted = await new RoundCommitLog(dataDir).accept(run.id, {
-    type: "round_completed", engineRound: 1, commitId: "c1",
+    type: "round_completed", engineRound: 1, commitId,
   }, 4);
   if (!accepted.accepted) throw new Error("round one was not accepted");
   await writeRoundVersion(dataDir, { versionId: "ver-a", sha256: "hash-a" });
@@ -147,13 +147,13 @@ async function start(dataDir: string): Promise<void> {
 
 const invoked = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invoked) {
-  const [command, dataDir, sessionId, projectId] = process.argv.slice(2);
+  const [command, dataDir, sessionId, projectId, commitId] = process.argv.slice(2);
   if (command === "start" && dataDir) {
     await start(dataDir);
   } else if (command === "seed" && dataDir && sessionId && projectId) {
-    const runId = await seedPublishedRun(dataDir, sessionId, projectId);
+    const runId = await seedPublishedRun(dataDir, sessionId, projectId, commitId);
     process.stdout.write(`${JSON.stringify({ runId })}\n`);
   } else {
-    throw new Error("usage: start <dataDir> | seed <dataDir> <sessionId> <projectId>");
+    throw new Error("usage: start <dataDir> | seed <dataDir> <sessionId> <projectId> [commitId]");
   }
 }

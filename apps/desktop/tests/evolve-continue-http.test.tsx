@@ -169,3 +169,157 @@ test("the continue panel reuses committed items and executes only the server-add
     await rm(root, { force: true, recursive: true });
   }
 });
+
+async function startHelper(root: string): Promise<{ origin: string; stop: () => void }> {
+  const child = spawn(process.execPath, ["--import", "tsx", helper, "start", root], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+  const origin = await new Promise<string>((resolveOrigin, reject) => {
+    const timer = setTimeout(() => reject(new Error(`helper did not start: ${stderr}`)), 30_000);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      const line = chunk.toString().trim().split("\n")[0];
+      if (!line) return;
+      clearTimeout(timer);
+      resolveOrigin((JSON.parse(line) as { origin: string }).origin);
+    });
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`helper exited ${code}: ${stderr}`));
+    });
+  });
+  return { origin, stop: () => { child.kill("SIGTERM"); } };
+}
+
+test("chained continues stay bounded and a remounted retry reuses the same child", async () => {
+  setLanguage("zh-CN");
+  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-chain-"));
+  const server = await startHelper(root);
+  const posted: Array<{ requestId: string }> = [];
+  const receipts: Array<{
+    reused: string[];
+    recomputed: string[];
+    executionCounts: Record<string, number>;
+    childRun: { id: string };
+  }> = [];
+  let dropContinue = false;
+  const client = {
+    request: async (path: string, init: RequestInit = {}) => {
+      const response = await fetch(`${server.origin}${path}`, {
+        ...init,
+        headers: {
+          authorization: "Bearer test-token",
+          ...(init.body ? { "content-type": "application/json" } : {}),
+          ...(init.headers ?? {}),
+        },
+      });
+      const text = await response.text();
+      assert.equal(response.ok, true, `${path}: ${response.status} ${text}`);
+      const body = text ? JSON.parse(text) : undefined;
+      if (path.endsWith("/continue") && init.body) {
+        posted.push(JSON.parse(String(init.body)) as { requestId: string });
+        receipts.push(body);
+        if (dropContinue) {
+          dropContinue = false;
+          throw new Error("lost");
+        }
+      }
+      return body;
+    },
+  };
+
+  let view: ReactTestRenderer | undefined;
+  try {
+    const created = await client.request("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name: "v01-desktop-chain" }),
+    }) as { id: string; firstSession: { id: string } };
+    const seeded = await runFile(process.execPath, [
+      "--import", "tsx", helper, "seed", root, created.firstSession.id, created.id,
+    ]);
+    let parentId = (JSON.parse(seeded.stdout) as { runId: string }).runId;
+
+    const mount = async (runId: string) => {
+      const run = (await client.request(`/api/evolve/runs?sessionId=${created.firstSession.id}`) as EvolveRun[])
+        .find((item) => item.id === runId);
+      assert.ok(run);
+      if (view) await act(async () => view!.unmount());
+      await act(async () => {
+        view = create(<EvolveContinuePanel
+          client={client as never}
+          key={runId}
+          onError={() => {}}
+          onRunChanged={() => {}}
+          run={run}
+        />);
+      });
+      await waitFor(
+        () => Boolean(view?.root.findAll((node) =>
+          node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]),
+        `continue button ${runId}`,
+      );
+    };
+
+    await mount(parentId);
+    dropContinue = true;
+    await act(async () => {
+      view!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+    });
+    await waitFor(() => receipts.length === 1, "dropped first receipt");
+    const firstChild = receipts[0]!.childRun.id;
+    const firstRequest = posted[0]!.requestId;
+    assert.equal(firstRequest.length <= 128, true);
+
+    await mount(parentId);
+    await act(async () => {
+      view!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+    });
+    await waitFor(() => receipts.length === 2, "remounted retry receipt");
+    assert.equal(posted[1]!.requestId, firstRequest);
+    assert.equal(receipts[1]!.childRun.id, firstChild);
+    assert.equal(receipts[1]!.executionCounts[receipts[0]!.recomputed[0]!], 1);
+
+    parentId = firstChild;
+    for (let step = 2; step <= 5; step += 1) {
+      await mount(parentId);
+      const before = receipts.length;
+      await act(async () => {
+        view!.root.findAll((node) =>
+          node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+      });
+      await waitFor(() => receipts.length > before, `child step ${step}`);
+      const result = receipts[before]!;
+      assert.equal(posted[before]!.requestId.length <= 128, true);
+      assert.equal(result.reused.length, step + 1);
+      assert.equal(result.recomputed.length, 1);
+      for (const itemId of result.reused) assert.equal(result.executionCounts[itemId], 0);
+      assert.equal(result.executionCounts[result.recomputed[0]!], 1);
+      parentId = result.childRun.id;
+    }
+    const runs = await client.request(`/api/evolve/runs?sessionId=${created.firstSession.id}`) as EvolveRun[];
+    assert.equal(runs.length, 6);
+
+    const longCommit = `c${"x".repeat(127)}`;
+    const longSeed = await runFile(process.execPath, [
+      "--import", "tsx", helper, "seed", root, created.firstSession.id, created.id, longCommit,
+    ]);
+    const longRunId = (JSON.parse(longSeed.stdout) as { runId: string }).runId;
+    await mount(longRunId);
+    const beforeLong = receipts.length;
+    await act(async () => {
+      view!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+    });
+    await waitFor(() => receipts.length > beforeLong, "long commit continue");
+    assert.equal(posted[beforeLong]!.requestId.length <= 128, true);
+    assert.equal(receipts[beforeLong]!.recomputed.length, 1);
+    assert.equal(receipts[beforeLong]!.executionCounts[receipts[beforeLong]!.recomputed[0]!], 1);
+  } finally {
+    if (view) await act(async () => view!.unmount());
+    server.stop();
+    await rm(root, { force: true, recursive: true });
+  }
+});

@@ -33,7 +33,7 @@ import {
   type EvolveContinuePlan,
 } from "../src/api/evolve.js";
 import { setLanguage, TEXT } from "../src/text.js";
-import { EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js";
+import { continueRequestId, EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js";
 import { StubClient, json } from "./api-stub.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
@@ -235,6 +235,20 @@ describe("the evolve continue panel", () => {
     } finally {
       await act(async () => view.unmount());
     }
+  });
+
+  it("keeps a bounded stable request id for a long legal commit id", async () => {
+    const short = await continueRequestId("run-1", 1, "c1");
+    assert.equal(short, "desktop-run-1-c1");
+    const longCommit = `c${"x".repeat(127)}`;
+    const first = await continueRequestId("run-1", 1, longCommit);
+    const again = await continueRequestId("run-1", 1, longCommit);
+    const otherRound = await continueRequestId("run-1", 2, longCommit);
+    const otherRun = await continueRequestId("run-2", 1, longCommit);
+    assert.equal(first, again);
+    assert.equal(first.length <= 128, true);
+    assert.notEqual(first, otherRound);
+    assert.notEqual(first, otherRun);
   });
 
   it("keeps success and retry after a parent rerender with new inline handlers", async () => {
