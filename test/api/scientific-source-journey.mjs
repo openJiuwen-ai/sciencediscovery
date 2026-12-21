@@ -401,7 +401,10 @@ test('R2-CPY-008 variant results retain analysis scope and conflicting individua
 test('R2-CPY-009 Reactome actual plaintext POST yields bounded analysis results and summary', { timeout: 120000 }, () => journey('R2-CPY-009', async steps => {
   const start = calls.length;
   const task = await scientificTask('R2-CPY-009', [['reactome', 'enrichment', { identifiers: ['TP53', 'BRCA1'], species: 'Homo sapiens' }], ['reactome', 'enrichment', { identifiers: [] }], ['reactome', 'enrichment', { identifiers: Array.from({length:501}, (_,i) => 'GENE'+i) }]], ['reactome'], 1);
-  assert.equal(task.invocations.filter(item => item.status === 'failed').length, 2);
+  assert.equal(task.invocations.filter(item => item.status === 'failed').length, 0);
+  const replies = task.toolReplies.map(item => String(item.content));
+  assert.ok(replies.some(content => content.includes('identifiers: has too few items')), JSON.stringify(replies));
+  assert.ok(replies.some(content => content.includes('identifiers: has too many items')), JSON.stringify(replies));
   assert.equal(calls.slice(start).filter(item => item.path === '/AnalysisService/identifiers/projection').length, 1);
   const request = calls.slice(start).find(item => item.path === '/AnalysisService/identifiers/projection');
   assert.equal(request.method, 'POST'); assert.equal(request.body, 'TP53\nBRCA1');
