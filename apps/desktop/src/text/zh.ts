@@ -177,6 +177,20 @@ export const ZH = {
     backendDown: (reason: string) => `不可用：${reason}`,
     backendModel: (model: string) => `模型：${model}`,
   },
+  researchHistory: {
+    title: "序列与结构历史",
+    scope: (scope: string) => `作用域：${scope}`,
+    sequence: "序列通道",
+    structure: "结构通道",
+    unverified: "原生检索尚未验证",
+    nativeUnverified: "原生 MMseqs2 与 Foldseek 尚未验证。通道关闭或不可用时，历史查询会明确降级。",
+    unavailable: (name: string, reason: string) => `${name}不可用：${reason}`,
+    closed: (name: string, reason: string) => `${name}已关闭：${reason}`,
+    empty: (name: string) => `${name}正常，当前没有可引用命中`,
+    hits: (name: string) => `${name}有已核验命中`,
+    retry: "重新检查",
+    readFailed: "历史通道状态读取失败。这不表示已有案例丢失。",
+  },
   /** 导出记录: the study packages this machine has saved, reachable again after
    *  the export dialog closed or the app restarted (#1154). */
   exportHistory: {

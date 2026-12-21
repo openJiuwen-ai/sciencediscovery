@@ -4631,6 +4631,37 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
 
+      const historyStatusMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-history$/);
+      if (historyStatusMatch && request.method === "GET") {
+        const sessionId = historyStatusMatch[1]!;
+        if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session has no research scope");
+        await historyMappings.load();
+        sendJson(response, 200, {
+          scopeId,
+          generation: historyMappings.generation(scopeId),
+          nativeVerified: false,
+          channels: [
+            {
+              channel: "sequence",
+              status: "unavailable",
+              reason: historyAdapters?.sequence
+                ? "synthetic sequence adapter; native MMseqs2 is unverified"
+                : "native MMseqs2 is unverified",
+            },
+            {
+              channel: "structure",
+              status: "unavailable",
+              reason: historyAdapters?.structure
+                ? "synthetic structure adapter; native Foldseek is unverified"
+                : "native Foldseek is unverified",
+            },
+          ],
+        });
+        return;
+      }
+
       const historyQueryMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-history\/query$/);
       if (historyQueryMatch && request.method === "POST") {
         const sessionId = historyQueryMatch[1]!;
@@ -4638,11 +4669,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const scopeId = researchScopeId(store, sessionId);
         if (!scopeId) return sendError(response, 404, "Session has no research scope");
         await historyMappings.load();
-        sendJson(response, 200, await queryResearchHistory(store, provenanceRecorder.cas, sessionId, await readJson(request), {
+        const result = await queryResearchHistory(store, provenanceRecorder.cas, sessionId, await readJson(request), {
           mappings: historyMappings,
           generation: historyMappings.generation(scopeId),
           ...(historyAdapters ? { adapters: historyAdapters } : {}),
-        }));
+        });
+        sendJson(response, 200, { ...result, nativeVerified: false });
         return;
       }
 

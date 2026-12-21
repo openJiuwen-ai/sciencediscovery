@@ -181,6 +181,20 @@ export const EN: Text = {
     backendDown: (reason: string) => `Unavailable: ${reason}`,
     backendModel: (model: string) => `Model: ${model}`,
   },
+  researchHistory: {
+    title: "Sequence and structure history",
+    scope: (scope: string) => `Scope: ${scope}`,
+    sequence: "Sequence channel",
+    structure: "Structure channel",
+    unverified: "native retrieval is unverified",
+    nativeUnverified: "Native MMseqs2 and Foldseek are unverified. A closed or unavailable channel degrades explicitly.",
+    unavailable: (name: string, reason: string) => `${name} unavailable: ${reason}`,
+    closed: (name: string, reason: string) => `${name} closed: ${reason}`,
+    empty: (name: string) => `${name} is ready; no citable hit`,
+    hits: (name: string) => `${name} has verified hits`,
+    retry: "Check again",
+    readFailed: "History channel status could not be read. This does not mean saved cases are gone.",
+  },
   /** Export history: the study packages this machine has saved, reachable again
    *  after the export dialog closed or the app restarted (#1154). */
   exportHistory: {

@@ -137,11 +137,27 @@ test("HTTP import, source deletion and query share the persistent mapping store"
     body: JSON.stringify({ mappings: [mapping] }),
   }) as { imported: number };
   assert.equal(imported.imported, 1);
+  const channelStatus = await request(`/api/sessions/${sessionId}/research-history`) as {
+    nativeVerified: boolean;
+    channels: Array<{ channel: string; status: string; reason?: string }>;
+  };
+  assert.equal(channelStatus.nativeVerified, false);
+  assert.equal(channelStatus.channels.find((item) => item.channel === "sequence")?.status, "unavailable");
+  assert.equal(channelStatus.channels.find((item) => item.channel === "structure")?.status, "unavailable");
   const first = await request(`/api/sessions/${sessionId}/research-history/query`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ object: { versionId: versions[0]!.id }, channels: ["sequence"] }),
-  }) as { hits: { caseId: string }[] };
+    body: JSON.stringify({ object: { versionId: versions[0]!.id }, channels: ["sequence", "structure"] }),
+  }) as {
+    nativeVerified: boolean;
+    hits: Array<{ caseId: string; channels: Array<{ channel: string; basis: { value: number } }> }>;
+    channels: Array<{ channel: string; status: string; hits: unknown[] }>;
+  };
+  assert.equal(first.nativeVerified, false);
   assert.equal(first.hits[0]?.caseId, saved.caseId);
+  assert.equal(first.hits[0]?.channels.length, 1);
+  assert.equal(first.channels.find((item) => item.channel === "sequence")?.status, "hits");
+  assert.equal(first.channels.find((item) => item.channel === "structure")?.status, "closed");
+  assert.equal("score" in (first.hits[0] ?? {}), false);
 
   await request(`/api/sessions/${sessionId}/research-history/sources/source-a`, { method: "DELETE" });
   const afterDelete = await request(`/api/sessions/${sessionId}/research-history/query`, {

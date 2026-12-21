@@ -617,6 +617,12 @@ E03 回执重放前重新核对会话可写和计算项授权。计算身份包�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.17.md`。
 
+### 2026-12-21 Evolve-Protea P07（通道状态与桌面降级展示）
+
+`GET /api/sessions/:id/research-history` 返回逐路状态，原生通道未验证时明确标为不可用。查询结果继续带上 `nativeVerified: false`。桌面在会话旁展示序列与结构通道；关闭或不可用时按降级显示，并提供重新检查。未核验命中不显示为可引用。原生 MMseqs2 与 Foldseek 仍未验证。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.18.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究

@@ -108,6 +108,7 @@ import { OfflineScreen } from "./views/OfflineScreen.js";
 import { Rail } from "./views/Rail.js";
 import { SessionBar } from "./views/SessionBar.js";
 import { CaseIndexStatus } from "./views/CaseIndexStatus.js";
+import { HistoryChannelStatus } from "./views/HistoryChannelStatus.js";
 import { IdeaResearchCards } from "./views/idea/IdeaResearchCard.js";
 import { IdeaResearchPanel } from "./views/idea/IdeaResearchPanel.js";
 import { LegacyIdeaCard, LegacyIdeaTreePanel, useLegacyIdeaTree } from "./views/idea/LegacyIdeaTree.js";
@@ -1750,8 +1751,11 @@ export function App({ initialToken }: Props) {
               it is where a reader looks after a search missed, and where a retry
               is useful. Keyed by Session so switching clears the previous one. */}
           {state.sessionId ? (
-            <CaseIndexStatus key={state.sessionId} client={client} sessionId={state.sessionId}
-              refreshToken={state.detail?.messages?.length ?? 0} />
+            <>
+              <CaseIndexStatus key={state.sessionId} client={client} sessionId={state.sessionId}
+                refreshToken={state.detail?.messages?.length ?? 0} />
+              <HistoryChannelStatus key={`history-${state.sessionId}`} client={client} sessionId={state.sessionId} />
+            </>
           ) : null}
           {isEvidenceSessionReadOnly(state.detail) ? null : (
             <Composer {...composerProps} key={landingKey(state)} />
