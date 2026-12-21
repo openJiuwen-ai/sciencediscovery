@@ -85,11 +85,20 @@ export async function handleCreateRun(
   }
   try {
     const session = sessions?.assertSessionWritable(body.sessionId);
-    const projectId = body.projectId ?? session?.projectId;
+    if (!session) {
+      return sendError(response, 404, "Session not found");
+    }
+    if (body.projectId && body.projectId !== session.projectId) {
+      return sendError(response, 409, "create request project does not match the session");
+    }
+    const researchScopeId = session.researchSnapshot?.operationId
+      ? `snapshot:${session.researchSnapshot.operationId}`
+      : `project:${session.projectId}`;
     const run = await orchestrator.start({
       goal: body.goal,
       sessionId: body.sessionId,
-      ...(projectId ? { projectId } : {}),
+      projectId: session.projectId,
+      researchScopeId,
     });
     sendJson(response, 201, run);
   } catch (error) {

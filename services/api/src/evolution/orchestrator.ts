@@ -250,6 +250,7 @@ export interface EvolveOrchestratorOptions {
 export interface StartEvolveRunInput {
   goal: EvolveGoal;
   projectId?: string;
+  researchScopeId?: string;
   resumedFromRunId?: string;
   /** Set when this run was created by retrying a failed run. */
   retryOfRunId?: string;
