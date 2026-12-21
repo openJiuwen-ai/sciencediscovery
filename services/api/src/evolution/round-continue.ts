@@ -124,6 +124,19 @@ type ContinueReceipt = {
   result: ContinueRoundResult;
 };
 
+type ContinueIntent = {
+  format: typeof CONTINUE_RECEIPT_FORMAT;
+  requestId: string;
+  identity: string;
+  status: "started" | "done";
+  childRunId?: string;
+};
+
+type ReceiptInspection =
+  | { status: "missing" }
+  | { status: "ok"; receipt: ContinueReceipt }
+  | { status: "corrupt" };
+
 type VersionCatalog = {
   format: typeof ROUND_VERSION_CATALOG_FORMAT;
   versions: Record<string, string>;
@@ -141,6 +154,7 @@ class ContinueLocks {
 }
 
 const CONTINUE_LOCKS = new ContinueLocks();
+const CATALOG_LOCKS = new ContinueLocks();
 
 /** Current production engines cannot inherit. The stub engine is the synthetic path. */
 export function canInheritCompletedRounds(goal: Pick<EvolveGoal, "algorithm" | "engine">): boolean {
@@ -155,6 +169,10 @@ export function historyViewOnlyReason(goal: Pick<EvolveGoal, "algorithm" | "engi
 
 function receiptPath(dataDir: string, requestId: string): string {
   return resolve(dataDir, "evolution", "continue-requests", `${requestId}.json`);
+}
+
+function intentPath(dataDir: string, requestId: string): string {
+  return resolve(dataDir, "evolution", "continue-requests", `${requestId}.intent.json`);
 }
 
 function catalogPath(dataDir: string): string {
@@ -174,25 +192,45 @@ async function writeAtomic(target: string, body: unknown): Promise<void> {
   }
 }
 
+async function readCatalogFile(path: string, missingOk: boolean): Promise<Map<string, string>> {
+  let raw: string;
+  try {
+    raw = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && missingOk) return new Map();
+    throw error;
+  }
+  let parsed: VersionCatalog;
+  try {
+    parsed = JSON.parse(raw) as VersionCatalog;
+  } catch {
+    throw new ContinueRoundError("round version catalog is damaged", 409);
+  }
+  if (parsed.format !== ROUND_VERSION_CATALOG_FORMAT || !parsed.versions || typeof parsed.versions !== "object") {
+    throw new ContinueRoundError("round version catalog is damaged", 409);
+  }
+  return new Map(Object.entries(parsed.versions).filter((entry) => typeof entry[1] === "string"));
+}
+
 export async function readRoundVersionCatalog(dataDir: string): Promise<Map<string, string>> {
   try {
-    const parsed = JSON.parse(await readFile(catalogPath(dataDir), "utf8")) as VersionCatalog;
-    if (parsed.format !== ROUND_VERSION_CATALOG_FORMAT || !parsed.versions || typeof parsed.versions !== "object") {
-      return new Map();
-    }
-    return new Map(Object.entries(parsed.versions).filter((entry) => typeof entry[1] === "string"));
-  } catch {
+    return await readCatalogFile(catalogPath(dataDir), true);
+  } catch (error) {
+    if (error instanceof ContinueRoundError) return new Map();
     return new Map();
   }
 }
 
 export async function writeRoundVersion(dataDir: string, version: ResolvedRoundVersion): Promise<void> {
-  const versions = await readRoundVersionCatalog(dataDir);
-  versions.set(version.versionId, version.sha256);
-  await writeAtomic(catalogPath(dataDir), {
-    format: ROUND_VERSION_CATALOG_FORMAT,
-    versions: Object.fromEntries(versions),
-  } satisfies VersionCatalog);
+  const path = catalogPath(dataDir);
+  await CATALOG_LOCKS.run(path, async () => {
+    const versions = await readCatalogFile(path, true);
+    versions.set(version.versionId, version.sha256);
+    await writeAtomic(path, {
+      format: ROUND_VERSION_CATALOG_FORMAT,
+      versions: Object.fromEntries(versions),
+    } satisfies VersionCatalog);
+  });
 }
 
 export function catalogResolver(dataDir: string, fallback?: ResolveRoundVersion): ResolveRoundVersion {
@@ -246,14 +284,45 @@ function inputsComplete(item: ContinueItemSpec): boolean {
     && text(item.modelVersion) && text(item.configDigest) && text(item.randomness);
 }
 
-function identityOf(item: Pick<RoundManifestItem, "inputDigest" | "programVersion" | "modelVersion" | "configDigest" | "randomness">): string {
+function identityOf(item: Pick<RoundManifestItem, "inputDigest" | "programVersion" | "modelVersion" | "configDigest" | "randomness" | "dependsOn">): string {
   return JSON.stringify({
     inputDigest: item.inputDigest,
     programVersion: item.programVersion,
     modelVersion: item.modelVersion,
     configDigest: item.configDigest,
     randomness: item.randomness,
+    dependsOn: [...item.dependsOn].slice().sort(),
   });
+}
+
+function dependencyOrder(items: ContinueItemSpec[]): ContinueItemSpec[] {
+  const byId = new Map(items.map((item) => [item.itemId, item]));
+  const incoming = new Map(items.map((item) => [item.itemId, 0]));
+  const outgoing = new Map(items.map((item) => [item.itemId, [] as string[]]));
+  for (const item of items) {
+    for (const dependency of item.dependsOn) {
+      if (!byId.has(dependency)) {
+        throw new ContinueRoundError(`continue item ${item.itemId} depends on missing ${dependency}`, 409);
+      }
+      incoming.set(item.itemId, (incoming.get(item.itemId) ?? 0) + 1);
+      outgoing.get(dependency)!.push(item.itemId);
+    }
+  }
+  const ready = items.filter((item) => (incoming.get(item.itemId) ?? 0) === 0).map((item) => item.itemId);
+  const ordered: ContinueItemSpec[] = [];
+  while (ready.length) {
+    const itemId = ready.shift()!;
+    ordered.push(byId.get(itemId)!);
+    for (const next of outgoing.get(itemId) ?? []) {
+      const remaining = (incoming.get(next) ?? 0) - 1;
+      incoming.set(next, remaining);
+      if (remaining === 0) ready.push(next);
+    }
+  }
+  if (ordered.length !== items.length) {
+    throw new ContinueRoundError("continue items contain a dependency cycle", 409);
+  }
+  return ordered;
 }
 
 function normalizeItems(value: unknown): ContinueItemSpec[] {
@@ -314,14 +383,64 @@ function requestIdentity(parentRunId: string, request: ContinueRoundRequest): st
   });
 }
 
-async function readReceipt(dataDir: string, requestId: string): Promise<ContinueReceipt | undefined> {
+async function inspectReceipt(dataDir: string, requestId: string): Promise<ReceiptInspection> {
+  let raw: string;
   try {
-    const parsed = JSON.parse(await readFile(receiptPath(dataDir, requestId), "utf8")) as ContinueReceipt;
-    if (parsed.format !== CONTINUE_RECEIPT_FORMAT || parsed.requestId !== requestId || !parsed.result) return undefined;
-    return parsed;
-  } catch {
-    return undefined;
+    raw = await readFile(receiptPath(dataDir, requestId), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
+    return { status: "corrupt" };
   }
+  try {
+    const parsed = JSON.parse(raw) as ContinueReceipt;
+    if (parsed.format !== CONTINUE_RECEIPT_FORMAT || parsed.requestId !== requestId || !parsed.result) {
+      return { status: "corrupt" };
+    }
+    return { status: "ok", receipt: parsed };
+  } catch {
+    return { status: "corrupt" };
+  }
+}
+
+async function readIntent(dataDir: string, requestId: string): Promise<ContinueIntent | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(intentPath(dataDir, requestId), "utf8")) as ContinueIntent;
+    if (parsed.format !== CONTINUE_RECEIPT_FORMAT || parsed.requestId !== requestId) return undefined;
+    return parsed;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new ContinueRoundError("continue intent is damaged", 409);
+  }
+}
+
+async function replayAuthorizedReceipt(
+  store: EvolutionStore,
+  parentRunId: string,
+  request: ContinueRoundRequest,
+  options: {
+    sessions?: ContinueSessionGuard;
+    authorizeItem?: ContinueAuthorizeItem;
+  },
+): Promise<ContinueRoundResult | undefined> {
+  const inspected = await inspectReceipt(store.dataDir, request.requestId);
+  if (inspected.status === "corrupt") {
+    throw new ContinueRoundError("continue receipt is damaged", 409);
+  }
+  if (inspected.status === "missing") return undefined;
+  if (inspected.receipt.identity !== requestIdentity(parentRunId, request)) {
+    throw new ContinueRoundError("continue requestId already belongs to a different request", 409);
+  }
+  const parent = await assertContinueAccess(store, parentRunId, request, options.sessions);
+  if (options.authorizeItem) {
+    for (const item of request.items) {
+      if (!(await options.authorizeItem(item, parent))) {
+        throw new ContinueRoundError(`continue item ${item.itemId} is not authorized`, 403);
+      }
+    }
+  }
+  const child = await store.readRun(inspected.receipt.result.childRun.id);
+  if (!child) throw new ContinueRoundError("continue receipt points at a missing child run", 409);
+  return { ...inspected.receipt.result, childRun: child };
 }
 
 async function assertContinueAccess(
@@ -377,6 +496,7 @@ export async function planRoundContinue(
   resolveVersion: ResolveRoundVersion,
   authorizeItem?: ContinueAuthorizeItem,
 ): Promise<ContinuePlanItem[]> {
+  dependencyOrder(items);
   const parentItems = new Map(manifest.items.map((item) => [item.itemId, item]));
   const planned = new Map<string, ContinuePlanItem>();
 
@@ -393,7 +513,7 @@ export async function planRoundContinue(
       planned.set(item.itemId, { itemId: item.itemId, decision: "recompute", reason: "item is new in this round" });
       continue;
     }
-    if (identityOf(previous) !== identityOf(item)) {
+    if (identityOf({ ...previous, dependsOn: previous.dependsOn ?? [] }) !== identityOf(item)) {
       planned.set(item.itemId, { itemId: item.itemId, decision: "recompute", reason: "compute identity changed" });
       continue;
     }
@@ -476,26 +596,17 @@ export async function continueFromCommittedRound(
   const request = parseContinueRequest(rawRequest);
   const dataDir = store.dataDir;
   return CONTINUE_LOCKS.run(`request:${request.requestId}`, async () => {
-    const existing = await readReceipt(dataDir, request.requestId);
-    if (existing) {
-      if (existing.identity !== requestIdentity(parentRunId, request)) {
-        throw new ContinueRoundError("continue requestId already belongs to a different request", 409);
-      }
-      const child = await store.readRun(existing.result.childRun.id);
-      if (!child) throw new ContinueRoundError("continue receipt points at a missing child run", 409);
-      return { ...existing.result, childRun: child };
-    }
+    const replayed = await replayAuthorizedReceipt(store, parentRunId, request, options);
+    if (replayed) return replayed;
 
     const parent = await assertContinueAccess(store, parentRunId, request, options.sessions);
     return withEvolutionRunLock(dataDir, parent.id, async () => {
-      const replay = await readReceipt(dataDir, request.requestId);
-      if (replay) {
-        if (replay.identity !== requestIdentity(parentRunId, request)) {
-          throw new ContinueRoundError("continue requestId already belongs to a different request", 409);
-        }
-        const child = await store.readRun(replay.result.childRun.id);
-        if (!child) throw new ContinueRoundError("continue receipt points at a missing child run", 409);
-        return { ...replay.result, childRun: child };
+      const lockedReplay = await replayAuthorizedReceipt(store, parentRunId, request, options);
+      if (lockedReplay) return lockedReplay;
+
+      const intent = await readIntent(dataDir, request.requestId);
+      if (intent && intent.identity === requestIdentity(parentRunId, request) && intent.status === "started") {
+        throw new ContinueRoundError("continue request already started and cannot be executed again", 409);
       }
 
       const manifest = await readCommittedRoundManifest(dataDir, parent.id, request.engineRound, request.commitId);
@@ -514,17 +625,30 @@ export async function continueFromCommittedRound(
       }
 
       const executor = options.executor ?? new CountingRoundExecutor(dataDir);
+      await writeAtomic(intentPath(dataDir, request.requestId), {
+        format: CONTINUE_RECEIPT_FORMAT,
+        requestId: request.requestId,
+        identity: requestIdentity(parentRunId, request),
+        status: "started",
+      } satisfies ContinueIntent);
       const child = await store.createRun({
         goal: parent.goal,
         ...(parent.projectId ? { projectId: parent.projectId } : {}),
         resumedFromRunId: parent.id,
         sessionId: parent.sessionId,
       });
+      await writeAtomic(intentPath(dataDir, request.requestId), {
+        format: CONTINUE_RECEIPT_FORMAT,
+        requestId: request.requestId,
+        identity: requestIdentity(parentRunId, request),
+        status: "started",
+        childRunId: child.id,
+      } satisfies ContinueIntent);
 
       const produced = new Map<string, ResolvedRoundVersion>();
       const childItems: RoundManifestItem[] = [];
       const executionCounts: Record<string, number> = {};
-      for (const item of request.items) {
+      for (const item of dependencyOrder(request.items)) {
         const decision = plan.find((entry) => entry.itemId === item.itemId)!;
         if (decision.decision === "reuse") {
           executionCounts[item.itemId] = 0;
@@ -604,6 +728,13 @@ export async function continueFromCommittedRound(
         identity: requestIdentity(parentRunId, request),
         result,
       } satisfies ContinueReceipt);
+      await writeAtomic(intentPath(dataDir, request.requestId), {
+        format: CONTINUE_RECEIPT_FORMAT,
+        requestId: request.requestId,
+        identity: requestIdentity(parentRunId, request),
+        status: "done",
+        childRunId: finished.id,
+      } satisfies ContinueIntent);
       return result;
     });
   });
