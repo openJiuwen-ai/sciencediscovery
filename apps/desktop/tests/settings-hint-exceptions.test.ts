@@ -140,6 +140,11 @@ describe("the settings rows that keep their explanation painted", () => {
     assert.equal(byFile("SandboxDirectSettings.tsx").length, 5, "the sandbox block's visible rows changed");
     assert.equal(byFile("WebSearchSettings.tsx").length, 2, "the web-search block's visible rows changed");
     assert.equal(byFile("IdeaTreeOverrideDialog.tsx").length, 0, "the override dialog no longer uses <Row>");
+    // 运行配额 (#2690): all five quota rows deliberately paint their existing
+    // hint under the title instead of behind the "!" affordance. The source
+    // has two `<Row hint=... hintVisible>` tags: one direct subagents row and
+    // one mapped tag that renders the four byte-limit rows.
+    assert.equal(byFile("QuotaSettings.tsx").length, 2, "the quota page's visible hints changed");
     // 设置 › 关于 › 当前版本 is not on the list. It used to be, twice over: the
     // sentence for a browser with no shell, and the result of a check, were
     // both handed to the Row as a visible hint. Both now go on the row's own
@@ -151,8 +156,9 @@ describe("the settings rows that keep their explanation painted", () => {
     // mark to painted — the default policy row (`hint={extra.scope}`), the
     // bypass row (`hint={text.noProxyHint}`) and each module row (`hint={id}`).
     // The merge base's 7 always-visible rows become 10; no row was added or
-    // removed here.
-    assert.equal(visible.length, 10, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
+    // removed here. The quota page (#2690) adds two source Row tags (rendering
+    // five rows): 12 always-visible source tags in total.
+    assert.equal(visible.length, 12, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
   });
 
   it("leaves every other hinted row behind the mark", () => {
@@ -167,9 +173,10 @@ describe("the settings rows that keep their explanation painted", () => {
     // 7 always-visible above and 30 behind the "!" affordance.
     // The network-proxy page (#2425) paints three rows the merge base already
     // hinted and drops the proxy-server row's hint: 37 − 1 = 36 rows, and
-    // 30 − 3 painted − 1 dropped = 26 hidden.
+    // 30 − 3 painted − 1 dropped = 26 hidden. The quota page (#2690) paints
+    // two more source tags (five rows): 12 painted, 24 hidden, still 36 tags.
     assert.equal(rows.length, 36, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 26, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 24, "a hint escaped the mark without joining the allowance");
   });
 });

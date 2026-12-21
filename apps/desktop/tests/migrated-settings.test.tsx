@@ -239,6 +239,34 @@ test("quota failures keep the confirmed value and reject invalid concurrency", a
   } finally { await close(view); }
 });
 
+test("the quota page paints every explanation under its title and drops the exclamation marks", async () => {
+  const pairs = async () => {
+    const client = new Client(() => ({ ...quotas }));
+    const view = await mount(<QuotaSettings client={client} onSaved={() => {}} />);
+    try {
+      const marks = view.root.findAll((node) => typeof node.props?.className === "string"
+        && node.props.className.split(/\s+/u).includes("row-hint-affordance"));
+      assert.equal(marks.length, 0, "a quota hint is still hidden behind an exclamation mark");
+      const rows = view.root.findAll((node) => typeof node.props?.className === "string"
+        && node.props.className.split(/\s+/u).includes("row-title"));
+      assert.equal(rows.length, 5, "the quota page no longer renders five titled rows");
+      return rows.map((row) => [row.findByType("strong").children.join(""), row.findByType("small").children.join("")]);
+    } finally { await close(view); }
+  };
+  const expected = (text: typeof TEXT.settings.system.quotas) => [
+    [text.subagents, text.subagentsHint],
+    [text.workspace, text.workspaceHint],
+    [text.output, text.outputHint],
+    [text.uploadFile, text.uploadFileHint],
+    [text.uploadRequest, text.uploadRequestHint],
+  ];
+  assert.deepEqual(await pairs(), expected(TEXT.settings.system.quotas));
+  setLanguage("en");
+  try {
+    assert.deepEqual(await pairs(), expected(TEXT.settings.system.quotas));
+  } finally { setLanguage("zh-CN"); }
+});
+
 test("Swarm search hides native fields and patches only the selected engine", async () => {
   const settings = web();
   const client = new Client(call => { if (call.method === "PUT") return Object.assign(settings, call.body); return settings; });
