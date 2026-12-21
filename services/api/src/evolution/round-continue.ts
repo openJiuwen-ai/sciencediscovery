@@ -573,10 +573,22 @@ function requestIdentity(parentRunId: string, request: ContinueRoundRequest): st
   });
 }
 
+function isChildLinkRecord(value: unknown): value is ContinueChildLink {
+  if (!value || typeof value !== "object") return false;
+  const parsed = value as Partial<ContinueChildLink> & { result?: unknown };
+  return parsed.format === CONTINUE_RECEIPT_FORMAT
+    && typeof parsed.requestId === "string"
+    && typeof parsed.childRunId === "string"
+    && parsed.childRunId.length > 0
+    && parsed.result === undefined;
+}
+
 function parseReceipt(raw: string, requestId: string): ReceiptInspection {
   try {
-    const parsed = JSON.parse(raw) as ContinueReceipt & { status?: string };
+    const parsed = JSON.parse(raw) as ContinueReceipt & { status?: string; childRunId?: string };
     if (parsed.status === "started" || parsed.status === "done") return { status: "missing" };
+    // A leftover child-link file can occupy another request's legacy receipt path.
+    if (isChildLinkRecord(parsed)) return { status: "missing" };
     if (parsed.format !== CONTINUE_RECEIPT_FORMAT || parsed.requestId !== requestId || !parsed.result) {
       return { status: "corrupt" };
     }
@@ -635,10 +647,8 @@ async function readIntent(dataDir: string, requestId: string): Promise<ContinueI
 
 async function readChildLink(dataDir: string, requestId: string): Promise<string | undefined> {
   try {
-    const parsed = JSON.parse(await readFile(childLinkPath(dataDir, requestId), "utf8")) as ContinueChildLink;
-    if (parsed.format !== CONTINUE_RECEIPT_FORMAT || parsed.requestId !== requestId || !parsed.childRunId) {
-      return undefined;
-    }
+    const parsed = JSON.parse(await readFile(childLinkPath(dataDir, requestId), "utf8")) as unknown;
+    if (!isChildLinkRecord(parsed) || parsed.requestId !== requestId) return undefined;
     return parsed.childRunId;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -1026,32 +1036,24 @@ export async function continueFromCommittedRound(
       const executor = options.executor ?? new CountingRoundExecutor(isolated ? undefined : dataDir);
       const identity = requestIdentity(parentRunId, request);
       let child: EvolveRun | undefined;
+      let childRunId: string | undefined;
       try {
+        childRunId = randomUUID();
         await writeAtomic(intentPath(dataDir, request.requestId), {
           format: CONTINUE_RECEIPT_FORMAT,
           requestId: request.requestId,
           identity,
           status: "started",
+          childRunId,
         } satisfies ContinueIntent);
         child = await store.createRun({
+          id: childRunId,
           goal: parent.goal,
           ...(parent.projectId ? { projectId: parent.projectId } : {}),
           ...(versionScope ? { researchScopeId: versionScope } : {}),
           resumedFromRunId: parent.id,
           sessionId: parent.sessionId,
         });
-        await writeAtomic(childLinkPath(dataDir, request.requestId), {
-          format: CONTINUE_RECEIPT_FORMAT,
-          requestId: request.requestId,
-          childRunId: child.id,
-        } satisfies ContinueChildLink);
-        await writeAtomic(intentPath(dataDir, request.requestId), {
-          format: CONTINUE_RECEIPT_FORMAT,
-          requestId: request.requestId,
-          identity,
-          status: "started",
-          childRunId: child.id,
-        } satisfies ContinueIntent);
 
         const produced = new Map<string, ResolvedRoundVersion>();
         const childItems: RoundManifestItem[] = [];
@@ -1179,7 +1181,19 @@ export async function continueFromCommittedRound(
             }
           }
         } else {
-          await settleFailedContinue(store, request, identity, child?.id, reason);
+          const started = await readIntent(dataDir, request.requestId).catch(() => undefined);
+          const persistedChild = child ?? (childRunId ? await store.readRun(childRunId) : undefined);
+          // A failed first intent write never started the request. Retry may create
+          // the child later. Once the intent or child exists, settle instead of rerunning.
+          if (started || persistedChild) {
+            await settleFailedContinue(
+              store,
+              request,
+              identity,
+              persistedChild?.id ?? started?.childRunId ?? childRunId,
+              reason,
+            );
+          }
         }
         if (error instanceof ContinueRoundError) throw error;
         throw new ContinueRoundError(reason, 409);
