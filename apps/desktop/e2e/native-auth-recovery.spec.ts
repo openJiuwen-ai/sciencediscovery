@@ -74,13 +74,14 @@ test.describe("Windows Electron recovery with an actual local credential store",
     });
     await native.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.destroy());
     await expect.poll(() => native.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(0);
+    const reopenedPromise = native.app.waitForEvent("window");
     await native.app.evaluate(() => {
       const menu = (globalThis as { round2TrayMenu?: Electron.Menu }).round2TrayMenu;
       const command = menu?.items.find(item => item.label === "打开 ScienceDiscovery");
       if (!command) throw new Error("Missing production tray show command");
       command.click({}, undefined, undefined);
     });
-    const reopened = await native.app.firstWindow();
+    const reopened = await reopenedPromise;
     await expect(reopened.locator(".app-shell")).toBeVisible();
     const after = await native.app.evaluate(({ BrowserWindow }) => {
       return { pid: process.pid, count: BrowserWindow.getAllWindows().length, content: BrowserWindow.getAllWindows()[0]!.webContents.id };

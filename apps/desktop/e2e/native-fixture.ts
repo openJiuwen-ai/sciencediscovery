@@ -48,40 +48,63 @@ export const test = productTest.extend<{ native: Native; nativeEnvironment: Reco
         env: nativeEnv });
       launches.push(app); app.process().stderr?.on("data", data => messages.push(String(data).replaceAll(product.token, "[owned-token]")));
       app.process().stdout?.on("data", data => messages.push(String(data).replaceAll(product.token, "[owned-token]")));
-      await expect.poll(async () => app.evaluate(async ({ BrowserWindow }) => {
-        const window = BrowserWindow.getAllWindows()[0];
-        if (!window || window.webContents.isLoading()) return false;
-        return window.webContents.executeJavaScript('Boolean(document.querySelector(".app-shell, .wizard-page"))');
-      }), { timeout: 30_000 }).toBe(true);
+      // Every normal start passes through loading.html, whose root also carries
+      // .wizard-page, for a moment before the shell loads the UI. Returning in
+      // that gap hands the journey a page the shell is about to replace. The
+      // shell moves on once the health URL answers 200 and the UI origin answers
+      // at all, so until then the loading page does not count as ready.
+      const serves = async (url: string | undefined, healthyOnly: boolean) => {
+        if (!url) return false;
+        try { return (await fetch(url, { signal: AbortSignal.timeout(1_500) })).ok || !healthyOnly; } catch { return false; }
+      };
+      const isTransientContextError = (error: unknown) =>
+        /Execution context was destroyed|Cannot find context|Render frame was disposed|Object has been destroyed/i.test(error instanceof Error ? error.message : String(error));
+      await expect.poll(async () => {
+        let shown: string;
+        try {
+          shown = await app.evaluate(async ({ BrowserWindow }) => {
+            const window = BrowserWindow.getAllWindows()[0];
+            if (!window || window.isDestroyed() || window.webContents.isDestroyed() || window.webContents.isLoading()) return "";
+            return window.webContents.executeJavaScript('document.querySelector(".app-shell, .wizard-page") ? (location.pathname.endsWith("loading.html") ? "loading" : "page") : ""');
+          });
+        } catch (error) {
+          if (isTransientContextError(error)) return false;
+          throw error;
+        }
+        return shown === "page" || (shown === "loading" && !(await serves(nativeEnv.SD_SHELL_HEALTH_URL, true) && await serves(`${nativeEnv.SD_SHELL_UI_URL}/`, false)));
+      }, { timeout: 30_000 }).toBe(true);
       const renderer: Native["renderer"] = callback => app.evaluate(async ({ BrowserWindow }, source) => BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(`(${source})()`), callback.toString());
       return { app, renderer };
     };
-    let current = await launch();
-    const native: Native = { ...current, directory, userData, launchIndependent: async () => (await launch()).app, launchSecond: async () => {
-      const child = spawn(executablePath, [wrapper], { env: nativeEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-      let output = ""; for (const stream of [child.stdout, child.stderr]) stream?.on("data", data => { output += String(data); });
-      const code = await new Promise<number | null>((done, reject) => { const timer = setTimeout(() => { child.kill(); reject(new Error("Second native launch did not exit")); }, 15_000); child.once("exit", code => { clearTimeout(timer); done(code); }); });
-      return { code, output };
-    }, restartFromTray: async () => {
-      const electronPid = await current.app.evaluate(() => process.pid);
-      await current.app.evaluate(({ BrowserWindow }) => {
-        const tray = (globalThis as any).round2Tray, menu = (globalThis as any).round2TrayMenu;
-        if (!tray || tray.isDestroyed()) throw new Error("Actual production Tray is unavailable");
-        const quit = menu.items.find((item: any) => item.label === "退出（并停止后端）");
-        if (!quit) throw new Error("Actual production Tray quit action is unavailable");
-        setImmediate(() => quit.click(quit, BrowserWindow.getAllWindows()[0]));
-      });
-      await expect.poll(() => { try { process.kill(electronPid, 0); return true; } catch { return false; } }, { timeout: 15_000 }).toBe(false);
-      current = await launch(); native.app = current.app; native.renderer = current.renderer;
-    }, restart: async () => {
-      await stop(current.app); current = await launch(); native.app = current.app; native.renderer = current.renderer;
-    } };
-    try { await use(native); } finally {
+    try {
+      let current = await launch();
+      const native: Native = { ...current, directory, userData, launchIndependent: async () => (await launch()).app, launchSecond: async () => {
+        const child = spawn(executablePath, [wrapper], { env: nativeEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+        let output = ""; for (const stream of [child.stdout, child.stderr]) stream?.on("data", data => { output += String(data); });
+        const code = await new Promise<number | null>((done, reject) => { const timer = setTimeout(() => { child.kill(); reject(new Error("Second native launch did not exit")); }, 15_000); child.once("exit", code => { clearTimeout(timer); done(code); }); });
+        return { code, output };
+      }, restartFromTray: async () => {
+        const electronPid = await current.app.evaluate(() => process.pid);
+        await current.app.evaluate(({ BrowserWindow }) => {
+          const tray = (globalThis as any).round2Tray, menu = (globalThis as any).round2TrayMenu;
+          if (!tray || tray.isDestroyed()) throw new Error("Actual production Tray is unavailable");
+          const quit = menu.items.find((item: any) => item.label === "退出（并停止后端）");
+          if (!quit) throw new Error("Actual production Tray quit action is unavailable");
+          setImmediate(() => quit.click(quit, BrowserWindow.getAllWindows()[0]));
+        });
+        await expect.poll(() => { try { process.kill(electronPid, 0); return true; } catch { return false; } }, { timeout: 15_000 }).toBe(false);
+        current = await launch(); native.app = current.app; native.renderer = current.renderer;
+      }, restart: async () => {
+        await stop(current.app); current = await launch(); native.app = current.app; native.renderer = current.renderer;
+      } };
+      await use(native);
+    } finally {
       await mkdir(evidenceDir, { recursive: true });
-      const screenshot = await launches.at(-1)!.evaluate(async ({ BrowserWindow }) => {
+      const last = launches.at(-1);
+      const screenshot = last ? await last.evaluate(async ({ BrowserWindow }) => {
         const window = BrowserWindow.getAllWindows()[0];
         return window ? (await window.webContents.capturePage()).toPNG().toString("base64") : null;
-      }).catch(() => null);
+      }).catch(() => null) : null;
       if (screenshot) await writeFile(resolve(evidenceDir, `${info.title.match(/^R2-[A-Z]+-\d+/)?.[0] ?? "native"}.png`), Buffer.from(screenshot, "base64"));
       const log = await readFile(process.platform === "darwin" ? resolve(directory, "shell-logs", "shell.log") : resolve(userData, "logs", "shell.log"), "utf8").catch(() => null);
       if (log) await writeFile(resolve(evidenceDir, `${info.title.match(/^R2-[A-Z]+-\d+/)?.[0] ?? "native"}.shell.log`), log.replaceAll(product.token, "[owned-token]"));
