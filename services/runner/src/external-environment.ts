@@ -266,16 +266,32 @@ async function isStandalonePythonInstall(
     return entries.some((entry) => /^python\d+\.zip$/iu.test(entry));
   }
   const normalized = paths.resolve(prefixPath);
-  if (SYSTEM_PYTHON_PREFIXES.has(normalized)) return false;
+  // Canonicalize before comparing against the blocked roots so a symlink
+  // such as /opt/python -> /usr cannot smuggle the system Python in.
+  const real = await realpath(normalized).catch(() => normalized);
+  if (SYSTEM_PYTHON_PREFIXES.has(normalized) || SYSTEM_PYTHON_PREFIXES.has(real)) return false;
   for (const libdir of ["lib", "lib64"]) {
-    const base = paths.resolve(normalized, libdir);
+    const base = paths.resolve(real, libdir);
     const entries = await readdir(base).catch(() => []);
     for (const entry of entries) {
-      if (!/^python\d+\.\d+$/u.test(entry)) continue;
+      // Free-threaded and debug builds carry an ABI suffix (python3.13t).
+      if (!/^python\d+\.\d+[a-z]*$/u.test(entry)) continue;
       if (await pathExists(paths.resolve(base, entry, "os.py"))) return true;
     }
   }
   return false;
+}
+
+/** A POSIX prefix may ship `bin/python3.12` without a `bin/python` alias. */
+async function posixVersionedInterpreter(environmentRoot: string): Promise<string | undefined> {
+  const bin = resolve(environmentRoot, "bin");
+  const entries = await readdir(bin).catch(() => []);
+  for (const entry of entries.filter((name) => /^python\d+(?:\.\d+)?[a-z]*$/u.test(name)).sort()) {
+    const candidate = resolve(bin, entry);
+    const stats = await stat(candidate).catch(() => undefined);
+    if (stats?.isFile()) return candidate;
+  }
+  return undefined;
 }
 
 interface HostProbeOutput {
@@ -351,11 +367,12 @@ export async function resolveExternalInterpreter(
       const candidateStats = await stat(candidate).catch(() => undefined);
       if (candidateStats?.isFile()) { found = candidate; break; }
     }
+    if (!found && platformName !== "windows") found = await posixVersionedInterpreter(interpreterPath);
     if (!found) {
       throw new Error(
         platformName === "windows"
           ? `This directory has no python.exe; choose the environment root or its python.exe: ${interpreterPath}`
-          : `This directory has no bin/python; choose the environment root or its bin/python: ${interpreterPath}`,
+          : `This directory has no bin/python or bin/python3.x; choose the environment root or its interpreter: ${interpreterPath}`,
       );
     }
     interpreterPath = found;
