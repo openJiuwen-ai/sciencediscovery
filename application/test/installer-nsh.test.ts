@@ -477,41 +477,38 @@ test("W35 api-file warmup PS1 is staged and launched detached with a done-marker
   assert.ok(m, "customInstall macro not found");
   const body = m![1];
   const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
-  // Stage the PS1 from build resources (same $PLUGINSDIR pattern as the
-  // sentinel - the file is a build input, not an extraction product).
-  const stageIdx = codeOnly.indexOf('File "${BUILD_RESOURCES_DIR}\\extra\\install_file_warmup.ps1"');
-  const launchIdx = codeOnly.indexOf("install_file_warmup.ps1");
-  assert.ok(stageIdx >= 0,
-    "customInstall must stage install_file_warmup.ps1 via File from ${BUILD_RESOURCES_DIR}");
-  // The launch must come after the staging.
-  assert.ok(launchIdx > stageIdx,
-    "the file-warmup launch must come after its File staging");
-  // [W35R1] The staging MUST land in $PLUGINSDIR: File copies to the CURRENT
-  // OutPath, so the File instruction needs the full three-line dance
-  // (SetOutPath "$PLUGINSDIR" → File → SetOutPath "$INSTDIR") or the PS1
-  // lands in the install dir mid-extraction while the launch line still
-  // points at $PLUGINSDIR — powershell -File then fails silently and the
-  // warmup never runs (17th-package field evidence: no warmup-done.txt,
-  // HEALTH-200 27.9s). Assert the dance AROUND the File instruction.
-  const setOutIdx = codeOnly.lastIndexOf('SetOutPath "$PLUGINSDIR"', stageIdx);
-  assert.ok(setOutIdx >= 0,
-    "the warmup File staging must be preceded by SetOutPath \"$PLUGINSDIR\" "
-    + "(the File instruction copies to the CURRENT OutPath — without the "
-    + "preamble the PS1 lands in the install dir and the launch from "
-    + "$PLUGINSDIR fails silently)");
-  const between = codeOnly.slice(setOutIdx + 'SetOutPath "$PLUGINSDIR"'.length, stageIdx);
-  assert.ok(!/SetOutPath\s+"\$[A-Z]/.test(between),
-    "nothing may change the OutPath between the SetOutPath \"$PLUGINSDIR\" "
-    + "and the warmup File instruction");
-  const after = codeOnly.slice(stageIdx);
-  const restoreIdx = after.indexOf('SetOutPath "$INSTDIR"');
-  assert.ok(restoreIdx >= 0 && restoreIdx < after.indexOf("nsExec::ExecToLog"),
-    "the OutPath must be restored to $INSTDIR after the warmup File staging "
-    + "and before the launch (keep the .nsi's later File instructions in the "
-    + "install dir as extraction expects)");
+  // [2026-12-21b] The PS1 is NOT staged to $PLUGINSDIR anymore — it runs
+  // from the INSTALLED tree. extraResources ships build/extra →
+  // $INSTDIR\resources\, so install_file_warmup.ps1 is a payload file that
+  // outlives the installer process. The old $PLUGINSDIR staging was fatal:
+  // NSIS deletes $PLUGINSDIR at installer exit, a /S silent install exits
+  // 1-2s after the bg-start line, and powershell's ~2s cold start meant the
+  // PS1 vanished before -File could open it (E1/E3 field measurements
+  // 2026-12-21: warmup never alive in 3s polls, no warmup-done.txt, first
+  // launch paid the full 75s hyperbot dark segment). Contract: the launch
+  // line points at $INSTDIR\resources\install_file_warmup.ps1 and NO File
+  // staging for this PS1 exists in customInstall.
+  assert.ok(codeOnly.includes('"$INSTDIR\\resources\\install_file_warmup.ps1"'),
+    "the file-warmup launch must point at the INSTALLED ps1 "
+    + "($INSTDIR\\resources\\install_file_warmup.ps1 — extraResources payload) "
+    + "so the probe outlives the installer; a $PLUGINSDIR copy is deleted at "
+    + "installer exit and kills the warmup at spawn on /S installs");
+  assert.ok(!codeOnly.includes('File "${BUILD_RESOURCES_DIR}\\extra\\install_file_warmup.ps1"'),
+    "no $PLUGINSDIR staging dance for install_file_warmup.ps1 — the ps1 is "
+    + "already a payload file; staging a second copy only creates the "
+    + "die-at-installer-exit failure the [2026-12-21b] fix removes");
   // The target dir argument is the payload's backend root.
   assert.ok(codeOnly.includes('"$INSTDIR\\resources\\backend"'),
     "the file-warmup probe must receive the payload backend root ($INSTDIR\\resources\\backend)");
+  // [2026-12-21] The launch gate must fire for the Hyperbot payload too,
+  // not only the JiuwenSwarm one: the 0.4.3 field box paid 75s of first
+  // launch waiting on the 770MB hyperbot tree that no probe touched. The
+  // gate is OR — either rail's marker file arms the warmup.
+  assert.match(codeOnly,
+    /\$\{If\} \$\{FileExists\} "[^"\n]+sd-jw\.exe"\s*\$\{OrIf\} \$\{FileExists\} "\$INSTDIR\\resources\\backend\\hyperbot\\bin\\node\.exe"/,
+    "the file-warmup launch gate must include the Hyperbot install "
+    + "(${OrIf} backend\\hyperbot\\bin\\node.exe), or a services-only "
+    + "payload skips the warmup and first launch pays the Defender scan");
   // Detached: innermost-cmd double form (W34R discipline — a bare
   // powershell layer would hold the nsExec pipe's write handle for the
   // whole 48s+ warmup in interactive mode).
@@ -530,6 +527,37 @@ test("W35 api-file warmup PS1 shape: whole-tree sequential read, fail-open, done
     "the warmup must cover services\\api\\dist (the api module graph)");
   assert.ok(ps1.includes('"node_modules"'),
     "the warmup must cover the backend node_modules tree (the import graph's dependency half)");
+  assert.ok(ps1.includes('"hyperbot"'),
+    "the warmup must cover the backend hyperbot tree (the bundled service's "
+    + "worker\\lib python runtime + bin\\node.exe + server — the 0.4.3 field "
+    + "box paid 75s of first launch Defender scanning on exactly this rail)");
+  // [2026-12-21] Order contract: hyperbot must be the FIRST walked tree.
+  // It is the launch-critical rail (the 75s dark segment) and the largest
+  // (770MB vs ~280MB); walked last, a user who launches right after the
+  // installer completes catches the warmup still on the cheaper trees and
+  // pays the hyperbot scan inside the launch anyway.
+  // [2026-12-21 F2] Parse the $dirs = @(...) block itself and assert the
+  // entry order inside it: whole-file indexOf can match a quoted name in a
+  // comment or unrelated string, and it never sees node_modules — a future
+  // reorder to (node_modules, hyperbot, services\api\dist) would pass the
+  // old two-index check while breaking the contract it claims to lock.
+  const dirsBlock = /\$dirs = @\(([\s\S]*?)\)\s*\r?\n/.exec(ps1);
+  assert.ok(dirsBlock, "the warmup PS1 must declare its walk list as a $dirs = @(...) array");
+  const walkOrder: string[] = [];
+  const entryRe = /Join-Path \$targetDir "([^"]+)"/g;
+  let em: RegExpExecArray | null;
+  while ((em = entryRe.exec(dirsBlock![1])) !== null) walkOrder.push(em[1]);
+  // The parse must find all three entries — a silent partial parse (e.g.
+  // the block regex stopping at the first inner ")" of a Join-Path line)
+  // would deepStrictEqual a truncated list and fail loudly here instead.
+  assert.ok(walkOrder.length === 3,
+    "the $dirs block parse must yield exactly 3 walk entries; found "
+    + walkOrder.length + " [" + walkOrder.join(", ") + "] — the block regex "
+    + "is broken, not the walk order");
+  assert.deepStrictEqual(walkOrder, ["hyperbot", "services\\api\\dist", "node_modules"],
+    "the $dirs walk order must be exactly (hyperbot, services\\api\\dist, "
+    + "node_modules) — hyperbot FIRST (launch-critical, largest rail); "
+    + "found: [" + walkOrder.join(", ") + "]");
   assert.ok(ps1.includes("[IO.File]::Open("),
     "the warmup must actually READ file contents (open+read to the end) - "
     + "enumerating alone does not populate the OS file cache or trigger the "
