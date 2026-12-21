@@ -1085,14 +1085,38 @@ FunctionEnd
       ; KEPT anyway: harmless (1.8s background, fail-open, never touches the
       ; pipe), shape-locked by contract tests; remove in a cleanup pass if
       ; desired — see design/W35 §八 for the full record.
-      ; Keep this existing cache probe on JiuwenSwarm only.
+      ; [2026-12-21] The api-tree half of that thesis holds (the cache is
+      ; write-through warm), but the DEFENDER half does not: scanning is
+      ; per-file on first EXECUTE/read-by-a-process, and a write-through
+      ; cache hit does not mark a file scanned. The 0.4.3 field box shows
+      ; the gap: every probe fired, yet the first launch waited 75s for the
+      ; bundled Hyperbot (770MB tree: worker\lib 636MB + bin\node.exe 94MB
+      ; + server 44MB) whose files no probe had ever touched; the second
+      ; launch took 21.7s. The PS1 now walks backend\hyperbot too, and the
+      ; launch gate runs when EITHER rail ships: the JiuwenSwarm install
+      ; (sd-jw.exe present) or the Hyperbot install (backend\hyperbot\bin
+      ; present). The read pass pays Defender's per-file scan during the
+      ; install window instead of inside the first launch's 75s dark segment.
       ${If} ${FileExists} "$INSTDIR\resources\backend\jw\frozen\sd-jw\sd-jw\sd-jw.exe"
-        SetOutPath "$PLUGINSDIR"
-        File "${BUILD_RESOURCES_DIR}\extra\install_file_warmup.ps1"
-        SetOutPath "$INSTDIR"
+      ${OrIf} ${FileExists} "$INSTDIR\resources\backend\hyperbot\bin\node.exe"
+        ; [2026-12-21b] PS1 source = the INSTALLED tree, not $PLUGINSDIR.
+        ; extraResources ships build/extra → $INSTDIR\resources\, so the PS1
+        ; is a payload file that outlives the installer process. The old
+        ; $PLUGINSDIR staging dance (SetOutPath → File → restore) was fatal
+        ; for this probe: NSIS deletes $PLUGINSDIR when the installer exits,
+        ; and the warmup's powershell cold-starts for ~2s after section end —
+        ; on a /S silent install the installer exits 1-2s after the bg-start
+        ; line, the PS1 vanished before -File could open it, and the warmup
+        ; died at spawn (measured 2026-12-21: E1/E3 polls never saw a live
+        ; process; no warmup-done.txt; A-side field box paid the full 75s
+        ; hyperbot dark segment). Running from $INSTDIR\resources keeps the
+        ; fail-open shape (a missing PS1 exits quietly) and drops the staging
+        ; three-line dance entirely — the W35R1 lesson pointed the launch
+        ; path and the staged file at each other; here they are the SAME
+        ; file the payload already placed.
         ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
         FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup api-files: bg-start$\r$\n"
-        nsExec::ExecToLog 'cmd /c start /b "" cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\install_file_warmup.ps1" "$INSTDIR\resources\backend" < nul > nul 2>&1"'
+        nsExec::ExecToLog 'cmd /c start /b "" cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\resources\install_file_warmup.ps1" "$INSTDIR\resources\backend" < nul > nul 2>&1"'
         Pop $R0
       ${EndIf}
 

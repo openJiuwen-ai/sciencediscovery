@@ -8,6 +8,17 @@
 # cold graph load pays 24-27s of file IO + Defender scanning, collapsing to
 # ~0.85s after one full read pass (29x).
 #
+# [2026-12-21] hyperbot added. The 0.4.3 install-time probes all fired
+# (sentinel, sd-services, api-files, frozen-verify) yet the FIRST launch
+# still paid 75s before "Hyperbot API listening" (103s to UI-ready; second
+# launch 21.7s): the 770MB hyperbot tree (worker\lib python 636MB, node.exe
+# 94MB, server 44MB) is the one payload rail no probe touched, so its
+# Defender per-file scan and cold read landed on first launch. The same
+# read pass that collapsed the api tree applies to it; hyperbot\bin is the
+# node.exe the bundled service spawns and worker\lib is its PYTHONPATH, so
+# both are the launch-critical half (server\dist + server\node_modules
+# follow cheaply in the same walk).
+#
 # Fail-open discipline (same as the prewarm sentinel): any failure just
 # exits quietly - worst case the first launch pays exactly what a pre-W35
 # install paid. Never blocks the installer: cmd `start /b` + innermost
@@ -25,7 +36,13 @@ if (-not (Test-Path -LiteralPath $targetDir)) { exit 0 }
 
 $marker = Join-Path $env:TEMP "sd-sentinel\warmup-done.txt"
 
+# hyperbot is FIRST: it is the launch-critical rail (the 0.4.3 field box's
+# 75s dark segment) and by far the largest tree (770MB vs ~280MB api); a
+# user who launches right after the installer completes must find it
+# already read and scanned, which only a first position guarantees — the
+# cheaper trees can finish behind a launch without paying that cost back.
 $dirs = @(
+  (Join-Path $targetDir "hyperbot"),
   (Join-Path $targetDir "services\api\dist"),
   (Join-Path $targetDir "node_modules")
 )
