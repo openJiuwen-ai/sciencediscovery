@@ -214,6 +214,7 @@ def bridge_caller(
     bridge: Bridge, client: httpx.AsyncClient, skill_directories: dict[str, str] | None = None,
     *, timeout_s: float | None = None, configuration_wait_timeout_s: float | None = None,
     trace_context: dict[str, Any] | None = None,
+    on_transport_error: Callable[[Exception], None] | None = None,
 ):
     """Bind domain deadlines to this run's HTTP bridge, not the generic MCP protocol."""
     async def call(name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
@@ -242,6 +243,8 @@ def bridge_caller(
                             trace_boundary("tool.bridge.error", **(trace_context or {}), tool=name,
                                            attempt=attempt + 1, http_status=status,
                                            error_type=type(error).__name__)
+                            if isinstance(error, httpx.TransportError) and on_transport_error is not None:
+                                on_transport_error(error)
                             raise
                         trace_boundary("tool.bridge.retry", **(trace_context or {}), tool=name,
                                        attempt=attempt + 1, http_status=status,
@@ -352,6 +355,8 @@ class _LiveRun:
         try:
             if self.run is not None and not self.mapper.finished:
                 self.mapper.request_cancel()
+                if self.server_held:
+                    self.runner.taint_shared_tools(self.server, "run cancelled")
                 reason = await self._interrupt_and_drain()
         except BaseException:
             # A teardown never loses the cleanup below, but must never wedge the session either.
@@ -497,6 +502,7 @@ class AgentRunner:
         self._permissions_on = False
         self._tool_approvals: dict[tuple[str, str], str] = {}
         self._pending_permission_deletes: set[str] = set()
+        self._tainted_servers: set[str] = set()
         # Gateway question ids are model tool-call ids and can repeat across runs.
         # Expose a fresh adapter id to callers and retain the gateway id for the answer.
         self.pending_approvals: dict[str, tuple[Any, RunEventMapper, str]] = {}
@@ -586,6 +592,21 @@ class AgentRunner:
         await self.models.ensure_default(ModelProfile(
             DEFAULT_ALIAS, f"{self.settings.public_url}/llm/default/v1", self.routes.default_key, "OpenAI"))
 
+    def taint_shared_tools(self, server: str, reason: str) -> None:
+        """Mark a shared MCP server generation as tainted so new runs rotate to a fresh one.
+
+        A run cancellation or bridge disconnect can leave JiuwenSwarm's MCP client for that
+        server in an unrecoverable state where subsequent calls fail immediately with
+        `[182301] execute invoke failed, error=''`. Rotating only for future runs avoids
+        interrupting sibling runs still using the generation, and `release_shared_tools`
+        retires the tainted generation once the last run holding it finishes.
+        """
+        if not server or server in self._tainted_servers:
+            return
+        self._tainted_servers.add(server)
+        trace_boundary("mcp.server.tainted", server=server, reason=reason)
+        logger.warning("Marking shared MCP server %s for rotation (%s)", server, reason)
+
     async def ensure_shared_tools(self, tools: list[dict[str, Any]], timeout_s: int) -> str:
         """Give JiuwenSwarm the one MCP server for every run's tools (see mcp_server), and its list again when a run
         brought a tool (or an argument) it did not have. Returns the server's name for this run, which holds it until
@@ -622,7 +643,8 @@ class AgentRunner:
             preview = ToolsetRegistry()
             preview.shared = {name: tool for name, tool in old_shared.items() if name in retained}
             changed = preview.merge(tools) or set(old_shared) != set(preview.shared)
-            if self._shared_registered and not changed:
+            tainted = self._server in self._tainted_servers
+            if self._shared_registered and not changed and not tainted:
                 await self._apply_approvals([{"name": name, "approval": level} for name, level in policies.items()], self._server)
                 self._approval_levels = policies
                 self.registry.shared = preview.shared
@@ -683,6 +705,7 @@ class AgentRunner:
 
     async def _retire(self, server: str) -> None:
         self._server_runs.pop(server, None)
+        self._tainted_servers.discard(server)
         retired_approvals = [key for key in self._tool_approvals if key[0] == server]
         self._server_tools.pop(server, None)
         for method in ("mcp.disconnect", "mcp.delete_custom"):
@@ -808,6 +831,8 @@ class AgentRunner:
                         timeout_s=request.toolTimeoutSeconds or self.settings.tool_timeout_s,
                         configuration_wait_timeout_s=request.configurationWaitTimeoutSeconds,
                         trace_context=trace_context,
+                        on_transport_error=lambda error: self.taint_shared_tools(
+                            live.server, f"bridge {type(error).__name__}") if live.server_held else None,
                     ),
                     # Generic transport ceiling; the bridge enforces each domain deadline.
                     timeout_s=max(request.toolTimeoutSeconds or self.settings.tool_timeout_s,
@@ -856,6 +881,8 @@ class AgentRunner:
                         trace = event.get("trace") or {}
                         trace_boundary("swarm.event", **trace_context, event_type=event["type"],
                                        tool=trace.get("name"), tool_call_id=trace.get("id"), status=trace.get("status"))
+                    if event["type"] == "tool.output" and live.server_held and "[182301]" in str(event.get("chunk", "")):
+                        self.taint_shared_tools(live.server, "mcp invoke error 182301")
                     if event["type"] == "run.failed":
                         live.terminal_status = "failed"
                     elif event["type"] == "run.cancelled":
