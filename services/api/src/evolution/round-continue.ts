@@ -132,6 +132,14 @@ type ContinueIntent = {
   status: "started" | "done" | "failed";
   childRunId?: string;
   reason?: string;
+  /** Recoverable success payload. Kept off the receipt `result` field until commit finishes. */
+  commit?: ContinueRoundResult;
+};
+
+type ContinueChildLink = {
+  format: typeof CONTINUE_RECEIPT_FORMAT;
+  requestId: string;
+  childRunId: string;
 };
 
 type ReceiptInspection =
@@ -195,6 +203,10 @@ function legacyReceiptPath(dataDir: string, requestId: string): string {
 
 function intentPath(dataDir: string, requestId: string): string {
   return resolve(dataDir, "evolution", "continue-requests", `${requestId}.intent.json`);
+}
+
+function childLinkPath(dataDir: string, requestId: string): string {
+  return resolve(dataDir, "evolution", "continue-requests", `${requestId}.child.json`);
 }
 
 function catalogPath(dataDir: string): string {
@@ -621,6 +633,77 @@ async function readIntent(dataDir: string, requestId: string): Promise<ContinueI
   }
 }
 
+async function readChildLink(dataDir: string, requestId: string): Promise<string | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(childLinkPath(dataDir, requestId), "utf8")) as ContinueChildLink;
+    if (parsed.format !== CONTINUE_RECEIPT_FORMAT || parsed.requestId !== requestId || !parsed.childRunId) {
+      return undefined;
+    }
+    return parsed.childRunId;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new ContinueRoundError("continue child link is damaged", 409);
+  }
+}
+
+function childBelongsToContinue(
+  child: EvolveRun,
+  parent: EvolveRun,
+  request: ContinueRoundRequest,
+  parentRunId: string,
+  result?: ContinueRoundResult,
+): boolean {
+  return child.sessionId === request.sessionId
+    && child.sessionId === parent.sessionId
+    && child.resumedFromRunId === parent.id
+    && (!parent.projectId || !child.projectId || child.projectId === parent.projectId)
+    && (!result || (
+      result.parentRunId === parentRunId
+      && result.requestId === request.requestId
+      && result.parentCommitId === request.commitId
+      && result.parentEngineRound === request.engineRound
+      && result.childRun.id === child.id
+    ));
+}
+
+async function markContinueDone(
+  dataDir: string,
+  request: ContinueRoundRequest,
+  identity: string,
+  childRunId: string,
+): Promise<void> {
+  await writeAtomic(intentPath(dataDir, request.requestId), {
+    format: CONTINUE_RECEIPT_FORMAT,
+    requestId: request.requestId,
+    identity,
+    status: "done",
+    childRunId,
+  } satisfies ContinueIntent);
+}
+
+async function settleFailedContinue(
+  store: EvolutionStore,
+  request: ContinueRoundRequest,
+  identity: string,
+  childRunId: string | undefined,
+  reason: string,
+): Promise<void> {
+  if (childRunId) {
+    const current = await store.readRun(childRunId);
+    if (current && (current.status === "pending" || current.status === "running")) {
+      await store.finishRun(childRunId, "failed", reason).catch(() => undefined);
+    }
+  }
+  await writeAtomic(intentPath(store.dataDir, request.requestId), {
+    format: CONTINUE_RECEIPT_FORMAT,
+    requestId: request.requestId,
+    identity,
+    status: "failed",
+    ...(childRunId ? { childRunId } : {}),
+    reason,
+  } satisfies ContinueIntent).catch(() => undefined);
+}
+
 async function replayAuthorizedReceipt(
   store: EvolutionStore,
   parentRunId: string,
@@ -662,7 +745,58 @@ async function replayAuthorizedReceipt(
   }
   // Authorization may wait. Recheck the live session before returning a receipt.
   await assertContinueAccess(store, parentRunId, request, options.sessions);
+  if (intent?.status !== "done") {
+    await markContinueDone(store.dataDir, request, inspected.receipt.identity, child.id).catch(() => undefined);
+  }
   return { ...inspected.receipt.result, childRun: child };
+}
+
+async function recoverStartedContinue(
+  store: EvolutionStore,
+  parentRunId: string,
+  request: ContinueRoundRequest,
+  intent: ContinueIntent,
+  options: {
+    sessions?: ContinueSessionGuard;
+    authorizeItem?: ContinueAuthorizeItem;
+  },
+): Promise<ContinueRoundResult> {
+  const parent = await assertContinueAccess(store, parentRunId, request, options.sessions);
+  if (options.authorizeItem) {
+    for (const item of request.items) {
+      if (!(await options.authorizeItem(item, parent))) {
+        throw new ContinueRoundError(`continue item ${item.itemId} is not authorized`, 403);
+      }
+    }
+  }
+  const childRunId = intent.childRunId ?? await readChildLink(store.dataDir, request.requestId);
+  const child = childRunId ? await store.readRun(childRunId) : undefined;
+  if (child && !childBelongsToContinue(child, parent, request, parentRunId, intent.commit)) {
+    throw new ContinueRoundError("continue receipt does not match the child run", 409);
+  }
+  if (child?.status === "succeeded") {
+    if (!intent.commit) {
+      throw new ContinueRoundError("continue request already started and cannot be executed again", 409);
+    }
+    const inspected = await inspectReceipt(store.dataDir, request.requestId);
+    if (inspected.status === "corrupt") {
+      throw new ContinueRoundError("continue receipt is damaged", 409);
+    }
+    if (inspected.status === "missing") {
+      await writeReceipt(store.dataDir, request.requestId, {
+        format: CONTINUE_RECEIPT_FORMAT,
+        requestId: request.requestId,
+        identity: intent.identity,
+        result: { ...intent.commit, childRun: child },
+      });
+    }
+    await markContinueDone(store.dataDir, request, intent.identity, child.id);
+    await assertContinueAccess(store, parentRunId, request, options.sessions);
+    return { ...intent.commit, childRun: child };
+  }
+  const reason = intent.reason ?? "continue request failed";
+  await settleFailedContinue(store, request, intent.identity, child?.id ?? childRunId, reason);
+  throw new ContinueRoundError(reason, 409);
 }
 
 async function assertContinueAccess(
@@ -860,6 +994,9 @@ export async function continueFromCommittedRound(
         if (intent.status === "failed") {
           throw new ContinueRoundError(intent.reason ?? "continue request failed", 409);
         }
+        if (intent.status === "started") {
+          return await recoverStartedContinue(store, parentRunId, request, intent, options);
+        }
         throw new ContinueRoundError("continue request already started and cannot be executed again", 409);
       }
 
@@ -887,28 +1024,35 @@ export async function continueFromCommittedRound(
 
       const isolated = Boolean(versionScope && await scopeCatalogIsolated(dataDir, versionScope));
       const executor = options.executor ?? new CountingRoundExecutor(isolated ? undefined : dataDir);
-      await writeAtomic(intentPath(dataDir, request.requestId), {
-        format: CONTINUE_RECEIPT_FORMAT,
-        requestId: request.requestId,
-        identity: requestIdentity(parentRunId, request),
-        status: "started",
-      } satisfies ContinueIntent);
-      const child = await store.createRun({
-        goal: parent.goal,
-        ...(parent.projectId ? { projectId: parent.projectId } : {}),
-        ...(versionScope ? { researchScopeId: versionScope } : {}),
-        resumedFromRunId: parent.id,
-        sessionId: parent.sessionId,
-      });
-      await writeAtomic(intentPath(dataDir, request.requestId), {
-        format: CONTINUE_RECEIPT_FORMAT,
-        requestId: request.requestId,
-        identity: requestIdentity(parentRunId, request),
-        status: "started",
-        childRunId: child.id,
-      } satisfies ContinueIntent);
-
+      const identity = requestIdentity(parentRunId, request);
+      let child: EvolveRun | undefined;
       try {
+        await writeAtomic(intentPath(dataDir, request.requestId), {
+          format: CONTINUE_RECEIPT_FORMAT,
+          requestId: request.requestId,
+          identity,
+          status: "started",
+        } satisfies ContinueIntent);
+        child = await store.createRun({
+          goal: parent.goal,
+          ...(parent.projectId ? { projectId: parent.projectId } : {}),
+          ...(versionScope ? { researchScopeId: versionScope } : {}),
+          resumedFromRunId: parent.id,
+          sessionId: parent.sessionId,
+        });
+        await writeAtomic(childLinkPath(dataDir, request.requestId), {
+          format: CONTINUE_RECEIPT_FORMAT,
+          requestId: request.requestId,
+          childRunId: child.id,
+        } satisfies ContinueChildLink);
+        await writeAtomic(intentPath(dataDir, request.requestId), {
+          format: CONTINUE_RECEIPT_FORMAT,
+          requestId: request.requestId,
+          identity,
+          status: "started",
+          childRunId: child.id,
+        } satisfies ContinueIntent);
+
         const produced = new Map<string, ResolvedRoundVersion>();
         const childItems: RoundManifestItem[] = [];
         const executionCounts: Record<string, number> = {};
@@ -989,12 +1133,11 @@ export async function continueFromCommittedRound(
           throw new ContinueRoundError(published.reason ?? "child round manifest was not published", 409);
         }
 
-        const finished = await store.finishRun(child.id, "succeeded");
-        const result: ContinueRoundResult = {
+        const provisional: ContinueRoundResult = {
           parentRunId: parent.id,
           parentEngineRound: request.engineRound,
           parentCommitId: request.commitId,
-          childRun: finished,
+          childRun: child,
           plan,
           executionCounts,
           reused: plan.filter((item) => item.decision === "reuse").map((item) => item.itemId),
@@ -1002,39 +1145,44 @@ export async function continueFromCommittedRound(
           retrievalEnabled: request.retrievalEnabled !== false,
           requestId: request.requestId,
         };
-        await writeReceipt(dataDir, request.requestId, {
-          format: CONTINUE_RECEIPT_FORMAT,
-          requestId: request.requestId,
-          identity: requestIdentity(parentRunId, request),
-          result,
-        });
         await writeAtomic(intentPath(dataDir, request.requestId), {
           format: CONTINUE_RECEIPT_FORMAT,
           requestId: request.requestId,
-          identity: requestIdentity(parentRunId, request),
-          status: "done",
-          childRunId: finished.id,
+          identity,
+          status: "started",
+          childRunId: child.id,
+          commit: provisional,
         } satisfies ContinueIntent);
+        const finished = await store.finishRun(child.id, "succeeded");
+        const result: ContinueRoundResult = { ...provisional, childRun: finished };
+        await writeReceipt(dataDir, request.requestId, {
+          format: CONTINUE_RECEIPT_FORMAT,
+          requestId: request.requestId,
+          identity,
+          result,
+        });
+        await markContinueDone(dataDir, request, identity, finished.id);
         // A finished child stays recorded. If the session lost write permission
         // while the round ran, do not return that result and do not rerun.
         await assertContinueAccess(store, parentRunId, request, options.sessions);
         return result;
       } catch (error) {
-        const current = await store.readRun(child.id);
-        if (current && (current.status === "pending" || current.status === "running")) {
-          const reason = error instanceof Error ? error.message : "continue request failed";
-          await store.finishRun(child.id, "failed", reason).catch(() => undefined);
-          await writeAtomic(intentPath(dataDir, request.requestId), {
-            format: CONTINUE_RECEIPT_FORMAT,
-            requestId: request.requestId,
-            identity: requestIdentity(parentRunId, request),
-            status: "failed",
-            childRunId: child.id,
-            reason,
-          } satisfies ContinueIntent).catch(() => undefined);
+        const reason = error instanceof Error ? error.message : "continue request failed";
+        const current = child ? await store.readRun(child.id) : undefined;
+        if (current?.status === "succeeded") {
+          const started = await readIntent(dataDir, request.requestId);
+          if (started?.commit) {
+            try {
+              return await recoverStartedContinue(store, parentRunId, request, started, options);
+            } catch {
+              // Keep the successful child. Retry can finish the receipt later.
+            }
+          }
+        } else {
+          await settleFailedContinue(store, request, identity, child?.id, reason);
         }
         if (error instanceof ContinueRoundError) throw error;
-        throw new ContinueRoundError(error instanceof Error ? error.message : "continue request failed", 409);
+        throw new ContinueRoundError(reason, 409);
       }
     });
   });
