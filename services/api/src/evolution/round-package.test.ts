@@ -22,7 +22,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { rm, writeFile } from "node:fs/promises";
+import { rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import type { EvolveGoal } from "@sciencediscovery/schema";
@@ -301,5 +301,77 @@ test("a read-only import into the original project leaves that project's reuse",
     assert.deepEqual(after.reused, ["A", "B"]);
   } finally {
     await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("losing the entire scoped version directory cannot reuse global versions", async () => {
+  const sourceDir = temporaryDataDir("round-package-lost-dir-source");
+  const copyDir = temporaryDataDir("round-package-lost-dir-copy");
+  const source = new EvolutionStore(sourceDir);
+  const copy = new EvolutionStore(copyDir);
+  try {
+    await seedPublishedRun(sourceDir, source, "run-1", "session-source");
+    const packed = await exportEvolveRuns(source, ["session-source"]);
+    const restored = await restoreEvolveRuns(
+      copy,
+      { sessionId: "session-copy", projectId: "project-copy", writableCopy: true },
+      { runs: packed.runs },
+    );
+    const copyId = restored.runIds.get("run-1")!;
+    await writeRoundVersion(copyDir, { versionId: "ver-a", sha256: "hash-a" });
+    await writeRoundVersion(copyDir, { versionId: "ver-b", sha256: "hash-b" });
+    await rename(resolve(copyDir, "evolution", "round-versions"), resolve(copyDir, "evolution", "saved-directory"));
+    const executor = new CountingRoundExecutor();
+    const continued = await continueFromCommittedRound(copy, copyId, {
+      requestId: "req-lost-dir",
+      sessionId: "session-copy",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { executor });
+    assert.deepEqual(continued.reused, []);
+    assert.equal(executor.count("A"), 1);
+    assert.equal(executor.count("B"), 1);
+  } finally {
+    await rm(sourceDir, { force: true, recursive: true });
+    await rm(copyDir, { force: true, recursive: true });
+  }
+});
+
+test("a successful local recompute after a missing catalog is reusable on the next round", async () => {
+  const sourceDir = temporaryDataDir("round-package-recompute-source");
+  const copyDir = temporaryDataDir("round-package-recompute-copy");
+  const source = new EvolutionStore(sourceDir);
+  const copy = new EvolutionStore(copyDir);
+  try {
+    await seedPublishedRun(sourceDir, source, "run-1", "session-source");
+    const packed = await exportEvolveRuns(source, ["session-source"]);
+    const restored = await restoreEvolveRuns(
+      copy,
+      { sessionId: "session-copy", projectId: "project-copy", writableCopy: true },
+      { runs: packed.runs },
+    );
+    const copyId = restored.runIds.get("run-1")!;
+    await rm(resolve(copyDir, "evolution", "round-versions", "project-copy.json"), { force: true });
+    const first = await continueFromCommittedRound(copy, copyId, {
+      requestId: "req-recompute-first",
+      sessionId: "session-copy",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { executor: new CountingRoundExecutor() });
+    assert.deepEqual(first.reused, []);
+    const next = await continueFromCommittedRound(copy, first.childRun.id, {
+      requestId: "req-recompute-second",
+      sessionId: "session-copy",
+      engineRound: 1,
+      commitId: "c-req-recompute-first",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { executor: new CountingRoundExecutor() });
+    assert.deepEqual(next.executionCounts, { A: 0, B: 0, C: 0 });
+    assert.deepEqual(next.reused, ["A", "B", "C"]);
+  } finally {
+    await rm(sourceDir, { force: true, recursive: true });
+    await rm(copyDir, { force: true, recursive: true });
   }
 });

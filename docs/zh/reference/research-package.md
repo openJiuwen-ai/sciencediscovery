@@ -623,6 +623,12 @@ E03 回执重放前重新核对会话可写和计算项授权。计算身份包�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.18.md`。
 
+### 2026-12-21 Evolve-Protea E04 复审（目录丢失与本地重算回写）
+
+可写副本的隔离标记独立于 `round-versions` 目录。整个派生目录丢失后不得借用全局版本。隔离项目成功重算后把固定版本写回本地表，条件不变的下一轮 A、B、C 都新增 0 次。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.19.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究

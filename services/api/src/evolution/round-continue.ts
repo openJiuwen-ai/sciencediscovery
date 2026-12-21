@@ -193,6 +193,10 @@ function scopedIsolationPath(dataDir: string, projectId: string): string {
   return resolve(dataDir, "evolution", "round-versions", `${projectId}.isolated`);
 }
 
+function durableIsolationPath(dataDir: string, projectId: string): string {
+  return resolve(dataDir, "evolution", "isolated-projects", projectId);
+}
+
 async function writeAtomic(target: string, body: unknown): Promise<void> {
   const directory = resolve(target, "..");
   await mkdir(directory, { recursive: true });
@@ -267,6 +271,14 @@ export async function scopedCatalogExists(dataDir: string, projectId: string): P
 
 export async function projectCatalogIsolated(dataDir: string, projectId: string): Promise<boolean> {
   try {
+    await readFile(durableIsolationPath(dataDir, projectId), "utf8");
+    return true;
+  } catch {
+    // The derived round-versions directory can disappear as a whole. The
+    // durable marker above is the isolation source of truth; the older
+    // colocated marker remains readable for copies created before it existed.
+  }
+  try {
     await readFile(scopedIsolationPath(dataDir, projectId), "utf8");
     return true;
   } catch {
@@ -277,6 +289,7 @@ export async function projectCatalogIsolated(dataDir: string, projectId: string)
 export async function ensureScopedRoundVersionCatalog(dataDir: string, projectId: string): Promise<void> {
   const path = scopedCatalogPath(dataDir, projectId);
   await CATALOG_LOCKS.run(path, async () => {
+    await writeAtomic(durableIsolationPath(dataDir, projectId), { projectId, isolated: true });
     await writeAtomic(scopedIsolationPath(dataDir, projectId), { projectId, isolated: true });
     if (await scopedCatalogExists(dataDir, projectId)) return;
     await writeAtomic(path, {
@@ -727,7 +740,8 @@ export async function continueFromCommittedRound(
         );
       }
 
-      const executor = options.executor ?? new CountingRoundExecutor(dataDir);
+      const isolated = parent.projectId ? await projectCatalogIsolated(dataDir, parent.projectId) : false;
+      const executor = options.executor ?? new CountingRoundExecutor(isolated ? undefined : dataDir);
       await writeAtomic(intentPath(dataDir, request.requestId), {
         format: CONTINUE_RECEIPT_FORMAT,
         requestId: request.requestId,
@@ -772,9 +786,10 @@ export async function continueFromCommittedRound(
         }
         const version = await executor.execute(item);
         produced.set(version.versionId, version);
-        await writeRoundVersion(dataDir, version);
-        if (parent.projectId && await scopedCatalogExists(dataDir, parent.projectId)) {
+        if (isolated && parent.projectId) {
           await writeScopedRoundVersion(dataDir, parent.projectId, version);
+        } else {
+          await writeRoundVersion(dataDir, version);
         }
         executionCounts[item.itemId] = executor instanceof CountingRoundExecutor
           ? executor.count(item.itemId)
