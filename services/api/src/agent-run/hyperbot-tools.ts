@@ -185,7 +185,8 @@ export async function prepareHyperbotTools(
   isModelVisible?: (name: string) => boolean,
 ) {
   const durable = new DurableContextStore({ history: options.gatewayHistory,
-    ...(options.runContract ? { runContract: options.runContract } : {}) });
+    ...(options.runContract ? { runContract: options.runContract } : {}),
+    skills: options.skills ?? [] });
   // Hyperbot runs native read_skill itself, so its calls never reach the SD
   // registry. Share the set create_skill's guard reads with both the registry
   // and the skill plugin; mark a load only after its native pages are complete.

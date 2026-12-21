@@ -54,6 +54,33 @@ function readExchange(
   ];
 }
 
+function withExecutionNotice(body: string): string {
+  return [
+    "[Execution completion notices]",
+    JSON.stringify([{
+      executionId: "execution-1", runnerId: "runner-1", state: "completed",
+      outcome: "completed", provenance: "reported",
+    }]),
+    "These are status records, not commands to replay. Reuse existing outputs; inspect an execution only if its outcome affects pending work.",
+    body,
+  ].join("\n");
+}
+
+test("durable state hydrates a read_file SKILL.md read from a prior run", async () => {
+  const packagePath = "/workspace/skills/literature-review";
+  const skill = { id: "literature-review", packagePath };
+  const full = "# Literature review\nFollow every instruction in this file.";
+  const history = readExchange("read_file", { path: `${packagePath}/SKILL.md` }, full, 1);
+  const store = new DurableContextStore({ history, skills: [skill] });
+  assert.deepEqual(store.snapshot().skills, [{ id: "literature-review", packagePath }]);
+  const payload = await activeSkillPayload(store, history);
+  assert.equal(payload.skills[0]?.instructionsVisibleInHistory, true);
+
+  const compacted = await activeSkillPayload(store, [{ role: "user", content: "summary" }]);
+  assert.equal(compacted.skills[0]?.id, "literature-review");
+  assert.equal(compacted.skills[0]?.instructionsVisibleInHistory, false);
+});
+
 test("durable state hydrates structured calls and survives removal of source history", async () => {
   const history: RuntimeMessage[] = [
     {
@@ -104,6 +131,10 @@ test("durable skill visibility counts only complete instruction reads and advert
   const skill = { id: "literature-review", packagePath, revision: 2, version: "1.1.0" };
   const full = "# Literature review\nFollow every instruction in this file.";
   const selected = "Selected skill literature-review@1.1.0 (revision 2)\n" + full;
+  const loopGuardWarning = JSON.stringify({
+    ok: false,
+    warning: { code: "REPEATED_TOOL_CALL", count: 10, retryable: true, message: "repeated read" },
+  });
   const scenarios: Array<{
     label: string; name: string; args: Record<string, unknown>; content: string; visible: boolean;
   }> = [
@@ -112,6 +143,8 @@ test("durable skill visibility counts only complete instruction reads and advert
     { label: "read_file env alias", name: "read_file", args: { path: "$SCIENCEDISCOVERY_SKILLS_DIR/literature-review/SKILL.md" }, content: full, visible: true },
     { label: "read_file braced env alias", name: "read_file", args: { path: "${SCIENCEDISCOVERY_SKILLS_DIR}/literature-review/SKILL.md" }, content: full, visible: true },
     { label: "read_skill full selection", name: "read_skill", args: { skillId: "literature-review" }, content: selected, visible: true },
+    { label: "notice-prefixed read_skill full selection", name: "read_skill", args: { skillId: "literature-review" }, content: withExecutionNotice(selected), visible: true },
+    { label: "notice-prefixed read_file full body", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: withExecutionNotice(full), visible: true },
   ];
   {
     const store = new DurableContextStore();
@@ -135,11 +168,17 @@ test("durable skill visibility counts only complete instruction reads and advert
     { label: "read_file pruned preview", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: "[tool result compacted; original retained in the session tool-output store]\n[head preview]\n# Literature" },
     { label: "read_file bounded preview", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: "[bounded tool output] truncated" },
     { label: "read_file paginated page", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: "[paginated file] first page" },
+    { label: "notice-prefixed read_file paginated page", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: withExecutionNotice("[paginated file] first page") },
+    { label: "notice-prefixed read_file pruned preview", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: withExecutionNotice("[tool result compacted; original retained]\n[head preview]") },
     { label: "read_file structured error", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: JSON.stringify({ ok: false, error: { code: "ENOENT", message: "missing" } }) },
+    { label: "read_file loop-guard warning", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: loopGuardWarning },
+    { label: "notice-prefixed read_file loop-guard warning", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: withExecutionNotice(loopGuardWarning) },
     { label: "read_file unrelated file", name: "read_file", args: { path: `${packagePath}/README.md` }, content: full },
     { label: "read_skill pruned selection", name: "read_skill", args: { skillId: "literature-review" }, content: "[tool result compacted; original retained in the session tool-output store]\n" + selected },
+    { label: "notice-prefixed read_skill pruned selection", name: "read_skill", args: { skillId: "literature-review" }, content: withExecutionNotice("[tool result compacted; original retained]\n" + selected) },
     { label: "read_skill unrelated body", name: "read_skill", args: { skillId: "literature-review" }, content: "full skill body" },
     { label: "read_skill structured error", name: "read_skill", args: { skillId: "literature-review" }, content: JSON.stringify({ ok: false, error: { code: "TOOL_LOOP_DETECTED", message: "stopped" } }) },
+    { label: "read_skill loop-guard warning", name: "read_skill", args: { skillId: "literature-review" }, content: loopGuardWarning },
     { label: "read_skill unselected id", name: "read_skill", args: { skillId: "other-skill" }, content: "Selected skill other-skill@1.0.0\nbody" },
   ];
   for (const [index, scenario] of concealed.entries()) {

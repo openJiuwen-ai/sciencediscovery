@@ -496,6 +496,7 @@ class NativeAgent implements NativeAgentHandle {
     this.durableContext = new DurableContextStore({
       history: options.gatewayHistory,
       ...(options.runContract ? { runContract: options.runContract } : {}),
+      skills: options.skills ?? [],
     });
   }
 
