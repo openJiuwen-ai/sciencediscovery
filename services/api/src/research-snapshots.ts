@@ -760,7 +760,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     // them an imported session shows the candidate files with no search behind
     // them (#1019). A broken run store must not abort an export, so it costs the
     // runs only — the same way an unavailable memory graph costs the graph.
-    let evolveRuns: Awaited<ReturnType<typeof exportEvolveRuns>> = { runs: [], truncated: 0 };
+    let evolveRuns: Awaited<ReturnType<typeof exportEvolveRuns>> = { runs: [], truncated: 0, omissions: [] };
     try {
       evolveRuns = await exportEvolveRuns(evolutionStore, sessions.map((session) => session.id));
     } catch {
@@ -769,6 +769,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     if (evolveRuns.truncated > 0) {
       omissions.push(`Evolution (evolve) search runs were capped at ${MAX_RUNS}: ${evolveRuns.truncated} older runs are not carried.`);
     }
+    omissions.push(...evolveRuns.omissions);
     const evolveCandidateSources: Array<{ hash: string; objectPath: string; runId: string }> = [];
     for (const { run } of evolveRuns.runs) {
       try {
@@ -1424,7 +1425,11 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           if (source) await restoreHistory(store, target.id, source, ids);
           const packedEvolve = packageEvolveRunsFor(records.evolve, source?.session?.id);
           if (packedEvolve.length) {
-            const restoredEvolve = await restoreEvolveRuns(evolutionStore, { projectId, sessionId: target.id }, { runs: packedEvolve });
+            const restoredEvolve = await restoreEvolveRuns(
+              evolutionStore,
+              { projectId, sessionId: target.id, writableCopy: role === "research_copy" },
+              { runs: packedEvolve },
+            );
             // A colliding run gets a fresh id; its result artifact has to carry
             // that id, because `get_evolve_run` recomputes the artifact name from
             // the restored run (#1176 review F3).

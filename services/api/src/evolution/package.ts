@@ -29,11 +29,13 @@ import { randomUUID } from "node:crypto";
 
 import { isEvolveRunActive, type EvolveEventRecord, type EvolveRun, type EvolveRunStatus } from "@sciencediscovery/schema";
 
+import { exportRoundHandover, restoreRoundHandover, type RoundHandover } from "./round-package.js";
 import { EvolutionStore } from "./store.js";
 
 export interface PackageEvolveRun {
   events: EvolveEventRecord[];
   run: EvolveRun;
+  handover?: RoundHandover;
 }
 
 export interface EvolveRestoreResult {
@@ -53,6 +55,8 @@ export interface ExportEvolveRunsResult {
   runs: PackageEvolveRun[];
   /** Runs dropped because the package caps at {@link MAX_RUNS}. */
   truncated: number;
+  /** Missing manifests and other handover problems found while packing. */
+  omissions: string[];
 }
 
 /** Every run of the given sessions, with its event log, oldest first so a
@@ -64,10 +68,16 @@ export async function exportEvolveRuns(store: EvolutionStore, sessionIds: readon
   // Cap by keeping the newest runs; the tail of an oldest-first list is still
   // oldest-first, so the dropped set is the oldest and the receipt can say so.
   const packed: PackageEvolveRun[] = [];
+  const omissions: string[] = [];
   for (const run of ordered.slice(-MAX_RUNS)) {
-    packed.push({ events: await store.readEvents(run.id), run });
+    const handover = await exportRoundHandover(store.dataDir, run.id, omissions);
+    packed.push({
+      events: await store.readEvents(run.id),
+      run,
+      ...(handover ? { handover } : {}),
+    });
   }
-  return { runs: packed, truncated: Math.max(0, ordered.length - MAX_RUNS) };
+  return { runs: packed, truncated: Math.max(0, ordered.length - MAX_RUNS), omissions };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -126,7 +136,7 @@ function validDateString(value: unknown): string | undefined {
  */
 export async function restoreEvolveRuns(
   store: EvolutionStore,
-  target: { projectId?: string; sessionId: string },
+  target: { projectId?: string; sessionId: string; writableCopy?: boolean },
   payload: unknown,
 ): Promise<EvolveRestoreResult> {
   const result: EvolveRestoreResult = { omissions: [], restored: 0, runIds: new Map() };
@@ -191,10 +201,13 @@ export async function restoreEvolveRuns(
         // id was free here: an imported run never ran in this installation, and the
         // cross-Session views must not read it as one of this installation's runs.
         sourceRunId: id,
-        origin: "snapshot",
+        // A writable research copy may continue after local versions are
+        // rechecked. An imported snapshot stays a read-only record.
+        ...(target.writableCopy ? {} : { origin: "snapshot" as const }),
         status: isEvolveRunActive(status) ? "stopped" : status,
         tokens: Number.isInteger(run?.tokens) ? Number(run?.tokens) : 0,
       });
+      await restoreRoundHandover(store.dataDir, targetId, id, packed?.handover, result.omissions);
       result.restored += 1;
       result.runIds.set(id, targetId);
     } catch (caught) {

@@ -82,7 +82,7 @@ test("a session's evolve runs travel with their event log and come back under th
 
   const restored = await restoreEvolveRuns(target, { projectId: "project-1", sessionId: "session-imported" }, { runs: packed.runs });
   assert.equal(restored.restored, 1);
-  assert.deepEqual(restored.omissions, []);
+  assert.deepEqual(restored.omissions, ["evolve:run-1:package has no round manifest; history view only"]);
   const back = await target.readRun("run-1");
   assert.equal(back?.sessionId, "session-imported", "the copy belongs to the imported session");
   assert.equal(back?.projectId, "project-1");
@@ -128,7 +128,7 @@ test("repeated imports preserve separate session runs and their events", async (
   assert.equal((await restoreEvolveRuns(target, { sessionId: "first" }, { runs: packed.runs })).restored, 1);
   const second = await restoreEvolveRuns(target, { sessionId: "second" }, { runs: packed.runs });
   assert.equal(second.restored, 1);
-  assert.deepEqual(second.omissions, []);
+  assert.deepEqual(second.omissions, ["evolve:run-1:package has no round manifest; history view only"]);
   const secondId = second.runIds.get("run-1")!;
   assert.notEqual(secondId, "run-1");
   assert.equal((await target.readRun(secondId))?.sessionId, "second");

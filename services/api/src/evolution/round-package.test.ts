@@ -1,0 +1,234 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * E04: round manifests travel with a package and are remapped onto local runs.
+ *
+ * A snapshot stays history-only. A writable copy revalidates local versions.
+ * An older package without a handover remains explainable.
+ */
+
+import { createTest } from "../../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+import assert from "node:assert/strict";
+import { rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+
+import type { EvolveGoal } from "@sciencediscovery/schema";
+
+import { exportEvolveRuns, restoreEvolveRuns } from "./package.js";
+import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
+import {
+  CountingRoundExecutor,
+  ContinueRoundError,
+  continueFromCommittedRound,
+  writeRoundVersion,
+  type ContinueItemSpec,
+} from "./round-continue.js";
+import { publishRoundManifest, readCommittedRoundManifest } from "./round-manifest.js";
+import { EvolutionStore } from "./store.js";
+
+function temporaryDataDir(name: string): string {
+  return resolve(process.cwd(), ".tmp", `${name}-${Date.now()}-${process.pid}`);
+}
+
+function goal(): EvolveGoal {
+  return {
+    algorithm: "puct",
+    baselineProgramCas: "sha256:baseline",
+    budget: {
+      candidateTimeoutSeconds: 60,
+      expansions: 6,
+      maxCostCents: 500,
+      maxSeconds: 1800,
+      maxTokens: 200_000,
+      maxTokensPerCall: 16_000,
+      workers: 1,
+    },
+    engine: "stub",
+    frozen: ["score.py"],
+    modelId: "model-1",
+    scorecard: {
+      aggregate: "weighted_sum",
+      confirmedAt: "2026-08-19T00:00:00.000Z",
+      confirmedBy: "tester",
+      constraints: [],
+      criteria: [],
+      derivedFrom: { draftRunId: "draft-1", statement: "Push the accuracy up" },
+      hash: "sha256:card",
+      schemaVersion: 1,
+      solvedThreshold: 0.999,
+    },
+    schemaVersion: 2,
+    statement: "Push the accuracy up",
+    target: { entrypoint: "classify.py", kind: "program", programId: "p1" },
+  };
+}
+
+function spec(itemId: string): ContinueItemSpec {
+  return {
+    itemId,
+    inputDigest: `digest-${itemId}`,
+    programVersion: "prog-1",
+    modelVersion: "model-1",
+    configDigest: "cfg-1",
+    randomness: "seed-0",
+    dependsOn: [],
+  };
+}
+
+function publishedItem(itemId: string, versionId: string, sha256: string): RoundManifestItem {
+  return { ...spec(itemId), status: "completed", versionId, sha256 };
+}
+
+async function seedPublishedRun(dataDir: string, store: EvolutionStore, runId: string, sessionId: string): Promise<void> {
+  await store.initialize();
+  await store.createRun({ goal: goal(), id: runId, sessionId, projectId: "project-1" });
+  const accepted = await new RoundCommitLog(dataDir).accept(runId, {
+    type: "round_completed", engineRound: 1, commitId: "c1",
+  }, 4);
+  assert.equal(accepted.accepted, true);
+  if (!accepted.accepted) return;
+  await writeRoundVersion(dataDir, { versionId: "ver-a", sha256: "hash-a" });
+  await writeRoundVersion(dataDir, { versionId: "ver-b", sha256: "hash-b" });
+  const published = await publishRoundManifest(dataDir, accepted.commit, [
+    publishedItem("A", "ver-a", "hash-a"),
+    publishedItem("B", "ver-b", "hash-b"),
+  ], async (versionId) => {
+    if (versionId === "ver-a") return { versionId, sha256: "hash-a" };
+    if (versionId === "ver-b") return { versionId, sha256: "hash-b" };
+    return undefined;
+  });
+  assert.equal(published.published, true);
+  await store.finishRun(runId, "succeeded");
+}
+
+test("export carries a committed manifest and import remaps it onto the local run", async () => {
+  const sourceDir = temporaryDataDir("round-package-export");
+  const targetDir = temporaryDataDir("round-package-import");
+  const source = new EvolutionStore(sourceDir);
+  const target = new EvolutionStore(targetDir);
+  try {
+    await seedPublishedRun(sourceDir, source, "run-1", "session-source");
+    await target.createRun({ goal: goal(), id: "run-1", sessionId: "occupied" });
+    const packed = await exportEvolveRuns(source, ["session-source"]);
+    assert.equal(packed.runs[0]?.handover?.manifests.length, 1);
+    const restored = await restoreEvolveRuns(target, { projectId: "project-1", sessionId: "session-imported" }, { runs: packed.runs });
+    assert.equal(restored.restored, 1);
+    const localId = restored.runIds.get("run-1")!;
+    assert.notEqual(localId, "run-1");
+    const local = await readCommittedRoundManifest(targetDir, localId, 1, "c1");
+    assert.equal(local?.runId, localId);
+    assert.equal(await readCommittedRoundManifest(targetDir, "run-1", 1, "c1"), undefined);
+    assert.equal((await target.readRun(localId))?.origin, "snapshot");
+  } finally {
+    await rm(sourceDir, { force: true, recursive: true });
+    await rm(targetDir, { force: true, recursive: true });
+  }
+});
+
+test("a snapshot cannot continue, and a writable copy revalidates local versions", async () => {
+  const sourceDir = temporaryDataDir("round-package-copy-source");
+  const snapshotDir = temporaryDataDir("round-package-snapshot");
+  const copyDir = temporaryDataDir("round-package-copy");
+  const source = new EvolutionStore(sourceDir);
+  const snapshot = new EvolutionStore(snapshotDir);
+  const copy = new EvolutionStore(copyDir);
+  try {
+    await seedPublishedRun(sourceDir, source, "run-1", "session-source");
+    const packed = await exportEvolveRuns(source, ["session-source"]);
+
+    const snapshotRestore = await restoreEvolveRuns(snapshot, { sessionId: "session-snap" }, { runs: packed.runs });
+    const snapshotId = snapshotRestore.runIds.get("run-1")!;
+    await assert.rejects(
+      () => continueFromCommittedRound(snapshot, snapshotId, {
+        requestId: "req-snap",
+        sessionId: "session-snap",
+        engineRound: 1,
+        commitId: "c1",
+        items: [spec("A"), spec("B"), spec("C")],
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+    );
+
+    const copyRestore = await restoreEvolveRuns(
+      copy,
+      { sessionId: "session-copy", writableCopy: true },
+      { runs: packed.runs },
+    );
+    const copyId = copyRestore.runIds.get("run-1")!;
+    assert.equal((await copy.readRun(copyId))?.origin, undefined);
+    await writeRoundVersion(copyDir, { versionId: "ver-a", sha256: "hash-a" });
+    await writeRoundVersion(copyDir, { versionId: "ver-b", sha256: "hash-b" });
+    const executor = new CountingRoundExecutor(copyDir);
+    const continued = await continueFromCommittedRound(copy, copyId, {
+      requestId: "req-copy",
+      sessionId: "session-copy",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { executor });
+    assert.equal(executor.count("A"), 0);
+    assert.equal(executor.count("B"), 0);
+    assert.equal(executor.count("C"), 1);
+    assert.equal(continued.childRun.sessionId, "session-copy");
+
+    const missingLocal = new EvolutionStore(temporaryDataDir("round-package-missing-local"));
+    const missingDir = missingLocal.dataDir;
+    try {
+      const restored = await restoreEvolveRuns(missingLocal, { sessionId: "session-copy-2", writableCopy: true }, { runs: packed.runs });
+      const missingId = restored.runIds.get("run-1")!;
+      const missingExecutor = new CountingRoundExecutor(missingDir);
+      const recomputed = await continueFromCommittedRound(missingLocal, missingId, {
+        requestId: "req-missing-local",
+        sessionId: "session-copy-2",
+        engineRound: 1,
+        commitId: "c1",
+        items: [spec("A"), spec("B")],
+      }, { executor: missingExecutor });
+      assert.deepEqual(recomputed.recomputed, ["A", "B"]);
+      assert.equal(missingExecutor.count("A"), 1);
+      assert.equal(missingExecutor.count("B"), 1);
+    } finally {
+      await rm(missingDir, { force: true, recursive: true });
+    }
+  } finally {
+    await rm(sourceDir, { force: true, recursive: true });
+    await rm(snapshotDir, { force: true, recursive: true });
+    await rm(copyDir, { force: true, recursive: true });
+  }
+});
+
+test("an old package and a missing committed file stay explainable", async () => {
+  const sourceDir = temporaryDataDir("round-package-missing-source");
+  const targetDir = temporaryDataDir("round-package-missing-target");
+  const source = new EvolutionStore(sourceDir);
+  const target = new EvolutionStore(targetDir);
+  try {
+    await seedPublishedRun(sourceDir, source, "run-1", "session-source");
+    await writeFile(resolve(sourceDir, "evolution", "runs", "run-1", "round-manifests", "1-c1.json"), "{", "utf8");
+    const packed = await exportEvolveRuns(source, ["session-source"]);
+    assert.equal(packed.omissions.some((line) => line.includes("missing or unreadable")), true);
+
+    const old = await restoreEvolveRuns(target, { sessionId: "session-old" }, {
+      runs: [{ run: packed.runs[0]!.run, events: packed.runs[0]!.events }],
+    });
+    assert.equal(old.restored, 1);
+    assert.equal(old.omissions.some((line) => line.includes("history view only")), true);
+    assert.equal(await readCommittedRoundManifest(targetDir, "run-1", 1, "c1"), undefined);
+  } finally {
+    await rm(sourceDir, { force: true, recursive: true });
+    await rm(targetDir, { force: true, recursive: true });
+  }
+});
