@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -63,6 +65,16 @@ _CONSTRAINT_ID = "too-slow"
 
 _DEFAULT_BASELINE = 0.5
 _C_PUCT = 1.0
+
+#: Both sides must opt in. The environment arms this process; the run option
+#: names the case. Neither one alone changes the default event sequence.
+_DIAGNOSTIC_ENV = "SCIENCEDISCOVERY_STUB_DIAGNOSTIC"
+_DIAGNOSTIC_MODES = frozenset({
+    "synthetic-strings", "bad-digest", "duplicate", "hold", "fail", "path-content",
+})
+_ROUND_MODES = frozenset({"synthetic-strings", "bad-digest", "duplicate", "hold", "path-content"})
+_DIAGNOSTIC_HOLD_SECONDS = 3.0
+_DIAGNOSTIC_FAILURE = "diagnostic stub failed before publishing a round"
 
 
 @dataclass
@@ -145,6 +157,20 @@ class StubEngine:
             tokens += 1400 + 60 * iteration
             emit(events.cost(tokens, tokens // 100))
 
+        mode = _diagnostic_mode(spec)
+        if status == "succeeded" and mode == "hold" and _await_stop(should_stop, _hold_seconds(spec)):
+            status = "stopped"
+            log.info("stub run %s diagnostic hold stopped before a round", spec.search_id)
+        if status == "succeeded" and mode == "fail":
+            emit(events.log("error", _DIAGNOSTIC_FAILURE))
+            status = "failed"
+        # The round is its own event. ``search_finished`` below is unchanged
+        # and is never rewritten into a compute round.
+        if status == "succeeded" and mode in _ROUND_MODES:
+            _emit_diagnostic_round(spec, emit, mode)
+            if mode == "duplicate":
+                _emit_diagnostic_round(spec, emit, mode)
+
         best = _best_node(nodes)
         emit(events.search_finished(
             status,
@@ -224,3 +250,58 @@ def _change_summary(iteration: int, valid: bool) -> str:
 def _code_hash(search_id: str, index: int) -> str:
     digest = hashlib.sha256(f"{search_id}:{index}".encode("utf-8")).hexdigest()
     return f"sha256:{digest}"
+
+
+def _diagnostic_mode(spec: RunSpec) -> str | None:
+    if os.environ.get(_DIAGNOSTIC_ENV) != "1":
+        return None
+    mode = spec.options.get("diagnosticRound")
+    if not isinstance(mode, str) or mode not in _DIAGNOSTIC_MODES:
+        return None
+    return mode
+
+
+def _hold_seconds(spec: RunSpec) -> float:
+    raw = spec.options.get("diagnosticHoldSeconds")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return _DIAGNOSTIC_HOLD_SECONDS
+    return max(0.0, min(float(raw), 5.0))
+
+
+def _await_stop(should_stop: Callable[[], bool], seconds: float) -> bool:
+    """Poll until the control plane asks this run to stop, or the window ends."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if should_stop():
+            return True
+        time.sleep(0.02)
+    return should_stop()
+
+
+def _diagnostic_item(search_id: str, item_id: str, content: str, digest: str) -> dict[str, object]:
+    return {
+        "configDigest": "cfg-1",
+        "content": content,
+        "dependsOn": [],
+        "inputDigest": f"digest-{item_id}",
+        "itemId": item_id,
+        "modelVersion": "model-1",
+        "programVersion": "prog-1",
+        "randomness": "seed-0",
+        "sha256": digest,
+        "status": "completed",
+        # A caller path is not a version. SD ignores this and writes its own id.
+        "versionId": "../../outside",
+    }
+
+
+def _emit_diagnostic_round(spec: RunSpec, emit: Emit, mode: str) -> None:
+    items = []
+    for item_id in ("A", "B"):
+        if mode == "path-content":
+            content = "../outside" if item_id == "A" else "C:\\outside"
+        else:
+            content = f"{item_id}:{spec.search_id}"
+        digest = "0" * 64 if mode == "bad-digest" else hashlib.sha256(content.encode("utf-8")).hexdigest()
+        items.append(_diagnostic_item(spec.search_id, item_id, content, digest))
+    emit(events.round_completed("c1", 1, items))
