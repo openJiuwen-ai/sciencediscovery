@@ -25,13 +25,18 @@ import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { hashRoundArtifact } from "./round-artifact.js";
+import { ordinaryDiagnosticContent } from "./round-publish.js";
 import {
   ContinueRoundError,
+  DIAGNOSTIC_OUTPUT_REJECTION,
   type ContinueItemSpec,
   type RoundItemExecutionContext,
   type RoundItemExecutionResult,
   type RoundItemExecutor,
 } from "./round-continue.js";
+
+const MAX_DIAGNOSTIC_CHARS = 4096;
+const MAX_DIAGNOSTIC_BYTES = MAX_DIAGNOSTIC_CHARS * 4;
 
 const pythonSrc = fileURLToPath(new URL("../../../evolve/src/", import.meta.url));
 
@@ -46,20 +51,30 @@ export class PythonDiagnosticRoundExecutor implements RoundItemExecutor {
         content: input.content,
       })),
     });
-    const content = await runDiagnosticItem(python, request, item.itemId);
-    return { content, sha256: hashRoundArtifact(content) };
+    const bytes = await runDiagnosticItem(python, request, item.itemId);
+    const content = diagnosticOutput(bytes);
+    if (!content) throw new ContinueRoundError(DIAGNOSTIC_OUTPUT_REJECTION, 409);
+    return { content, sha256: hashRoundArtifact(bytes) };
   }
 }
 
-function runDiagnosticItem(python: string, request: string, itemId: string): Promise<string> {
+/** Keep ordinary text only when the subprocess bytes decode without replacement. */
+function diagnosticOutput(bytes: Buffer): string | undefined {
+  if (bytes.length < 1 || bytes.length > MAX_DIAGNOSTIC_BYTES) return undefined;
+  const decoded = bytes.toString("utf8");
+  if (!Buffer.from(decoded, "utf8").equals(bytes)) return undefined;
+  return ordinaryDiagnosticContent(decoded);
+}
+
+function runDiagnosticItem(python: string, request: string, itemId: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     let settled = false;
-    const finish = (error?: Error, content?: string) => {
+    const finish = (error?: Error, content?: Buffer) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (error) reject(error);
-      else resolve(content ?? "");
+      else resolve(content ?? Buffer.alloc(0));
     };
     const child = spawn(python, ["-m", "sciencediscovery_evolve.diagnostic_item"], {
       env: {
@@ -71,6 +86,7 @@ function runDiagnosticItem(python: string, request: string, itemId: string): Pro
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
+    let stdoutBytes = 0;
     const timer = setTimeout(() => {
       child.kill();
       finish(new ContinueRoundError(`diagnostic item subprocess timed out for ${itemId}`, 409));
@@ -78,15 +94,26 @@ function runDiagnosticItem(python: string, request: string, itemId: string): Pro
     child.on("error", (error) => {
       finish(new ContinueRoundError(`diagnostic item subprocess is unavailable: ${error.message}`, 409));
     });
-    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > MAX_DIAGNOSTIC_BYTES) {
+        child.kill();
+        finish(new ContinueRoundError(DIAGNOSTIC_OUTPUT_REJECTION, 409));
+        return;
+      }
+      stdout.push(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (Buffer.concat(stderr).length < 1024) stderr.push(chunk);
+    });
     child.on("close", (code) => {
+      if (settled) return;
       if (code !== 0) {
         const detail = Buffer.concat(stderr).toString("utf8").trim() || `exit ${code}`;
         finish(new ContinueRoundError(`diagnostic item subprocess failed: ${detail}`, 409));
         return;
       }
-      finish(undefined, Buffer.concat(stdout).toString("utf8"));
+      finish(undefined, Buffer.concat(stdout));
     });
     child.stdin.end(request);
   });

@@ -23,7 +23,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test, before, after } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
@@ -222,6 +222,43 @@ test("a missing diagnostic interpreter does not count n3 in process", async () =
       /diagnostic item subprocess is unavailable/,
     );
     assert.deepEqual(await logLines(logPath), []);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("rejected diagnostic bytes leave no success and the same request can retry", async () => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "e01-diagnostic-retry-"));
+  delete process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG;
+  const store = new EvolutionStore(dataDir);
+  await store.initialize();
+  try {
+    const { runId, sessionId } = await publishedRound(store);
+    const manifest = await readCommittedRoundManifest(dataDir, runId, 1, "c1");
+    assert.ok(manifest);
+    const request = {
+      requestId: "req-retry",
+      sessionId,
+      engineRound: 1,
+      commitId: "c1",
+      items: nextContinueItems(asSpecs(manifest.items)),
+      retrievalEnabled: false,
+    };
+    const fixture = resolve(dataDir, "emit.py");
+    await writeFile(
+      fixture,
+      "#!/usr/bin/env python3\nimport sys\nsys.stdin.buffer.read()\nsys.stdout.buffer.write(bytes([65,255,66]))\nsys.exit(0)\n",
+      { mode: 0o700 },
+    );
+    process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON = fixture;
+    await assert.rejects(control(store).continueFromRound(runId, request), /not ordinary text/);
+    delete process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON;
+    const again = await control(store).continueFromRound(runId, request);
+    assert.deepEqual(again.executionCounts, { A: 0, B: 0, n3: 1 });
+    assert.equal(
+      (await itemBytes(dataDir, again.childRun.id, "req-retry", "n3")).toString("utf8"),
+      "n3:digest-n3:A:first|B:first",
+    );
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }

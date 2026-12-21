@@ -134,6 +134,9 @@ export type ContinueRoundResult = {
   requestId: string;
 };
 
+/** Output the diagnostic subprocess returned cannot be stored. The same request may be tried again. */
+export const DIAGNOSTIC_OUTPUT_REJECTION = "diagnostic item output is not ordinary text";
+
 export class ContinueRoundError extends Error {
   constructor(message: string, readonly statusCode: 400 | 403 | 404 | 409, readonly code?: string) {
     super(message);
@@ -1115,7 +1118,11 @@ export async function continueFromCommittedRound(
       const lockedReplay = await replayAuthorizedReceipt(store, parentRunId, request, options);
       if (lockedReplay) return lockedReplay;
 
-      const intent = await readIntent(dataDir, request.requestId);
+      let intent = await readIntent(dataDir, request.requestId);
+      if (intent?.status === "failed" && intent.reason === DIAGNOSTIC_OUTPUT_REJECTION) {
+        await rm(intentPath(dataDir, request.requestId), { force: true });
+        intent = undefined;
+      }
       if (intent) {
         if (intent.identity !== requestIdentity(parentRunId, request)) {
           throw new ContinueRoundError("continue requestId already belongs to a different request", 409);
