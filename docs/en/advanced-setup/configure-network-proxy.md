@@ -22,12 +22,12 @@ The global default can only be `none` or `proxy:<id>`, to avoid recursive inheri
 
 ## Web configuration
 
-Open **System configuration**:
+Open **Settings → Network proxies**:
 
-1. Open **Network and proxy** and choose environment configuration (default), a specified HTTP/SOCKS5 proxy, or direct connection. Normally leave module policies at **Inherit global default**.
-2. Use **Save** or **Save and close** to apply changes. Switching sections preserves drafts, including an unfinished proxy form; **Cancel and close** and the close icon discard unsaved changes. The form's Add/Update buttons only stage entries. Adding a new entry also points the global default at it, so the first configured proxy takes effect without a second step; adjust the default in section 1 if that is not what you want.
-3. **Test connection (without saving)** tests the draft against the download source, not model authentication or every destination. It does not save settings. Stage a new entry first to test it; the footer can save a new form directly.
-4. Advanced sections retain named proxy records, WebSearch/MCP overrides and a comma-separated bypass list. Existing model-specific overrides remain compatible in Model registry. Referenced entries cannot be deleted until their references are changed.
+1. Under **Global settings**, set **Default policy** to **Do not use a proxy** or a registered proxy. Under **Proxy servers**, choose **Add proxy**, select **Custom URL**, **Environment variables**, or **System settings**, and save. Normally leave module policies at **Inherit global default**.
+2. **Default policy** and module policies save immediately; adding or editing a **Proxy servers** entry and saving the **Bypass proxy** list each use their own **Save** button. **Test connection** in the **Proxy servers** header tests each registered proxy server (custom URL and environment-variable entries; system entries are skipped) against the download source, one request per row, with the result shown on that row. It does not save settings, prove model authentication, or prove that every destination is reachable.
+3. Under **Module proxies**, **Built-in Web search and reading** and each MCP server have their own proxy selector; choose a proxy or **Inherit global default**. The entries are listed directly under **Module proxies**; there are no separate **Web policy** or **MCP policy** headings.
+4. Edit or delete named proxies under **Proxy servers**; the page also keeps the comma-separated **Bypass proxy** list and module policies. Existing model-specific proxy policies stay stored and continue to apply when runs resolve them, but the current **Settings → Models** form does not expose a control for editing them. Referenced entries cannot be deleted until their references are changed.
 
 Proxy summary cards mask credentials; editing remains available to authenticated administrators. The authenticated settings API still supplies custom URLs to the editor; storage is encrypted. Do not share raw settings responses. Switching a record to `environment` or `system` deletes the old secret.
 
@@ -35,7 +35,7 @@ An environment entry shows the effective variable names and configured/unconfigu
 
 ## Installation, Runner environments and recovery
 
-Before the UI exists, export `HTTP_PROXY` and `HTTPS_PROXY` (or `ALL_PROXY`) in the terminal or service that actually starts installation. A browser's system proxy does not prove the terminal inherited it. Build-time micromamba downloads use those variables; local Runner setup/package installation takes the saved global route on each new operation. Version pins, SHA-256 and TLS checks remain enforced.
+Before the UI exists, export `HTTP_PROXY` and `HTTPS_PROXY` (or `ALL_PROXY`) in the terminal or service that actually starts installation. A browser's system proxy does not prove the terminal inherited it. Build-time micromamba downloads use those variables; Built-in Runner setup/package installation takes the saved global route on each new operation. Version pins, SHA-256 and TLS checks remain enforced.
 
 Saving does not interrupt an in-flight request. Environment variables belong to a running process: changing them in another terminal requires restarting the relevant service. Remote Runner environment operations also receive the global policy; in environment mode they resolve their own variables, not the API host's. A specified localhost proxy is rejected for remote Runner operations: use an address reachable remotely or the remote process environment. Proxy credentials are not stored in environment artifacts or injected into sandbox code.
 

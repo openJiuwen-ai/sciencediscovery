@@ -35,7 +35,7 @@ Specialist 指令。普通会话使用默认的科研分析角色与工作方式
 
 内置角色都是“完全访问”：绑定内置角色只把它自己的技能加入会话，并继承会话原有的连接器和技能库，不会替换它们。排他范围是自定义角色的选择，模式在 Desktop 表单中设置。
 
-支持按角色选择技能的界面中，可选 `code-engineer`。在 JiuwenSwarm 后端，角色编辑器会显示技能由 Swarm 管理的提示，不提供同样的技能复选框；改到 **Skills** 的 JiuwenSwarm 视图确认所需技能可用。不要把未显示的设置当作已经生效。
+支持按角色选择技能的界面中，可选 `code-engineer`。在 JiuwenSwarm 后端，角色编辑器会显示技能由 Swarm 管理的提示，不提供同样的技能复选框；改到 **技能** 的 JiuwenSwarm 视图确认所需技能可用。不要把未显示的设置当作已经生效。
 
 保存后，自定义角色出现在角色列表中，可通过卡片右侧开关启用或停用，也可使用一键启用或一键关闭。停用不会删除配置，也不会自动解除已有会话绑定；会话设置会继续显示角色名称并标注「已停用」。如需后续轮次不再使用它，请在会话设置中选择「无」。内置角色只支持启停；若要改变某个预置职责，创建自己的角色，而不是修改内置条目。Review Specialist 的自动审阅仍由会话设置控制。
 
@@ -67,14 +67,14 @@ Specialist 指令。普通会话使用默认的科研分析角色与工作方式
 省略 runtime 或使用 native 时行为不变。高级选项 model、reasoningEffort、
 timeoutSeconds（1–86400）和 fallback 可在同频道对话中向专家提出，专家调用
 `configure_specialist_runtime` 校验应用。密钥始终只在交互式配密卡输入，
-单独加密保存，不进入对话、正文或 argv；Always Allow 不提供密钥。卡片支持关闭回退。
+单独加密保存，不进入对话、正文或 argv；完全访问模式不提供密钥。卡片支持关闭回退。
 
 外层为 Runner 的 Bubblewrap/seccomp 启动逻辑，内层 Codex 使用
 `danger-full-access` 避免嵌套 userns。每任务独立 Workspace 和私有 CODEX_HOME，
 退出清理。模型传输可访问 API，原生 shell、搜索、MCP 和子代理禁用或拒绝；
 平台工具使用独立 Runner 和原有离线/白名单策略，权限在同频道请求。
 模型进程沙箱当前要求 Linux API 主机本地 Bubblewrap。execution=direct 需要
-direct_code 同意；完全访问（Always Allow）也会结算该请求，“允许同类操作”按命令
+direct_code 同意；完全访问（Full access）也会结算该请求，“允许同类操作”按命令
 类别保留本会话授权。部署端可配置
 SCIENCE_AGENT_CODEX_BASE_URL，专家元数据不接受此字段。
 

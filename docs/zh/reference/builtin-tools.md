@@ -44,7 +44,7 @@
 |---|---|---|
 | `update_plan` | native 或 Hyperbot Agent run，或设置 `SCIENCE_AGENT_JIUWENSWARM_PLANNING=update_plan` 的 JiuwenSwarm run | 完整替换的 `plan` 快照（0–20 项，每项包含 `step` 与状态），以及可选 `explanation`；空列表表示清空计划 |
 | `task` | 主运行注入（子 Agent 内不可再派生） | `description`（≤80 字符）、`prompt`（≤20000）、可选 `brief`（Brief v1 契约，见 [subagent-orchestration.md](../developer-docs/subagent-orchestration.md#41-subagent-brief-v1-契约)）、`inputPaths`（≤50）、`max_turns`（≤300）、`timeout_seconds`（≤3600）、`specialistId`、`tools`（白名单，≤32）；同轮多次调用可并行 |
-| `query_graph` | 在 System Settings 中启用 ScienceMemory | `query`：跨会话记忆图的大小写不敏感子串搜索，返回 `{hits, total, truncated}` |
+| `query_graph` | 在 **设置 → 科学记忆** 中启用科学记忆 | `query`：跨会话记忆图的大小写不敏感子串搜索，返回 `{hits, total, truncated}` |
 
 `update_plan` 是 run 范围内的轻量进度快照，不是审批门禁，也不是治理实体。每次调用都会完整替换计划，因此新增、删除、重排和状态更新共用一个接口。同一 LLM step 声明多个 `update_plan` 时，只提交模型声明顺序中的最后一次；此前调用以 superseded 成功结束。成功提交的 `plan.updated` 写入 run event stream，并折叠后注入下一次模型调用；主 Agent 与各子 Agent 分别维护自己的快照。
 
@@ -65,7 +65,7 @@
 | `environment_install` | `environmentId`、`packages[]`，可选 `manager` / `channels[]` / `indexUrl` | `manager` 默认 `conda`；Python 环境可选 `pip` 安装一个或多个 PyPI 规格或当前 Session workspace 相对 `.whl`。仅 `manager=pip` 可传独立 HTTPS `indexUrl`，效果等价于单次 `pip --index-url` 并覆盖全局 pip 源。包规格不接受远程 URL；本地 wheel 按 SHA-256 持久保存并写入 revision snapshot。conda 渠道仍须在白名单或内置镜像预设内 |
 | `environment_uninstall` | `environmentId`、`packages[]` | 使用 conda package spec 卸载；成功产生新 revision |
 
-四个 mutation 工具使用独立的 `code / scientific-environments` 权限资源；base 始终只读。Agent 系统提示明确要求通过这些工具治理托管前缀，不把 `run_shell` 中直调 conda/mamba/micromamba/pip 作为支持路径。系统设置中的 pip 源可选 `Official upstream`、`Tsinghua TUNA`、`USTC` 或 `Huawei Cloud`，其中 `Huawei Cloud` 使用 `https://mirrors.huaweicloud.com/repository/pypi/simple`；conda 源可选前三项，不提供 Huawei Cloud 预设。设置页只显示来源名称，不附加地区描述。源优先级为“单次显式源 > 全局选择 > 官方上游”。设置页没有 Session workspace 上下文，因此 pip 只能使用 PyPI 名称规格，不能提交本地 wheel 路径。`indexUrl` 仅在 `manager=pip` 时有效，必须是符合实现校验的 HTTPS 且不得含凭据、query 或 fragment（长度 ≤2048、无空白/控制字符，首尾空白会被裁剪）。离线缓存模式仍校验该字段，但安装命令会静默忽略网络 index，改用 `--no-index --find-links`。pip 自定义源应通过结构化的 `indexUrl` 表达，不要用 `run_shell` 直调 pip 拼参数。等价于 `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu` 的受控调用示例：
+四个 mutation 工具使用独立的 `code / scientific-environments` 权限资源；base 始终只读。Agent 系统提示明确要求通过这些工具治理托管前缀，不把 `run_shell` 中直调 conda/mamba/micromamba/pip 作为支持路径。在 **设置 → 运行环境** 的 **全局安装源** 中，pip 源可选 `Official upstream`、`Tsinghua TUNA`、`USTC` 或 `Huawei Cloud`，其中 `Huawei Cloud` 使用 `https://mirrors.huaweicloud.com/repository/pypi/simple`；conda 源可选前三项，不提供 Huawei Cloud 预设。该页只显示来源名称，不附加地区描述。源优先级为“单次显式源 > 全局选择 > 官方上游”。该页没有 Session workspace 上下文，因此 pip 只能使用 PyPI 名称规格，不能提交本地 wheel 路径。`indexUrl` 仅在 `manager=pip` 时有效，必须是符合实现校验的 HTTPS 且不得含凭据、query 或 fragment（长度 ≤2048、无空白/控制字符，首尾空白会被裁剪）。离线缓存模式仍校验该字段，但安装命令会静默忽略网络 index，改用 `--no-index --find-links`。pip 自定义源应通过结构化的 `indexUrl` 表达，不要用 `run_shell` 直调 pip 拼参数。等价于 `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu` 的受控调用示例：
 
 ```json
 {

@@ -18,7 +18,7 @@ Upload any materials and ask the agent to read and summarize them. If you have n
 
 ## 2. Choose a template
 
-Open **System settings → Idea Tree**, choose **Water treatment material design**, select **Standard** exploration intensity, and save.
+Open **Settings → Idea Tree**, choose **Water-treatment materials**, select **Standard** exploration intensity, and save.
 
 The template assesses three perspectives: activity considers expected degradation performance; stability considers performance during use and reuse; sustainability considers cost, resources, and environmental impact.
 

@@ -14,7 +14,7 @@ These presets help users get started quickly, but the inventory is not itself a 
 
 Bundled integration does not guarantee service availability, unrestricted downloads, or full-text access. An installed Skill also does not prove that the model read or used it in a particular run. Inspect the Session tool scope, execution record, and delivered artifacts.
 
-![Scientific connectors](../../images/connector-en.png)
+![MCP](../../images/connector-en.png)
 
 ## Bring your laboratory's resources into the workflow
 

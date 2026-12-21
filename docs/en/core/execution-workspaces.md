@@ -16,7 +16,7 @@ The system manages Python and R dependencies. The Agent selects a managed enviro
 
 The workspace holds research files; the environment supplies software. Main and child Agents use separate workspaces and explicitly hand files over when collaborating. Research steps can progress without repeatedly copying entire programs or datasets into chat.
 
-![Managed scientific environments](../../images/python-en.png)
+![Scientific environments under Runtime environments](../../images/python-en.png)
 
 ## From execution to inspection
 

@@ -4,7 +4,7 @@
 
 ## 单文件发行包
 
-照常运行 `ScienceDiscovery serve` 即可。图谱保存在 `<数据目录>/memory-graph/`，不在解包缓存内，升级程序时保留。该服务无需额外安装系统 Python 或 Neo4j。已在系统设置中关闭记忆的用户需要自行开启，启动器不会覆盖已有设置。
+照常运行 `ScienceDiscovery serve` 即可。图谱保存在 `<数据目录>/memory-graph/`，不在解包缓存内，升级程序时保留。该服务无需额外安装系统 Python 或 Neo4j。已在设置中关闭科学记忆的用户需要自行开启，启动器不会覆盖已有设置。
 
 - 设置 `SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE=0` 可跳过服务启动。
 - 多实例使用 `SCIENCE_AGENT_MEMORY_GRAPH_PORT`（默认 `17674`）区分端口；已有图谱可用 `SCIENCE_AGENT_MEMORY_GRAPH_DATA_DIR` 指向原目录，不自动迁移数据。
@@ -12,11 +12,11 @@
 - 连接自行部署的服务时，设置 `SCIENCE_AGENT_MEMORY_GRAPH_URL` 和匹配的 `SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN`；启动器不会启动或停止外部服务。
 - 服务失败后，修正原因并重启。使用不含该服务的旧 payload 时仍默认不可用，除非配置外部服务地址。
 
-> 本文讲内置的本地文件存储、怎么装 Neo4j 并在系统设置里配置、怎么在前端用。功能本身的架构、节点/边类型、API 接口见[科学记忆说明](../developer-docs/science-memory.md)；环境变量与端口见[配置参考](../reference/configuration.md)。
+> 本文讲内置的本地文件存储、怎么装 Neo4j 并在设置里配置、怎么在前端用。功能本身的架构、节点/边类型、API 接口见[科学记忆说明](../developer-docs/science-memory.md)；环境变量与端口见[配置参考](../reference/configuration.md)。
 
 ## 0. 零配置：本地文件存储
 
-科学记忆不需要任何外部服务。默认（“系统配置 → 记忆 → 存储后端”选“本地文件”）图谱由 memory-graph 侧车自己维护，并以纯文本落盘到：
+科学记忆不需要任何外部服务。默认使用本地文件存储时，图谱由 memory-graph 侧车自己维护，并以纯文本落盘到：
 
 - 由 `scripts/start-stack.mjs`（桌面宿主进程）或单文件启动器（`ScienceDiscovery serve`）拉起时，是 `<数据目录>/memory-graph/`，其中 `<数据目录>` 即 `SCIENCE_DISCOVERY_DATA_DIR`（默认为 `.sciencediscovery-data/`；原 `SCIENCE_AGENT_DATA_DIR` 仍作为带日志的兼容回退读取）；
 - 由 `scripts/start-stack.sh`（源码与 Docker 入口）拉起，或直接启动服务时，是 `~/.science-agent/memory-graph/`——那是服务自身的默认值。
@@ -63,7 +63,7 @@ docker run -d --name neo4j \
   neo4j:5
 ```
 
-- `-e NEO4J_AUTH=neo4j/你的密码`：首次启动设置初始用户名（固定 `neo4j`）与密码。把"你的密码"换成你自己的强密码，这个密码稍后要填进 ScienceDiscovery 的系统设置。
+- `-e NEO4J_AUTH=neo4j/你的密码`：首次启动设置初始用户名（固定 `neo4j`）与密码。把"你的密码"换成你自己的强密码，这个密码稍后要填进 ScienceDiscovery 的 **设置 → 科学记忆**。
 - `-p 7474:7474`：暴露 HTTP 端口，科学记忆用这个端口连。
 - `-v neo4j-data:/data`：用 Docker 命名卷持久化图数据，删容器不丢数据。
 
@@ -105,19 +105,19 @@ sudo systemctl enable --now neo4j                       # 开机自启 + 立即�
 
 Neo4j 不必与 ScienceDiscovery 同时启动，但科学记忆要写图或读图时它必须在线。Neo4j 临时不可达时科学记忆会静默降级，不报错、不阻断对话。
 
-## 2. 在系统设置里配置科学记忆
+## 2. 在设置里配置科学记忆
 
-Neo4j 跑起来后（并把“存储后端”设为“Neo4j 服务”），配置全部在 系统设置 → 记忆（Memory）里完成，不用改 `.env`、不用重启 stack。
+Neo4j 跑起来后（并把“存储后端”设为“Neo4j 服务”），配置全部在 **设置 → 科学记忆** 里完成，不用改 `.env`、不用重启 stack。
 
 ### 2.1 打开设置
 
 1. 打开 ScienceDiscovery Desktop 客户端（默认 <http://127.0.0.1:4310>）并登录。
-2. 点左侧栏底部的 系统配置（System configuration）按钮，打开系统设置对话框。
-3. 左侧分组列表里选 记忆（Memory）。
+2. 点左侧窄栏底部的 **设置** 按钮，打开设置面板。
+3. 左侧分组列表里选 **科学记忆**。
 
 ### 2.2 填写四项
 
-记忆设置区有这些字段：
+科学记忆设置区有这些字段：
 
 | 字段 | 填什么 | 默认占位 |
 |---|---|---|

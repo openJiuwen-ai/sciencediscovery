@@ -20,51 +20,37 @@ description: Inspect an uploaded CSV for missing values and duplicate rows, and 
 4. Register the outputs as artifacts and identify limitations in the final reply.
 ```
 
-Add `scripts/` or `references/` when needed and reference their relative paths. Import the whole folder or ZIP to include supporting files; importing `SKILL.md` alone does not include adjacent files. Do not store tokens or private research data in the package.
+Add `scripts/` or `references/` when needed and reference their relative paths. Import a ZIP or `.skill` package to include supporting files; importing `SKILL.md` alone does not include adjacent files. Do not store tokens or private research data in the package.
 
 ## 2. Import from local files or Git
 
-Open the library management view in **System settings → Skills** and choose a file, folder, or Git import:
+Open **Skills** in the left rail and select **Add skill**. Three entries are available:
 
-- **File**: select `SKILL.md` or a ZIP containing the package.
-- **Folder**: select the skill directory, preserving script and reference paths.
-- **Git**: provide an HTTPS/SSH repository URL and, optionally, a ref and subdirectory. Inspect detected skills before importing. Private repositories use Git credentials or SSH configuration on the backend host; do not place tokens in URLs.
+- **Upload skills**: choose one `SKILL.md` or a `.zip` / `.skill` package that contains one; a ZIP brings its scripts and references with it. Drag it onto the drop area or click **Choose file**, then confirm with **OK**.
+- **Import from GitHub**: enter the repository URL (the dialog covers a public GitHub repository), optionally set a ref or subdirectory under **Advanced options**, and select **Inspect**. ScienceDiscovery lists the skill packages it finds at that commit; tick the ones to import and select **Import N selected** (for example, **Import 1 selected**). Private repositories need working Git credentials on the backend host; do not put tokens in URLs.
+- **Write from scratch**: create the name, description and instructions in the app, then add files afterwards.
 
-A File import accepts one package per archive: `SKILL.md` must sit at the package root — the ZIP's root, or the single top-level directory the ZIP wraps, whose name must match the skill's `name` — the archive may hold at most 500 entries (directory records included), the package at most 500 files, and the limits are 25 MiB for the archive and 50 MiB unpacked. A `Code → Download ZIP` archive of a repository that holds several skills does not have that shape — the skills sit in subdirectories and there is no `SKILL.md` at the package root — so File import refuses it. Use **Git** with the repository URL instead: inspect the skills it detects, then choose what to import.
+One archive imports one skill package: `SKILL.md` must sit at the package root — the ZIP's root, or the single top-level directory the ZIP wraps, whose name must match the skill's `name` — the archive may hold at most 500 entries (directory records included), the package at most 500 files, and the limits are 25 MiB for the archive and 50 MiB unpacked. A `Code → Download ZIP` archive of a repository that holds several skills does not have that shape — the skills sit in subdirectories and there is no `SKILL.md` at the package root — so **Upload skills** refuses it. Use **Import from GitHub** with the repository URL instead: inspect the packages it finds, then choose what to import.
 
 Open the imported Skill and inspect its name, instructions, and supporting files. Packaging a script does not execute it or install Python/R dependencies. Dependencies remain managed through scientific environments.
 
-### Folder import compatibility and automation limits
-
-**Skills → Import → Folder** works in ordinary Chromium-based browsers with native directory selection (`webkitdirectory`). If the browser lacks this capability, Folder is disabled; use a package ZIP through **File**, or use **Git**. This browser capability check and the alternative guidance were added in [PR #352](https://github.com/openJiuwen-ai/sciencediscovery/pull/352).
-
-Some external automation hosts or file-picker wrappers, such as the Scenario 2 Case A setup reported in [issue #339](https://github.com/openJiuwen-ai/sciencediscovery/issues/339), may reject a directory path even when the browser exposes `webkitdirectory`. This remaining limitation belongs to the host or driver. In that environment, prefer ZIP/Git to preserve the complete package, or use Folder in a real browser with native directory selection.
-
-The repository's Playwright journey **J11** ([`apps/desktop/e2e/settings.spec.ts`](../../../apps/desktop/e2e/settings.spec.ts)) successfully passes a directory to `setInputFiles` and verifies that the imported Skill retains its supporting file. J11 is not blocked by the external host limitation; it does not reproduce that external picker setup.
-
 ## 3. Check runtime availability
 
-Library presence and runtime enablement are separate:
+An installed Skill and its runtime enablement are separate:
 
-- **JiuwenSwarm backend**: inspect runtime skills and switches in the JiuwenSwarm Skills view. ScienceDiscovery skills are imported before runs. These switches apply across sessions, not as individual Specialist allowlists. Restore the runtime connection first if it is unavailable.
+- **JiuwenSwarm backend**: the Skills page lists JiuwenSwarm runtime skills alongside ScienceDiscovery skills; use each row's switch to enable or disable the runtime skill. ScienceDiscovery skills are imported before runs. These switches apply across sessions, not as individual Specialist allowlists. Restore the runtime connection first if it is unavailable.
 - With the default JiuwenSwarm prompt and tools, the Agent loads an imported Skill through `skill_tool`. If that loader fails, `read_skill` and `read_skill_resource` provide the product fallback. See [Agent backends](../reference/agent-backends.md).
 - **Backends with Project / Session skill selection**: `all` permits installed skills; `selected` requires adding the new Skill to the effective allowlist. Check whether Session settings override the Project.
 
 Installation does not establish that the Agent read the Skill. Create a test session, upload a small CSV, and explicitly request `csv-quality-check`. Select the matching skill suggestion if offered by the composer. Inspect execution records and artifacts rather than relying on the response mentioning its name.
 
-## 4. Edit it or request an Agent draft
+## 4. Edit or update a Skill
 
-Edit your managed Skill in the manager and inspect saved versions and differences. Built-ins are read-only; import a separately named variant rather than overwriting them.
+Open a managed Skill in **Skills** and select **Edit** to change its fields or files; built-in Skills are read-only. Any UTF-8 file can be edited in the editor, and **New file** / **Upload** add files under the tree; select **Save** to apply. The current Skills page has no version-history or diff view; saving an edit updates the installed package. To keep a variant, create or import one under a different name rather than overwriting a built-in entry.
 
-You can also explicitly ask: “Turn this CSV checking procedure into a reusable Skill.” The Agent produces a pending draft. Review its files in Skills and confirm before it is installed. Review later Git changes too; importing does not imply unattended automatic updates.
+You can also ask the Agent to create a Skill (`create_skill`); it writes a pending review draft in the backend, but the current Desktop Skills page does not expose draft review or Skill Library publication, so that workflow is API-only today — see [Skill library design](../developer-docs/skill-library-management.md). Importing from Git or uploading a ZIP does not enable unattended updates; re-import or edit explicitly to update the installed Skill.
 
-## 5. Publish Skill Library proposals and find the result
-
-An Agent self-evolution proposal starts as `pending`. Publishing merges every still-pending proposal in the batch into one new immutable library version. Publishing is idempotent: a proposal that is already published is satisfied, the response names the version that already holds it, and a batch containing only published proposals succeeds without creating a version. A rejected or unknown proposal id is an error that names the id and its status.
-
-Publication does not enable the skill. Library-only skills are intentionally absent from the **Skills** catalog. To let a Session use them, open **Project settings** or **Session settings → Skill Libraries**, mount the library, and optionally pin a version. A run resolves `head` to a concrete version at start, so later publications do not change a running Session.
-
-To inspect what was published, open **System settings → Skills → Libraries**, select the library and a version, and read the skill ids and descriptions it contains. **View SKILL.md** shows the frozen source and **Download SKILL.md** exports it. A published proposal stays in the proposal list with its status and a link to the version that contains it. Library versions are immutable; rolling back publishes another version rather than editing history.
+## 5. Related reading
 
 - [Scientific MCP and Skills](../core/mcp-skills.md): capabilities included with the product.
 - [Create Specialists](configure-specialists.md): use methods in focused roles.

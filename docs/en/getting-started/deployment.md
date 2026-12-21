@@ -177,8 +177,7 @@ see [Configure a network proxy](../advanced-setup/configure-network-proxy.md).
 
 ### Change the workspace directory
 
-Open **System settings** in the app, change the data directory, and restart as prompted. Reinstalling also lets
-you pick a different install location.
+The desktop app has no data-directory control in **Settings**: the folder chosen in the first-run setup is recorded and fixed at each launch, and changing it inside the app is not supported. To move state, quit the app, move the data directory as a whole, and point the launch configuration at the new location (`SCIENCE_DISCOVERY_DATA_DIR` for source and `ScienceDiscovery serve` launches — see the [configuration reference](../reference/configuration.md)); the desktop installer does not offer a data-directory switch.
 
 ### Uninstall
 

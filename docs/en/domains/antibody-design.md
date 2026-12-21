@@ -47,28 +47,25 @@ and residues before starting the models. If any input is missing, it should stop
 This tutorial connects to a separate Ascend Linux machine over SSH. Add the remote Runner as
 follows:
 
-1. Open **System configuration → Runners**, then click **Add Runner**.
-2. Select **Add SSH machine**. Enter the SSH alias or IP/host name, port, user name, and either a
+1. Open **Settings → Runtime environments** and, under **Execution machines**, click **Add a remote Runner**.
+2. Keep **SSH** as the connection type. Enter the SSH alias or IP/hostname that helps the Agent identify the
+   Runner, such as “Ascend 910B3 antibody design,” together with the port, login user, and either a
    password or private key. You can also import an existing Host entry from your local `ssh_config`.
-3. Enter a name and description that help the Agent identify the Runner, such as “Ascend 910B3
-   antibody design.”
-4. Click **Probe and add**. If the first connection reports an unknown host key, verify the
+3. Click **Register and test**. If the first connection reports an unknown host key, verify the
    fingerprint with the machine administrator before clicking **Trust and continue**.
-5. On the Runner card, click **Connect Runner** and wait until its status becomes **Connected**. If
+4. On the Runner card, click **Connect** and wait until its status becomes **Ready**. If
    the remote machine does not yet have a Runner, ScienceDiscovery automatically deploys the
    single-file SEA Runner matching the current version. The remote machine does not need Node.js,
    and Runner traffic always travels through the SSH tunnel.
 
-![Add an SSH Runner in system configuration](../../images/antibody-design/runner-add-en.jpg)
+![Add an SSH Runner in Runtime environments](../../images/antibody-design/runner-add-en.jpg)
 
-*The Add Runner screen on a real installation. Enter credentials only on the settings page; never
-put passwords or private keys in a task prompt.*
+*The Add Runner screen on a real installation. Enter credentials only on the Runtime environments page; never put passwords or private keys in a task prompt.*
 
 The remote machine still needs Linux, a working Bubblewrap sandbox, and Ascend drivers/CANN that can
 access the NPU. These are machine-level dependencies and are not installed by the Skill. If the
-connection fails, open **Connection process** to inspect each step. After the connection succeeds,
-use **Check connection** and **Refresh resources** to verify that the Runner version, disk, CPU,
-memory, and NPU inventory are available.
+connection fails, open **Connection log** to inspect each step. After the connection succeeds,
+verify the Runner version, disk, CPU, memory, and NPU inventory in **Connection and resources**.
 
 ### 3.1 Select NPUs for the remote Runner
 
@@ -89,7 +86,7 @@ Only NPU 5 is selected in the screenshot, so it is renumbered from device 0 insi
 
 ### 3.2 Allow the current Session to use the Runner
 
-The machine catalog in system configuration only records that the Runner exists. Return to the
+The machine catalog in **Settings → Runtime environments** only records that the Runner exists. Return to the
 Session created in step 1, open **More actions → Settings** at the end of its row, and find the
 **Runners** section. Under **Allowed Runners**, select **Override** and enable this Runner. You can
 also set it as the default for new Sessions in the Project's **Runner** settings. After saving,
@@ -103,7 +100,7 @@ for this task.*
 ## 4. Allow network access for first-time resource preparation
 
 On the first run, the Skill prepares pinned model code and weights in the current Session's Runner
-Workspace. Open **System configuration → Sandbox network**, set the mode to **Domain allowlist**,
+Workspace. Open **Settings → Sandbox network**, set the mode to **Domain allowlist**,
 and enter one domain per line under **Allowed domains**:
 
 - `gitcode.com`
@@ -111,10 +108,9 @@ and enter one domain per line under **Allowed domains**:
 - `tools.mindspore.cn`
 - `af3-dev.tos-cn-beijing.volces.com`
 
-![Configure the sandbox network domain allowlist](../../images/antibody-design/sandbox-network-en.jpg)
+![Configure the sandbox network domain allowlist in Settings](../../images/antibody-design/sandbox-network-en.jpg)
 
-*The Domains field on the Sandbox network page is the allowlist entry point. Confirm that the mode
-is Domain allowlist, then save the settings.*
+*Use the **Allowed domains** field under **Settings → Sandbox network**; confirm the mode is **Domain allowlist**, then save.*
 
 The last domain provides the Protenix CCD cache. Do not switch to unrestricted networking for
 convenience. Preparation verifies pinned source revisions, file sizes, and SHA-256 hashes, and uses
@@ -165,11 +161,9 @@ in advance; approve the scientific-environment change if a permission card appea
 validation, and the model run continue to use the same environment ID, while the actual environment
 revision is recorded for traceability.
 
-![Managed Python environment created by the Skill](../../images/antibody-design/managed-environment-en.jpg)
+![Scientific environments in Runtime environments](../../images/antibody-design/managed-environment-en.jpg)
 
-*During a real run, the managed-environment card created by the Agent shows the environment name,
-revision, task ID, and installed dependencies. This is a checkpoint, not a request for manual
-preconfiguration.*
+*Scientific environments are listed under **Settings → Runtime environments → Built-in Runner**. During a real run, the managed environment card created by the Agent shows the environment name, revision, task ID, and installed dependencies. This is a checkpoint, not a request for manual preconfiguration.*
 
 If environment preparation fails, use the Agent's error to check whether managed scientific
 environments are enabled for the Runner, whether the package source is reachable, or whether an
@@ -253,11 +247,9 @@ In **Artifacts**, open the `.cif` file under `04_protenix_output`. On the **Prev
 **Open the interactive Mol* viewer**. You can rotate and zoom the Protenix prediction and inspect it
 by chain directly inside ScienceDiscovery.
 
-![Inspect a Protenix-predicted structure in ScienceDiscovery](../../images/antibody-design/protenix-structure.png)
+![Inspect a structure in the built-in 3D artifact preview (1ATP example shown)](../../images/antibody-design/protenix-structure-en.png)
 
-*The Protenix CIF from the full-parameter run is open in ScienceDiscovery's built-in Mol* viewer.
-Chains use different colors, and you can select residues, switch representations, or measure the
-structure.*
+*The updated built-in 3D preview (1ATP example shown). Protenix results open the same way, with chains in different colors; you can select residues, switch representations, or measure the structure.*
 
 Open `protenix_screening_summary.csv` to compare each candidate's screening status, ipTM, pTM, and
 hotspot contact row by row, then open its corresponding `.cif` file to inspect the structure. A
@@ -274,7 +266,7 @@ Execution exit code indicates a run failure.
 - **No usable environment:** Confirm that managed scientific environments are enabled for the
   Runner and approve the environment change. The Skill creates or updates an environment on the
   same Runner, then rechecks the full `requirements.txt`.
-- **NPU unavailable:** Return to system configuration and confirm that the Runner detected the
+- **NPU unavailable:** Return to **Settings → Runtime environments** and confirm that the Runner detected the
   device as sandbox-usable and that the selection was saved on the Runner card.
 - **Hotspot validation fails:** Use the available chains and CA residues listed in the error to fix
   the numbering. Do not ask the Agent to guess.

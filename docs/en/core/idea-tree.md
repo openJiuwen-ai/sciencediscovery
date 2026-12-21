@@ -22,12 +22,12 @@ Each round proposes a batch of candidates, develops and assesses them, and adds 
 
 ## Choose a template and exploration intensity
 
-Open **System settings → Idea Tree**, select a template and intensity, and save. Changes apply to new research; an existing research task keeps its original settings.
+Open **Settings → Idea Tree**, select a template and intensity, and save. Changes apply to new research; an existing research task keeps its original settings.
 
 | Research template | Assessment focus |
 |---|---|
-| General scientific hypothesis exploration | Scientific validity, evidence and validation readiness, feasibility and risk |
-| Water treatment material design | Activity, stability, sustainability |
+| General scientific hypothesis | Scientific validity, evidence and validation readiness, feasibility and risk |
+| Water-treatment materials | Activity, stability, sustainability |
 
 Choose **Quick**, **Standard**, or **Deep**. Quick gives an initial view of possible directions; Standard suits general exploration; Deep allows more branches and assessment rounds, usually taking more time and model usage. Research finishes when it reaches limits such as rounds or candidate count, or has no direction left to expand.
 

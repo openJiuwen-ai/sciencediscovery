@@ -14,7 +14,7 @@ ScienceDiscovery 提供若干预置 Specialist，覆盖文献检索、证据提�
 
 预置 Specialist 的完整清单会随版本演进，见[预置科研能力参考](../reference/builtin-research-capabilities.md)。
 
-![预置与自定义专业角色](../../images/specialist.png)
+![内置与自定义专家](../../images/specialist.png)
 
 预置角色的职责可以启用或停用。角色名称不会带来专业资格，多个角色也可能共享模型偏差；清楚的分工帮助你检查过程，而不替代科研验证。`result-evaluator` 是研究流程中的结果评价角色，与面向产物的 [Reviewer 机制](science-memory-reviewer.md) 也不是同一个入口。
 

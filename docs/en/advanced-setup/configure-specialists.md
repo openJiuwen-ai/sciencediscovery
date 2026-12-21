@@ -112,7 +112,7 @@ The **Connect Codex to continue** card is the fallback configuration surface.
 Enter the API key only there; never put secrets in chat or Specialist instructions.
 The card also lets you disable native fallback before Codex starts. Keys use the
 authenticated secret endpoint, encrypted separately and scoped to the Session;
-Always-allow cannot supply a key. API-key authentication is supported; host
+Full access cannot supply a key. API-key authentication is supported; host
 ChatGPT OAuth state is never imported. Setup waits count toward the deadline.
 
 The pinned Codex CLI runs inside the Runner's Bubblewrap/seccomp launch profile,
