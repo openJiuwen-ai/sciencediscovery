@@ -88,8 +88,8 @@ TC-E2E-01 (Research Team) starts at L5 and retains its Release case identity.
 | Profile | Planned identities | Shards |
 | --- | ---: | --- |
 | L3 / `merge` | 10 | `basic` |
-| L4 / `daily` | 26 | `basic` and 16 research workers (`research-1` through `research-16`) |
-| L5 / `release` | 74 | `basic` and 64 research workers (`research-1` through `research-64`) |
+| L4 / `daily` | 27 | `basic` and 17 research workers (`research-1` through `research-17`) |
+| L5 / `release` | 75 | `basic` and 65 research workers (`research-1` through `research-65`) |
 
 The `basic` shard runs its cases serially. Each research worker runs one
 planned identity. The merge profile also runs the isolated Desktop smoke and

@@ -31,7 +31,7 @@ function realCaseId(entry) {
   const biomni = biomniCase(entry);
   if (biomni) return biomni;
   const title = decodeURIComponent(entry.id);
-  return title.match(/\b(?:DRB-\d+|TC-E2E-01|PUCT-COMPRESS)\b/)?.[0] ?? title;
+  return title.match(/\b(?:DRB-\d+|TC-E2E-01|PUCT-COMPRESS|DNA-DESIGN-01)\b/)?.[0] ?? title;
 }
 
 /** Keep only the named real cases (e.g. DRB-59). Records filter on the plan. */
