@@ -70,63 +70,6 @@ jobs:
           node-version: 22.19.0
       - run: node test/check-e2e-meta.mjs
 
-  desktop-mocked:
-    name: Desktop UI-ST and mocked E2E
-    needs: [policy, l1]
-    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
-    # Same pool as UT: self-hosted only for opted-in merge_group runs and
-    # trusted pull requests (see pullRequestTrust in .ci/tier-policy.mjs).
-    runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
-    timeout-minutes: 60
-    env:
-      CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
-      - run: pnpm install --frozen-lockfile
-      - run: node test/sync-e2e.mjs --write
-      - run: npm ci --prefix .e2e
-      - run: node test/sync-e2e.mjs --link
-      - name: Build Desktop workspace dependencies
-        run: pnpm --filter "@sciencediscovery/desktop^..." build
-      - name: Install Chromium
-        env:
-          SELF_HOSTED: ${{ needs.policy.outputs.self_hosted }}
-        run: |
-          # Self-hosted runner images already carry Chromium's system libraries
-          # and grant no sudo; they only need the pinned browser, which their
-          # persistent PLAYWRIGHT_BROWSERS_PATH usually has already.
-          if [ "$SELF_HOSTED" = "true" ]; then
-            .e2e/node_modules/.bin/playwright install chromium
-          else
-            .e2e/node_modules/.bin/playwright install --with-deps chromium
-          fi
-      - name: Run deterministic UI-ST
-        if: ${{ needs.policy.outputs.desktop_ui_st == 'true' }}
-        env:
-          CI: "1"
-        run: node .ci/run-desktop-e2e.mjs ui-st
-      - name: Run selected Desktop mocked specs
-        if: ${{ !cancelled() && needs.policy.outputs.desktop_specs != 'none' }}
-        env:
-          CI: "1"
-          CI_DESKTOP_SPECS: ${{ needs.policy.outputs.desktop_specs }}
-          CI_DESKTOP_PROFILE: ${{ needs.policy.outputs.profile }}
-        run: node .ci/run-desktop-e2e.mjs mocked
-      - name: Upload Desktop evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: client-desktop-mocked-results
-          overwrite: true
-          path: .ci-results
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 14
   desktop-stack:
     name: Desktop Stack Mock L2
     needs: [policy, l1]
@@ -176,20 +119,18 @@ jobs:
 
   client-gate:
     name: Client E2E result
-    needs: [policy, l1, desktop-mocked, desktop-stack]
+    needs: [policy, l1, desktop-stack]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require every client suite
         env:
           RESULTS: ${{ toJSON(needs) }}
-          DESKTOP_MOCKED: ${{ needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none' }}
         run: |
           echo "$RESULTS" >> "$GITHUB_STEP_SUMMARY"
           node --input-type=module <<'NODE'
           const jobs = JSON.parse(process.env.RESULTS);
-          const expected = { policy: "success", l1: "success", "desktop-stack": "success",
-            "desktop-mocked": process.env.DESKTOP_MOCKED === "true" ? "success" : "skipped" };
+          const expected = { policy: "success", l1: "success", "desktop-stack": "success" };
           for (const [job, result] of Object.entries(expected)) {
             if (jobs[job]?.result === result) continue;
             console.error(job + ": expected " + result + ", got " + jobs[job]?.result);

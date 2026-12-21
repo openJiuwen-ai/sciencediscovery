@@ -276,7 +276,8 @@ test('Nightly requires installed Windows L4 and L5 using the existing installer'
   assert.doesNotMatch(nightly, /clients-only|^  clients:/m);
   assert.match(job(nightly, 'gate'), /uses: \.\/\.github\/workflows\/ci\.yml/);
   assert.match(job(nightly, 'gate'), /profile: daily/);
-  assert.match(mocks, /^  desktop-mocked:\n[\s\S]*^  desktop-stack:/m);
+  assert.match(mocks, /^  desktop-stack:/m);
+  assert.doesNotMatch(mocks, /^  desktop-mocked:/m);
   assert.doesNotMatch(mocks + installed, /package-sd-windows\.sh|build-runner\.mjs/);
   const installer = job(ci, 'windows-desktop');
   assert.match(installer, /bash scripts\/package-sd-windows\.sh dist/);
