@@ -56,6 +56,7 @@ import type {
   DeclareResult,
   Subagent,
   SubagentInput,
+  SubagentStopReason,
   Environment,
   EnvironmentRevision,
   InstallEnvironmentRequest,
@@ -329,19 +330,6 @@ function skillReviewDraftView(draft: SkillReviewDraftSummary): SkillReviewDraftS
   };
 }
 
-/** Why a delegated child stopped. The union lists only values something can
- *  produce: `loop_capped` and `token_capped` were declared here but no path ever
- *  assigned them, so a consumer could not tell "did not happen" from "not
- *  implemented" (#1893). */
-type SubagentStopReason =
-  | "cancelled"
-  | "completed"
-  | "failed"
-  | "result_validation_failed"
-  | "timed_out"
-  | "turn_capped"
-  | "wall_clock_capped";
-
 function subagentTokenUsage(usage: Subagent["usage"]): {
   input_tokens: number;
   output_tokens: number;
@@ -362,7 +350,19 @@ function subagentTurnBudgetSpent(subagent: Subagent): boolean {
   return budget !== undefined && subagent.turnCount >= budget;
 }
 
-function subagentStopReason(subagent: Subagent): SubagentStopReason {
+/** True when the error is the gateway idle-watchdog wording, which carries no
+ *  "timeout" substring. Keep in sync with `classifySubagentFailure` and
+ *  `services/api/src/timeouts` (gateway_idle). */
+function isGatewayIdleError(subagent: Pick<Subagent, "error">): boolean {
+  return subagent.error !== undefined && /\bno gateway progress for \d+ ms\b/i.test(subagent.error);
+}
+
+/**
+ * Derive why a child stopped from its persisted outcome. `gateway_idle` is
+ * distinguished before the generic timed-out split, so an idle-watchdog stop
+ * is not reported as a wall-clock cap (#2702).
+ */
+export function subagentStopReason(subagent: Subagent): SubagentStopReason {
   if (subagent.resultValidation?.status === "failed") return "result_validation_failed";
   if (subagent.status === "cancelled") return "cancelled";
   if (subagent.status === "failed") return "failed";
@@ -371,6 +371,7 @@ function subagentStopReason(subagent: Subagent): SubagentStopReason {
     // used to be sniffed out of `/maxTurns=/` in the error string, so a
     // wall-clock expiry reported the same token as its own status and the
     // difference lived only in prose (#1893).
+    if (isGatewayIdleError(subagent)) return "gateway_idle";
     return subagentTurnBudgetSpent(subagent) ? "turn_capped" : "wall_clock_capped";
   }
   // A child that spent its whole turn budget still reports `completed` upstream.
@@ -442,7 +443,7 @@ async function summarizeSubagentResult(subagent: Subagent, saveSubagentResult?: 
   if (truncated) {
     try { resultRef = (await saveSubagentResult?.(fullFinalText))?.ref; } catch { resultRef = undefined; }
   }
-  const stopReason = subagentStopReason(subagent);
+  const stopReason = subagent.stopReason ?? subagentStopReason(subagent);
   const tokenUsage = subagentTokenUsage(subagent.usage);
   const modelName = subagent.model?.model ?? subagent.model?.name;
   return {

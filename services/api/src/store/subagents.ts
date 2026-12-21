@@ -18,12 +18,14 @@ import {
   DEFAULT_SUBAGENT_MAX_TURNS,
   DEFAULT_SUBAGENT_TIMEOUT_SECONDS,
 } from "@sciencediscovery/orchestration";
-import type {
-  ModelRunInfo,
-  Subagent,
-  SubagentBrief,
-  SubagentInput,
-  SubagentResultValidation,
+import {
+  SUBAGENT_STOP_REASONS,
+  type ModelRunInfo,
+  type Subagent,
+  type SubagentBrief,
+  type SubagentInput,
+  type SubagentResultValidation,
+  type SubagentStopReason,
 } from "@sciencediscovery/schema";
 
 import { normalizeSubagentBrief } from "../subagent-brief.js";
@@ -161,6 +163,10 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
         totalTokens: rawUsage.totalTokens,
       }
     : undefined;
+  const stopReason = typeof value.stopReason === "string"
+    && (SUBAGENT_STOP_REASONS as readonly string[]).includes(value.stopReason)
+    ? value.stopReason as SubagentStopReason
+    : undefined;
   return {
     createdAt: typeof value.createdAt === "string" ? value.createdAt : new Date().toISOString(),
     ...(isRecord(value.contextRef) && value.contextRef.pool === "agent-state"
@@ -194,6 +200,7 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
       && (value.runtimeInput.state === "pending" || value.runtimeInput.state === "configured")
       ? { runtimeInput: { id: value.runtimeInput.id, runtime: value.runtimeInput.runtime as "codex" | "claude-code" | "acp", state: value.runtimeInput.state } } : {}),
     status,
+    ...(stopReason ? { stopReason } : {}),
     steps: rawSteps as Subagent["steps"],
     timeoutSeconds: typeof value.timeoutSeconds === "number" && value.timeoutSeconds > 0 ? value.timeoutSeconds : DEFAULT_SUBAGENT_TIMEOUT_SECONDS,
     turnCount: typeof value.turnCount === "number" && value.turnCount >= 0 ? value.turnCount : 0,

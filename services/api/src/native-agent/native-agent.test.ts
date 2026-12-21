@@ -1414,6 +1414,63 @@ test("native Agent exposes network consent and returns its blocked decision with
 });
 
 
+test("idle watchdog pauses while a state provider captures context", { timeout: 10_000 }, async () => {
+  let captures = 0;
+  const restore = setModelTurnStreamerForTest(scriptStreamer([() => textTurn("Done.")]).streamer);
+  try {
+    await createNativeAgent({
+      ...workspace(),
+      runIdleTimeoutMs: 100,
+      runTimeoutMs: 0,
+      stateProviders: [{
+        id: "slow-state",
+        capture: async (signal) => {
+          captures += 1;
+          await delay(300, signal);
+          return { id: "slow-state", schemaVersion: 1, revision: "slow-1", value: { ready: true }, fidelity: "captured" };
+        },
+      }],
+    }).execute("Wait for state capture.");
+    assert.ok(captures >= 1, "the slow provider must run during context assembly");
+  } finally { restore(); }
+});
+
+test("idle watchdog pauses while the turn state commit records its event", { timeout: 30_000 }, async () => {
+  let committed = 0;
+  const base = workspace();
+  const dataDir = mkdtempSync(join(tmpdir(), "native-agent-versioning-"));
+  const restore = setModelTurnStreamerForTest(scriptStreamer([() => textTurn("Done.")]).streamer);
+  try {
+    await createNativeAgent({
+      ...base,
+      config: { ...base.config, dataDir },
+      versioning: {
+        agentId: "main",
+        trajectoryId: "trajectory",
+        requestExecutionId: "execution",
+        recordEvent: async (event) => {
+          if (event.type === "agent.record" && event.name === "state.committed") {
+            committed += 1;
+            await delay(300);
+          }
+        },
+      },
+      runIdleTimeoutMs: 100,
+      runTimeoutMs: 0,
+    }).execute("Commit a state event.");
+    assert.equal(committed, 1, "the slow state.committed record must run");
+  } finally { restore(); }
+});
+
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason ?? new Error("aborted")); return; }
+    const abort = () => { clearTimeout(timer); reject(signal?.reason ?? new Error("aborted")); };
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, ms);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
 test("native model input observations describe the actual client input", async () => {
   const { calls, streamer } = scriptStreamer([() => textTurn("Done.")]);
   const restore = setModelTurnStreamerForTest(streamer);

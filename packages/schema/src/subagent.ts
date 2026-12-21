@@ -126,6 +126,32 @@ export interface SubagentStep {
   toolName?: string;
 }
 
+/**
+ * Why a delegated child stopped. Every value is produced by a real terminal
+ * path; `gateway_idle` is the idle-watchdog branch, which used to be hidden
+ * behind `failed` and a prose error (see #2702).
+ */
+export type SubagentStopReason =
+  | "cancelled"
+  | "completed"
+  | "failed"
+  | "gateway_idle"
+  | "result_validation_failed"
+  | "timed_out"
+  | "turn_capped"
+  | "wall_clock_capped";
+
+export const SUBAGENT_STOP_REASONS: readonly SubagentStopReason[] = [
+  "cancelled",
+  "completed",
+  "failed",
+  "gateway_idle",
+  "result_validation_failed",
+  "timed_out",
+  "turn_capped",
+  "wall_clock_capped",
+];
+
 export interface Subagent {
   runtimeOptions?: Exclude<import("./specialist.js").SpecialistRuntime, { kind: "native" }>;
   /** Credential-free interactive setup state; the secret travels over a dedicated API. */
@@ -166,6 +192,8 @@ export interface Subagent {
   specialistConfigHash?: string;
   specialistId?: string;
   status: "cancelled" | "completed" | "failed" | "running" | "timed_out";
+  /** Machine-readable terminal reason; absent on records written before #2702. */
+  stopReason?: SubagentStopReason;
   steps: SubagentStep[];
   timeoutSeconds: number;
   turnCount: number;

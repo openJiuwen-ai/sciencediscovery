@@ -17,11 +17,12 @@ function subagent(overrides: Partial<Subagent>): Subagent {
 }
 
 test("reopening a child for a wake turn keeps when and how its task ended", () => {
-  const failed = subagent({ status: "failed", error: "Result validation failed", finishedAt: "2026-09-16T01:00:00.000Z" });
+  const failed = subagent({ status: "failed", error: "Result validation failed", finishedAt: "2026-09-16T01:00:00.000Z", stopReason: "result_validation_failed" });
   const reopened = reopenSubagentForContinuation(failed);
   assert.equal(reopened.status, "running");
   assert.equal(reopened.error, "Result validation failed");
   assert.equal(reopened.finishedAt, "2026-09-16T01:00:00.000Z");
+  assert.equal(reopened.stopReason, undefined, "a running child has no terminal reason yet");
   assert.equal(reopened.turnCount, 2);
 });
 
@@ -41,11 +42,12 @@ test("a wake turn that closes normally does not turn a failed task into a clean 
 test("reopening an interrupted child drops the placeholder the API exit left behind", () => {
   const interrupted = subagent({
     error: "API process exited before this child finished", finishedAt: "2026-09-16T01:00:00.000Z",
-    interruptedByRestart: true, status: "failed", turnCount: 1,
+    interruptedByRestart: true, status: "failed", turnCount: 1, stopReason: "gateway_idle",
   });
   const reopened = reopenSubagentForContinuation(interrupted);
   assert.equal(reopened.status, "running");
   assert.equal(reopened.error, undefined, "the placeholder reason is not an outcome to preserve");
+  assert.equal(reopened.stopReason, undefined, "the old terminal reason is not carried into a new turn");
   assert.equal(reopened.finishedAt, undefined, "the task has not ended yet");
   assert.equal(reopened.interruptedByRestart, undefined);
   assert.equal(reopened.turnCount, 1, "the committed part of the task is kept");

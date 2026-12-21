@@ -37,7 +37,7 @@ import {
   type WorkspaceFileProvenance,
 } from "@sciencediscovery/schema";
 
-import { createSubagentTools, createWorkspaceTools, filterTools, findWindowsReservedDeviceSegment, isWindowsReservedDeviceName, normalizeWorkspaceRelativePath, sandboxWorkspacePaths, scanWorkspaceWithStatus, subagentFinalText, workspaceRelativeCwd } from "./workspace.js";
+import { createSubagentTools, createWorkspaceTools, filterTools, findWindowsReservedDeviceSegment, isWindowsReservedDeviceName, normalizeWorkspaceRelativePath, sandboxWorkspacePaths, scanWorkspaceWithStatus, subagentFinalText, subagentStopReason, workspaceRelativeCwd } from "./workspace.js";
 import { ENVIRONMENT_TOOL_NAMES } from "./environment-tool-names.js";
 import { MCP_MODEL_RESULT_MAX_BYTES } from "./mcp-result-view.js";
 import {
@@ -3656,6 +3656,75 @@ test("a wall-clock timeout reports a reason distinct from its status (#1893)", a
   assert.notEqual(summary.stopReason, summary.status);
   // Emitted for every stop, so a consumer that reads only this field has it.
   assert.equal(summary.subagent_stop_reason, "wall_clock_capped");
+});
+
+test("an idle-watchdog stop reports gateway_idle, not a wall-clock cap (#2702)", async () => {
+  const timestamp = new Date().toISOString();
+  const base = {
+    createdAt: timestamp,
+    effectiveMaxTurns: 80,
+    maxTurns: 80,
+    parentTurnId: "turn-1",
+    sessionId: "session-1",
+    status: "timed_out" as const,
+    steps: [],
+    timeoutSeconds: 7200,
+    turnCount: 45,
+  };
+  const idle: Subagent = {
+    ...base,
+    error: "Agent run stalled: no gateway progress for 900000 ms",
+    id: "subagent-idle",
+    input: { description: "Idle", prompt: "Wait." },
+  };
+  assert.equal(subagentStopReason(idle), "gateway_idle");
+
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    runSubagent: async (input): Promise<Subagent> => ({ ...idle, input }),
+  });
+  const task = tools.find((candidate) => candidate.name === "task");
+  assert.ok(task);
+  const result = await task.execute("task-call", { description: "Idle", prompt: "Wait." });
+  const summary = JSON.parse((result.content[0] as { text: string }).text) as Record<string, unknown>;
+  assert.equal(summary.status, "timed_out");
+  assert.equal(summary.stopReason, "gateway_idle");
+  assert.equal(summary.subagent_stop_reason, "gateway_idle");
+
+  // A ceiling stop is still reported as the budget cap, and a provider failure
+  // stays a failure, so the new branch does not swallow either (#1893).
+  assert.equal(subagentStopReason({ ...idle, error: "Agent exceeded maxTurns=80", turnCount: 80 }), "turn_capped");
+  assert.equal(subagentStopReason({ ...idle, error: "Provider rejected request", status: "failed" }), "failed");
+});
+
+test("a task summary prefers the persisted stopReason over re-deriving it (#2702)", async () => {
+  const timestamp = new Date().toISOString();
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    runSubagent: async (input): Promise<Subagent> => ({
+      createdAt: timestamp,
+      effectiveMaxTurns: 80,
+      error: "Subagent exceeded its 1200 second wall-clock timeout",
+      id: "subagent-persisted",
+      input,
+      maxTurns: 80,
+      parentTurnId: "turn-1",
+      sessionId: "session-1",
+      status: "timed_out",
+      stopReason: "gateway_idle",
+      steps: [],
+      timeoutSeconds: 1200,
+      turnCount: 6,
+    }),
+  });
+  const task = tools.find((candidate) => candidate.name === "task");
+  assert.ok(task);
+  const result = await task.execute("task-call", { description: "Persisted", prompt: "Take your time." });
+  const summary = JSON.parse((result.content[0] as { text: string }).text) as Record<string, unknown>;
+  assert.equal(summary.stopReason, "gateway_idle");
+  assert.equal(summary.subagent_stop_reason, "gateway_idle");
 });
 
 test("a child that stopped on its turn budget says so even when it reports completed (#1893)", async () => {

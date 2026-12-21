@@ -479,6 +479,7 @@ class NativeAgent implements NativeAgentHandle {
   private externalWaitCount = 0;
   private pauseRunDeadline: (() => void) | undefined;
   private resumeRunDeadline: (() => void) | undefined;
+  private suspendIdleDeadline: (() => () => void) | undefined;
   private abortRequested = false;
   private executed = false;
   private readonly contextId: string;
@@ -533,7 +534,11 @@ class NativeAgent implements NativeAgentHandle {
       : options;
     this.toolRegistry = createToolRegistry(toolOptions, this.plugins, this.durableContext, {
       onProgress: (call, chunk) => this.emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
-      recordResult: options.versioning ? async (input) => { await this.versionRecorder?.recordObservation(input); } : undefined,
+      recordResult: options.versioning
+        ? async (input) => {
+          await this.withoutIdleDeadline(async () => { await this.versionRecorder?.recordObservation(input); });
+        }
+        : undefined,
     });
     const toolNames = new Set(this.toolRegistry.values().map((tool) => tool.name));
     this.promptSkills = toolNames.has("read_skill")
@@ -600,6 +605,25 @@ class NativeAgent implements NativeAgentHandle {
     };
   }
 
+  /**
+   * Run an internal persistence or context-assembly step without letting the
+   * gateway idle watchdog count it as no progress. Committed state, workspace
+   * snapshots, and trajectory initialization can take minutes on a loaded
+   * machine; they are work the harness is doing, not a stalled model stream
+   * (#2702). The hard per-turn deadline is deliberately not suspended here, so
+   * a genuinely stuck turn still terminates.
+   */
+  private async withoutIdleDeadline<T>(work: () => Promise<T>): Promise<T> {
+    const suspend = this.suspendIdleDeadline;
+    if (!suspend) return work();
+    const resume = suspend();
+    try {
+      return await work();
+    } finally {
+      resume();
+    }
+  }
+
   /** Compatibility surface for Agent; production AgentRuns call execute(). */
   async prompt(text: string): Promise<void> {
     await this.execute(text);
@@ -630,6 +654,7 @@ class NativeAgent implements NativeAgentHandle {
     let activeSince = Date.now();
     let turnTimeoutId: ReturnType<typeof setTimeout> | undefined;
     let idleTimeoutId: ReturnType<typeof setTimeout> | undefined;
+    let idleSuspensions = 0;
     const abortForTimeout = (kind: "idle" | "turn") => {
       if (timeoutKind) return;
       timeoutKind = kind;
@@ -642,7 +667,7 @@ class NativeAgent implements NativeAgentHandle {
     };
     const markProgress = () => {
       if (idleTimeoutId) clearTimeout(idleTimeoutId);
-      if (this.externalWaitCount > 0) {
+      if (this.externalWaitCount > 0 || idleSuspensions > 0) {
         idleTimeoutId = undefined;
         return;
       }
@@ -666,11 +691,28 @@ class NativeAgent implements NativeAgentHandle {
       if (!turnTimeoutId) armTurnDeadline();
       markProgress();
     };
+    this.suspendIdleDeadline = () => {
+      idleSuspensions += 1;
+      if (idleTimeoutId) {
+        clearTimeout(idleTimeoutId);
+        idleTimeoutId = undefined;
+      }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        idleSuspensions = Math.max(0, idleSuspensions - 1);
+        if (idleSuspensions === 0 && !controller.signal.aborted && this.externalWaitCount === 0) {
+          markProgress();
+        }
+      };
+    };
     armTurnDeadline();
     markProgress();
     if (this.externalWaitCount > 0) this.pauseRunDeadline();
-    // Keep "timeout" in these errors: classifySubagentFailure matches
-    // /timeout/i to preserve the public Subagent timed_out status.
+    // Keep the timeout wording in these errors: classifySubagentFailure matches
+    // /timeout|stalled|no gateway progress/i to preserve the public Subagent
+    // timed_out status.
     const timeoutError = () => timeoutKind === "idle"
       ? new Error(`Agent run stalled: no gateway progress for ${runIdleTimeoutMs} ms`)
       : new Error(`Agent run timeout: gateway turn exceeded ${runTimeoutMs} ms`);
@@ -684,7 +726,7 @@ class NativeAgent implements NativeAgentHandle {
       if (this.options.versioning) {
         this.versionRecorder = new AgentVersionRecorder(this.options.config.dataDir, this.options.workspaceRoot,
           { ...this.options.versioning, deferBeforeState: true }, () => this.runtimeState());
-        await this.versionRecorder.initialize({
+        await this.withoutIdleDeadline(() => this.versionRecorder!.initialize({
           plugins: this.plugins?.manifests ?? [],
           pluginSettings: this.options.pluginSettings ?? {},
           pluginStatuses: this.plugins?.status ?? [],
@@ -703,7 +745,7 @@ class NativeAgent implements NativeAgentHandle {
           toolBindings: this.options.mcpTools?.map((tool) => ({ sourceId: tool.sourceId, toolId: tool.toolId, implementation: tool.execute.toString() })) ?? [],
           specialist: this.options.specialist ?? null,
           subagent: this.options.subagent ?? null,
-        }, this.history);
+        }, this.history));
       }
       const compactor = new HistoryCompactor<WireMessage>(async (prompt, signal, onProgress) => {
         const summaryTurn = await withWireSummary(modelTurnStreamer, "compaction")(
@@ -883,26 +925,27 @@ class NativeAgent implements NativeAgentHandle {
         : undefined;
       const versionLifecycle = this.versionRecorder ? {
         beforeTurn: (input: Parameters<AgentVersionRecorder<WireMessage, ModelInput<WireMessage>, ModelUsage>["beforeTurn"]>[0]) =>
-          this.versionRecorder!.beforeTurn(input),
+          this.withoutIdleDeadline(() => this.versionRecorder!.beforeTurn(input)),
         afterAssembly: (input: Parameters<AgentVersionRecorder<WireMessage, ModelInput<WireMessage>, ModelUsage>["afterAssembly"]>[0]) =>
-          this.versionRecorder!.afterAssembly(input),
-        afterTurn: async (input: Parameters<AgentVersionRecorder<WireMessage, ModelInput<WireMessage>, ModelUsage>["afterTurn"]>[0]) => {
-          // If no tools ran in this turn (final response), `inputState` already
-          // holds the verified workspace snapshot for this turn boundary.
-          const reuseBefore = input.results.length === 0 && this.inputStateTurn === input.turn
-            ? this.inputState?.read<AgentStateRef>("workspace")
-            : undefined;
-          await this.versionRecorder!.afterTurn(input, reuseBefore);
-          const afterRef = this.versionRecorder!.consumeLastAfterWorkspace();
-          sharedBoundaryWorkspace = afterRef ? { turn: input.turn, ref: afterRef } : undefined;
-          runLog.info("trajectory.turn_timing", {
-            executor: "native",
-            sessionId: this.options.sessionId,
-            trajectoryId: this.options.versioning!.trajectoryId,
-            turn: input.turn,
-            ...this.versionRecorder!.consumeTurnTiming(),
-          });
-        },
+          this.withoutIdleDeadline(() => this.versionRecorder!.afterAssembly(input)),
+        afterTurn: async (input: Parameters<AgentVersionRecorder<WireMessage, ModelInput<WireMessage>, ModelUsage>["afterTurn"]>[0]) =>
+          this.withoutIdleDeadline(async () => {
+            // If no tools ran in this turn (final response), `inputState` already
+            // holds the verified workspace snapshot for this turn boundary.
+            const reuseBefore = input.results.length === 0 && this.inputStateTurn === input.turn
+              ? this.inputState?.read<AgentStateRef>("workspace")
+              : undefined;
+            await this.versionRecorder!.afterTurn(input, reuseBefore);
+            const afterRef = this.versionRecorder!.consumeLastAfterWorkspace();
+            sharedBoundaryWorkspace = afterRef ? { turn: input.turn, ref: afterRef } : undefined;
+            runLog.info("trajectory.turn_timing", {
+              executor: "native",
+              sessionId: this.options.sessionId,
+              trajectoryId: this.options.versioning!.trajectoryId,
+              turn: input.turn,
+              ...this.versionRecorder!.consumeTurnTiming(),
+            });
+          }),
       } : undefined;
       const loop = composeRuntime<WireMessage, ModelInput<WireMessage>, ModelUsage>({
         // Sum the per-turn figures into the run's total (#1109). Without this the
@@ -912,7 +955,7 @@ class NativeAgent implements NativeAgentHandle {
         maxModelTurns: effectiveModelTurns(this.options.maxModelTurns),
         maxParallelToolCalls: configuredMaxParallelToolCalls(),
         contextAssembler: {
-          assemble: async (input) => {
+          assemble: (input) => this.withoutIdleDeadline(async () => {
             // Overflow retries change the history window, not the underlying facts.
             if (!input.recovery || this.inputStateTurn !== input.turn || !this.inputState) {
               const provider = (id: string, read: () => unknown | Promise<unknown>, fidelity: "captured" | "reference-only" = "captured"): StateProvider => ({
@@ -959,7 +1002,7 @@ class NativeAgent implements NativeAgentHandle {
             }
             await this.versionRecorder?.captureInputState(this.inputState, input.turn, [...input.history]);
             return contextAssembler.assemble({ ...input, history: projectConfigurationHistory(input.history) });
-          },
+          }),
         },
         modelClient: {
           isInputTooLargeError: error => modelClient.isInputTooLargeError(error),
@@ -967,7 +1010,9 @@ class NativeAgent implements NativeAgentHandle {
             this.emit({ type: "model_input", metrics: measureModelInput(input.systemPrompt, input.tools,
               this.toolRegistry.deferredNames(), this.options.skills?.length ?? 0) });
             const result = await modelClient.invoke(input, signal, observer);
-            await this.versionRecorder?.modelCompleted(result);
+            if (this.versionRecorder) {
+              await this.withoutIdleDeadline(() => this.versionRecorder!.modelCompleted(result));
+            }
             return result;
           },
         },
@@ -1032,6 +1077,7 @@ class NativeAgent implements NativeAgentHandle {
       if (idleTimeoutId) clearTimeout(idleTimeoutId);
       this.pauseRunDeadline = undefined;
       this.resumeRunDeadline = undefined;
+      this.suspendIdleDeadline = undefined;
       this.externalWaitCount = 0;
       await this.plugins?.dispose();
     }
