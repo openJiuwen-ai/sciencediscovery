@@ -236,7 +236,7 @@ export async function restoreRoundHandover(
   return restoredManifests.length > 0;
 }
 
-export async function isolateRestoredProjectVersions(dataDir: string, projectId: string | undefined): Promise<void> {
-  if (!projectId) return;
-  await ensureScopedRoundVersionCatalog(dataDir, projectId);
+export async function isolateRestoredScopeVersions(dataDir: string, researchScopeId: string | undefined): Promise<void> {
+  if (!researchScopeId) return;
+  await ensureScopedRoundVersionCatalog(dataDir, researchScopeId);
 }

@@ -642,6 +642,13 @@ export interface EvolveRun {
   lastSeq: number;
   projectId?: string;
   /**
+   * Trusted research scope for version isolation. Ordinary sessions use
+   * `project:<projectId>`; writable copies use `snapshot:<operationId>`.
+   * Child continues inherit this value. Absent on older ordinary runs, which
+   * still resolve against the global version catalog.
+   */
+  researchScopeId?: string;
+  /**
    * Set when this run was copied out of an imported research-package snapshot:
    * the id of the run it was copied from. The copy is a record of what the package
    * carried, not a search this installation ran, which is why read paths that

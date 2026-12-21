@@ -186,13 +186,14 @@ test("a writable imported copy keeps the same counts after retrieval is disabled
       { runs: packed.runs },
     );
     const localId = restored.runIds.get(parentId)!;
+    const copyScope = (await copy.readRun(localId))!.researchScopeId!;
     const blocked = await continueAbc(copy, localId, "session-copy", "req-e05-copy-missing", false);
     assert.deepEqual(blocked.result.reused, []);
     assert.equal(blocked.executor.count("A"), 1);
     assert.equal(blocked.executor.count("B"), 1);
 
-    await writeScopedRoundVersion(copyDir, "project-copy", { versionId: "ver-a", sha256: "hash-a" });
-    await writeScopedRoundVersion(copyDir, "project-copy", { versionId: "ver-b", sha256: "hash-b" });
+    await writeScopedRoundVersion(copyDir, copyScope, { versionId: "ver-a", sha256: "hash-a" });
+    await writeScopedRoundVersion(copyDir, copyScope, { versionId: "ver-b", sha256: "hash-b" });
     const continued = await continueAbc(copy, localId, "session-copy", "req-e05-copy", false);
     assert.equal(continued.executor.count("A"), 0);
     assert.equal(continued.executor.count("B"), 0);

@@ -34,6 +34,7 @@ import {
   ContinueRoundError,
   continueFromCommittedRound,
   writeRoundVersion,
+  scopeCatalogFileKey,
   writeScopedRoundVersion,
   type ContinueItemSpec,
 } from "./round-continue.js";
@@ -170,6 +171,7 @@ test("a snapshot cannot continue, and a writable copy revalidates local versions
     );
     const copyId = copyRestore.runIds.get("run-1")!;
     assert.equal((await copy.readRun(copyId))?.origin, undefined);
+    const copyScope = (await copy.readRun(copyId))!.researchScopeId!;
     const borrowed = new CountingRoundExecutor(copyDir);
     const refusedReuse = await continueFromCommittedRound(copy, copyId, {
       requestId: "req-copy-borrow",
@@ -179,8 +181,8 @@ test("a snapshot cannot continue, and a writable copy revalidates local versions
       items: [spec("A"), spec("B"), spec("C")],
     }, { executor: borrowed });
     assert.deepEqual(refusedReuse.reused, []);
-    await writeScopedRoundVersion(copyDir, "project-copy", { versionId: "ver-a", sha256: "hash-a" });
-    await writeScopedRoundVersion(copyDir, "project-copy", { versionId: "ver-b", sha256: "hash-b" });
+    await writeScopedRoundVersion(copyDir, copyScope, { versionId: "ver-a", sha256: "hash-a" });
+    await writeScopedRoundVersion(copyDir, copyScope, { versionId: "ver-b", sha256: "hash-b" });
     const executor = new CountingRoundExecutor(copyDir);
     const continued = await continueFromCommittedRound(copy, copyId, {
       requestId: "req-copy",
@@ -257,9 +259,10 @@ test("a missing target catalog cannot fall back to global versions", async () =>
       { runs: packed.runs },
     );
     const copyId = restored.runIds.get("run-1")!;
+    const copyScope = (await copy.readRun(copyId))!.researchScopeId!;
     await writeRoundVersion(copyDir, { versionId: "ver-a", sha256: "hash-a" });
     await writeRoundVersion(copyDir, { versionId: "ver-b", sha256: "hash-b" });
-    await rm(resolve(copyDir, "evolution", "round-versions", "project-copy.json"), { force: true });
+    await rm(resolve(copyDir, "evolution", "round-versions", `${scopeCatalogFileKey(copyScope)}.json`), { force: true });
     const executor = new CountingRoundExecutor(copyDir);
     const continued = await continueFromCommittedRound(copy, copyId, {
       requestId: "req-lost-catalog",
@@ -352,7 +355,8 @@ test("a successful local recompute after a missing catalog is reusable on the ne
       { runs: packed.runs },
     );
     const copyId = restored.runIds.get("run-1")!;
-    await rm(resolve(copyDir, "evolution", "round-versions", "project-copy.json"), { force: true });
+    const copyScope = (await copy.readRun(copyId))!.researchScopeId!;
+    await rm(resolve(copyDir, "evolution", "round-versions", `${scopeCatalogFileKey(copyScope)}.json`), { force: true });
     const first = await continueFromCommittedRound(copy, copyId, {
       requestId: "req-recompute-first",
       sessionId: "session-copy",
@@ -370,6 +374,105 @@ test("a successful local recompute after a missing catalog is reusable on the ne
     }, { executor: new CountingRoundExecutor() });
     assert.deepEqual(next.executionCounts, { A: 0, B: 0, C: 0 });
     assert.deepEqual(next.reused, ["A", "B", "C"]);
+  } finally {
+    await rm(sourceDir, { force: true, recursive: true });
+    await rm(copyDir, { force: true, recursive: true });
+  }
+});
+
+test("creating a same-project writable copy leaves the original run reusable", async () => {
+  const dataDir = temporaryDataDir("round-package-same-project-copy");
+  const store = new EvolutionStore(dataDir);
+  try {
+    await seedPublishedRun(dataDir, store, "run-1", "session-source");
+    const request = {
+      requestId: "req-before-copy",
+      sessionId: "session-source",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    const before = await continueFromCommittedRound(store, "run-1", request, {
+      executor: new CountingRoundExecutor(dataDir),
+    });
+    assert.deepEqual(before.reused, ["A", "B"]);
+    const packed = await exportEvolveRuns(store, ["session-source"]);
+    await restoreEvolveRuns(store, {
+      sessionId: "session-copy",
+      projectId: "project-1",
+      writableCopy: true,
+      researchScopeId: "snapshot:copy-1",
+    }, { runs: packed.runs });
+    const after = await continueFromCommittedRound(store, "run-1", { ...request, requestId: "req-after-copy" }, {
+      executor: new CountingRoundExecutor(dataDir),
+    });
+    assert.deepEqual(after.reused, ["A", "B"]);
+    assert.equal((await store.readRun(before.childRun.id))?.researchScopeId, "project:project-1");
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("two same-project writable copies verify versions independently and survive restart", async () => {
+  const sourceDir = temporaryDataDir("round-package-sibling-source");
+  const copyDir = temporaryDataDir("round-package-sibling-copy");
+  const source = new EvolutionStore(sourceDir);
+  try {
+    await seedPublishedRun(sourceDir, source, "run-1", "session-source");
+    const packed = await exportEvolveRuns(source, ["session-source"]);
+    const firstStore = new EvolutionStore(copyDir);
+    const first = await restoreEvolveRuns(firstStore, {
+      sessionId: "session-op1",
+      projectId: "project-2",
+      writableCopy: true,
+      researchScopeId: "snapshot:op1",
+    }, { runs: packed.runs });
+    const second = await restoreEvolveRuns(firstStore, {
+      sessionId: "session-op2",
+      projectId: "project-2",
+      writableCopy: true,
+      researchScopeId: "snapshot:op2",
+    }, { runs: packed.runs });
+    const firstId = first.runIds.get("run-1")!;
+    const secondId = second.runIds.get("run-1")!;
+    const firstContinue = await continueFromCommittedRound(firstStore, firstId, {
+      requestId: "req-op1",
+      sessionId: "session-op1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { executor: new CountingRoundExecutor() });
+    assert.deepEqual(firstContinue.reused, []);
+    const secondContinue = await continueFromCommittedRound(firstStore, secondId, {
+      requestId: "req-op2",
+      sessionId: "session-op2",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { executor: new CountingRoundExecutor() });
+    assert.deepEqual(secondContinue.reused, []);
+    assert.equal(firstContinue.childRun.researchScopeId, "snapshot:op1");
+    assert.equal(secondContinue.childRun.researchScopeId, "snapshot:op2");
+
+    const reopened = new EvolutionStore(copyDir);
+    const firstNext = await continueFromCommittedRound(reopened, firstContinue.childRun.id, {
+      requestId: "req-op1-next",
+      sessionId: "session-op1",
+      engineRound: 1,
+      commitId: "c-req-op1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { executor: new CountingRoundExecutor() });
+    assert.deepEqual(firstNext.executionCounts, { A: 0, B: 0, C: 0 });
+
+    await rm(resolve(copyDir, "evolution", "round-versions", `${scopeCatalogFileKey("snapshot:op1")}.json`), { force: true });
+    const secondAfterDelete = await continueFromCommittedRound(reopened, secondContinue.childRun.id, {
+      requestId: "req-op2-next",
+      sessionId: "session-op2",
+      engineRound: 1,
+      commitId: "c-req-op2",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { executor: new CountingRoundExecutor() });
+    assert.deepEqual(secondAfterDelete.executionCounts, { A: 0, B: 0, C: 0 });
   } finally {
     await rm(sourceDir, { force: true, recursive: true });
     await rm(copyDir, { force: true, recursive: true });

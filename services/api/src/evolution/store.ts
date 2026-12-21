@@ -63,6 +63,8 @@ export interface CreateEvolveRunInput {
   /** Optional explicit id; generated when absent. */
   id?: string;
   projectId?: string;
+  /** Trusted research scope persisted onto restored copies and child continues. */
+  researchScopeId?: string;
   /** Set when this run continues another run's search. */
   resumedFromRunId?: string;
   /** Set when this run was created by retrying a failed run. */
@@ -216,6 +218,7 @@ export class EvolutionStore {
       id,
       lastSeq: 0,
       ...(input.projectId ? { projectId: input.projectId } : {}),
+      ...(input.researchScopeId ? { researchScopeId: input.researchScopeId } : {}),
       ...(input.resumedFromRunId ? { resumedFromRunId: input.resumedFromRunId } : {}),
       ...(input.retryOfRunId ? { retryOfRunId: input.retryOfRunId } : {}),
       sessionId: input.sessionId,

@@ -29,7 +29,7 @@ import { randomUUID } from "node:crypto";
 
 import { isEvolveRunActive, type EvolveEventRecord, type EvolveRun, type EvolveRunStatus } from "@sciencediscovery/schema";
 
-import { exportRoundHandover, inspectRoundHandover, isolateRestoredProjectVersions, restoreRoundHandover, type RoundHandover } from "./round-package.js";
+import { exportRoundHandover, inspectRoundHandover, isolateRestoredScopeVersions, restoreRoundHandover, type RoundHandover } from "./round-package.js";
 import { EvolutionStore } from "./store.js";
 
 export interface PackageEvolveRun {
@@ -136,7 +136,7 @@ function validDateString(value: unknown): string | undefined {
  */
 export async function restoreEvolveRuns(
   store: EvolutionStore,
-  target: { projectId?: string; sessionId: string; writableCopy?: boolean },
+  target: { projectId?: string; sessionId: string; writableCopy?: boolean; researchScopeId?: string },
   payload: unknown,
 ): Promise<EvolveRestoreResult> {
   const result: EvolveRestoreResult = { omissions: [], restored: 0, runIds: new Map() };
@@ -188,6 +188,9 @@ export async function restoreEvolveRuns(
         id: targetId,
         ...(createdAt ? { createdAt } : {}),
         ...(target.projectId ? { projectId: target.projectId } : {}),
+        ...(target.writableCopy
+          ? { researchScopeId: target.researchScopeId ?? `snapshot:${target.sessionId}` }
+          : target.researchScopeId ? { researchScopeId: target.researchScopeId } : {}),
         sessionId: target.sessionId,
       });
       const events = validEvents(packed?.events);
@@ -213,7 +216,9 @@ export async function restoreEvolveRuns(
         tokens: Number.isInteger(run?.tokens) ? Number(run?.tokens) : 0,
       });
       await restoreRoundHandover(store.dataDir, targetId, id, packed?.handover, result.omissions);
-      if (target.writableCopy) await isolateRestoredProjectVersions(store.dataDir, target.projectId);
+      if (target.writableCopy) {
+        await isolateRestoredScopeVersions(store.dataDir, target.researchScopeId ?? `snapshot:${target.sessionId}`);
+      }
       result.restored += 1;
       result.runIds.set(id, targetId);
     } catch (caught) {

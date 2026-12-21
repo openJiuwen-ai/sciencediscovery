@@ -1427,7 +1427,12 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           if (packedEvolve.length) {
             const restoredEvolve = await restoreEvolveRuns(
               evolutionStore,
-              { projectId, sessionId: target.id, writableCopy: role === "research_copy" },
+              {
+                projectId,
+                sessionId: target.id,
+                writableCopy: role === "research_copy",
+                researchScopeId: `snapshot:${operationId}`,
+              },
               { runs: packedEvolve },
             );
             // A colliding run gets a fresh id; its result artifact has to carry

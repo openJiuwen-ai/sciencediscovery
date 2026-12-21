@@ -23,7 +23,7 @@
  * as history-view-only and never falls back to a silent full rerun.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -168,11 +168,19 @@ export function historyViewOnlyReason(goal: Pick<EvolveGoal, "algorithm" | "engi
 }
 
 function receiptKey(requestId: string): string {
+  return createHash("sha256").update(requestId, "utf8").digest("hex");
+}
+
+function previousHexReceiptKey(requestId: string): string {
   return Buffer.from(requestId, "utf8").toString("hex");
 }
 
 function receiptPath(dataDir: string, requestId: string): string {
   return resolve(dataDir, "evolution", "continue-requests", "receipts", `${receiptKey(requestId)}.json`);
+}
+
+function previousHexReceiptPath(dataDir: string, requestId: string): string {
+  return resolve(dataDir, "evolution", "continue-requests", "receipts", `${previousHexReceiptKey(requestId)}.json`);
 }
 
 function suffixedReceiptPath(dataDir: string, requestId: string): string {
@@ -191,16 +199,36 @@ function catalogPath(dataDir: string): string {
   return resolve(dataDir, "evolution", "round-versions.json");
 }
 
-function scopedCatalogPath(dataDir: string, projectId: string): string {
-  return resolve(dataDir, "evolution", "round-versions", `${projectId}.json`);
+export function scopeCatalogFileKey(scopeId: string): string {
+  return encodeURIComponent(scopeId);
 }
 
-function scopedIsolationPath(dataDir: string, projectId: string): string {
-  return resolve(dataDir, "evolution", "round-versions", `${projectId}.isolated`);
+function scopedCatalogPath(dataDir: string, scopeId: string): string {
+  return resolve(dataDir, "evolution", "round-versions", `${scopeCatalogFileKey(scopeId)}.json`);
 }
 
-function durableIsolationPath(dataDir: string, projectId: string): string {
-  return resolve(dataDir, "evolution", "isolated-projects", projectId);
+function scopedIsolationPath(dataDir: string, scopeId: string): string {
+  return resolve(dataDir, "evolution", "round-versions", `${scopeCatalogFileKey(scopeId)}.isolated`);
+}
+
+function durableIsolationPath(dataDir: string, scopeId: string): string {
+  return resolve(dataDir, "evolution", "isolated-scopes", scopeCatalogFileKey(scopeId));
+}
+
+export function isIsolatedVersionScope(scopeId: string | undefined): boolean {
+  return Boolean(scopeId?.startsWith("snapshot:"));
+}
+
+export function versionScopeForRun(
+  run: Pick<EvolveRun, "researchScopeId" | "projectId" | "sessionId" | "sourceRunId" | "origin">,
+  session?: { projectId: string; researchSnapshot?: { operationId: string } },
+): string | undefined {
+  if (run.researchScopeId) return run.researchScopeId;
+  if (session?.researchSnapshot?.operationId) return `snapshot:${session.researchSnapshot.operationId}`;
+  if (run.sourceRunId && run.origin !== "snapshot") return `snapshot:${run.sessionId}`;
+  if (session) return `project:${session.projectId}`;
+  if (run.projectId) return `project:${run.projectId}`;
+  return undefined;
 }
 
 async function writeAtomic(target: string, body: unknown): Promise<void> {
@@ -266,18 +294,19 @@ export function catalogResolver(dataDir: string, fallback?: ResolveRoundVersion)
   };
 }
 
-export async function scopedCatalogExists(dataDir: string, projectId: string): Promise<boolean> {
+export async function scopedCatalogExists(dataDir: string, scopeId: string): Promise<boolean> {
   try {
-    await readFile(scopedCatalogPath(dataDir, projectId), "utf8");
+    await readFile(scopedCatalogPath(dataDir, scopeId), "utf8");
     return true;
   } catch {
     return false;
   }
 }
 
-export async function projectCatalogIsolated(dataDir: string, projectId: string): Promise<boolean> {
+export async function scopeCatalogIsolated(dataDir: string, scopeId: string): Promise<boolean> {
+  if (isIsolatedVersionScope(scopeId)) return true;
   try {
-    await readFile(durableIsolationPath(dataDir, projectId), "utf8");
+    await readFile(durableIsolationPath(dataDir, scopeId), "utf8");
     return true;
   } catch {
     // The derived round-versions directory can disappear as a whole. The
@@ -285,19 +314,24 @@ export async function projectCatalogIsolated(dataDir: string, projectId: string)
     // colocated marker remains readable for copies created before it existed.
   }
   try {
-    await readFile(scopedIsolationPath(dataDir, projectId), "utf8");
+    await readFile(scopedIsolationPath(dataDir, scopeId), "utf8");
     return true;
   } catch {
-    return scopedCatalogExists(dataDir, projectId);
+    return scopedCatalogExists(dataDir, scopeId);
   }
 }
 
-export async function ensureScopedRoundVersionCatalog(dataDir: string, projectId: string): Promise<void> {
-  const path = scopedCatalogPath(dataDir, projectId);
+/** Old project-level isolation no longer decides ordinary-run reuse. */
+export async function projectCatalogIsolated(dataDir: string, projectId: string): Promise<boolean> {
+  return scopeCatalogIsolated(dataDir, `project:${projectId}`);
+}
+
+export async function ensureScopedRoundVersionCatalog(dataDir: string, scopeId: string): Promise<void> {
+  const path = scopedCatalogPath(dataDir, scopeId);
   await CATALOG_LOCKS.run(path, async () => {
-    await writeAtomic(durableIsolationPath(dataDir, projectId), { projectId, isolated: true });
-    await writeAtomic(scopedIsolationPath(dataDir, projectId), { projectId, isolated: true });
-    if (await scopedCatalogExists(dataDir, projectId)) return;
+    await writeAtomic(durableIsolationPath(dataDir, scopeId), { researchScopeId: scopeId, isolated: true });
+    await writeAtomic(scopedIsolationPath(dataDir, scopeId), { researchScopeId: scopeId, isolated: true });
+    if (await scopedCatalogExists(dataDir, scopeId)) return;
     await writeAtomic(path, {
       format: ROUND_VERSION_CATALOG_FORMAT,
       versions: {},
@@ -307,10 +341,10 @@ export async function ensureScopedRoundVersionCatalog(dataDir: string, projectId
 
 export async function writeScopedRoundVersion(
   dataDir: string,
-  projectId: string,
+  scopeId: string,
   version: ResolvedRoundVersion,
 ): Promise<void> {
-  const path = scopedCatalogPath(dataDir, projectId);
+  const path = scopedCatalogPath(dataDir, scopeId);
   await CATALOG_LOCKS.run(path, async () => {
     const versions = await readCatalogFile(path, true);
     versions.set(version.versionId, version.sha256);
@@ -321,13 +355,25 @@ export async function writeScopedRoundVersion(
   });
 }
 
-export function scopedCatalogResolver(dataDir: string, projectId: string, fallback?: ResolveRoundVersion): ResolveRoundVersion {
+export function scopedCatalogResolver(dataDir: string, scopeId: string, fallback?: ResolveRoundVersion): ResolveRoundVersion {
   return async (versionId) => {
-    const versions = await readCatalogFile(scopedCatalogPath(dataDir, projectId), true);
+    const versions = await readCatalogFile(scopedCatalogPath(dataDir, scopeId), true);
     const sha256 = versions.get(versionId);
     if (sha256) return { versionId, sha256 };
     return fallback?.(versionId);
   };
+}
+
+export async function resolverForScope(
+  dataDir: string,
+  scopeId: string | undefined,
+  fallback?: ResolveRoundVersion,
+): Promise<ResolveRoundVersion> {
+  if (scopeId && await scopeCatalogIsolated(dataDir, scopeId)) {
+    await ensureScopedRoundVersionCatalog(dataDir, scopeId);
+    return scopedCatalogResolver(dataDir, scopeId, fallback);
+  }
+  return catalogResolver(dataDir, fallback);
 }
 
 export async function resolverForProject(
@@ -335,10 +381,7 @@ export async function resolverForProject(
   projectId: string | undefined,
   fallback?: ResolveRoundVersion,
 ): Promise<ResolveRoundVersion> {
-  if (projectId && await projectCatalogIsolated(dataDir, projectId)) {
-    return scopedCatalogResolver(dataDir, projectId, fallback);
-  }
-  return catalogResolver(dataDir, fallback);
+  return resolverForScope(dataDir, projectId ? `project:${projectId}` : undefined, fallback);
 }
 
 /** Counting executor used to prove reuse skipped a real call. */
@@ -499,13 +542,14 @@ async function readReceiptFile(path: string, requestId: string): Promise<Receipt
   try {
     return parseReceipt(await readFile(path, "utf8"), requestId);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENAMETOOLONG") return { status: "missing" };
     return { status: "corrupt" };
   }
 }
 
 async function inspectReceipt(dataDir: string, requestId: string): Promise<ReceiptInspection> {
-  const paths = [receiptPath(dataDir, requestId)];
+  const paths = [receiptPath(dataDir, requestId), previousHexReceiptPath(dataDir, requestId)];
   if (requestId.endsWith(".intent")) paths.push(suffixedReceiptPath(dataDir, requestId));
   paths.push(legacyReceiptPath(dataDir, requestId));
   let found: ContinueReceipt | undefined;
@@ -606,6 +650,9 @@ async function assertContinueAccess(
         throw new ContinueRoundError("continue request is outside the parent research scope", 403);
       }
       if (parent.projectId && parent.projectId !== session.projectId && !session.researchSnapshot) {
+        throw new ContinueRoundError("continue request is outside the parent research scope", 403);
+      }
+      if (parent.researchScopeId && session.researchSnapshot && sessionScope(session) !== parent.researchScopeId) {
         throw new ContinueRoundError("continue request is outside the parent research scope", 403);
       }
     } catch (error) {
@@ -757,7 +804,9 @@ export async function continueFromCommittedRound(
         throw new ContinueRoundError("specified round is not a committed readable manifest", 409);
       }
 
-      const resolveVersion = options.resolveVersion ?? await resolverForProject(dataDir, parent.projectId);
+      const session = options.sessions?.getSession?.(parent.sessionId);
+      const versionScope = versionScopeForRun(parent, session);
+      const resolveVersion = options.resolveVersion ?? await resolverForScope(dataDir, versionScope);
       const plan = await planRoundContinue(dataDir, parent, manifest, request.items, resolveVersion, options.authorizeItem);
       const blocked = plan.filter((item) => item.decision === "unreadable");
       if (blocked.length) {
@@ -767,7 +816,7 @@ export async function continueFromCommittedRound(
         );
       }
 
-      const isolated = parent.projectId ? await projectCatalogIsolated(dataDir, parent.projectId) : false;
+      const isolated = Boolean(versionScope && await scopeCatalogIsolated(dataDir, versionScope));
       const executor = options.executor ?? new CountingRoundExecutor(isolated ? undefined : dataDir);
       await writeAtomic(intentPath(dataDir, request.requestId), {
         format: CONTINUE_RECEIPT_FORMAT,
@@ -778,6 +827,7 @@ export async function continueFromCommittedRound(
       const child = await store.createRun({
         goal: parent.goal,
         ...(parent.projectId ? { projectId: parent.projectId } : {}),
+        ...(versionScope ? { researchScopeId: versionScope } : {}),
         resumedFromRunId: parent.id,
         sessionId: parent.sessionId,
       });
@@ -813,8 +863,8 @@ export async function continueFromCommittedRound(
         }
         const version = await executor.execute(item);
         produced.set(version.versionId, version);
-        if (isolated && parent.projectId) {
-          await writeScopedRoundVersion(dataDir, parent.projectId, version);
+        if (isolated && versionScope) {
+          await writeScopedRoundVersion(dataDir, versionScope, version);
         } else {
           await writeRoundVersion(dataDir, version);
         }

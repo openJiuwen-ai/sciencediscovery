@@ -40,7 +40,6 @@ import {
   ContinueRoundError,
   continueFromCommittedRound,
   writeRoundVersion,
-  writeScopedRoundVersion,
   type ContinueItemSpec,
 } from "./round-continue.js";
 import { publishRoundManifest } from "./round-manifest.js";
@@ -169,8 +168,6 @@ test("synthetic V01 keeps inherit counts, copy isolation, restart and one closed
       { runs: packed.runs },
     );
     const copyId = restored.runIds.get(parentId)!;
-    await writeScopedRoundVersion(copyDir, "project-copy", { versionId: "ver-a", sha256: "hash-a" });
-    await writeScopedRoundVersion(copyDir, "project-copy", { versionId: "ver-b", sha256: "hash-b" });
     const copyExecutor = new CountingRoundExecutor();
     const copied = await continueFromCommittedRound(copy, copyId, {
       requestId: "v01-copy",
@@ -180,7 +177,16 @@ test("synthetic V01 keeps inherit counts, copy isolation, restart and one closed
       items: [spec("A"), spec("B"), spec("C")],
       retrievalEnabled: false,
     }, { executor: copyExecutor });
-    assert.deepEqual(copied.executionCounts, { A: 0, B: 0, C: 1 });
+    assert.deepEqual(copied.reused, []);
+    const copiedAgain = await continueFromCommittedRound(copy, copied.childRun.id, {
+      requestId: "v01-copy-next",
+      sessionId: "session-copy",
+      engineRound: 1,
+      commitId: "c-v01-copy",
+      items: [spec("A"), spec("B"), spec("C")],
+      retrievalEnabled: false,
+    }, { executor: new CountingRoundExecutor() });
+    assert.deepEqual(copiedAgain.executionCounts, { A: 0, B: 0, C: 0 });
 
     const reopened = new EvolutionStore(sourceDir);
     const coldExecutor = new CountingRoundExecutor(sourceDir);
