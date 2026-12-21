@@ -22,7 +22,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
-import { environmentPrefixBindArguments, externalShellPrefix, runtimeSandboxInterpreterPath } from "./executor.js";
+import { environmentPrefixBindArguments, externalShellPrefix, runtimeSandboxInterpreterPath, shellPythonAliasShim } from "./executor.js";
 import {
   externalEnvironmentProvenanceId,
   externalEnvironmentRevisionId,
@@ -154,6 +154,16 @@ test("a free-threaded CPython stdlib directory counts as standalone", async (con
   await writeFile(resolve(stdlib, "os.py"), "");
   const location = await resolveExternalInterpreter(fixture.interpreter, "linux");
   assert.equal(location.flavor, "standalone");
+});
+
+test("shellPythonAliasShim leaves an R environment without python aliases", async (context) => {
+  const root = await mkdtemp(resolve(tmpdir(), "external-r-shim-"));
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const prefix = resolve(root, "r-env");
+  await mkdir(resolve(prefix, "bin"), { recursive: true });
+  await writeFile(resolve(prefix, "bin", "R"), "");
+  const shim = await shellPythonAliasShim(root, { interpreterPath: resolve(prefix, "bin", "R"), prefixPath: prefix }, "bubblewrap", "r");
+  assert.equal(shim, undefined);
 });
 
 test("runtimeSandboxInterpreterPath maps the interpreter relative to the prefix", () => {

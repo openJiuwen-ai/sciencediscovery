@@ -1804,7 +1804,11 @@ export async function shellPythonAliasShim(
   dataDir: string,
   runtime: { interpreterPath: string; prefixPath: string },
   sandbox: SandboxKind,
+  language: string,
 ): Promise<{ bindArgs: string[]; hostDir: string; pathEntry: string; cleanup: () => Promise<void> } | undefined> {
+  // Only Python environments get python/python3 aliases; an R prefix has no
+  // Python interpreter and must not map them to its R binary.
+  if (language !== "python") return undefined;
   const bin = resolve(runtime.prefixPath, "bin");
   const missing = (await Promise.all(["python", "python3"].map(async (name) =>
     await access(resolve(bin, name)).then(() => false, () => true)))).some(Boolean);
@@ -2253,7 +2257,7 @@ export async function executeShell(
     ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
     : [];
   const shellAliases = runtime
-    ? await shellPythonAliasShim(config.dataDir, runtime, sandbox)
+    ? await shellPythonAliasShim(config.dataDir, runtime, sandbox, runtime.environment.language)
     : undefined;
   let launch: SandboxLaunch;
   try {
