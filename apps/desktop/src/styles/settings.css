@@ -574,7 +574,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   min-height: 96px;
   padding: 8px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-m);
   background: var(--surface);
   color: var(--text);
   font-size: 13px;
