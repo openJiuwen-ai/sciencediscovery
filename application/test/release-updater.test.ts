@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { UPDATE_ERROR_CODES, type UpdateChannel } from "../src/release-manifest.ts";
-import { createReleaseUpdater, parseVersionJson, updateCachePath } from "../src/release-updater.ts";
+import { createReleaseUpdater, installDownloadedUpdate, macAppBundlePath, parseVersionJson, updateCachePath } from "../src/release-updater.ts";
 
 const PAYLOAD = Buffer.from("ScienceDiscovery test payload bytes\n");
 const PAYLOAD_SHA = createHash("sha256").update(PAYLOAD).digest("hex");
@@ -169,4 +169,37 @@ test("version.json parsing, safe cache paths and channel aliases are guarded", (
   assert.deepEqual(parseVersionJson("not json"), {});
   assert.throws(() => updateCachePath("C:/tmp", "../evil.exe"), (error: unknown) => (error as { code?: string }).code === UPDATE_ERROR_CODES.manifestInvalid);
   assert.match(updateCachePath("C:/tmp", "ok.exe"), /updates[\\/]ok\.exe$/);
+});
+
+test("macOS install resolves the .app bundle two levels above Contents/MacOS", () => {
+  assert.equal(macAppBundlePath("/Applications/ScienceDiscovery.app/Contents/MacOS/ScienceDiscovery"), resolve("/Applications", "ScienceDiscovery.app"));
+  assert.equal(macAppBundlePath("/Users/me/Applications/ScienceDiscovery.app/Contents/MacOS/ScienceDiscovery"), resolve("/Users/me/Applications", "ScienceDiscovery.app"));
+  assert.ok(macAppBundlePath("/Applications/ScienceDiscovery.app/Contents/MacOS/ScienceDiscovery").endsWith(".app"));
+});
+
+test("macOS install with an in-bundle executable reaches the DMG step, not the .app bundle check", () => {
+  // Regression for the off-by-one target path: before the fix this threw
+  // `running executable is not inside an .app bundle` before touching hdiutil.
+  // The fake nonexistent DMG is expected to fail at mount; what matters is that
+  // the bundle path passed the guard.
+  assert.throws(
+    () => installDownloadedUpdate({
+      downloadedPath: "/nonexistent/ScienceDiscovery-update.dmg",
+      update: {
+        available: true, channel: "release", version: "0.4.5",
+        package: { file: "ScienceDiscovery-0.4.5-mac-arm64.dmg", path: "test/update/ScienceDiscovery-0.4.5-mac-arm64.dmg", sha256: "a".repeat(64) },
+        url: "https://obs.example.test/test/update/ScienceDiscovery-0.4.5-mac-arm64.dmg",
+      },
+      platform: "darwin",
+      execPath: "/Applications/ScienceDiscovery.app/Contents/MacOS/ScienceDiscovery",
+      log: () => {},
+      quitApp: () => {},
+    }),
+    (error: unknown) => {
+      const candidate = error as { code?: string; message?: string };
+      assert.equal(candidate.code, UPDATE_ERROR_CODES.installFailed);
+      assert.doesNotMatch(String(candidate.message), /not inside an \.app bundle/);
+      return true;
+    },
+  );
 });
