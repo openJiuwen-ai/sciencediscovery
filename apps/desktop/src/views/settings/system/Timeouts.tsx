@@ -292,6 +292,7 @@ export function TimeoutSettings({ client }: { client: ApiClient }) {
               return (
                 <Row
                   hint={hint}
+                  hintVisible
                   key={field}
                   note={refused || invalid
                     ? <>

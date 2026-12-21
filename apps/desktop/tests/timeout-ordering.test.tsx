@@ -105,20 +105,19 @@ describe("超时 ordering rule", () => {
   it("states the rule on 一轮对话, and says unlimited lifts it", async () => {
     const view = await mount(new StubClient().reply(LIMITED).asClient());
     try {
-      // #1638: the rule is the row's explanation, so it opens from the "!"
-      // mark instead of being painted on the page. Open it and read the same
-      // sentence from the tooltip.
-      // The mark names the action now ("显示“单轮超时”的说明"), so it is found by
-      // that name rather than by the row label it used to repeat.
-      const mark = view.root.findAll(
-        (node) => node.type === "button" && String(node.props.className ?? "").includes("row-hint-affordance")
-          && node.props["aria-label"] === TEXT.settings.hintAffordance(TURN),
-      )[0];
-      assert.ok(mark, "the turn hint is gone");
-      await act(async () => { mark.props.onClick?.(); });
-      const tooltip = view.root.findAll((node) => node.props.role === "tooltip")[0];
-      assert.ok(tooltip, "the turn hint is gone");
-      const hint = String(tooltip.props.children);
+      // #2689: timeout explanations sit directly under each row's title as
+      // muted subtitles without a "!" affordance.
+      const marks = view.root.findAll(
+        (node) => node.type === "button" && String(node.props.className ?? "").includes("row-hint-affordance"),
+      );
+      assert.equal(marks.length, 0, "the timeout page should not render hint affordance marks");
+      const turnRow = view.root.findAll(
+        (node) => node.type === "div" && String(node.props.className ?? "").split(" ").includes("row-title"),
+      ).find((node) => node.findAllByType("strong").some((strong) => strong.props.children === TURN));
+      assert.ok(turnRow, "the turn timeout row title is missing");
+      const subtitle = turnRow.findAllByType("small")[0];
+      assert.ok(subtitle, "the turn hint is not rendered under the title");
+      const hint = String(subtitle.props.children);
       assert.ok(hint.includes("一轮对话允许的最长时间"), "the turn hint is gone");
       assert.match(hint, /不短于/u);
       assert.match(hint, /网关空闲/u);
@@ -127,12 +126,10 @@ describe("超时 ordering rule", () => {
       setLanguage("en");
       const english = await mount(new StubClient().reply(LIMITED).asClient());
       try {
-        // Same reason as the zh-CN branch: the rule is the row's explanation and
-        // opens from the "!" mark, so open it before reading the markup.
         const englishMarks = english.root.findAll(
           (node) => node.type === "button" && String(node.props.className ?? "").includes("row-hint-affordance"),
         );
-        await act(async () => { for (const mark of englishMarks) mark.props.onClick?.(); });
+        assert.equal(englishMarks.length, 0, "the English timeout page should not render hint affordance marks");
         const markup = JSON.stringify(english.toJSON());
         // The wording the service catalogue already uses for this field.
         assert.ok(markup.includes("When both are set, the turn limit is at least the idle limit"),

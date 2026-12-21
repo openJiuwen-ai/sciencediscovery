@@ -17,12 +17,16 @@ import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { ApiClient } from "../src/api/client.js";
 import type { SystemTimeoutSettings } from "../src/api/types.js";
-import { TEXT } from "../src/text.js";
+import { setLanguage, TEXT } from "../src/text.js";
 import { TimeoutSettings } from "../src/views/settings/system/Timeouts.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
-Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: { addEventListener() {}, removeEventListener() {} } });
+Object.defineProperty(globalThis, "document", {
+  configurable: true,
+  writable: true,
+  value: { addEventListener() {}, documentElement: { lang: "" }, removeEventListener() {} },
+});
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
 type Call = { path: string; method: string; body: unknown };
@@ -162,4 +166,39 @@ test("a half-typed number does not come back after the unlimited switch", async 
     assert.equal(field(view, label).props.value, "60");
     assert.equal(field(view, label).props.disabled, false);
   } finally { await close(view); }
+});
+
+test("all five timeout rows render muted subtitles under their titles without hint marks (zh-CN and en)", async () => {
+  for (const locale of ["zh-CN", "en"] as const) {
+    setLanguage(locale);
+    const { client } = timeoutClient();
+    const view = await mount(<TimeoutSettings client={client} />);
+    try {
+      const marks = view.root.findAll(
+        (node) => node.type === "button" && String(node.props.className ?? "").includes("row-hint-affordance"),
+      );
+      assert.equal(marks.length, 0, `${locale}: timeout rows should not render "!" hint marks`);
+
+      const text = TEXT.settings.system.timeouts;
+      const expected: readonly [string, string][] = [
+        [text.gatewayIdle, text.gatewayIdleHint],
+        [text.gatewayTurn, text.gatewayTurnHint],
+        [text.kernelIdle, text.kernelIdleHint],
+        [text.permissionWait, text.permissionWaitHint],
+        [text.runnerExec, text.runnerExecHint],
+      ];
+      const titleCells = view.root.findAll(
+        (node) => node.type === "div" && String(node.props.className ?? "").split(" ").includes("row-title"),
+      );
+      assert.equal(titleCells.length, 5, `${locale}: expected 5 timeout rows`);
+      const rendered = titleCells.map((cell) => [
+        String(cell.findAllByType("strong")[0]?.props.children ?? ""),
+        String(cell.findAllByType("small")[0]?.props.children ?? ""),
+      ]);
+      assert.deepEqual(rendered, expected, `${locale}: every timeout row should render its hint as <small> under its title`);
+    } finally {
+      await close(view);
+      setLanguage("zh-CN");
+    }
+  }
 });
