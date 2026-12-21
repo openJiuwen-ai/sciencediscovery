@@ -421,6 +421,18 @@ export async function resolverForProject(
   return resolverForScope(dataDir, projectId ? `project:${projectId}` : undefined, fallback);
 }
 
+/**
+ * Explicit diagnostic continue uses the Python sidecar module.
+ * A missing interpreter is a failure, not a reason to count the item here.
+ */
+async function defaultContinueExecutor(run: EvolveRun, dataDir: string | undefined): Promise<RoundItemExecutor> {
+  if (process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC === "1" && run.goal.engine === "stub") {
+    const { PythonDiagnosticRoundExecutor } = await import("./diagnostic-continue.js");
+    return new PythonDiagnosticRoundExecutor();
+  }
+  return new CountingRoundExecutor(dataDir);
+}
+
 /** Counting executor used to prove reuse skipped a real call. */
 export class CountingRoundExecutor implements RoundItemExecutor {
   readonly counts = new Map<string, number>();
@@ -1140,7 +1152,7 @@ export async function continueFromCommittedRound(
       await assertContinueAccess(store, parentRunId, request, options.sessions);
 
       const isolated = Boolean(versionScope && await scopeCatalogIsolated(dataDir, versionScope));
-      const executor = options.executor ?? new CountingRoundExecutor(isolated ? undefined : dataDir);
+      const executor = options.executor ?? await defaultContinueExecutor(parent, isolated ? undefined : dataDir);
       const identity = requestIdentity(parentRunId, request);
       let child: EvolveRun | undefined;
       let childRunId: string | undefined;

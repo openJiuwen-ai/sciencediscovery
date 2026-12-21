@@ -328,6 +328,8 @@ test("the repository Python sidecar hands verified A and B to the existing conti
       assert.equal(plan.lastRound.items[0]?.sha256, hashRoundArtifact(bytesA));
       assert.equal(plan.lastRound.items[1]?.sha256, hashRoundArtifact(bytesB));
 
+      const diagnosticLog = resolve(root, "diagnostic-continue.log");
+      process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = diagnosticLog;
       const off = await continueRun(request, run.id, sessionId, "e01-python-retrieval-off", false);
       assert.deepEqual(off.reused.slice().sort(), ["A", "B"]);
       assert.deepEqual(off.recomputed, ["n3"]);
@@ -375,6 +377,7 @@ test("the repository Python sidecar hands verified A and B to the existing conti
         const continued = await continueRun(request, started.run.id, started.sessionId, "e01-python-duplicate", true);
         assert.deepEqual(continued.executionCounts, { A: 0, B: 0, n3: 1 });
       });
+      assert.deepEqual((await readFile(diagnosticLog, "utf8")).trim().split("\n"), ["n3", "n3", "n3"]);
 
       await withFault("bad-digest", async () => {
         const started = await startEmptyRun(request, "stub", "e01-python-bad-digest");
@@ -490,6 +493,7 @@ test("the repository Python sidecar hands verified A and B to the existing conti
     }
   } finally {
     await sidecar.close();
+    delete process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG;
     if (previousDiagnostic === undefined) delete process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC;
     else process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = previousDiagnostic;
   }

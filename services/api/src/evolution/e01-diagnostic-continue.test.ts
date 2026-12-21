@@ -1,0 +1,228 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * Explicit diagnostic continue executes n3 in the Python module.
+ *
+ * A and B stay at zero calls. The stored bytes are the process output.
+ * Retry, a later item, and import do not run n3 again. A missing interpreter
+ * fails the continue instead of counting the item in process.
+ */
+
+import { createTest } from "../../../../test/support/tagged/compat.mjs";
+const { test, before, after } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+
+import type { EvolveEventRecord, EvolveGoal } from "@sciencediscovery/schema";
+
+import { EvolveOrchestrator } from "./orchestrator.js";
+import { hashRoundArtifact, roundArtifactPath, stubRoundItem } from "./round-artifact.js";
+import { readCommittedRoundManifest } from "./round-manifest.js";
+import { exportRoundHandover, restoreRoundHandover } from "./round-package.js";
+import { publishComputeRound } from "./round-publish.js";
+import { childCommitId, type ContinueItemSpec } from "./round-continue.js";
+import { nextContinueItems } from "./routes.js";
+import { EvolutionStore } from "./store.js";
+
+const previousDiagnostic = process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC;
+const previousLog = process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG;
+const previousPython = process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON;
+
+before(() => {
+  process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
+});
+
+after(() => {
+  restore("SCIENCEDISCOVERY_STUB_DIAGNOSTIC", previousDiagnostic);
+  restore("SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG", previousLog);
+  restore("SCIENCEDISCOVERY_EVOLVE_PYTHON", previousPython);
+});
+
+function restore(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+function goal(): EvolveGoal {
+  return {
+    algorithm: "puct",
+    baselineProgramCas: "sha256:baseline",
+    budget: {
+      candidateTimeoutSeconds: 60, expansions: 2, maxCostCents: 500, maxSeconds: 1800,
+      maxTokens: 200_000, maxTokensPerCall: 16_000, workers: 1,
+    },
+    engine: "stub",
+    frozen: ["score.py"],
+    modelId: "model-1",
+    scorecard: {
+      aggregate: "weighted_sum",
+      confirmedAt: "2026-08-19T00:00:00.000Z",
+      confirmedBy: "tester",
+      constraints: [],
+      criteria: [],
+      derivedFrom: { draftRunId: "draft-1", statement: "Push the accuracy up" },
+      hash: "sha256:card",
+      schemaVersion: 1,
+      solvedThreshold: 0.999,
+    },
+    schemaVersion: 2,
+    statement: "Push the accuracy up",
+    target: { entrypoint: "classify.py", kind: "program", programId: "p1" },
+  };
+}
+
+function asSpecs(items: Array<{
+  itemId: string;
+  inputDigest: string;
+  programVersion: string;
+  modelVersion: string;
+  configDigest: string;
+  randomness: string;
+  dependsOn: string[];
+}>): ContinueItemSpec[] {
+  return items.map((item) => ({ ...item, dependsOn: [...item.dependsOn] }));
+}
+
+async function publishedRound(store: EvolutionStore): Promise<{ runId: string; sessionId: string }> {
+  const run = await store.createRun({ goal: goal(), projectId: "project-1", sessionId: "session-1" });
+  const items = ["A", "B"].map((itemId) => {
+    const content = `${itemId}:first`;
+    return { ...stubRoundItem(run.id, itemId), content, sha256: hashRoundArtifact(content) };
+  });
+  const record: EvolveEventRecord = {
+    createdAt: "2026-12-22T00:00:00.000Z",
+    sequence: 1,
+    event: { type: "round_completed", items, engineRound: 1, commitId: "c1" },
+  };
+  await store.appendEvents(run.id, [record]);
+  await publishComputeRound(store, run, record);
+  return { runId: run.id, sessionId: run.sessionId };
+}
+
+function control(store: EvolutionStore): EvolveOrchestrator {
+  return new EvolveOrchestrator(
+    store,
+    { stop: async () => true } as never,
+    null,
+    async () => ({ available: false }) as never,
+  );
+}
+
+async function logLines(path: string): Promise<string[]> {
+  try {
+    const text = (await readFile(path, "utf8")).trim();
+    return text ? text.split("\n") : [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+async function itemBytes(dataDir: string, runId: string, requestId: string, itemId: string): Promise<Buffer> {
+  const manifest = await readCommittedRoundManifest(dataDir, runId, 1, childCommitId(requestId));
+  const item = manifest?.items.find((entry) => entry.itemId === itemId);
+  assert.ok(item?.versionId);
+  return readFile(roundArtifactPath(dataDir, runId, item.versionId));
+}
+
+test("diagnostic continue runs n3 in Python and reuses those bytes", async () => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "e01-diagnostic-continue-"));
+  const logPath = resolve(dataDir, "diagnostic-item.log");
+  process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = logPath;
+  delete process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON;
+  const store = new EvolutionStore(dataDir);
+  await store.initialize();
+  try {
+    const { runId, sessionId } = await publishedRound(store);
+    const manifest = await readCommittedRoundManifest(dataDir, runId, 1, "c1");
+    assert.ok(manifest);
+    const evolve = control(store);
+    const request = {
+      requestId: "req-n3",
+      sessionId,
+      engineRound: 1,
+      commitId: "c1",
+      items: nextContinueItems(asSpecs(manifest.items)),
+      retrievalEnabled: false,
+    };
+    const first = await evolve.continueFromRound(runId, request);
+    assert.deepEqual(first.executionCounts, { A: 0, B: 0, n3: 1 });
+    const n3Bytes = await itemBytes(dataDir, first.childRun.id, "req-n3", "n3");
+    const expectedN3 = "n3:digest-n3:A:first|B:first";
+    assert.equal(n3Bytes.toString("utf8"), expectedN3);
+    assert.equal(hashRoundArtifact(n3Bytes), hashRoundArtifact(expectedN3));
+    assert.deepEqual(await logLines(logPath), ["n3"]);
+
+    const replay = await evolve.continueFromRound(runId, request);
+    assert.equal(replay.childRun.id, first.childRun.id);
+    assert.deepEqual(await logLines(logPath), ["n3"]);
+
+    const child = await readCommittedRoundManifest(dataDir, first.childRun.id, 1, childCommitId("req-n3"));
+    assert.ok(child);
+    const next = await evolve.continueFromRound(first.childRun.id, {
+      requestId: "req-n4",
+      sessionId,
+      engineRound: 1,
+      commitId: child.commitId,
+      items: nextContinueItems(asSpecs(child.items)),
+      retrievalEnabled: false,
+    });
+    assert.deepEqual(next.executionCounts, { A: 0, B: 0, n3: 0, n4: 1 });
+    const n4Bytes = await itemBytes(dataDir, next.childRun.id, "req-n4", "n4");
+    assert.equal(n4Bytes.toString("utf8").endsWith(expectedN3), true);
+    assert.deepEqual(await logLines(logPath), ["n3", "n4"]);
+
+    const handover = await exportRoundHandover(dataDir, first.childRun.id, [], store);
+    const copy = await store.createRun({ goal: goal(), projectId: "project-1", sessionId });
+    assert.equal(await restoreRoundHandover(dataDir, copy.id, first.childRun.id, handover, []), true);
+    const copied = child.items.find((item) => item.itemId === "n3");
+    assert.equal(
+      (await readFile(roundArtifactPath(dataDir, copy.id, copied!.versionId!))).toString("utf8"),
+      expectedN3,
+    );
+    assert.deepEqual(await logLines(logPath), ["n3", "n4"]);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a missing diagnostic interpreter does not count n3 in process", async () => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "e01-diagnostic-missing-"));
+  const logPath = resolve(dataDir, "diagnostic-item.log");
+  process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = logPath;
+  process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON = "/root/no-such-diagnostic-python";
+  const store = new EvolutionStore(dataDir);
+  await store.initialize();
+  try {
+    const { runId, sessionId } = await publishedRound(store);
+    const manifest = await readCommittedRoundManifest(dataDir, runId, 1, "c1");
+    assert.ok(manifest);
+    await assert.rejects(
+      control(store).continueFromRound(runId, {
+        requestId: "req-missing",
+        sessionId,
+        engineRound: 1,
+        commitId: "c1",
+        items: nextContinueItems(asSpecs(manifest.items)),
+      }),
+      /diagnostic item subprocess is unavailable/,
+    );
+    assert.deepEqual(await logLines(logPath), []);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
