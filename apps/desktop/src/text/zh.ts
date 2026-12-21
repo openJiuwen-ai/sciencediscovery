@@ -190,6 +190,21 @@ export const ZH = {
     hits: (name: string) => `${name}有已核验命中`,
     retry: "重新检查",
     readFailed: "历史通道状态读取失败。这不表示已有案例丢失。",
+    queryTitle: "按产物版本查询历史",
+    queryHint: "只展示服务端已核验的出处。未核验命中不能引用。模拟适配器不是原生检索。",
+    artifact: "产物",
+    version: "版本",
+    query: "查询历史",
+    querying: "正在查询…",
+    queryRetry: "重试查询",
+    queryFailed: "历史查询失败。这不表示已有案例丢失。",
+    noArtifact: "当前会话还没有可查询的产物版本。",
+    noHits: "没有已核验的历史命中。",
+    rejected: (count: number) => `${count} 条未核验命中未列入可引用结果`,
+    citation: (name: string, version: number, sha256: string) => `${name} · 版本 ${version} · ${sha256}`,
+    channelBasis: (name: string, metric: string, value: number, unit: string) =>
+      `${name}：${metric} ${value} ${unit}`,
+    notCitable: "未核验命中不可引用",
   },
   /** 导出记录: the study packages this machine has saved, reachable again after
    *  the export dialog closed or the app restarted (#1154). */

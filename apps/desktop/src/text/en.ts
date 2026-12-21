@@ -194,6 +194,21 @@ export const EN: Text = {
     hits: (name: string) => `${name} has verified hits`,
     retry: "Check again",
     readFailed: "History channel status could not be read. This does not mean saved cases are gone.",
+    queryTitle: "Query history by artifact version",
+    queryHint: "Only server-verified provenance is shown. Unverified hits cannot be cited. A mock adapter is not native retrieval.",
+    artifact: "Artifact",
+    version: "Version",
+    query: "Query history",
+    querying: "Querying…",
+    queryRetry: "Retry query",
+    queryFailed: "History query failed. This does not mean saved cases are gone.",
+    noArtifact: "This session has no artifact version to query.",
+    noHits: "No verified history hit.",
+    rejected: (count: number) => `${count} unverified hit${count === 1 ? "" : "s"} left out of the citable results`,
+    citation: (name: string, version: number, sha256: string) => `${name} · version ${version} · ${sha256}`,
+    channelBasis: (name: string, metric: string, value: number, unit: string) =>
+      `${name}: ${metric} ${value} ${unit}`,
+    notCitable: "Unverified hits cannot be cited",
   },
   /** Export history: the study packages this machine has saved, reachable again
    *  after the export dialog closed or the app restarted (#1154). */
