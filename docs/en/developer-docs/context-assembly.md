@@ -84,13 +84,15 @@ Delegation, Artifact, Review, and Memory runtime state. Identity, Governance,
 and RunContract sections are protected and cannot be silently truncated.
 
 Skill bodies continue to use progressive disclosure. The stable System Prompt
-contains only the selected Skill catalog. The complete body enters context
-once through the canonical `read_skill` result; dynamic assembly does not copy
-it into the System Prompt. A durable Skill reference records the frozen
-revision. If compaction removes the original result, the runtime data channel
-marks the instructions unavailable so the Agent can call `read_skill` again.
-Deferred MCP tools remain absent until ToolRegistry promotion and appear in
-the next model turn.
+contains only the selected Skill catalog. The complete body enters context only
+through a complete instruction read — the `read_skill` result or a full
+`read_file` of `<package_path>/SKILL.md` — and dynamic assembly does not copy it
+into the System Prompt. A durable Skill reference records the frozen revision
+and staged package path. If compaction removes or truncates the original result,
+the runtime data channel marks the instructions unavailable and the reminder
+directs the Agent to reload them (`read_file` on `<package_path>/SKILL.md`, or
+`read_skill` when no package path is advertised). Deferred MCP tools remain
+absent until ToolRegistry promotion and appear in the next model turn.
 
 ## Durable state and authority
 
@@ -104,7 +106,7 @@ tool calls and their matching tool results before compaction.
 | --- | --- | --- |
 | Goal/constraints | immutable RunContract | protected RunContract section; structured snapshot retained by the store |
 | Plan | `update_plan` whole-snapshot replacement | protected `plan_state` system section |
-| Skill activation | `read_skill` | hidden `active_skills` reference/reminder; never a second Skill body |
+| Skill activation | `read_skill` or a full `read_file` of `<package_path>/SKILL.md` | hidden `active_skills` reference/reminder; never a second Skill body |
 | Delegation | `task` | hidden bounded `delegations` data message |
 | Artifact | download, extraction, and `declare_artifact` | hidden bounded `artifacts` data message |
 | Review | `review_checkpoint`, `trace_provenance` | hidden bounded `reviews` data message |

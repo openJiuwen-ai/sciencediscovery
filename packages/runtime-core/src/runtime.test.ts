@@ -280,6 +280,101 @@ test("the max-turn boundary closes every assistant tool call before returning", 
   assert.equal(loop.snapshot().phase, "failed", "a bounded stop is a failure, not a completion");
 });
 
+test("a TOOL_LOOP_DETECTED tool result stops the run before another model turn", async () => {
+  let modelCalls = 0;
+  let commits = 0;
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 128,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        modelCalls += 1;
+        return {
+          assistantMessage: { role: "assistant", content: "", tool_calls: [{ id: "repeat" }] },
+          toolCalls: [{ id: "repeat", name: "read_skill", args: { skillId: "literature-review" } }],
+        };
+      },
+    },
+    toolDispatcher: {
+      async execute(call) {
+        const details = {
+          ok: false,
+          error: {
+            attempts: 20,
+            code: "TOOL_LOOP_DETECTED",
+            message: "Stopped repeated read_skill calls.",
+            retryable: false,
+          },
+        };
+        return {
+          content: JSON.stringify(details),
+          details,
+          isError: true,
+          message: {
+            role: "tool", name: call.name, tool_call_id: call.id,
+            content: JSON.stringify(details),
+          },
+        };
+      },
+    },
+    turnLifecycle: {
+      async beforeTurn() {}, async afterAssembly() {},
+      async afterTurn({ results }) {
+        commits += 1;
+        assert.equal(results.length, 1);
+        assert.equal(results[0]?.isError, true);
+      },
+    },
+  });
+
+  await assert.rejects(
+    () => loop.run([], new AbortController().signal, () => undefined),
+    /TOOL_LOOP_DETECTED.*after 20 identical calls; stopping the run before another model turn/u,
+  );
+  assert.equal(modelCalls, 1, "the model is not asked for another turn after the guard stops");
+  assert.equal(commits, 1, "the stopped tool result is still committed as part of the turn");
+  const history = loop.snapshot().history;
+  assert.equal(history.length, 2);
+  assert.equal(history[0]?.role, "assistant");
+  assert.equal(history[1]?.role, "tool");
+  assert.equal(history[1]?.tool_call_id, "repeat");
+  assert.equal(loop.snapshot().phase, "failed");
+});
+
+test("ordinary tool errors without TOOL_LOOP_DETECTED keep the loop running", async () => {
+  let modelCalls = 0;
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 4,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        modelCalls += 1;
+        if (modelCalls === 1) {
+          return {
+            assistantMessage: { role: "assistant", content: "", tool_calls: [{ id: "lookup" }] },
+            toolCalls: [{ id: "lookup", name: "read_file", args: { path: "missing.txt" } }],
+          };
+        }
+        return { assistantMessage: { role: "assistant", content: "done" }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: {
+      async execute(call) {
+        const details = { ok: false, error: { code: "FILE_NOT_FOUND", message: "missing", retryable: true } };
+        return {
+          content: JSON.stringify(details), details, isError: true,
+          message: { role: "tool", name: call.name, tool_call_id: call.id, content: JSON.stringify(details) },
+        };
+      },
+    },
+  });
+
+  const result = await loop.run([], new AbortController().signal, () => undefined);
+  assert.equal(modelCalls, 2);
+  assert.equal(result.history.at(-1)?.role, "assistant");
+  assert.equal(loop.snapshot().phase, "completed");
+});
+
 test("uses assembler history as the next authoritative state", async () => {
   const loop = new AgentLoop<RuntimeMessage, Input, never>({
     maxModelTurns: 1,

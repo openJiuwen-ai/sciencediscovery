@@ -173,6 +173,27 @@ export type AgentLoopPhase =
   | "cancelled"
   | "failed";
 
+/** A tool-level loop guard stopped a repeated call and the run must not continue. */
+interface ToolLoopStop {
+  attempts?: number;
+  message?: string;
+}
+
+function findToolLoopStop(results: readonly ToolDispatchResult<RuntimeMessage>[]): ToolLoopStop | undefined {
+  for (const result of results) {
+    if (!result.isError || typeof result.details !== "object" || result.details === null) continue;
+    const error = (result.details as { error?: unknown }).error;
+    if (typeof error !== "object" || error === null) continue;
+    const record = error as { attempts?: unknown; code?: unknown; message?: unknown };
+    if (record.code !== "TOOL_LOOP_DETECTED") continue;
+    return {
+      ...(typeof record.attempts === "number" ? { attempts: record.attempts } : {}),
+      ...(typeof record.message === "string" ? { message: record.message } : {}),
+    };
+  }
+  return undefined;
+}
+
 export interface AgentLoopState<TMessage extends RuntimeMessage> {
   history: TMessage[];
   phase: AgentLoopPhase;
@@ -627,6 +648,14 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
         this.raiseForAbort(signal);
         if (this.options.turnLifecycle) await this.options.turnLifecycle.afterTurn({ turn, history: structuredClone(this.state.history), modelTurn, results });
         this.raiseForAbort(signal);
+        const loopStop = findToolLoopStop(results);
+        if (loopStop) {
+          const attempts = loopStop.attempts === undefined ? "" : ` after ${loopStop.attempts} identical calls`;
+          throw new Error(
+            `Tool loop detected (TOOL_LOOP_DETECTED)${attempts}; stopping the run before another model turn.`
+            + `${loopStop.message ? ` ${loopStop.message}` : ""}`,
+          );
+        }
         if (await this.options.suspendAfterTurn?.({ turn, history: structuredClone(this.state.history) })) {
           this.raiseForAbort(signal);
           this.transition("suspended", turn);

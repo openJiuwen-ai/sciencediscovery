@@ -51,6 +51,8 @@ Both sides understand the variable form. Shells and Python expand it normally; t
 | `read_skill` | Node workspace tool | Compatibility channel returning the same frozen instructions and the package path |
 | `read_skill_resource` | Node workspace tool | Bounded UTF-8 read of one snapshot resource; never executes scripts or installs dependencies |
 
+A durable Skill reference is registered only when the frozen instructions were actually delivered: a complete `read_skill` result, or a full `read_file` of `<package_path>/SKILL.md` through the package path, the `$SCIENCEDISCOVERY_SKILLS_DIR` alias, or the sandbox path. Pruned previews, bounded or paginated reads, and error results do not count as visible instructions, so a reference cannot claim the Skill body is in history after those results replaced it.
+
 Staging happens in `prepareSkillSandbox` (`services/api`), the mounts are applied by `services/runner`, and the tools come from `createWorkspaceTools` in `packages/workspace`.
 
 ## Why a staged snapshot rather than the live catalog path
