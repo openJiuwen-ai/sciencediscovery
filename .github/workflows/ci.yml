@@ -1805,32 +1805,46 @@ jobs:
           # rediscover, and "newest wins" was a guess about which run the tree
           # belonged to.
           $target = if ($env:SD_INSTALL_DIR) { $env:SD_INSTALL_DIR } else { '' }
+          # The smoke's hand-off rides a FILE path (never the swept paths
+          # themselves, same F16 reason). It carries {appCopy, dataDir}; the
+          # checker adds both to its sweep refs alongside the install dir.
+          # Read it BEFORE the poll: the poll must wait on the same set the
+          # checker judges (Issue #2499 - the wait used to cover the install
+          # dir only, so a survivor that referenced only a smoke path was
+          # sampled once).
+          $pathsFile = Join-Path $env:SD_PERF_JSON_DIR 'perf-6-residue-scan-targets-win.json'
+          $hasPaths = Test-Path -LiteralPath $pathsFile
+          $appCopy = ""
+          $dataDir = ""
+          if ($hasPaths) {
+            Write-Host "smoke hand-off found — sweeping its throwaway paths by reference too"
+            try {
+              $pathsDoc = Get-Content -Raw $pathsFile | ConvertFrom-Json
+              if ($pathsDoc.appCopy) { $appCopy = [string]$pathsDoc.appCopy }
+              if ($pathsDoc.dataDir) { $dataDir = [string]$pathsDoc.dataDir }
+            } catch {
+              Write-Host "cannot parse the smoke hand-off — the checker reports it as a usage error"
+            }
+          } else {
+            Write-Host "no smoke hand-off (smoke skipped or died before its hand-off) — reduced coverage"
+          }
+          if (-not $target -and -not $hasPaths) {
+            Write-Host "nothing to sweep — residue check skipped"
+            exit 0
+          }
+          # Every reference the checker sweeps: the install dir plus the
+          # smoke's pair. Keep this list in step with
+          # perf-6-uninstall-residue-win.ps1's $sweepTargets.
+          $sweepTargets = @()
+          if ($target)  { $sweepTargets += $target }
+          if ($appCopy) { $sweepTargets += $appCopy }
+          if ($dataDir) { $sweepTargets += $dataDir }
           if (-not $target) {
             Write-Host "no SD_INSTALL_DIR in the environment (install gate skipped?) — sweeping only the smoke hand-off, if any"
           } else {
             $uninst = Get-ChildItem -Path $target -Recurse -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($uninst) {
               Start-Process -FilePath $uninst.FullName -ArgumentList '/S' -Wait
-              # NSIS relaunches: the parent exits while the child still
-              # deletes. Poll (bounded, 60 x 2 s) until the tree is actually
-              # clean - the dir is gone, OR it holds no entry at all and no
-              # live process still references it. Polling on Test-Path alone
-              # always burned the whole 120 s, because the uninstaller cannot
-              # delete the directory that contains its own exe (#2234); the
-              # live-process half keeps a still-deleting uninstaller from
-              # being read as residue (F16 race half). A stuck uninstaller
-              # falls through the bound and the sweep reports the leftovers.
-              for ($i = 0; $i -lt 60; $i++) {
-                $gone = -not (Test-Path -LiteralPath $target)
-                $entries = 0
-                if (-not $gone) {
-                  $entries = @(Get-ChildItem -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue).Count
-                }
-                $live = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-                  Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($target) }).Count
-                if ($gone -or ($entries -eq 0 -and $live -eq 0)) { break }
-                Start-Sleep -Seconds 2
-              }
             } else {
               Remove-Item -Recurse -Force $target -ErrorAction SilentlyContinue
             }
@@ -1840,19 +1854,39 @@ jobs:
             # itself on every run.
             $env:SD_INSTALL_DIR_RESIDUE = $target
           }
-          # The smoke's hand-off rides a FILE path (never the swept paths
-          # themselves, same F16 reason). It carries {appCopy, dataDir}; the
-          # checker adds both to its sweep refs alongside the install dir.
-          $pathsFile = Join-Path $env:SD_PERF_JSON_DIR 'perf-6-residue-scan-targets-win.json'
-          $hasPaths = Test-Path -LiteralPath $pathsFile
-          if ($hasPaths) {
-            Write-Host "smoke hand-off found — sweeping its throwaway paths by reference too"
-          } else {
-            Write-Host "no smoke hand-off (smoke skipped or died before its hand-off) — reduced coverage"
-          }
-          if (-not $target -and -not $hasPaths) {
-            Write-Host "nothing to sweep — residue check skipped"
-            exit 0
+          # NSIS relaunches: the parent exits while the child still deletes.
+          # Poll (bounded, 60 x 2 s) until the tree is actually clean - the
+          # dir is gone OR holds no entry at all, AND no live process still
+          # references ANY swept path. Polling on Test-Path alone always
+          # burned the whole 120 s, because the uninstaller cannot delete the
+          # directory that contains its own exe (#2234); the live-process half
+          # keeps a still-deleting uninstaller from being read as residue (F16
+          # race half). Judging the install dir alone was the #2499 gap: a
+          # process that outlives the smoke and references only appCopy or
+          # dataDir never kept the poll waiting. A stuck process falls through
+          # the bound and the checker still reports it as residue - the wait
+          # can only delay a verdict, never turn residue into a pass.
+          for ($i = 0; $i -lt 60; $i++) {
+            $gone = if ($target) { -not (Test-Path -LiteralPath $target) } else { $true }
+            $entries = 0
+            if (-not $gone) {
+              $entries = @(Get-ChildItem -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue).Count
+            }
+            $liveHits = @()
+            foreach ($proc in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+              if ($proc.ProcessId -eq $PID -or -not $proc.CommandLine) { continue }
+              foreach ($refPath in $sweepTargets) {
+                if ($refPath -and $proc.CommandLine.Contains($refPath)) {
+                  $liveHits += "pid=$($proc.ProcessId) ref=$refPath"
+                  break
+                }
+              }
+            }
+            if ($liveHits.Count -gt 0) {
+              Write-Host "poll $i of 60: still referenced by $($liveHits -join ', ')"
+            }
+            if (($gone -or $entries -eq 0) -and $liveHits.Count -eq 0) { break }
+            Start-Sleep -Seconds 2
           }
           $checkerArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'application/scripts/perf-6-uninstall-residue-win.ps1')
           if ($hasPaths) { $checkerArgs += @('-PathsFrom', $pathsFile) }

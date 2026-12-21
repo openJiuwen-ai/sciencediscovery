@@ -86,6 +86,59 @@ test("win uninstall checker: the header states the data-footprint rule instead o
     "the header must state that hidden/system entries count as data");
 });
 
+test("win uninstall checker: a processes hang names its reference, pid, ppid, start and command line", () => {
+  // Every swept reference carries the label the evidence prints (Issue #2499:
+  // the survivor was printed as `pid=7140 micromamba.exe`, so nothing could
+  // say whether the install dir or a smoke path matched).
+  assert.match(ps1, /\$sweepTargets \+= @\{ name = "install dir"; ref = \$installReal \}/,
+    "the install dir must be swept under its own name");
+  assert.match(ps1, /\$sweepTargets \+= @\{ name = "appCopy"; ref = \$AppCopy \}/,
+    "the smoke's appCopy must be a separately named sweep reference");
+  assert.match(ps1, /\$sweepTargets \+= @\{ name = "dataDir"; ref = \$DataDirRef \}/,
+    "the smoke's dataDir must be a separately named sweep reference");
+  // A hit keeps what it matched plus the process evidence.
+  assert.match(ps1, /arm = \$t\.name/, "a hit must record which reference matched");
+  assert.match(ps1, /ppid = \$proc\.ParentProcessId/, "a hit must record the parent pid");
+  assert.match(ps1, /created = \$proc\.CreationDate/, "a hit must record the start time");
+  assert.match(ps1, /cmdline = \$proc\.CommandLine/, "a hit must record the command line");
+  // And the hang prints all of it, for every hit.
+  assert.match(
+    ps1,
+    /arm=\$\(\$hit\.arm\) ref=\$\(\$hit\.ref\) pid=\$\(\$hit\.pid\) ppid=\$\(\$hit\.ppid\) created=\$created cmd=\$\(\$hit\.cmdline\)/,
+    "the RESIDUE line must print the matched reference, pid, ppid, start time and command line",
+  );
+  // The old evidence shape could never attribute the survivor.
+  assert.doesNotMatch(ps1, /pid=\$\(\$_\.ProcessId\) \$\(\$_\.Name\)/,
+    "the pid + image-name-only dump must be gone: it cannot say which reference matched");
+});
+
+test("win uninstall checker: the processes verdict is the last round of a bounded re-check", () => {
+  assert.match(ps1, /\$S61_ROUNDS = 6/, "the re-check stays bounded at 6 rounds");
+  assert.match(ps1, /\$S61_INTERVAL = 5/, "the re-check waits 5 s between rounds");
+  // Every round prints the pids it still sees, per reference.
+  assert.match(ps1, /S6\.1 round \$round\/\$\{S61_ROUNDS\}: still referenced - \$\(\$arms -join ' '\)/,
+    "each round must print the reference and the pids it still sees");
+  assert.match(ps1, /S6\.1 round \$round\/\$\{S61_ROUNDS\}: clean/, "a clean round must say so");
+  assert.match(ps1, /if \(\$round -lt \$S61_ROUNDS\) \{ Start-Sleep -Seconds \$S61_INTERVAL \}/,
+    "the wait must sit between rounds, not after the deciding one");
+
+  const loopAt = ps1.indexOf("while ($round -le $S61_ROUNDS) {");
+  assert.ok(loopAt > 0, "the bounded re-check loop must exist");
+  const loop = ps1.slice(loopAt);
+  // A clean round ends the re-check instead of burning the whole bound.
+  assert.match(loop, /S61_ROUNDS\}: clean[\s\S]*?break/, "a clean round must break out of the re-check");
+
+  const after = ps1.slice(ps1.indexOf("\n}\n", loopAt));
+  assert.ok(after.length > 0, "the loop terminator must be findable");
+  // The verdict is the loop's own last reading: no fresh scan after it.
+  assert.doesNotMatch(after, /Get-SweepHits/,
+    "no post-loop rescan - the verdict must come from the final round's own reading");
+  assert.match(after, /if \(\$procHits\.Count -gt 0\) \{[\s\S]*?rows \+= @\{ component = "processes"; verdict = "hang" \}/,
+    "the hang row must be decided by the loop's last hits");
+  assert.match(after, /rows \+= @\{ component = "processes"; verdict = "ok" \}/,
+    "the ok row must be the loop's clean reading");
+});
+
 test("ci.yml: the verified installer is uploaded before D7 can fail the job", () => {
   const upload = ciStep("Upload the Windows installer");
   const d5 = ci.indexOf("      - name: Install duration gate (D5)");
@@ -106,7 +159,7 @@ test("ci.yml: the verified installer is uploaded before D7 can fail the job", ()
   assert.ok(twoStrike > d7, "the trend chain must stay after D7 so the uninstall rows are chained");
 });
 
-test("ci.yml: D7's uninstall poll stops as soon as the tree is clean, still bounded", () => {
+test("ci.yml: D7's uninstall poll waits on every swept reference, still bounded", () => {
   const d7 = ciStep("Uninstall residue check (D7) — processes, ports, footprint");
   // The waste the fix removes: a loop that can only end when the directory
   // disappears always burned the full 60 x 2 s, because an empty leftover dir
@@ -117,8 +170,34 @@ test("ci.yml: D7's uninstall poll stops as soon as the tree is clean, still boun
     "the poll must stay bounded at 60 x 2 s");
   assert.match(d7, /Get-ChildItem -LiteralPath \$target -Recurse -Force/,
     "the early break must ask whether the tree still holds any entry");
-  assert.match(d7, /\$_\.ProcessId -ne \$PID -and \$_\.CommandLine -and \$_\.CommandLine\.Contains\(\$target\)/,
-    "a still-running uninstaller referencing the dir must keep the poll waiting (F16 race half)");
+  // #2584 replaced the throwaway %TEMP% root with a fixed root published by
+  // D5 through GITHUB_ENV: D7 must read that hand-off, never rediscover a tree.
+  assert.match(d7, /\$target = if \(\$env:SD_INSTALL_DIR\) \{ \$env:SD_INSTALL_DIR \} else \{ '' \}/,
+    "the install dir must come from D5's SD_INSTALL_DIR hand-off (#2584)");
+  assert.doesNotMatch(d7, /Get-ChildItem -Path \$env:TEMP -Directory -Filter 'sd-install-gate/,
+    "D7 must not rediscover the install dir by a %TEMP% prefix scan any more");
+  // Issue #2499: the wait must cover the same references the checker sweeps.
+  // The smoke's appCopy/dataDir only exist in the hand-off file, so the file
+  // must be read before the poll set is built.
+  const pathsAt = d7.indexOf("$pathsFile = Join-Path");
+  const targetsAt = d7.indexOf("$sweepTargets = @()");
+  const pollAt = d7.indexOf("for ($i = 0; $i -lt 60; $i++)");
+  assert.ok(pathsAt > 0 && targetsAt > 0 && pollAt > 0, "the hand-off read, the poll set and the poll must exist");
+  assert.ok(pathsAt < targetsAt,
+    "the smoke hand-off must be read before the poll set is built, or appCopy/dataDir never reach the poll");
+  assert.ok(targetsAt < pollAt, "the poll set must be built before the poll");
+  assert.match(d7, /\$sweepTargets \+= \$target/, "the install dir is one poll reference");
+  assert.match(d7, /\$sweepTargets \+= \$appCopy/,
+    "the smoke's appCopy must keep the poll waiting (Issue #2499)");
+  assert.match(d7, /\$sweepTargets \+= \$dataDir/,
+    "the smoke's dataDir must keep the poll waiting (Issue #2499)");
+  assert.match(d7, /foreach \(\$refPath in \$sweepTargets\)/,
+    "a live process must be matched against every swept reference");
+  assert.match(d7, /if \(\(\$gone -or \$entries -eq 0\) -and \$liveHits\.Count -eq 0\) \{ break \}/,
+    "the break must require a clean install dir AND no live process on any swept path");
+  // The defect itself: a predicate that only ever read $target.
+  assert.doesNotMatch(d7, /CommandLine\.Contains\(\$target\)/,
+    "the poll must not judge the install dir alone");
   assert.match(d7, /\$env:SD_INSTALL_DIR_RESIDUE = \$target/,
     "the env-var hand-off to the checker must survive");
 });
