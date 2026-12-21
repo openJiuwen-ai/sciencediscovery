@@ -5,8 +5,8 @@ import type { ChildProcess } from "node:child_process";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { JiuwenSwarmSkill } from "@sciencediscovery/schema";
 
-import { api, DESKTOP_ORIGIN, openDesktopSession, seedDesktopOrigin, sendMessage, startDesktopEntry, stopDesktopEntry } from "./helpers/desktop-evolve.ts";
-import { test } from "./helpers/e2e.ts";
+import { api, DESKTOP_ORIGIN, openDesktopSession, seedDesktopOrigin, sendMessage, startDesktopEntry, stopDesktopEntry } from "../../../test/helpers/desktop-evolve.ts";
+import { test } from "./benchmark-support.ts";
 import {
   cleanupJourney,
   createProjectAndSession,
@@ -15,7 +15,7 @@ import {
   type JourneyFixture,
   type ScriptedModelCall,
   type ScriptedToolStep,
-} from "./helpers/journeys.ts";
+} from "../../../test/helpers/journeys.ts";
 
 type BackendSkills = { backend: string; skills: JiuwenSwarmSkill[] };
 type CreatedSkill = { id: string };

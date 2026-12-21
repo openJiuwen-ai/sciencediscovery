@@ -4,9 +4,9 @@ import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { api, DESKTOP_ORIGIN, openDesktopSession, seedDesktopOrigin, sendMessage, startDesktopEntry, stopDesktopEntry } from "./helpers/desktop-evolve.ts";
-import { test } from "./helpers/e2e.ts";
-import { cleanupJourney, createProjectAndSession, scriptedModel, waitForRunTerminal, type JourneyFixture } from "./helpers/journeys.ts";
+import { api, DESKTOP_ORIGIN, openDesktopSession, seedDesktopOrigin, sendMessage, startDesktopEntry, stopDesktopEntry } from "../../../test/helpers/desktop-evolve.ts";
+import { test } from "./benchmark-support.ts";
+import { cleanupJourney, createProjectAndSession, scriptedModel, waitForRunTerminal, type JourneyFixture } from "../../../test/helpers/journeys.ts";
 
 type SpecialistState = { enabled?: boolean; id: string };
 type Stub = Awaited<ReturnType<typeof scriptedModel>>;
