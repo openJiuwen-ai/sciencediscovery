@@ -34,9 +34,10 @@
  */
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 
-import { CasStore } from "@sciencediscovery/cas";
+import { canonicalize, CasStore } from "@sciencediscovery/cas";
 import { SessionStore } from "../services/api/src/store.ts";
 
 interface SampleArtifact {
@@ -142,28 +143,73 @@ const runIds = new Set(runs.flatMap((run) => typeof run.id === "string" ? [run.i
 
 // Model replies are recorded as ModelAction records referenced by the
 // `payloadRef` of each model.completed event; the run stream keeps their
-// digests but not their bytes. Ship those records unchanged under their CAS
-// path (base64, because the seeder must not rewrite bytes that are checked
-// against their digest) so the trajectory board can show assistant text and
-// usage after seeding.
+// digests but not their bytes. Sanitize environment-specific fields, ship the
+// records under their (new) CAS paths as base64, and rewrite the matching
+// payloadRef digests in the run streams.
 const agentStateRoot = join(dataDir, "versioning", "agent-state", "blobs", "sha256");
-async function addAgentStateRecord(hash: string): Promise<boolean> {
-  const key = `versioning/agent-state/blobs/sha256/${hash}`;
-  if (encoded[key] !== undefined || files[key] !== undefined) return true;
+const removedHosts = new Set<string>();
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+async function sanitizeAgentStateRecord(hash: string): Promise<{ hash: string; size: number; base64: string } | undefined> {
+  let bytes: Buffer;
   try {
-    const bytes = await readFile(join(agentStateRoot, hash));
-    encoded[key] = bytes.toString("base64");
-    return true;
+    bytes = await readFile(join(agentStateRoot, hash));
   } catch {
-    return false;
+    return undefined;
   }
+  let record: Record<string, unknown>;
+  try {
+    record = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+  } catch {
+    return { hash, size: bytes.length, base64: bytes.toString("base64") };
+  }
+  if ((record.kind === "ModelAction")) {
+    const value = record.value as Record<string, unknown> | undefined;
+    const result = value?.result as Record<string, unknown> | undefined;
+    if (result && typeof result === "object") {
+      const diagnostics = result.wireDiagnostics as Record<string, unknown> | undefined;
+      if (diagnostics && typeof diagnostics === "object") {
+        if (typeof diagnostics.endpoint === "string") {
+          try {
+            removedHosts.add(new URL(diagnostics.endpoint).hostname);
+          } catch {
+            // A malformed endpoint has no host to check; still drop the value.
+          }
+        }
+        delete diagnostics.endpoint;
+        delete diagnostics.requestId;
+        delete diagnostics.upstreamRequestId;
+        delete diagnostics.model;
+      }
+      const message = result.assistantMessage as Record<string, unknown> | undefined;
+      const content = message?.anthropic_content;
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (block && typeof block === "object" && "signature" in block) {
+            delete (block as Record<string, unknown>).signature;
+          }
+        }
+      }
+    }
+    const canonical = canonicalize(record);
+    const newHash = sha256Hex(canonical);
+    if (newHash === hash) return { hash, size: bytes.length, base64: bytes.toString("base64") };
+    const canonicalBytes = Buffer.from(canonical, "utf8");
+    return { hash: newHash, size: canonicalBytes.length, base64: canonicalBytes.toString("base64") };
+  }
+  return { hash, size: bytes.length, base64: bytes.toString("base64") };
 }
 
 const runEventsRoot = join(dataDir, "run-events", session.id);
+const runEventTexts = new Map<string, string>();
+const payloadDigests = new Set<string>();
 for (const path of await walk(runEventsRoot)) {
-  const full = join(runEventsRoot, path);
-  const bytes = await readFile(full);
-  for (const line of bytes.toString("utf8").split("\n")) {
+  const text = (await readFile(join(runEventsRoot, path))).toString("utf8");
+  runEventTexts.set(path, text);
+  for (const line of text.split("\n")) {
     if (line.trim() === "") continue;
     let record: unknown;
     try {
@@ -174,9 +220,62 @@ for (const path of await walk(runEventsRoot)) {
     const event = (record as { event?: { payloadRef?: { pool?: string; digest?: string } } }).event;
     const ref = event?.payloadRef;
     if (ref?.pool !== "agent-state" || typeof ref.digest !== "string" || !ref.digest.startsWith("sha256:")) continue;
-    await addAgentStateRecord(ref.digest.slice("sha256:".length));
+    payloadDigests.add(ref.digest.slice("sha256:".length));
   }
-  await addText(`run-events/${session.id}/${path}`, bytes.toString("utf8"));
+}
+const digestRenames = new Map<string, { hash: string; size: number }>();
+for (const oldHash of payloadDigests) {
+  const sanitized = await sanitizeAgentStateRecord(oldHash);
+  if (sanitized === undefined) continue;
+  if (sanitized.hash !== oldHash) digestRenames.set(oldHash, { hash: sanitized.hash, size: sanitized.size });
+  encoded[`versioning/agent-state/blobs/sha256/${sanitized.hash}`] = sanitized.base64;
+}
+function rewriteRunEventLine(line: string): string {
+  if (digestRenames.size === 0) return line;
+  let record: unknown;
+  try {
+    record = JSON.parse(line);
+  } catch {
+    return line;
+  }
+  let changed = false;
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value === null || typeof value !== "object") return;
+    const object = value as Record<string, unknown>;
+    if (object.pool === "agent-state" && typeof object.digest === "string" && object.digest.startsWith("sha256:")) {
+      const rename = digestRenames.get(object.digest.slice("sha256:".length));
+      if (rename !== undefined) {
+        object.digest = `sha256:${rename.hash}`;
+        object.size = rename.size;
+        changed = true;
+      }
+    }
+    for (const child of Object.values(object)) visit(child);
+  };
+  visit(record);
+  return changed ? JSON.stringify(record) : line;
+}
+for (const [path, text] of runEventTexts) {
+  const rewritten = digestRenames.size === 0 ? text : text.split("\n").map(rewriteRunEventLine).join("\n");
+  await addText(`run-events/${session.id}/${path}`, rewritten);
+}
+if (digestRenames.size > 0) {
+  const rewritten: Record<string, string> = {};
+  for (const [key, value] of Object.entries(files)) {
+    let nextKey = key;
+    let nextValue = value;
+    for (const [oldHash, rename] of digestRenames) {
+      nextKey = nextKey.split(oldHash).join(rename.hash);
+      nextValue = nextValue.split(`sha256:${oldHash}`).join(`sha256:${rename.hash}`);
+    }
+    rewritten[nextKey] = nextValue;
+  }
+  for (const key of Object.keys(files)) delete files[key];
+  Object.assign(files, rewritten);
 }
 
 const workspaceRoot = store.workspacePath(session.id);
@@ -214,6 +313,61 @@ for (const { artifact, version } of outputs) {
 artifacts.sort((left, right) => left.logicalName.localeCompare(right.logicalName) || left.version - right.version);
 
 const sample: SampleSession = { artifacts, encoded, files, projectName, sessionTitle };
+for (const host of removedHosts) {
+  for (const [key, value] of Object.entries(files)) {
+    if (value.includes(host)) throw new Error(`Sanitized host ${host} still appears in ${key}`);
+  }
+  for (const [key, value] of Object.entries(encoded)) {
+    if (!key.startsWith("versioning/")) continue;
+    if (Buffer.from(value, "base64").toString("utf8").includes(host)) {
+      throw new Error(`Sanitized host ${host} still appears in ${key}`);
+    }
+  }
+}
+for (const [key, value] of Object.entries(encoded)) {
+  if (!key.startsWith("versioning/")) continue;
+  const bytes = Buffer.from(value, "base64");
+  if (sha256Hex(bytes.toString("utf8")) !== key.split("/").at(-1)) {
+    throw new Error(`CAS record digest mismatch for ${key}`);
+  }
+  const record = JSON.parse(bytes.toString("utf8")) as { value?: { result?: { wireDiagnostics?: Record<string, unknown>; assistantMessage?: { anthropic_content?: unknown[] } } } };
+  const diagnostics = record.value?.result?.wireDiagnostics;
+  if (diagnostics && ["endpoint", "requestId", "upstreamRequestId", "model"].some((field) => field in diagnostics)) {
+    throw new Error(`Environment-specific wireDiagnostics field left in ${key}`);
+  }
+  const content = record.value?.result?.assistantMessage?.anthropic_content;
+  if (Array.isArray(content) && content.some((block) => block && typeof block === "object" && "signature" in block)) {
+    throw new Error(`Provider signature left in ${key}`);
+  }
+}
+for (const [key, value] of Object.entries(files)) {
+  if (!key.startsWith("run-events/")) continue;
+  for (const line of value.split("\n")) {
+    if (!line.includes("payloadRef")) continue;
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const check = (candidate: unknown): void => {
+      if (Array.isArray(candidate)) {
+        for (const item of candidate) check(item);
+        return;
+      }
+      if (candidate === null || typeof candidate !== "object") return;
+      const object = candidate as Record<string, unknown>;
+      if (object.pool === "agent-state" && typeof object.digest === "string" && typeof object.size === "number") {
+        const blob = encoded[`versioning/agent-state/blobs/sha256/${object.digest.replace(/^sha256:/, "")}`];
+        if (blob !== undefined && Buffer.from(blob, "base64").length !== object.size) {
+          throw new Error(`CAS ref size mismatch in ${key} for ${object.digest}`);
+        }
+      }
+      for (const child of Object.values(object)) check(child);
+    };
+    check(record);
+  }
+}
 const packed = gzipSync(Buffer.from(JSON.stringify(sample), "utf8"), { level: 9 }).toString("base64");
 const chunks = packed.match(/.{1,120}/g) ?? [];
 const header = `// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
@@ -250,9 +404,10 @@ const header = `// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Session id, Project id and data directory are replaced by placeholders the
 // seeder fills in, the recorded Session title is rewritten to the title the
 // sample ships with, and the host account name a directory listing printed is
-// replaced with a neutral one. The shipped CAS records stay byte-identical
-// because readers check them against their digests, so they travel as base64
-// under their CAS paths.
+// replaced with a neutral one. Environment-specific model gateway diagnostics
+// (endpoint, request ids, model name and provider signatures) are stripped
+// from shipped ModelAction records, their digests are recomputed, and the
+// matching payloadRef digests and sizes are rewritten in the run streams.
 
 export const SAMPLE_SESSION_GZIP_BASE64 = [
 ${chunks.map((line) => `  "${line}",`).join("\n")}

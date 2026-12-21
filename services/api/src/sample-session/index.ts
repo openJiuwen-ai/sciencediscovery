@@ -217,13 +217,6 @@ function sampleWorkspaceBytes(sample: SampleSession, path: string): string | und
   return key === undefined ? undefined : sample.files[key];
 }
 
-/** The attachment paths this payload actually ships. Older payloads keep the
- *  input table at the workspace root; the current recording keeps it under
- *  `data/`, where the run's prompt places it. */
-function sampleAttachments(sample: SampleSession): string[] {
-  return SAMPLE_ATTACHMENT_CANDIDATES.filter((path) => sampleWorkspaceBytes(sample, path) !== undefined);
-}
-
 /**
  * Restore the upload provenance the recording left out.
  *
@@ -251,7 +244,7 @@ async function seedAttachments(
   const recordedAt = new Date(Date.parse(askedAt) - 1).toISOString();
   const workspaceRoot = store.workspacePath(session.id);
   const snapshots: WorkspaceFileProvenance[] = [];
-  for (const path of sampleAttachments(sample)) {
+  for (const path of SAMPLE_ATTACHMENT_CANDIDATES) {
     const target = resolve(workspaceRoot, path);
     if (!existsSync(target)) continue;
     const current = store.getWorkspaceFileProvenance(session.id, path)?.currentRevision;
