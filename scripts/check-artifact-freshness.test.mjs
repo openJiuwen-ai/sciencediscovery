@@ -128,6 +128,29 @@ test("staged binaries in dist are not evidence of staleness", async (t) => {
   assert.equal(result.status, 0, `staged binaries must not trip the gate: ${result.stderr}`);
 });
 
+test("a verbatim public/ asset in dist is not compiler output", async (t) => {
+  const root = await fixture(t);
+  const built = await pkg(root, "apps", "desktop", { sourceAt: NEW, artifactAt: NEW });
+  // Vite copies public/update-bridge.js into dist/ with the checkout mtime,
+  // which can be milliseconds older than tsconfig.json. The bundle itself was
+  // rebuilt just now, so this public copy must not make it look stale.
+  await mkdir(join(built.dir, "public"), { recursive: true });
+  await writeFile(join(built.dir, "public", "update-bridge.js"), "console.log('bridge');\n");
+  await utimes(join(built.dir, "public", "update-bridge.js"), OLD, OLD);
+  await writeFile(join(built.dir, "dist", "update-bridge.js"), "console.log('bridge');\n");
+  await utimes(join(built.dir, "dist", "update-bridge.js"), OLD, OLD);
+  const fresh = run(root);
+  assert.equal(fresh.status, 0, `public copy must not decide staleness: ${fresh.stderr}`);
+
+  // The gate must still catch a genuinely old compiler output in the same dist.
+  const stale = join(built.dir, "dist", "stale.js");
+  await writeFile(stale, "export const stale = 1;\n");
+  await utimes(stale, OLD, OLD);
+  const failed = run(root);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /STALE BUILD OUTPUT/);
+});
+
 test("--json reports the finding as data", async (t) => {
   const root = await fixture(t);
   await pkg(root, "apps", "desktop", { sourceAt: NEW, artifactAt: OLD });
