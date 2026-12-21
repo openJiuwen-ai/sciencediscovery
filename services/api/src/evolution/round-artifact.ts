@@ -125,17 +125,33 @@ export async function writeRoundArtifact(
   return { versionId, sha256 };
 }
 
+export async function readRoundArtifactBytes(
+  dataDir: string,
+  runId: string,
+  versionId: string,
+): Promise<Buffer | undefined> {
+  try {
+    return await readFile(roundArtifactPath(dataDir, runId, versionId));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/** Decode artifact bytes only when they are valid UTF-8. Replacement characters
+ *  must not hide a damaged file that still happens to match a previous digest. */
+export function decodeRoundArtifactBytes(bytes: Buffer): string | undefined {
+  const content = bytes.toString("utf8");
+  return Buffer.from(content, "utf8").equals(bytes) ? content : undefined;
+}
+
 export async function readRoundArtifactContent(
   dataDir: string,
   runId: string,
   versionId: string,
 ): Promise<string | undefined> {
-  try {
-    return await readFile(roundArtifactPath(dataDir, runId, versionId), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
+  const bytes = await readRoundArtifactBytes(dataDir, runId, versionId);
+  return bytes === undefined ? undefined : decodeRoundArtifactBytes(bytes);
 }
 
 export async function resolveRoundArtifact(
@@ -143,8 +159,9 @@ export async function resolveRoundArtifact(
   runId: string,
   versionId: string,
 ): Promise<ResolvedRoundVersion | undefined> {
-  const content = await readRoundArtifactContent(dataDir, runId, versionId);
-  return content === undefined ? undefined : { versionId, sha256: hashRoundArtifact(content) };
+  const bytes = await readRoundArtifactBytes(dataDir, runId, versionId);
+  if (!bytes || decodeRoundArtifactBytes(bytes) === undefined) return undefined;
+  return { versionId, sha256: hashRoundArtifact(bytes) };
 }
 
 export async function versionIsFileBacked(dataDir: string, runId: string, versionId: string): Promise<boolean> {
@@ -251,13 +268,12 @@ export async function collectManifestArtifacts(
     if (!versionId || seen.has(versionId) || !VERSION_ID_PATTERN.test(versionId)) continue;
     seen.add(versionId);
     for (const id of await runLineage(store, runId)) {
-      try {
-        const content = await readFile(roundArtifactPath(store.dataDir, id, versionId), "utf8");
-        records.push({ versionId, sha256: hashRoundArtifact(content), content });
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
+      const bytes = await readRoundArtifactBytes(store.dataDir, id, versionId);
+      if (!bytes) continue;
+      const content = decodeRoundArtifactBytes(bytes);
+      if (content === undefined) break;
+      records.push({ versionId, sha256: hashRoundArtifact(bytes), content });
+      break;
     }
   }
   return records;
