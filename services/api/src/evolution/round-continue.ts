@@ -168,6 +168,12 @@ export function historyViewOnlyReason(goal: Pick<EvolveGoal, "algorithm" | "engi
 }
 
 function receiptPath(dataDir: string, requestId: string): string {
+  // `once.intent` used to share a file with the intent marker of `once`.
+  const name = requestId.endsWith(".intent") ? `${requestId}.receipt.json` : `${requestId}.json`;
+  return resolve(dataDir, "evolution", "continue-requests", name);
+}
+
+function legacyReceiptPath(dataDir: string, requestId: string): string {
   return resolve(dataDir, "evolution", "continue-requests", `${requestId}.json`);
 }
 
@@ -443,16 +449,10 @@ function requestIdentity(parentRunId: string, request: ContinueRoundRequest): st
   });
 }
 
-async function inspectReceipt(dataDir: string, requestId: string): Promise<ReceiptInspection> {
-  let raw: string;
+function parseReceipt(raw: string, requestId: string): ReceiptInspection {
   try {
-    raw = await readFile(receiptPath(dataDir, requestId), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
-    return { status: "corrupt" };
-  }
-  try {
-    const parsed = JSON.parse(raw) as ContinueReceipt;
+    const parsed = JSON.parse(raw) as ContinueReceipt & { status?: string };
+    if (parsed.status === "started" || parsed.status === "done") return { status: "missing" };
     if (parsed.format !== CONTINUE_RECEIPT_FORMAT || parsed.requestId !== requestId || !parsed.result) {
       return { status: "corrupt" };
     }
@@ -460,6 +460,22 @@ async function inspectReceipt(dataDir: string, requestId: string): Promise<Recei
   } catch {
     return { status: "corrupt" };
   }
+}
+
+async function readReceiptFile(path: string, requestId: string): Promise<ReceiptInspection> {
+  try {
+    return parseReceipt(await readFile(path, "utf8"), requestId);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
+    return { status: "corrupt" };
+  }
+}
+
+async function inspectReceipt(dataDir: string, requestId: string): Promise<ReceiptInspection> {
+  const current = await readReceiptFile(receiptPath(dataDir, requestId), requestId);
+  if (current.status !== "missing") return current;
+  if (receiptPath(dataDir, requestId) === legacyReceiptPath(dataDir, requestId)) return current;
+  return readReceiptFile(legacyReceiptPath(dataDir, requestId), requestId);
 }
 
 async function readIntent(dataDir: string, requestId: string): Promise<ContinueIntent | undefined> {
@@ -500,6 +516,16 @@ async function replayAuthorizedReceipt(
   }
   const child = await store.readRun(inspected.receipt.result.childRun.id);
   if (!child) throw new ContinueRoundError("continue receipt points at a missing child run", 409);
+  const intent = await readIntent(store.dataDir, request.requestId);
+  if (inspected.receipt.result.parentRunId !== parentRunId
+    || inspected.receipt.result.requestId !== request.requestId
+    || child.sessionId !== request.sessionId
+    || child.sessionId !== parent.sessionId
+    || child.resumedFromRunId !== parent.id
+    || (parent.projectId && child.projectId && child.projectId !== parent.projectId)
+    || (intent?.childRunId && intent.childRunId !== child.id)) {
+    throw new ContinueRoundError("continue receipt does not match the child run", 409);
+  }
   return { ...inspected.receipt.result, childRun: child };
 }
 
@@ -665,7 +691,10 @@ export async function continueFromCommittedRound(
       if (lockedReplay) return lockedReplay;
 
       const intent = await readIntent(dataDir, request.requestId);
-      if (intent && intent.identity === requestIdentity(parentRunId, request) && intent.status === "started") {
+      if (intent) {
+        if (intent.identity !== requestIdentity(parentRunId, request)) {
+          throw new ContinueRoundError("continue requestId already belongs to a different request", 409);
+        }
         throw new ContinueRoundError("continue request already started and cannot be executed again", 409);
       }
 

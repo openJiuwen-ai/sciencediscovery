@@ -25,7 +25,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import type { EvolveGoal } from "@sciencediscovery/schema";
@@ -598,6 +598,142 @@ test("concurrent catalog writes keep every registered version", async () => {
       sha256: `h${index}`,
     })));
     assert.equal((await readRoundVersionCatalog(dataDir)).size, 10);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a lost receipt after success cannot create or execute a second child", async () => {
+  const dataDir = temporaryDataDir("round-continue-lost-receipt");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const executor = new CountingRoundExecutor(dataDir);
+    const request = {
+      requestId: "req-lost-receipt",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    const first = await continueFromCommittedRound(store, parent.runId, request, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    await unlink(resolve(dataDir, "evolution", "continue-requests", "req-lost-receipt.json"));
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parent.runId, request, {
+        resolveVersion: resolver(parent.versions), executor,
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+    );
+    assert.equal(executor.count("C"), 1);
+    assert.equal((await store.listRuns("session-1")).filter((run) => run.resumedFromRunId === parent.runId).length, 1);
+    assert.equal(first.childRun.id.length > 0, true);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("an interrupted request id cannot take a different payload", async () => {
+  const dataDir = temporaryDataDir("round-continue-intent-payload");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+    ]);
+    const request = {
+      requestId: "req-intent-payload",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("C")],
+    };
+    await assert.rejects(() => continueFromCommittedRound(store, parent.runId, request, {
+      resolveVersion: resolver(parent.versions),
+      executor: { async execute() { throw new Error("fault"); } },
+    }));
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parent.runId, { ...request, items: [spec("D")] }, {
+        resolveVersion: resolver(parent.versions),
+        executor: new CountingRoundExecutor(dataDir),
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+    );
+    assert.equal((await store.listRuns("session-1")).filter((run) => run.resumedFromRunId === parent.runId).length, 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a receipt whose child belongs to another session is refused", async () => {
+  const dataDir = temporaryDataDir("round-continue-child-mismatch");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const executor = new CountingRoundExecutor(dataDir);
+    const request = {
+      requestId: "req-child-mismatch",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    await continueFromCommittedRound(store, parent.runId, request, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    const other = await store.createRun({
+      sessionId: "other",
+      projectId: "other-proj",
+      goal: goal("stub"),
+    });
+    const receipt = resolve(dataDir, "evolution", "continue-requests", "req-child-mismatch.json");
+    const record = JSON.parse(await readFile(receipt, "utf8")) as { result: { childRun: { id: string } } };
+    record.result.childRun.id = other.id;
+    await writeFile(receipt, `${JSON.stringify(record)}\n`, "utf8");
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parent.runId, request, {
+        resolveVersion: resolver(parent.versions), executor,
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+    );
+    assert.equal(executor.count("C"), 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("request ids once.intent and once keep separate receipts", async () => {
+  const dataDir = temporaryDataDir("round-continue-request-id");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const executor = new CountingRoundExecutor(dataDir);
+    const base = {
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    const first = await continueFromCommittedRound(store, parent.runId, { ...base, requestId: "once.intent" }, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    await continueFromCommittedRound(store, parent.runId, { ...base, requestId: "once" }, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    const again = await continueFromCommittedRound(store, parent.runId, { ...base, requestId: "once.intent" }, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    assert.equal(again.childRun.id, first.childRun.id);
+    assert.equal(executor.count("C"), 2);
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }
