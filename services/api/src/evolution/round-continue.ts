@@ -624,6 +624,8 @@ async function replayAuthorizedReceipt(
     || (intent?.childRunId && intent.childRunId !== child.id)) {
     throw new ContinueRoundError("continue receipt does not match the child run", 409);
   }
+  // Authorization may wait. Recheck the live session before returning a receipt.
+  await assertContinueAccess(store, parentRunId, request, options.sessions);
   return { ...inspected.receipt.result, childRun: child };
 }
 
@@ -838,6 +840,9 @@ export async function continueFromCommittedRound(
           409,
         );
       }
+      // Version lookup and item authorization are asynchronous. Recheck
+      // writability and scope before any intent, child run or execution.
+      await assertContinueAccess(store, parentRunId, request, options.sessions);
 
       const isolated = Boolean(versionScope && await scopeCatalogIsolated(dataDir, versionScope));
       const executor = options.executor ?? new CountingRoundExecutor(isolated ? undefined : dataDir);
@@ -956,6 +961,9 @@ export async function continueFromCommittedRound(
         status: "done",
         childRunId: finished.id,
       } satisfies ContinueIntent);
+      // A finished child stays recorded. If the session lost write permission
+      // while the round ran, do not return that result and do not rerun.
+      await assertContinueAccess(store, parentRunId, request, options.sessions);
       return result;
     });
   });

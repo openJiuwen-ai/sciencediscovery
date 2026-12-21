@@ -1049,3 +1049,157 @@ test("a simplified guard without getSession still continues a persisted copy", a
     await rm(dataDir, { force: true, recursive: true });
   }
 });
+
+function writableSessions() {
+  let writable = true;
+  const current = { projectId: "project-1" };
+  return {
+    revoke() { writable = false; },
+    sessions: {
+      getSession: () => current,
+      assertSessionWritable() {
+        if (!writable) throw new Error("read-only");
+        return current;
+      },
+    },
+  };
+}
+
+function holdGate() {
+  let signal!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { signal = resolve; });
+  const pause = new Promise<void>((resolve) => { release = resolve; });
+  return {
+    waiting,
+    release,
+    async wait() {
+      signal();
+      await pause;
+    },
+  };
+}
+
+test("revoke during version lookup does not create a child or execute a new item", async () => {
+  const dataDir = temporaryDataDir("round-continue-revoke-plan");
+  const store = new EvolutionStore(dataDir);
+  const executor = new CountingRoundExecutor(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const live = writableSessions();
+    const hold = holdGate();
+    const job = continueFromCommittedRound(store, parent.runId, {
+      requestId: "revoke-plan",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, {
+      sessions: live.sessions,
+      executor,
+      resolveVersion: async (versionId) => {
+        await hold.wait();
+        const sha256 = parent.versions.get(versionId);
+        return sha256 ? { versionId, sha256 } : undefined;
+      },
+    }).catch((error: unknown) => error);
+    await hold.waiting;
+    live.revoke();
+    hold.release();
+    const result = await job;
+    assert.ok(result instanceof ContinueRoundError && [403, 409].includes(result.statusCode));
+    assert.equal((await store.listRuns("session-1")).length, 1);
+    assert.equal(executor.count("C"), 0);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("revoke during receipt authorization does not return the old child", async () => {
+  const dataDir = temporaryDataDir("round-continue-revoke-replay");
+  const store = new EvolutionStore(dataDir);
+  const executor = new CountingRoundExecutor(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const live = writableSessions();
+    const request = {
+      requestId: "revoke-replay",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    await continueFromCommittedRound(store, parent.runId, request, {
+      sessions: live.sessions,
+      executor,
+      resolveVersion: resolver(parent.versions),
+    });
+    assert.equal(executor.count("C"), 1);
+    const hold = holdGate();
+    const job = continueFromCommittedRound(store, parent.runId, request, {
+      sessions: live.sessions,
+      executor,
+      resolveVersion: resolver(parent.versions),
+      authorizeItem: async () => {
+        await hold.wait();
+        return true;
+      },
+    }).catch((error: unknown) => error);
+    await hold.waiting;
+    live.revoke();
+    hold.release();
+    const result = await job;
+    assert.ok(result instanceof ContinueRoundError && [403, 409].includes(result.statusCode));
+    assert.equal(executor.count("C"), 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("revoke before continue still refuses and a later legal retry stays idempotent", async () => {
+  const dataDir = temporaryDataDir("round-continue-revoke-before");
+  const store = new EvolutionStore(dataDir);
+  const executor = new CountingRoundExecutor(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+    ]);
+    const live = writableSessions();
+    live.revoke();
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parent.runId, {
+        requestId: "revoke-before",
+        sessionId: "session-1",
+        engineRound: 1,
+        commitId: "c1",
+        items: [spec("A"), spec("C")],
+      }, { sessions: live.sessions, executor, resolveVersion: resolver(parent.versions) }),
+      (error: unknown) => error instanceof ContinueRoundError && [403, 409].includes(error.statusCode),
+    );
+    assert.equal(executor.count("C"), 0);
+    const open = writableSessions();
+    const request = {
+      requestId: "legal-once",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("C")],
+    };
+    const first = await continueFromCommittedRound(store, parent.runId, request, {
+      sessions: open.sessions, executor, resolveVersion: resolver(parent.versions),
+    });
+    const again = await continueFromCommittedRound(store, parent.runId, request, {
+      sessions: open.sessions, executor, resolveVersion: resolver(parent.versions),
+    });
+    assert.equal(again.childRun.id, first.childRun.id);
+    assert.equal(executor.count("C"), 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
