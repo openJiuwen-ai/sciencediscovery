@@ -119,6 +119,8 @@ export type RoundManifestItem = {
   sha256?: string;
   dependsOn: string[];
   caseId?: string;
+  /** Persisted on the committed manifest. Independent of the artifact index. */
+  artifactSource?: "file";
 };
 
 export type RoundCommitDecision =

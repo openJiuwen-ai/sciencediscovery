@@ -24,7 +24,12 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import type { RoundManifestItem } from "./round-commit.js";
-import type { ResolveRoundVersion, ResolvedRoundVersion } from "./round-manifest.js";
+import {
+  readCommittedRoundManifest,
+  readRoundManifestState,
+  type ResolveRoundVersion,
+  type ResolvedRoundVersion,
+} from "./round-manifest.js";
 import { assertValidRunId, type EvolutionStore } from "./store.js";
 
 const VERSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -59,6 +64,7 @@ export function stubRoundItem(runId: string, itemId: string): RoundManifestItem 
     versionId: stubRoundVersionId(runId, itemId),
     sha256: "",
     dependsOn: [],
+    artifactSource: "file",
   };
 }
 
@@ -139,11 +145,27 @@ export async function versionIsFileBacked(dataDir: string, runId: string, versio
   return Boolean(await resolveRoundArtifact(dataDir, runId, versionId));
 }
 
+async function committedVersionIsFileBacked(dataDir: string, runId: string, versionId: string): Promise<boolean> {
+  try {
+    const state = await readRoundManifestState(dataDir, runId);
+    for (const pointer of state.committed) {
+      const manifest = await readCommittedRoundManifest(dataDir, runId, pointer.engineRound, pointer.commitId);
+      if (manifest?.items.some((item) => item.versionId === versionId && item.artifactSource === "file")) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export function artifactResolver(dataDir: string, runId: string, fallback?: ResolveRoundVersion): ResolveRoundVersion {
   return async (versionId) => {
     const local = await resolveRoundArtifact(dataDir, runId, versionId);
     if (local) return local;
     if (await versionIsFileBacked(dataDir, runId, versionId)) return undefined;
+    if (await committedVersionIsFileBacked(dataDir, runId, versionId)) return undefined;
     return fallback?.(versionId);
   };
 }
@@ -173,6 +195,7 @@ export function lineageArtifactResolver(
       const local = await resolveRoundArtifact(dataDir, id, versionId);
       if (local) return local;
       if (await versionIsFileBacked(dataDir, id, versionId)) fileBacked = true;
+      if (await committedVersionIsFileBacked(dataDir, id, versionId)) fileBacked = true;
     }
     if (fileBacked) return undefined;
     return fallback?.(versionId);

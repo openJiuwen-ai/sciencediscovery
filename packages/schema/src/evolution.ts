@@ -882,6 +882,7 @@ export type EvolveEvent =
       sha256?: string;
       dependsOn: string[];
       caseId?: string;
+      artifactSource?: "file";
     }>;
   };
 

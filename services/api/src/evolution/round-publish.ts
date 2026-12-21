@@ -23,7 +23,7 @@
 import type { EvolveEventRecord, EvolveRun } from "@sciencediscovery/schema";
 
 import { apiLog } from "../logging.js";
-import { artifactResolver } from "./round-artifact.js";
+import { artifactResolver, resolveRoundArtifact } from "./round-artifact.js";
 import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
 import {
   canInheritCompletedRounds,
@@ -50,6 +50,7 @@ function eventItems(record: EvolveEventRecord): RoundManifestItem[] | undefined 
     ...(item.versionId ? { versionId: item.versionId } : {}),
     ...(item.sha256 ? { sha256: item.sha256 } : {}),
     ...(item.caseId ? { caseId: item.caseId } : {}),
+    ...(item.artifactSource === "file" ? { artifactSource: "file" as const } : {}),
   }));
 }
 
@@ -79,7 +80,10 @@ export async function publishComputeRound(
   }
 
   const resolveVersion = artifactResolver(dataDir, run.id);
+  const sourcedItems = [];
   for (const item of items) {
+    const local = item.versionId ? await resolveRoundArtifact(dataDir, run.id, item.versionId) : undefined;
+    sourcedItems.push(local ? { ...item, artifactSource: "file" as const } : item);
     if (item.status !== "completed" || !item.versionId || !item.sha256) continue;
     const resolved = await resolveVersion(item.versionId);
     if (resolved && resolved.versionId === item.versionId && resolved.sha256 === item.sha256) {
@@ -92,7 +96,7 @@ export async function publishComputeRound(
     }
   }
 
-  const published = await publishRoundManifest(dataDir, commit, items, resolveVersion);
+  const published = await publishRoundManifest(dataDir, commit, sourcedItems, resolveVersion);
   if (!published.published) {
     apiLog.info("evolve_round_publish_skipped", {
       reason: published.reason ?? "manifest was not published",
