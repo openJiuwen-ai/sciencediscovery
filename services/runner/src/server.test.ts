@@ -2449,12 +2449,12 @@ test("health keeps egress available for a deep data directory when the socket di
 
 async function externalServerFixture(
   context: { after: (callback: () => Promise<void>) => void },
-  options: { baseOutsidePrefix?: boolean } = {},
+  options: { baseOutsidePrefix?: boolean; standaloneVersioned?: boolean } = {},
 ) {
   const { dataDir, workspaceRoot } = await workspaceFixture(context);
   const prefix = resolve(dataDir, "external", "envs", "sci");
   await mkdir(resolve(prefix, "bin"), { recursive: true });
-  const interpreter = resolve(prefix, "bin", "python");
+  const interpreter = resolve(prefix, "bin", options.standaloneVersioned ? "python3.12" : "python");
   // A normal venv keeps the stub inside the prefix; the base-outside variant
   // has a link into a runtime tree the sandbox must mount too (#2252).
   const base = resolve(dataDir, "external", "base-runtime");
@@ -2465,6 +2465,7 @@ async function externalServerFixture(
     "if [ \"$#\" -eq 2 ] && [ \"$1\" = \"-I\" ] && [ \"$2\" = \"-\" ]; then echo external-python-marker; exit 0; fi",
     "case \"$*\" in",
     "  *external-marker*) echo external-marker ;;",
+    "  *versioned-shim*) echo versioned-shim-ran ;;",
     "  *\"print('ok')\"*) echo ok ;;",
     `  *) printf '%s\\n' '${JSON.stringify({
       version: "3.12.4",
@@ -2477,8 +2478,14 @@ async function externalServerFixture(
     "",
   ].join("\n"));
   await chmod(stub, 0o755);
-  if (options.baseOutsidePrefix) await symlink(stub, interpreter);
-  await writeFile(resolve(prefix, "pyvenv.cfg"), options.baseOutsidePrefix ? `home = ${resolve(base, "bin")}\n` : "home = /usr/bin\n");
+  if (options.standaloneVersioned) {
+    const stdlib = resolve(prefix, "lib", "python3.12");
+    await mkdir(stdlib, { recursive: true });
+    await writeFile(resolve(stdlib, "os.py"), "");
+  } else {
+    if (options.baseOutsidePrefix) await symlink(stub, interpreter);
+    await writeFile(resolve(prefix, "pyvenv.cfg"), options.baseOutsidePrefix ? `home = ${resolve(base, "bin")}\n` : "home = /usr/bin\n");
+  }
   const store = new EnvironmentStore({
     allowedChannels: ["conda-forge"],
     bwrapPath: config(dataDir).bwrapPath,
@@ -2530,6 +2537,51 @@ test("an external execution follows a venv link into its base runtime", async (c
     code: "print('host-python-ran')",
     environmentRevisionId: created.currentRevisionId,
     executionId: "external-base-python",
+    permissionEpoch: { ...epoch(), environmentRevisionId: created.currentRevisionId },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const pythonText = await python.text();
+  assert.equal(python.status, 200, pythonText);
+  assert.match((JSON.parse(pythonText) as PythonExecutionResult).stdout, /external-python-marker/);
+});
+
+test("a standalone environment with only bin/python3.12 runs in shell and Python execution", async (context) => {
+  const fixture = await externalServerFixture(context, { standaloneVersioned: true });
+  const validation = await (await fetch(`${fixture.origin}/environments/validate-external`, {
+    body: JSON.stringify({ interpreterPath: fixture.prefix }),
+    headers: fixture.headers,
+    method: "POST",
+  })).json() as import("@sciencediscovery/schema").ExternalEnvironmentValidationResult;
+  assert.equal(validation.status, "valid", validation.error ?? "");
+  assert.equal(validation.flavor, "standalone");
+  assert.match(validation.interpreterPath ?? "", /bin\/python3\.12$/u);
+
+  const createdResponse = await fetch(`${fixture.origin}/environments`, {
+    body: JSON.stringify({ interpreterPath: fixture.interpreter, kind: "external", language: "python", name: "standalone-sci" }),
+    headers: fixture.headers,
+    method: "POST",
+  });
+  const created = await createdResponse.json() as import("@sciencediscovery/schema").Environment;
+  assert.equal(createdResponse.status, 201, JSON.stringify(created));
+
+  const shell = await fetch(`${fixture.origin}/execute-shell`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "python -c 'print(\"versioned-shim\")'; python3 -c 'print(\"versioned-shim\")'",
+    environmentId: created.id,
+    executionId: "external-standalone-shell",
+    permissionEpoch: { ...epoch(), environmentRevisionId: created.currentRevisionId },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const shellText = await shell.text();
+  assert.equal(shell.status, 200, shellText);
+  const shellStdout = (JSON.parse(shellText) as ShellExecutionResult).stdout;
+  assert.equal(shellStdout.trim().split("\n").filter(line => line === "versioned-shim-ran").length, 2, shellStdout);
+
+  const python = await fetch(`${fixture.origin}/execute`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "print('standalone-python')",
+    environmentRevisionId: created.currentRevisionId,
+    executionId: "external-standalone-python",
     permissionEpoch: { ...epoch(), environmentRevisionId: created.currentRevisionId },
     workspaceRoot: fixture.workspaceRoot,
   }));
