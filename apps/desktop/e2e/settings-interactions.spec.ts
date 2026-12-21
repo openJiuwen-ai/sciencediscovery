@@ -860,40 +860,50 @@ test.describe("a row's explanation opens where it can be read", () => {
     return { selected, sentence };
   }
 
+  const HYPERBOT_FIXTURE = {
+    enabled: true,
+    configured: true,
+    missing: [],
+    source: "file",
+    hasToken: true,
+    hasGatewayToken: false,
+    url: "http://127.0.0.1:8787",
+    modelRoute: "science-text",
+    model: "deepseek-chat",
+    botId: "bot-1",
+    unlimitedModelTurns: false,
+  };
+
+  async function mockHyperbotPage(page: Page) {
+    await installMockApi(page, { healthExtra: { hyperbotConfigured: true }, models: MODELS });
+    await page.route("**/api/hyperbot/connection", (route) =>
+      route.fulfill({ contentType: "application/json", json: HYPERBOT_FIXTURE, status: 200 }));
+  }
+
   test("a mark at the bottom of the pane flips its text above the mark", async ({ page }) => {
-    // #1646 review F1/F3: at 1280x720 the 超时 pane is not scrollable and its
-    // last mark still has room below, so the flip branch was never executed.
-    // At 1280x520 it is: the lowest mark (执行超时) opens its text above itself.
+    // #1646 review F1/F3: exercise the flip branch on a page with multiple
+    // hinted rows (Hyperbot 连接) where shrinking the viewport leaves no room
+    // below the lowest mark so it opens above itself.
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
-    await installMockApi(page, { models: MODELS });
+    await mockHyperbotPage(page);
     await page.setViewportSize({ width: 1280, height: 520 });
-    const dialog = await openSettings(page, "超时");
+    const dialog = await openSettings(page, "Hyperbot 连接");
 
     const marks = dialog.locator(".row-hint-affordance");
     const count = await marks.count();
     expect(count, "the page carries hinted rows").toBeGreaterThan(0);
     const last = marks.nth(count - 1);
-    // The page height is not a contract: after this page opted into the shared
-    // row panel (#2401) it got shorter, and at 520px the last mark regained room
-    // below itself. Put the mark at the pane's bottom deterministically: scroll
-    // to the end, then shrink the window while the mark still has room under it.
     const pane = dialog.locator(".settings-group-detail");
-    // At 1280x520 the last mark is already visible; only the room below it has
-    // to go. Scrolling to the end is wrong here — the trailing content (bottom
-    // padding, meta line) moves the mark up with it. Shrink the window until
-    // the mark has no room under it, then hover.
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const mark = await last.boundingBox();
-      const box = await pane.boundingBox();
-      const viewport = page.viewportSize();
-      if (mark === null || box === null || viewport === null) break;
-      const room = box.y + box.height - (mark.y + mark.height);
-      if (room <= 8) break;
-      await page.setViewportSize({
-        width: viewport.width,
-        height: Math.max(320, viewport.height - Math.ceil(room) + 4),
-      });
-    }
+    // Put the lowest mark right against the bottom edge of the scroll container
+    // so there is no room below it (the Hyperbot page has trailing controls
+    // below the last mark, so scrollIntoView leaves room unless positioned).
+    await last.scrollIntoViewIfNeeded();
+    await pane.evaluate((el, target) => {
+      const paneRect = el.getBoundingClientRect();
+      const markRect = target.getBoundingClientRect();
+      const room = paneRect.bottom - markRect.bottom;
+      if (room > 8) el.scrollTop = Math.max(0, el.scrollTop - (room - 4));
+    }, await last.elementHandle());
     const markBox = await last.boundingBox();
     if (markBox === null) throw new Error("the mark has no box");
 
@@ -919,7 +929,7 @@ test.describe("a row's explanation opens where it can be read", () => {
     // the middle or the far side of the text, which is why all three are walked
     // here, with the text below the mark and with it flipped above.
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
-    await installMockApi(page, { models: MODELS });
+    await mockHyperbotPage(page);
 
     type Box = { height: number; width: number; x: number; y: number };
     const aims: { at: (text: Box) => number; name: string }[] = [
@@ -930,10 +940,11 @@ test.describe("a row's explanation opens where it can be read", () => {
 
     for (const viewport of [{ width: 1280, height: 720 }, { width: 1280, height: 520 }]) {
       await page.setViewportSize(viewport);
-      const dialog = await openSettings(page, "超时");
+      const dialog = await openSettings(page, "Hyperbot 连接");
       const marks = dialog.locator(".row-hint-affordance");
       for (const aim of aims) {
         const last = marks.nth((await marks.count()) - 1);
+        await last.scrollIntoViewIfNeeded();
         await last.hover();
         const tip = dialog.getByRole("tooltip");
         await expect(tip).toHaveCount(1);
@@ -963,10 +974,11 @@ test.describe("a row's explanation opens where it can be read", () => {
     // box takes the press that starts the selection, which is why the drag
     // starts at the padding edge and not further in.
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
-    await installMockApi(page, { models: MODELS });
-    const dialog = await openSettings(page, "超时");
+    await mockHyperbotPage(page);
+    const dialog = await openSettings(page, "Hyperbot 连接");
     const marks = dialog.locator(".row-hint-affordance");
     const last = marks.nth((await marks.count()) - 1);
+    await last.scrollIntoViewIfNeeded();
     await last.hover();
     const tip = dialog.getByRole("tooltip");
     await expect(tip).toHaveCount(1);
@@ -983,10 +995,11 @@ test.describe("a row's explanation opens where it can be read", () => {
     // blurs it; a blur that closes the text deletes the sentence under the
     // pointer (#1646 review F2).
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
-    await installMockApi(page, { models: MODELS });
-    const dialog = await openSettings(page, "超时");
+    await mockHyperbotPage(page);
+    const dialog = await openSettings(page, "Hyperbot 连接");
     const marks = dialog.locator(".row-hint-affordance");
     const last = marks.nth((await marks.count()) - 1);
+    await last.scrollIntoViewIfNeeded();
     await last.click();
     const tip = dialog.getByRole("tooltip");
     await expect(tip, "the click did not open the text").toHaveCount(1);
@@ -1010,15 +1023,12 @@ test.describe("超时", () => {
   test("states the ordering rule and writes a value in milliseconds when its field is left", async ({ page }) => {
     const { dialog, mock } = await openTimeouts(page);
 
-    // The rule the service enforces is on the field the reader edits, so a
-    // refused pair is not the first time they hear about it — but since #1638
-    // it is the row's explanation, opened from the "!" mark, not a line painted
-    // under the field.
-    await dialog.locator(".settings-row").filter({ hasText: "单轮超时" })
-      .locator(".row-hint-affordance").hover();
-    await expect(dialog.getByRole("tooltip")).toContainText(/两者都设置时，单轮时限不短于网关空闲时限/u);
-    await page.mouse.move(4, 4);
-    await expect(dialog.getByRole("tooltip")).toHaveCount(0);
+    // #2689: timeout row explanations stay visible directly under each title
+    // instead of behind a "!" mark.
+    await expect(dialog.locator(".row-hint-affordance")).toHaveCount(0);
+    await expect(
+      dialog.locator(".settings-row").filter({ hasText: "单轮超时" }).locator(".row-title small"),
+    ).toContainText(/两者都设置时，单轮时限不短于网关空闲时限/u);
 
     const idle = dialog.getByRole("spinbutton", { name: "网关空闲超时" });
     // The shipped default (#1821: fifteen minutes), as the fixture reports it
@@ -1144,8 +1154,27 @@ test.describe("超时", () => {
   });
 
   test("a click or Space keeps the explanation focus or hover opened (review 2026-11-30)", async ({ page }) => {
-    const { dialog } = await openTimeouts(page);
-    const row = dialog.locator(".settings-row").filter({ hasText: "单轮超时" });
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
+    await installMockApi(page, { healthExtra: { hyperbotConfigured: true }, models: MODELS });
+    await page.route("**/api/hyperbot/connection", (route) => route.fulfill({
+      contentType: "application/json",
+      json: {
+        enabled: true,
+        configured: true,
+        missing: [],
+        source: "file",
+        hasToken: true,
+        hasGatewayToken: false,
+        url: "http://127.0.0.1:8787",
+        modelRoute: "science-text",
+        model: "deepseek-chat",
+        botId: "bot-1",
+        unlimitedModelTurns: false,
+      },
+      status: 200,
+    }));
+    const dialog = await openSettings(page, "Hyperbot 连接");
+    const row = dialog.locator(".settings-row").filter({ hasText: "服务地址" });
     const mark = row.locator(".row-hint-affordance");
     const tooltip = dialog.getByRole("tooltip");
 
@@ -1178,7 +1207,7 @@ test.describe("超时", () => {
     { id: "zh-CN", group: "超时", idle: "网关空闲超时", rule: "两者都设置时，单轮时限不短于网关空闲时限", saved: "已保存", settings: "设置", turn: "单轮超时", unlimited: "不限" },
     { id: "en", group: "Timeouts", idle: "Gateway idle timeout", rule: "When both are set, the turn limit is at least the idle limit", saved: "Saved", settings: "Settings", turn: "Turn timeout", unlimited: "Unlimited" },
   ] as const) {
-    test(`the ordering note keeps its own line, and the rule opens from the row's mark (${locale.id})`, async ({ page }) => {
+    test(`the ordering note keeps its own line, and the rule stays visible under the row title (${locale.id})`, async ({ page }) => {
       await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, locale.id]);
       const mock = await installMockApi(page, {
         models: MODELS,
@@ -1186,17 +1215,13 @@ test.describe("超时", () => {
       });
       await page.setViewportSize({ width: 1280, height: 900 });
       const dialog = await openSettings(page, locale.group, locale.settings);
-      // #1638: the rule is the row's explanation, not an always-visible line.
-      // It opens from the "!" beside the label, and closes again.
+      // #2689: timeout row explanations stay visible directly under each title
+      // without a "!" mark.
+      await expect(dialog.locator(".row-hint-affordance")).toHaveCount(0);
       const labelledRow = dialog.locator(".settings-row").filter({ hasText: locale.turn });
-      await expect(labelledRow.locator(".row-title small")).toHaveCount(0);
-      const mark = labelledRow.locator(".row-hint-affordance");
-      await expect(mark).toHaveCount(1);
-      await expect(dialog.getByText(locale.rule)).toHaveCount(0);
-      await mark.hover();
-      await expect(dialog.getByRole("tooltip")).toContainText(locale.rule);
-      await page.mouse.move(4, 4);
-      await expect(dialog.getByRole("tooltip")).toHaveCount(0);
+      const subtitle = labelledRow.locator(".row-title small");
+      await expect(subtitle).toBeVisible();
+      await expect(subtitle).toContainText(locale.rule);
 
       // The turn limit starts unlimited; turning it off seeds the idle limit,
       // and a shorter value produces the note under the row.

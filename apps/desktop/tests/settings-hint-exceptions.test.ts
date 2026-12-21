@@ -168,8 +168,11 @@ describe("the settings rows that keep their explanation painted", () => {
     // removed here. The quota page (#2690) adds two source Row tags (rendering
     // five rows): 12 always-visible source tags. #2688 deliberately adds
     // 设置 › 科学记忆「启用科学记忆」 to the allowance so its existing
-    // explanation reads as a normal subtitle under the title: 13 tags.
-    assert.equal(visible.length, 13, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
+    // explanation reads as a normal subtitle under the title, and 设置 › 超时
+    // (#2689) flips its single looped `<Row>` (rendering five timeout rows) into
+    // the allowance: 14 always-visible source tags in total.
+    assert.equal(byFile("Timeouts.tsx").length, 1, "the timeout page's visible row tag changed");
+    assert.equal(visible.length, 14, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
   });
 
   it("leaves every other hinted row behind the mark", () => {
@@ -187,9 +190,10 @@ describe("the settings rows that keep their explanation painted", () => {
     // 30 − 3 painted − 1 dropped = 26 hidden. The quota page (#2690) paints
     // two more source tags (five rows): 12 painted, 24 hidden, still 36 tags.
     // 设置 › 科学记忆 (#2688) keeps its one hinted row and marks it visible:
-    // still 36 rows, 13 painted and 24 − 1 = 23 hidden.
+    // 13 painted, 23 hidden. 设置 › 超时 (#2689) paints its single looped
+    // `<Row>` tag (five rows): 14 painted, 22 hidden, still 36 tags.
     assert.equal(rows.length, 36, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 23, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 22, "a hint escaped the mark without joining the allowance");
   });
 });
