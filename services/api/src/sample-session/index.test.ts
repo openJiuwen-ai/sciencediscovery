@@ -63,22 +63,36 @@ test("an install with no conversation of its own opens on the sample Session", a
   const mainStream = await readFile(resolve(root, "run-events", session.id, run.id, "main.jsonl"), "utf8");
   assert.doesNotMatch(mainStream, /样例/);
   assert.ok(mainStream.includes(session.title));
-  let stateRefs = 0;
+  // Every agent-state record reference left in the stream has to resolve to
+  // an object the seed wrote: the seeder strips refs whose blob the payload
+  // does not ship, so a ref that survives is one the trajectory can read.
+  const shippedStateRefs: string[] = [];
   for (const line of mainStream.trim().split("\n")) JSON.parse(line, (key, value: unknown) => {
-    if (key.endsWith("Ref") && value && typeof value === "object" && "pool" in value && value.pool === "agent-state") stateRefs++;
+    if (key.endsWith("Ref") && value && typeof value === "object" && "pool" in value && value.pool === "agent-state") {
+      const digest = (value as { digest?: unknown }).digest;
+      if (typeof digest === "string") shippedStateRefs.push(digest.replace(/^sha256:/, ""));
+    }
     return value;
   });
-  assert.equal(stateRefs, 0, "the sample must not promise agent-state CAS objects it does not ship");
+  assert.ok(shippedStateRefs.length > 0, "the sample keeps the model reply payloads its stream still references");
+  for (const digest of shippedStateRefs) {
+    assert.ok((await stat(resolve(root, "versioning", "agent-state", "blobs", "sha256", digest))).isFile(),
+      "the sample must not promise agent-state CAS objects it does not ship");
+  }
+  assert.match(mainStream, /"payloadRef"/, "model replies keep the payload that carries assistant text and usage");
   assert.match(mainStream, /assistant\.delta/, "inline recorded output is retained");
   const workspace = resolve(root, "projects", project.id, "sessions", session.id, "workspace");
   assert.ok((await stat(workspace)).isDirectory());
   // The analysis's own deliverables and the scripts behind them landed.
-  assert.ok((await readFile(resolve(workspace, "app", "trace.md"), "utf8")).length > 50_000);
-  assert.ok((await readFile(resolve(workspace, "work", "sensitivity_summary.md"), "utf8")).length > 1_000);
+  assert.ok((await readFile(resolve(workspace, "app", "trace.md"), "utf8")).length > 40_000);
+  assert.ok((await readFile(resolve(workspace, "app", "answer.txt"), "utf8")).length > 4_000);
+  assert.ok((await readFile(resolve(workspace, "scripts", "da14_analysis.py"), "utf8")).length > 10_000);
+  assert.ok((await readFile(resolve(workspace, "results", "summary.json"), "utf8")).length > 5_000);
+  assert.ok((await stat(resolve(workspace, "figures", "heatmap_corr_clustered.png"))).size > 100_000);
   await assert.rejects(stat(resolve(workspace, "__pycache__")), /ENOENT/);
   // The input table ships with the analysis: without it the trace's code has
   // nothing to read, and the reader cannot follow or repeat a step.
-  assert.ok((await stat(resolve(workspace, "subspace_score_table.csv"))).size > 2_000_000);
+  assert.ok((await stat(resolve(workspace, "data", "subspace_score_table.csv"))).size > 2_000_000);
 
   // The first question names that table, so the transcript has to show it as
   // the attachment the question was sent with: a workspace file draws a card
@@ -89,7 +103,9 @@ test("an install with no conversation of its own opens on the sample Session", a
     && (message.kind === undefined || message.kind === "message"));
   assert.ok(question, "the sample has a readable first question");
   assert.ok(question.createdAt, "the sample's first question has a timestamp");
-  const attachment = store.getWorkspaceFileProvenance(session.id, "subspace_score_table.csv");
+  assert.ok(transcript.every((message) => message.kind !== "reviewer_checkpoint"),
+    "hidden reviewer checkpoints are not shipped in the transcript");
+  const attachment = store.getWorkspaceFileProvenance(session.id, "data/subspace_score_table.csv");
   assert.ok(attachment, "the input table has provenance");
   assert.equal(attachment.currentRevision.origin, "upload");
   assert.ok(
@@ -98,28 +114,28 @@ test("an install with no conversation of its own opens on the sample Session", a
   );
 
   // The 产物 tab reads the catalog, not the workspace, so the sample has to
-  // publish its artifacts the way the run did. trace.md and answer.txt keep
-  // every draft the answer's "v4" refers to; the version picker is what shows
-  // that history.
+  // publish its artifacts the way the run did: declared deliverables, captured
+  // datasets and figures, and the subagents' published notes.
   const outputs = store.listSessionArtifactOutputs(session.id);
   assert.deepEqual(
     outputs.map((output) => `${output.artifact.name}@v${output.version.version}`).toSorted(),
     [
-      "app/answer.txt@v1", "app/answer.txt@v2", "app/answer.txt@v3", "app/answer.txt@v4",
-      "app/trace.md@v1", "app/trace.md@v2", "app/trace.md@v3", "app/trace.md@v4",
-      "work/sensitivity_summary.md@v1",
+      "app/answer.txt@v1", "app/trace.md@v1",
+      "figures/heatmap_corr_clustered.png@v1", "literature_sources.json@v1",
+      "references_verified.md@v1", "results/cluster_membership.csv@v1",
+      "results/cluster_summary_k6.csv@v1", "search_log_and_coverage.md@v1",
     ],
   );
-  assert.equal(new Set(outputs.map((output) => output.artifact.id)).size, 3);
+  assert.equal(new Set(outputs.map((output) => output.artifact.id)).size, 8);
   assert.ok(outputs.every((output) => output.version.turnId), "every row can attach to a turn");
-  // The answer cites the sensitivity summary by the id it had when recorded.
-  // Seeding mints new ids, so that chip has to be pointed at the seeded one.
+  // Any artifact chip in the transcript has to resolve to a seeded artifact.
   const citations = (JSON.parse(messages) as Array<{ references?: Array<{ id: string; kind: string }> }>)
     .flatMap((message) => message.references ?? [])
     .filter((reference) => reference.kind === "artifact");
-  assert.equal(citations.length, 1);
-  assert.ok(outputs.some((output) => output.artifact.id === citations[0]!.id),
-    "the citation resolves to a seeded artifact");
+  for (const citation of citations) {
+    assert.ok(outputs.some((output) => output.artifact.id === citation.id),
+      "the citation resolves to a seeded artifact");
+  }
   // The bytes are in the content store, at the size the version records — a
   // row that opens on nothing is worse than no row.
   const cas = new CasStore(root, "data");
@@ -127,7 +143,7 @@ test("an install with no conversation of its own opens on the sample Session", a
     assert.equal((await cas.read(output.version.content.hash)).length, output.version.content.size);
   }
 
-  // The five children the recorded run delegated. Their execution is readable
+  // The two children the recorded run delegated. Their execution is readable
   // only through the catalog, and the stream a replay reads keeps snapshots
   // without steps, so the sample has to arrive with the rows a live child
   // would have written — otherwise every delegation in it opens on "no
@@ -135,19 +151,19 @@ test("an install with no conversation of its own opens on the sample Session", a
   const children = store.listSubagents(session.id);
   assert.deepEqual(
     children.map((child) => child.status).toSorted(),
-    ["completed", "completed", "completed", "completed", "timed_out"],
+    ["completed", "timed_out"],
   );
   assert.ok(children.every((child) => child.sessionId === session.id), "every row belongs to this install's Session");
   for (const child of children) {
     assert.ok(child.steps.length > 0, `${child.input.description} kept the steps it recorded`);
   }
-  const draft = children.find((child) => child.input.description === "Draft trace and answer");
-  assert.ok(draft);
-  const spoken = draft.steps.filter((step) => step.kind === "assistant" && step.content.trim() !== "");
+  const literature = children.find((child) => child.input.description === "Literature references for sepsis endotyping signatures");
+  assert.ok(literature);
+  const spoken = literature.steps.filter((step) => step.kind === "assistant" && step.content.trim() !== "");
   assert.ok(spoken.length > 0, "a completed child still has the answer the panel shows as its 输出");
   // A step is re-emitted as it changes; the catalog holds one row per step,
   // in the order it was first recorded.
-  const ids = draft.steps.map((step) => step.id);
+  const ids = literature.steps.map((step) => step.id);
   assert.equal(new Set(ids).size, ids.length);
 
   assert.ok((await stat(resolve(root, SAMPLE_SESSION_MARKER))).isFile());
@@ -190,7 +206,7 @@ test("a sample seeded before the attachment was restored gains one without a sec
   assert.ok(session);
 
   // What the older seeder left: the input table is on disk, unattributed.
-  const metadata = await stat(resolve(root, "projects", project.id, "sessions", session.id, "workspace", "subspace_score_table.csv"));
+  const metadata = await stat(resolve(root, "projects", project.id, "sessions", session.id, "workspace", "data", "subspace_score_table.csv"));
   const fileId = randomUUID();
   const revision: WorkspaceFileRevision = {
     artifactVersionIds: [],
@@ -199,7 +215,7 @@ test("a sample seeded before the attachment was restored gains one without a sec
     id: randomUUID(),
     modifiedAt: metadata.mtime.toISOString(),
     origin: "unknown",
-    path: "subspace_score_table.csv",
+    path: "data/subspace_score_table.csv",
     projectId: project.id,
     sessionId: session.id,
     size: metadata.size,

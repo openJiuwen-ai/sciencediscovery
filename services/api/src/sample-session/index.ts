@@ -187,7 +187,7 @@ function parseStream(text: string): RunStreamEvent[] {
  * question names its input table, and a question that arrives with no card
  * looks like the table was always there.
  */
-const SAMPLE_ATTACHMENTS = ["subspace_score_table.csv"] as const;
+const SAMPLE_ATTACHMENT_CANDIDATES = ["subspace_score_table.csv", "data/subspace_score_table.csv"] as const;
 
 /** When the recorded reader asked their first question, in the recording's
  *  own clock. `undefined` when the payload has no readable transcript. */
@@ -217,6 +217,13 @@ function sampleWorkspaceBytes(sample: SampleSession, path: string): string | und
   return key === undefined ? undefined : sample.files[key];
 }
 
+/** The attachment paths this payload actually ships. Older payloads keep the
+ *  input table at the workspace root; the current recording keeps it under
+ *  `data/`, where the run's prompt places it. */
+function sampleAttachments(sample: SampleSession): string[] {
+  return SAMPLE_ATTACHMENT_CANDIDATES.filter((path) => sampleWorkspaceBytes(sample, path) !== undefined);
+}
+
 /**
  * Restore the upload provenance the recording left out.
  *
@@ -244,7 +251,7 @@ async function seedAttachments(
   const recordedAt = new Date(Date.parse(askedAt) - 1).toISOString();
   const workspaceRoot = store.workspacePath(session.id);
   const snapshots: WorkspaceFileProvenance[] = [];
-  for (const path of SAMPLE_ATTACHMENTS) {
+  for (const path of sampleAttachments(sample)) {
     const target = resolve(workspaceRoot, path);
     if (!existsSync(target)) continue;
     const current = store.getWorkspaceFileProvenance(session.id, path)?.currentRevision;
@@ -303,11 +310,16 @@ async function repairSampleAttachments(store: SessionStore, marker: string): Pro
     if (!sessionId) return;
     const session = store.getSession(sessionId);
     if (session === undefined) return;
-    // The common boot after the repair has happened: the first attachment is
-    // already attributed, so decompressing the payload to say so again would
-    // spend the sample's whole cost on a no-op.
-    const current = store.getWorkspaceFileProvenance(session.id, SAMPLE_ATTACHMENTS[0])?.currentRevision;
-    if (current !== undefined && current.origin !== "unknown") return;
+    // The common boot after the repair has happened: the attachment the
+    // payload ships is already attributed, so decompressing the payload to say
+    // so again would spend the sample's whole cost on a no-op.
+    const workspaceRoot = store.workspacePath(session.id);
+    const present = SAMPLE_ATTACHMENT_CANDIDATES.filter((path) => existsSync(resolve(workspaceRoot, path)));
+    if (present.length === 0) return;
+    if (present.every((path) => {
+      const current = store.getWorkspaceFileProvenance(session.id, path)?.currentRevision;
+      return current !== undefined && current.origin !== "unknown";
+    })) return;
     await seedAttachments(store, session, sampleSession());
   } catch (error) {
     apiLog.warn("sample_attachment_repair_failed", {
