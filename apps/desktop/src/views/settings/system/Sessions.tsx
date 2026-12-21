@@ -35,6 +35,7 @@ import type { Project, Session } from "../../../api/types.js";
 import { sessionTitle } from "../../../app/session-title.js";
 import type { WorkspaceActions } from "../../../app/use-workspace.js";
 import { TEXT } from "../../../text.js";
+import { ListSelect } from "../ListSelect.js";
 import "../../../styles/export-history.css";
 import "../../../styles/session-management.css";
 
@@ -277,14 +278,16 @@ export function SessionManagementSettings({
           the scope control on the left and the search field on the right, the
           same order 导出记录 uses. */}
       <div className="export-history-filters">
-        <select aria-label={t.allProjects} onChange={(event) => setProject(event.target.value)} value={project}>
-          <option value="all">{t.allProjects}</option>
-          {/* The inbox is a Project here too: it is where a first conversation
-              lands, and its archived Sessions have to be scoped like any other. */}
-          {(inbox ? [...projects, inbox] : projects).map((entry) => (
-            <option key={entry.id} value={entry.id}>{projectLabel(entry, inbox)}</option>
-          ))}
-        </select>
+        <ListSelect caption={false} label={t.allProjects} value={project} onChange={setProject}
+          choices={[
+            { label: t.allProjects, value: "all" },
+            /* The inbox is a Project here too: it is where a first conversation
+                lands, and its archived Sessions have to be scoped like any other. */
+            ...(inbox ? [...projects, inbox] : projects).map((entry) => ({
+              label: projectLabel(entry, inbox),
+              value: entry.id,
+            })),
+          ]} />
         <input
           aria-label={t.searchPlaceholder}
           onChange={(event) => setQuery(event.target.value)}

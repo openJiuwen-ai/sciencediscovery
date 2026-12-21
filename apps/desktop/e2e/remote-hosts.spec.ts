@@ -434,10 +434,10 @@ test.describe("运行环境导航", () => {
     await expect(card(dialog, "内置 Runner")).toBeVisible();
     await expect(card(dialog, "gpu-01")).toBeVisible();
     await expect(dialog.getByRole("checkbox")).toHaveCount(0);
-    await expect(dialog.getByRole("combobox", { name: "Conda 源", exact: true })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Conda 源", exact: true })).toBeVisible();
 
     await openRunnerDetails(dialog, "内置 Runner");
-    await expect(dialog.getByRole("combobox", { name: "Conda 源", exact: true })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "Conda 源", exact: true })).toHaveCount(0);
     await expect(dialog.getByText("这台机器上还没有可用环境。", { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "返回运行环境", exact: true }).click();
 

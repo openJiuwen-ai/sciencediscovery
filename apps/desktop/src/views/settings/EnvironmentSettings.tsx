@@ -34,6 +34,7 @@ import { useLoaded } from "../../app/use-loaded.js";
 import type { ConfirmRequest } from "../../app/use-workspace.js";
 import { TEXT } from "../../text.js";
 import { SettingsModal } from "./SettingsModal.js";
+import { ListSelect } from "./ListSelect.js";
 import { Group, LoadGate, Row, Select, Switch, Tag } from "./rows.js";
 import { useSettingsWrite, WriteStatus } from "./setting-controls.js";
 
@@ -46,8 +47,8 @@ export function EnvironmentSources({ client }: { client: ApiClient }) {
   return <LoadGate loaded={loaded}>{settings => <Group className="is-row-panel" heading={text.sources}>
     <p className="settings-note">{text.sourcesHint}</p>
     {(["condaSource", "pipSource"] as const).map(field => <Row key={field} title={field === "condaSource" ? text.conda : text.pip}>
-      <Select label={field === "condaSource" ? text.conda : text.pip} value={settings[field]}
-        disabled={write.busy || loaded.loading} options={options.filter(item => field !== "condaSource" || item.value !== "huawei")}
+      <ListSelect caption={false} choices={options.filter(item => field !== "condaSource" || item.value !== "huawei")}
+        disabled={write.busy || loaded.loading} label={field === "condaSource" ? text.conda : text.pip} value={settings[field]}
         onChange={value => {
           const option = options.find(item => item.value === value);
           if (!option || option.value === settings[field] || (field === "condaSource" && option.value === "huawei")) return;

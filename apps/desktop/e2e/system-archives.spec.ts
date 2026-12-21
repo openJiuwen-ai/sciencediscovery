@@ -15,11 +15,24 @@
  * CostSideEffects: Uses test-owned loopback services, app state and temporary files.
  */
 
+import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./system-fixture.js";
+
+/** The project filters draw the app's ListSelect: a button trigger plus a
+ *  portalled `listbox`. A native-only `selectOption` fails here, so open the
+ *  trigger and click the option by its visible project label (issue #2695). */
+async function chooseOption(page: Page, trigger: Locator, name: string | RegExp): Promise<void> {
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("listbox").getByRole("option", { name, exact: typeof name === "string" }).click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+}
 
 test.describe("Round2 Desktop real archived sessions", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-067 partial archive reads retain healthy projects and a scope change ignores a late prior read", { annotation: { type: "case", description: "R2-APPC-067" } }, async ({ product, page, workspace, openSettings }) => {
     const second = await product.api("/api/projects", { name: "Archive second project" });
+    const workspaceName = (await product.api("/api/projects")).find((entry: any) => entry.id === workspace.id)?.name;
+    if (!workspaceName) throw new Error("the workspace project is not listed with a name");
     const inbox = await product.api("/api/inbox", {}, "POST");
     const inboxSession = await product.api(`/api/projects/${inbox.id}/sessions`, { title: "Inbox archive" });
     await product.api(`/api/sessions/${workspace.sessionId}`, { title: "Healthy archive" }, "PATCH");
@@ -42,13 +55,14 @@ test.describe("Round2 Desktop real archived sessions", { tag: ["@category:st", "
       await expect(dialog.getByText("A project could not be read, so this list may be incomplete.", { exact: true })).toBeVisible();
       await expect(dialog.getByText("Delayed archive", { exact: true })).toHaveCount(0);
       mode = "hold";
-      await dialog.getByRole("combobox", { name: "All projects" }).selectOption(second.project.id);
+      const filter = dialog.getByRole("button", { name: "All projects", exact: true });
+      await chooseOption(page, filter, second.project.name);
       await expect.poll(() => reached).toBe(true);
-      await dialog.getByRole("combobox", { name: "All projects" }).selectOption(workspace.id);
+      await chooseOption(page, filter, workspaceName);
       await expect(dialog.getByText("Healthy archive", { exact: true })).toBeVisible();
       mode = "pass"; release();
       await expect(dialog.getByText("Delayed archive", { exact: true })).toHaveCount(0);
-      await dialog.getByRole("combobox", { name: "All projects" }).selectOption("all");
+      await chooseOption(page, filter, "All projects");
       await expect(dialog.locator(".session-management-row")).toHaveCount(3);
       await expect(dialog.getByText("A project could not be read, so this list may be incomplete.", { exact: true })).toHaveCount(0);
     } finally {
@@ -140,6 +154,8 @@ test.describe("Round2 Desktop real archived sessions", { tag: ["@category:st", "
 
   test("R2-APPC-106 archive text and project filters intersect and retain archive chronology", { annotation: { type: "case", description: "R2-APPC-106" } }, async ({ product, page, workspace, openSettings }) => {
     const second = await product.api("/api/projects", { name: "Archive filter project" });
+    const workspaceName = (await product.api("/api/projects")).find((entry: any) => entry.id === workspace.id)?.name;
+    if (!workspaceName) throw new Error("the workspace project is not listed with a name");
     const inbox = await product.api("/api/inbox", {}, "POST");
     const first = await product.api(`/api/projects/${workspace.id}/sessions`, { title: "Shared oldest renamed" });
     const latest = await product.api(`/api/projects/${workspace.id}/sessions`, { title: "Shared newest" });
@@ -155,7 +171,7 @@ test.describe("Round2 Desktop real archived sessions", { tag: ["@category:st", "
       await expect(names).toHaveText(["Shared newest", "Shared second", "Shared inbox", "Shared oldest renamed"]);
       await dialog.getByRole("searchbox", { name: "Search sessions" }).fill("shared");
       await expect(names).toHaveCount(4);
-      await dialog.getByRole("combobox", { name: "All projects" }).selectOption(workspace.id);
+      await chooseOption(page, dialog.getByRole("button", { name: "All projects", exact: true }), workspaceName);
       await expect(names).toHaveText(["Shared newest", "Shared oldest renamed"]);
       await dialog.getByRole("searchbox", { name: "Search sessions" }).fill("no matching archive");
       await expect(dialog.getByText("No Session matches the current filter.", { exact: true })).toBeVisible();
