@@ -82,6 +82,8 @@ To connect a Stevin installation on the same machine:
 4. Set `SCIENCE_AGENT_STEVIN_URL` (the address, default `http://127.0.0.1:8620/mcp`) and `SCIENCE_AGENT_STEVIN_TOKEN` (the token) in the API process environment, for example in `.env`, and restart ScienceDiscovery. Keep both `$…` mappings in the config file, because Node validates file addresses against the URL and Python sends the requests.
 5. Enable **Stevin** among the session's data sources.
 
+Stevin's address is always contacted directly, whatever proxy policy the `stevin` MCP server has: the entry's `direct_endpoints` name the configured address and the default, and the API puts their hosts in the bridge's `NO_PROXY`. A proxy could not reach an address on this machine, and would be handed the token.
+
 Docker Compose forwards both variables. `stevin-mcp` listens on the loopback address of the machine that runs Stevin and answers only a request sent to an IP address or to `localhost`, so a container reaches it only when it shares that machine's network (on Linux, `network_mode: host`). On the default bridge network `127.0.0.1` is the container itself, and every call answers that Stevin is not running.
 
 The bridge declares the tools itself instead of mirroring Stevin's `tools/list`, so the source stays `ready` while Stevin is stopped and a call comes back as one sentence the Agent can relay: `Stevin is not running at <url>; start it with ./stevinctl start in Stevin's checkout, which starts its MCP server too`. A missing or wrong token is reported the same way, naming the variable to set and where the token is.

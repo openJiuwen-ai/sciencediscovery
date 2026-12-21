@@ -37,7 +37,7 @@ Node `fetch` 调用可用 `proxyDispatcher(resolved, targetUrl)` 获得按目标
 
 - LLM：Node 在每次 run 开始时解析模型策略，并按模型 base URL 把 environment 策略固化为最终 `url` 或 `direct`，再由 `packages/model/src/client.ts` 为该次请求固定 undici dispatcher。native run 直接调用该客户端；JiuwenSwarm 模型调用经 adapter 和 API 模型网关回到同一产品模型层。
 - WebSearch/Web fetch：`WebBroker` 每次调用解析一次 Web 策略，把解析结果直接交给进程内的 provider 层，由同一套共享 dispatcher 生效。
-- MCP/论文源：Node broker 按 `mcpServerId` 独立解析；内建 stdio MCP server 以进程环境覆盖连接上游。MCP 产物字节下载也复用同一 server 策略和 Node dispatcher。
+- MCP/论文源：Node broker 按 `mcpServerId` 独立解析；内建 stdio MCP server 以进程环境覆盖连接上游。MCP 产物字节下载也复用同一 server 策略和 Node dispatcher。若某个 server 的进程访问的是用户本机或本地网络上的服务，其条目用 `direct_endpoints` 列出这些地址；Node 在任何策略下（包括 `direct`）都把这些地址的主机加入该进程的 `NO_PROXY`，因此不会让代理去访问它们，也不会把它们的凭据交给代理，而进程自身仍然不绕过环境。目前只有随仓库提供的 `stevin` 条目这样做。
 
 新增出站路径时，应接收 `ProxyPolicy`，在最靠近请求的位置调用 `resolveProxy`，然后使用统一 dispatcher/环境覆盖；不要自行读取代理密文或复制策略解析逻辑。随包的 Python MCP server 由 Node 传入已解析的环境覆盖，不读取 Node 数据目录。
 

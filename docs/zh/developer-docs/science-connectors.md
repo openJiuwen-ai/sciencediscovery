@@ -138,6 +138,8 @@ Wiki 被声明为私有来源，结果缓存关闭。记录使用 `curated-recor
    因为 Node 用该 URL 校验文件地址，Python 用它发送请求。
 5. 在会话的数据源中启用 **Stevin**。
 
+无论 `stevin` MCP server 采用何种代理策略，Stevin 的地址始终直连：该条目的 `direct_endpoints` 列出所配置的地址和默认地址，API 把它们的主机写入桥接服务的 `NO_PROXY`。代理无法访问本机上的地址，而且会拿到令牌。
+
 Docker Compose 会转发这两个变量。`stevin-mcp` 监听运行 Stevin 的那台机器的回环地址，并且只应答发往 IP 地址或 `localhost` 的请求，
 因此容器只有与该机器共用网络时才能访问它（在 Linux 上为 `network_mode: host`）。在默认的桥接网络中，`127.0.0.1` 是容器自身，
 每次调用都会回答 Stevin 未运行。
