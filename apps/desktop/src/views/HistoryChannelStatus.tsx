@@ -59,6 +59,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
   const [versions, setVersions] = useState<ScientificArtifactVersion[]>([]);
   const [artifactId, setArtifactId] = useState("");
   const [versionId, setVersionId] = useState("");
+  const [versionsReady, setVersionsReady] = useState(false);
   const [query, setQuery] = useState<ResearchHistoryQuery | undefined>();
   const [queryFailed, setQueryFailed] = useState(false);
   const [querying, setQuerying] = useState(false);
@@ -121,35 +122,41 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
     setVersions([]);
     setArtifactId("");
     setVersionId("");
+    setVersionsReady(false);
     void read();
     void loadArtifacts();
   }, [loadArtifacts, read, sessionId]);
 
   useEffect(() => {
-    if (!artifactId) {
-      setVersions([]);
-      setVersionId("");
-      return;
-    }
+    clearQuery();
+    setVersions([]);
+    setVersionId("");
+    setVersionsReady(false);
+    if (!artifactId) return;
     const seq = ++versionSeq.current;
     const requestedArtifact = artifactId;
     void listArtifactVersions(client, sessionId, artifactId).then((next) => {
       if (seq !== versionSeq.current || liveSession.current !== sessionId || liveArtifact.current !== requestedArtifact) {
         return;
       }
-      setVersions(next);
-      setVersionId(next[next.length - 1]?.id ?? "");
+      const owned = next.filter((version) => version.artifactId === requestedArtifact);
+      setVersions(owned);
+      setVersionId(owned[owned.length - 1]?.id ?? "");
+      setVersionsReady(owned.length > 0);
     }).catch(() => {
       if (seq !== versionSeq.current || liveSession.current !== sessionId || liveArtifact.current !== requestedArtifact) {
         return;
       }
       setVersions([]);
       setVersionId("");
+      setVersionsReady(false);
+      clearQuery();
     });
-  }, [artifactId, client, sessionId]);
+  }, [artifactId, clearQuery, client, sessionId]);
 
   const runQuery = useCallback(async (): Promise<void> => {
-    if (!versionId) return;
+    const selected = versions.find((version) => version.id === versionId);
+    if (!versionsReady || !versionId || !selected || selected.artifactId !== artifactId) return;
     const seq = ++querySeq.current;
     const requestedSession = sessionId;
     const requestedArtifact = artifactId;
@@ -182,7 +189,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
     } finally {
       if (seq === querySeq.current && liveSession.current === requestedSession) setQuerying(false);
     }
-  }, [artifactId, client, sessionId, versionId]);
+  }, [artifactId, client, sessionId, versionId, versions, versionsReady]);
 
   if (!status && !failed) return null;
 
@@ -225,6 +232,9 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
               <select
                 onChange={(event) => {
                   clearQuery();
+                  setVersions([]);
+                  setVersionId("");
+                  setVersionsReady(false);
                   setArtifactId(event.target.value);
                 }}
                 value={artifactId}
@@ -250,7 +260,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
             </label>
             <button
               className="history-channel-retry"
-              disabled={!versionId || querying}
+              disabled={!versionsReady || !versionId || querying}
               onClick={() => void runQuery()}
               type="button"
             >
@@ -262,7 +272,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
           <p className="history-channel-line is-degraded">{TEXT.researchHistory.queryFailed}</p>
         ) : null}
         {queryFailed ? (
-          <button className="history-channel-retry" onClick={() => void runQuery()} type="button">
+          <button className="history-channel-retry" disabled={!versionsReady || !versionId || querying} onClick={() => void runQuery()} type="button">
             {TEXT.researchHistory.queryRetry}
           </button>
         ) : null}

@@ -731,6 +731,12 @@ Evolve 桌面运行详情可读取最后一次完整提交的轮次，并对合�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.36.md`。
 
+### 2026-12-22 Evolve-Protea P07 复审（产物切换清空旧版本）
+
+切换产物时立即清空旧版本、选中项和查询结果。当前产物版本就绪前不能查询。版本列表成功后只保留属于当前产物的版本；加载失败后旧命中不再显示。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.37.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究

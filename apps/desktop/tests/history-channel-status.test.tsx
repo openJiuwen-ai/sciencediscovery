@@ -395,4 +395,63 @@ describe("the history channel status line", () => {
       await act(async () => view.unmount());
     }
   });
+
+  it("does not query the previous artifact version while the next list is loading", async () => {
+    setLanguage("zh-CN");
+    for (const mode of ["slow", "offline"] as const) {
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => { finish = resolve; });
+      const ids: string[] = [];
+      const client = {
+        request: async (path: string, init?: { body: string }) => {
+          if (path.endsWith("/research-history")) return status();
+          if (path.endsWith("/artifacts")) return [artifact, { id: "art-2", name: "other" }];
+          if (path.endsWith("/versions")) {
+            if (!path.includes("art-2")) return [version];
+            await gate;
+            if (mode === "offline") throw new Error("offline");
+            return [{ ...version, id: "ver-2", artifactId: "art-2" }];
+          }
+          if (path.endsWith("/query")) {
+            ids.push(JSON.parse(init!.body).object.versionId);
+            return queryResult();
+          }
+          throw new Error(path);
+        },
+      };
+      let view!: ReactTestRenderer;
+      await act(async () => {
+        view = create(<HistoryChannelStatus client={client as never} sessionId="s-1" />);
+      });
+      try {
+        await flush();
+        await flush();
+        await act(async () => { queryButton(view)!.props.onClick(); });
+        await flush();
+        assert.equal(JSON.stringify(view.toJSON()).includes("case-a"), true);
+        await act(async () => {
+          view.root.findAll((node) => node.type === "select")[0]!.props.onChange({ target: { value: "art-2" } });
+        });
+        await flush();
+        assert.equal(view.root.findAll((node) => node.type === "select")[0]!.props.value, "art-2");
+        assert.equal(JSON.stringify(view.toJSON()).includes("case-a"), false);
+        const button = queryButton(view);
+        if (button && !button.props.disabled) await act(async () => { button.props.onClick(); });
+        await flush();
+        assert.deepEqual(ids, ["ver-1"]);
+        await act(async () => { finish(); });
+        await flush();
+        assert.equal(JSON.stringify(view.toJSON()).includes("case-a"), false);
+        if (mode === "slow") {
+          assert.equal(view.root.findAll((node) => node.type === "select")[1]!.props.value, "ver-2");
+          assert.equal(queryButton(view)!.props.disabled, false);
+        } else {
+          assert.equal(queryButton(view)?.props.disabled ?? true, true);
+        }
+      } finally {
+        finish();
+        await act(async () => view.unmount());
+      }
+    }
+  });
 });
