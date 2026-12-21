@@ -167,13 +167,19 @@ test.describe("system-switch-skill.spec", { tag }, () => {
       }, "PATCH");
       const toggleOf = (settings: Locator) => settings.getByRole("switch", { name: `启用或停用「${name}」`, exact: true });
       const switchIsOn = async () => (await backendSkills()).skills.find((row) => row.skillId === skill.id)?.enabled;
-      const ask = async (prompt: string) => {
+      const ask = async (targetSession: SessionRef, prompt: string) => {
         const before = stub.calls.length;
-        const createdRun = await sendThroughComposer(page, product, session!.id, prompt);
-        const run = await waitForRunTerminal(product, session!.id, createdRun.id, 180_000);
+        const createdRun = await sendThroughComposer(page, product, targetSession.id, prompt);
+        const run = await waitForRunTerminal(product, targetSession.id, createdRun.id, 180_000);
         const calls = stub.calls.slice(before).filter((call) => call.route === "main");
         const last = calls.at(-1) as ScriptedModelCall | undefined;
         return { calls, last, result: last?.toolResults?.at(-1) ?? "", run };
+      };
+      const createFollowUpSession = async (title: string): Promise<SessionRef> => {
+        const createdSession = await product.api(`/api/projects/${encodeURIComponent(projectId!)}/sessions`, { title }, "POST") as { id: string };
+        await product.api(`/api/sessions/${encodeURIComponent(createdSession.id)}`, { modelId, title }, "PATCH");
+        await product.api(`/api/sessions/${encodeURIComponent(createdSession.id)}`, { approvalMode: "always_allow" }, "PATCH");
+        return { id: createdSession.id, projectId: projectId!, title };
       };
 
       await test.step("Open the switch of the new Skill", async () => {
@@ -192,8 +198,8 @@ test.describe("system-switch-skill.spec", { tag }, () => {
         await closeDesktopSettings(page, settings);
       });
 
-      const loadWhileOn = async (answer: string) => {
-        const load = await ask(`Load the Skill ${name} and follow its instructions.`);
+      const loadWhileOn = async (targetSession: SessionRef, answer: string) => {
+        const load = await ask(targetSession, `Load the Skill ${name} and follow its instructions.`);
         const outcome = `run ${load.run.status}${load.run.error ? ` (${load.run.error})` : ""}`;
         expect(load.calls.filter((call) => call.tool === whileOn.tool), `the model loaded the Skill once (${outcome})`).toHaveLength(1);
         expect(load.last?.step, `the model was asked for its answer after loading (${outcome})`).toBe(1);
@@ -203,7 +209,7 @@ test.describe("system-switch-skill.spec", { tag }, () => {
 
       await test.step("Ask for the Skill while it is on", async () => {
         await openSession(page, product, session!);
-        await loadWhileOn(`SWITCH ON: ${marker}`);
+        await loadWhileOn(session!, `SWITCH ON: ${marker}`);
       });
 
       await test.step("Turn the switch off", async () => {
@@ -220,8 +226,10 @@ test.describe("system-switch-skill.spec", { tag }, () => {
       });
 
       await test.step("Ask for the Skill while it is off", async () => {
-        await openSession(page, product, session!);
-        const attempt = await ask(`Load the Skill ${name} and follow its instructions.`);
+        // On JiuwenSwarm, toggling a Skill switch applies to sessions started afterwards.
+        const offSession = await createFollowUpSession("Skill switch off");
+        await openSession(page, product, offSession);
+        const attempt = await ask(offSession, `Load the Skill ${name} and follow its instructions.`);
         const outcome = `run ${attempt.run.status}${attempt.run.error ? ` (${attempt.run.error})` : ""}`;
         expect(attempt.calls.filter((call) => call.tool === whileOff.tool), `the model tried to load the Skill once (${outcome})`).toHaveLength(1);
         expect(attempt.last?.step, `the model was asked for its answer after the attempt (${outcome})`).toBe(1);
@@ -241,8 +249,9 @@ test.describe("system-switch-skill.spec", { tag }, () => {
       });
 
       await test.step("Ask for the Skill once more", async () => {
-        await openSession(page, product, session!);
-        await loadWhileOn(`SWITCH ON AGAIN: ${marker}`);
+        const onAgainSession = await createFollowUpSession("Skill switch on again");
+        await openSession(page, product, onAgainSession);
+        await loadWhileOn(onAgainSession, `SWITCH ON AGAIN: ${marker}`);
       });
     } finally {
       if (projectId) await product.api(`/api/projects/${encodeURIComponent(projectId)}`, { confirmationId: projectId }, "DELETE").catch(() => undefined);
