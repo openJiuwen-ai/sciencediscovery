@@ -848,7 +848,17 @@ export type EvolveEvent =
    *  Absent on events written before the field existed; readers fall back to
    *  the accepted set. */
   | { capacity: number; nodeIndexes: number[]; type: "population" }
-  | { level: "error" | "info" | "warn"; message: string; type: "log" };
+  | { level: "error" | "info" | "warn"; message: string; type: "log" }
+  /**
+   * One engine compute round finished.
+   *
+   * Distinct from a conversation turn (`observe_turn`) and from the whole run
+   * (`search_finished`). The engine assigns `engineRound` and `commitId`; the
+   * record sequence is the round's end watermark. Current sidecars do not emit
+   * this event. Duplicate or out-of-order records must not create a second
+   * commit for the same round.
+   */
+  | { commitId: string; engineRound: number; type: "round_completed" };
 
 
 /** One line of a run's `events.ndjson`. Mirrors the shape run streams already
