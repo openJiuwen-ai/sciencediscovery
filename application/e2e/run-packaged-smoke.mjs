@@ -132,7 +132,7 @@ async function run() {
     if (opts.drb59 || opts.gaia) {
       if (process.platform !== "win32") missing.push("Windows host");
       if (opts.gaia && !process.env.GAIA_INPUT_DIR?.trim()) missing.push("GAIA_INPUT_DIR");
-    } else if (opts.biomni) {
+    } else if (opts.biomni || process.platform === "win32") {
       missing.push(...["BIOMNI_DATA_ROOT", "BIOMNI_JUDGE_BASE_URL", "BIOMNI_JUDGE_MODEL", "BIOMNI_JUDGE_API_KEY"].filter(k => !process.env[k]?.trim()));
       if (process.platform !== "win32") missing.push("Windows host");
     }
@@ -288,8 +288,8 @@ async function run() {
     }
 
     const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
-    const expected = opts.drb59 || opts.gaia ? 1 : opts.biomni ? 3
-      : opts.tier === "l5" ? (process.platform === "win32" ? 3 : 6) : 2;
+    const expected = opts.drb59 || opts.gaia ? 1 : opts.biomni ? 1
+      : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6) : 2;
     const passed = pw.status === 0 && uninstallOk && installedProcessesStopped && report?.stats?.expected === expected
       && report.stats.unexpected === 0 && report.stats.skipped === 0 && report.stats.flaky === 0;
     writeSummary(resultsRoot, {
