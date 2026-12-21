@@ -1036,6 +1036,7 @@ export function ModelMenu({
               aria-current={current ? "true" : undefined}
               aria-label={credits ? TEXT.composer.creditsModelRow(name) : name}
               className="model-option"
+              data-model-id={model.id}
               key={model.id}
               onClick={() => onSelect(model.id)}
               title={name}
@@ -1759,6 +1760,7 @@ export function Composer({
             aria-expanded={menu === "model"}
             aria-label={TEXT.composer.modelSelect}
             className="composer-model-pill"
+            data-model-id={selected?.id}
             onClick={(event) => {
               event.stopPropagation();
               if (running) return;

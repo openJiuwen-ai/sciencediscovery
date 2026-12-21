@@ -54,7 +54,7 @@ if (mode === "--link") {
   }
   // Shared helpers live under test/ rather than beside the Desktop configs.
   // Resolve every import from one physical Playwright installation.
-  const roots = ["test", "apps/desktop/e2e", "apps/desktop/e2e-real", "apps/desktop/e2e-stack"];
+  const roots = ["test", "application/e2e", "apps/desktop/e2e", "apps/desktop/e2e-real", "apps/desktop/e2e-stack"];
   const target = realpathSync(dependencies);
   for (const root of roots) {
     const link = join(repoRoot, root, "node_modules");

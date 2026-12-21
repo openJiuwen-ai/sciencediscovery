@@ -1,0 +1,257 @@
+name: Windows installed client E2E
+on:
+  workflow_call:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows-l4:
+    name: Windows installed client L4 Mock
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-desktop-installer
+          path: installer
+      - name: Prepare packaged Electron E2E
+        run: node test/sync-e2e.mjs --write
+      - name: Install packaged Electron Playwright dependencies
+        run: npm ci --prefix .e2e
+      - name: Link packaged Electron Playwright dependencies
+        run: node test/sync-e2e.mjs --link
+      - name: Create short Windows install path
+        shell: pwsh
+        run: |
+          $drive = 'S:'
+          if (Test-Path "${drive}\") { throw "${drive} is already in use; cannot create short E2E path" }
+          subst $drive $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "SD_E2E_TEMP_ROOT=${drive}\" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SD_E2E_SUBST_CREATED=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Run installed Windows L4 Mock smoke
+        shell: pwsh
+        env:
+          CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results/windows-l4
+        run: |
+          $installer = @(Get-ChildItem 'installer/ScienceDiscovery-*-win-x64-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected one installer' }
+          node application/e2e/run-packaged-smoke.mjs --installer $installer[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Remove short Windows install path and physical temp directory
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:SD_E2E_SUBST_CREATED -eq '1') {
+            subst S: /D
+            if ($LASTEXITCODE -ne 0) { throw "Failed to remove the S: E2E path mapping (exit $LASTEXITCODE)" }
+          }
+
+          $marker = Join-Path $env:GITHUB_WORKSPACE '.ci-results/windows-l4/windows-temp-workdir.txt'
+          if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
+            Write-Host 'No deferred Windows E2E temp directory to remove'
+            exit 0
+          }
+          $name = (Get-Content -LiteralPath $marker -Raw).Trim()
+          if ($name -notmatch '^sd-packaged-smoke-[A-Za-z0-9_-]+$') { throw "Invalid deferred temp directory name: $name" }
+          $tempRoot = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+          $target = [System.IO.Path]::GetFullPath((Join-Path $tempRoot $name))
+          if (-not $target.StartsWith(($tempRoot + '\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Deferred cleanup path escaped RUNNER_TEMP: $target"
+          }
+          Write-Host "Removing deferred E2E temp directory via physical runner path: $target"
+          $lastError = $null
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop }
+              $lastError = $null
+              break
+            } catch {
+              $lastError = $_.Exception.Message
+              Write-Warning "Temp cleanup attempt $attempt failed: $lastError"
+              if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+            }
+          }
+          if ($lastError -or (Test-Path -LiteralPath $target)) {
+            $install = Join-Path $target 'install'
+            $processes = @(Get-CimInstance Win32_Process | Where-Object {
+              ($_.ExecutablePath -and $_.ExecutablePath.StartsWith(($install.TrimEnd('\') + '\'), [System.StringComparison]::OrdinalIgnoreCase)) -or
+              ($_.CommandLine -and $_.CommandLine.IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+            } | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine)
+            foreach ($process in $processes) {
+              Write-Warning "Stopping isolated E2E-owned process pid=$($process.ProcessId), name=$($process.Name), path=$($process.ExecutablePath)"
+              & taskkill.exe /PID $process.ProcessId /T /F | Out-String | Write-Host
+            }
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              try {
+                if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop }
+                $lastError = $null
+                break
+              } catch {
+                $lastError = $_.Exception.Message
+                if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+              }
+            }
+          }
+          if ($lastError -or (Test-Path -LiteralPath $target)) {
+            $remaining = @()
+            if (Test-Path -LiteralPath $target) {
+              $remaining = @(Get-ChildItem -LiteralPath $target -Force -Recurse -ErrorAction SilentlyContinue | Select-Object -First 100 | ForEach-Object {
+                [pscustomobject]@{ Path=$_.FullName; Length=$_.Length; Attributes=[string]$_.Attributes }
+              })
+            }
+            $report = [pscustomobject]@{ Target=$target; Removed=(-not (Test-Path -LiteralPath $target)); Error=$lastError; Processes=@($processes); RemainingEntries=@($remaining) }
+            $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE '.ci-results/windows-l4/windows-temp-cleanup.json') -Encoding utf8
+            Write-Warning "Windows E2E cleanup could not remove only this run's temp directory: $target"
+            Write-Warning 'The hosted runner is ephemeral; this runner-local residue will be discarded at job teardown. Detailed diagnostics are saved as an artifact.'
+          } else {
+            Write-Host 'Deferred Windows E2E temp directory removed successfully'
+          }
+      - name: Upload packaged L4 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-windows-l4-results
+          path: .ci-results/windows-l4
+          include-hidden-files: true
+
+  windows-l5:
+    environment: nightly-research
+    name: Windows installed client L5
+    needs: windows-l4
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      CI_ALLOW_REAL: "1"
+      PYTHONUTF8: "1"
+      E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
+      E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
+      E2E_LLM_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
+      CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results/windows-l5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-desktop-installer
+          path: installer
+      - name: Prepare Playwright
+        shell: pwsh
+        run: |
+          node test/sync-e2e.mjs --write
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --prefix .e2e
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node test/sync-e2e.mjs --link
+      - name: Create short Windows install path for L5
+        shell: pwsh
+        run: |
+          $drive = 'S:'
+          if (Test-Path "${drive}\") { throw "${drive} is already in use; cannot create short L5 path" }
+          subst $drive $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "SD_E2E_TEMP_ROOT=${drive}\" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SD_E2E_SUBST_CREATED=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Configure Windows desktop resolution for packaged UI
+        shell: pwsh
+        run: .github/scripts/set-windows-e2e-display.ps1
+      - name: Run installed Windows real-model L5
+        id: windows_l5_tests
+        shell: pwsh
+        run: |
+          $installer = @(Get-ChildItem 'installer/ScienceDiscovery-*-win-x64-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected one installer' }
+          node application/e2e/run-packaged-smoke.mjs --l5 --installer $installer[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Remove short Windows L5 path and physical temp directory
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:SD_E2E_SUBST_CREATED -eq '1') {
+            subst S: /D
+            if ($LASTEXITCODE -ne 0) { Write-Warning "Could not remove S: mapping (exit $LASTEXITCODE)" }
+          }
+
+          $marker = Join-Path $env:GITHUB_WORKSPACE '.ci-results/windows-l5/windows-temp-workdir.txt'
+          if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
+            Write-Host 'No deferred Windows L5 temp directory to remove'
+            exit 0
+          }
+          $name = (Get-Content -LiteralPath $marker -Raw).Trim()
+          if ($name -notmatch '^sd-packaged-smoke-[A-Za-z0-9_-]+$') { throw "Invalid deferred L5 temp directory name: $name" }
+          $tempRoot = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+          $target = [System.IO.Path]::GetFullPath((Join-Path $tempRoot $name))
+          if (-not $target.StartsWith(($tempRoot + '\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Deferred L5 cleanup path escaped RUNNER_TEMP: $target"
+          }
+          $lastError = $null
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop }
+              $lastError = $null
+              break
+            } catch {
+              $lastError = $_.Exception.Message
+              Write-Warning "L5 temp cleanup attempt $attempt failed: $lastError"
+              if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+            }
+          }
+          $processes = @()
+          $diagnosticError = $null
+          if ($lastError -or (Test-Path -LiteralPath $target)) {
+            try {
+              $install = Join-Path $target 'install'
+              $processes = @(Get-CimInstance Win32_Process | Where-Object {
+                ($_.ExecutablePath -and $_.ExecutablePath.StartsWith(($install.TrimEnd('\') + '\'), [System.StringComparison]::OrdinalIgnoreCase)) -or
+                ($_.CommandLine -and $_.CommandLine.IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+              } | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine)
+            } catch {
+              $diagnosticError = $_.Exception.Message
+              Write-Warning "Could not query L5 process owners: $diagnosticError"
+            }
+            foreach ($process in $processes) {
+              Write-Warning "Stopping isolated L5 process pid=$($process.ProcessId), name=$($process.Name), path=$($process.ExecutablePath)"
+              & taskkill.exe /PID $process.ProcessId /T /F | Out-String | Write-Host
+            }
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              try {
+                if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop }
+                $lastError = $null
+                break
+              } catch {
+                $lastError = $_.Exception.Message
+                if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+              }
+            }
+          }
+          if ($lastError -or (Test-Path -LiteralPath $target)) {
+            $remaining = @()
+            if (Test-Path -LiteralPath $target) {
+              $remaining = @(Get-ChildItem -LiteralPath $target -Force -Recurse -ErrorAction SilentlyContinue | Select-Object -First 100 | ForEach-Object {
+                [pscustomobject]@{ Path=$_.FullName; Length=$_.Length; Attributes=[string]$_.Attributes }
+              })
+            }
+            $results = Join-Path $env:GITHUB_WORKSPACE '.ci-results/windows-l5'
+            New-Item -ItemType Directory -Force -Path $results | Out-Null
+            [pscustomobject]@{ Target=$target; Removed=(-not (Test-Path -LiteralPath $target)); Error=$lastError; DiagnosticError=$diagnosticError; Processes=@($processes); RemainingEntries=@($remaining) } |
+              ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $results 'windows-temp-cleanup.json') -Encoding utf8
+            Write-Warning "Could not remove this run's isolated L5 temp directory: $target"
+            Write-Warning 'This is hosted-runner-local residue and will be discarded at runner teardown; diagnostics are included in the L5 artifact.'
+          } else {
+            Write-Host 'Deferred Windows L5 temp directory removed successfully'
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: client-windows-l5-results
+          path: .ci-results/windows-l5
+          include-hidden-files: true
+          retention-days: 7

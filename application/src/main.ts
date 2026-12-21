@@ -172,6 +172,17 @@ function logToDisk(line: string): void {
   } catch { /* console already got it */ }
 }
 
+// --- test/automation userData isolation ----------------------------------------
+// Electron resolves ~ via getpwuid on macOS and ignores $HOME, so automated
+// packaged-client E2E runs pass SD_SHELL_USER_DATA_DIR to isolate userData
+// (and therefore the single-instance lock, wizard state, window state and
+// export history) without touching a developer's real profile.
+const explicitUserDataDir = process.env.SD_SHELL_USER_DATA_DIR?.trim();
+if (explicitUserDataDir) {
+  mkdirSync(explicitUserDataDir, { recursive: true });
+  app.setPath("userData", explicitUserDataDir);
+}
+
 // --- single-instance lock -------------------------------------------------------
 // Two shells are not two apps: the port-epoch logic would happily shift the
 // second stack onto new ports, and both stacks then contend for the

@@ -17,7 +17,7 @@ const jobs = Object.fromEntries(workflow.split('\njobs:\n')[1].split(/\n(?=  [\w
   .map(block => [block.match(/^  ([\w-]+):/)[1], block]));
 const condition = block => block.match(/\bif: (?:>-\s*)?\$\{\{([\s\S]*?)\}\}/)?.[1].trim();
 const dependencies = name => (jobs[name].match(/^    needs: (.+)/m)?.[1] ?? '').replace(/[\[\]]/g, '').split(', ').filter(Boolean);
-const unaffected = ['ut', 'st', 'st-legacy', 'st-real', 'desktop-mocked', 'desktop-system', 'coverage', 'binary', 'docker', 'windows-desktop', 'macos-desktop', 'real-merge', 'real-scheduled'];
+const unaffected = ['client-e2e', 'ut', 'st', 'st-legacy', 'st-real', 'desktop-mocked', 'desktop-system', 'coverage', 'binary', 'docker', 'windows-desktop', 'windows-installed-e2e', 'macos-desktop', 'real-merge', 'real-scheduled'];
 const desktopSpecFiles = [
   'ui-st-smoke.spec.ts', 'workspace.spec.ts', 'system-readiness.spec.ts',
   'system-git-swarm.spec.ts', 'system-swarm-skill-editor.spec.ts',
@@ -294,7 +294,7 @@ test('mixed, non-documentation and unknown diffs preserve all existing profile s
         for (const name of ['l1', 'ut', 'st', 'coverage', 'merge-gate']) assert.equal(needs[name].result, 'success', `${event}: ${name}`);
         for (const name of ['desktop-mocked']) assert.equal(needs[name].result, needs.policy.outputs.mocked === 'true' ? 'success' : 'skipped');
         for (const name of ['binary', 'docker']) assert.equal(needs[name].result, selectedProfile === 'merge' ? 'skipped' : 'success');
-        for (const name of ['windows-desktop', 'macos-desktop']) {
+        for (const name of ['windows-desktop', 'windows-installed-e2e', 'macos-desktop']) {
           assert.equal(needs[name].result, ['daily', 'release'].includes(selectedProfile) ? 'success' : 'skipped', name);
         }
         assert.equal(needs['real-merge'].result, selectedProfile === 'merge' ? 'success' : 'skipped');
