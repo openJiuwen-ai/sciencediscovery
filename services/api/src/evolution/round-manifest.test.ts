@@ -410,3 +410,34 @@ test("a missing ledger record cannot be read or republished", async () => {
     await rm(dataDir, { force: true, recursive: true });
   }
 });
+
+test("matching incomplete identity fields are not readable or replayable", async () => {
+  const dataDir = temporaryDataDir("round-manifest-identity-fields");
+  const store = new EvolutionStore(dataDir);
+  try {
+    await store.initialize();
+    const run = await store.createRun({ goal: goal(), sessionId: "s1" });
+    const accepted = await new RoundCommitLog(dataDir).accept(run.id, {
+      type: "round_completed", engineRound: 1, commitId: "c1",
+    }, 4);
+    assert.equal(accepted.accepted, true);
+    if (!accepted.accepted) return;
+    await publishRoundManifest(dataDir, accepted.commit, [item("A", "ver-a", "hash-a")],
+      async (versionId) => ({ versionId, sha256: "hash-a" }));
+    const manifestPath = resolve(dataDir, "evolution", "runs", run.id, "round-manifests", "1-c1.json");
+    const ledgerPath = resolve(dataDir, "evolution", "runs", run.id, "round-commits.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { endSequence?: number };
+    const ledger = JSON.parse(await readFile(ledgerPath, "utf8")) as { commits: Array<{ endSequence?: number }> };
+    delete manifest.endSequence;
+    delete ledger.commits[0]?.endSequence;
+    await writeFile(manifestPath, `${JSON.stringify(manifest)}\n`, "utf8");
+    await writeFile(ledgerPath, `${JSON.stringify(ledger)}\n`, "utf8");
+    assert.equal(await readLastCompleteManifest(dataDir, run.id), undefined);
+    assert.equal(await readLastReusableManifest(dataDir, run.id), undefined);
+    const replay = await publishRoundManifest(dataDir, accepted.commit, [item("A", "ver-a", "hash-a")],
+      async () => { throw new Error("resolver should stay unused"); });
+    assert.equal(replay.published, false);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});

@@ -23,7 +23,9 @@
  * committed record whose file is missing or corrupt is reported as damaged and
  * is not rewritten by an ordinary retry. Read, publish and replay all require
  * one accepted ledger record whose runId, engineRound, commitId and endSequence
- * match both the request and the stored manifest. The last-published and
+ * match both the request and the stored manifest. Identity fields are checked
+ * against the E01 rules before they are compared. Delete and the final commit
+ * share one serial queue for the run directory. The last-published and
  * last-reusable pointers live in one atomically replaced state record, so a
  * failed commit cannot expose one pointer without the other.
  */
@@ -38,9 +40,10 @@ import {
   type RoundCommit,
   type RoundManifest,
   type RoundManifestItem,
+  isRoundCommit,
   RoundCommitLog,
 } from "./round-commit.js";
-import { assertValidRunId, EvolutionStoreError } from "./store.js";
+import { assertValidRunId, EvolutionStoreError, withEvolutionRunLock } from "./store.js";
 
 export const ROUND_MANIFEST_STATE_FORMAT = "sd-evolve-round-state-v1";
 
@@ -78,20 +81,6 @@ type ManifestState = {
   lastReusable?: ManifestPointer;
   committed: ManifestPointer[];
 };
-
-/** Serialises the final manifest commit that shares one run directory. */
-class RunPublishLocks {
-  private readonly tails = new Map<string, Promise<unknown>>();
-
-  run<T>(key: string, task: () => Promise<T>): Promise<T> {
-    const previous = this.tails.get(key) ?? Promise.resolve();
-    const next = previous.then(task, task);
-    this.tails.set(key, next.catch(() => undefined));
-    return next;
-  }
-}
-
-const PUBLISH_LOCKS = new RunPublishLocks();
 
 function runDirectory(dataDir: string, runId: string): string {
   assertValidRunId(runId);
@@ -138,7 +127,9 @@ async function inspectManifest(path: string): Promise<ManifestInspection> {
   }
   try {
     const parsed = JSON.parse(raw) as PublishedRoundManifest;
-    if (parsed.format !== ROUND_MANIFEST_FORMAT || !Array.isArray(parsed.items)) return { status: "corrupt" };
+    if (parsed.format !== ROUND_MANIFEST_FORMAT || !Array.isArray(parsed.items) || !isRoundCommit(parsed)) {
+      return { status: "corrupt" };
+    }
     return { status: "ok", manifest: parsed };
   } catch {
     return { status: "corrupt" };
@@ -147,8 +138,7 @@ async function inspectManifest(path: string): Promise<ManifestInspection> {
 
 async function readManifest(path: string): Promise<PublishedRoundManifest | undefined> {
   const inspected = await inspectManifest(path);
-  if (inspected.status === "missing") return undefined;
-  if (inspected.status === "corrupt") throw new EvolutionStoreError(`Corrupt evolve round manifest: ${path}`);
+  if (inspected.status !== "ok") return undefined;
   return inspected.manifest;
 }
 
@@ -256,14 +246,16 @@ function isCommitted(state: ManifestState, pointer: ManifestPointer): boolean {
 }
 
 function sameCommit(left: RoundCommit, right: RoundCommit): boolean {
-  return left.runId === right.runId
+  return isRoundCommit(left) && isRoundCommit(right)
+    && left.runId === right.runId
     && left.engineRound === right.engineRound
     && left.commitId === right.commitId
     && left.endSequence === right.endSequence;
 }
 
 function identityMatches(manifest: PublishedRoundManifest, commit: RoundCommit): boolean {
-  return manifest.runId === commit.runId
+  return isRoundCommit(manifest) && isRoundCommit(commit)
+    && manifest.runId === commit.runId
     && manifest.engineRound === commit.engineRound
     && manifest.commitId === commit.commitId
     && manifest.endSequence === commit.endSequence;
@@ -391,6 +383,9 @@ export async function publishRoundManifest(
   items: RoundManifestItem[],
   resolveVersion: ResolveRoundVersion,
 ): Promise<PublishRoundManifestResult> {
+  if (!isRoundCommit(commit)) {
+    return { published: false, reason: "round commit is not the accepted ledger record" };
+  }
   const accepted = await acceptedCommit(dataDir, commit);
   if (!accepted) {
     return { published: false, reason: "round commit is not the accepted ledger record" };
@@ -401,7 +396,7 @@ export async function publishRoundManifest(
   const preview = await readState(dataDir, commit.runId);
   const resolved = isCommitted(preview, pointer) ? undefined : await resolveManifest(commit, items, resolveVersion);
 
-  return PUBLISH_LOCKS.run(runDirectory(dataDir, commit.runId), async () => {
+  return withEvolutionRunLock(dataDir, commit.runId, async () => {
     const current = await acceptedCommit(dataDir, commit);
     if (!current) {
       return { published: false, reason: "round commit is not the accepted ledger record" };

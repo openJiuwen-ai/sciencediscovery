@@ -102,6 +102,33 @@ export function assertValidRunId(runId: string): void {
   if (!RUN_ID_PATTERN.test(runId)) throw new EvolutionStoreError(`Invalid evolve run id: ${runId}`);
 }
 
+export function isValidRunId(runId: unknown): runId is string {
+  return typeof runId === "string" && RUN_ID_PATTERN.test(runId);
+}
+
+/** Serialises delete and final manifest commit for one resolved run directory. */
+class ProcessRunLocks {
+  private readonly tails = new Map<string, Promise<unknown>>();
+
+  run<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.tails.get(key) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    this.tails.set(key, next.catch(() => undefined));
+    return next;
+  }
+}
+
+const PROCESS_RUN_LOCKS = new ProcessRunLocks();
+
+export function evolutionRunDirectory(dataDir: string, runId: string): string {
+  assertValidRunId(runId);
+  return resolve(dataDir, "evolution", "runs", runId);
+}
+
+export function withEvolutionRunLock<T>(dataDir: string, runId: string, task: () => Promise<T>): Promise<T> {
+  return PROCESS_RUN_LOCKS.run(evolutionRunDirectory(dataDir, runId), task);
+}
+
 /**
  * Parse an NDJSON event log, skipping anything unreadable.
  *
@@ -315,10 +342,13 @@ export class EvolutionStore {
 
   /** Removes a run's metadata, event log, ledger and results. */
   async deleteRun(runId: string): Promise<void> {
-    await this.locks.run(runId, async () => {
-      await rm(this.runDirectory(runId), { force: true, recursive: true });
-      await rm(this.ledgerDirectory(runId), { force: true, recursive: true });
-      await rm(this.resultsDirectory(runId), { force: true, recursive: true });
+    const dataDir = resolve(this.root, "..");
+    await withEvolutionRunLock(dataDir, runId, async () => {
+      await this.locks.run(runId, async () => {
+        await rm(this.runDirectory(runId), { force: true, recursive: true });
+        await rm(this.ledgerDirectory(runId), { force: true, recursive: true });
+        await rm(this.resultsDirectory(runId), { force: true, recursive: true });
+      });
     });
   }
 

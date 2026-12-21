@@ -33,7 +33,7 @@ import { resolve } from "node:path";
 import type { EvolveAlgorithm, EvolveEvent, EvolveEventRecord } from "@sciencediscovery/schema";
 
 import { replaceFile } from "../atomic-file.js";
-import { assertValidRunId, EvolutionStoreError } from "./store.js";
+import { assertValidRunId, EvolutionStoreError, isValidRunId } from "./store.js";
 
 export const ROUND_COMMIT_FORMAT = "sd-evolve-round-commits-v1";
 export const ROUND_MANIFEST_FORMAT = "sd-evolve-round-v1";
@@ -155,6 +155,16 @@ function validRound(value: unknown): value is number {
 
 function validSequence(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
+
+/** True when a stored commit still has the identity fields E01 accepts. */
+export function isRoundCommit(value: unknown): value is RoundCommit {
+  if (!value || typeof value !== "object") return false;
+  const commit = value as Partial<RoundCommit>;
+  return isValidRunId(commit.runId)
+    && validRound(commit.engineRound)
+    && validCommitId(commit.commitId)
+    && validSequence(commit.endSequence);
 }
 
 /** Serialises ledger reads and writes that share one run directory. */
