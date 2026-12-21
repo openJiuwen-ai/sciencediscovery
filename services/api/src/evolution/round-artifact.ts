@@ -19,9 +19,11 @@
  * disk. A catalog entry alone is not enough for a file-backed version.
  */
 
-import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+
+import { replaceFile } from "../atomic-file.js";
 
 import type { RoundManifestItem } from "./round-commit.js";
 import {
@@ -34,6 +36,20 @@ import { assertValidRunId, type EvolutionStore } from "./store.js";
 
 const VERSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ARTIFACT_INDEX_FORMAT = "sd-evolve-round-artifacts-v1";
+
+/** Serialises index read-modify-write for one run. Never acquired around the run lock. */
+class ArtifactIndexLocks {
+  private readonly tails = new Map<string, Promise<unknown>>();
+
+  run<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.tails.get(key) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    this.tails.set(key, next.catch(() => undefined));
+    return next;
+  }
+}
+
+const ARTIFACT_INDEX_LOCKS = new ArtifactIndexLocks();
 
 export const STUB_FIRST_ROUND_ITEMS = ["A", "B"] as const;
 
@@ -125,10 +141,19 @@ async function readArtifactIndex(dataDir: string, runId: string): Promise<Artifa
 async function writeArtifactIndex(dataDir: string, runId: string, versions: Record<string, string>): Promise<void> {
   const directory = resolve(dataDir, "evolution", "runs", runId, "round-artifacts");
   await mkdir(directory, { recursive: true });
-  await writeFile(artifactIndexPath(dataDir, runId), `${JSON.stringify({
+  const target = artifactIndexPath(dataDir, runId);
+  const temporary = resolve(directory, `.index-${process.pid}-${randomUUID()}.tmp`);
+  const body = `${JSON.stringify({
     format: ARTIFACT_INDEX_FORMAT,
     versions,
-  } satisfies ArtifactIndex, null, 2)}\n`, "utf8");
+  } satisfies ArtifactIndex, null, 2)}\n`;
+  await writeFile(temporary, body, "utf8");
+  try {
+    await replaceFile(temporary, target);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
 }
 
 export async function writeRoundArtifact(
@@ -141,9 +166,12 @@ export async function writeRoundArtifact(
   await mkdir(resolve(path, ".."), { recursive: true });
   await writeFile(path, content, "utf8");
   const sha256 = hashRoundArtifact(content);
-  const index = await readArtifactIndex(dataDir, runId);
-  index.versions[versionId] = sha256;
-  await writeArtifactIndex(dataDir, runId, index.versions);
+  const directory = resolve(dataDir, "evolution", "runs", runId, "round-artifacts");
+  await ARTIFACT_INDEX_LOCKS.run(directory, async () => {
+    const index = await readArtifactIndex(dataDir, runId);
+    index.versions[versionId] = sha256;
+    await writeArtifactIndex(dataDir, runId, index.versions);
+  });
   return { versionId, sha256 };
 }
 
