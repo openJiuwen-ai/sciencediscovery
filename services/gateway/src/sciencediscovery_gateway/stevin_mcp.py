@@ -100,11 +100,11 @@ async def _call(name: str, arguments: dict[str, Any]) -> CallToolResult:
         },
     }
     try:
-        # Stevin is reached directly, never through a proxy named in this
-        # process's environment (HTTP_PROXY, ALL_PROXY): a proxy cannot reach
-        # the loopback address Stevin listens on, and would be handed the token.
-        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False, headers=headers,
-                                     trust_env=False) as client:
+        # The routing is the environment's, as for every bundled source. The
+        # API names Stevin's host in NO_PROXY for this process (the server
+        # entry's `direct_endpoints`), so no proxy is asked to reach an address
+        # on the user's own machine and none is handed the token.
+        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False, headers=headers) as client:
             async with client.stream("POST", ENDPOINT, json=request) as response:
                 body = bytearray()
                 async for chunk in response.aiter_bytes():

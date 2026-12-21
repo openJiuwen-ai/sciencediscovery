@@ -16,6 +16,7 @@
       "command": "python",
       "args": ["-m", "sciencediscovery_gateway.stevin_mcp"],
       "description": "Stevin, a Lean-checked mathematics workspace on this machine",
+      "direct_endpoints": ["$SCIENCE_AGENT_STEVIN_URL", "http://127.0.0.1:8620/mcp"],
       "enabled": true,
       "env": {
         "SCIENCE_AGENT_STEVIN_URL": "$SCIENCE_AGENT_STEVIN_URL",

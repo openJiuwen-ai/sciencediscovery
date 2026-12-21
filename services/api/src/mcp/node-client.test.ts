@@ -20,14 +20,14 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 
 import type { LogFields, OperationalLogger } from "@sciencediscovery/operational-logging";
 import type { McpInvokeRequest, ResolvedProxy } from "@sciencediscovery/schema";
 
 import { effectiveRouting, loadExtensionsConfig } from "./extensions-config.js";
-import { McpNodeClient, mcpTimeoutBudgetMs, proxyEnvOverlay, readFailureEnvelope, resolveMcpPython, sourceHttpFailure, ToolReportedError } from "./node-client.js";
+import { directHostsOverlay, McpNodeClient, mcpTimeoutBudgetMs, proxyEnvOverlay, readFailureEnvelope, resolveMcpPython, sourceHttpFailure, ToolReportedError } from "./node-client.js";
 
 const SDK_SERVER = import.meta.resolve("@modelcontextprotocol/sdk/server/index.js");
 const SDK_STDIO = import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js");
@@ -70,6 +70,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     statusCode: text === "http429" ? 429 : 406, endpoint: "https://user:password@export.arxiv.org/api/query?token=secret", failureScope: "endpoint", retryAfterMs: 7000,
   }) }] };
   if (text === "explode") return { content: [{ type: "text", text: "synthetic failure" }], isError: true };
+  if (text.startsWith("env:")) {
+    const value = process.env[text.slice("env:".length)] ?? null;
+    return { content: [{ type: "text", text: String(value) }], structuredContent: { value } };
+  }
   if (text.startsWith("classify:")) return { content: [{ type: "text", text: text.slice("classify:".length) }], isError: true };
   if (text === "large-error") return { content: [{ type: "text", text: "x".repeat(5_000) }], isError: true };
   if (text === "typed-precedence" || text === "typed-http-code" || text === "typed-http-404") return {
@@ -629,6 +633,91 @@ test("stdio proxy overlay follows the resolved policy", () => {
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
     Object.assign(process.env, previous);
+  }
+});
+
+test("direct endpoints' hosts are added to NO_PROXY, after what it already names", () => {
+  const endpoints = ["http://192.0.2.7:8620/mcp", "", "stevin.example.test", "http://[::1]:8620/mcp", "http://", "http://192.0.2.7/other"];
+  // An IPv6 host is named without the brackets its URL has; an empty or unreadable entry names nothing.
+  assert.deepEqual(directHostsOverlay({}, endpoints), {
+    NO_PROXY: "192.0.2.7,stevin.example.test,::1", no_proxy: "192.0.2.7,stevin.example.test,::1",
+  });
+  // What the environment names stays first, and a host it already names is not repeated.
+  assert.deepEqual(directHostsOverlay({ NO_PROXY: "corp.example.test, 192.0.2.7", no_proxy: "STEVIN.example.test" }, endpoints), {
+    NO_PROXY: "corp.example.test,192.0.2.7,stevin.example.test,::1", no_proxy: "STEVIN.example.test,192.0.2.7,::1",
+  });
+  // A server that declares none leaves the environment as the policy made it.
+  assert.deepEqual(directHostsOverlay({ NO_PROXY: "corp.example.test" }, []), {});
+  assert.deepEqual(directHostsOverlay({}, ["", "http://"]), {});
+});
+
+test("a stdio server's direct endpoints reach its process as NO_PROXY under every proxy policy", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-direct-"));
+  const serverPath = join(dir, "echo-server.mjs");
+  writeFileSync(serverPath, ECHO_SERVER_SOURCE);
+  const configPath = join(dir, "extensions_config.json");
+  const server = { args: [serverPath], command: process.execPath, enabled: true, type: "stdio" };
+  writeFileSync(configPath, JSON.stringify({ mcpServers: {
+    // The configured address comes from a variable, as the committed entry's does; the second is the default.
+    local: { ...server, direct_endpoints: ["$MCP_TEST_DIRECT_URL", "http://127.0.0.1:8620/mcp"] },
+    remote: server,
+  } }));
+  const names = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "MCP_TEST_DIRECT_URL"];
+  const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  const seenBy = async (serverId: string, policy: ResolvedProxy, variable: string): Promise<unknown> => {
+    const client = new McpNodeClient(() => loadExtensionsConfig(configPath));
+    try {
+      await client.reload({ local: policy, remote: policy });
+      const response = await client.invoke({ ...invokeRequest({ text: `env:${variable}` }), serverId });
+      assert.equal(response.isError, false);
+      return (response.structuredContent as { value: unknown }).value;
+    } finally { await client.close(); }
+  };
+  try {
+    for (const name of names) delete process.env[name];
+    process.env.HTTPS_PROXY = "http://ambient.test:8080";
+    process.env.NO_PROXY = "corp.example.test";
+    process.env.MCP_TEST_DIRECT_URL = "http://192.0.2.7:8620/mcp";
+    // "direct" gives the process no proxy variable; it still names the hosts, so
+    // that nothing but the environment decides the route.
+    assert.equal(await seenBy("local", { mode: "direct" }, "NO_PROXY"), "192.0.2.7,127.0.0.1");
+    assert.equal(await seenBy("local", { mode: "direct" }, "no_proxy"), "192.0.2.7,127.0.0.1");
+    assert.equal(await seenBy("local", { mode: "direct" }, "HTTPS_PROXY"), null);
+    assert.equal(await seenBy("local", { mode: "environment" }, "NO_PROXY"), "corp.example.test,192.0.2.7,127.0.0.1");
+    assert.equal(await seenBy("local", { mode: "environment" }, "HTTPS_PROXY"), "http://ambient.test:8080");
+    const pinned: ResolvedProxy = { mode: "url", url: "http://pinned.test:3128" };
+    assert.equal(await seenBy("local", pinned, "NO_PROXY"), "corp.example.test,192.0.2.7,127.0.0.1");
+    assert.equal(await seenBy("local", pinned, "ALL_PROXY"), "http://pinned.test:3128");
+    // Without the variable, only the default is named.
+    delete process.env.MCP_TEST_DIRECT_URL;
+    assert.equal(await seenBy("local", pinned, "NO_PROXY"), "corp.example.test,127.0.0.1");
+    // A server that declares no direct endpoint gets what its policy gives it and no more.
+    assert.equal(await seenBy("remote", { mode: "direct" }, "NO_PROXY"), null);
+    assert.equal(await seenBy("remote", pinned, "NO_PROXY"), "corp.example.test");
+  } finally {
+    for (const name of names) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the committed Stevin server names its configured address and its default as direct endpoints", () => {
+  const configPath = resolve(process.cwd(), "..", "..", "extensions_config.json");
+  const previous = process.env.SCIENCE_AGENT_STEVIN_URL;
+  try {
+    process.env.SCIENCE_AGENT_STEVIN_URL = "http://192.0.2.7:8620/mcp";
+    assert.deepEqual(loadExtensionsConfig(configPath).servers.stevin?.directEndpoints,
+      ["http://192.0.2.7:8620/mcp", "http://127.0.0.1:8620/mcp"]);
+    delete process.env.SCIENCE_AGENT_STEVIN_URL;
+    assert.deepEqual(loadExtensionsConfig(configPath).servers.stevin?.directEndpoints, ["http://127.0.0.1:8620/mcp"]);
+    // No other committed server is exempt from its proxy policy.
+    const others = Object.entries(loadExtensionsConfig(configPath).servers).filter(([id]) => id !== "stevin");
+    assert.deepEqual(others.filter(([, entry]) => entry.directEndpoints?.length).map(([id]) => id), []);
+  } finally {
+    if (previous === undefined) delete process.env.SCIENCE_AGENT_STEVIN_URL;
+    else process.env.SCIENCE_AGENT_STEVIN_URL = previous;
   }
 });
 

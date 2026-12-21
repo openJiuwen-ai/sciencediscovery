@@ -20,6 +20,7 @@ import importlib
 import json
 import threading
 import unittest
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -242,7 +243,8 @@ class StevinBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.isError)
         self.assertEqual(result.structuredContent, status)
 
-    async def test_a_proxy_in_the_environment_is_not_used_and_never_sees_the_token(self):
+    def _recording_servers(self):
+        """An owned Stevin and an owned proxy, each recording what it was handed."""
         def serve(seen, reply):
             class Handler(BaseHTTPRequestHandler):
                 def do_POST(self):
@@ -268,9 +270,21 @@ class StevinBridgeTests(unittest.IsolatedAsyncioTestCase):
         endpoint = serve(at_stevin, answer(status)) + "/mcp"
         # A proxy answers a request for an absolute address itself; this one records what it was handed.
         proxy = serve(at_proxy, {"jsonrpc": "2.0", "id": 1, "error": {"message": "the proxy answered"}})
-        environment = {key: value for key, value in stevin.os.environ.items()
-                       if key.lower() not in ("no_proxy", "http_proxy", "https_proxy", "all_proxy")}
+        return endpoint, proxy, at_stevin, at_proxy, status
+
+    @staticmethod
+    def _without_proxy_variables():
+        return {key: value for key, value in stevin.os.environ.items()
+                if key.lower() not in ("no_proxy", "http_proxy", "https_proxy", "all_proxy")}
+
+    async def test_with_its_host_in_no_proxy_a_proxy_is_not_used_and_never_sees_the_token(self):
+        # The environment the API gives this process: the proxy its policy resolved
+        # to, and Stevin's host in NO_PROXY, which the server entry's direct
+        # endpoints put there.
+        endpoint, proxy, at_stevin, at_proxy, status = self._recording_servers()
+        environment = self._without_proxy_variables()
         environment.update({"HTTP_PROXY": proxy, "http_proxy": proxy, "ALL_PROXY": proxy, "all_proxy": proxy,
+                            "NO_PROXY": "corp.example.test,127.0.0.1", "no_proxy": "corp.example.test,127.0.0.1",
                             "SCIENCE_AGENT_STEVIN_TOKEN": "test"})
         with patch.object(stevin, "ENDPOINT", endpoint), patch.dict(stevin.os.environ, environment, clear=True):
             result = await stevin.stevin_status()
@@ -278,6 +292,47 @@ class StevinBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(at_stevin, [("/mcp", "Bearer test")])
         self.assertFalse(result.isError, text_of(result))
         self.assertEqual(result.structuredContent, status)
+
+    async def test_the_route_is_the_environments_as_for_every_bundled_source(self):
+        # Without its host in NO_PROXY the bridge does what the environment says,
+        # like any source: the exemption is the API's to give, not the bridge's to take.
+        endpoint, proxy, at_stevin, at_proxy, _ = self._recording_servers()
+        environment = self._without_proxy_variables()
+        environment.update({"HTTP_PROXY": proxy, "http_proxy": proxy, "ALL_PROXY": proxy, "all_proxy": proxy})
+        with patch.object(stevin, "ENDPOINT", endpoint), patch.dict(stevin.os.environ, environment, clear=True):
+            await stevin.stevin_status()
+        self.assertEqual(at_stevin, [])
+        self.assertEqual(len(at_proxy), 1)
+
+    async def test_with_no_proxy_set_the_systems_own_proxy_settings_are_never_read(self):
+        # On Windows and macOS Python reads the system's proxy settings when the
+        # environment has no proxy variable at all. Under the "direct" policy the
+        # API gives this process NO_PROXY and nothing else, which is a proxy
+        # variable, so the system's settings are not read. The lookup below is
+        # the one those systems have, with a recording proxy as the system's; it
+        # replaces `getproxies` where httpx imported it, a name inside httpx.
+        endpoint, proxy, at_stevin, at_proxy, status = self._recording_servers()
+        asked = []
+
+        def system_proxies():
+            asked.append(True)
+            return {"http": proxy, "https": proxy}
+
+        def getproxies():
+            return urllib.request.getproxies_environment() or system_proxies()
+
+        environment = self._without_proxy_variables()
+        with patch.object(stevin, "ENDPOINT", endpoint), patch("httpx._utils.getproxies", getproxies):
+            with patch.dict(stevin.os.environ, {**environment, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"},
+                            clear=True):
+                result = await stevin.stevin_status()
+            self.assertEqual((asked, at_proxy), ([], []))
+            self.assertEqual(at_stevin, [("/mcp", None)])
+            self.assertEqual(result.structuredContent, status)
+            # The lookup is the one in use: with no proxy variable it is the system's that answers.
+            with patch.dict(stevin.os.environ, environment, clear=True):
+                await stevin.stevin_status()
+            self.assertEqual((asked, len(at_proxy)), ([True], 1))
 
     def test_the_address_is_an_mcp_endpoint_without_credentials(self):
         for url in ["file:///tmp/mcp", "http://user:secret@127.0.0.1:8920/mcp", "http://127.0.0.1:8920/mcp?token=x", "http://127.0.0.1:8920/mcp#x"]:
