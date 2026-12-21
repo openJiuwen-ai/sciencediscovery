@@ -67,7 +67,7 @@ import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, shimsCacheFromHos
 // win32: taskkill /T /F). See #482.
 import { condaActivationPaths, environmentShellPath, terminateTree } from "./platform/index.js";
 import { RunnerSkillPackages } from "./skill-packages.js";
-import { shellFailureDiagnostic, stripShimCacheWarnings } from "./shell-diagnostics.js";
+import { directShellFailureContext, shellFailureDiagnostic, stripShimCacheWarnings } from "./shell-diagnostics.js";
 
 import { RUNNER_VERSION } from "./version.js";
 export { RUNNER_VERSION } from "./version.js";
@@ -2348,6 +2348,7 @@ export async function executeShell(
   const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, sandbox, {
     command: request.code,
     cwd: launch.hostCwd ?? launch.chdir,
+    platform: process.platform,
     ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
   });
 
@@ -2644,11 +2645,8 @@ async function runDirectShell(
     "baseline",
     onOutput,
   ));
-  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none", {
-    command: request.code,
-    cwd: chdir,
-    platform: process.platform,
-  });
+  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none",
+    directShellFailureContext(request.code, chdir, process.platform, source.pathEnv));
 
   const after = await workspaceSnapshot(workspaceRoot);
   const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();

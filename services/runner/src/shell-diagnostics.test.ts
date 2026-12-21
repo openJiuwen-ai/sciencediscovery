@@ -3,7 +3,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { shellFailureDiagnostic, createShimWarningStreamFilter, stripShimCacheWarnings } from "./shell-diagnostics.js";
+import { directShellFailureContext, shellFailureDiagnostic, createShimWarningStreamFilter, stripShimCacheWarnings, resolvesToWindowsStorePythonAlias } from "./shell-diagnostics.js";
 
 const AVAILABLE = "Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH";
 const DIRECT = "Use an available command or a Python equivalent instead of retrying the same command unchanged";
@@ -328,18 +328,50 @@ test("the Windows Store python alias is distinguished from a failing Python comm
   const fromMessage = shellFailureDiagnostic(9009, message, "none", { platform: "win32", command: "python3 -c 'print(1)'" });
   assert.equal(fromMessage?.code, "WINDOWS_STORE_PYTHON_ALIAS");
   assert.match(fromMessage?.instruction ?? "", /Microsoft Store App Execution Alias/);
-  assert.match(fromMessage?.instruction ?? "", /run_python/);
+  assert.match(fromMessage?.instruction ?? "", /run_shell/);
+  assert.doesNotMatch(fromMessage?.instruction ?? "", /run_python/u);
+
+  // The Store message is a Windows-only observation.
+  assert.equal(shellFailureDiagnostic(9009, message, "none", { platform: "linux", command: "python3 -c 'print(1)'" }), undefined);
 
   // Git Bash/MSYS: the alias exits 49 with no stderr, but only for a Python
-  // invocation in a direct Windows shell.
-  const bare = shellFailureDiagnostic(49, "", "none", { platform: "win32", command: "python3 -c 'print(1)'" });
+  // invocation in a direct Windows shell whose PATH resolves to the alias.
+  const bare = shellFailureDiagnostic(49, "", "none", { platform: "win32", command: "python3 -c 'print(1)'", pythonAliasOnPath: true });
   assert.equal(bare?.code, "WINDOWS_STORE_PYTHON_ALIAS");
   assert.equal(shellFailureDiagnostic(49, "", "none", { platform: "win32", command: "false" }), undefined);
-  assert.equal(shellFailureDiagnostic(49, "", "seatbelt", { platform: "win32", command: "python3 -c 'print(1)'" }), undefined);
-  assert.equal(shellFailureDiagnostic(49, "", "none", { platform: "linux", command: "python3 -c 'print(1)'" }), undefined);
+  assert.equal(shellFailureDiagnostic(49, "", "seatbelt", { platform: "win32", command: "python3 -c 'print(1)'", pythonAliasOnPath: true }), undefined);
+  assert.equal(shellFailureDiagnostic(49, "", "none", { platform: "linux", command: "python3 -c 'print(1)'", pythonAliasOnPath: true }), undefined);
+  // A real Python program can exit 49 without writing stderr: without PATH
+  // evidence that the invoked interpreter is the Store alias, no diagnosis.
+  assert.equal(shellFailureDiagnostic(49, "", "none", { platform: "win32", command: "python3 -c 'import sys; sys.exit(49)'" }), undefined);
+  assert.equal(shellFailureDiagnostic(49, "", "none", { platform: "win32", command: "python3 -c 'import sys; sys.exit(49)'", pythonAliasOnPath: false }), undefined);
   // A real Python program failing with exit 49 and its own stderr is a
   // command failure, not the Store stub.
-  assert.equal(shellFailureDiagnostic(49, "Traceback (most recent call last):\nValueError: bad input\n", "none", { platform: "win32", command: "python3 run.py" }), undefined);
+  assert.equal(shellFailureDiagnostic(49, "Traceback (most recent call last):\nValueError: bad input\n", "none", { platform: "win32", command: "python3 run.py", pythonAliasOnPath: true }), undefined);
+});
+
+test("direct-shell context resolves the invoked python on PATH to the Store alias", () => {
+  const windowsApps = "C:\\Users\\analyst\\AppData\\Local\\Microsoft\\WindowsApps";
+  const pathEnv = `C:\\env\\bin;${windowsApps};C:\\Windows\\System32`;
+  const exists = (candidate: string) => candidate.toLowerCase() === `${windowsApps}\\python3.exe`.toLowerCase();
+  const command = "python3 -c 'print(1)'";
+
+  assert.equal(resolvesToWindowsStorePythonAlias(command, pathEnv, "win32", exists), true);
+  assert.deepEqual(directShellFailureContext(command, "C:\\workspace", "win32", pathEnv, exists), {
+    command,
+    cwd: "C:\\workspace",
+    platform: "win32",
+    pythonAliasOnPath: true,
+  });
+  assert.equal(shellFailureDiagnostic(49, "", "none", directShellFailureContext(command, "C:\\workspace", "win32", pathEnv, exists))?.code,
+    "WINDOWS_STORE_PYTHON_ALIAS");
+
+  // A real interpreter earlier on PATH wins, and POSIX never attributes the alias.
+  const realPython = (candidate: string) => candidate.toLowerCase() === "c:\\env\\bin\\python3.exe"
+    || candidate.toLowerCase() === `${windowsApps}\\python3.exe`.toLowerCase();
+  assert.equal(resolvesToWindowsStorePythonAlias(command, pathEnv, "win32", realPython), false);
+  assert.equal(resolvesToWindowsStorePythonAlias(command, pathEnv, "linux", exists), false);
+  assert.equal(directShellFailureContext(command, "/workspace", "linux", pathEnv, exists).pythonAliasOnPath, undefined);
 });
 
 test("messages that merely mention the wording are left alone", () => {

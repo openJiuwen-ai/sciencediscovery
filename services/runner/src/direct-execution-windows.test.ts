@@ -17,7 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:windows
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve, sep } from "node:path";
 import type { TestContext } from "node:test";
@@ -229,6 +229,49 @@ test("executeShell none runs the agent's code through the environment's m2-bash"
   assert.equal(result.environmentRevisionId, "rev-python");
   assert.equal(result.sandbox, "none");
   assert.equal(result.kernelMode, "ephemeral");
+});
+
+test("executeShell none attributes an empty-stderr exit 49 to the Store alias only with PATH evidence", async (context) => {
+  const bash = hostBash();
+  if (!bash) {
+    context.skip("no bash.exe on PATH");
+    return;
+  }
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const prefix = resolve(dataDir, "managed-env");
+  await installManagedBash(bash, prefix);
+  // The copied bash treats <prefix>\Library as the MSYS root; without
+  // <prefix>\Library\tmp it writes a warning to stderr before running.
+  await mkdir(resolve(prefix, "Library", "tmp"), { recursive: true });
+  const store = managedShellStore(prefix);
+  // Simulate an App Execution Alias first on PATH: an executable `python3`
+  // that exits 49 without writing stderr, exactly as MSYS/Git Bash observes it.
+  const windowsApps = resolve(dataDir, "Microsoft", "WindowsApps");
+  await mkdir(windowsApps, { recursive: true });
+  const alias = resolve(windowsApps, "python3");
+  // The copied bash has no /bin/sh of its own; invoke it by its absolute path
+  // (no spaces) so the fixture exits 49 exactly like the Store alias does.
+  const managedBash = resolve(prefix, "Library", "usr", "bin", "bash.exe");
+  await writeFile(alias, `#!${managedBash.replaceAll("\\", "/")}\nexit 49\n`);
+  await chmod(alias, 0o755);
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${windowsApps};${originalPath ?? ""}`;
+  context.after(() => { process.env.PATH = originalPath; });
+  const result = await executeShell(
+    { bwrapPath: "unused", dataDir, sandboxProvider: "none", execTimeoutMs: 60_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0 },
+    {
+      agentId: "main",
+      code: "python3 -c 'print(1)'",
+      executionId: "shell-store-alias",
+      permissionEpoch: epoch(),
+      workspaceRoot,
+    },
+    undefined, undefined, gatewaysFor(context, dataDir), undefined, undefined, store,
+  );
+  assert.equal(result.exitCode, 49, result.stderr);
+  assert.equal(result.stderr.trim(), "");
+  assert.equal(result.diagnostic?.code, "WINDOWS_STORE_PYTHON_ALIAS");
+  assert.match(result.diagnostic?.instruction ?? "", /run_shell/u);
 });
 
 test("executePython rejects R under the none provider", async (context) => {
