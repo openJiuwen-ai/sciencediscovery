@@ -513,7 +513,7 @@ async function persistExecutorOutput(
     throw new ContinueRoundError(`continue item ${item.itemId} did not return artifact content`, 409);
   }
   const digest = hashRoundArtifact(executed.content);
-  if (executed.sha256 && executed.sha256 !== digest) {
+  if (executed.sha256 !== undefined && executed.sha256 !== digest) {
     throw new ContinueRoundError(`continue item ${item.itemId} digest does not match its output`, 409);
   }
   const version = await writeRoundArtifact(
@@ -527,6 +527,30 @@ async function persistExecutorOutput(
     throw new ContinueRoundError(`continue item ${item.itemId} stored output failed verification`, 409);
   }
   return version;
+}
+
+async function verifiedPublishedVersion(
+  store: EvolutionStore,
+  childRunId: string,
+  item: RoundManifestItem,
+): Promise<ResolvedRoundVersion | undefined> {
+  if (!item.versionId || !item.sha256) return undefined;
+  const content = await verifiedArtifactContent(store, childRunId, item.versionId, item.sha256, true);
+  return content === undefined ? undefined : { versionId: item.versionId, sha256: item.sha256 };
+}
+
+async function verifyChildFileArtifacts(
+  store: EvolutionStore,
+  childRunId: string,
+  items: RoundManifestItem[],
+): Promise<void> {
+  for (const item of items) {
+    if (item.artifactSource !== "file") continue;
+    if (!item.versionId || !item.sha256) {
+      throw new ContinueRoundError(`continue item ${item.itemId} is missing a stored file`, 409);
+    }
+    await verifiedArtifactContent(store, childRunId, item.versionId, item.sha256, true);
+  }
 }
 
 function sessionScope(session: { projectId: string; researchSnapshot?: { operationId: string } }): string {
@@ -1176,6 +1200,9 @@ export async function continueFromCommittedRound(
           // finish; a later dependent item must not start after revocation.
           await assertContinueAccess(store, parentRunId, request, options.sessions);
           const inputs = await collectVerifiedInputs(store, child.id, item, childItems);
+          // Collection can wait on disk. Recheck immediately before the executor
+          // starts so a revoke during that read cannot launch this item.
+          await assertContinueAccess(store, parentRunId, request, options.sessions);
           const executed = await executor.execute(item, { inputs });
           const version = await persistExecutorOutput(dataDir, child.id, item, executed);
           produced.set(version.versionId, version);
@@ -1215,7 +1242,13 @@ export async function continueFromCommittedRound(
         if (!accepted.accepted) {
           throw new ContinueRoundError(accepted.reason, 409);
         }
+        const publishingChildId = child.id;
+        await verifyChildFileArtifacts(store, publishingChildId, childItems);
         const published = await publishRoundManifest(dataDir, accepted.commit, childItems, async (versionId) => {
+          const item = childItems.find((entry) => entry.versionId === versionId);
+          if (item?.artifactSource === "file") {
+            return verifiedPublishedVersion(store, publishingChildId, item);
+          }
           const local = produced.get(versionId);
           if (local) return local;
           return resolveVersion(versionId);
@@ -1223,6 +1256,7 @@ export async function continueFromCommittedRound(
         if (!published.published) {
           throw new ContinueRoundError(published.reason ?? "child round manifest was not published", 409);
         }
+        await verifyChildFileArtifacts(store, publishingChildId, childItems);
 
         const provisional: ContinueRoundResult = {
           parentRunId: parent.id,
