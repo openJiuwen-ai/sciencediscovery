@@ -29,8 +29,12 @@ export const INTERRUPTION_PLACEHOLDER_ERRORS: ReadonlySet<string> = new Set([
  * outcome.
  */
 export function reopenSubagentForContinuation(previous: Subagent): Subagent {
-  if (!previous.interruptedByRestart) return { ...previous, status: "running" };
-  const { error: _placeholderError, finishedAt: _placeholderFinishedAt, interruptedByRestart: _placeholder, ...task } = previous;
+  if (!previous.interruptedByRestart) {
+    const { stopReason: _previousStopReason, ...task } = previous;
+    return { ...task, status: "running" };
+  }
+  const { error: _placeholderError, finishedAt: _placeholderFinishedAt, interruptedByRestart: _placeholder,
+    stopReason: _previousStopReason, ...task } = previous;
   return { ...task, status: "running" };
 }
 

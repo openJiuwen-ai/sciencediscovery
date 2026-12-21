@@ -37,7 +37,15 @@ export function classifySubagentFailure(
   // The engine now stops by raising `Agent exceeded maxTurns=N` when it has spent
   // every allowed turn (#1106); that is the same class as the observer's own
   // maxTurns abort, so it has to classify the same way rather than as "failed".
-  if (options.maxTurnsExceeded || /timeout/i.test(message) || /maxTurns=/i.test(message)) {
+  // The gateway idle watchdog reports "Agent run stalled: no gateway progress
+  // for N ms". It is a timeout even though the message names neither the word
+  // "timeout" nor maxTurns (#2702); keep this list aligned with
+  // services/api/src/run-failure.ts, which already treats stalled as a timeout.
+  if (
+    options.maxTurnsExceeded ||
+    /timeout|stalled|no gateway progress/i.test(message) ||
+    /maxTurns=/i.test(message)
+  ) {
     return { error: message, status: "timed_out" };
   }
   if (options.parentAborted || /cancelled/i.test(message)) {

@@ -67,6 +67,24 @@ test("subagent lifecycle distinguishes timeout and max-turn caps", () => {
     }),
     { error: "Agent exceeded maxTurns=128", status: "timed_out" },
   );
+  // The idle watchdog says "stalled", not "timeout". It is still a timeout stop
+  // and must not fall through to the generic `failed` branch (#2702).
+  assert.deepEqual(
+    classifySubagentFailure(new Error("Agent run stalled: no gateway progress for 900000 ms"), {
+      maxTurns: DEFAULT_SUBAGENT_MAX_TURNS,
+      maxTurnsExceeded: false,
+      parentAborted: false,
+    }),
+    { error: "Agent run stalled: no gateway progress for 900000 ms", status: "timed_out" },
+  );
+  assert.equal(
+    classifySubagentFailure(new Error("Provider stream stalled"), {
+      maxTurns: DEFAULT_SUBAGENT_MAX_TURNS,
+      maxTurnsExceeded: false,
+      parentAborted: false,
+    }).status,
+    "timed_out",
+  );
   // Anything else still lands in `failed`, so the new branch is not a catch-all.
   assert.deepEqual(
     classifySubagentFailure(new Error("Agent exceeded the retry budget"), {

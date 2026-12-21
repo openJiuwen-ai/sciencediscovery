@@ -76,7 +76,7 @@ import {
   type AgentEvent,
   type AgentHistoryMessage,
 } from "@sciencediscovery/orchestration";
-import { normalizeWorkspaceRelativePath, projectArtifactContent, resolveWorkspaceFile } from "@sciencediscovery/workspace";
+import { normalizeWorkspaceRelativePath, projectArtifactContent, resolveWorkspaceFile, subagentStopReason } from "@sciencediscovery/workspace";
 import { resolveProxyForUrl } from "@sciencediscovery/data-source";
 import type {
   ArtifactCandidate,
@@ -3284,6 +3284,10 @@ async function executeAgentRun(
           continuationTurnStatus = subagent.status;
           subagent = settleSubagentContinuation(continuation, subagent);
         }
+        // Persist the reason alongside the status so a consumer does not have to
+        // parse the error prose, and a continuation that restores the previous
+        // failure recomputes the same reason (#2702).
+        subagent = { ...subagent, stopReason: subagentStopReason(subagent) };
         subagent = await store.updateSubagent(subagent);
         if (confirmedForeground) store.notifications.acknowledge(confirmedForeground);
         await emit({ subagent, type: "subagent.updated" });
