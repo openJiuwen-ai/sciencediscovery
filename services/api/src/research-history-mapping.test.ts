@@ -23,7 +23,9 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { resolve } from "node:path";
+import fs from "node:fs/promises";
 
 import { PersistentHistoryMappingStore } from "./research-history-mapping.js";
 import type { HistoryMapping } from "./research-history-query.js";
@@ -253,6 +255,71 @@ test("snapshot copies cannot mutate a later durable commit", async () => {
     const reopened = new PersistentHistoryMappingStore(dataDir);
     await reopened.load();
     assert.equal(reopened.snapshot("project:p1")[0]?.caseId, "case-1");
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a reload during source removal cannot reinstate deleted rows", async () => {
+  const dataDir = temporaryDataDir("history-mapping-reload-during-remove");
+  const mappingFile = resolve(dataDir, "research-history", "mappings.json");
+  const store = new PersistentHistoryMappingStore(dataDir);
+  const rename = fs.rename;
+  try {
+    await store.load();
+    assert.equal((await store.commit(mapping())).accepted, true);
+    let release!: () => void;
+    let ready!: () => void;
+    const wait = new Promise<void>((resolveWait) => { release = resolveWait; });
+    const reached = new Promise<void>((resolveReady) => { ready = resolveReady; });
+    fs.rename = (async (from, to) => {
+      if (to === mappingFile) {
+        ready();
+        await wait;
+      }
+      return rename(from, to);
+    }) as typeof fs.rename;
+    syncBuiltinESMExports();
+    const removal = store.removeSource("project:p1", "source-a");
+    await Promise.race([reached, removal.then(() => { throw new Error("rename not intercepted"); })]);
+    const reading = store.load();
+    await Promise.race([reading, new Promise((resolveWait) => setTimeout(resolveWait, 120))]);
+    release();
+    fs.rename = rename;
+    syncBuiltinESMExports();
+    await Promise.all([removal, reading]);
+    assert.equal(store.snapshot("project:p1").length, 0);
+    const disk = new PersistentHistoryMappingStore(dataDir);
+    await disk.load();
+    assert.equal(disk.snapshot("project:p1").length, 0);
+    assert.equal((await store.commit(mapping({ sourceId: "source-b", scopeId: "project:b" }))).accepted, true);
+    const after = new PersistentHistoryMappingStore(dataDir);
+    await after.load();
+    assert.equal(after.snapshot("project:p1").length, 0);
+  } finally {
+    fs.rename = rename;
+    syncBuiltinESMExports();
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("import does not restamp a late generation onto the current index", async () => {
+  const dataDir = temporaryDataDir("history-mapping-import-late");
+  const store = new PersistentHistoryMappingStore(dataDir);
+  try {
+    await store.load();
+    await store.retireScope("project:p1");
+    const imported = await store.importLocal("project:p1", [mapping({ generation: 1 })], {
+      versionIds: new Set(["ver-local", "ver-evidence"]),
+      hashes: new Map([["ver-evidence", "hash-evidence"]]),
+    });
+    assert.equal(imported.imported, 0);
+    assert.equal(store.snapshot("project:p1").length, 0);
+    const current = await store.importLocal("project:p1", [mapping({ generation: store.generation("project:p1") })], {
+      versionIds: new Set(["ver-local", "ver-evidence"]),
+      hashes: new Map([["ver-evidence", "hash-evidence"]]),
+    });
+    assert.equal(current.imported, 1);
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }

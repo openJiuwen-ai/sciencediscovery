@@ -4700,11 +4700,20 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (!local.versionIds.has(mapping.versionId) || local.hashes.get(mapping.evidenceVersionId) !== mapping.sha256) {
           return sendError(response, 409, "history mapping local evidence is missing");
         }
+        await historyMappings.load();
+        const currentGeneration = historyMappings.generation(scopeId);
+        const currentEpoch = historyMappings.sourceEpoch(scopeId, mapping.sourceId);
+        if (mapping.generation !== undefined && mapping.generation !== currentGeneration) {
+          return sendError(response, 409, "late mapping generation cannot revive the current index");
+        }
+        if (mapping.sourceEpoch !== undefined && mapping.sourceEpoch !== currentEpoch) {
+          return sendError(response, 409, "late mapping from a removed source cannot revive the current index");
+        }
         sendJson(response, 200, await historyMappings.commit({
           ...mapping,
           scopeId,
-          generation: historyMappings.generation(scopeId),
-          sourceEpoch: historyMappings.sourceEpoch(scopeId, mapping.sourceId),
+          generation: currentGeneration,
+          sourceEpoch: currentEpoch,
         }));
         return;
       }

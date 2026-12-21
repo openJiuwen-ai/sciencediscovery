@@ -120,6 +120,10 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
   }
 
   async load(): Promise<void> {
+    return this.withWrite(() => this.loadFromDisk());
+  }
+
+  private async loadFromDisk(): Promise<void> {
     const previous = cloneScopes(this.scopes);
     const wasLoaded = this.loaded;
     try {
@@ -257,11 +261,20 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
         omitted.push(`history:${row.externalId}:local hash does not match`);
         continue;
       }
+      const currentEpoch = this.sourceEpoch(scopeId, row.sourceId);
+      if (row.generation !== undefined && row.generation !== generation) {
+        omitted.push(`history:${row.externalId}:late mapping generation cannot revive the current index`);
+        continue;
+      }
+      if (row.sourceEpoch !== undefined && row.sourceEpoch !== currentEpoch) {
+        omitted.push(`history:${row.externalId}:late mapping from a removed source cannot revive the current index`);
+        continue;
+      }
       const accepted = await this.commit({
         ...cloneMapping(row),
         scopeId,
         generation,
-        sourceEpoch: this.sourceEpoch(scopeId, row.sourceId),
+        sourceEpoch: currentEpoch,
       });
       if (!accepted.accepted) {
         omitted.push(`history:${row.externalId}:${accepted.reason}`);
@@ -284,7 +297,7 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
 
   private async ensureWritable(): Promise<void> {
     if (this.broken) throw new Error("history mapping store is damaged");
-    if (!this.loaded) await this.load();
+    if (!this.loaded) await this.loadFromDisk();
     if (this.broken) throw new Error("history mapping store is damaged");
   }
 

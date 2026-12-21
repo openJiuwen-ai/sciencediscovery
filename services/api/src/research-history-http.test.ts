@@ -92,12 +92,12 @@ async function fixture(context: TestContext, generation: { value: number; object
     assert.equal(response.ok, true, `${path}: ${response.status} ${text}`);
     return text ? JSON.parse(text) : undefined;
   };
-  return { request, root };
+  return { request, root, origin };
 }
 
 test("HTTP import, source deletion and query share the persistent mapping store", async (context) => {
   const generation = { value: 1, objectId: "" };
-  const { request } = await fixture(context, generation);
+  const { request, origin } = await fixture(context, generation);
   const project = await request("/api/projects", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "history-http" }),
   }) as { id: string; firstSession: { id: string } };
@@ -165,6 +165,18 @@ test("HTTP import, source deletion and query share the persistent mapping store"
     body: JSON.stringify({ object: { versionId: versions[0]!.id }, channels: ["sequence"] }),
   }) as { hits: unknown[] };
   assert.equal(afterDelete.hits.length, 0);
+
+  const lateResponse = await fetch(`${origin}/api/sessions/${sessionId}/research-history/mappings`, {
+    method: "POST",
+    headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+    body: JSON.stringify({ ...mapping, generation: 1, sourceEpoch: 1 }),
+  });
+  assert.equal(lateResponse.status, 409);
+  const afterLate = await request(`/api/sessions/${sessionId}/research-history/query`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ object: { versionId: versions[0]!.id }, channels: ["sequence"] }),
+  }) as { hits: unknown[] };
+  assert.equal(afterLate.hits.length, 0);
 
   const renewed = await request(`/api/sessions/${sessionId}/research-history/mappings`, {
     method: "POST", headers: { "content-type": "application/json" },
