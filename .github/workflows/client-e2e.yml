@@ -114,7 +114,7 @@ jobs:
         if: ${{ !cancelled() && needs.policy.outputs.desktop_specs != 'none' }}
         env:
           CI: "1"
-          CI_DESKTOP_SPECS: '["apps/desktop/e2e/export-history-test.spec.ts","apps/desktop/e2e/idea-tree-test.spec.ts","apps/desktop/e2e/skill-git-import-test.spec.ts"]'
+          CI_DESKTOP_SPECS: ${{ needs.policy.outputs.desktop_specs }}
           CI_DESKTOP_PROFILE: ${{ needs.policy.outputs.profile }}
         run: node .ci/run-desktop-e2e.mjs mocked
       - name: Upload Desktop evidence

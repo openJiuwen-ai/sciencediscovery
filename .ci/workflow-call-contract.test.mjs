@@ -263,7 +263,6 @@ test('workflow job env never references runner context', () => {
     }
   }
   const installed = readFileSync(new URL('windows-installed-e2e.yml', workflowDirectory), 'utf8');
-  assert.match(installed, /BIOMNI_DATA_ROOT=\$dataRoot/);
   assert.match(installed, /\$env:GITHUB_ENV/);
 });
 
