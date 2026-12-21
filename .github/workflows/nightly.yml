@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The scheduled build of the default branch. It keeps the packaged binaries it
+# The nightly build of the default branch. It keeps the packaged binaries it
 # produces, stamped with the date and commit so a build can be traced back to
 # what went into it. Any other branch runs this workflow only when it is
 # dispatched by hand at that ref.
@@ -20,26 +20,24 @@
 # Daily adds real-model E2E to the hermetic merge gate. The reusable workflow
 # owns both jobs; the daily profile selects paid journeys from source tags.
 #
-# The normal start is a workflow_dispatch from the project schedule shortly
-# after 16:00 UTC. The cron below is only a fallback: GitHub delays scheduled
-# runs by hours, so the guard skips a late cron run when a successful dispatch
-# since the boundary actually published that night's build. The evidence is
-# the dispatch's own `Upload packages to GitCode` job concluding success, not
-# the dispatch's inputs: a dispatch with the defaults builds but neither signs
-# nor mirrors, and must not stand in for the night.
+# The only trigger is a workflow_dispatch, normally from the project schedule
+# shortly after 16:00 UTC or by hand. The old cron fallback has been removed;
+# the guard's schedule branch is kept as tested fallback logic until that is
+# cleaned up separately, and a dispatch always builds.
 #
-# The cron signs its macOS DMG and mirrors its packages; a dispatch does
-# neither unless it asks (the `stamp` job decides from the event). Before the
-# guard read the publish job, a dispatch which succeeded before 16:00 UTC was
-# the night's build in its eyes, so it was the one that had to set both
-# switches when the night needed a signed, mirrored build.
+# A dispatch signs and mirrors only when its inputs ask it to (the `stamp` job
+# decides); the project-scheduled nightly passes both switches. The guard's
+# publish check still requires the dispatch's own `Upload packages to GitCode`
+# job to have succeeded, not merely the dispatch's inputs: a dispatch with the
+# defaults builds but neither signs nor mirrors, and must not stand in for the
+# night.
 #
 # The publish job this guard reads was introduced by #2434. A successful
 # dispatch created before it has no such job at all; the guard cannot read that
 # as either answer, so it treats it as inconclusive and keeps today's
 # suppression rather than starting a duplicate night. A dispatch that uploaded
-# only the unsigned DMG still counts as published and still suppresses the
-# cron: requiring the signed artifact would narrow acceptance item 2 of the
+# only the unsigned DMG still counts as published and still suppresses a
+# scheduled fallback: requiring the signed artifact would narrow acceptance item 2 of the
 # Issue, which needs the author's agreement, so that residual is accepted and
 # recorded here. The job name is pinned by .ci/nightly-guard.test.mjs, so a
 # rename would fail that test instead of silently making every dispatch
@@ -51,31 +49,22 @@
 name: Nightly
 
 on:
-  schedule:
-    # 16:00 UTC is 00:00 the next day in Asia/Shanghai, so the run starts
-    # overnight for the team that reads it and has finished by the working
-    # morning. GitHub schedules cron only on the default branch, evaluates it
-    # in UTC with no daylight-saving adjustment, and drops or delays runs when
-    # its queue is busy — the guard below keeps a delayed run from duplicating
-    # the dispatch that already started the night.
-    - cron: "0 16 * * *"
   workflow_dispatch:
     inputs:
-      # The schedule runs both of these by itself; a dispatch starts from off
-      # and turns on what it wants (the `stamp` job decides). The nightly of the
-      # day is the build the team reads in the morning, so it is signed and
-      # mirrored without anyone asking; a dispatch is already a person choosing
-      # to build, and mirroring to gitcode.com puts binaries on a public
-      # download page.
+      # A dispatch starts from off and turns on what it wants (the `stamp` job
+      # decides). The project-scheduled nightly passes both so the build the
+      # team reads in the morning is signed and mirrored; a plain dispatch is a
+      # person choosing to build, and mirroring to gitcode.com puts binaries on
+      # a public download page.
       push-to-gitcode:
-        description: "Upload the packaged binaries to the GitCode daily release (the 00:00 UTC+8 schedule always does)"
+        description: "Upload the packaged binaries to the GitCode daily release"
         type: boolean
         default: false
       # The signed chain needs the repo's Developer ID and notary secrets and
       # adds ~35-45 min of codesign, notarization wait and stapling to the macOS
       # job, which is why a dispatch only pays it when it asks.
       sign-macos:
-        description: "Sign, notarize and staple the macOS DMG (needs SD_MAC_* secrets, ~35-45 min longer; the 00:00 UTC+8 schedule always does)"
+        description: "Sign, notarize and staple the macOS DMG (needs SD_MAC_* secrets, ~35-45 min longer)"
         type: boolean
         default: false
 
@@ -83,16 +72,15 @@ permissions:
   contents: read
 
 concurrency:
-  # A delayed scheduled run waits behind a running dispatch run instead of
-  # cancelling it; once the dispatch succeeds, the guard skips the duplicate.
+  # Runs on the same ref wait for each other instead of cancelling a running
+  # build.
   group: nightly-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   # Decides whether this run is the night's build at all. A dispatch always
-  # runs. A scheduled run is the fallback: it only runs when no successful
-  # dispatch since the most recent 16:00 UTC boundary actually published the
-  # night's build.
+  # runs. The scheduled fallback is no longer triggered by this workflow, but
+  # its guard branch stays covered by the tests until that logic is removed.
   guard:
     name: Check for a successful dispatch run
     runs-on: ubuntu-latest
