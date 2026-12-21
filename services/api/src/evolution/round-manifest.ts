@@ -19,13 +19,15 @@
  * fixed version id and hash still resolve. Version resolution may overlap, but
  * the final commit for one run is serial. A round file becomes immutable only
  * after the combined pointer state names it as committed. An unpublished leftover
- * file is re-checked on retry. The last-published and last-reusable pointers live
- * in one atomically replaced state record, so a failed commit cannot expose one
- * pointer without the other.
+ * file is re-checked on retry, even when that leftover cannot be parsed. A
+ * committed record whose file is missing or corrupt is reported as damaged and
+ * is not rewritten by an ordinary retry. The last-published and last-reusable
+ * pointers live in one atomically replaced state record, so a failed commit
+ * cannot expose one pointer without the other.
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { replaceFile } from "../atomic-file.js";
@@ -119,24 +121,33 @@ async function writeAtomic(target: string, body: unknown): Promise<void> {
   }
 }
 
-async function readManifest(path: string): Promise<PublishedRoundManifest | undefined> {
+type ManifestInspection =
+  | { status: "missing" }
+  | { status: "corrupt" }
+  | { status: "ok"; manifest: PublishedRoundManifest };
+
+async function inspectManifest(path: string): Promise<ManifestInspection> {
   let raw: string;
   try {
     raw = await readFile(path, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
     throw error;
   }
-  let parsed: PublishedRoundManifest;
   try {
-    parsed = JSON.parse(raw) as PublishedRoundManifest;
+    const parsed = JSON.parse(raw) as PublishedRoundManifest;
+    if (parsed.format !== ROUND_MANIFEST_FORMAT || !Array.isArray(parsed.items)) return { status: "corrupt" };
+    return { status: "ok", manifest: parsed };
   } catch {
-    throw new EvolutionStoreError(`Corrupt evolve round manifest: ${path}`);
+    return { status: "corrupt" };
   }
-  if (parsed.format !== ROUND_MANIFEST_FORMAT || !Array.isArray(parsed.items)) {
-    throw new EvolutionStoreError(`Corrupt evolve round manifest: ${path}`);
-  }
-  return parsed;
+}
+
+async function readManifest(path: string): Promise<PublishedRoundManifest | undefined> {
+  const inspected = await inspectManifest(path);
+  if (inspected.status === "missing") return undefined;
+  if (inspected.status === "corrupt") throw new EvolutionStoreError(`Corrupt evolve round manifest: ${path}`);
+  return inspected.manifest;
 }
 
 function asPointer(value: unknown): ManifestPointer | undefined {
@@ -195,8 +206,45 @@ async function readState(dataDir: string, runId: string): Promise<ManifestState>
   const lastPublished = asPointer(parsed);
   if (!lastPublished) throw new EvolutionStoreError(`Corrupt evolve round manifest pointer: ${runId}`);
   const lastReusable = await readLegacyPointer(legacyReusablePath(dataDir, runId), runId);
-  const committed = [lastPublished, lastReusable].filter((item): item is ManifestPointer => Boolean(item));
+  const committed = await legacyCommitted(dataDir, runId, lastPublished, lastReusable);
   return { format: ROUND_MANIFEST_STATE_FORMAT, lastPublished, lastReusable, committed };
+}
+
+async function legacyCommitted(
+  dataDir: string,
+  runId: string,
+  lastPublished: ManifestPointer,
+  lastReusable: ManifestPointer | undefined,
+): Promise<ManifestPointer[]> {
+  const committed = new Map<string, ManifestPointer>();
+  for (const pointer of [lastPublished, lastReusable]) {
+    if (pointer) committed.set(`${pointer.engineRound}:${pointer.commitId}`, pointer);
+  }
+  for (const commit of await new RoundCommitLog(dataDir).read(runId)) {
+    if (commit.engineRound <= lastPublished.engineRound) {
+      committed.set(`${commit.engineRound}:${commit.commitId}`, {
+        engineRound: commit.engineRound,
+        commitId: commit.commitId,
+      });
+    }
+  }
+  let names: string[] = [];
+  try {
+    names = await readdir(resolve(runDirectory(dataDir, runId), "round-manifests"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  for (const name of names) {
+    const match = /^(\d+)-(.+)\.json$/u.exec(name);
+    if (!match) continue;
+    const engineRound = Number(match[1]);
+    const commitId = match[2];
+    if (!Number.isInteger(engineRound) || engineRound < 1 || !commitId) continue;
+    if (engineRound <= lastPublished.engineRound) {
+      committed.set(`${engineRound}:${commitId}`, { engineRound, commitId });
+    }
+  }
+  return [...committed.values()];
 }
 
 function isCommitted(state: ManifestState, pointer: ManifestPointer): boolean {
@@ -205,13 +253,31 @@ function isCommitted(state: ManifestState, pointer: ManifestPointer): boolean {
     || samePointer(state.lastReusable, pointer);
 }
 
+function identityMatches(manifest: PublishedRoundManifest, commit: RoundCommit): boolean {
+  return manifest.runId === commit.runId
+    && manifest.engineRound === commit.engineRound
+    && manifest.commitId === commit.commitId
+    && manifest.endSequence === commit.endSequence;
+}
+
+function pointerMatches(manifest: PublishedRoundManifest, runId: string, pointer: ManifestPointer): boolean {
+  return manifest.runId === runId
+    && manifest.engineRound === pointer.engineRound
+    && manifest.commitId === pointer.commitId;
+}
+
 async function readPointedManifest(
   dataDir: string,
   runId: string,
   pointer: ManifestPointer | undefined,
 ): Promise<PublishedRoundManifest | undefined> {
   if (!pointer) return undefined;
-  return readManifest(roundManifestPath(dataDir, runId, pointer.engineRound, pointer.commitId));
+  const manifest = await readManifest(roundManifestPath(dataDir, runId, pointer.engineRound, pointer.commitId));
+  if (!manifest || !pointerMatches(manifest, runId, pointer)) return undefined;
+  const accepted = (await new RoundCommitLog(dataDir).read(runId))
+    .find((item) => item.engineRound === pointer.engineRound && item.commitId === pointer.commitId);
+  if (accepted && manifest.endSequence !== accepted.endSequence) return undefined;
+  return manifest;
 }
 
 function resolvedMatches(item: RoundManifestItem, resolved: ResolvedRoundVersion | undefined): boolean {
@@ -276,16 +342,16 @@ async function resolveManifest(
   };
 }
 
-function nextState(state: ManifestState, manifest: PublishedRoundManifest): ManifestState {
-  const pointer = { engineRound: manifest.engineRound, commitId: manifest.commitId };
+function nextState(state: ManifestState, commit: RoundCommit, manifest: PublishedRoundManifest): ManifestState {
+  const pointer = { engineRound: commit.engineRound, commitId: commit.commitId };
   const committed = state.committed.some((item) => samePointer(item, pointer))
     ? state.committed
     : [...state.committed, pointer];
-  const lastPublished = !state.lastPublished || manifest.engineRound > state.lastPublished.engineRound
+  const lastPublished = !state.lastPublished || commit.engineRound > state.lastPublished.engineRound
     ? pointer
     : state.lastPublished;
   const lastReusable = reusableItemIds(manifest).length
-    && (!state.lastReusable || manifest.engineRound > state.lastReusable.engineRound)
+    && (!state.lastReusable || commit.engineRound > state.lastReusable.engineRound)
     ? pointer
     : state.lastReusable;
   return { format: ROUND_MANIFEST_STATE_FORMAT, lastPublished, lastReusable, committed };
@@ -310,28 +376,41 @@ export async function publishRoundManifest(
     return { published: false, reason: "round commit is not the accepted ledger record" };
   }
 
-  const resolved = await resolveManifest(commit, items, resolveVersion);
-  return PUBLISH_LOCKS.run(runDirectory(dataDir, commit.runId), async () => {
-    const pointer = { engineRound: commit.engineRound, commitId: commit.commitId };
-    const path = roundManifestPath(dataDir, commit.runId, commit.engineRound, commit.commitId);
-    const state = await readState(dataDir, commit.runId);
-    const existing = await readManifest(path);
+  const pointer = { engineRound: commit.engineRound, commitId: commit.commitId };
+  const path = roundManifestPath(dataDir, commit.runId, commit.engineRound, commit.commitId);
+  const preview = await readState(dataDir, commit.runId);
+  const resolved = isCommitted(preview, pointer) ? undefined : await resolveManifest(commit, items, resolveVersion);
 
-    if (existing && isCommitted(state, pointer)) {
-      if (!sameItems(existing.items, items)) {
+  return PUBLISH_LOCKS.run(runDirectory(dataDir, commit.runId), async () => {
+    const state = await readState(dataDir, commit.runId);
+    const existing = await inspectManifest(path);
+
+    if (isCommitted(state, pointer)) {
+      if (existing.status !== "ok" || !identityMatches(existing.manifest, accepted)) {
+        return { published: false, reason: "committed round manifest is missing or corrupt" };
+      }
+      if (!sameItems(existing.manifest.items, items)) {
         return {
           published: false,
-          manifest: existing,
+          manifest: existing.manifest,
           reason: "round commit items conflict with the published manifest",
         };
       }
-      await writeAtomic(statePath(dataDir, commit.runId), nextState(state, existing));
-      return { published: true, manifest: existing };
+      return { published: true, manifest: existing.manifest };
     }
 
-    await writeAtomic(path, resolved);
-    await writeAtomic(statePath(dataDir, commit.runId), nextState(state, resolved));
-    return { published: true, manifest: resolved };
+    if (existing.status === "ok" && identityMatches(existing.manifest, accepted) && !sameItems(existing.manifest.items, items)) {
+      return {
+        published: false,
+        manifest: existing.manifest,
+        reason: "round commit items conflict with the unpublished manifest",
+      };
+    }
+
+    const manifest = resolved ?? await resolveManifest(commit, items, resolveVersion);
+    await writeAtomic(path, manifest);
+    await writeAtomic(statePath(dataDir, commit.runId), nextState(state, commit, manifest));
+    return { published: true, manifest };
   });
 }
 

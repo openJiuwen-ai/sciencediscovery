@@ -22,7 +22,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import type { EvolveGoal } from "@sciencediscovery/schema";
@@ -304,6 +304,84 @@ test("the same commit cannot publish a different item set", async () => {
       async (versionId) => ({ versionId, sha256: "hash-z" }));
     assert.equal(conflict.published, false);
     assert.deepEqual(reusableItemIds(await readLastCompleteManifest(dataDir, run.id)), ["A"]);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a corrupt unpublished leftover does not block a fresh retry", async () => {
+  const dataDir = temporaryDataDir("round-manifest-corrupt-orphan");
+  const store = new EvolutionStore(dataDir);
+  try {
+    await store.initialize();
+    const run = await store.createRun({ goal: goal(), sessionId: "s1" });
+    const log = new RoundCommitLog(dataDir);
+    const first = await log.accept(run.id, { type: "round_completed", engineRound: 1, commitId: "c1" }, 4);
+    const second = await log.accept(run.id, { type: "round_completed", engineRound: 2, commitId: "c2" }, 8);
+    assert.equal(first.accepted && second.accepted, true);
+    if (!first.accepted || !second.accepted) return;
+    await publishRoundManifest(dataDir, first.commit, [item("A", "ver-a", "hash-a")],
+      async (versionId) => ({ versionId, sha256: "hash-a" }));
+    await writeFile(resolve(dataDir, "evolution", "runs", run.id, "round-manifests", "2-c2.json"), "{", "utf8");
+    const retried = await publishRoundManifest(dataDir, second.commit, [item("B", "ver-b", "hash-b")],
+      async (versionId) => ({ versionId, sha256: "hash-b" }));
+    assert.equal(retried.published, true);
+    assert.deepEqual(reusableItemIds(retried.manifest), ["B"]);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a missing committed manifest is not rewritten by an ordinary retry", async () => {
+  const dataDir = temporaryDataDir("round-manifest-missing");
+  const store = new EvolutionStore(dataDir);
+  try {
+    await store.initialize();
+    const run = await store.createRun({ goal: goal(), sessionId: "s1" });
+    const accepted = await new RoundCommitLog(dataDir).accept(run.id, {
+      type: "round_completed", engineRound: 1, commitId: "c1",
+    }, 4);
+    assert.equal(accepted.accepted, true);
+    if (!accepted.accepted) return;
+    await publishRoundManifest(dataDir, accepted.commit, [item("A", "ver-a", "hash-a")],
+      async (versionId) => ({ versionId, sha256: "hash-a" }));
+    const path = resolve(dataDir, "evolution", "runs", run.id, "round-manifests", "1-c1.json");
+    await rm(path);
+    const retried = await publishRoundManifest(dataDir, accepted.commit, [item("Z", "ver-z", "hash-z")],
+      async (versionId) => ({ versionId, sha256: "hash-z" }));
+    assert.equal(retried.published, false);
+    await assert.rejects(readFile(path, "utf8"));
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a committed replay returns the stored decision when the resolver is offline", async () => {
+  const dataDir = temporaryDataDir("round-manifest-offline");
+  const store = new EvolutionStore(dataDir);
+  try {
+    await store.initialize();
+    const run = await store.createRun({ goal: goal(), sessionId: "s1" });
+    const accepted = await new RoundCommitLog(dataDir).accept(run.id, {
+      type: "round_completed", engineRound: 1, commitId: "c1",
+    }, 4);
+    assert.equal(accepted.accepted, true);
+    if (!accepted.accepted) return;
+    await publishRoundManifest(dataDir, accepted.commit, [item("A", "ver-a", "hash-a")],
+      async (versionId) => ({ versionId, sha256: "hash-a" }));
+    const replay = await publishRoundManifest(dataDir, accepted.commit, [item("A", "ver-a", "hash-a")],
+      async () => { throw new Error("resolver offline"); });
+    assert.equal(replay.published, true);
+    assert.deepEqual(reusableItemIds(replay.manifest), ["A"]);
+
+    const path = resolve(dataDir, "evolution", "runs", run.id, "round-manifests", "1-c1.json");
+    const damaged = JSON.parse(await readFile(path, "utf8")) as { engineRound: number };
+    damaged.engineRound = 9;
+    await writeFile(path, `${JSON.stringify(damaged)}\n`, "utf8");
+    const refused = await publishRoundManifest(dataDir, accepted.commit, [item("A", "ver-a", "hash-a")],
+      async () => { throw new Error("resolver offline"); });
+    assert.equal(refused.published, false);
+    assert.equal((await readLastCompleteManifest(dataDir, run.id)), undefined);
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }
