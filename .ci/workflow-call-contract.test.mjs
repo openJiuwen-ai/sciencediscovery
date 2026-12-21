@@ -252,3 +252,48 @@ ${withArgs.join('\n')}
     "caller.yml: job 'gate' passes with.missing, which called.yml does not declare under on.workflow_call.inputs",
   ], 'an undeclared input is still reported');
 });
+
+// Job-level env is evaluated before runner context exists. Steps may use it.
+test('workflow job env never references runner context', () => {
+  for (const file of ['ci.yml', 'windows-installed-e2e.yml']) {
+    const workflow = readFileSync(new URL(file, workflowDirectory), 'utf8').replaceAll('\r\n', '\n');
+    for (const block of workflow.split(/\n(?=  [\w-]+:\n)/)) {
+      const jobEnv = block.match(/^    env:\n((?:[ ]{6}[^\n]*\n|\n)*)/m)?.[1] ?? '';
+      assert.doesNotMatch(jobEnv, /\$\{\{[^}]*\brunner\./);
+    }
+  }
+  const installed = readFileSync(new URL('windows-installed-e2e.yml', workflowDirectory), 'utf8');
+  assert.match(installed, /BIOMNI_DATA_ROOT=\$dataRoot/);
+  assert.match(installed, /\$env:GITHUB_ENV/);
+});
+
+test('Nightly requires installed Windows L4 and L5 using the existing installer', () => {
+  const read = file => readFileSync(new URL(file, workflowDirectory), 'utf8').replaceAll('\r\n', '\n');
+  const job = (workflow, id) => workflow.split('\n  ' + id + ':\n')[1]?.split(/\n  [\w-]+:/)[0] ?? '';
+  const nightly = read('nightly.yml');
+  const ci = read('ci.yml');
+  const mocks = read('client-e2e.yml');
+  const installed = read('windows-installed-e2e.yml');
+  assert.doesNotMatch(nightly, /clients-only|^  clients:/m);
+  assert.match(job(nightly, 'gate'), /uses: \.\/\.github\/workflows\/ci\.yml/);
+  assert.match(job(nightly, 'gate'), /profile: daily/);
+  assert.match(mocks, /^  desktop-mocked:\n[\s\S]*^  desktop-stack:/m);
+  assert.doesNotMatch(mocks + installed, /package-sd-windows\.sh|build-runner\.mjs/);
+  const installer = job(ci, 'windows-desktop');
+  assert.match(installer, /bash scripts\/package-sd-windows\.sh dist/);
+  assert.match(installer, /'windows-desktop-installer'/);
+  const call = job(ci, 'windows-installed-e2e');
+  assert.match(call, /needs: \[policy, windows-desktop\]/);
+  assert.match(call, /uses: \.\/\.github\/workflows\/windows-installed-e2e\.yml/);
+  assert.match(job(ci, 'merge-gate'), /needs: \[[^\]]*\bwindows-installed-e2e\b/);
+
+  const l4 = job(installed, 'windows-l4');
+  const l5 = job(installed, 'windows-l5');
+  for (const suite of [l4, l5]) {
+    assert.match(suite, /download-artifact@v4\n        with:\n          name: windows-desktop-installer/);
+  }
+  assert.match(l4, /run-packaged-smoke\.mjs --installer/);
+  assert.match(l5, /needs: windows-l4/);
+  assert.match(l5, /environment: nightly-research/);
+  assert.match(l5, /run-packaged-smoke\.mjs --l5 --installer/);
+});

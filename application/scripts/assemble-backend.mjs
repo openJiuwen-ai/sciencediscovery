@@ -1099,6 +1099,45 @@ for (const name of VENV_NAMES) {
   const { buildFrozenManifest, verifyFrozenManifest } = await import(pathToFileURL(join(repo, "scripts", "lib", "frozen-manifest.mjs")).href);
   const jwOnedir = join(jwPayload, "frozen", "sd-jw", "sd-jw");
   const servicesOnedir = join(out, "envs-template", "frozen", "sd-services", "sd-services");
+  if (includeSwarm) {
+    // A6 must validate required source assets against the PyInstaller output,
+    // not merely snapshot whatever survived collection. Namespace-package data
+    // collection previously dropped deeply nested design-rail templates while
+    // still producing a self-consistent (but incomplete) manifest.
+    const designRailRelative = join(
+      "jiuwenswarm", "agents", "harness", "code", "rails", "sdd", "design_rail",
+    );
+    const designRailSource = join(data, "jiuwenswarm", "src", designRailRelative);
+    const requiredDesignRailTemplate = join(
+      designRailRelative, "skills", "aet-req-analysis", "scripts", "_templates",
+      "req-analysis", "components", "acceptance-plan.aet.md",
+    );
+    const sourceAssets = [];
+    async function walkDesignRail(dir) {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) await walkDesignRail(full);
+        else if (entry.isFile() && /\.(?:ya?ml|json|md|mjs)$/i.test(entry.name)) {
+          sourceAssets.push(relative(join(data, "jiuwenswarm", "src"), full));
+        }
+      }
+    }
+    if (!existsSync(join(
+      designRailSource, "skills", "aet-req-analysis", "scripts", "_templates",
+      "req-analysis", "components", "acceptance-plan.aet.md",
+    ))) {
+      fail(`A6: required JiuwenSwarm design-rail template is missing from source: ${requiredDesignRailTemplate}`);
+    }
+    await walkDesignRail(designRailSource);
+    const frozenRoots = [join(jwOnedir, "_internal"), jwOnedir];
+    const missingDesignRailAssets = sourceAssets.filter((asset) =>
+      !frozenRoots.some((root) => existsSync(join(root, asset))));
+    if (missingDesignRailAssets.length > 0) {
+      fail(`A6: frozen sd-jw is missing ${missingDesignRailAssets.length} design-rail source asset(s); first: ${missingDesignRailAssets[0]}`);
+    }
+    say(`A6 design-rail assets: ${sourceAssets.length} source files verified in frozen sd-jw`);
+  }
+
   const manifest = await buildFrozenManifest({
     jw: jwOnedir,
     services: servicesOnedir,

@@ -18,13 +18,17 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from contextlib import suppress
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
 import websockets
 from .network import websocket_proxy_options
+
+logger = logging.getLogger(__name__)
 
 class GatewayError(RuntimeError):
     """The gateway could not be reached or broke the protocol."""
@@ -133,6 +137,7 @@ class ChatRun:
         self._persistent_output = bool(params.get("sci_persistent_output"))
         self._output_owner: str | None = None
         self._pending_questions: set[str] = set()
+        self._last_event: str | None = None
 
     async def _connect(self) -> None:
         try:
@@ -160,14 +165,21 @@ class ChatRun:
         while self._misses < self._reconnects:
             self._misses += 1
             await asyncio.sleep(self._reconnect_delay * self._misses)
+            phase = "connect"
             try:
                 await self._connect()
-            except (GatewayError, websockets.WebSocketException, OSError):
+                phase = "send"
+                await self._send("resume", "chat.resume", {
+                    "session_id": self._params["session_id"], "query": "", "mode": self._params.get("mode"),
+                    "supports_user_interaction": True,
+                })
+            except (GatewayError, websockets.WebSocketException, OSError) as error:
+                logger.warning("gateway resume attempt=%d/%d phase=%s error_type=%s",
+                               self._misses, self._reconnects, phase, type(error).__name__)
+                if self._connection is not None:
+                    with suppress(websockets.WebSocketException, OSError):
+                        await self._connection.close()
                 continue
-            await self._send("resume", "chat.resume", {
-                "session_id": self._params["session_id"], "query": "", "mode": self._params.get("mode"),
-                "supports_user_interaction": True,
-            })
             self.resumed += 1
             return True
         return False
@@ -222,6 +234,10 @@ class ChatRun:
             try:
                 raw = await asyncio.wait_for(self._connection.recv(), self._idle_timeout)
             except websockets.ConnectionClosed as error:
+                logger.warning("gateway stream closed session=%s received_code=%s sent_code=%s last_event=%s",
+                               self._params.get("session_id"),
+                               error.rcvd.code if error.rcvd else None,
+                               error.sent.code if error.sent else None, self._last_event)
                 if not await self._reattach():
                     raise GatewayError("gateway closed the connection mid-run") from error
                 continue
@@ -241,10 +257,15 @@ class ChatRun:
             if self.resumed:
                 if _no_run_to_resume(frame):
                     # The run ended while we were away: what it said in the gap is gone.
+                    logger.warning("gateway resume reported run already ended session=%s", self._params.get("session_id"))
                     raise RunEndedError("the run ended while the connection to the gateway was down")
                 if _resume_answer(frame):
+                    if _notice(frame):
+                        logger.info("gateway resumed active run session=%s attempt=%d",
+                                    self._params.get("session_id"), self._misses)
                     continue
             self._misses = 0
+            self._last_event = frame.get("event")
             if self._persistent_output:
                 event = frame.get("event")
                 owner = frame.get("stream_request_id")

@@ -67,7 +67,7 @@ export default defineConfig({
     viewport: { width: 1440, height: 900 },
   },
   webServer: {
-    command: "./node_modules/.bin/vite --port 4176 --strictPort",
+    command: "pnpm exec vite --port 4176 --strictPort",
     cwd: desktopRoot,
     env: { SCIENCE_AGENT_API_URL: apiOrigin },
     url: desktopOrigin,

@@ -583,6 +583,32 @@ test("the model menu names every row's provider, visibly and accessibly", () => 
   assert.match(markup, /class="model-menu-divider"[\s\S]*添加自定义模型/u);
 });
 
+test("the composer selects a model profile by ID when its display name differs from its API model", async () => {
+  const flash = { id: "flash-profile", model: "deepseek-flash", name: "DeepSeek V4.1 Flash 1214" } as never;
+  const selections: string[] = [];
+  const menu = (selectedId?: string) => (
+    <ModelMenu models={[flash]} onAdd={() => {}} onSelect={id => selections.push(id)} selectedId={selectedId} />
+  );
+  let view!: ReturnType<typeof create>;
+  await act(async () => { view = create(menu()); });
+  try {
+    const option = () => view.root.findByProps({ "data-model-id": "flash-profile", className: "model-option" });
+    assert.equal(option().props["aria-label"], "DeepSeek V4.1 Flash 1214");
+    assert.equal(option().props["aria-current"], undefined);
+
+    await act(async () => option().props.onClick());
+    assert.deepEqual(selections, ["flash-profile"]);
+    await act(async () => view.update(menu("flash-profile")));
+    assert.equal(option().props["aria-current"], "true");
+
+    const composer = renderToStaticMarkup(composerElement({ models: [flash], selectedModelId: "flash-profile" }));
+    assert.match(composer, /class="composer-model-pill" data-model-id="flash-profile"/);
+    assert.match(composer, /class="model-name" title="DeepSeek V4\.1 Flash 1214"/);
+  } finally {
+    await act(async () => view.unmount());
+  }
+});
+
 test("the credits model's row carries the 「积分」 badge and the others do not", () => {
   // #2474: the menu has to say which row spends the signed-in account's
   // credits. Two providers serve the same model name here; only the account

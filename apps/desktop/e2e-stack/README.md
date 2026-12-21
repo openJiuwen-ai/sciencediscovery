@@ -1,27 +1,23 @@
-# Desktop MCP stack journey
+# Desktop Full-Stack E2E (`apps/desktop/e2e-stack`)
 
-This browser journey drives the desktop UI against a running, isolated API and
-Runner. It starts its own deterministic local model stub and uses the SDK STDIO
-Echo fixture on the API host. API responses and MCP tool calls use the product.
+Browser journeys that drive the **Desktop UI** (`apps/desktop`) against a **real, isolated local API and Runner** with a deterministic local stub model (no `/api/**` memory mocks and no external LLM credentials required).
 
-The journey covers checking the add form defaults, uploading JSON and confirming
-its import (the server remains disabled), discovering two tools, enabling and selecting the source,
-editing the description and reloading, calling Echo from chat and checking
-the successful invocation and model-visible tool result, and cancelling then
-confirming deletion. It verifies that deletion persists and removes the
-default connector reference. Temporary project, session, model and server
-records are removed in teardown.
+## Specs
 
-## Running
+| File | Coverage |
+| --- | --- |
+| `custom-mcp.spec.ts` | Custom STDIO MCP import, tool discovery, enablement, chat invocation, and deletion |
+| `global-search-test.spec.ts` | Global search (`Ctrl+K`), real API/CAS indexing, and archived-session exclusion |
+| `structure-viewer-test.spec.ts` | Real `.pdb` workspace upload and Mol* 3D structure viewer rendering vs plain text |
+| `scientific-memory-test.spec.ts` | Scientific Memory settings write-through across reload and traceable stub-model turn |
+| `evolve-and-idea-tree-test.spec.ts` | Desktop Idea Tree & Evolve live API connectivity and slash palette entry |
+| `skill-marketplace-and-package-test.spec.ts` | Desktop Settings → Skills live catalog and Research Package export/import round-trip |
+| `usage-archive-and-reviewer-test.spec.ts` | Model Usage accounting, Session archive/unarchive lifecycle, and Reviewer auto-audit setting persistence |
+| `recovery-and-isolation-test.spec.ts` | Desktop full-stack Run reload recovery (GJ-02) and two-Session workspace/transcript isolation (GJ-06) |
 
-Start an isolated product stack from the candidate checkout, with its own data
-directory, ports and token. The API and this test must share the checkout so
-the STDIO fixture path is available on the API host. Use the existing
-`scripts/start-stack.sh --mode local --no-jiuwenswarm` entry point for the
-native agent backend.
+## CI entry
 
-With `E2E_BASE_URL` pointing at that loopback API and `E2E_API_TOKEN` set to
-its local access token, run from the repository root.
+Catalogued as `e2e.desktop-stack` in `.ci/test-catalog.mjs` and driven by:
 
 ```bash
 node test/sync-e2e.mjs --write
@@ -32,15 +28,11 @@ node test/sync-e2e.mjs --link
   --config apps/desktop/e2e-stack/playwright.config.ts
 ```
 
-The config reuses the desktop Vite entry on port 4176 and proxies it to
-`E2E_BASE_URL`, whose fallback is the test-stack port 4410. Each step writes
-a screenshot and a journey report. Reports and results go under the ignored
-`.e2e/` directory.
+## Running locally
 
 The test requires no external model credentials. It registers and removes its
 own local model profile. Missing stack credentials or unhealthy required services
-fail the journey. The default desktop mock suite and this stack entry are run
-locally and have not been added to the repository CI catalog.
+fail the journey. The client workflow runs this suite against an isolated JiuwenSwarm stack.
 
 ## Migrated service journeys
 
