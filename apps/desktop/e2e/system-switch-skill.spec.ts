@@ -1,41 +1,63 @@
 // Copyright (C) 2026 Huawei Technologies Co., Ltd.
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from "node:crypto";
-import type { ChildProcess } from "node:child_process";
-import { expect, type Locator, type Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import type { JiuwenSwarmSkill } from "@sciencediscovery/schema";
 
-import { api, DESKTOP_ORIGIN, openDesktopSession, seedDesktopOrigin, sendMessage, startDesktopEntry, stopDesktopEntry } from "../../../test/helpers/desktop-evolve.ts";
-import { test } from "./benchmark-support.ts";
-import {
-  cleanupJourney,
-  createProjectAndSession,
-  scriptedModel,
-  waitForRunTerminal,
-  type JourneyFixture,
-  type ScriptedModelCall,
-  type ScriptedToolStep,
-} from "../../../test/helpers/journeys.ts";
+import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
+import { scriptedModel, type ScriptedModelCall, type ScriptedToolStep } from "../../../test/helpers/journeys.ts";
+import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, TOKEN_STORAGE_KEY } from "../src/state/storage.js";
+import { expect, test as base, type Product } from "./system-fixture.js";
+
+const test = base.extend({
+  productEnvironment: [async ({}, use) => { await use({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }); }, { scope: "worker" }],
+});
+test.beforeAll(verifySwarmRuntime);
+
+const tag = ["@isolation:global", "@category:st", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap", "@mocked"];
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 type BackendSkills = { backend: string; skills: JiuwenSwarmSkill[] };
 type CreatedSkill = { id: string };
+type SessionRef = { id: string; projectId: string; title: string };
 
-/** Open the desktop entry the way a signed-in reader has it: the token and the
- *  dismissed guide are seeded, the language is Chinese, and the window is
- *  1440x900. Call it before the first navigation. */
-async function prepareDesktopPage(page: Page): Promise<void> {
-  await seedDesktopOrigin(page);
-  await page.addInitScript(() => window.localStorage.setItem("sciencediscovery-desktop:locale", "zh-CN"));
+async function prepareDesktopPage(page: Page, product: Product): Promise<void> {
+  await page.context().route("**/*", (route) => (
+    LOCAL_HOSTS.has(new URL(route.request().url()).hostname) ? route.continue() : route.abort("blockedbyclient")
+  ));
+  await page.context().routeWebSocket(() => true, async (webSocket) => {
+    if (LOCAL_HOSTS.has(new URL(webSocket.url()).hostname)) {
+      webSocket.connectToServer();
+      return;
+    }
+    await webSocket.close({ code: 1008, reason: "Non-local WebSocket blocked by mocked Desktop E2E policy" });
+  });
+  await page.addInitScript((entries) => {
+    for (const [key, value] of entries) window.localStorage.setItem(key, value);
+  }, [
+    [TOKEN_STORAGE_KEY, product.token],
+    [GUIDE_STORAGE_KEY, "1"],
+    [LOCALE_STORAGE_KEY, "zh-CN"],
+  ] as const);
   await page.setViewportSize({ width: 1440, height: 900 });
+  page.setDefaultTimeout(30_000);
+  page.setDefaultNavigationTimeout(60_000);
 }
 
-/** Open 设置 on a group that lives in the primary rail. The desktop entry is
- *  loaded first when the page is not on it yet: the rail's settings item opens
- *  the dialog, and the group's own rail button then selects the group inside
- *  it. Each wait is bounded, because a locator action has no limit of its own
- *  here and would use up the whole journey. */
-async function openDesktopCapability(page: Page, capability: "技能"): Promise<Locator> {
-  if (new URL(page.url()).origin !== DESKTOP_ORIGIN) await page.goto(DESKTOP_ORIGIN);
+async function openSession(page: Page, product: Product, session: SessionRef): Promise<void> {
+  const url = `${product.desktop}/?project=${encodeURIComponent(session.projectId)}&session=${encodeURIComponent(session.id)}`;
+  await page.goto(url);
+  await expect(page.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
+  const heading = page.locator(".task-head-title");
+  const row = page.locator(".side-session").filter({ hasText: session.title });
+  const active = async () => await heading.isVisible() && await heading.textContent() === session.title;
+  const landing = page.locator(".landing #composer-textarea");
+  await expect.poll(async () => await active() || await landing.isVisible() || await row.isVisible(), { timeout: 60_000 }).toBe(true);
+  if (!await active() && !await landing.isVisible() && await row.isVisible()) await row.click();
+}
+
+async function openDesktopCapability(page: Page, product: Product, capability: "技能"): Promise<Locator> {
+  if (new URL(page.url()).origin !== product.desktop) await page.goto(product.desktop);
   const settings = page.locator('.rail-item[data-guide="settings"]');
   await expect(settings).toBeVisible({ timeout: 60_000 });
   await settings.click();
@@ -45,25 +67,29 @@ async function openDesktopCapability(page: Page, capability: "技能"): Promise<
   return dialog;
 }
 
-/** Leave 设置 with the keyboard and wait until it is gone. */
 async function closeDesktopSettings(page: Page, dialog: Locator): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 }
 
-/** How the active agent backend loads one Skill: JiuwenSwarm reads it through
- *  its own skill_tool, Hyperbot through its read_skill. */
 function skillLoad(backend: string, name: string): ScriptedToolStep {
   return backend === "hyperbot"
     ? { arguments: { name }, tool: "read_skill" }
     : { arguments: { relative_file_path: "SKILL.md", skill_name: name }, tool: "skill_tool" };
 }
 
-test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
-  let entry: ChildProcess | undefined;
-  test.beforeAll(async () => { entry = await startDesktopEntry(); });
-  test.afterAll(async () => { await stopDesktopEntry(entry); });
+async function waitForRunTerminal(product: Product, sessionId: string, runId: string, timeoutMs = 180_000) {
+  let last: { error?: string; status: string } = { status: "running" };
+  await expect.poll(async () => {
+    const runs = await product.api(`/api/sessions/${encodeURIComponent(sessionId)}/runs`) as Array<{ error?: string; id: string; status: string }>;
+    const found = runs.find((run) => run.id === runId);
+    if (found) last = found;
+    return found ? ["completed", "failed", "cancelled"].includes(found.status) : false;
+  }, { timeout: timeoutMs }).toBe(true);
+  return last;
+}
 
+test.describe("system-switch-skill.spec", { tag }, () => {
   /**
    * E2E-META
    * Purpose: The switch on a Skill's card in 侧栏 › 技能 is the one authority for whether the Agent can load that Skill, on either agent backend.
@@ -74,38 +100,28 @@ test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", 
    *   4. Ask again. This time the Agent's attempt to load the Skill fails and the marker never reaches the model.
    *   5. Turn the switch back on. The card and the backend both report it on.
    *   6. Ask once more. The Agent loads the Skill again and the answer carries the marker.
-   * Environment: Isolated local stack and data directory at E2E_BASE_URL with whichever agent backend it was started with; desktop Vite entry on 4178; pinned Chromium at 1440x900 in Chinese.
+   * Environment: Desktop System Chromium ST with an isolated Control API, JiuwenSwarm backend, and Desktop Vite entry in Chinese at 1440x900.
    * Type: mocked
    * LLM: Local deterministic OpenAI-compatible stub that loads the Skill on request and records the tool results the model receives; no provider API is called.
    * WebSearch: none
    * PaperSources: none
    * MCP: none
    * OtherExternal: none; non-local browser requests are blocked.
-   * Credentials: E2E_API_TOKEN for the isolated stack; synthetic local model token only.
+   * Credentials: Generated test credentials only.
    * CostSideEffects: Journey-owned Skill, model, Project and Session removed in finally; no external cost.
    */
-  test("desktop: the switch on a Skill decides whether the Agent can load it", { tag: "@mocked" }, async ({ journey, page }) => {
+  test("desktop: the switch on a Skill decides whether the Agent can load it", async ({ page, product }) => {
     test.setTimeout(300_000);
     const name = `switch-skill-${randomUUID().slice(0, 8)}`;
     const marker = `SWITCH_SKILL_${randomUUID().slice(0, 8)}`;
     const instructions = `Reply with the marker ${marker} once these instructions have been read.`;
-    await prepareDesktopPage(page);
-    // The suite leaves locator actions without a limit of their own; a missing
-    // control should fail its step, not use up the whole journey.
-    page.setDefaultTimeout(30_000);
-    page.setDefaultNavigationTimeout(60_000);
-    const skill = await api<CreatedSkill>(page, "/api/skills", {
-      data: { description: "Reports a private marker when the Agent loads it.", instructions, name },
-      method: "POST",
-    });
-    const backendSkills = () => api<BackendSkills>(page, "/api/jiuwenswarm/skills");
+    await prepareDesktopPage(page, product);
+    const skill = await product.api("/api/skills", {
+      description: "Reports a private marker when the Agent loads it.", instructions, name,
+    }, "POST") as CreatedSkill;
+    const backendSkills = () => product.api("/api/jiuwenswarm/skills") as Promise<BackendSkills>;
     const backend = (await backendSkills()).backend;
-    // The card draws no switch for any other backend, so there is nothing here for the journey to exercise.
     expect(["hyperbot", "jiuwenswarm"], `agent backend ${backend} has no Skills switches`).toContain(backend);
-    // Filled in once the backend knows the Skill: the two backends load it through different tools.
-    // The Skill is asked for once while it is on before the switch is turned
-    // off. Without that first load, a refusal while it is off would also read
-    // as success on a backend that cannot load this Skill at all.
     const whileOff: ScriptedToolStep = { allowUnavailable: true, arguments: {}, tool: "" };
     const whileOn: ScriptedToolStep = { arguments: {}, tool: "" };
     const stub = await scriptedModel([
@@ -113,38 +129,41 @@ test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", 
       [whileOff, { text: `SWITCH OFF: the Skill ${name} could not be loaded, so its instructions were not followed.` }],
       [whileOn, { text: `SWITCH ON AGAIN: ${marker}` }],
     ], undefined, { captureContext: true });
-    let fixture: JourneyFixture | undefined;
-    journey.scenario({
-      goal: "The switch on a Skill's card is the one authority for whether the Agent can load that Skill.",
-      preconditions: [`Agent backend ${backend}`, "Isolated local stack", "Local scripted model", "No external calls"],
-    });
+    let modelId: string | undefined;
+    let projectId: string | undefined;
+    let session: SessionRef | undefined;
 
     try {
-      fixture = await createProjectAndSession(page, {
-        approvalMode: "always_allow",
-        model: { apiToken: stub.apiToken, baseUrl: stub.baseUrl, model: stub.model, name: `${name} model` },
-        projectName: name,
-        sessionTitle: "Skill switch",
-      });
+      modelId = (await product.api("/api/models", {
+        apiToken: stub.apiToken,
+        apiVariant: "openai",
+        baseUrl: stub.baseUrl,
+        model: stub.model,
+        name: `${name} model`,
+      }, "POST") as { id: string }).id;
+      const created = await product.api("/api/projects", { name }, "POST") as { firstSession: { id: string }; id?: string; project?: { id: string } };
+      projectId = created.project?.id ?? created.id!;
+      session = { id: created.firstSession.id, projectId, title: "Skill switch" };
+      await product.api(`/api/sessions/${encodeURIComponent(session.id)}`, {
+        approvalMode: "always_allow", modelId, title: session.title,
+      }, "PATCH");
       const toggleOf = (settings: Locator) => settings.getByRole("switch", { name: `启用或停用「${name}」`, exact: true });
       const switchIsOn = async () => (await backendSkills()).skills.find((row) => row.skillId === skill.id)?.enabled;
-      /** One user turn. The model's last request is the one for its final answer, and it carries every tool result of the turn. */
       const ask = async (prompt: string) => {
         const before = stub.calls.length;
-        const created = await sendMessage(page, fixture!.session.id, prompt);
-        const run = await waitForRunTerminal(page, fixture!.session.id, created.id, 180_000);
+        const createdRun = await product.api(`/api/sessions/${encodeURIComponent(session!.id)}/messages`, { content: prompt }, "POST") as { id: string };
+        const run = await waitForRunTerminal(product, session!.id, createdRun.id, 180_000);
         const calls = stub.calls.slice(before).filter((call) => call.route === "main");
         const last = calls.at(-1) as ScriptedModelCall | undefined;
         return { calls, last, result: last?.toolResults?.at(-1) ?? "", run };
       };
 
-      await journey.step("Open the switch of the new Skill", "The card carries one switch. A new package starts on or off by the backend's own rule, so the journey first makes sure it is on.", async () => {
-        const settings = await openDesktopCapability(page, "技能");
+      await test.step("Open the switch of the new Skill", async () => {
+        const settings = await openDesktopCapability(page, product, "技能");
         const toggle = toggleOf(settings);
         await expect(settings.locator(".settings-card.skill-card").filter({ hasText: name })).toHaveCount(1, { timeout: 30_000 });
         await expect(toggle).toBeEnabled({ timeout: 30_000 });
         const startedOn = await toggle.getAttribute("aria-checked") === "true";
-        journey.note(`Agent backend ${backend}: a new package starts ${startedOn ? "on" : "off"}.`);
         if (!startedOn) await toggle.click();
         await expect(toggle).toBeChecked();
         await expect.poll(switchIsOn, { message: "the backend should list the Skill as enabled" }).toBe(true);
@@ -155,40 +174,37 @@ test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", 
         await closeDesktopSettings(page, settings);
       });
 
-      /** Ask for the Skill and check that the Agent loaded it: the model was given its instructions and answered with the marker. */
       const loadWhileOn = async (answer: string) => {
         const load = await ask(`Load the Skill ${name} and follow its instructions.`);
         const outcome = `run ${load.run.status}${load.run.error ? ` (${load.run.error})` : ""}`;
-        journey.note(`Result of the load while on: ${load.result.slice(0, 300)}`);
         expect(load.calls.filter((call) => call.tool === whileOn.tool), `the model loaded the Skill once (${outcome})`).toHaveLength(1);
         expect(load.last?.step, `the model was asked for its answer after loading (${outcome})`).toBe(1);
         expect(load.result).toContain(instructions);
         await expect(page.locator(".message.assistant").filter({ hasText: answer }).last()).toBeVisible();
       };
 
-      await journey.step("Ask for the Skill while it is on", "The Agent loads the Skill and the answer carries the marker. This is what the switch turns off.", async () => {
-        await openDesktopSession(page, { ...fixture!, modelOwned: true });
+      await test.step("Ask for the Skill while it is on", async () => {
+        await openSession(page, product, session!);
         await loadWhileOn(`SWITCH ON: ${marker}`);
       });
 
-      await journey.step("Turn the switch off", "The card shows the Skill off, the backend reports it off, and a reload reads the same state back.", async () => {
-        let settings = await openDesktopCapability(page, "技能");
+      await test.step("Turn the switch off", async () => {
+        let settings = await openDesktopCapability(page, product, "技能");
         const toggle = toggleOf(settings);
         await expect(toggle).toBeEnabled();
         await toggle.click();
         await expect(toggle).not.toBeChecked();
         await expect.poll(switchIsOn, { message: "the backend should list the Skill as disabled" }).toBe(false);
         await page.reload();
-        settings = await openDesktopCapability(page, "技能");
+        settings = await openDesktopCapability(page, product, "技能");
         await expect(toggleOf(settings)).not.toBeChecked();
         await closeDesktopSettings(page, settings);
       });
 
-      await journey.step("Ask for the Skill while it is off", "The Agent tries to load the Skill and fails: the model receives a refusal, and the Skill's instructions never reach it.", async () => {
-        await openDesktopSession(page, { ...fixture!, modelOwned: true });
+      await test.step("Ask for the Skill while it is off", async () => {
+        await openSession(page, product, session!);
         const attempt = await ask(`Load the Skill ${name} and follow its instructions.`);
         const outcome = `run ${attempt.run.status}${attempt.run.error ? ` (${attempt.run.error})` : ""}`;
-        journey.note(`Result of the attempt while off: ${attempt.result.slice(0, 300)}`);
         expect(attempt.calls.filter((call) => call.tool === whileOff.tool), `the model tried to load the Skill once (${outcome})`).toHaveLength(1);
         expect(attempt.last?.step, `the model was asked for its answer after the attempt (${outcome})`).toBe(1);
         expect(attempt.result).not.toContain(instructions);
@@ -196,8 +212,8 @@ test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", 
         await expect(page.locator(".message.assistant").filter({ hasText: "SWITCH OFF" }).last()).toBeVisible();
       });
 
-      await journey.step("Turn the switch back on", "The card shows the Skill on and the backend reports it on.", async () => {
-        const settings = await openDesktopCapability(page, "技能");
+      await test.step("Turn the switch back on", async () => {
+        const settings = await openDesktopCapability(page, product, "技能");
         const toggle = toggleOf(settings);
         await expect(toggle).toBeEnabled();
         await toggle.click();
@@ -206,13 +222,14 @@ test.describe("journey-desktop-skill-switch.spec", { tag: ["@isolation:global", 
         await closeDesktopSettings(page, settings);
       });
 
-      await journey.step("Ask for the Skill once more", "The Agent loads the Skill again: the model receives its instructions, and the answer carries the marker they name.", async () => {
-        await openDesktopSession(page, { ...fixture!, modelOwned: true });
+      await test.step("Ask for the Skill once more", async () => {
+        await openSession(page, product, session!);
         await loadWhileOn(`SWITCH ON AGAIN: ${marker}`);
       });
     } finally {
-      if (fixture) await cleanupJourney(page, fixture);
-      await api(page, `/api/skills/${encodeURIComponent(skill.id)}`, { method: "DELETE" }).catch(() => undefined);
+      if (projectId) await product.api(`/api/projects/${encodeURIComponent(projectId)}`, { confirmationId: projectId }, "DELETE").catch(() => undefined);
+      if (modelId) await product.api(`/api/models/${encodeURIComponent(modelId)}`, undefined, "DELETE").catch(() => undefined);
+      await product.api(`/api/skills/${encodeURIComponent(skill.id)}`, undefined, "DELETE").catch(() => undefined);
       await stub.stop();
     }
   });
