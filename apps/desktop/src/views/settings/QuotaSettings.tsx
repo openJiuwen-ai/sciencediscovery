@@ -44,13 +44,13 @@ export function QuotaSettings({ client, onSaved }: {
     ];
     return <>
       <Group className="is-row-panel"><p className="settings-note">{text.help}</p>
-        <Row title={text.subagents} hint={text.subagentsHint}>
+        <Row title={text.subagents} hint={text.subagentsHint} hintVisible>
           <SettingsNumber label={text.subagents} value={settings.maxConcurrentSubagents ?? 10} min={1} max={10}
             disabled={disabled} onCommit={value => save({ maxConcurrentSubagents: value })} />
         </Row>
       </Group>
       {[fields.slice(0, 2), fields.slice(2)].map((group, index) => <Group className="is-row-panel" key={index}>
-        {group.map(({ field, title, hint, fallback }) => <Row key={field} title={title} hint={hint}>
+        {group.map(({ field, title, hint, fallback }) => <Row key={field} title={title} hint={hint} hintVisible>
           <div className="row-inline-control">
             <SettingsNumber label={title} value={settings[field]} scale={GB} precision={2} min={0.01}
               disabled={disabled || settings[field] === 0} onCommit={value => save({ [field]: value })} />
