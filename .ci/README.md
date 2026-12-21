@@ -201,9 +201,10 @@ to Huawei Cloud OBS, and points the release notes at them. It runs after
 ticked `push-to-gitcode`. Whenever `publish` ran (a version tag push, or a
 signed version-tag dispatch) it waits for `publish` and updates both the GitHub
 release Note and the GitCode note; a dispatch whose `publish` was skipped updates
-only the GitCode note and never creates or edits the GitHub Release Note. The notes link
-to objects anonymously, so every upload sets a public-read ACL on the object;
-the bucket itself may stay private. Uploading needs the key.
+only the GitCode note and never creates or edits the GitHub Release Note. It
+also maintains the desktop updater manifest at the bucket root (see below). The
+notes link to objects anonymously, so every upload sets a public-read ACL on the
+object; the bucket itself may stay private. Uploading needs the key.
 
 | Setting | Kind | Value |
 | --- | --- | --- |
@@ -216,10 +217,11 @@ the bucket itself may stay private. Uploading needs the key.
 
 `.ci/obs-setup.sh` creates the bucket (public-read, standard storage), checks
 that an anonymous reader can download from it, and prints these settings. The key
-needs to write and read objects under `<bucket>/daily/` and `<bucket>/release/`
-only; an account-wide administrator key works but is not needed. A bucket created
-in the console works with a private bucket ACL as long as the key may write the
-bucket: the upload's object ACL is what makes each link download without a key.
+needs to write and read the root object `<bucket>/release.yaml` and objects under
+`<bucket>/daily/` and `<bucket>/release/`; an account-wide administrator key
+works but is not needed. A bucket created in the console works with a private
+bucket ACL as long as the key may write the bucket: the upload's object ACL is
+what makes each link download without a key.
 The IAM user has to belong to the account that owns the bucket, or be granted
 access through the bucket ACL with that team's account ID.
 
@@ -235,6 +237,77 @@ packages are in OBS. `.ci/obs-backfill.mjs` copies them — one file at a time, 
 of gigabytes — and repoints both notes from what OBS serves. `.ci/obs-release-note.mjs`
 is the part both that script and the workflow share: it edits a release note body,
 and its cases run with the rest of `.ci`.
+
+The updater manifest is `release.yaml` at the bucket root
+(`obs://<bucket>/release.yaml`, public at `<OBS_PUBLIC_BASE_URL>/release.yaml`).
+`publish-obs.yml` updates it through `.ci/obs-release-manifest.mjs` after the
+uploaded packages passed the public-link check and before the release notes are
+edited. It keeps the hand-created file's shape: `schema_version: 1`,
+`updated_at` as ISO-8601 with `+08:00`, `default_channel`, and the `release` and
+`daily` channels. A run replaces only the channel it published and leaves the
+other channel, `schema_version`, `default_channel` and the leading comments as
+they were:
+
+- `release` gets `latest_version` = the version, and `packages` from the upload
+  directory (`release/<version>/<file>`).
+- `daily` gets `build_date` = `YYYYMMDD`, and `packages` from the upload
+  directory (`daily/<date>/<file>`).
+- Each package entry carries `file`, `path` and the `sha256` from its `.sha256`
+  sidecar. The platform keys are `mac-arm64` (both `mac-arm64.dmg` and
+  `mac-arm64-unsigned.dmg`), `win-x64`, `linux-x86_64` and `linux-aarch64`;
+  `latest_package` is always the `mac-arm64` file. A build without a macOS
+  package fails instead of writing a partial manifest.
+
+A channel never moves backwards. `release` is replaced only when the new
+`x.y.z` is strictly greater than the existing `latest_version`, and `daily`
+only when the new `YYYYMMDD` is strictly later than `build_date`; a missing
+channel is initialized. An equal or older build prints `skipped ...` and exits 0
+without uploading, so re-running an old tag cannot downgrade the manifest.
+Because the guard is strict, republishing a version or date with different
+bytes does not change the manifest; repair that channel by hand as described
+below. The script reads the current manifest from the public URL, re-reads it
+just before the upload, uploads with `obsutil cp ... -f -acl=public-read`, and
+reads it back anonymously; a read-back that does not match fails the job. OBS
+has no conditional PUT, so two runs that truly overlap can still race; the
+monotonic guard, the pre-upload re-read and the read-back limit that, and
+Nightly and Release runs do not normally overlap.
+
+#### Manual updates and backfill
+
+The live `release.yaml` was created by hand before this automation, and manual
+edits remain supported — and are the way to change an entry that the strict
+guard would skip. Download it, edit only the channel you mean to change, keep
+the schema, quoting and two-space indentation, then upload it public-read and
+read it back:
+
+```bash
+base="${OBS_PUBLIC_BASE_URL:-https://${OBS_BUCKET}.${OBS_ENDPOINT}}"
+curl -fsSL "${base}/release.yaml" -o release.yaml
+"${EDITOR:-vi}" release.yaml
+obsutil cp release.yaml "obs://${OBS_BUCKET}/release.yaml" -f -acl=public-read \
+  -i="$OBS_ACCESS_KEY_ID" -k="$OBS_SECRET_ACCESS_KEY" -e="$OBS_ENDPOINT"
+curl -fsSL "${base}/release.yaml" | diff -u release.yaml -
+```
+
+To generate the merged YAML from an existing `upload/` directory instead of
+editing by hand, run the script without `--dry-run` (or with
+`--dry-run --output` to inspect it first). Omit `--existing` when the public
+manifest is reachable so the current copy is the merge base; a local
+`--existing` file is for offline or backfill work, and a missing one
+initializes the manifest when OBS has none:
+
+```bash
+node .ci/obs-release-manifest.mjs --channel release --label 0.4.4 \
+  --upload-dir upload --existing release.yaml --dry-run --output release.generated.yaml
+diff -u release.yaml release.generated.yaml
+```
+
+`.ci/obs-backfill.mjs` copies historical packages into OBS and repoints the
+notes; it does not edit `release.yaml`. After backfilling packages for a channel,
+merge that channel with the same command (for the latest build) or edit the
+manifest by hand. The root object has to stay public-read for the updater to
+read it, and the IAM key needs write access to `release.yaml` at the bucket root.
+The script's cases (`.ci/obs-release-manifest.test.mjs`) run with the rest of `.ci`.
 
 A release's DMG follows the dispatch's `sign-macos` switch, exactly as it does on
 GitCode: signed and notarized it is archived and listed as `mac-arm64.dmg`, and

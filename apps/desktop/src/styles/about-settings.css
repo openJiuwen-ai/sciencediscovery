@@ -55,3 +55,34 @@
 .about-update-result.is-bad .about-update-sign { color: var(--danger); }
 .about-update-result.is-neutral .about-update-sign { color: var(--muted); }
 .about-update-sentence { overflow-wrap: anywhere; }
+
+/* 设置 › 关于 › 更新渠道. The row sits right under the version line and keeps
+   the same card. Its description is the row's note: both channels' meaning
+   stays readable on the page, because a pill's name alone does not say what
+   the choice costs. The gap above it is the same 8px as between any two
+   settings rows; the update row's outcome line, when present, already ends
+   with that gap, and the two margins collapse rather than doubling. The
+   section's own bottom margin is dropped: the row inside already carries the
+   8px that closes the page. */
+.settings-group-detail .settings-section.about-channel { margin: 8px 0 0; }
+.about-channel .settings-row { align-items: center; }
+.about-channel-description {
+  color: var(--muted);
+  display: grid;
+  font-size: 12.5px;
+  gap: 2px;
+  line-height: 1.5;
+}
+/* A switch's outcome under the descriptions: the same tone vocabulary as
+   the update row's line — muted while waiting, red for a failure — with the
+   busy refusal in the warning tone, because nothing is broken and nothing
+   was lost. */
+.about-channel-message {
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.5;
+  margin-top: 6px;
+}
+.about-channel-message.is-neutral { color: var(--muted); }
+.about-channel-message.is-busy { color: var(--warning-strong, #745612); }
+.about-channel-message.is-bad { color: var(--danger); }

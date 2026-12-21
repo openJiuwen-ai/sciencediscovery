@@ -1563,9 +1563,10 @@ export const EN: Text = {
      *  (through the shell) or, without a shell, from `/health`. A missing
      *  version says Unknown — never 0.0.0 or an empty row.
      *
-     *  The page is that one line, and it carries the manual update check: it is
-     *  the page that says which version is running, so "is there a newer one"
-     *  belongs beside it. */
+     *  The version line carries the manual update check: it is the page that
+     *  says which version is running, so "is there a newer one" belongs beside
+     *  it. Below it, a shell that supports the release.yaml updater also offers
+     *  the update channel (release / daily, default release). */
     about: {
       /** The line of the page: the running version, and the button that asks
        *  whether a newer one exists. */
@@ -1578,7 +1579,7 @@ export const EN: Text = {
         // the connecting sentence is the honest default.
         stepWaiting: "Connecting to the update server…",
         stepResolveRelease: "Fetching the list of published releases…",
-        stepFetchManifest: "Reading the update manifest latest.yml…",
+        stepFetchManifest: "Reading the update manifest release.yaml…",
         stepFetchArtifact: "Fetching the installer details…",
         // Without the desktop app (settings opened in a browser) the line is
         // only this one sentence.
@@ -1588,6 +1589,8 @@ export const EN: Text = {
         // same line, to the left of the button.
         upToDate: (_current: string) => "You are on the latest version",
         available: (version: string) => `Version ${withV(version)} is available — see the card in the bottom-left corner`,
+        // The inline bridge (the Linux client) has no bottom-left card to point at.
+        availableInline: (version: string) => `Version ${withV(version)} is available`,
         busy: "A download or a pending install is already in progress",
         // Five kinds of failure, because what to do next differs: a network
         // problem is worth another try; a release with no files is not. Being
@@ -1598,6 +1601,28 @@ export const EN: Text = {
         feedMissing: "The release page has no update file: this is not a problem with this computer's network. Ask the publisher to upload the installer again",
         unknown: "The update server returned something the app could not read. Try again later; if it keeps happening, contact the publisher",
         inactive: "This is a development build, so there is no update source to check",
+        // The inline bridge's apply() installs from this row; Electron has no
+        // apply, so these strings appear only on the Linux client.
+        install: "Install update",
+        installing: "Installing…",
+        installed: "The update was downloaded and installed. Restart ScienceDiscovery to apply it",
+        restartRequired: "Restart required",
+        installFailed: "Could not install the update. Try again.",
+      },
+      /** Update channel: Release is stable-first; Daily gets features early.
+       *  Release is the default; the shell refuses a switch while a download
+       *  or an install owns the updater. */
+      channel: {
+        title: "Update channel",
+        options: {
+          release: { label: "Release", description: "For everyday use, with stability first" },
+          daily: { label: "Daily", description: "Try new features early, but they may be unstable" },
+        },
+        /** Joins an option's name and its description on the page. */
+        optionLine: (label: string, description: string) => `${label}: ${description}`,
+        switching: "Switching…",
+        busy: "A download or installation is in progress, so the channel cannot be switched right now",
+        failed: "Could not switch the channel. Try again.",
       },
       unknown: "Unknown",
       loading: "Reading build information…",

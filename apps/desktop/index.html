@@ -24,6 +24,8 @@ limitations under the License.
   </head>
   <body>
     <div id="root"></div>
+    <!-- Browser-only update bridge (Linux single-file deployment): no-op when the Electron preload already exposed window.sdShell. -->
+    <script src="/update-bridge.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

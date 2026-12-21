@@ -16,10 +16,11 @@
  * 设置 › 关于 — the answer to "which version am I running, and is there a
  * newer one?".
  *
- * The page is one line: the running version with the button that checks for
- * an update beside it. The check used to live under 通用; it moved here because
- * this is the page that says which version is running, so that is where "is
- * there a newer one" is asked.
+ * The page is the version line: the running version with the button that
+ * checks for an update beside it. The check used to live under 通用; it moved
+ * here because this is the page that says which version is running, so that is
+ * where "is there a newer one" is asked. When the shell implements the
+ * release.yaml channel bridge, the 更新渠道 row (正式版 / 开发版) follows it.
  *
  * The version comes from `window.sdShell.build()` when the page is hosted by
  * the Electron shell, from the authenticated `/health` `build` otherwise, and
@@ -33,6 +34,7 @@ import type { BuildIdentity } from "../../app/build-identity.js";
 import { useBuildIdentity } from "../../app/use-build-identity.js";
 import { TEXT } from "../../text.js";
 import { Group } from "./rows.js";
+import { UpdateChannelRow } from "./UpdateChannelRow.js";
 import { UpdateCheckRow } from "./UpdateCheckRow.js";
 import "../../styles/about-settings.css";
 
@@ -66,10 +68,16 @@ export function AboutSettingsView({
   }
 
   // When the version is unknown the row still says so, rather than leaving a
-  // blank where the reader expects to find it.
+  // blank where the reader expects to find it. The channel row follows the
+  // version line; it draws nothing itself when the shell has no channel bridge
+  // (a plain browser or an older shell), so the page keeps its single row
+  // there.
   return (
-    <div className="about-update">
-      <UpdateCheckRow autoCheck={autoCheck} onAutoCheck={onAutoCheck} version={identity?.appVersion ?? t.unknown} />
-    </div>
+    <>
+      <div className="about-update">
+        <UpdateCheckRow autoCheck={autoCheck} onAutoCheck={onAutoCheck} version={identity?.appVersion ?? t.unknown} />
+      </div>
+      <UpdateChannelRow />
+    </>
   );
 }

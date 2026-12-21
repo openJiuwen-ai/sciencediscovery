@@ -135,6 +135,44 @@ describe("launcher option parsing", () => {
     assert.throws(() => parseInvocation(["extract"], {}, cwd), /requires --to/);
     assert.equal(parseInvocation(["extract", "--to", "out"], {}, cwd).extractTo, "/opt/sciencediscovery/out");
   });
+
+  test("parses update options and defaults to release with --check and --json off", () => {
+    const invocation = parseInvocation(["update"], {}, cwd);
+    assert.equal(invocation.command, "update");
+    assert.deepEqual(invocation.updateSettings, { check: false, json: false });
+    assert.equal(invocation.settings.dataDir, "/opt/sciencediscovery/.sciencediscovery-data");
+    assert.match(USAGE, /^  update \[options\]/m);
+    assert.match(USAGE, /--channel <name>/);
+    assert.match(USAGE, /--json\s+Print one machine-readable JSON result/);
+    assert.match(USAGE, /SCIENCE_DISCOVERY_UPDATE_MANIFEST_URL/);
+  });
+
+  test("update --channel validates and persists through the invocation, --check/--json are update-only", () => {
+    const invocation = parseInvocation(
+      ["update", "--channel", "daily", "--check", "--json", "--data-dir", "state"],
+      { SCIENCE_DISCOVERY_DATA_DIR: "/srv/ignored" },
+      cwd,
+    );
+    assert.deepEqual(invocation.updateSettings, { channel: "daily", check: true, json: true });
+    assert.equal(invocation.settings.dataDir, "/opt/sciencediscovery/state");
+    assert.equal(invocation.usesDefaultDataDir, false);
+    const envInvocation = parseInvocation(["update", "--channel", "release"], { SCIENCE_DISCOVERY_DATA_DIR: "/srv/data" }, cwd);
+    assert.equal(envInvocation.settings.dataDir, "/srv/data");
+    assert.equal(envInvocation.updateSettings?.channel, "release");
+    assert.equal(envInvocation.updateSettings?.check, false);
+    assert.equal(envInvocation.updateSettings?.json, false);
+    assert.equal(parseInvocation(["update", "--help"], {}, cwd).command, "help");
+  });
+
+  test("rejects invalid update channels and update-only flags on other commands", () => {
+    assert.throws(() => parseInvocation(["update", "--channel", "beta"], {}, cwd), /--channel must be one of release, daily/);
+    assert.throws(() => parseInvocation(["update", "--channel"], {}, cwd), /--channel requires a value/);
+    assert.throws(() => parseInvocation(["serve", "--channel", "daily"], {}, cwd), /--channel is only valid for the update command/);
+    assert.throws(() => parseInvocation(["serve", "--check"], {}, cwd), /--check is only valid for the update command/);
+    assert.throws(() => parseInvocation(["serve", "--json"], {}, cwd), /--json is only valid for the update command/);
+    assert.throws(() => parseInvocation(["version", "--check"], {}, cwd), /--check is only valid for the update command/);
+    assert.throws(() => parseInvocation(["version", "--json"], {}, cwd), /--json is only valid for the update command/);
+  });
 });
 
 describe("env file parsing", () => {

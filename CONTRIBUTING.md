@@ -280,6 +280,13 @@ succeeds, the OBS step updates both the GitHub and GitCode release notes. When
 `publish` is skipped, it updates the GitCode note only. See the
 [OBS repository setup](.ci/README.md#obs-archive-repository-setup).
 
+The same OBS job also maintains the bucket-root `release.yaml` the desktop
+updater reads: after every link verifies it replaces only the channel this run
+published (`release` or `daily`), keeps the other channel and the schema, and
+refuses to move a channel backwards. The hand-created initial manifest can
+still be edited by hand for repairs or backfill; the commands are in the same
+README section.
+
 The `policy` job also enforces one content rule, and it is the only thing that
 can fail a pull request before L1: a change to `application/package.json`'s
 `version` must be a release change — the title starts with `chore(release):` and

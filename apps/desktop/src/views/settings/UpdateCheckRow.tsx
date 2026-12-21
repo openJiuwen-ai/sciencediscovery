@@ -16,13 +16,19 @@
  * 设置 › 关于 › 当前版本 — the one thing on this page that talks to the
  * updater in the Electron shell.
  *
- * The shell owns the update state machine (updater.ts): the probe, the card,
- * the download, the install. This component only asks for a check and reports
- * what came back, so it holds no update state of its own and cannot drift
- * from the card.
+ * The Electron shell owns the update state machine (updater.ts): the probe,
+ * the card, the download, the install. This component only asks for a check
+ * and reports what came back, so it holds no update state of its own and
+ * cannot drift from the card.
  *
- * Three states have to be distinguishable, and they are not the same thing:
- *  - no bridge   → a plain browser (a browser-only dev server). Say so, once;
+ * The Linux client's browser bridge (`inline: true`) has no card: it exposes
+ * the same check methods plus `apply()`, so a found update is installed from
+ * this row. Only that bridge's answers move the row past checking (the
+ * install states below); Electron has no `apply`, so its row stays check-only.
+ *
+ * Three bridge states have to be distinguishable, and they are not the same
+ * thing:
+ *  - no bridge   → a plain browser (apps/web, or a dev server). Say so, once;
  *                  a button that silently does nothing is worse than no button.
  *  - checkNow    → the shell answers immediately with either an error (the
  *                  updater is not armed, i.e. a dev build) or null, meaning
@@ -69,12 +75,29 @@ type CheckResult =
  *  the same reason as CheckResult. */
 type CheckStep = "resolve-release" | "fetch-manifest" | "fetch-artifact" | "waiting";
 
-interface UpdateBridge {
+/** What `apply()` answers on the inline bridge (the Linux client). The row
+ *  reads only `ok`: the success and failure sentences and the button state
+ *  after an install are fixed wording in the dictionary, so the shell does
+ *  not have to carry user-facing prose. */
+export interface UpdateApplyResult {
+  ok: boolean;
+  version?: string;
+  restartRequired?: boolean;
+  message?: string;
+}
+
+export interface UpdateBridge {
   checkNow?: () => Promise<CheckResult | null>;
   checkResult?: () => Promise<CheckResult | null>;
   /** Optional: an older shell has no progress channel, and the row still
    *  works with the two methods above. */
   checkProgress?: () => Promise<CheckStep | null>;
+  /** Inline bridge only: install the update the last check found. The
+   *  Electron shell has no such method, which keeps its row check-only. */
+  apply?: () => Promise<UpdateApplyResult>;
+  /** Inline bridge marker (the Linux client): there is no bottom-left update
+   *  card, so an available update must not point at one. */
+  inline?: boolean;
 }
 
 /** How long to keep asking for the verdict after a click. */
@@ -97,7 +120,13 @@ function bridge(): UpdateBridge | undefined {
 type Status =
   | { kind: "idle" }
   | { kind: "checking"; step: CheckStep | null }
-  | { kind: "done"; result: CheckResult };
+  | { kind: "done"; result: CheckResult }
+  /** The inline bridge is installing a found update. */
+  | { kind: "installing" }
+  /** The install succeeded; the row waits for the user to restart. */
+  | { kind: "installed" }
+  /** The install failed; the button retries it. */
+  | { kind: "install-failed" };
 
 /** The dictionary this row reads. Named once: three functions share it. */
 type UpdateText = typeof TEXT.settings.about.update;
@@ -141,10 +170,12 @@ function Outcome({ sentence, sign, tone }: { sentence: string; sign: string; ton
 /** The sentence for one verdict. Pure, so the mapping is testable without a
  *  renderer — and so there is exactly one place where a new failure reason
  *  has to be given words. */
-export function describe(result: CheckResult, t: UpdateText = TEXT.settings.about.update): string {
+export function describe(result: CheckResult, t: UpdateText = TEXT.settings.about.update, inline = false): string {
   switch (result.kind) {
     case "up-to-date": return t.upToDate(result.current);
-    case "available": return t.available(result.version);
+    // The inline bridge has no bottom-left card to point at; the Electron
+    // shell keeps the sentence that names it.
+    case "available": return inline ? t.availableInline(result.version) : t.available(result.version);
     case "busy": return t.busy;
     case "error": return describeFailure(result.reason, t);
   }
@@ -186,7 +217,17 @@ export function UpdateCheckRow({ autoCheck, onAutoCheck, version }: { autoCheck?
   /** Whether this shell can narrate steps at all. False on an old shell:
    *  then a running check shows only the button's 检查中… as before. */
   const [narrates] = useState(() => bridge()?.checkProgress !== undefined);
+  /** The inline bridge (the Linux client): there is no bottom-left card, so
+   *  an available update must not point at one. Read at mount with the rest
+   *  of the bridge facts. */
+  const [inline] = useState(() => bridge()?.inline === true);
+  /** The inline bridge can install the update it just offered. Electron has
+   *  no `apply`, which is what keeps its row check-only. */
+  const [applies] = useState(() => typeof bridge()?.apply === "function");
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  /** One install at a time; stays set after success (the update is in place),
+   *  and is cleared by a failure so the button can retry. */
+  const applying = useRef(false);
 
   const clearTimers = useCallback(() => {
     for (const timer of timers.current) clearTimeout(timer);
@@ -254,9 +295,37 @@ export function UpdateCheckRow({ autoCheck, onAutoCheck, version }: { autoCheck?
 
     function settle(result: CheckResult): void {
       setStatus({ kind: "done", result });
-      // The outcome is news, not a fixture: after a few seconds it goes away
-      // and the row returns to its quiet state.
+      // An installable update stays on the row: the button that installs it
+      // lives here, and withdrawing the result would take the button away with
+      // it. Every other outcome is news and goes away after a few seconds as
+      // before — including an `available` on a shell without `apply`.
+      if (result.kind === "available" && applies) return;
       timers.current.push(setTimeout(() => setStatus({ kind: "idle" }), RESULT_LIFETIME_MS));
+    }
+  }, [applies, clearTimers]);
+
+  const install = useCallback(async () => {
+    const shell = bridge();
+    // The guard exists for the type checker: `applies` already proved the
+    // method is there, and it cannot change after mount.
+    if (shell === undefined || shell.apply === undefined) return;
+    if (applying.current) return;
+    applying.current = true;
+    clearTimers();
+    setStatus({ kind: "installing" });
+    try {
+      const answer = await shell.apply();
+      if (answer.ok) {
+        setStatus({ kind: "installed" });
+      } else {
+        applying.current = false;
+        setStatus({ kind: "install-failed" });
+      }
+    } catch {
+      // A transport failure and a refused install read the same to the user:
+      // the update was not installed, and pressing the button again retries it.
+      applying.current = false;
+      setStatus({ kind: "install-failed" });
     }
   }, [clearTimers]);
 
@@ -309,33 +378,70 @@ export function UpdateCheckRow({ autoCheck, onAutoCheck, version }: { autoCheck?
     );
   }
 
-  const result = status.kind === "done" ? status.result : null;
-  const running = status.kind === "checking";
-  // While running, the step sentence narrates the check; on an old shell
-  // without the progress channel there is nothing to narrate and the line
-  // is absent (the button's 检查中… is the only thing shown).
-  const outcome = result !== null
+  // The outcome line under the card follows the state machine: a verdict, the
+  // narration of a running check, an install result, or nothing while the
+  // install is running (the button itself carries 正在安装…).
+  const outcome = status.kind === "done"
     ? (
       <div className="about-update-note">
-        <Outcome sentence={describe(result)} sign={outcomeSign(result)} tone={outcomeTone(result)} />
+        <Outcome sentence={describe(status.result, text, inline)} sign={outcomeSign(status.result)} tone={outcomeTone(status.result)} />
       </div>
     )
-    : running && narrates
+    : status.kind === "installed"
       ? (
         <div className="about-update-note">
-          <Outcome sentence={describeStep(status.step)} sign="" tone="neutral" />
+          <Outcome sentence={text.installed} sign="✓" tone="ok" />
         </div>
       )
-      : null;
-  return line(
-    <button
-      className="secondary-button about-update-button"
-      disabled={status.kind === "checking"}
-      onClick={() => void check()}
-      type="button"
-    >
-      {status.kind === "checking" ? text.checking : text.action}
-    </button>,
-    outcome,
-  );
+      : status.kind === "install-failed"
+        ? (
+          <div className="about-update-note">
+            <Outcome sentence={text.installFailed} sign="" tone="bad" />
+          </div>
+        )
+        : status.kind === "checking" && narrates
+          ? (
+            <div className="about-update-note">
+              <Outcome sentence={describeStep(status.step)} sign="" tone="neutral" />
+            </div>
+          )
+          : null;
+
+  // Only the inline bridge's `apply` turns a found update into an install
+  // button; Electron has no `apply`, so its row keeps offering 检查更新 after
+  // a check exactly as before.
+  const installable = applies && status.kind === "done" && status.result.kind === "available";
+  let control: ReactNode;
+  if (status.kind === "checking") {
+    control = (
+      <button className="secondary-button about-update-button" disabled onClick={() => void check()} type="button">
+        {text.checking}
+      </button>
+    );
+  } else if (status.kind === "installing") {
+    control = (
+      <button className="secondary-button about-update-button" disabled onClick={() => undefined} type="button">
+        {text.installing}
+      </button>
+    );
+  } else if (status.kind === "installed") {
+    control = (
+      <button className="secondary-button about-update-button" disabled onClick={() => undefined} type="button">
+        {text.restartRequired}
+      </button>
+    );
+  } else if (installable || (applies && status.kind === "install-failed")) {
+    control = (
+      <button className="secondary-button about-update-button" disabled={false} onClick={() => void install()} type="button">
+        {text.install}
+      </button>
+    );
+  } else {
+    control = (
+      <button className="secondary-button about-update-button" disabled={false} onClick={() => void check()} type="button">
+        {text.action}
+      </button>
+    );
+  }
+  return line(control, outcome);
 }

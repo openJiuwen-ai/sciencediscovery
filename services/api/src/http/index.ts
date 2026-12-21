@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { handlePlatformCompletion } from "./platform-completion.js";
+import { applyUpdate, checkForUpdate, readUpdateChannel, writeUpdateChannel } from "../update-control.js";
 import { diagnosticIds, diagnosticLogPaths, errorDiagnosticSnapshot } from "./error-diagnostics.js";
 import { decodePathParam } from "./path-params.js";
 import { isLoopbackHost, verifyAccountAccessToken } from "./account-verification.js";
@@ -1775,6 +1776,47 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (await handleMcpOAuthCallback(request, response, url, platform.customMcpServers)) return;
       if (url.pathname.startsWith("/api/") && !isAuthorized(request, config.authToken)) {
         sendError(response, 401, "Unauthorized");
+        return;
+      }
+      // [Linux About page] The single-file binary is the updater; the shared
+      // About page reaches it through these authenticated local routes when
+      // there is no Electron preload bridge. Channel state is the same
+      // <dataDir>/update-channel file `ScienceDiscovery update` reads.
+      if (url.pathname === "/api/update/channel" || url.pathname === "/api/update/check" || url.pathname === "/api/update/apply") {
+        if (url.pathname === "/api/update/channel") {
+          if (request.method === "GET") {
+            sendJson(response, 200, { channel: await readUpdateChannel(config.dataDir) });
+            return;
+          }
+          if (request.method === "PUT" || request.method === "POST") {
+            try {
+              const body = await readJson<{ channel?: unknown }>(request);
+              sendJson(response, 200, { ok: true, channel: await writeUpdateChannel(config.dataDir, body.channel) });
+            } catch (error) {
+              sendError(response, 400, error instanceof Error ? error.message : "Invalid update channel");
+            }
+            return;
+          }
+          sendError(response, 405, "Method not allowed");
+          return;
+        }
+        if (request.method !== "POST") {
+          sendError(response, 405, "Method not allowed");
+          return;
+        }
+        const updateOptions = {
+          binaryPath: process.env.SCIENCE_DISCOVERY_UPDATE_BINARY?.trim() ?? "",
+          dataDir: config.dataDir,
+        };
+        // A real update downloads and verifies a full package; do not let the
+        // ordinary HTTP request/socket budget abort the browser's install wait.
+        request.setTimeout(0);
+        response.setTimeout(0);
+        if (url.pathname === "/api/update/check") {
+          sendJson(response, 200, await checkForUpdate(updateOptions));
+          return;
+        }
+        sendJson(response, 200, await applyUpdate(updateOptions));
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/internal/llm/default/v1/chat/completions") {

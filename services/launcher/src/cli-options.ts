@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -21,7 +21,16 @@ import { resolve } from "node:path";
 import { renamedEnvironmentValue, type CompatibilityLog } from "./environment.js";
 import type { ServeSettings } from "./serve.js";
 
-export type Command = "serve" | "version" | "help" | "extract" | "run";
+export type Command = "serve" | "version" | "help" | "extract" | "run" | "update";
+
+export const UPDATE_CHANNELS = ["release", "daily"] as const;
+export type UpdateChannel = typeof UPDATE_CHANNELS[number];
+/** The channel used until `--channel` saves another one in the data directory. */
+export const DEFAULT_UPDATE_CHANNEL: UpdateChannel = "release";
+
+export function isUpdateChannel(value: string): value is UpdateChannel {
+  return (UPDATE_CHANNELS as readonly string[]).includes(value);
+}
 
 /** Input source for `run`: exactly one of positional / content / stdin is set. */
 export interface RunSettings {
@@ -48,6 +57,16 @@ export interface RunSettings {
   timeout?: number;
 }
 
+/** Options specific to `update`; `--channel` and `--check` are rejected elsewhere. */
+export interface UpdateSettings {
+  /** Explicit `--channel`; resolved and persisted by the update command. */
+  channel?: UpdateChannel;
+  /** `--check`: report availability without downloading or replacing anything. */
+  check: boolean;
+  /** `--json`: print one machine-readable JSON result on stdout. */
+  json: boolean;
+}
+
 /** Effort stops the product knows; the selected model accepts a subset. */
 export const THINKING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingEffort = typeof THINKING_EFFORTS[number];
@@ -65,6 +84,8 @@ export interface ParsedInvocation {
   settings: ServeSettings;
   /** Set for `run`; carries the CLI options that select the session and run. */
   runSettings?: RunSettings;
+  /** Set for `update`; carries the channel override and check-only switch. */
+  updateSettings?: UpdateSettings;
 }
 
 export const USAGE = `Usage: ScienceDiscovery <command> [options]
@@ -73,6 +94,7 @@ Commands:
   serve                    Start the Desktop client, control API and sandbox runner
   run [input] [options]    Run an agent task via a running serve (CLI client)
   extract --to <dir>       Unpack the embedded runtime payload without starting it
+  update [options]         Check for and install a newer build (Linux binary)
   version                  Print the release version and bundled runtime versions
   help                     Show this message
 
@@ -111,6 +133,18 @@ run options:
   --output <jsonl|text>    Output format, default jsonl (no TTY) / text (TTY)
   --timeout <ms>           Wall-clock timeout for the run
 
+update options:
+  --channel <name>         Update channel: release (default) or daily. The
+                           choice is saved in <data-dir>/update-channel and
+                           used by later runs that omit --channel
+  --check                  Report whether an update is available without
+                           downloading or replacing the binary
+  --json                   Print one machine-readable JSON result to stdout;
+                           status and progress still go to stderr
+  --data-dir <path>        Data directory holding update-channel (default:
+                           ./.sciencediscovery-data; SCIENCE_DISCOVERY_DATA_DIR
+                           also applies)
+
 Bubblewrap is the only required host dependency. The memory graph is on for a
 new data directory and kept as local files; Neo4j is optional and not bundled.
 
@@ -124,6 +158,9 @@ servers into the data directory (later launches skip this). Optional overrides:
   SCIENCE_AGENT_UV_INSTALL_INDEX  Index the uv wheel is fetched from
                                   (default: SCIENCE_AGENT_PYPI_INDEX)
   SCIENCE_AGENT_UV_PATH           Existing uv executable to use as-is
+  SCIENCE_DISCOVERY_UPDATE_MANIFEST_URL
+                                  Override the release manifest URL, e.g. for a
+                                  mirror or test (default: Huawei Cloud OBS)
 `;
 
 function requireValue(name: string, value: string | undefined): string {
@@ -188,6 +225,7 @@ const OPTIONS_WITH_VALUE = new Set([
   "--bwrap", "--sandbox-provider", "--seatbelt", "--data-dir", "--env-file", "--gateway-port",
   "--host", "--port", "--runner-port", "--to", "--content", "--session", "--project", "--model",
   "--skills", "--connectors", "--approval", "--review", "--effort", "--thinking", "--token", "--output", "--timeout",
+  "--channel",
 ]);
 
 /** Tokenize options once under the same rules before and after loading the env file. */
@@ -206,7 +244,7 @@ export function parseInvocation(
 ): ParsedInvocation {
   const [rawCommand, ...rest] = argv;
   const command = rawCommand ?? "help";
-  if (!["serve", "version", "help", "extract", "run", "--help", "-h", "--version"].includes(command)) {
+  if (!["serve", "version", "help", "extract", "run", "update", "--help", "-h", "--version"].includes(command)) {
     throw new Error(`Unknown command: ${command}\n\n${USAGE}`);
   }
   const dataDirFromEnvironment = Boolean(
@@ -224,9 +262,16 @@ export function parseInvocation(
   if (invocation.command === "run") {
     invocation.runSettings = { stdin: false, autoApprove: false };
   }
+  if (invocation.command === "update") {
+    invocation.updateSettings = { check: false, json: false };
+  }
   const runOpts = (flag: string): RunSettings => {
     if (!invocation.runSettings) throw new Error(`${flag} requires the run command`);
     return invocation.runSettings;
+  };
+  const updateOpts = (flag: string): UpdateSettings => {
+    if (!invocation.updateSettings) throw new Error(`${flag} is only valid for the update command`);
+    return invocation.updateSettings;
   };
 
   for (const [argument, value] of argumentsWithValues) {
@@ -265,6 +310,17 @@ export function parseInvocation(
       case "--hyperbot": invocation.settings.executor = "hyperbot"; break;
       case "--to": invocation.extractTo = resolve(cwd, next()); break;
       case "-h": case "--help": invocation.command = "help"; break;
+      // update 选项
+      case "--channel": {
+        const channel = next();
+        if (!isUpdateChannel(channel)) {
+          throw new Error(`${argument} must be one of ${UPDATE_CHANNELS.join(", ")}`);
+        }
+        updateOpts(argument).channel = channel;
+        break;
+      }
+      case "--check": updateOpts(argument).check = true; break;
+      case "--json": updateOpts(argument).json = true; break;
       // run 选项
       case "--auto-approve": runOpts(argument).autoApprove = true; break;
       case "--stdin": runOpts(argument).stdin = true; break;

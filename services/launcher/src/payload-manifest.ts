@@ -41,6 +41,20 @@ export interface PayloadManifest {
   product: string;
   /** Release version stamped by the packaging script. */
   version: string;
+  /**
+   * The application release version (`application/package.json`), which is
+   * what the release channel's `latest_version` is compared against. Kept
+   * separate from `version`: that field is the packaging label and may carry
+   * a git description, while this one is the semver the updater understands.
+   */
+  appVersion?: string;
+  /** UTC ISO timestamp of the payload build, used by the daily channel. */
+  builtAt?: string;
+  /**
+   * `builtAt` in Asia/Shanghai as `YYYYMMDD`. Storing the date directly keeps
+   * daily-channel comparisons independent of the build host's timezone.
+   */
+  buildDate?: string;
   /** Package architecture label: `x86_64` or `aarch64`. */
   architecture: string;
   /** `process.arch` value the payload runs on: `x64` or `arm64`. */
@@ -97,6 +111,13 @@ export function parsePayloadManifest(raw: string, source: string): PayloadManife
   for (const field of ["version", "architecture", "runtimeArchitecture"] as const) {
     if (typeof manifest[field] !== "string" || !manifest[field]) {
       throw new Error(`${source} is missing the ${field} field.`);
+    }
+  }
+  // Optional so payloads built before the Linux self-updater existed remain
+  // loadable; the updater falls back to `version`/`builtAt` when absent.
+  for (const field of ["appVersion", "builtAt", "buildDate"] as const) {
+    if (manifest[field] !== undefined && (typeof manifest[field] !== "string" || !manifest[field].trim())) {
+      throw new Error(`${source} has an invalid ${field} field.`);
     }
   }
   if (!manifest.node?.path || !manifest.python?.path || !manifest.app?.apiEntry) {

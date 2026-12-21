@@ -152,3 +152,15 @@ test("runs SEA generation with the selected Node executable", async () => {
     await rm(workDirectory, { recursive: true, force: true });
   }
 });
+
+test("the payload manifest carries the application version and build timestamps for the self-updater", async () => {
+  const scriptPath = resolve(repositoryRoot, "scripts/binary-release/build-payload.sh");
+  const source = await readFile(scriptPath, "utf8");
+  execFileSync("bash", ["-n", scriptPath]);
+  assert.match(source, /application\/package\.json/);
+  assert.match(source, /"appVersion": "\$app_version"/);
+  assert.match(source, /"builtAt": "\$built_at"/);
+  assert.match(source, /"buildDate": "\$build_date"/);
+  // buildDate must describe the same instant as builtAt in Asia/Shanghai, not the host timezone.
+  assert.match(source, /8 \* 60 \* 60 \* 1000/);
+});

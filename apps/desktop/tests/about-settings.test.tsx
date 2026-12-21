@@ -126,7 +126,7 @@ test("D4: 设置 › 关于 is one click away at the bottom of the menu, and the
   assert.ok(markup.includes(t().loading));
 });
 
-test("D4: the About page is the version line and nothing else", () => {
+test("D4: without a channel bridge the About page is the version line and nothing else", () => {
   const markup = renderToStaticMarkup(
     <AboutSettingsView identity={FULL} loading={false} />,
   );
@@ -153,7 +153,9 @@ test("D4: the About page is the version line and nothing else", () => {
   assert.equal(markup.includes("about-copy"), false, "a copy control is still on the page");
   assert.equal(markup.includes("about-value"), false, "a build-identity value cell is still on the page");
 
-  // The page is one row: nothing but the version line sits in the pane.
+  // No shell bridge is installed here, so the channel row is not drawn and the
+  // page is one row: nothing but the version line sits in the pane. A shell with
+  // the channel bridge adds the channel row (covered below).
   assert.equal(occurrences(markup, 'class="settings-row'), 1, "the page has more than one row");
   assert.equal(markup.includes("<section"), false, "the page still has a group of its own");
 });
@@ -279,6 +281,45 @@ test("D2 place 5: without the shell the reason stays and the button cannot be pr
   assert.equal(markup.includes("about-update-result is-neutral"), false, "the reason is still drawn in the muted tone");
 });
 
+test("the update channel row sits beside the update check only when the shell offers the channel bridge", () => {
+  // The channel row is a shell capability: a shell that implements
+  // channel()/setChannel() draws it right under the version row; a browser or
+  // an older shell has neither method and keeps the single row.
+  const channel = t().channel;
+  const updateCheck = { checkNow: async () => null, checkResult: async () => null };
+  (globalThis as { window?: unknown }).window = {
+    sdShell: {
+      update: {
+        ...updateCheck,
+        channel: async () => "release" as const,
+        setChannel: async () => ({ ok: true as const, channel: "daily" as const }),
+      },
+    },
+  };
+  const page = renderToStaticMarkup(<AboutSettingsView identity={FULL} loading={false} />);
+  assert.equal(occurrences(page, 'class="settings-row'), 2,
+    "a shell with the channel bridge must draw the version row and the channel row");
+  assert.ok(page.includes(channel.title), "the channel row is missing from the About page");
+  assert.ok(page.includes(channel.options.release.description), "the release description is missing from the About page");
+  assert.ok(page.includes(channel.options.daily.description), "the daily description is missing from the About page");
+  assert.ok(page.includes(`aria-label="${channel.title}"`), "the channel pills must be grouped under the channel title");
+  assert.ok(page.includes('class="settings-section about-channel"'),
+    "the channel row must sit in a settings section so the shared pill styles apply");
+  const version = page.indexOf(TEXT.settings.about.currentVersion);
+  const channelRow = page.indexOf("about-channel");
+  const updateRow = page.indexOf('class="about-update"');
+  assert.ok(version >= 0 && updateRow >= 0 && channelRow > updateRow && channelRow > version,
+    "the channel row must follow the update check row, which carries the version line");
+
+  // An older shell has the update check but neither channel method: the page
+  // keeps its single version row and draws no channel control.
+  (globalThis as { window?: unknown }).window = { sdShell: { update: updateCheck } };
+  const old = renderToStaticMarkup(<AboutSettingsView identity={FULL} loading={false} />);
+  assert.equal(occurrences(old, 'class="settings-row'), 1, "an old shell must keep the single version row");
+  assert.equal(old.includes(channel.title), false, "an old shell must not be shown the channel row");
+  assert.equal(old.includes("aria-pressed"), false, "an old shell must not be shown channel pills");
+});
+
 test("the page asks the shell first, then the authenticated /health build", async () => {
   (globalThis as { window?: unknown }).window = {
     sdShell: { build: async () => ({ ...FULL, appVersion: "0.4.0-shell" }) },
@@ -317,7 +358,7 @@ test("both dictionaries carry the About page's whole key set", () => {
 
   // Design D4 removed the build-identity group and the line naming the source,
   // so none of their words is part of the page any more.
-  const required = ["currentVersion", "update", "unknown", "loading"];
+  const required = ["currentVersion", "update", "channel", "unknown", "loading"];
   for (const key of required) {
     assert.ok(key in zh, `zh is missing settings.about.${key}`);
     assert.ok(key in en, `en is missing settings.about.${key}`);
