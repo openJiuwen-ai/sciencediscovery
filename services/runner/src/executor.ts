@@ -2282,8 +2282,8 @@ export async function executeShell(
       language: "shell",
       pathEnv: runtime
         ? (sandbox === "seatbelt"
-          ? [...(shellAliases ? [shellAliases.pathEntry] : []), resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
-          : `${shellAliases ? `${shellAliases.pathEntry}:` : ""}/opt/science-env/bin:/usr/bin:/bin`)
+          ? [resolve(runtime.prefixPath, "bin"), ...(shellAliases ? [shellAliases.pathEntry] : []), ...sandboxPathEntries(sandbox)].join(":")
+          : `/opt/science-env/bin${shellAliases ? `:${shellAliases.pathEntry}` : ""}:/usr/bin:/bin`)
         // A managed environment owns the interpreter; without one the shell gets
         // the host's, and on macOS that must not be the Xcode shim (#1799). The
         // directory is only prepended when it holds a real binary, so a host
