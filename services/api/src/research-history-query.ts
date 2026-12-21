@@ -157,7 +157,7 @@ export function parseHistoryQuery(input: unknown): HistoryQueryRequest {
   return input;
 }
 
-/** In-memory mapping table used by the P03 contract. Persistence is P06. */
+/** In-memory mapping table used by the P03 contract. P06 persists the same rows by research scope. */
 export class HistoryMappingStore {
   private readonly rows: HistoryMapping[] = [];
 

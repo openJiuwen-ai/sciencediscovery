@@ -49,6 +49,7 @@ import { RunTokenRegistry } from "../evolution/llm-proxy.js";
 import { EvolveOrchestrator } from "../evolution/orchestrator.js";
 import { EvolveAvailability } from "../evolution/availability.js";
 import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-case-index.js";
+import { PersistentHistoryMappingStore } from "../research-history-mapping.js";
 import { TurnObservations } from "../turn-observations.js";
 import type { CaseRecallAugmenter } from "../research-cases.js";
 import { HttpEmbeddingBackend, SemanticCaseIndex, SemanticRecall } from "../research-case-semantic.js";
@@ -187,6 +188,10 @@ export function createPlatformServices(
   // the only record of what a turn saw before any case was saved from it.
   const turnObservations = dependencies.turnObservations ?? new TurnObservations(config.dataDir);
   store.deletions.subscribe((scopes) => Promise.all(scopes.map((scope) => turnObservations.retire(scope))).then(() => undefined));
+  // History mappings are derived too: the last reader leaving a scope must drop
+  // the previous generation so a late native commit cannot revive it.
+  const historyMappings = new PersistentHistoryMappingStore(config.dataDir);
+  store.deletions.subscribe((scopes) => historyMappings.retire(scopes));
   // Semantic recall is opt-in: with no embedding service configured this is
   // undefined, and recall answers from keywords exactly as before. A test may also
   // inject a plain augmenter, which has no vectors to write — hence two names.
