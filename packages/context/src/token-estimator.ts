@@ -31,6 +31,26 @@ function conservativeTokens(value: unknown): number {
   );
 }
 
+/**
+ * Estimates the complete model input using the same message/system/tool sum
+ * as the context assemblers' budget checks.
+ */
+export function estimateModelInputTokens<TMessage extends RuntimeMessage>(
+  estimator: TokenEstimator<TMessage>,
+  modelInput: {
+    history: readonly TMessage[];
+    systemPrompt: string;
+    tools: readonly WireToolSpec[];
+  },
+): number {
+  return estimator.estimateSystemPrompt(modelInput.systemPrompt)
+    + estimator.estimateTools(modelInput.tools)
+    + modelInput.history.reduce(
+      (total, message) => total + estimator.estimateMessage(message),
+      0,
+    );
+}
+
 export class ConservativeTokenEstimator<TMessage extends RuntimeMessage = RuntimeMessage>
 implements TokenEstimator<TMessage> {
   estimateMessage(message: TMessage): number {
