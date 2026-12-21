@@ -66,6 +66,7 @@ import {
   type RoundItemExecutor,
 } from "./round-continue.js";
 import type { ResolveRoundVersion } from "./round-manifest.js";
+import { publishComputeRound } from "./round-publish.js";
 
 export type EvolveRunSubscriber = (record: EvolveEventRecord) => void;
 
@@ -813,6 +814,12 @@ export class EvolveOrchestrator {
         // A record at or below the watermark was already applied; replaying it
         // to subscribers would double-count in every consumer downstream.
         if (!applied.applied.length) continue;
+        // A compute round is published from `round_completed` only. Whole-run
+        // success is folded later and must not stand in for that event.
+        if (record.event.type === "round_completed") {
+          const current = await this.store.readRun(run.id);
+          if (current) await publishComputeRound(this.store, current, record);
+        }
         // Fold into the run record *before* publishing: a client that sees the
         // terminal event and immediately reads the run must not find it still
         // "running". The stream closing is the signal the run has settled.

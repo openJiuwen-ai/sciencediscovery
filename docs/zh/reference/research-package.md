@@ -743,6 +743,12 @@ Evolve 桌面运行详情可读取最后一次完整提交的轮次，并对合�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.38.md`。
 
+### 2026-12-22 Evolve-Protea E01（合成 stub 首轮发布）
+
+空项目和空会话通过正常启动进入编排器。本地纯软件 stub 写出产物文件并发出 `round_completed` 后，SD 提交账本、核验文件哈希并发布清单。整次运行成功不能代替轮次完成。无轮次事件、产物缺失或哈希不符、中断都不能留下可继续清单。重复事件不新增提交。GET round 与桌面继续面板从该首轮继续时，A、B 各执行 0 次，仅新增项执行 1 次。生产引擎仍只查看历史。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.39.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究

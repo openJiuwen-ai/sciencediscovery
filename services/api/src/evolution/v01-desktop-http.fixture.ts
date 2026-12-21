@@ -36,6 +36,7 @@ import { SessionStore } from "../store.js";
 import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
 import { writeRoundVersion, type ContinueItemSpec } from "./round-continue.js";
 import { publishRoundManifest } from "./round-manifest.js";
+import { startStubSidecar } from "./stub-sidecar.fixture.js";
 import { EvolutionStore } from "./store.js";
 
 function goal(): EvolveGoal {
@@ -139,15 +140,7 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
     response.end(JSON.stringify({ ok: true, status: "healthy", reason: "not_available" }));
   });
   await new Promise<void>((done) => graph.listen(0, "127.0.0.1", done));
-  const evolve = createServer((request, response) => {
-    response.setHeader("content-type", "application/json");
-    if (request.url === "/health") {
-      response.end(JSON.stringify({ status: "healthy" }));
-      return;
-    }
-    response.end(JSON.stringify({ ok: true }));
-  });
-  await new Promise<void>((done) => evolve.listen(0, "127.0.0.1", done));
+  const evolve = await startStubSidecar(dataDir);
   const config: ServerConfig = {
     authToken: "test-token", dataDir, host: "127.0.0.1", port: 0,
     gatewayIdleTimeoutMs: 240_000, gatewayTurnTimeoutMs: 0, kernelIdleTimeoutMs: 0,
@@ -156,7 +149,7 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
     runnerToken: "runner-test-token", runnerUrl: "http://127.0.0.1:1", sshConfigPath: resolve(dataDir, "ssh-config"), staticDir: resolve(dataDir, "no-web"),
     workspaceUpload: { maxFileBytes: 1_000_000, maxRequestBytes: 10_000_000, maxWorkspaceBytes: 10_737_418_240 },
     memoryGraph: { url: `http://127.0.0.1:${(graph.address() as AddressInfo).port}`, internalToken: "test" },
-    evolve: { url: `http://127.0.0.1:${(evolve.address() as AddressInfo).port}`, internalToken: "test" },
+    evolve: { url: evolve.url, internalToken: "test" },
   };
   const server = createApiServer(config, {
     mcpTransport: offlineMcpTransport,
@@ -182,7 +175,7 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
   const stop = async () => {
     await closeApiServer(server);
     await new Promise<void>((done) => graph.close(() => done()));
-    await new Promise<void>((done) => evolve.close(() => done()));
+    await evolve.close();
     process.exit(0);
   };
   process.on("SIGTERM", () => { void stop(); });

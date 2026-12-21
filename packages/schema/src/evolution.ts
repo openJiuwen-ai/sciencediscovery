@@ -865,7 +865,25 @@ export type EvolveEvent =
    * this event. Duplicate or out-of-order records must not create a second
    * commit for the same round.
    */
-  | { commitId: string; engineRound: number; type: "round_completed" };
+  | {
+    commitId: string;
+    engineRound: number;
+    type: "round_completed";
+    /** Completed compute items for this round. Absent on older records. */
+    items?: Array<{
+      itemId: string;
+      inputDigest: string;
+      programVersion: string;
+      modelVersion: string;
+      configDigest: string;
+      randomness: string;
+      status: "completed" | "failed" | "skipped";
+      versionId?: string;
+      sha256?: string;
+      dependsOn: string[];
+      caseId?: string;
+    }>;
+  };
 
 
 /** One line of a run's `events.ndjson`. Mirrors the shape run streams already

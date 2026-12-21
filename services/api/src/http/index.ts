@@ -152,6 +152,7 @@ import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
   handleContinueRun as handleEvolveContinueRun,
+  handleCreateRun as handleEvolveCreateRun,
   handleGetContinuePlan as handleEvolveGetContinuePlan,
   handleGetCandidate as handleEvolveGetCandidate,
   handleListRuns as handleEvolveListRuns,
@@ -4424,6 +4425,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
 
       if (url.pathname === "/api/evolve/runs" && request.method === "GET") {
         await handleEvolveListRuns(response, evolutionStore, url.searchParams.get("sessionId"));
+        return;
+      }
+
+      if (url.pathname === "/api/evolve/runs" && request.method === "POST") {
+        await handleEvolveCreateRun(request, response, evolveOrchestrator, store);
         return;
       }
 

@@ -43,7 +43,7 @@ import {
   type ContinueItemSpec,
   type RoundItemExecutor,
 } from "./round-continue.js";
-import { readLastCompleteManifest, type ResolveRoundVersion } from "./round-manifest.js";
+import { readLastReusableManifest, reusableItemIds, type ResolveRoundVersion } from "./round-manifest.js";
 import { EvolutionStoreError, type EvolutionStore } from "./store.js";
 
 interface CreateRunBody {
@@ -53,8 +53,55 @@ interface CreateRunBody {
   sessionId?: string;
 }
 
+function isEvolveGoal(value: unknown): value is EvolveGoal {
+  if (!value || typeof value !== "object") return false;
+  const goal = value as Partial<EvolveGoal>;
+  return typeof goal.algorithm === "string" && typeof goal.statement === "string" && goal.schemaVersion === 2;
+}
 
 
+
+
+/**
+ * Start one run through the same orchestrator entry the agent uses.
+ *
+ * The body names the session and a frozen goal. The orchestrator creates the
+ * run record and drives the engine; this handler does not write a manifest.
+ */
+export async function handleCreateRun(
+  request: IncomingMessage,
+  response: ServerResponse,
+  orchestrator: EvolveOrchestrator,
+  sessions?: Pick<SessionStore, "assertSessionWritable" | "getSession">,
+): Promise<void> {
+  let body: CreateRunBody;
+  try {
+    body = await readJson<CreateRunBody>(request);
+  } catch (error) {
+    return sendError(response, 400, error instanceof Error ? error.message : "create request is invalid");
+  }
+  if (!body.sessionId || !isEvolveGoal(body.goal)) {
+    return sendError(response, 400, "sessionId and a version 2 goal are required");
+  }
+  try {
+    const session = sessions?.assertSessionWritable(body.sessionId);
+    const projectId = body.projectId ?? session?.projectId;
+    const run = await orchestrator.start({
+      goal: body.goal,
+      sessionId: body.sessionId,
+      ...(projectId ? { projectId } : {}),
+    });
+    sendJson(response, 201, run);
+  } catch (error) {
+    if (error instanceof SessionStoreHttpError) {
+      return sendError(response, error.statusCode, error.message, error.code);
+    }
+    if (error instanceof Error && error.message === "Session not found") {
+      return sendError(response, 404, error.message);
+    }
+    throw error;
+  }
+}
 
 export async function handleListRuns(
   response: ServerResponse,
@@ -167,13 +214,13 @@ export async function handleGetContinuePlan(
 ): Promise<void> {
   const run = await readRunOr404(response, store, runId);
   if (!run) return;
-  const last = await readLastCompleteManifest(store.dataDir, run.id);
+  const last = await readLastReusableManifest(store.dataDir, run.id);
   let reason: string | undefined;
   if (run.origin === "snapshot") {
     reason = "a read-only snapshot run cannot start a continuation";
   } else if (!canInheritCompletedRounds(run.goal)) {
     reason = historyViewOnlyReason(run.goal);
-  } else if (!last) {
+  } else if (!last || !reusableItemIds(last).length) {
     reason = "this run has no committed round to continue from";
   }
   const items: ContinueItemSpec[] = (last?.items ?? [])
