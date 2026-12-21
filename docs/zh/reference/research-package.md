@@ -707,6 +707,12 @@ Evolve 桌面运行详情可读取最后一次完整提交的轮次，并对合�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.32.md`。
 
+### 2026-12-22 Evolve-Protea E03 复审（继续面板父刷新）
+
+桌面继续面板只在运行或客户端变化时重读计划。父组件内联回调引用变化后，成功结果、失败提示和重试入口仍然保留，重试继续使用同一请求号。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.33.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究

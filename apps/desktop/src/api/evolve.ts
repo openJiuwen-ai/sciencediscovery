@@ -101,6 +101,8 @@ export interface EvolveContinuePlan {
   canContinue: boolean;
   reason: string | null;
   lastRound: { engineRound: number; commitId: string; items: EvolveContinueItem[] } | null;
+  /** Server-built next round: unchanged committed items plus one new item. */
+  nextItems?: EvolveContinueItem[] | null;
 }
 
 export interface EvolveContinueResult {

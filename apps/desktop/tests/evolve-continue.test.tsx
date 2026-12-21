@@ -236,4 +236,57 @@ describe("the evolve continue panel", () => {
       await act(async () => view.unmount());
     }
   });
+
+  it("keeps success and retry after a parent rerender with new inline handlers", async () => {
+    setLanguage("zh-CN");
+    for (const mode of ["success", "failure"] as const) {
+      const same = run();
+      let gets = 0;
+      const client = {
+        request: async (path: string) => {
+          if (path.endsWith("/round")) {
+            gets += 1;
+            return plan();
+          }
+          if (path.endsWith("/continue")) {
+            if (mode === "failure") throw new Error("offline");
+            return {
+              parentRunId: "run-1",
+              childRun: { id: "child-X" },
+              reused: ["A"],
+              recomputed: [],
+              requestId: "desktop-run-1-c1",
+            };
+          }
+          throw new Error(path);
+        },
+      };
+      const render = () => (
+        <EvolveContinuePanel
+          client={client as never}
+          key={same.id}
+          onError={(message) => void message}
+          onRunChanged={() => {}}
+          run={same}
+        />
+      );
+      let view!: ReactTestRenderer;
+      await act(async () => { view = create(render()); });
+      try {
+        await flush();
+        await act(async () => { view.root.findAll((node) => node.type === "button")[0]!.props.onClick(); });
+        await flush();
+        const visible = () => JSON.stringify(view.toJSON()).includes(
+          mode === "success" ? "child-X" : TEXT.evolve.continueRound.retry,
+        );
+        assert.equal(visible(), true);
+        await act(async () => { view.update(render()); });
+        await flush();
+        assert.equal(visible(), true);
+        assert.equal(gets, 1);
+      } finally {
+        await act(async () => view.unmount());
+      }
+    }
+  });
 });

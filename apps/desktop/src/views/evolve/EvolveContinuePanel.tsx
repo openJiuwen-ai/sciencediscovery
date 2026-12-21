@@ -50,6 +50,10 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const requestId = useRef<string | undefined>(undefined);
+  const onErrorRef = useRef(onError);
+  const onRunChangedRef = useRef(onRunChanged);
+  onErrorRef.current = onError;
+  onRunChangedRef.current = onRunChanged;
   const blocked = localReason(run);
 
   useEffect(() => {
@@ -62,10 +66,10 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     void getEvolveContinuePlan(client, run.id).then((next) => {
       if (!cancelled) setPlan(next);
     }).catch((reason: unknown) => {
-      if (!cancelled) onError(reason instanceof Error ? reason.message : String(reason));
+      if (!cancelled) onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     });
     return () => { cancelled = true; };
-  }, [blocked, client, onError, run.id]);
+  }, [blocked, client, run.id]);
 
   const submit = useCallback(async (): Promise<void> => {
     if (busy || !plan?.canContinue || !plan.lastRound) return;
@@ -77,18 +81,18 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         sessionId: run.sessionId,
         engineRound: plan.lastRound.engineRound,
         commitId: plan.lastRound.commitId,
-        items: plan.lastRound.items,
+        items: plan.nextItems ?? plan.lastRound.items,
       });
       setResult(next);
       setFailed(false);
-      onRunChanged();
+      onRunChangedRef.current();
     } catch (reason: unknown) {
       setFailed(true);
-      onError(reason instanceof Error ? reason.message : String(reason));
+      onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setBusy(false);
     }
-  }, [busy, client, onError, onRunChanged, plan, run.id, run.sessionId]);
+  }, [busy, client, plan, run.id, run.sessionId]);
 
   const reason = blocked
     ?? (plan && !plan.canContinue ? (plan.reason ?? TEXT.evolve.continueRound.noRound) : undefined);
