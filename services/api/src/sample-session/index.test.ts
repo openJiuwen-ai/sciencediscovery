@@ -19,7 +19,7 @@ import type { WorkspaceFileProvenance, WorkspaceFileRevision } from "@sciencedis
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, rm, stat } from "node:fs/promises";
+import { readFile, rename, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { SessionStore } from "../store.js";
@@ -249,6 +249,64 @@ test("a sample seeded before the attachment was restored gains one without a sec
   // A boot after that has nothing left to do, so the revision stays put.
   assert.equal(await seedSampleSession(store), false);
   assert.equal(store.getWorkspaceFileProvenance(session.id, revision.path)?.currentRevision.id, repaired?.currentRevision.id);
+});
+
+test("an older install with the attachment at the workspace root is repaired by the current payload", async (context) => {
+  const root = tempRoot("sample-session-root-attachment-repair");
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const store = new SessionStore(root);
+  await store.load();
+  assert.equal(await seedSampleSession(store), true);
+  const [project] = store.listUserProjects();
+  assert.ok(project);
+  const [session] = store.listSessions(project.id, "all");
+  assert.ok(session);
+  const workspace = resolve(root, "projects", project.id, "sessions", session.id, "workspace");
+
+  // What an install seeded with the old payload left: the input table sits at
+  // the workspace root and its provenance is unknown.
+  const oldPath = "subspace_score_table.csv";
+  await rename(resolve(workspace, "data", "subspace_score_table.csv"), resolve(workspace, oldPath));
+  const metadata = await stat(resolve(workspace, oldPath));
+  const fileId = randomUUID();
+  const revision: WorkspaceFileRevision = {
+    artifactVersionIds: [],
+    createdAt: new Date().toISOString(),
+    fileId,
+    id: randomUUID(),
+    modifiedAt: metadata.mtime.toISOString(),
+    origin: "unknown",
+    path: oldPath,
+    projectId: project.id,
+    sessionId: session.id,
+    size: metadata.size,
+  };
+  const unattributed: WorkspaceFileProvenance = {
+    artifacts: [],
+    currentRevision: revision,
+    file: {
+      createdAt: revision.createdAt,
+      currentRevisionId: revision.id,
+      id: fileId,
+      path: oldPath,
+      projectId: project.id,
+      sessionId: session.id,
+      sessionTitle: session.title,
+      updatedAt: revision.createdAt,
+    },
+    lineage: [],
+    revisions: [revision],
+    sourceSession: { deleted: false, id: session.id, title: session.title },
+  };
+  await store.restoreWorkspaceFileProvenance(session.id, [unattributed]);
+  assert.equal(store.getWorkspaceFileProvenance(session.id, oldPath)?.currentRevision.origin, "unknown");
+
+  assert.equal(await seedSampleSession(store), false);
+  const repaired = store.getWorkspaceFileProvenance(session.id, oldPath);
+  assert.equal(repaired?.currentRevision.origin, "upload");
+  assert.equal(store.listSessions(project.id, "all").length, 1);
+  assert.equal(await seedSampleSession(store), false);
+  assert.equal(store.getWorkspaceFileProvenance(session.id, oldPath)?.currentRevision.id, repaired?.currentRevision.id);
 });
 
 test("an install that already has conversations is not given a sample", async (context) => {
