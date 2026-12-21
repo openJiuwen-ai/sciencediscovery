@@ -472,11 +472,12 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     // run is having, not to a child that never saw it. Without the channel the
     // messages stay in the queue with their press still recorded, and the next
     // run of this session takes them in at its first boundary.
+    const runtimeOptions = await this.skillRuntimeOptions();
     const durable = new DurableContextStore({
       history: this.options.gatewayHistory,
       ...(this.options.runContract ? { runContract: this.options.runContract } : {}),
+      skills: runtimeOptions.skills ?? [],
     });
-    const runtimeOptions = await this.skillRuntimeOptions();
     const plugins = await startPluginScope(runtimeOptions, durable, this.controller.signal);
     const trajectory = new ExternalAgentTrajectory(this.options);
     this.trajectory = trajectory;
