@@ -195,6 +195,31 @@ function mergedOptions(
   return Object.keys(options).length ? { options } : {};
 }
 
+const STUB_DIAGNOSTIC_ENV = "SCIENCEDISCOVERY_STUB_DIAGNOSTIC";
+const STUB_DIAGNOSTIC_FAULT_ENV = "SCIENCEDISCOVERY_STUB_DIAGNOSTIC_FAULT";
+const STUB_DIAGNOSTIC_MODES = new Set([
+  "synthetic-strings",
+  "bad-digest",
+  "duplicate",
+  "hold",
+  "fail",
+  "path-content",
+]);
+
+/**
+ * Forward one diagnostic case to the stub sidecar.
+ *
+ * Off unless this process is explicitly armed and the engine actually sent is
+ * `stub`. Production engines never receive the option. An unknown case is
+ * omitted, so the sidecar keeps its default event sequence.
+ */
+function diagnosticStubOptions(engine: string): Record<string, unknown> | undefined {
+  if (process.env[STUB_DIAGNOSTIC_ENV] !== "1" || engine !== STUB_ENGINE) return undefined;
+  const requested = process.env[STUB_DIAGNOSTIC_FAULT_ENV] || "synthetic-strings";
+  if (!STUB_DIAGNOSTIC_MODES.has(requested)) return undefined;
+  return { diagnosticRound: requested };
+}
+
 const STUB_ENGINE = "stub";
 
 export interface EvolveOrchestratorOptions {
@@ -790,7 +815,10 @@ export class EvolveOrchestrator {
           }
           : {}),
         maxTokensPerCall: run.goal.budget.maxTokensPerCall,
-        ...mergedOptions(searchOptions(run.goal).options, usesNpu(run.goal)
+        ...mergedOptions({
+          ...(searchOptions(run.goal).options ?? {}),
+          ...(diagnosticStubOptions(engine) ?? {}),
+        }, usesNpu(run.goal)
           ? this.npuSidecarOptions(run.id, run.sessionId, script, run.goal.budget.candidateTimeoutSeconds)
           : undefined),
         ...(run.goal.packages?.length ? { packages: run.goal.packages } : {}),

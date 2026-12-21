@@ -23,7 +23,15 @@
 import type { EvolveEventRecord, EvolveRun } from "@sciencediscovery/schema";
 
 import { apiLog } from "../logging.js";
-import { artifactResolver, resolveRoundArtifact } from "./round-artifact.js";
+import {
+  artifactResolver,
+  decodeRoundArtifactBytes,
+  hashRoundArtifact,
+  readRoundArtifactBytes,
+  resolveRoundArtifact,
+  stubRoundVersionId,
+  writeRoundArtifact,
+} from "./round-artifact.js";
 import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
 import {
   canInheritCompletedRounds,
@@ -34,24 +42,102 @@ import {
 import { publishRoundManifest, readLastReusableManifest } from "./round-manifest.js";
 import type { EvolutionStore } from "./store.js";
 
+const DIAGNOSTIC_CONTENT_LIMIT = 4096;
+const DIAGNOSTIC_ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,32}$/;
+
+/** Ordinary diagnostic text. A path, a control character, or an empty value is not content. */
+export function ordinaryDiagnosticContent(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length < 1 || value.length > DIAGNOSTIC_CONTENT_LIMIT) return undefined;
+  if (/[\u0000-\u001f\\/]/.test(value)) return undefined;
+  return value;
+}
+
+function diagnosticPersistEnabled(run: EvolveRun): boolean {
+  return process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC === "1" && run.goal.engine === "stub";
+}
+
+function eventSuppliesContent(record: EvolveEventRecord): boolean {
+  return record.event.type === "round_completed"
+    && (record.event.items ?? []).some((item) => Object.prototype.hasOwnProperty.call(item, "content"));
+}
+
 function eventItems(record: EvolveEventRecord): RoundManifestItem[] | undefined {
   if (record.event.type !== "round_completed") return undefined;
   const items = record.event.items;
   if (!Array.isArray(items) || !items.length) return undefined;
-  return items.map((item) => ({
-    itemId: item.itemId,
-    inputDigest: item.inputDigest,
-    programVersion: item.programVersion,
-    modelVersion: item.modelVersion,
-    configDigest: item.configDigest,
-    randomness: item.randomness,
-    status: item.status,
-    dependsOn: [...item.dependsOn],
-    ...(item.versionId ? { versionId: item.versionId } : {}),
-    ...(item.sha256 ? { sha256: item.sha256 } : {}),
-    ...(item.caseId ? { caseId: item.caseId } : {}),
-    ...(item.artifactSource === "file" ? { artifactSource: "file" as const } : {}),
-  }));
+  return items.map((item) => {
+    // Content is verified and written by this process. A version id that
+    // arrived with it is not a path SD will open.
+    const supplied = Object.prototype.hasOwnProperty.call(item, "content");
+    return {
+      itemId: item.itemId,
+      inputDigest: item.inputDigest,
+      programVersion: item.programVersion,
+      modelVersion: item.modelVersion,
+      configDigest: item.configDigest,
+      randomness: item.randomness,
+      status: item.status,
+      dependsOn: [...item.dependsOn],
+      ...(!supplied && item.versionId ? { versionId: item.versionId } : {}),
+      ...(!supplied && item.sha256 ? { sha256: item.sha256 } : {}),
+      ...(item.caseId ? { caseId: item.caseId } : {}),
+      ...(!supplied && item.artifactSource === "file" ? { artifactSource: "file" as const } : {}),
+    };
+  });
+}
+
+/**
+ * Rehash diagnostic text and write this run's own version files.
+ *
+ * The event's version id is ignored. A digest that was provided, including an
+ * empty one, must match the bytes. Path-like text is not written.
+ */
+async function materializeDiagnosticItems(
+  dataDir: string,
+  runId: string,
+  record: EvolveEventRecord,
+): Promise<RoundManifestItem[] | undefined> {
+  if (record.event.type !== "round_completed") return undefined;
+  const items = record.event.items;
+  if (!Array.isArray(items) || !items.length) return undefined;
+  const published: RoundManifestItem[] = [];
+  for (const item of items) {
+    const base: RoundManifestItem = {
+      itemId: item.itemId,
+      inputDigest: item.inputDigest,
+      programVersion: item.programVersion,
+      modelVersion: item.modelVersion,
+      configDigest: item.configDigest,
+      randomness: item.randomness,
+      status: item.status,
+      dependsOn: [...item.dependsOn],
+      ...(item.caseId ? { caseId: item.caseId } : {}),
+    };
+    const content = ordinaryDiagnosticContent(item.content);
+    if (!content || item.status !== "completed" || !DIAGNOSTIC_ITEM_ID.test(item.itemId)) {
+      published.push(base);
+      continue;
+    }
+    const actual = hashRoundArtifact(content);
+    if (item.sha256 !== undefined && item.sha256 !== actual) {
+      published.push({
+        ...base,
+        versionId: stubRoundVersionId(runId, item.itemId),
+        sha256: item.sha256,
+      });
+      continue;
+    }
+    const versionId = stubRoundVersionId(runId, item.itemId);
+    await writeRoundArtifact(dataDir, runId, versionId, content);
+    const bytes = await readRoundArtifactBytes(dataDir, runId, versionId);
+    const decoded = bytes ? decodeRoundArtifactBytes(bytes) : undefined;
+    if (!bytes || decoded !== content || hashRoundArtifact(bytes) !== actual) {
+      published.push(base);
+      continue;
+    }
+    published.push({ ...base, versionId, sha256: actual, artifactSource: "file" });
+  }
+  return published;
 }
 
 export async function publishComputeRound(
@@ -73,7 +159,9 @@ export async function publishComputeRound(
     return;
   }
 
-  const items = eventItems(record);
+  const items = diagnosticPersistEnabled(run) && eventSuppliesContent(record)
+    ? await materializeDiagnosticItems(dataDir, run.id, record)
+    : eventItems(record);
   if (!items) {
     apiLog.info("evolve_round_publish_skipped", { reason: "round_completed has no items", runId: run.id });
     return;

@@ -861,9 +861,10 @@ export type EvolveEvent =
    *
    * Distinct from a conversation turn (`observe_turn`) and from the whole run
    * (`search_finished`). The engine assigns `engineRound` and `commitId`; the
-   * record sequence is the round's end watermark. Current sidecars do not emit
-   * this event. Duplicate or out-of-order records must not create a second
-   * commit for the same round.
+   * record sequence is the round's end watermark. Production sidecars do not
+   * emit this event. An explicitly enabled local diagnostic stub may. A
+   * finished run is not a round. Duplicate or out-of-order records must not
+   * create a second commit for the same round.
    */
   | {
     commitId: string;
@@ -883,6 +884,12 @@ export type EvolveEvent =
       dependsOn: string[];
       caseId?: string;
       artifactSource?: "file";
+      /**
+       * Bounded ordinary text from an explicitly enabled diagnostic stub.
+       * Absent on older records. SD rehashes these bytes and chooses the
+       * version id; a path or a digest that does not match is not a file.
+       */
+      content?: string;
     }>;
   };
 
