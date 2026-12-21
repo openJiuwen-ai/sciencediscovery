@@ -169,32 +169,34 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
   }
 
   async commit(mapping: HistoryMapping): Promise<{ accepted: boolean; reason?: string }> {
-    return this.withWrite(async () => {
-      await this.ensureWritable();
-      const incoming = cloneMapping(mapping);
-      const state = this.scope(incoming.scopeId);
-      if (state.retired) return { accepted: false, reason: "scope is retired" };
-      if (incoming.generation !== state.generation) {
-        return { accepted: false, reason: "late mapping generation cannot revive the current index" };
-      }
-      const currentEpoch = state.sourceEpochs[incoming.sourceId] ?? 1;
-      const offeredEpoch = incoming.sourceEpoch ?? 1;
-      if (offeredEpoch !== currentEpoch) {
-        return { accepted: false, reason: "late mapping from a removed source cannot revive the current index" };
-      }
-      const before = cloneScopes(this.scopes);
-      state.mappings = state.mappings.filter((row) =>
-        !(row.channel === incoming.channel && row.externalId === incoming.externalId && row.sourceId === incoming.sourceId
-          && row.caseId === incoming.caseId && row.evidenceVersionId === incoming.evidenceVersionId));
-      state.mappings.push({ ...incoming, sourceEpoch: currentEpoch });
-      try {
-        await this.persist();
-      } catch (error) {
-        this.restore(before);
-        throw error;
-      }
-      return { accepted: true };
-    });
+    return this.withWrite(() => this.commitUnlocked(mapping));
+  }
+
+  private async commitUnlocked(mapping: HistoryMapping): Promise<{ accepted: boolean; reason?: string }> {
+    await this.ensureWritable();
+    const incoming = cloneMapping(mapping);
+    const state = this.scope(incoming.scopeId);
+    if (state.retired) return { accepted: false, reason: "scope is retired" };
+    if (incoming.generation !== state.generation) {
+      return { accepted: false, reason: "late mapping generation cannot revive the current index" };
+    }
+    const currentEpoch = state.sourceEpochs[incoming.sourceId] ?? 1;
+    const offeredEpoch = incoming.sourceEpoch ?? 1;
+    if (offeredEpoch !== currentEpoch) {
+      return { accepted: false, reason: "late mapping from a removed source cannot revive the current index" };
+    }
+    const before = cloneScopes(this.scopes);
+    state.mappings = state.mappings.filter((row) =>
+      !(row.channel === incoming.channel && row.externalId === incoming.externalId && row.sourceId === incoming.sourceId
+        && row.caseId === incoming.caseId && row.evidenceVersionId === incoming.evidenceVersionId));
+    state.mappings.push({ ...incoming, sourceEpoch: currentEpoch });
+    try {
+      await this.persist();
+    } catch (error) {
+      this.restore(before);
+      throw error;
+    }
+    return { accepted: true };
   }
 
   async removeSource(scopeId: string, sourceId: string): Promise<number> {
@@ -248,41 +250,49 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
     rows: HistoryMapping[],
     local: LocalEvidence,
   ): Promise<{ imported: number; omitted: string[] }> {
-    await this.ensureWritable();
-    const omitted: string[] = [];
-    let imported = 0;
-    const generation = this.generation(scopeId);
-    for (const row of rows) {
-      if (!local.versionIds.has(row.versionId) || !local.versionIds.has(row.evidenceVersionId)) {
-        omitted.push(`history:${row.externalId}:local evidence is missing`);
-        continue;
+    return this.withWrite(async () => {
+      await this.ensureWritable();
+      const omitted: string[] = [];
+      let imported = 0;
+      const generation = this.generation(scopeId);
+      const frozenEpochs = new Map<string, number>();
+      for (const row of rows) {
+        if (!frozenEpochs.has(row.sourceId)) {
+          frozenEpochs.set(row.sourceId, this.sourceEpoch(scopeId, row.sourceId));
+        }
       }
-      if (local.hashes.get(row.evidenceVersionId) !== row.sha256) {
-        omitted.push(`history:${row.externalId}:local hash does not match`);
-        continue;
+      for (const row of rows) {
+        if (!local.versionIds.has(row.versionId) || !local.versionIds.has(row.evidenceVersionId)) {
+          omitted.push(`history:${row.externalId}:local evidence is missing`);
+          continue;
+        }
+        if (local.hashes.get(row.evidenceVersionId) !== row.sha256) {
+          omitted.push(`history:${row.externalId}:local hash does not match`);
+          continue;
+        }
+        const frozenEpoch = frozenEpochs.get(row.sourceId) ?? 1;
+        if (row.generation !== undefined && row.generation !== generation) {
+          omitted.push(`history:${row.externalId}:late mapping generation cannot revive the current index`);
+          continue;
+        }
+        if (row.sourceEpoch !== undefined && row.sourceEpoch !== frozenEpoch) {
+          omitted.push(`history:${row.externalId}:late mapping from a removed source cannot revive the current index`);
+          continue;
+        }
+        const accepted = await this.commitUnlocked({
+          ...cloneMapping(row),
+          scopeId,
+          generation,
+          sourceEpoch: frozenEpoch,
+        });
+        if (!accepted.accepted) {
+          omitted.push(`history:${row.externalId}:${accepted.reason}`);
+          continue;
+        }
+        imported += 1;
       }
-      const currentEpoch = this.sourceEpoch(scopeId, row.sourceId);
-      if (row.generation !== undefined && row.generation !== generation) {
-        omitted.push(`history:${row.externalId}:late mapping generation cannot revive the current index`);
-        continue;
-      }
-      if (row.sourceEpoch !== undefined && row.sourceEpoch !== currentEpoch) {
-        omitted.push(`history:${row.externalId}:late mapping from a removed source cannot revive the current index`);
-        continue;
-      }
-      const accepted = await this.commit({
-        ...cloneMapping(row),
-        scopeId,
-        generation,
-        sourceEpoch: currentEpoch,
-      });
-      if (!accepted.accepted) {
-        omitted.push(`history:${row.externalId}:${accepted.reason}`);
-        continue;
-      }
-      imported += 1;
-    }
-    return { imported, omitted };
+      return { imported, omitted };
+    });
   }
 
   snapshot(scopeId: string): HistoryMapping[] {

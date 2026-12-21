@@ -324,3 +324,57 @@ test("import does not restamp a late generation onto the current index", async (
     await rm(dataDir, { force: true, recursive: true });
   }
 });
+
+test("a source deleted during an earlier import batch cannot be written back", async () => {
+  const dataDir = temporaryDataDir("history-mapping-batch-delete");
+  const store = new PersistentHistoryMappingStore(dataDir);
+  const path = resolve(dataDir, "research-history", "mappings.json");
+  const rename = fs.rename;
+  try {
+    await store.load();
+    assert.equal((await store.commit(mapping({ sourceId: "source-b", caseId: "case-b" }))).accepted, true);
+    let release: (() => void) | undefined;
+    let ready: (() => void) | undefined;
+    const wait = new Promise<void>((resolveWait) => { release = resolveWait; });
+    const reached = new Promise<void>((resolveReady) => { ready = resolveReady; });
+    fs.rename = (async (from, to) => {
+      if (to === path) {
+        ready?.();
+        await wait;
+      }
+      return rename(from, to);
+    }) as typeof fs.rename;
+    syncBuiltinESMExports();
+    const local = {
+      versionIds: new Set(["ver-local", "ver-evidence"]),
+      hashes: new Map([["ver-evidence", "hash-evidence"]]),
+    };
+    const unversioned = (sourceId: string, caseId: string): HistoryMapping => {
+      const row = mapping({ sourceId, caseId });
+      delete (row as { generation?: number }).generation;
+      return row;
+    };
+    const batch = store.importLocal("project:p1", [
+      unversioned("source-x", "case-x"),
+      unversioned("source-y", "case-y"),
+      unversioned("source-b", "case-b"),
+    ], local);
+    await Promise.race([reached, batch.then(() => { throw new Error("rename not intercepted"); })]);
+    const removal = store.removeSource("project:p1", "source-b");
+    release?.();
+    fs.rename = rename;
+    syncBuiltinESMExports();
+    await Promise.all([batch, removal]);
+    const reopened = new PersistentHistoryMappingStore(dataDir);
+    await reopened.load();
+    assert.deepEqual(reopened.snapshot("project:p1").map((row) => row.sourceId).sort(), ["source-x", "source-y"]);
+    const renewed = await reopened.importLocal("project:p1", [
+      unversioned("source-b", "case-b"),
+    ], local);
+    assert.equal(renewed.imported, 1);
+  } finally {
+    fs.rename = rename;
+    syncBuiltinESMExports();
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
