@@ -20,6 +20,8 @@ import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
 import { indexResearchCaseForVersion, pendingEmbeddingCount, recallCases, researchScopeId, retryEmbeddingScope, saveResearchCase, scheduleResearchCaseReconcile, verifyResearchCase } from "../research-cases.js";
+import { queryResearchHistory, type HistoryMapping } from "../research-history-query.js";
+import type { LocalEvidence } from "../research-history-mapping.js";
 import { recallBackends } from "../research-case-index.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
@@ -261,7 +263,7 @@ import {
   isIdeaTreeExecutorSkill,
 } from "@sciencediscovery/idea-tree";
 
-import { SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
+import { SessionStore, SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
 import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
 import { normalizeApiToken } from "../store/secrets.js";
@@ -559,6 +561,19 @@ async function answerSpecialistRoute<T>(
  * it under. The single-skill and the bulk route share this so both persist the
  * same first use.
  */
+function localHistoryEvidence(store: SessionStore, sessionId: string): LocalEvidence {
+  const versionIds = new Set<string>();
+  const hashes = new Map<string, string>();
+  for (const artifact of store.listArtifacts(sessionId)) {
+    if (artifact.deletedAt) continue;
+    for (const version of store.listArtifactVersions(sessionId, artifact.id)) {
+      versionIds.add(version.id);
+      hashes.set(version.id, version.content.hash);
+    }
+  }
+  return { versionIds, hashes };
+}
+
 async function importJiuwenSwarmSkill(config: JiuwenSwarmAgentConfig, snapshot: RuntimeSkillSnapshot): Promise<string> {
   const tempRoot = join(tmpdir(), randomUUID());
   const packagesRoot = join(tempRoot, "packages");
@@ -688,6 +703,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     caseIndex,
     semanticRecall,
     caseRecallAugmenter,
+    historyMappings,
+    historyAdapters,
     memoryGraphClient,
     memoryGraphEnabled,
     memoryGraphSink,
@@ -4611,6 +4628,64 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const sessionId = verifyMatch[1]!;
         if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
         sendJson(response, 200, await verifyResearchCase(store, provenanceRecorder.cas, sessionId, verifyMatch[2]!));
+        return;
+      }
+
+      const historyQueryMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-history\/query$/);
+      if (historyQueryMatch && request.method === "POST") {
+        const sessionId = historyQueryMatch[1]!;
+        if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session has no research scope");
+        await historyMappings.load();
+        sendJson(response, 200, await queryResearchHistory(store, provenanceRecorder.cas, sessionId, await readJson(request), {
+          mappings: historyMappings,
+          generation: historyMappings.generation(scopeId),
+          ...(historyAdapters ? { adapters: historyAdapters } : {}),
+        }));
+        return;
+      }
+
+      const historyImportMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-history\/import$/);
+      if (historyImportMatch && request.method === "POST") {
+        const sessionId = historyImportMatch[1]!;
+        store.assertSessionWritable(sessionId);
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session has no research scope");
+        const body = await readJson<{ mappings?: HistoryMapping[] }>(request);
+        sendJson(response, 200, await historyMappings.importLocal(scopeId, body.mappings ?? [], localHistoryEvidence(store, sessionId)));
+        return;
+      }
+
+      const historySaveMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-history\/mappings$/);
+      if (historySaveMatch && request.method === "POST") {
+        const sessionId = historySaveMatch[1]!;
+        store.assertSessionWritable(sessionId);
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session has no research scope");
+        const mapping = await readJson<HistoryMapping>(request);
+        const local = localHistoryEvidence(store, sessionId);
+        if (!local.versionIds.has(mapping.versionId) || local.hashes.get(mapping.evidenceVersionId) !== mapping.sha256) {
+          return sendError(response, 409, "history mapping local evidence is missing");
+        }
+        sendJson(response, 200, await historyMappings.commit({
+          ...mapping,
+          scopeId,
+          generation: historyMappings.generation(scopeId),
+          sourceEpoch: historyMappings.sourceEpoch(scopeId, mapping.sourceId),
+        }));
+        return;
+      }
+
+      const historySourceMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-history\/sources\/([^/]+)$/);
+      if (historySourceMatch && request.method === "DELETE") {
+        const sessionId = historySourceMatch[1]!;
+        store.assertSessionWritable(sessionId);
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session has no research scope");
+        sendJson(response, 200, {
+          removed: await historyMappings.removeSource(scopeId, decodeURIComponent(historySourceMatch[2]!)),
+        });
         return;
       }
 

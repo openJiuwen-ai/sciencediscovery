@@ -183,3 +183,77 @@ test("a failed persist keeps the last readable mapping", async () => {
     await rm(dataDir, { force: true, recursive: true });
   }
 });
+
+test("retire before the first mapping blocks a delayed commit after restart", async () => {
+  const dataDir = temporaryDataDir("history-mapping-retire-empty");
+  const store = new PersistentHistoryMappingStore(dataDir);
+  try {
+    await store.load();
+    const pending = mapping({ generation: store.generation("project:p1") });
+    await store.retireScope("project:p1");
+    const reopened = new PersistentHistoryMappingStore(dataDir);
+    await reopened.load();
+    assert.equal((await reopened.commit(pending)).accepted, false);
+    assert.equal(reopened.snapshot("project:p1").length, 0);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a removed source cannot be revived by a late commit, but a new save can", async () => {
+  const dataDir = temporaryDataDir("history-mapping-source-epoch");
+  const store = new PersistentHistoryMappingStore(dataDir);
+  try {
+    await store.load();
+    assert.equal((await store.commit(mapping({ sourceId: "source-a" }))).accepted, true);
+    assert.equal((await store.commit(mapping({ sourceId: "source-b", caseId: "case-2" }))).accepted, true);
+    const delayed = mapping({ sourceId: "source-a" });
+    assert.equal(await store.removeSource("project:p1", "source-a"), 1);
+    const reopened = new PersistentHistoryMappingStore(dataDir);
+    await reopened.load();
+    assert.equal((await reopened.commit(delayed)).accepted, false);
+    assert.deepEqual(reopened.snapshot("project:p1").map((row) => row.sourceId), ["source-b"]);
+    const renewed = await reopened.commit(mapping({
+      sourceId: "source-a",
+      sourceEpoch: reopened.sourceEpoch("project:p1", "source-a"),
+    }));
+    assert.equal(renewed.accepted, true);
+    assert.deepEqual(reopened.snapshot("project:p1").map((row) => row.sourceId).sort(), ["source-a", "source-b"]);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a damaged reload keeps the last snapshot and refuses later writes", async () => {
+  const dataDir = temporaryDataDir("history-mapping-reload-damaged");
+  const mappingFile = resolve(dataDir, "research-history", "mappings.json");
+  const store = new PersistentHistoryMappingStore(dataDir);
+  try {
+    await store.load();
+    assert.equal((await store.commit(mapping())).accepted, true);
+    await writeFile(mappingFile, "{", "utf8");
+    await assert.rejects(() => store.load());
+    await assert.rejects(() => store.commit(mapping({ sourceId: "source-b", scopeId: "project:b" })));
+    assert.equal(await readFile(mappingFile, "utf8"), "{");
+    assert.equal(store.find("project:p1", "sequence", "mmseqs-1").length, 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("snapshot copies cannot mutate a later durable commit", async () => {
+  const dataDir = temporaryDataDir("history-mapping-snapshot-copy");
+  const store = new PersistentHistoryMappingStore(dataDir);
+  try {
+    await store.load();
+    assert.equal((await store.commit(mapping())).accepted, true);
+    const row = store.snapshot("project:p1")[0]!;
+    row.caseId = "changed";
+    assert.equal((await store.commit(mapping({ sourceId: "source-b", scopeId: "project:b" }))).accepted, true);
+    const reopened = new PersistentHistoryMappingStore(dataDir);
+    await reopened.load();
+    assert.equal(reopened.snapshot("project:p1")[0]?.caseId, "case-1");
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});

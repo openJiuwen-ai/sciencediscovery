@@ -101,6 +101,8 @@ export interface ApiServerDependencies {
   caseIndex?: CaseIndexService;
   /** Test seam: replace the turn-observation store. */
   turnObservations?: TurnObservations;
+  /** Test seam: synthetic sequence/structure adapters. Production leaves native channels unverified. */
+  historyAdapters?: Partial<Record<"sequence" | "structure", import("../research-history-query.js").HistoryChannelAdapter>>;
   /** Optional semantic recall channel (T07). Absent leaves recall on text alone. */
   caseRecallAugmenter?: CaseRecallAugmenter;
 }
@@ -192,6 +194,7 @@ export function createPlatformServices(
   // the previous generation so a late native commit cannot revive it.
   const historyMappings = new PersistentHistoryMappingStore(config.dataDir);
   store.deletions.subscribe((scopes) => historyMappings.retire(scopes));
+  const historyAdapters = dependencies.historyAdapters;
   // Semantic recall is opt-in: with no embedding service configured this is
   // undefined, and recall answers from keywords exactly as before. A test may also
   // inject a plain augmenter, which has no vectors to write — hence two names.
@@ -719,6 +722,8 @@ export function createPlatformServices(
     skillCatalog,
     store,
     webBroker,
+    historyMappings,
+    historyAdapters,
   };
 }
 
@@ -751,6 +756,7 @@ export async function initializePlatformServices(
     skillCatalog,
     store,
     webBroker,
+    historyMappings,
   } = services;
   const connectorPlugins = await services.connectorPlugins;
   await connectorPlugins.start(new AbortController().signal);
@@ -769,6 +775,7 @@ export async function initializePlatformServices(
   store.setAvailableSkillIds(skillCatalog.ids());
   await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
   await initializeComponent("session_store", () => store.load());
+  await initializeComponent("history_mappings", () => historyMappings.load());
   // A process that died after the catalog delete may have left derived rows.
   // Walk each scope once: drop term rows the catalog no longer has, and queue
   // vectors this model is missing. Term recovery does not need the semantic channel.

@@ -17,9 +17,10 @@
  *
  * Mappings are partitioned by research scope. Import keeps only locally
  * verified evidence. Deleting one source leaves the other source in place.
- * A late commit from a retired generation cannot revive the previous index.
- * A failed persist keeps the last readable table. Native MMseqs2 and Foldseek
- * remain unverified; this module stores SD mappings only.
+ * A late commit from a retired generation or a removed source cannot revive
+ * the previous index. A failed persist or reload keeps the last readable
+ * table. Native MMseqs2 and Foldseek remain unverified; this module stores
+ * SD mappings only.
  */
 
 import { randomUUID } from "node:crypto";
@@ -39,6 +40,7 @@ type ScopeState = {
   generation: number;
   retired: boolean;
   mappings: HistoryMapping[];
+  sourceEpochs: Record<string, number>;
 };
 
 type MappingFile = {
@@ -69,26 +71,48 @@ async function writeAtomic(target: string, body: unknown): Promise<void> {
 }
 
 function emptyScope(): ScopeState {
-  return { generation: 1, retired: false, mappings: [] };
+  return { generation: 1, retired: false, mappings: [], sourceEpochs: {} };
+}
+
+function cloneMapping(row: HistoryMapping): HistoryMapping {
+  return { ...row };
+}
+
+function cloneScope(state: ScopeState): ScopeState {
+  return {
+    generation: state.generation,
+    retired: state.retired,
+    mappings: state.mappings.map(cloneMapping),
+    sourceEpochs: { ...state.sourceEpochs },
+  };
 }
 
 function cloneScopes(scopes: Map<string, ScopeState>): Map<string, ScopeState> {
-  return new Map([...scopes].map(([scopeId, state]) => [scopeId, {
-    generation: state.generation,
-    retired: state.retired,
-    mappings: state.mappings.map((row) => ({ ...row })),
-  }]));
+  return new Map([...scopes].map(([scopeId, state]) => [scopeId, cloneScope(state)]));
 }
 
 function currentMappings(scopeId: string, state: ScopeState): HistoryMapping[] {
   if (state.retired) return [];
   return state.mappings.filter((row) =>
-    row.scopeId === scopeId && row.generation === state.generation);
+    row.scopeId === scopeId && row.generation === state.generation).map(cloneMapping);
+}
+
+function parseScope(scopeId: string, state: ScopeState): ScopeState {
+  const generation = Number.isInteger(state.generation) && state.generation >= 1 ? state.generation : 1;
+  const loaded: ScopeState = {
+    generation,
+    retired: state.retired === true,
+    mappings: Array.isArray(state.mappings) ? state.mappings.map(cloneMapping) : [],
+    sourceEpochs: state.sourceEpochs && typeof state.sourceEpochs === "object" ? { ...state.sourceEpochs } : {},
+  };
+  loaded.mappings = currentMappings(scopeId, loaded);
+  return loaded;
 }
 
 export class PersistentHistoryMappingStore extends HistoryMappingStore {
-  private readonly scopes = new Map<string, ScopeState>();
+  private scopes = new Map<string, ScopeState>();
   private loaded = false;
+  private broken = false;
   private writeChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly dataDir: string) {
@@ -96,31 +120,40 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
   }
 
   async load(): Promise<void> {
-    this.scopes.clear();
+    const previous = cloneScopes(this.scopes);
+    const wasLoaded = this.loaded;
     try {
-      const parsed = JSON.parse(await readFile(mappingPath(this.dataDir), "utf8")) as MappingFile;
-      if (parsed.format !== HISTORY_MAPPING_FORMAT || !parsed.scopes || typeof parsed.scopes !== "object") {
-        throw new Error("history mapping store is damaged");
+      const next = new Map<string, ScopeState>();
+      try {
+        const parsed = JSON.parse(await readFile(mappingPath(this.dataDir), "utf8")) as MappingFile;
+        if (parsed.format !== HISTORY_MAPPING_FORMAT || !parsed.scopes || typeof parsed.scopes !== "object") {
+          throw new Error("history mapping store is damaged");
+        }
+        for (const [scopeId, state] of Object.entries(parsed.scopes)) {
+          next.set(scopeId, parseScope(scopeId, state));
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
-      for (const [scopeId, state] of Object.entries(parsed.scopes)) {
-        const generation = Number.isInteger(state.generation) && state.generation >= 1 ? state.generation : 1;
-        const loaded: ScopeState = {
-          generation,
-          retired: state.retired === true,
-          mappings: Array.isArray(state.mappings) ? state.mappings : [],
-        };
-        loaded.mappings = currentMappings(scopeId, loaded);
-        this.scopes.set(scopeId, loaded);
-      }
+      this.scopes = next;
+      this.loaded = true;
+      this.broken = false;
+      this.rebuildMemory();
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (wasLoaded) {
+        this.scopes = previous;
+        this.broken = true;
+      }
+      throw error;
     }
-    this.loaded = true;
-    this.rebuildMemory();
   }
 
   generation(scopeId: string): number {
     return this.scopes.get(scopeId)?.generation ?? 1;
+  }
+
+  sourceEpoch(scopeId: string, sourceId: string): number {
+    return this.scopes.get(scopeId)?.sourceEpochs[sourceId] ?? 1;
   }
 
   override find(scopeId: string, channel: HistoryChannel, externalId: string): HistoryMapping[] {
@@ -128,22 +161,28 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
     if (!state || state.retired) return [];
     return state.mappings.filter((row) =>
       row.scopeId === scopeId && row.channel === channel && row.externalId === externalId
-      && row.generation === state.generation);
+      && row.generation === state.generation).map(cloneMapping);
   }
 
   async commit(mapping: HistoryMapping): Promise<{ accepted: boolean; reason?: string }> {
     return this.withWrite(async () => {
-      await this.ensureLoaded();
-      const state = this.scope(mapping.scopeId);
+      await this.ensureWritable();
+      const incoming = cloneMapping(mapping);
+      const state = this.scope(incoming.scopeId);
       if (state.retired) return { accepted: false, reason: "scope is retired" };
-      if (mapping.generation !== state.generation) {
+      if (incoming.generation !== state.generation) {
         return { accepted: false, reason: "late mapping generation cannot revive the current index" };
+      }
+      const currentEpoch = state.sourceEpochs[incoming.sourceId] ?? 1;
+      const offeredEpoch = incoming.sourceEpoch ?? 1;
+      if (offeredEpoch !== currentEpoch) {
+        return { accepted: false, reason: "late mapping from a removed source cannot revive the current index" };
       }
       const before = cloneScopes(this.scopes);
       state.mappings = state.mappings.filter((row) =>
-        !(row.channel === mapping.channel && row.externalId === mapping.externalId && row.sourceId === mapping.sourceId
-          && row.caseId === mapping.caseId && row.evidenceVersionId === mapping.evidenceVersionId));
-      state.mappings.push(mapping);
+        !(row.channel === incoming.channel && row.externalId === incoming.externalId && row.sourceId === incoming.sourceId
+          && row.caseId === incoming.caseId && row.evidenceVersionId === incoming.evidenceVersionId));
+      state.mappings.push({ ...incoming, sourceEpoch: currentEpoch });
       try {
         await this.persist();
       } catch (error) {
@@ -156,12 +195,13 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
 
   async removeSource(scopeId: string, sourceId: string): Promise<number> {
     return this.withWrite(async () => {
-      await this.ensureLoaded();
+      await this.ensureWritable();
       const state = this.scope(scopeId);
       const before = cloneScopes(this.scopes);
       const kept = state.mappings.filter((row) => row.sourceId !== sourceId);
       const removed = state.mappings.length - kept.length;
       state.mappings = kept;
+      state.sourceEpochs[sourceId] = (state.sourceEpochs[sourceId] ?? 1) + 1;
       try {
         await this.persist();
       } catch (error) {
@@ -179,16 +219,17 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
 
   async retire(scopes: readonly string[]): Promise<void> {
     await this.withWrite(async () => {
-      await this.ensureLoaded();
+      await this.ensureWritable();
       const before = cloneScopes(this.scopes);
-      let changed = false;
       for (const scopeId of scopes) {
-        const state = this.scopes.get(scopeId);
-        if (!state) continue;
-        this.scopes.set(scopeId, { generation: state.generation + 1, retired: false, mappings: [] });
-        changed = true;
+        const state = this.scopes.get(scopeId) ?? emptyScope();
+        this.scopes.set(scopeId, {
+          generation: state.generation + 1,
+          retired: false,
+          mappings: [],
+          sourceEpochs: {},
+        });
       }
-      if (!changed) return;
       try {
         await this.persist();
       } catch (error) {
@@ -203,7 +244,7 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
     rows: HistoryMapping[],
     local: LocalEvidence,
   ): Promise<{ imported: number; omitted: string[] }> {
-    await this.ensureLoaded();
+    await this.ensureWritable();
     const omitted: string[] = [];
     let imported = 0;
     const generation = this.generation(scopeId);
@@ -216,7 +257,12 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
         omitted.push(`history:${row.externalId}:local hash does not match`);
         continue;
       }
-      const accepted = await this.commit({ ...row, scopeId, generation });
+      const accepted = await this.commit({
+        ...cloneMapping(row),
+        scopeId,
+        generation,
+        sourceEpoch: this.sourceEpoch(scopeId, row.sourceId),
+      });
       if (!accepted.accepted) {
         omitted.push(`history:${row.externalId}:${accepted.reason}`);
         continue;
@@ -227,7 +273,7 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
   }
 
   snapshot(scopeId: string): HistoryMapping[] {
-    return [...(this.scopes.get(scopeId)?.mappings ?? [])];
+    return (this.scopes.get(scopeId)?.mappings ?? []).map(cloneMapping);
   }
 
   private scope(scopeId: string): ScopeState {
@@ -236,25 +282,26 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
     return current;
   }
 
-  private async ensureLoaded(): Promise<void> {
+  private async ensureWritable(): Promise<void> {
+    if (this.broken) throw new Error("history mapping store is damaged");
     if (!this.loaded) await this.load();
+    if (this.broken) throw new Error("history mapping store is damaged");
   }
 
   private restore(scopes: Map<string, ScopeState>): void {
-    this.scopes.clear();
-    for (const [scopeId, state] of scopes) this.scopes.set(scopeId, state);
+    this.scopes = scopes;
     this.rebuildMemory();
   }
 
   private rebuildMemory(): void {
     for (const state of this.scopes.values()) {
-      for (const mapping of state.mappings) super.put(mapping);
+      for (const mapping of state.mappings) super.put(cloneMapping(mapping));
     }
   }
 
   private async persist(): Promise<void> {
     const scopes: Record<string, ScopeState> = {};
-    for (const [scopeId, state] of this.scopes) scopes[scopeId] = state;
+    for (const [scopeId, state] of this.scopes) scopes[scopeId] = cloneScope(state);
     await writeAtomic(mappingPath(this.dataDir), {
       format: HISTORY_MAPPING_FORMAT,
       scopes,

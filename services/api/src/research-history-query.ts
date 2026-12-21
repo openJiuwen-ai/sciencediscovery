@@ -83,6 +83,7 @@ export type HistoryMapping = {
   versionId: string;
   locator?: string;
   sourceId: string;
+  sourceEpoch?: number;
   caseId: string;
   evidenceVersionId: string;
   sha256: string;
