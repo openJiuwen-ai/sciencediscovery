@@ -14,31 +14,31 @@ Complete the [quick start](../getting-started/quick-start.md), start the service
 
 ### Model
 
-In **System settings → Model registry**, add an available model with its provider's Base URL, model ID, and API key, then select it for your Project or Session. Enter credentials only in settings, not in task messages. Historical examples used DeepSeek Flash. Other tool-capable models may have different costs, runtimes, and results.
+In **Settings → Models**, add an available model with its provider's Base URL, model ID, and API key, then select it for your Project or Session. Enter credentials only in settings, not in task messages. Historical examples used DeepSeek Flash. Other tool-capable models may have different costs, runtimes, and results.
 
-![Model registry](../../images/model.png)
+![Models](../../images/model-en.png)
 
 ### Connectors and retrieval
 
-Configure and check literature connectors in **System settings → Connectors**, then confirm that the current Session can use them. PubMed can provide relevant biological research; bioRxiv can supplement it with preprints. Web search and accessible journal pages can broaden ecological coverage. Available sources depend on your installation and configuration; the task is not restricted to two databases.
+Configure and check literature sources in the left-rail **MCP** page, then confirm that the current Session can use them. PubMed can provide relevant biological research; bioRxiv can supplement it with preprints. Web search and accessible journal pages can broaden ecological coverage. Available sources depend on your installation and configuration; the task is not restricted to two databases.
 
 Check Session overrides: an explicitly empty connector list disables inherited connectors. Search snippets are not full papers. If a source is unavailable, the Agent should try available alternatives and disclose coverage gaps; “not retrieved” does not mean “no research exists.” See [Configure custom MCP servers](../advanced-setup/configure-custom-mcp.md).
 
-![Connector settings](../../images/connector.png)
+![MCP page](../../images/connector-en.png)
 
 ### Skills
 
-Inspect installed skills in **System settings → Skills**. `literature-searcher` retrieves, deduplicates, and organizes sources; it does not coordinate the whole investigation or write the final report. The default Project / Session `all` mode makes installed skills available. If using a `selected` allowlist, include the skills you need.
+Inspect installed skills in **Skills** in the left rail. `literature-searcher` retrieves, deduplicates, and organizes sources; it does not coordinate the whole investigation or write the final report. The default Project / Session `all` mode makes installed skills available. If using a `selected` allowlist, include the skills you need.
 
 Availability does not prove that a skill was loaded. You can request suitable skills, but check execution records to confirm actual use. Start with existing skills; consider importing or creating one when you need to reuse your own retrieval workflow.
 
-![Skill settings](../../images/skill.png)
+![Skills](../../images/skill-en.png)
 
 ### Specialists and scientific memory
 
-**System settings → Specialists** packages instructions, models, skills, and connectors into reusable experts. Defaults are sufficient for a first attempt. If selecting an existing literature specialist, check whether it restricts tools needed by this task.
+**Specialists** in the left rail packages instructions, models, skills, and connectors into reusable experts. Defaults are sufficient for a first attempt. If selecting an existing literature specialist, check whether it restricts tools needed by this task.
 
-Scientific memory is optional and can remain off to simplify setup. When enabling it in **System settings → Memory**, the default local-file backend needs no additional service; configure Neo4j only if choosing that backend. Memory helps inspect recorded relationships. It does not guarantee complete evidence for every conclusion or replace source checking. See [ScienceMemory setup](../advanced-setup/science-memory-setup.md).
+Scientific memory is optional and can remain off to simplify setup. When enabling it in **Settings → Scientific memory**, the default local-file backend needs no additional service; configure Neo4j only if choosing that backend. Memory helps inspect recorded relationships. It does not guarantee complete evidence for every conclusion or replace source checking. See [ScienceMemory setup](../advanced-setup/science-memory-setup.md).
 
 ### Execution environment and time
 

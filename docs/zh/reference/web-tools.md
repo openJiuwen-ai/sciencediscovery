@@ -43,7 +43,7 @@ Keenable 用自己的 JSON 索引返回结果，不需要 key，只在请求头�
 
 ## Provider 与配置
 
-在 **System configuration → Web providers** 设置：
+在 **设置 → 联网搜索** 设置：
 
 - 付费搜索 Provider：Tavily、Exa、Brave Search API、DeepSeek，各有开关，key 在下方输入；
 - 免费搜索引擎：Keenable、DuckDuckGo、Bing、Brave（免费），只有开关，不需要 key；
@@ -86,7 +86,7 @@ custom/direct 模式也不再需要隔离进程，代理作用域天然限制在
 
 - `web_search` 请求 `connector:web:search` 权限；
 - `web_fetch` 按目标 hostname 请求 `host` 权限；
-- always-allow 模式沿用主 Agent 与子 Agent 共享的
+- **完全访问** 模式沿用主 Agent 与子 Agent 共享的
   `PermissionAuthorization`，不会弹卡；
 - fetch 仅接受无内嵌凭证的公开 http(s) URL，并在 Node 解析 DNS 后
   拒绝环回、私网、链路本地、保留和组播地址（公网域名解析到私网同样拒绝）；
@@ -110,7 +110,7 @@ Node 原生 Agent Loop 会在远程工具结果进入历史和 UI 之前净化�
 
 ## 两种后端接入 DeepSeek
 
-在**系统设置 → Web 服务商**保存 **DeepSeek API key**，打开**启用 DeepSeek 搜索与抓取**（默认关闭）。付费搜索列表勾选 DeepSeek 后可用 Search；抓取服务商显式选择 **DeepSeek** 后可用 Fetch。只保存密钥不会启用请求。总开关关闭或删除密钥后，两种后端都不会发出 DeepSeek 请求；抓取没有选择 DeepSeek 时不会调用它。
+在**设置 → 联网搜索**保存 **DeepSeek API key**，打开**启用 DeepSeek 搜索与抓取**（默认关闭）。付费搜索列表勾选 DeepSeek 后可用 Search；抓取服务商显式选择 **DeepSeek** 后可用 Fetch。只保存密钥不会启用请求。总开关关闭或删除密钥后，两种后端都不会发出 DeepSeek 请求；抓取没有选择 DeepSeek 时不会调用它。
 
 可以通过 `PUT /api/web/settings` 发送以下局部更新，携带实例正常使用的鉴权 header。请仅在本机替换占位符，不要将真实密钥提交到仓库：
 

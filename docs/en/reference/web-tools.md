@@ -29,7 +29,7 @@ If no engine is available at all — no paid key and every free engine off — t
 
 ## Providers and configuration
 
-**System configuration → Web providers** offers:
+**Settings → Web search** offers:
 
 - Paid search providers: Tavily, Exa, Brave Search API, DeepSeek — each with a switch, and a key entered below.
 - Free search engines: Keenable, DuckDuckGo, Bing, Brave (free) — switches only, no key.
@@ -56,7 +56,7 @@ Installs configured before aggregation stored one `searchProvider` (plus `ddgsBa
 
 - `web_search` requests `connector:web:search` permission.
 - `web_fetch` requests `host` permission for the target hostname.
-- Always-allow uses shared main/subagent `PermissionAuthorization` without a card.
+- **Full access** uses shared main/subagent `PermissionAuthorization` without a card.
 - Fetch accepts only public HTTP(S) URLs without embedded credentials; after DNS resolution Node rejects loopback, private, link-local, reserved, and multicast addresses — including a public hostname that resolves into private space.
 - Raw provider results are stored in CAS; results include invocation ID and CAS hash.
 - Search snippets are not full pages, and ordinary web content does not automatically become scientific Evidence.
@@ -72,7 +72,7 @@ The first version does not support JavaScript browser rendering, authenticated p
 
 ## DeepSeek on both backends
 
-In **System configuration → Web providers**, save a **DeepSeek API key** and switch on **Enable DeepSeek Search and Fetch** (off by default). Include DeepSeek in the paid search selection to use Search, and select **DeepSeek** as the Fetch provider to retrieve Markdown. Saving a key alone never enables DeepSeek. The master switch controls both uses; removing the key or switching it off prevents all DeepSeek requests. A different Fetch selection never sends DeepSeek Fetch requests.
+In **Settings → Web search**, save a **DeepSeek API key** and switch on **Enable DeepSeek search and fetching** (off by default). Include DeepSeek in the paid search selection to use Search, and select **DeepSeek** as the Fetch provider to retrieve Markdown. Saving a key alone never enables DeepSeek. The master switch controls both uses; removing the key or switching it off prevents all DeepSeek requests. A different Fetch selection never sends DeepSeek Fetch requests.
 
 For example, send this partial update to `PUT /api/web/settings` with your instance's normal authorization header. Replace the placeholder locally; do not put a real key in source control:
 

@@ -38,23 +38,21 @@ hotspot 必须能在目标抗原 PDB 中找到对应的 CA 原子。不要只写
 
 本教程以通过 SSH 连接另一台 Ascend Linux 机器为例。按下面的步骤添加远程 Runner：
 
-1. 打开 **系统设置 → Runner**，点击 **添加 Runner**。
-2. 选择 **添加 SSH 机器**。填写 SSH 别名或 IP/主机名、端口、用户名，以及密码或私钥；也可以从本机
+1. 打开 **设置 → 运行环境**，在 **执行机器** 中点击 **新增远端 Runner**。
+2. 接入方式选择 **SSH**。填写便于 Agent 识别的 SSH 别名或 IP/主机名（例如“Ascend 910B3 抗体设计”）、端口、登录用户，以及登录密码或私钥；也可以从本机
    `ssh_config` 导入已有的 Host 条目。
-3. 填写便于 Agent 识别的 Runner 名称和描述，例如“Ascend 910B3 抗体设计”。
-4. 点击 **探测并添加**。第一次连接如果提示“未知主机密钥”，先向机器管理员核对指纹，再点击
+3. 点击 **登记并测试**。第一次连接如果提示“未知主机密钥”，先向机器管理员核对指纹，再点击
    **信任并继续**。
-5. 在 Runner 卡片中点击 **连接 Runner**，等待状态变为**已连接**。如果远端还没有 Runner，
+4. 在 Runner 卡片中点击 **连接**，等待状态变为**就绪**。如果远端还没有 Runner，
    ScienceDiscovery 会自动部署与当前版本匹配的单文件 SEA Runner，远端不需要预装 Node.js；Runner 流量
    始终走 SSH 隧道。
 
-![在系统设置中添加 SSH Runner](../../images/antibody-design/runner-add.png)
+![在运行环境中添加 SSH Runner](../../images/antibody-design/runner-add.png)
 
-*添加 Runner 的实机界面。凭据只在设置页填写，不要把密码或私钥写进任务提示词。*
+*添加 Runner 的实机界面。凭据只在运行环境页填写，不要把密码或私钥写进任务提示词。*
 
 远端机器仍需具备 Linux、可用的 Bubblewrap 沙箱，以及能访问 NPU 的 Ascend 驱动/CANN 运行时。这些属于
-机器级依赖，不会由 Skill 安装。连接失败时打开**连接过程**查看具体步骤；连接成功后可点击**检查连接**和
-**刷新资源**确认 Runner 版本、磁盘、CPU、内存和 NPU 清单均已返回。
+机器级依赖，不会由 Skill 安装。连接失败时可查看 **连接过程** 了解具体步骤；连接成功后可在 **连接与资源** 中确认 Runner 版本、磁盘、CPU、内存和 NPU 清单均已返回。
 
 ### 3.1 为远程 Runner 选择 NPU
 
@@ -72,7 +70,7 @@ Skill 使用的是从 0 开始的沙箱逻辑编号。让 Agent 沿用系统选�
 
 ### 3.2 允许当前 Session 使用 Runner
 
-系统设置中的机器目录只说明“这台 Runner 存在”。回到第 1 步创建的 Session，在 Session 行末打开
+**设置 → 运行环境** 中的机器目录只说明“这台 Runner 存在”。回到第 1 步创建的 Session，在 Session 行末打开
 **更多操作 → 设置**，找到 **Runners** 区域，在 **Allowed Runners** 中选择**覆盖**并勾选这台 Runner。
 也可以先在 Project 设置的 **Runner** 区域把它设为新 Session 的默认 Runner。保存后，后续所有准备、校验、
 运行和文件传输都应保持使用同一个 Runner ID。
@@ -84,16 +82,16 @@ Skill 使用的是从 0 开始的沙箱逻辑编号。让 Agent 沿用系统选�
 ## 4. 允许首次资源准备所需的网络
 
 第一次运行会在当前 Session 的 Runner Workspace 中准备固定版本的模型代码和权重。将沙箱网络模式设为
-**域名白名单**。具体位置是 **系统设置 → 沙箱网络**；在 **允许的域名** 输入框中每行填写一个域名：
+**域名白名单**。具体位置是 **设置 → 沙箱网络**；在 **允许的域名** 输入框中每行填写一个域名：
 
 - `gitcode.com`
 - `gitee.com`
 - `tools.mindspore.cn`
 - `af3-dev.tos-cn-beijing.volces.com`
 
-![在系统设置中配置沙箱网络域名白名单](../../images/antibody-design/sandbox-network.jpg)
+![在设置中配置沙箱网络域名白名单](../../images/antibody-design/sandbox-network.jpg)
 
-*Sandbox network 页面中的 Domains 输入框就是白名单入口；确认模式为 Domain allowlist 后保存。*
+*在 **设置 → 沙箱网络** 的 **允许的域名** 输入框中每行填写一个域名；确认模式为 **域名白名单** 后保存。*
 
 最后一个域名用于 Protenix 的 CCD 缓存。不要为了省事改成开放网络。准备过程会校验固定源码版本、文件大小
 和 SHA-256，并通过临时 `.part` 文件完成原子下载；同一 Session 内后续运行会复用已经验证的资源。
@@ -135,10 +133,9 @@ Agent 应先报告目标 PDB 中可用的链和 hotspot 校验结果。确认三
 只需在出现权限卡时批准科学环境变更。后续准备、校验和正式运行会一直使用同一个环境 ID，并记录实际
 environment revision 供结果追溯。
 
-![Skill 创建的托管 Python 环境](../../images/antibody-design/managed-environment.png)
+![运行环境中的科学环境页面](../../images/antibody-design/managed-environment.png)
 
-*实际运行中由 Agent 创建的托管环境卡片会显示环境名称、revision、任务 ID 和已安装依赖。这里用于核对，
-不是要求用户提前手工配置。*
+*在 **设置 → 运行环境 → 内置 Runner** 下可以查看科学环境。实际运行中由 Agent 创建的托管环境卡片会显示环境名称、revision、任务 ID 和已安装依赖；这里用于核对，不是要求用户提前手工配置。*
 
 如果环境准备失败，再根据 Agent 返回的错误检查 Runner 是否启用了托管科学环境、软件源是否可达，或是否
 需要管理员提供离线包缓存。不要在 `run_shell` 中手工 `pip install` 或激活宿主机虚拟环境。
@@ -209,10 +206,9 @@ antibody_pipeline/runs/<run_name>/
 在右侧**产物**中打开 `04_protenix_output` 下的 `.cif` 文件，进入**预览**后点击 **Open the interactive
 Mol* viewer**，就能直接在 ScienceDiscovery 中旋转、缩放并按链查看 Protenix 预测结构。
 
-![在 ScienceDiscovery 中查看 Protenix 预测结构](../../images/antibody-design/protenix-structure.png)
+![在内置 3D 产物预览中查看结构（图示为 1ATP 示例）](../../images/antibody-design/protenix-structure.png)
 
-*完整参数实机运行生成的 Protenix CIF 已在 ScienceDiscovery 内置 Mol* 查看器中打开；图中以不同颜色显示
-复合物中的链，可以继续选择残基、切换表示方式或测量结构。*
+*升级后的内置 3D 预览界面（图示为 1ATP 示例结构）；Protenix 结果可按同样方式打开，并以不同颜色显示各条链，可继续选择残基、切换表示方式或测量结构。*
 
 打开 `protenix_screening_summary.csv` 可以按候选逐行比较筛选状态、ipTM、pTM 和 hotspot contact，再打开
 对应的 `.cif` 查看结构。多个候选可以同时出现 PASS 和 FAIL；单个候选没有通过阈值，不代表整条流水线失败。
@@ -225,7 +221,7 @@ Mol* viewer**，就能直接在 ScienceDiscovery 中旋转、缩放并按链查�
 - **下载失败**：检查四个域名是否都在沙箱白名单中，并查看原 Execution 日志；不要换非官方镜像。
 - **没有可用环境**：确认 Runner 的托管科学环境已开启并批准环境变更；Skill 会在同一 Runner 上创建或更新
   环境，再按完整 `requirements.txt` 复检。
-- **NPU 不可用**：回到系统设置确认卡已被 Runner 探测为 sandbox-usable，并已在 Runner 卡片中保存勾选。
+- **NPU 不可用**：回到 **设置 → 运行环境** 确认卡已被 Runner 探测为 sandbox-usable，并已在 Runner 卡片中保存勾选。
 - **hotspot 校验失败**：使用错误信息列出的可用链与 CA 残基修正编号，不要让 Agent 自动猜测。
 - **筛选结果为 FAIL**：只要五个阶段和两份报告完整，这通常是候选未过科学阈值，不是系统故障。
 

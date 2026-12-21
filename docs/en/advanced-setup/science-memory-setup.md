@@ -4,7 +4,7 @@ ScienceMemory is an optional ScienceDiscovery feature that stores a session's re
 
 ## Single-file releases
 
-Run `ScienceDiscovery serve` as usual. Memory data is stored in `<data-dir>/memory-graph/`, outside the extracted payload, and survives application upgrades. No host Python or Neo4j installation is required for this sidecar. Existing installations that disabled memory in System Settings must enable it there; saved settings are not overwritten.
+Run `ScienceDiscovery serve` as usual. Memory data is stored in `<data-dir>/memory-graph/`, outside the extracted payload, and survives application upgrades. No host Python or Neo4j installation is required for this sidecar. Existing installations that disabled memory in **Settings → Scientific memory** must enable it again there; saved settings are not overwritten.
 
 - Set `SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE=0` to skip the sidecar.
 - Use `SCIENCE_AGENT_MEMORY_GRAPH_PORT` (default `17674`) for parallel instances and `SCIENCE_AGENT_MEMORY_GRAPH_DATA_DIR` to reuse an existing graph directory. No graph data is moved automatically.
@@ -12,11 +12,11 @@ Run `ScienceDiscovery serve` as usual. Memory data is stored in `<data-dir>/memo
 - To connect an independently managed service, set `SCIENCE_AGENT_MEMORY_GRAPH_URL` and the matching `SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN`. The launcher will not start or stop that external service.
 - After a sidecar failure, correct the cause and restart. Older payload overrides without the service retain the unavailable default unless an external URL is configured.
 
-> This guide covers the built-in local store, how to install Neo4j and configure it in system settings, and how to use ScienceMemory in the frontend. For the feature's architecture, node/edge types, and API, see [ScienceMemory](../developer-docs/science-memory.md); for environment variables and ports, see the [configuration reference](../reference/configuration.md).
+> This guide covers the built-in local store, how to install Neo4j and configure it in Settings, and how to use ScienceMemory in the frontend. For the feature's architecture, node/edge types, and API, see [ScienceMemory](../developer-docs/science-memory.md); for environment variables and ports, see the [configuration reference](../reference/configuration.md).
 
 ## 0. Zero setup: the local file store
 
-ScienceMemory needs no external service. By default (System configuration → Memory → Storage backend = Local files) the graph is kept by the memory-graph sidecar itself and persisted as plain text under:
+ScienceMemory needs no external service. By default (local file storage) the graph is kept by the memory-graph sidecar itself and persisted as plain text under:
 
 - `<data-dir>/memory-graph/` when the stack is started by `scripts/start-stack.mjs` (the desktop host process) or by the single-file launcher (`ScienceDiscovery serve`), where `<data-dir>` is `SCIENCE_DISCOVERY_DATA_DIR` (by default `.sciencediscovery-data/`; the former `SCIENCE_AGENT_DATA_DIR` is still read as a logged compatibility fallback);
 - `~/.science-agent/memory-graph/` when the sidecar runs under `scripts/start-stack.sh` (the source and Docker entry point) or is launched directly — that is the service's own default.
@@ -63,7 +63,7 @@ docker run -d --name neo4j \
   neo4j:5
 ```
 
-- `-e NEO4J_AUTH=neo4j/yourpassword` sets the initial username (fixed `neo4j`) and password on first start. Replace "yourpassword" with your own strong password; you will enter it in ScienceDiscovery's system settings next.
+- `-e NEO4J_AUTH=neo4j/yourpassword` sets the initial username (fixed `neo4j`) and password on first start. Replace "yourpassword" with your own strong password; you will enter it in ScienceDiscovery's **Settings → Scientific memory** next.
 - `-p 7474:7474` exposes the HTTP port ScienceMemory connects to.
 - `-v neo4j-data:/data` persists graph data in a Docker named volume, so deleting the container keeps the data.
 
@@ -105,19 +105,19 @@ Regardless of install method, confirm both:
 
 Neo4j does not need to start in lockstep with ScienceDiscovery, but it must be online whenever ScienceMemory writes or reads the graph. If Neo4j is temporarily unreachable, ScienceMemory degrades silently: no errors, no blocked conversation.
 
-## 2. Configure ScienceMemory in system settings
+## 2. Configure ScienceMemory in Settings
 
-Once Neo4j is running (and Storage backend is set to Neo4j server), all configuration happens in System configuration → Memory, with no `.env` edit and no stack restart.
+Once Neo4j is running (and Storage backend is set to Neo4j server), all configuration happens in **Settings → Scientific memory**, with no `.env` edit and no stack restart.
 
 ### 2.1 Open settings
 
 1. Open the ScienceDiscovery Desktop client (default <http://127.0.0.1:4310>) and sign in.
-2. Click the System configuration button at the bottom of the left sidebar to open the settings dialog.
-3. Select Memory in the left-hand group list.
+2. Click **Settings** at the bottom of the left rail to open the settings panel.
+3. Select **Scientific memory** in the left-hand group list.
 
 ### 2.2 Fill in the fields
 
-The Memory section has:
+The Scientific memory section has:
 
 | Field | What to enter | Default placeholder |
 |---|---|---|

@@ -16,7 +16,7 @@ Before launch, probes check whether evaluation distinguishes working and broken 
 
 PUCT organizes candidates as a tree, distributing attempts between promising branches and other directions. OpenEvolve maintains populations and an archive of different candidates, supporting exploration across multiple approaches. Both share evaluation and delivery mechanisms.
 
-![Choose a search engine](../../images/evolve/choose-algorithm-en.png)
+![Choose a search algorithm](../../images/evolve/choose-algorithm-en.png)
 
 The run panel shows candidates, scores, and their relationships. Failed candidates also convey information: a proposed change did not survive evaluation. Search does not guarantee improvement on every run; keeping the seed can be a reasonable result.
 
