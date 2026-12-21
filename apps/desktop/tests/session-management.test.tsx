@@ -17,9 +17,15 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { ApiClient } from "../src/api/client.js";
 import type { Project, Session } from "../src/api/types.js";
+import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { TEXT } from "../src/text.js";
-import { ArchivedSessionList, projectLabel } from "../src/views/settings/system/Sessions.js";
+import { ListSelect } from "../src/views/settings/ListSelect.js";
+import { ArchivedSessionList, projectLabel, SessionManagementSettings } from "../src/views/settings/system/Sessions.js";
+import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+
+Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
 const t = TEXT.sessionManagement;
 
@@ -81,6 +87,80 @@ test("the delete action is the only one drawn as destructive", () => {
   // not in painted text (review F1).
   assert.match(markup, new RegExp(`<button[^>]*aria-label="${t.remove}"[^>]*>`), "the control is named");
   assert.ok(!markup.includes(`>${t.remove}<`), "the control paints no text");
+});
+
+async function flush(): Promise<void> {
+  for (let tick = 0; tick < 8; tick += 1) await Promise.resolve();
+}
+
+test("the session-management toolbar filters by project through the app's ListSelect", async () => {
+  const projects = [project("p1", "催化剂"), project("p2", "电池")];
+  const inbox = project("inbox", "Recent sessions");
+  const archived: Record<string, Session[]> = {
+    p1: [session("s1", "铁基催化剂筛选", { projectId: "p1" })],
+    p2: [session("s2", "固态电池", { projectId: "p2" })],
+    inbox: [session("s3", "收件箱会话", { projectId: "inbox" })],
+  };
+  const paths: string[] = [];
+  const client = {
+    request: async (path: string) => {
+      paths.push(path);
+      const match = /\/api\/projects\/([^/]+)\/sessions\?state=archived$/u.exec(path);
+      assert.ok(match, `Unexpected request: ${path}`);
+      return archived[decodeURIComponent(match[1]!)] ?? [];
+    },
+  } as unknown as ApiClient;
+  const actions = {} as WorkspaceActions;
+  let view!: ReactTestRenderer;
+  await act(async () => {
+    view = create(
+      <SessionManagementSettings actions={actions} client={client} inbox={inbox} onClose={() => {}} projects={projects} />,
+    );
+  });
+  await act(async () => { await flush(); });
+  try {
+    const selects = view.root.findAllByType(ListSelect);
+    assert.equal(selects.length, 1);
+    assert.equal(view.root.findAllByType("select").length, 0, "a native select is still drawn");
+    assert.equal(selects[0]!.props.caption, false, "the toolbar has no second caption");
+    assert.equal(selects[0]!.props.label, t.allProjects);
+    assert.deepEqual(selects[0]!.props.choices, [
+      { label: t.allProjects, value: "all" },
+      { label: "催化剂", value: "p1" },
+      { label: "电池", value: "p2" },
+      { label: TEXT.sidebar.recent, value: "inbox" },
+    ]);
+    const trigger = view.root.findAllByType("button").find(node => node.props["aria-label"] === t.allProjects);
+    assert.ok(trigger, "the trigger carries the project filter's accessible name");
+    assert.equal(trigger.props["aria-haspopup"], "listbox");
+    const markup = () => JSON.stringify(view.toJSON());
+    assert.match(markup(), /铁基催化剂筛选/);
+    assert.match(markup(), /固态电池/);
+    assert.match(markup(), /收件箱会话/);
+
+    await act(async () => {
+      view.root.findAllByType(ListSelect)[0]!.props.onChange("p2");
+      await flush();
+    });
+    assert.match(markup(), /固态电池/);
+    assert.doesNotMatch(markup(), /铁基催化剂筛选/);
+    assert.ok(paths.some(path => path.includes("/api/projects/p2/sessions?state=archived")),
+      "the chosen Project is read on its own");
+
+    const search = view.root.findAllByType("input").find(node => node.props["aria-label"] === t.searchPlaceholder);
+    assert.ok(search);
+    await act(async () => search.props.onChange({ target: { value: "铁基" } }));
+    assert.match(markup(), new RegExp(t.noMatch));
+
+    await act(async () => {
+      view.root.findAllByType(ListSelect)[0]!.props.onChange("all");
+      await flush();
+    });
+    assert.match(markup(), /铁基催化剂筛选/);
+    assert.doesNotMatch(markup(), /固态电池/);
+  } finally {
+    await act(async () => view.unmount());
+  }
 });
 
 test("the directory offers 会话管理 as a page of its own", () => {

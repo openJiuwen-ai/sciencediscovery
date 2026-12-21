@@ -21,6 +21,7 @@ import React from "react";
 
 import type { ExportHistoryRow } from "../src/app/export-bridge.js";
 import { TEXT } from "../src/text.js";
+import { ListSelect } from "../src/views/settings/ListSelect.js";
 import { ExportHistorySettings } from "../src/views/settings/system/ExportHistory.js";
 
 import { act, create } from "./support/dom-renderer.js";
@@ -89,6 +90,45 @@ test("the settings pane lists the shell's history and says so when a filter matc
     const filtered = mounted.texts();
     assert.match(filtered, new RegExp(TEXT.exportHistory.noMatch));
     assert.doesNotMatch(filtered, new RegExp(TEXT.exportHistory.unavailable));
+  } finally {
+    mounted.restore();
+  }
+});
+
+test("the project filter uses the app's ListSelect and intersects with search", async () => {
+  const bridge = {
+    list: async () => rows,
+    reveal: async () => ({ missing: false, ok: true }),
+    forget: async () => ({ ok: true }),
+  };
+  const mounted = await mount(bridge);
+  try {
+    const select = mounted.renderer.root.findAllByType(ListSelect)[0];
+    assert.ok(select, "the project filter is not a ListSelect");
+    assert.equal(mounted.renderer.root.findAllByType("select").length, 0, "a native select is still drawn");
+    assert.equal(select.props.caption, false, "the toolbar has no second caption");
+    assert.equal(select.props.label, TEXT.exportHistory.allProjects);
+    assert.deepEqual(select.props.choices, [
+      { label: TEXT.exportHistory.allProjects, value: "all" },
+      { label: "项目一", value: "project-1" },
+      { label: "项目二", value: "project-2" },
+    ]);
+    const trigger = mounted.renderer.root.findAllByType("button")
+      .find(node => node.props["aria-label"] === TEXT.exportHistory.allProjects);
+    assert.ok(trigger, "the trigger carries the project filter's accessible name");
+    assert.equal(trigger.props["aria-haspopup"], "listbox");
+
+    await act(async () => select.props.onChange("project-2"));
+    assert.match(mounted.texts(), /量子点\.sdresearch/);
+    assert.doesNotMatch(mounted.texts(), /晶体结构分析\.sdresearch/);
+
+    const search = mounted.renderer.root.findAllByType("input")[0]!;
+    await act(async () => search.props.onChange({ target: { value: "晶体" } }));
+    assert.match(mounted.texts(), new RegExp(TEXT.exportHistory.noMatch));
+
+    await act(async () => mounted.renderer.root.findAllByType(ListSelect)[0]!.props.onChange("all"));
+    assert.match(mounted.texts(), /晶体结构分析\.sdresearch/);
+    assert.doesNotMatch(mounted.texts(), /量子点\.sdresearch/);
   } finally {
     mounted.restore();
   }

@@ -75,8 +75,8 @@ async function mount(element: React.ReactElement): Promise<ReactTestRenderer> {
 async function close(view: ReactTestRenderer) { await act(async () => view.unmount()); }
 /** The visible option texts of one select, in rendered order.
  *
- *  The settings pages draw two different controls: the proxy page uses the
- *  app's ListSelect (options are props), the environment page still uses the
+ *  The settings pages draw two different controls: most use the app's
+ *  ListSelect (options are props), while a few legacy call sites still use the
  *  shared native <select> (options are <option> children). A helper that reads
  *  only one of them silently returns undefined for the other's cases. */
 function optionLabels(view: ReactTestRenderer, label: string): string[] | undefined {
@@ -1093,15 +1093,62 @@ test("package source selections save quietly, reject unsupported presets and rep
   const view = await mount(<EnvironmentSources client={client} />);
   try {
     const text = TEXT.settings.system.migrated.environments;
-    const conda = view.root.findByProps({ "aria-label": text.conda });
-    assert.equal(conda.findAllByType("option").some(node => node.props.value === "huawei"), false);
-    await act(async () => { handler(view.root.findByProps({ "aria-label": text.pip }), "onChange", { target: { value: "huawei" } }); });
+    const select = (label: string) => {
+      const node = view.root.findAllByType(ListSelect).find(item => item.props.label === label);
+      assert.ok(node, `Missing ListSelect: ${label}`);
+      return node;
+    };
+    const conda = select(text.conda);
+    const pip = select(text.pip);
+    assert.equal(view.root.findAllByType("select").length, 0, "package sources still draw a native select");
+    assert.equal(conda.props.caption, false, "the row title is the only caption");
+    assert.equal(pip.props.caption, false);
+    assert.equal(conda.props.choices.some((choice: { value: string }) => choice.value === "huawei"), false,
+      "Conda has no Huawei Cloud preset");
+    const trigger = view.root.findAllByType("button").filter(node => node.props["aria-label"] === text.conda);
+    assert.equal(trigger.length, 1, "the ListSelect trigger carries the accessible name");
+    assert.equal(trigger[0]!.props["aria-haspopup"], "listbox");
+    await act(async () => { handler(pip, "onChange", "huawei"); });
     assert.equal(view.root.findAllByType("button").some(node => node.children.includes(TEXT.settings.system.migrated.common.save)), false);
     assert.deepEqual(writes(client), [{ path: "/api/environment-source-settings", method: "PUT", body: { pipSource: "huawei" } }]);
     assert.ok(!markup(view).includes(TEXT.settings.system.migrated.common.saved));
     refuseWrite = true;
-    await act(async () => { handler(view.root.findByProps({ "aria-label": text.conda }), "onChange", { target: { value: "ustc" } }); });
+    await act(async () => { handler(select(text.conda), "onChange", "ustc"); });
     assert.match(markup(view), /package source write refused/);
+  } finally { await close(view); }
+});
+
+test("package source ListSelect controls disable while a save is in flight", async () => {
+  let release!: () => void;
+  let settings = { condaSource: "upstream", pipSource: "upstream" };
+  const client = new Client(async call => {
+    if (call.method === "PUT") {
+      await new Promise<void>(resolve => { release = resolve; });
+      settings = { ...settings, ...call.body as Record<string, string> };
+      return settings;
+    }
+    return settings;
+  });
+  const view = await mount(<EnvironmentSources client={client} />);
+  try {
+    const text = TEXT.settings.system.migrated.environments;
+    const trigger = (label: string) => {
+      const node = view.root.findAllByType("button").find(item => item.props["aria-label"] === label);
+      assert.ok(node, `Missing ListSelect trigger: ${label}`);
+      return node;
+    };
+    const pip = view.root.findAllByType(ListSelect).find(node => node.props.label === text.pip);
+    assert.ok(pip);
+    await act(async () => { handler(pip, "onChange", "tsinghua"); });
+    assert.equal(trigger(text.conda).props.disabled, true);
+    assert.equal(trigger(text.pip).props.disabled, true);
+    await act(async () => {
+      release();
+      for (let tick = 0; tick < 8; tick += 1) await Promise.resolve();
+    });
+    assert.equal(trigger(text.conda).props.disabled, false);
+    assert.equal(trigger(text.pip).props.disabled, false);
+    assert.equal(trigger(text.pip).findAllByType("span")[0]!.children.join(""), text.sourceLabels.tsinghua);
   } finally { await close(view); }
 });
 
@@ -1478,7 +1525,7 @@ test("shared package sources remain available when the Runner catalog fails", as
   try {
     assert.match(markup(view), /Runner catalog unavailable/);
     assert.ok(markup(view).includes(TEXT.settings.system.migrated.environments.sources));
-    assert.equal(view.root.findByProps({ "aria-label": TEXT.settings.system.migrated.environments.pip }).props.value, "upstream");
+    assert.equal(view.root.findByProps({ "aria-label": TEXT.settings.system.migrated.environments.pip }).props["data-value"], "upstream");
   } finally { await close(view); }
 });
 

@@ -20,8 +20,18 @@
 
 import { readFile, rename } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { ElectronApplication, Page } from "@playwright/test";
+import type { ElectronApplication, Locator, Page } from "@playwright/test";
 import { test, expect } from "./native-fixture.js";
+
+/** The project filter draws the app's ListSelect: a button trigger plus a
+ *  portalled `listbox`. A native-only `selectOption` fails here, so open the
+ *  trigger and click the option by the project's own name (issue #2695). */
+async function chooseProject(page: Page, trigger: Locator, name: string): Promise<void> {
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("listbox").getByRole("option", { name, exact: true }).click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+}
 
 type Metadata = { recordId: string; projectId?: string; sessionId?: string; sessionTitle?: string };
 
@@ -72,14 +82,16 @@ test.describe("Desktop settings with real Electron export history", { tag: tags 
     await save(native.app, resolve(native.directory, "south-observations.sdresearch"), {
       recordId: "south", projectId: second.id, sessionId: second.firstSession.id, sessionTitle: "South session",
     });
-    const pane = await history(await english(native.app));
+    const page = await english(native.app);
+    const pane = await history(page);
     const rows = pane.locator(".export-history-name");
     await expect(rows).toHaveCount(2);
-    await pane.getByRole("combobox", { name: "All projects" }).selectOption(first.id);
+    const filter = pane.getByRole("button", { name: "All projects", exact: true });
+    await chooseProject(page, filter, first.name);
     await expect(rows).toHaveText(["north-observations.sdresearch"]);
     await pane.getByRole("searchbox").fill("south");
     await expect(pane.getByText("No saved package matches the current filter.")).toBeVisible();
-    await pane.getByRole("combobox", { name: "All projects" }).selectOption("all");
+    await chooseProject(page, filter, "All projects");
     await expect(rows).toHaveText(["south-observations.sdresearch"]);
   });
 

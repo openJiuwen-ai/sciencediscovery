@@ -16,6 +16,7 @@ import type { Project } from "../../../api/types.js";
 import { exportHistoryBridge, type ExportHistoryRow } from "../../../app/export-bridge.js";
 import { TEXT } from "../../../text.js";
 import { ExportHistoryList } from "../../ExportHistoryList.js";
+import { ListSelect } from "../ListSelect.js";
 import "../../../styles/export-history.css";
 
 export function ExportHistorySettings({ projects }: { projects: Project[] }) {
@@ -80,10 +81,11 @@ export function ExportHistorySettings({ projects }: { projects: Project[] }) {
       {/* The toolbar follows the session-management page: the scope control on the
           left, the search field on the right (#1024). */}
       <div className="export-history-filters">
-        <select aria-label={t.allProjects} onChange={(event) => setProject(event.target.value)} value={project}>
-          <option value="all">{t.allProjects}</option>
-          {projects.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-        </select>
+        <ListSelect caption={false} label={t.allProjects} value={project} onChange={setProject}
+          choices={[
+            { label: t.allProjects, value: "all" },
+            ...projects.map((entry) => ({ label: entry.name, value: entry.id })),
+          ]} />
         <input
           aria-label={t.searchPlaceholder}
           onChange={(event) => setQuery(event.target.value)}
