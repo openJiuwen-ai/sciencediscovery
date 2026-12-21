@@ -434,9 +434,10 @@ test('the guard header records the #2434 merge order and the unsigned-DMG residu
   assert.match(header, /unsigned/);
 });
 
-test('nightly keeps the cron fallback, dispatch and non-cancelling concurrency', () => {
-  assert.match(nightly, /- cron: "0 16 \* \* \*"/);
-  assert.match(nightly, /^on:\n  schedule:\n(?:.*\n)*?    - cron: "0 16 \* \* \*"\n  workflow_dispatch:/m);
+test('nightly is dispatch-only and keeps non-cancelling concurrency', () => {
+  assert.doesNotMatch(nightly, /- cron: "0 16 \* \* \*"/);
+  assert.doesNotMatch(nightly, /^  schedule:/m);
+  assert.match(nightly, /^on:\n  workflow_dispatch:/m);
   assert.match(nightly, /^permissions:\n  contents: read$/m);
   assert.match(nightly, /^concurrency:\n(?:  #.*\n)*  group: nightly-\$\{\{ github\.ref \}\}\n  cancel-in-progress: false$/m);
 });
