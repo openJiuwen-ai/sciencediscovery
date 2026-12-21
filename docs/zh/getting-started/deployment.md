@@ -11,7 +11,7 @@ Linux 使用预编译单文件发行包：下载后在终端执行一条命令�
 - Windows x64；
 - 安装目录约需 2.6 GB 空闲空间；
 - 数据目录建议预留 5 GB 以上（首次启动会在其中准备 Python 运行时）；
-- 至少一个模型服务商的 API Key。
+- 至少一个模型服务商的 API Key（也可以用华为账号登录，通过积分使用模型）。
 
 ### Linux
 
@@ -23,41 +23,46 @@ Linux 使用预编译单文件发行包：下载后在终端执行一条命令�
 
 ## Windows 首次启动设置
 
-第一次启动是一个三屏的初始化向导，只需要走一次。
+第一次启动会依次完成三步：选择工作区目录、准备运行环境、登录或配置模型。只需要走一次。
 
 ### 配置研究工作区
 
-产物、中间结果和运行环境都会写在这里。默认目录是 `C:\Users\<你的用户名>\AppData\Local\ScienceDiscovery`，
-下方会显示当前磁盘剩余空间，需要 ≥5 GB。确认 **目录可写** 后点击 **下一步**。
+首次启动会弹出「初始设置」窗口。产物、中间结果和运行环境都会写在这个目录下。
+默认目录是 `C:\Users\<你的用户名>\AppData\Local\ScienceDiscovery`，
+下方会显示 **目录可写** 和当前磁盘剩余空间（建议 ≥5 GB）。确认后点击 **下一步**。
 
 ![配置研究工作区](../../images/install/win-07-workspace.png)
 
 ### 等待准备工作环境
 
 首次启动要在数据目录中准备 Python 运行时和依赖，可能需要几分钟到十几分钟，取决于磁盘速度与杀毒软件。
-中途可以最小化窗口，首次准备过程不会中断。
+窗口会显示剩余时间；中途可以最小化窗口，准备过程不会中断。
 
 ![正在准备工作环境](../../images/install/win-08-preparing.png)
 
-### 选择模型提供方
+### 登录或配置模型
 
-在 **服务商类型** 中选择预置服务商（DeepSeek、Moonshot Kimi、智谱 GLM、Z.AI、MiniMax、阿里云百炼、OpenAI、
-Anthropic、Google Gemini、SiliconFlow、OpenRouter、Ollama 等）；如果要接自建或中转服务，选择
-**自定义（手填地址）**，再填写 **接口协议**、**基础 URL**、**API key** 和 **模型名称**。
-模型列表可以点 **刷新列表** 重新拉取。
+环境准备完成后进入账号登录页：
 
-填写完成后点击 **测试并继续**。
+- **使用华为账号登录**：登录后即可获得积分，并通过积分免费使用模型；
+- **暂不登录，配置自定义模型**：使用自己的模型服务商 API Key。
 
-![选择一个模型提供方](../../images/install/win-09-provider.png)
+![账号登录](../../images/install/win-09-login.png)
 
-![自定义服务商](../../images/install/win-10-provider-custom.png)
+选择 **暂不登录，配置自定义模型** 后进入 **自定义模型配置**：
 
-### 连接成功
+- 在 **服务商类型** 中选择预置服务商（DeepSeek、Moonshot Kimi、智谱 GLM、Z.AI、MiniMax、
+  Alibaba Cloud Model Studio、OpenAI、Anthropic、Google Gemini、SiliconFlow、OpenRouter、Ollama 等）；
+- 如果要接自建或中转服务，选择 **自定义（手填地址）**，再填写 **接口协议**、**基础URL**、**API key** 和 **模型名称**；
+- **刷新列表** 可以重新拉取模型列表，**测试时限（秒）** 控制连通性测试的等待时间。
 
-测试通过后窗口会显示 **连接成功** 和耗时，并注明该连接测试仅确认服务商可应答最小请求，不验证完整会话执行路径、
-思考或工具调用。点击 **开始使用** 进入主界面；如果失败，先核对 API Key、基础 URL 和模型名称，再点 **重新测试**。
+![自定义模型配置](../../images/install/win-10-model.png)
 
-![连接成功](../../images/install/win-11-connected.png)
+![服务商类型](../../images/install/win-10b-provider-list.png)
+
+![自定义服务商](../../images/install/win-11-provider-custom.png)
+
+填写完成后点击 **测试并继续**。测试通过后，点击 **保存并进入工作台**，保存配置并进入主界面。
 
 ![主界面](../../images/install/win-12-home.png)
 
@@ -154,7 +159,7 @@ ScienceDiscovery help                   显示全部命令和选项
 
 ### 模型连接测试失败
 
-按顺序检查：API Key 是否有效、**基础 URL** 是否包含 `/v1` 之类的正确路径、
+按顺序检查：API Key 是否有效、**基础URL** 是否包含 `/v1` 之类的正确路径、
 **模型名称** 是否与服务商提供的名称一致、这台机器能否访问该服务。需要代理时见[配置网络代理](../advanced-setup/configure-network-proxy.md)。
 
 ### 想更换工作区目录

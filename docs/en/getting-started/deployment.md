@@ -13,7 +13,7 @@ The screenshots below show the Windows installer and the first-launch wizard in 
 - Windows x64;
 - about 2.6 GB of free space for the installation;
 - 5 GB or more for the data directory, which prepares the Python runtime on first launch;
-- at least one model provider API key.
+- at least one model provider API key (you can also sign in with a Huawei account and use credits instead).
 
 ### Linux
 
@@ -25,13 +25,13 @@ The screenshots below show the Windows installer and the first-launch wizard in 
 
 ## First-launch setup on Windows
 
-The first launch runs a three-screen setup wizard. You only go through it once.
+The first launch walks through three steps: pick the workspace directory, prepare the runtime, then sign in or configure a model. You only go through it once.
 
 ### Choose the research workspace
 
-Artifacts, intermediate results and the runtime environment all live in this directory. The default is
-`C:\Users\<your user name>\AppData\Local\ScienceDiscovery`, and the wizard shows the free space on that drive;
-it needs at least 5 GB. Once **Directory is writable** is confirmed, select **Next**.
+The first launch opens the setup window. Artifacts, intermediate results and the runtime environment all live in this directory.
+The default is `C:\Users\<your user name>\AppData\Local\ScienceDiscovery`, and the window shows **Directory is writable**
+plus the free space on that drive (5 GB or more is recommended). Confirm and select **Next**.
 
 ![Choose the research workspace](../../images/install/win-07-workspace.png)
 
@@ -39,31 +39,34 @@ it needs at least 5 GB. Once **Directory is writable** is confirmed, select **Ne
 
 The first launch prepares the Python runtime and its dependencies inside the data directory, which can take
 a few minutes up to a quarter of an hour depending on disk speed and antivirus software. You can minimize
-the window; the first preparation is not interrupted.
+the window; the preparation is not interrupted and the window shows the remaining time.
 
 ![Preparing the work environment](../../images/install/win-08-preparing.png)
 
-### Choose a model provider
+### Sign in or configure a model
 
-Pick a preset provider under **Provider type** (DeepSeek, Moonshot Kimi, Zhipu GLM, Z.AI, MiniMax, Alibaba Cloud
-Model Studio, OpenAI, Anthropic, Google Gemini, SiliconFlow, OpenRouter, Ollama, and others). To use a
-self-hosted or relay service, choose **Custom (enter the address manually)** and fill in **API protocol**,
-**Base URL**, **API key** and **Model name**. **Refresh list** fetches the available models again.
+Once the environment is ready you land on the account sign-in page:
 
-Then select **Test and continue**.
+- **Continue with HUAWEI ID** to get credits and use models for free with those credits;
+- **Skip for now and configure a custom model** to use your own provider API key.
 
-![Choose a model provider](../../images/install/win-09-provider.png)
+![Account sign-in](../../images/install/win-09-login.png)
 
-![A custom provider](../../images/install/win-10-provider-custom.png)
+Choosing **Skip for now and configure a custom model** opens **Custom model setup**:
 
-### Connected
+- pick a preset provider under **Provider type** (DeepSeek, Moonshot Kimi, Zhipu GLM, Z.AI, MiniMax, Alibaba Cloud
+  Model Studio, OpenAI, Anthropic, Google Gemini, SiliconFlow, OpenRouter, Ollama, and others);
+- for a self-hosted or relay service choose **Custom (enter the address yourself)** and fill in **API protocol**,
+  **Base URL**, **API key** and **Model name**;
+- **Refresh list** fetches the available models again, and **Test timeout (seconds)** caps how long the connectivity test waits.
 
-On success the wizard shows **Connected** with the round-trip time, plus a note that this connection test only
-confirms the provider answers a minimal request — it does not verify the full session run path, thinking, or tool use.
-Select **Start using** to open the main window. If the test fails, check the API key, base URL and model name, then
-select **Test again**.
+![Custom model setup](../../images/install/win-10-model.png)
 
-![Basic connection check passed](../../images/install/win-11-connected.png)
+![Provider type](../../images/install/win-10b-provider-list.png)
+
+![A custom provider](../../images/install/win-11-provider-custom.png)
+
+Select **Test and continue** when the fields are filled in. After the test passes, select **Save and enter the workspace** to save the configuration and open the main window.
 
 ![Main window](../../images/install/win-12-home.png)
 
@@ -172,7 +175,7 @@ starts take a few seconds.
 ### The model connection test fails
 
 Check, in order: that the API key is valid, that the **Base URL** includes the right path (often ending in `/v1`),
-that the **model name** matches the provider's own name, and that this machine can reach the service. For a proxy,
+that the **Model name** matches the provider's own name, and that this machine can reach the service. For a proxy,
 see [Configure a network proxy](../advanced-setup/configure-network-proxy.md).
 
 ### Change the workspace directory
