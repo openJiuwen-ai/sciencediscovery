@@ -17,7 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
 
@@ -26,7 +26,7 @@ import { SYSTEM_SHELL_ENVIRONMENT_REVISION_ID, type PermissionEpoch, type Runner
 import { createCanonicalFolder } from "../../../test/support/external-workspace.fixture.js";
 import { EgressGatewayRegistry } from "./egress-gateway.js";
 import type { EnvironmentRuntime, EnvironmentStore } from "./environment-store.js";
-import { assertExternalWorkspaceGrant, effectiveWorkspaceQuota, EXTERNAL_WORKSPACE_QUOTA_BYTES, executeShell } from "./executor.js";
+import { assertExternalWorkspaceGrant, effectiveWorkspaceQuota, EXTERNAL_WORKSPACE_QUOTA_BYTES, executePython, executeShell } from "./executor.js";
 import { condaActivationPaths } from "./platform/index.js";
 import { RunnerReadiness, hostShellCapability } from "./readiness.js";
 import { loadRunnerConfig, startRunnerServer } from "./server.js";
@@ -177,6 +177,116 @@ test("none-provider run_shell needs no managed environment at all", async (conte
   // No managed runtime is selected, so provenance names the same system shell
   // the sandboxed POSIX paths report.
   assert.equal(result.environmentRevisionId, SYSTEM_SHELL_ENVIRONMENT_REVISION_ID);
+});
+
+test("none-provider run_shell injects Runner-owned Skill roots and ignores env-profile overrides", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const skillPackagesRoot = resolve(dirname(workspaceRoot), "skill-snapshots", "shell-posix");
+  const packageRoot = resolve(skillPackagesRoot, "selected-skill");
+  await mkdir(resolve(packageRoot, "scripts"), { recursive: true });
+  await writeFile(resolve(packageRoot, "SKILL.md"), "Frozen instructions\n");
+  await writeFile(resolve(packageRoot, "scripts", "check.sh"), "printf 'checked %s\\n' \"$1\"\nexit 7\n");
+  const extensionsRoot = resolve(workspaceRoot, ".sciencediscovery", "skill-extensions");
+  const profile = {
+    cwd: workspaceRoot,
+    updatedAt: new Date().toISOString(),
+    variables: {
+      SCIENCEDISCOVERY_SKILLS_DIR: resolve(dataDir, "profile-override-skills"),
+      SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR: resolve(dataDir, "profile-override-extensions"),
+      SD_PROFILE_VALUE: "from-profile",
+    },
+  };
+  const result = await executeShell(
+    noneConfig(dataDir),
+    {
+      agentId: "main",
+      code: [
+        "printf 'SKILLS=%s\\n' \"$SCIENCEDISCOVERY_SKILLS_DIR\"",
+        "printf 'EXT=%s\\n' \"$SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR\"",
+        "printf 'PROFILE=%s\\n' \"$SD_PROFILE_VALUE\"",
+        "if [ -f \"$SCIENCEDISCOVERY_SKILLS_DIR/selected-skill/SKILL.md\" ]; then echo SKILL_FILE=ok; else echo SKILL_FILE=missing; fi",
+        "sh \"$SCIENCEDISCOVERY_SKILLS_DIR/selected-skill/scripts/check.sh\" sample || printf 'SCRIPT_EXIT=%s\\n' \"$?\"",
+      ].join("\n"),
+      executionId: "shell-skill-roots-posix",
+      permissionEpoch: epoch(),
+      skillPackagesRoot,
+      workspaceRoot,
+    },
+    undefined, profile, gatewaysFor(context, dataDir),
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.ok(result.stdout.includes(`SKILLS=${skillPackagesRoot}`), result.stdout);
+  assert.ok(result.stdout.includes(`EXT=${extensionsRoot}`), result.stdout);
+  assert.ok(result.stdout.includes("PROFILE=from-profile"), result.stdout);
+  assert.ok(result.stdout.includes("SKILL_FILE=ok"), result.stdout);
+  assert.ok(result.stdout.includes("checked sample"), result.stdout);
+  assert.ok(result.stdout.includes("SCRIPT_EXIT=7"), result.stdout);
+  assert.equal(result.environmentVariables.SCIENCEDISCOVERY_SKILLS_DIR, skillPackagesRoot);
+  assert.equal(result.environmentVariables.SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR, extensionsRoot);
+  assert.equal(result.environmentVariables.SD_PROFILE_VALUE, "from-profile");
+});
+
+test("none-provider Python execution injects Runner-owned Skill roots and ignores env-profile overrides", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const prefix = resolve(dataDir, "managed-env");
+  await mkdir(resolve(prefix, "bin"), { recursive: true });
+  // The managed interpreter receives the same launch env as Python; a shell
+  // stand-in keeps this case independent of a host Python install.
+  const interpreter = resolve(prefix, "bin", "python");
+  await writeFile(interpreter, [
+    "#!/bin/sh",
+    "printf 'SKILLS=%s\\n' \"$SCIENCEDISCOVERY_SKILLS_DIR\"",
+    "printf 'EXT=%s\\n' \"$SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR\"",
+    "printf 'PROFILE=%s\\n' \"$SD_PROFILE_VALUE\"",
+    "if [ -f \"$SCIENCEDISCOVERY_SKILLS_DIR/selected-skill/SKILL.md\" ]; then echo SKILL_FILE=ok; else echo SKILL_FILE=missing; fi",
+    "printf future > \"$SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR/proposal.txt\" && echo EXT_WRITE=ok",
+    "",
+  ].join("\n"));
+  await chmod(interpreter, 0o755);
+  const store = {
+    capability: { available: true },
+    resolveRuntime: () => ({ interpreterPath: interpreter, prefixPath: prefix, revision: { id: "rev-managed" } }),
+  } as unknown as EnvironmentStore;
+  const skillPackagesRoot = resolve(dirname(workspaceRoot), "skill-snapshots", "python-posix");
+  const packageRoot = resolve(skillPackagesRoot, "selected-skill");
+  await mkdir(packageRoot, { recursive: true });
+  await writeFile(resolve(packageRoot, "SKILL.md"), "Frozen instructions\n");
+  const extensionsRoot = resolve(workspaceRoot, ".sciencediscovery", "skill-extensions");
+  const profile = {
+    cwd: workspaceRoot,
+    updatedAt: new Date().toISOString(),
+    variables: {
+      SCIENCEDISCOVERY_SKILLS_DIR: resolve(dataDir, "profile-override-skills"),
+      SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR: resolve(dataDir, "profile-override-extensions"),
+      SD_PROFILE_VALUE: "from-profile",
+    },
+  };
+  const result = await executePython(
+    noneConfig(dataDir),
+    {
+      agentId: "main",
+      code: "print('real python passes this code')",
+      executionId: "python-skill-roots-posix",
+      language: "python",
+      permissionEpoch: epoch(),
+      skillPackagesRoot,
+      workspaceRoot,
+    },
+    undefined,
+    store,
+    profile,
+    gatewaysFor(context, dataDir),
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.ok(result.stdout.includes(`SKILLS=${skillPackagesRoot}`), result.stdout);
+  assert.ok(result.stdout.includes(`EXT=${extensionsRoot}`), result.stdout);
+  assert.ok(result.stdout.includes("PROFILE=from-profile"), result.stdout);
+  assert.ok(result.stdout.includes("SKILL_FILE=ok"), result.stdout);
+  assert.ok(result.stdout.includes("EXT_WRITE=ok"), result.stdout);
+  assert.equal(await readFile(resolve(extensionsRoot, "proposal.txt"), "utf8"), "future");
+  assert.equal(result.environmentVariables.SCIENCEDISCOVERY_SKILLS_DIR, skillPackagesRoot);
+  assert.equal(result.environmentVariables.SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR, extensionsRoot);
+  assert.equal(result.environmentVariables.SD_PROFILE_VALUE, "from-profile");
 });
 
 test("none-provider run_shell keeps the sandboxed shell's errexit and pipefail contract", async (context) => {

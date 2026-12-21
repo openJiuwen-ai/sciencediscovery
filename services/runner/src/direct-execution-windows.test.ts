@@ -17,7 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:windows
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve, sep } from "node:path";
 import type { TestContext } from "node:test";
@@ -158,25 +158,22 @@ test("executeShell none fails clearly when the environment lacks m2-bash", async
 function hostBash(): string | undefined {
   const result = spawnSync("where", ["bash"], { encoding: "utf8" });
   if (result.status !== 0) return undefined;
-  const candidate = result.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
-  // The WindowsApps WSL launcher is a zero-byte stub that cannot be copied
-  // into the fake conda prefix; treat it as "no host bash".
-  if (!candidate) return undefined;
-  if (candidate.toLowerCase().includes(`${sep}microsoft${sep}windowsapps${sep}`)) return undefined;
-  try { if (statSync(candidate).size === 0) return undefined; } catch { return undefined; }
-  return candidate;
+  // The WindowsApps stub cannot start at all, while System32\bash.exe is the
+  // WSL launcher: it runs inside the distribution and drops the Windows
+  // environment, so it cannot exercise the launch env this file asserts on.
+  for (const candidate of result.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)) {
+    const lower = candidate.toLowerCase();
+    if (lower.includes(`${sep}microsoft${sep}windowsapps${sep}`)) continue;
+    if (lower.endsWith(`${sep}system32${sep}bash.exe`)) continue;
+    try { if (statSync(candidate).size === 0) continue; } catch { continue; }
+    return candidate;
+  }
+  return undefined;
 }
 
-test("executeShell none runs the agent's code through the environment's m2-bash", async (context) => {
-  const bash = hostBash();
-  if (!bash) {
-    context.skip("no bash.exe on PATH");
-    return;
-  }
-  const { dataDir, workspaceRoot } = await workspace(context);
+async function installManagedBash(bash: string, prefix: string): Promise<void> {
   // 复刻 m2-bash 的 conda 布局：<prefix>\Library\usr\bin\bash.exe（已实证）。
   // 用 Git Bash 的真身充当环境内 bash，连同其 msys-*.dll 一起拷进假前缀。
-  const prefix = resolve(dataDir, "managed-env");
   const shellDir = resolve(prefix, "Library", "usr", "bin");
   await mkdir(shellDir, { recursive: true });
   await copyFile(bash, resolve(shellDir, "bash.exe"));
@@ -186,7 +183,10 @@ test("executeShell none runs the agent's code through the environment's m2-bash"
       await copyFile(resolve(dirname(bash), name), resolve(shellDir, name));
     }
   }
-  const store = {
+}
+
+function managedShellStore(prefix: string): EnvironmentStore {
+  return {
     capability: { available: true },
     resolveRuntime: () => ({
       interpreterPath: resolve(prefix, "python.exe"),
@@ -194,6 +194,18 @@ test("executeShell none runs the agent's code through the environment's m2-bash"
       revision: { id: "rev-python" },
     }),
   } as unknown as EnvironmentStore;
+}
+
+test("executeShell none runs the agent's code through the environment's m2-bash", async (context) => {
+  const bash = hostBash();
+  if (!bash) {
+    context.skip("no bash.exe on PATH");
+    return;
+  }
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const prefix = resolve(dataDir, "managed-env");
+  await installManagedBash(bash, prefix);
+  const store = managedShellStore(prefix);
   const result = await executeShell(
     { bwrapPath: "unused", dataDir, sandboxProvider: "none", execTimeoutMs: 60_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0 },
     {
@@ -297,6 +309,124 @@ test("executePython none runs the interpreter directly with conda activation pat
   assert.ok(result.stdout.includes("HOST_TOKEN_ABSENT=True"), result.stdout);
   assert.equal(result.environmentVariables[credentialName], undefined);
   assert.ok(result.createdFiles.includes("out.txt"));
+});
+
+test("executeShell none injects Runner-owned Skill roots and ignores env-profile overrides", async (context) => {
+  const bash = hostBash();
+  if (!bash) {
+    context.skip("no bash.exe on PATH");
+    return;
+  }
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const prefix = resolve(dataDir, "managed-env");
+  await installManagedBash(bash, prefix);
+  const store = managedShellStore(prefix);
+  const skillPackagesRoot = resolve(dirname(workspaceRoot), "skill-snapshots", "shell-direct");
+  const packageRoot = resolve(skillPackagesRoot, "selected-skill");
+  await mkdir(resolve(packageRoot, "scripts"), { recursive: true });
+  await writeFile(resolve(packageRoot, "SKILL.md"), "Frozen instructions\n");
+  await writeFile(resolve(packageRoot, "scripts", "check.sh"), "printf 'checked %s\\n' \"$1\"\nexit 7\n");
+  const extensionsRoot = resolve(workspaceRoot, ".sciencediscovery", "skill-extensions");
+  const profile = {
+    cwd: workspaceRoot,
+    updatedAt: new Date().toISOString(),
+    variables: {
+      SCIENCEDISCOVERY_SKILLS_DIR: resolve(dataDir, "profile-override-skills"),
+      SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR: resolve(dataDir, "profile-override-extensions"),
+      SD_PROFILE_VALUE: "from-profile",
+    },
+  };
+  const result = await executeShell(
+    { bwrapPath: "unused", dataDir, sandboxProvider: "none", execTimeoutMs: 60_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0 },
+    {
+      agentId: "main",
+      code: [
+        "printf 'SKILLS=%s\\n' \"$SCIENCEDISCOVERY_SKILLS_DIR\"",
+        "printf 'EXT=%s\\n' \"$SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR\"",
+        "printf 'PROFILE=%s\\n' \"$SD_PROFILE_VALUE\"",
+        "if [ -f \"$SCIENCEDISCOVERY_SKILLS_DIR/selected-skill/SKILL.md\" ]; then echo SKILL_FILE=ok; else echo SKILL_FILE=missing; fi",
+        "sh \"$SCIENCEDISCOVERY_SKILLS_DIR/selected-skill/scripts/check.sh\" sample || printf 'SCRIPT_EXIT=%s\\n' \"$?\"",
+      ].join("\n"),
+      executionId: "shell-skill-roots",
+      permissionEpoch: epoch(),
+      skillPackagesRoot,
+      workspaceRoot,
+    },
+    undefined, profile, gatewaysFor(context, dataDir), undefined, undefined, store,
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.ok(result.stdout.includes(`SKILLS=${skillPackagesRoot}`), result.stdout);
+  assert.ok(result.stdout.includes(`EXT=${extensionsRoot}`), result.stdout);
+  assert.ok(result.stdout.includes("PROFILE=from-profile"), result.stdout);
+  assert.ok(result.stdout.includes("SKILL_FILE=ok"), result.stdout);
+  assert.ok(result.stdout.includes("checked sample"), result.stdout);
+  assert.ok(result.stdout.includes("SCRIPT_EXIT=7"), result.stdout);
+  assert.equal(result.environmentVariables.SCIENCEDISCOVERY_SKILLS_DIR, skillPackagesRoot);
+  assert.equal(result.environmentVariables.SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR, extensionsRoot);
+  assert.equal(result.environmentVariables.SD_PROFILE_VALUE, "from-profile");
+});
+
+test("executePython none injects Runner-owned Skill roots and ignores env-profile overrides", async (context) => {
+  const python = hostPython();
+  if (!python) {
+    context.skip("no host python on PATH");
+    return;
+  }
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const prefix = resolve(dataDir, "managed-env");
+  const store = pythonEnvironmentStore(python, prefix);
+  const skillPackagesRoot = resolve(dirname(workspaceRoot), "skill-snapshots", "python-direct");
+  const packageRoot = resolve(skillPackagesRoot, "selected-skill");
+  await mkdir(packageRoot, { recursive: true });
+  await writeFile(resolve(packageRoot, "SKILL.md"), "Frozen instructions\n");
+  const extensionsRoot = resolve(workspaceRoot, ".sciencediscovery", "skill-extensions");
+  const profile = {
+    cwd: workspaceRoot,
+    updatedAt: new Date().toISOString(),
+    variables: {
+      SCIENCEDISCOVERY_SKILLS_DIR: resolve(dataDir, "profile-override-skills"),
+      SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR: resolve(dataDir, "profile-override-extensions"),
+      SD_PROFILE_VALUE: "from-profile",
+    },
+  };
+  const result = await executePython(
+    { bwrapPath: "unused", dataDir, sandboxProvider: "none", execTimeoutMs: 60_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0 },
+    {
+      agentId: "main",
+      code: [
+        "import os",
+        "from pathlib import Path",
+        "skills = Path(os.environ['SCIENCEDISCOVERY_SKILLS_DIR'])",
+        "extensions = Path(os.environ['SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR'])",
+        "print('SKILLS=' + str(skills))",
+        "print('EXT=' + str(extensions))",
+        "print('PROFILE=' + os.environ['SD_PROFILE_VALUE'])",
+        "print('SKILL_FILE=' + (skills / 'selected-skill/SKILL.md').read_text().strip())",
+        "(extensions / 'proposal.txt').write_text('future')",
+        "print('EXT_WRITE=ok')",
+      ].join("\n"),
+      environmentRevisionId: "rev-python",
+      executionId: "python-skill-roots",
+      language: "python",
+      permissionEpoch: epoch(),
+      skillPackagesRoot,
+      workspaceRoot,
+    },
+    undefined,
+    store,
+    profile,
+    gatewaysFor(context, dataDir),
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.ok(result.stdout.includes(`SKILLS=${skillPackagesRoot}`), result.stdout);
+  assert.ok(result.stdout.includes(`EXT=${extensionsRoot}`), result.stdout);
+  assert.ok(result.stdout.includes("PROFILE=from-profile"), result.stdout);
+  assert.ok(result.stdout.includes("SKILL_FILE=Frozen instructions"), result.stdout);
+  assert.ok(result.stdout.includes("EXT_WRITE=ok"), result.stdout);
+  assert.equal(await readFile(resolve(extensionsRoot, "proposal.txt"), "utf8"), "future");
+  assert.equal(result.environmentVariables.SCIENCEDISCOVERY_SKILLS_DIR, skillPackagesRoot);
+  assert.equal(result.environmentVariables.SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR, extensionsRoot);
+  assert.equal(result.environmentVariables.SD_PROFILE_VALUE, "from-profile");
 });
 
 
