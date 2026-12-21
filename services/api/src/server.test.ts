@@ -532,7 +532,7 @@ async function awaitBootTestBoot(origin: string, options: { connectors?: readonl
             // listed, runs non-empty, files served — appears BEFORE the writes
             // that follow it, so polling any of them races the tail of the
             // seed (run 47013378955: the files assertion read the workspace
-            // before work/sensitivity_summary.md landed). The marker file is
+            // before scripts/da14_analysis.py landed). The marker file is
             // the one wait that subsumes them all.
             if (existsSync(resolve(options.sampleRoot, SAMPLE_SESSION_MARKER))) return;
           } else {
@@ -1259,13 +1259,13 @@ test("a first start seeds the sample Session, and a later one does not repeat it
   const files = await jsonRequest<{ path: string; provenance?: { origin?: string } }[]>(`${origin}/api/sessions/${sessions.body[0]!.id}/files`, {
     headers: authorization,
   });
-  assert.ok(files.body.some((file) => file.path === "work/sensitivity_summary.md"));
+  assert.ok(files.body.some((file) => file.path === "scripts/da14_analysis.py"));
   // The analysis's input travels with it, so the trace's steps can be followed.
-  assert.ok(files.body.some((file) => file.path === "subspace_score_table.csv"));
+  assert.ok(files.body.some((file) => file.path === "data/subspace_score_table.csv"));
   // The listing reconciles the workspace against the provenance catalog; the
   // input's uploaded origin has to survive that pass, or the transcript's
   // first question opens without the attachment it was sent with.
-  assert.equal(files.body.find((file) => file.path === "subspace_score_table.csv")?.provenance?.origin, "upload");
+  assert.equal(files.body.find((file) => file.path === "data/subspace_score_table.csv")?.provenance?.origin, "upload");
   // 产物 is served from the catalog, so the seed has to publish the artifacts
   // too — the workspace files alone leave that tab empty.
   const outputs = await jsonRequest<{ artifact: { name: string }; version: { version: number } }[]>(
@@ -1274,9 +1274,10 @@ test("a first start seeds the sample Session, and a later one does not repeat it
   );
   assert.deepEqual(outputs.body.map((output) => output.artifact.name).toSorted(),
     [
-      "app/answer.txt", "app/answer.txt", "app/answer.txt", "app/answer.txt",
-      "app/trace.md", "app/trace.md", "app/trace.md", "app/trace.md",
-      "work/sensitivity_summary.md",
+      "app/answer.txt", "app/trace.md",
+      "figures/heatmap_corr_clustered.png", "literature_sources.json",
+      "references_verified.md", "results/cluster_membership.csv",
+      "results/cluster_summary_k6.csv", "search_log_and_coverage.md",
     ]);
 
   // The marker is what makes this a one-time gift: the next boot on this
