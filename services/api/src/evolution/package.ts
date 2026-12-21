@@ -213,7 +213,7 @@ export async function restoreEvolveRuns(
         tokens: Number.isInteger(run?.tokens) ? Number(run?.tokens) : 0,
       });
       await restoreRoundHandover(store.dataDir, targetId, id, packed?.handover, result.omissions);
-      await isolateRestoredProjectVersions(store.dataDir, target.projectId);
+      if (target.writableCopy) await isolateRestoredProjectVersions(store.dataDir, target.projectId);
       result.restored += 1;
       result.runIds.set(id, targetId);
     } catch (caught) {

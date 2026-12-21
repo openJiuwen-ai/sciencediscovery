@@ -189,6 +189,10 @@ function scopedCatalogPath(dataDir: string, projectId: string): string {
   return resolve(dataDir, "evolution", "round-versions", `${projectId}.json`);
 }
 
+function scopedIsolationPath(dataDir: string, projectId: string): string {
+  return resolve(dataDir, "evolution", "round-versions", `${projectId}.isolated`);
+}
+
 async function writeAtomic(target: string, body: unknown): Promise<void> {
   const directory = resolve(target, "..");
   await mkdir(directory, { recursive: true });
@@ -261,9 +265,19 @@ export async function scopedCatalogExists(dataDir: string, projectId: string): P
   }
 }
 
+export async function projectCatalogIsolated(dataDir: string, projectId: string): Promise<boolean> {
+  try {
+    await readFile(scopedIsolationPath(dataDir, projectId), "utf8");
+    return true;
+  } catch {
+    return scopedCatalogExists(dataDir, projectId);
+  }
+}
+
 export async function ensureScopedRoundVersionCatalog(dataDir: string, projectId: string): Promise<void> {
   const path = scopedCatalogPath(dataDir, projectId);
   await CATALOG_LOCKS.run(path, async () => {
+    await writeAtomic(scopedIsolationPath(dataDir, projectId), { projectId, isolated: true });
     if (await scopedCatalogExists(dataDir, projectId)) return;
     await writeAtomic(path, {
       format: ROUND_VERSION_CATALOG_FORMAT,
@@ -302,7 +316,7 @@ export async function resolverForProject(
   projectId: string | undefined,
   fallback?: ResolveRoundVersion,
 ): Promise<ResolveRoundVersion> {
-  if (projectId && await scopedCatalogExists(dataDir, projectId)) {
+  if (projectId && await projectCatalogIsolated(dataDir, projectId)) {
     return scopedCatalogResolver(dataDir, projectId, fallback);
   }
   return catalogResolver(dataDir, fallback);

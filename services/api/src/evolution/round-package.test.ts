@@ -242,3 +242,64 @@ test("an old package and a missing committed file stay explainable", async () =>
     await rm(targetDir, { force: true, recursive: true });
   }
 });
+
+test("a missing target catalog cannot fall back to global versions", async () => {
+  const sourceDir = temporaryDataDir("round-package-lost-catalog-source");
+  const copyDir = temporaryDataDir("round-package-lost-catalog-copy");
+  const source = new EvolutionStore(sourceDir);
+  const copy = new EvolutionStore(copyDir);
+  try {
+    await seedPublishedRun(sourceDir, source, "run-1", "session-source");
+    const packed = await exportEvolveRuns(source, ["session-source"]);
+    const restored = await restoreEvolveRuns(
+      copy,
+      { sessionId: "session-copy", projectId: "project-copy", writableCopy: true },
+      { runs: packed.runs },
+    );
+    const copyId = restored.runIds.get("run-1")!;
+    await writeRoundVersion(copyDir, { versionId: "ver-a", sha256: "hash-a" });
+    await writeRoundVersion(copyDir, { versionId: "ver-b", sha256: "hash-b" });
+    await rm(resolve(copyDir, "evolution", "round-versions", "project-copy.json"), { force: true });
+    const executor = new CountingRoundExecutor(copyDir);
+    const continued = await continueFromCommittedRound(copy, copyId, {
+      requestId: "req-lost-catalog",
+      sessionId: "session-copy",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { executor });
+    assert.deepEqual(continued.reused, []);
+    assert.equal(executor.count("A"), 1);
+    assert.equal(executor.count("B"), 1);
+  } finally {
+    await rm(sourceDir, { force: true, recursive: true });
+    await rm(copyDir, { force: true, recursive: true });
+  }
+});
+
+test("a read-only import into the original project leaves that project's reuse", async () => {
+  const dataDir = temporaryDataDir("round-package-readonly-same-project");
+  const store = new EvolutionStore(dataDir);
+  try {
+    await seedPublishedRun(dataDir, store, "run-1", "session-source");
+    const request = {
+      requestId: "req-before-import",
+      sessionId: "session-source",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    const before = await continueFromCommittedRound(store, "run-1", request, {
+      executor: new CountingRoundExecutor(dataDir),
+    });
+    assert.deepEqual(before.reused, ["A", "B"]);
+    const packed = await exportEvolveRuns(store, ["session-source"]);
+    await restoreEvolveRuns(store, { sessionId: "session-view", projectId: "project-1", writableCopy: false }, { runs: packed.runs });
+    const after = await continueFromCommittedRound(store, "run-1", { ...request, requestId: "req-after-import" }, {
+      executor: new CountingRoundExecutor(dataDir),
+    });
+    assert.deepEqual(after.reused, ["A", "B"]);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
