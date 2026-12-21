@@ -35,6 +35,7 @@ import {
   CountingRoundExecutor,
   continueFromCommittedRound,
   writeRoundVersion,
+  writeScopedRoundVersion,
   type ContinueItemSpec,
 } from "./round-continue.js";
 import { publishRoundManifest, readLastCompleteManifest } from "./round-manifest.js";
@@ -181,12 +182,17 @@ test("a writable imported copy keeps the same counts after retrieval is disabled
     const packed = await exportEvolveRuns(source, ["session-source"]);
     const restored = await restoreEvolveRuns(
       copy,
-      { sessionId: "session-copy", writableCopy: true },
+      { sessionId: "session-copy", projectId: "project-copy", writableCopy: true },
       { runs: packed.runs },
     );
     const localId = restored.runIds.get(parentId)!;
-    await writeRoundVersion(copyDir, { versionId: "ver-a", sha256: "hash-a" });
-    await writeRoundVersion(copyDir, { versionId: "ver-b", sha256: "hash-b" });
+    const blocked = await continueAbc(copy, localId, "session-copy", "req-e05-copy-missing", false);
+    assert.deepEqual(blocked.result.reused, []);
+    assert.equal(blocked.executor.count("A"), 1);
+    assert.equal(blocked.executor.count("B"), 1);
+
+    await writeScopedRoundVersion(copyDir, "project-copy", { versionId: "ver-a", sha256: "hash-a" });
+    await writeScopedRoundVersion(copyDir, "project-copy", { versionId: "ver-b", sha256: "hash-b" });
     const continued = await continueAbc(copy, localId, "session-copy", "req-e05-copy", false);
     assert.equal(continued.executor.count("A"), 0);
     assert.equal(continued.executor.count("B"), 0);

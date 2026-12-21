@@ -34,6 +34,7 @@ import {
   ContinueRoundError,
   continueFromCommittedRound,
   writeRoundVersion,
+  writeScopedRoundVersion,
   type ContinueItemSpec,
 } from "./round-continue.js";
 import { publishRoundManifest, readCommittedRoundManifest } from "./round-manifest.js";
@@ -164,13 +165,22 @@ test("a snapshot cannot continue, and a writable copy revalidates local versions
 
     const copyRestore = await restoreEvolveRuns(
       copy,
-      { sessionId: "session-copy", writableCopy: true },
+      { sessionId: "session-copy", projectId: "project-copy", writableCopy: true },
       { runs: packed.runs },
     );
     const copyId = copyRestore.runIds.get("run-1")!;
     assert.equal((await copy.readRun(copyId))?.origin, undefined);
-    await writeRoundVersion(copyDir, { versionId: "ver-a", sha256: "hash-a" });
-    await writeRoundVersion(copyDir, { versionId: "ver-b", sha256: "hash-b" });
+    const borrowed = new CountingRoundExecutor(copyDir);
+    const refusedReuse = await continueFromCommittedRound(copy, copyId, {
+      requestId: "req-copy-borrow",
+      sessionId: "session-copy",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { executor: borrowed });
+    assert.deepEqual(refusedReuse.reused, []);
+    await writeScopedRoundVersion(copyDir, "project-copy", { versionId: "ver-a", sha256: "hash-a" });
+    await writeScopedRoundVersion(copyDir, "project-copy", { versionId: "ver-b", sha256: "hash-b" });
     const executor = new CountingRoundExecutor(copyDir);
     const continued = await continueFromCommittedRound(copy, copyId, {
       requestId: "req-copy",

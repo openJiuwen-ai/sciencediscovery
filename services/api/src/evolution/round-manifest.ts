@@ -75,7 +75,7 @@ type ManifestPointer = {
   commitId: string;
 };
 
-type ManifestState = {
+export type ManifestState = {
   format: typeof ROUND_MANIFEST_STATE_FORMAT;
   lastPublished?: ManifestPointer;
   lastReusable?: ManifestPointer;
@@ -166,6 +166,10 @@ async function readLegacyPointer(path: string, runId: string): Promise<ManifestP
   } catch {
     throw new EvolutionStoreError(`Corrupt evolve round manifest pointer: ${runId}`);
   }
+}
+
+export async function readRoundManifestState(dataDir: string, runId: string): Promise<ManifestState> {
+  return readState(dataDir, runId);
 }
 
 async function readState(dataDir: string, runId: string): Promise<ManifestState> {

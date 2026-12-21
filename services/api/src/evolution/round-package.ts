@@ -37,8 +37,10 @@ import {
 import {
   ROUND_MANIFEST_STATE_FORMAT,
   readCommittedRoundManifest,
+  readRoundManifestState,
   type PublishedRoundManifest,
 } from "./round-manifest.js";
+import { ensureScopedRoundVersionCatalog } from "./round-continue.js";
 import { evolutionRunDirectory, isValidRunId } from "./store.js";
 
 export const ROUND_HANDOVER_FORMAT = "sd-evolve-round-handover-v1";
@@ -78,26 +80,6 @@ function asPointer(value: unknown): { engineRound: number; commitId: string } | 
   return { engineRound: Number(pointer.engineRound), commitId: pointer.commitId };
 }
 
-async function readStateFile(dataDir: string, runId: string): Promise<RoundHandover["state"]> {
-  try {
-    const parsed = JSON.parse(await readFile(resolve(evolutionRunDirectory(dataDir, runId), "last-round-manifest.json"), "utf8")) as Record<string, unknown>;
-    if (parsed.format !== ROUND_MANIFEST_STATE_FORMAT) {
-      return { format: ROUND_MANIFEST_STATE_FORMAT, committed: [] };
-    }
-    const committed = Array.isArray(parsed.committed)
-      ? parsed.committed.map(asPointer).filter((item): item is { engineRound: number; commitId: string } => Boolean(item))
-      : [];
-    return {
-      format: ROUND_MANIFEST_STATE_FORMAT,
-      lastPublished: asPointer(parsed.lastPublished),
-      lastReusable: asPointer(parsed.lastReusable),
-      committed,
-    };
-  } catch {
-    return { format: ROUND_MANIFEST_STATE_FORMAT, committed: [] };
-  }
-}
-
 export async function exportRoundHandover(
   dataDir: string,
   runId: string,
@@ -105,7 +87,13 @@ export async function exportRoundHandover(
 ): Promise<RoundHandover | undefined> {
   if (!isValidRunId(runId)) return undefined;
   const commits = await new RoundCommitLog(dataDir).read(runId);
-  const state = await readStateFile(dataDir, runId);
+  let state: RoundHandover["state"];
+  try {
+    state = await readRoundManifestState(dataDir, runId);
+  } catch (error) {
+    omissions.push(`evolve:${runId}:round manifest state is damaged: ${error instanceof Error ? error.message : "unreadable"}`);
+    return undefined;
+  }
   if (!commits.length && !state.committed.length) return undefined;
   const manifests: PublishedRoundManifest[] = [];
   for (const pointer of state.committed) {
@@ -123,7 +111,32 @@ function remapCommit(commit: RoundCommit, targetRunId: string): RoundCommit {
   return { ...commit, runId: targetRunId };
 }
 
+function validManifestItems(manifest: PublishedRoundManifest): boolean {
+  return Array.isArray(manifest.items) && manifest.items.every((item) =>
+    item && typeof item.itemId === "string" && Array.isArray(item.dependsOn));
+}
+
+export function inspectRoundHandover(sourceRunId: string, payload: unknown): string | undefined {
+  if (payload === undefined || payload === null) return undefined;
+  if (!payload || typeof payload !== "object") return "round handover is not an object";
+  const handover = payload as Partial<RoundHandover>;
+  if (handover.format !== ROUND_HANDOVER_FORMAT) return "round handover format is unsupported";
+  if (handover.runId !== sourceRunId) return "round handover belongs to another run";
+  if (!Array.isArray(handover.commits) || !handover.commits.length) return "round handover has no accepted commit";
+  if (handover.commits.some((commit) => !isRoundCommit(commit) || commit.runId !== sourceRunId)) {
+    return "round handover commit belongs to another run";
+  }
+  if (handover.manifests !== undefined && !Array.isArray(handover.manifests)) return "round handover manifests are invalid";
+  for (const manifest of handover.manifests ?? []) {
+    if (!manifest || !validManifestItems(manifest)) return "round manifest items are incomplete";
+  }
+  return undefined;
+}
+
 function remapManifest(manifest: PublishedRoundManifest, targetRunId: string): PublishedRoundManifest {
+  if (!validManifestItems(manifest)) {
+    throw new Error("round manifest items are incomplete");
+  }
   return {
     ...manifest,
     runId: targetRunId,
@@ -189,14 +202,11 @@ export async function restoreRoundHandover(
 
   const committed = (handover.state?.committed ?? [])
     .map(asPointer)
-    .filter((item): item is { engineRound: number; commitId: string } => Boolean(item))
-    .filter((pointer) => restoredManifests.some((manifest) =>
-      manifest.engineRound === pointer.engineRound && manifest.commitId === pointer.commitId));
-  for (const pointer of handover.state?.committed ?? []) {
-    const parsed = asPointer(pointer);
-    if (!parsed) continue;
-    if (!committed.some((item) => item.engineRound === parsed.engineRound && item.commitId === parsed.commitId)) {
-      omissions.push(`evolve:${sourceRunId}:committed round ${parsed.engineRound}/${parsed.commitId} is missing after import`);
+    .filter((item): item is { engineRound: number; commitId: string } => Boolean(item));
+  for (const pointer of committed) {
+    if (!restoredManifests.some((manifest) =>
+      manifest.engineRound === pointer.engineRound && manifest.commitId === pointer.commitId)) {
+      omissions.push(`evolve:${sourceRunId}:committed round ${pointer.engineRound}/${pointer.commitId} is missing after import`);
     }
   }
 
@@ -224,4 +234,9 @@ export async function restoreRoundHandover(
     committed,
   });
   return restoredManifests.length > 0;
+}
+
+export async function isolateRestoredProjectVersions(dataDir: string, projectId: string | undefined): Promise<void> {
+  if (!projectId) return;
+  await ensureScopedRoundVersionCatalog(dataDir, projectId);
 }

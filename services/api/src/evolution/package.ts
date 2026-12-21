@@ -29,7 +29,7 @@ import { randomUUID } from "node:crypto";
 
 import { isEvolveRunActive, type EvolveEventRecord, type EvolveRun, type EvolveRunStatus } from "@sciencediscovery/schema";
 
-import { exportRoundHandover, restoreRoundHandover, type RoundHandover } from "./round-package.js";
+import { exportRoundHandover, inspectRoundHandover, isolateRestoredProjectVersions, restoreRoundHandover, type RoundHandover } from "./round-package.js";
 import { EvolutionStore } from "./store.js";
 
 export interface PackageEvolveRun {
@@ -177,6 +177,11 @@ export async function restoreEvolveRuns(
     }
     const status = typeof run?.status === "string" && STATUSES.has(run.status) ? run.status as EvolveRunStatus : "failed";
     const createdAt = validDateString(run?.createdAt);
+    const handoverProblem = packed?.handover === undefined ? undefined : inspectRoundHandover(id, packed.handover);
+    if (handoverProblem) {
+      result.omissions.push(`evolve:${id}:${handoverProblem}`);
+      continue;
+    }
     try {
       await store.createRun({
         goal: goal as unknown as EvolveRun["goal"],
@@ -208,9 +213,11 @@ export async function restoreEvolveRuns(
         tokens: Number.isInteger(run?.tokens) ? Number(run?.tokens) : 0,
       });
       await restoreRoundHandover(store.dataDir, targetId, id, packed?.handover, result.omissions);
+      await isolateRestoredProjectVersions(store.dataDir, target.projectId);
       result.restored += 1;
       result.runIds.set(id, targetId);
     } catch (caught) {
+      await store.deleteRun(targetId).catch(() => undefined);
       result.omissions.push(`evolve:${id}:${caught instanceof Error ? caught.message : "restore failed"}`);
     }
   }

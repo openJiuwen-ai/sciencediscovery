@@ -179,6 +179,10 @@ function catalogPath(dataDir: string): string {
   return resolve(dataDir, "evolution", "round-versions.json");
 }
 
+function scopedCatalogPath(dataDir: string, projectId: string): string {
+  return resolve(dataDir, "evolution", "round-versions", `${projectId}.json`);
+}
+
 async function writeAtomic(target: string, body: unknown): Promise<void> {
   const directory = resolve(target, "..");
   await mkdir(directory, { recursive: true });
@@ -240,6 +244,62 @@ export function catalogResolver(dataDir: string, fallback?: ResolveRoundVersion)
     if (sha256) return { versionId, sha256 };
     return fallback?.(versionId);
   };
+}
+
+export async function scopedCatalogExists(dataDir: string, projectId: string): Promise<boolean> {
+  try {
+    await readFile(scopedCatalogPath(dataDir, projectId), "utf8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureScopedRoundVersionCatalog(dataDir: string, projectId: string): Promise<void> {
+  const path = scopedCatalogPath(dataDir, projectId);
+  await CATALOG_LOCKS.run(path, async () => {
+    if (await scopedCatalogExists(dataDir, projectId)) return;
+    await writeAtomic(path, {
+      format: ROUND_VERSION_CATALOG_FORMAT,
+      versions: {},
+    } satisfies VersionCatalog);
+  });
+}
+
+export async function writeScopedRoundVersion(
+  dataDir: string,
+  projectId: string,
+  version: ResolvedRoundVersion,
+): Promise<void> {
+  const path = scopedCatalogPath(dataDir, projectId);
+  await CATALOG_LOCKS.run(path, async () => {
+    const versions = await readCatalogFile(path, true);
+    versions.set(version.versionId, version.sha256);
+    await writeAtomic(path, {
+      format: ROUND_VERSION_CATALOG_FORMAT,
+      versions: Object.fromEntries(versions),
+    } satisfies VersionCatalog);
+  });
+}
+
+export function scopedCatalogResolver(dataDir: string, projectId: string, fallback?: ResolveRoundVersion): ResolveRoundVersion {
+  return async (versionId) => {
+    const versions = await readCatalogFile(scopedCatalogPath(dataDir, projectId), true);
+    const sha256 = versions.get(versionId);
+    if (sha256) return { versionId, sha256 };
+    return fallback?.(versionId);
+  };
+}
+
+export async function resolverForProject(
+  dataDir: string,
+  projectId: string | undefined,
+  fallback?: ResolveRoundVersion,
+): Promise<ResolveRoundVersion> {
+  if (projectId && await scopedCatalogExists(dataDir, projectId)) {
+    return scopedCatalogResolver(dataDir, projectId, fallback);
+  }
+  return catalogResolver(dataDir, fallback);
 }
 
 /** Counting executor used to prove reuse skipped a real call. */
@@ -614,7 +674,7 @@ export async function continueFromCommittedRound(
         throw new ContinueRoundError("specified round is not a committed readable manifest", 409);
       }
 
-      const resolveVersion = options.resolveVersion ?? catalogResolver(dataDir);
+      const resolveVersion = options.resolveVersion ?? await resolverForProject(dataDir, parent.projectId);
       const plan = await planRoundContinue(dataDir, parent, manifest, request.items, resolveVersion, options.authorizeItem);
       const blocked = plan.filter((item) => item.decision === "unreadable");
       if (blocked.length) {
@@ -670,6 +730,9 @@ export async function continueFromCommittedRound(
         const version = await executor.execute(item);
         produced.set(version.versionId, version);
         await writeRoundVersion(dataDir, version);
+        if (parent.projectId && await scopedCatalogExists(dataDir, parent.projectId)) {
+          await writeScopedRoundVersion(dataDir, parent.projectId, version);
+        }
         executionCounts[item.itemId] = executor instanceof CountingRoundExecutor
           ? executor.count(item.itemId)
           : (executionCounts[item.itemId] ?? 0) + 1;
