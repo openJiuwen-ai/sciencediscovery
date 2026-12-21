@@ -677,6 +677,12 @@ E03 回执重放前重新核对会话可写和计算项授权。计算身份包�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.27.md`。
 
+### 2026-12-22 Evolve-Protea E04 复审（当前会话作用域核对）
+
+继续轮次时，可信 `getSession` 确认的当前会话归属必须与运行记录上的 `researchScopeId` 一致。会话失去副本归属后，重放和新的继续请求都拒绝，不返回旧回执，也不复用旧副本结果。可确认归属的旧记录和仅限测试的简化 guard 仍走合法路径。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.28.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究

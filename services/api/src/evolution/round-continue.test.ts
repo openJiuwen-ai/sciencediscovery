@@ -32,6 +32,7 @@ import { resolve } from "node:path";
 import type { EvolveGoal } from "@sciencediscovery/schema";
 
 import { EvolveOrchestrator } from "./orchestrator.js";
+import { exportEvolveRuns, restoreEvolveRuns } from "./package.js";
 import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
 import {
   CountingRoundExecutor,
@@ -864,6 +865,139 @@ test("a receipt whose parent commit or round was rewritten cannot be replayed", 
       (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
     );
     assert.equal(executor.count("C"), 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("trusted getSession refuses replay and continue after the copy loses snapshot attribution", async () => {
+  const dataDir = temporaryDataDir("round-continue-current-scope");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const exported = await exportEvolveRuns(store, ["session-1"]);
+    const copy = await restoreEvolveRuns(store, {
+      sessionId: "copy", projectId: "target", writableCopy: true, researchScopeId: "snapshot:op1",
+    }, exported);
+    const copyId = copy.runIds.get(parent.runId);
+    assert.ok(copyId);
+    let current: { projectId: string; researchSnapshot?: { operationId: string } } = {
+      projectId: "target", researchSnapshot: { operationId: "op1" },
+    };
+    const sessions = {
+      assertSessionWritable: () => current,
+      getSession: () => current,
+    };
+    const request = {
+      requestId: "once",
+      sessionId: "copy",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    const first = await continueFromCommittedRound(store, copyId, request, { sessions });
+    assert.equal(first.childRun.researchScopeId, "snapshot:op1");
+
+    current = { projectId: "target" };
+    await assert.rejects(
+      () => continueFromCommittedRound(store, copyId, request, { sessions }),
+      (error: unknown) => error instanceof ContinueRoundError && [403, 409].includes(error.statusCode),
+    );
+    await assert.rejects(
+      () => continueFromCommittedRound(store, first.childRun.id, {
+        ...request, requestId: "after", commitId: "c-once",
+      }, { sessions }),
+      (error: unknown) => error instanceof ContinueRoundError && [403, 409].includes(error.statusCode),
+    );
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("trusted getSession refuses a reverse scope change and a sibling copy", async () => {
+  const dataDir = temporaryDataDir("round-continue-scope-controls");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+    ]);
+    const request = {
+      requestId: "ordinary",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("C")],
+    };
+    await continueFromCommittedRound(store, parent.runId, request, {
+      sessions: {
+        assertSessionWritable: () => ({ projectId: "project-1" }),
+        getSession: () => ({ projectId: "project-1" }),
+      },
+    });
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parent.runId, request, {
+        sessions: {
+          assertSessionWritable: () => ({ projectId: "project-1", researchSnapshot: { operationId: "op-now" } }),
+          getSession: () => ({ projectId: "project-1", researchSnapshot: { operationId: "op-now" } }),
+        },
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && [403, 409].includes(error.statusCode),
+    );
+
+    const exported = await exportEvolveRuns(store, ["session-1"]);
+    const copy = await restoreEvolveRuns(store, {
+      sessionId: "copy", projectId: "target", writableCopy: true, researchScopeId: "snapshot:op1",
+    }, exported);
+    const copyId = copy.runIds.get(parent.runId);
+    assert.ok(copyId);
+    const copyRequest = { ...request, requestId: "copy-once", sessionId: "copy" };
+    const matching = {
+      assertSessionWritable: () => ({ projectId: "target", researchSnapshot: { operationId: "op1" } }),
+      getSession: () => ({ projectId: "target", researchSnapshot: { operationId: "op1" } }),
+    };
+    const replayed = await continueFromCommittedRound(store, copyId, copyRequest, { sessions: matching });
+    const again = await continueFromCommittedRound(store, copyId, copyRequest, { sessions: matching });
+    assert.equal(again.childRun.id, replayed.childRun.id);
+    await assert.rejects(
+      () => continueFromCommittedRound(store, copyId, copyRequest, {
+        sessions: {
+          assertSessionWritable: () => ({ projectId: "target", researchSnapshot: { operationId: "op2" } }),
+          getSession: () => ({ projectId: "target", researchSnapshot: { operationId: "op2" } }),
+        },
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && [403, 409].includes(error.statusCode),
+    );
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a simplified guard without getSession still continues a persisted copy", async () => {
+  const dataDir = temporaryDataDir("round-continue-simplified-guard");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+    ]);
+    const exported = await exportEvolveRuns(store, ["session-1"]);
+    const copy = await restoreEvolveRuns(store, {
+      sessionId: "copy", projectId: "target", writableCopy: true, researchScopeId: "snapshot:op1",
+    }, exported);
+    const copyId = copy.runIds.get(parent.runId);
+    assert.ok(copyId);
+    const result = await continueFromCommittedRound(store, copyId, {
+      requestId: "simple",
+      sessionId: "copy",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("C")],
+    }, {
+      sessions: { assertSessionWritable: () => ({ projectId: "target" }) },
+    });
+    assert.equal(result.childRun.researchScopeId, "snapshot:op1");
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }

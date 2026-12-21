@@ -649,10 +649,33 @@ async function assertContinueAccess(
       if (sessionScope(session) !== sessionScope(parentSession)) {
         throw new ContinueRoundError("continue request is outside the parent research scope", 403);
       }
+      const trustedLookup = typeof sessions.getSession === "function";
+      const confirmed = trustedLookup ? sessions.getSession!(parent.sessionId) : undefined;
+      if (trustedLookup && !confirmed) {
+        throw new ContinueRoundError("continue request is outside the parent research scope", 403);
+      }
       if (parent.projectId && parent.projectId !== session.projectId && !session.researchSnapshot) {
         throw new ContinueRoundError("continue request is outside the parent research scope", 403);
       }
-      if (parent.researchScopeId && session.researchSnapshot && sessionScope(session) !== parent.researchScopeId) {
+      // A trusted getSession is the live attribution. If it disagrees with the
+      // persisted run scope, replay and a new continue both refuse. Simplified
+      // test guards without getSession keep the older writable-session path.
+      if (confirmed) {
+        if (parent.researchScopeId) {
+          if (sessionScope(confirmed) !== parent.researchScopeId) {
+            throw new ContinueRoundError("continue request is outside the parent research scope", 403);
+          }
+        } else if (parent.sourceRunId && parent.origin !== "snapshot") {
+          // Older writable copies without a persisted scope stay legal only
+          // while the live session still carries a snapshot attribution.
+          if (!confirmed.researchSnapshot) {
+            throw new ContinueRoundError("continue request is outside the parent research scope", 403);
+          }
+        } else if (parent.projectId && sessionScope(confirmed) !== `project:${parent.projectId}`) {
+          throw new ContinueRoundError("continue request is outside the parent research scope", 403);
+        }
+      } else if (parent.researchScopeId && session.researchSnapshot
+        && sessionScope(session) !== parent.researchScopeId) {
         throw new ContinueRoundError("continue request is outside the parent research scope", 403);
       }
     } catch (error) {
