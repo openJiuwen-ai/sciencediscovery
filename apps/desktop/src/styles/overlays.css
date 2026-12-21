@@ -319,17 +319,6 @@
 .project-folder-path.is-empty { color: var(--muted); }
 .project-folder-row > .secondary-button { flex: none; }
 .form-field > small.form-field-hint { margin-top: 6px; line-height: 1.5; }
-.side-project-external {
-  flex: none;
-  margin-left: 6px;
-  padding: 1px 6px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--text-secondary);
-  font-size: 10px;
-  font-weight: 600;
-  white-space: nowrap;
-}
 .skill-pill {
   padding: 6px 12px;
   border: 1px solid var(--border);

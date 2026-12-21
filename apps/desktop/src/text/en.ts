@@ -446,8 +446,6 @@ export const EN: Text = {
     useManaged: "Use the app workspace instead",
     notChosen: "Not chosen — the Session workspace stays in the app data directory",
     hint: "When you choose one, this Project's Sessions read and write directly in that folder, and products land there too. Deleting the Project or a Session never deletes any file in the folder. Commands run on Windows have no operating-system sandbox isolation, so only choose a folder you trust.",
-    externalBadge: "External folder",
-    badgeHint: "This Project's Session workspace is the local folder you chose",
     open: "Open containing folder",
     reassign: "Choose another folder",
     missing: (name: string) => `The external folder for "${name}" no longer exists or cannot be reached. Choose another folder; the app will not silently create an empty one.`,
