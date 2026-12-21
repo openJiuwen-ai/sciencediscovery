@@ -129,14 +129,12 @@ test("the plus tooltip and the drop card speak the same sentence the refusal doe
 /** The shell around `startUpload`, with every call it can make recorded. */
 function trial(outcome: boolean, overrides: Partial<Parameters<typeof startUpload>[1]> = {}) {
   const calls = {
-    reveals: 0,
     toasts: [] as Array<{ message: string; tone?: "error" | "info" }>,
     uploads: [] as File[][],
   };
   const options: Parameters<typeof startUpload>[1] = {
     bootReady: true,
     readOnly: undefined,
-    reveal: () => { calls.reveals += 1; },
     toast: (message, tone) => { calls.toasts.push({ message, tone }); },
     uploadFiles: async (files) => { calls.uploads.push(files); return outcome; },
     uploading: false,
@@ -152,7 +150,6 @@ test("an archived Session refuses the batch with its own reason, before any uplo
   assert.equal(await startUpload(pasted, options), false);
   assert.deepEqual(calls.toasts, [{ message: TEXT.upload.archived, tone: "error" }]);
   assert.deepEqual(calls.uploads, [], "the guard runs before uploadFiles, not after it");
-  assert.equal(calls.reveals, 0);
 });
 
 test("an imported evidence Session refuses with the read-only reason, not the archived one", async () => {
@@ -163,7 +160,6 @@ test("an imported evidence Session refuses with the read-only reason, not the ar
   // "restore the archived Session" would send the reader down a dead end.
   assert.notEqual(TEXT.upload.readOnly, TEXT.upload.archived);
   assert.deepEqual(calls.uploads, []);
-  assert.equal(calls.reveals, 0);
 });
 
 test("a batch refused while another is uploading says the current one must finish", async () => {
@@ -174,7 +170,6 @@ test("a batch refused while another is uploading says the current one must finis
   // refusal has to say that the pasted file was not queued.
   assert.notEqual(TEXT.upload.busyRefusal, TEXT.upload.busy);
   assert.deepEqual(calls.uploads, []);
-  assert.equal(calls.reveals, 0);
 });
 
 test("a batch refused while the shell is still starting says so", async () => {
@@ -186,21 +181,18 @@ test("a batch refused while the shell is still starting says so", async () => {
   assert.notEqual(TEXT.upload.starting, TEXT.upload.readOnly);
   assert.notEqual(TEXT.upload.starting, TEXT.upload.archived);
   assert.deepEqual(calls.uploads, [], "the guard runs before uploadFiles, not after it");
-  assert.equal(calls.reveals, 0);
 });
 
-test("an allowed batch uploads once, reveals the workspace and says nothing", async () => {
+test("an allowed batch uploads once and says nothing", async () => {
   const { calls, options } = trial(true);
   assert.equal(await startUpload(pasted, options), true);
   assert.deepEqual(calls.uploads, [pasted]);
-  assert.equal(calls.reveals, 1);
   assert.deepEqual(calls.toasts, []);
 });
 
-test("a failed batch does not reveal a workspace that has nothing new", async () => {
+test("a failed batch adds no toast of its own", async () => {
   const { calls, options } = trial(false);
   assert.equal(await startUpload(pasted, options), false);
   assert.deepEqual(calls.uploads, [pasted]);
-  assert.equal(calls.reveals, 0);
   assert.deepEqual(calls.toasts, [], "the card and the route's per-file toast already report the failure");
 });

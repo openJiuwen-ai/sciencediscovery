@@ -54,6 +54,7 @@ import {
   TOKEN_STORAGE_KEY,
   installMockApi,
   makeSession,
+  makeSessionWithTranscript,
   type JsonRecord,
 } from "./fixtures.js";
 
@@ -1477,7 +1478,7 @@ test("an uploaded seed is not reviewed, and only the declared copy gets a verdic
   const SEED = "seed.md";
   const REVIEWED = "results/reviewed-copy.md";
   const toolCallId = "automatic-review:message-reviewed-copy";
-  const mock = await installMockApi(page, { sessions: [makeSession({ messages: [] })] });
+  const mock = await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   await page.goto("/");
   await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
 
@@ -1500,11 +1501,14 @@ test("an uploaded seed is not reviewed, and only the declared copy gets a verdic
   // The service also registers the upload in the artifact catalog. It is a
   // readable artifact, but still has no checkpoint and no verdict.
   mock.state.artifacts.push(output("artifact-seed", SEED, "version-seed", { origin: "user_upload" }));
-  // The upload already opened the workspace panel; the catalog is read on
-  // mount, so reload to pick up the artifact the service has now registered.
+  // The catalog is read on mount, so reload to pick up the artifact the
+  // service has now registered. The upload did not open the workspace panel,
+  // so open it the way the reader would.
   await page.reload();
   await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+  await page.getByRole("button", { name: "工作区面板" }).click();
   const panel = page.locator(".workspace-panel");
+  await expect(panel).toBeVisible();
   await panel.getByRole("tab", { name: "产物" }).click();
   await expect(panel).toContainText(SEED);
   await expect(page.getByTestId("review-card")).toHaveCount(0);

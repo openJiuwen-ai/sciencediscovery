@@ -103,8 +103,8 @@ test("a chosen file is uploaded to the open session and held in the composer's t
     name: "data.csv",
   });
 
-  // The card is the receipt: it says the file landed, and where it went is the
-  // panel's business, not a toast the user has to catch.
+  // The card is the receipt: it says the file landed. The panel neither opens
+  // nor changes tab for the upload, so the card is the only confirmation.
   const card = page.locator(".attach-card");
   await expect(card).toHaveCount(1);
   await expect(card.locator(".attach-name")).toHaveText("data.csv");
@@ -141,6 +141,45 @@ test("an image pasted into the composer becomes an attachment card and uploads",
         call.method === "POST" && call.path === "/api/sessions/session-1/workspace/upload",
     ),
   ).toHaveLength(1);
+});
+
+test("a successful upload leaves a closed workspace panel closed", async ({ page }) => {
+  const mock = await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
+  await page.goto("/");
+  await expect(page.locator(".side-row.is-active .side-session-name")).toHaveCount(1);
+  await expect(page.locator(".app-shell")).toHaveClass(/workspace-hidden/u);
+
+  const picker = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "上传文件" }).click();
+  await (await picker).setFiles({
+    buffer: Buffer.from("a,b\n1,2\n"),
+    mimeType: "text/csv",
+    name: "picked.csv",
+  });
+  await expect(page.locator(".attach-card.is-uploaded .attach-name")).toHaveText(["picked.csv"]);
+  await expect(page.locator(".app-shell")).toHaveClass(/workspace-hidden/u);
+
+  const dragged = await transfer(page, "dropped.csv");
+  await page.dispatchEvent("body", "dragenter", { dataTransfer: dragged });
+  await expect(page.locator(".drop-overlay")).toBeVisible();
+  await page.dispatchEvent("body", "drop", { dataTransfer: dragged });
+  await expect(page.locator(".attach-card.is-uploaded .attach-name"))
+    .toHaveText(["picked.csv", "dropped.csv"]);
+  await expect(page.locator(".app-shell")).toHaveClass(/workspace-hidden/u);
+
+  expect(await pasteImage(page, "pasted.png")).toBe(false);
+  await expect(page.locator(".attach-card.is-uploaded .attach-name"))
+    .toHaveText(["picked.csv", "dropped.csv", "pasted.png"]);
+  await expect(page.locator(".app-shell")).toHaveClass(/workspace-hidden/u);
+  await expect(page.locator(".workspace-panel")).toBeHidden();
+  expect(mock.state.files.map((file) => (file as { path: string }).path))
+    .toEqual(["picked.csv", "dropped.csv", "pasted.png"]);
+
+  // Opening the panel afterwards still lands on 产物: the upload did not move
+  // its group to 工作区 behind the closed door either.
+  await page.getByRole("button", { name: "工作区面板" }).click();
+  await expect(page.locator(".workspace-panel")).toBeVisible();
+  await expect(page.locator(".panel-group-tab.is-active")).toHaveText("产物");
 });
 
 test("a text-only paste adds no attachment and leaves the browser's paste alone", async ({ page }) => {

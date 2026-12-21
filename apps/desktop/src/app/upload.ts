@@ -128,12 +128,10 @@ export function uploadBlocked(
 }
 
 /** What `startUpload` needs from the shell: the gate, the reason it is closed,
- *  the batch sender, where a landed file is shown, and the way the app speaks
- *  to the reader. */
+ *  the batch sender, and the way the app speaks to the reader. */
 export interface UploadStart {
   bootReady: boolean;
   readOnly: SessionReadOnly | undefined;
-  reveal: () => void;
   toast: (message: string, tone?: "error" | "info") => void;
   uploadFiles: (files: File[]) => Promise<boolean>;
   uploading: boolean;
@@ -142,15 +140,16 @@ export interface UploadStart {
 /**
  * The one way a batch of files reaches the tray.
  *
- * The plus, a drop and a paste all end here, so the refusal and the reveal are
- * the same for the three of them, and so is the promise that a refused gesture
- * says why instead of looking ignored. The decision is separate from the view
- * so a test can prove the guard still runs before `uploadFiles`: a second batch
- * sent while one is in flight would clear `uploading` in its own `finally` and
- * make the first batch look settled.
+ * The plus, a drop and a paste all end here, so the refusal is the same for
+ * the three of them, and so is the promise that a refused gesture says why
+ * instead of looking ignored. The decision is separate from the view so a test
+ * can prove the guard still runs before `uploadFiles`: a second batch sent
+ * while one is in flight would clear `uploading` in its own `finally` and make
+ * the first batch look settled.
  *
  * Returns whether a batch was started and landed; a refusal or a failed batch
- * returns `false` without revealing the panel.
+ * returns `false`. Landing a batch never moves the workspace panel: its open
+ * state and current tab belong to the reader.
  */
 export async function startUpload(files: File[], options: UploadStart): Promise<boolean> {
   const refusal = uploadRefusal(options.bootReady, options.readOnly, options.uploading);
@@ -165,7 +164,6 @@ export async function startUpload(files: File[], options: UploadStart): Promise<
     return false;
   }
   if (!(await options.uploadFiles(files))) return false;
-  options.reveal();
   return true;
 }
 

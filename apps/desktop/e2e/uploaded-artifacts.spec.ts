@@ -5,7 +5,8 @@
  *   1. Open a Session whose uploaded file is in /artifacts but not in artifact-outputs.
  *   2. Open 产物 and assert the uploaded file row is listed.
  *   3. Open the report that cites it, press the artifact citation, and assert ArtifactDialog shows the upload with its two versions.
- *   4. Upload a file through the composer, select 产物 again, assert the new row, and open it.
+ *   4. Upload a file through the composer while 产物 is open; it stays on 产物, lists the new row, and opens it.
+ *   5. Upload while a document tab is open; the document and 产物 stay in place.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -248,13 +249,10 @@ for (const locale of ["zh-CN", "en"]) {
       name: "measurements.csv",
     });
 
-    // A landed upload reveals 工作区, which is the tab that certainly holds the
-    // file. 产物 is what this Issue is about, so select it explicitly rather
-    // than letting the same-named row in the tree stand in for the artifact.
-    await expect(panel.getByRole("button", { name: "measurements.csv" }),
-      "the revealed 工作区 lists the uploaded file").toBeVisible();
-    await capture(page, `04-files-after-upload-${locale}.png`);
-    await panel.getByRole("tab", { name: en ? "Artifacts" : "产物" }).click();
+    // An upload leaves the panel where it was: 产物 stays active and its list
+    // stays in place instead of being replaced by the 工作区 tree.
+    await expect(panel.locator(".panel-group-tab.is-active"))
+      .toHaveText(en ? "Artifacts" : "产物");
     await expect(panel.locator(".panel-list-title")).toHaveText(en ? "All artifacts" : "所有产物");
 
     const uploadRow = panel.getByRole("button", { name: "measurements.csv" });
@@ -273,5 +271,48 @@ for (const locale of ["zh-CN", "en"]) {
     await expect(panel.locator(".doc-tab-name")).toHaveText("measurements.csv");
     await expect(panel.locator(".doc-tab")).toBeVisible();
     await capture(page, `05-upload-opened-${locale}.png`);
+  });
+
+  test(`an upload keeps an open document and its tab in place (${locale})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await page.addInitScript(
+      ([tokenKey, token, localeKey, language]) => {
+        localStorage.setItem(tokenKey, token);
+        localStorage.setItem(localeKey, language);
+      },
+      [TOKEN_STORAGE_KEY, TOKEN, "sciencediscovery-desktop:locale", locale] as const,
+    );
+
+    await installMockApi(page, {
+      artifactContents: { "report-v1": REPORT_BODY },
+      artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
+      artifactVersions: { [`${SESSION}|${REPORT_ID}`]: [REPORT_OUTPUT.version] },
+      sessionArtifacts: { [SESSION]: [REPORT_OUTPUT.artifact] },
+      sessions: [makeSessionWithTranscript()],
+      uploadsRegisterArtifacts: true,
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: en ? "Workspace panel" : "工作区面板" }).click();
+    const panel = page.locator(".workspace-panel");
+    await panel.getByRole("tab", { name: en ? "Artifacts" : "产物" }).click();
+    await panel.getByRole("button", { name: "report.md" }).click();
+    await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("report.md");
+    await expect(panel.locator(".doc-body")).toContainText("原始数据见");
+
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: en ? "Upload file" : "上传文件" }).click();
+    await (await chooser).setFiles({
+      buffer: Buffer.from("signal,value\n0.42,1\n"),
+      mimeType: "text/csv",
+      name: "kept.csv",
+    });
+
+    await expect(page.locator(".attach-card.is-uploaded .attach-name")).toHaveText("kept.csv");
+    await expect(panel.locator(".panel-group-tab.is-active"))
+      .toHaveText(en ? "Artifacts" : "产物");
+    await expect(panel.locator(".panel-list-title")).toHaveText(en ? "All artifacts" : "所有产物");
+    await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("report.md");
+    await expect(panel.locator(".doc-body")).toContainText("原始数据见");
   });
 }
