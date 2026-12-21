@@ -112,10 +112,14 @@ function newestMtime(dir) {
  *  build, `build-info.json` is written by a release step — and comparing their
  *  mtimes against src/ reports staleness that no rebuild can fix. Everything
  *  `tsc` emits is .js/.d.ts/.map/.json-from-tsconfig, so those are what this
- *  walks; anything else in dist/ is not evidence either way. */
+ *  walks; anything else in dist/ is not evidence either way.
+ *
+ *  A Vite `public/` file is copied verbatim into dist/ with its source mtime
+ *  (or the checkout mtime), and is NOT compiler output. An old copy such as
+ *  `public/update-bridge.js` must not make a freshly built bundle look stale. */
 const COMPILER_OUTPUT = /\.(?:js|mjs|cjs|d\.[cm]?ts|tsbuildinfo|map)$/;
 
-function oldestMtime(dir) {
+function oldestMtime(dir, pkgDir) {
   let oldest = Number.POSITIVE_INFINITY;
   const walk = (current) => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
@@ -124,6 +128,11 @@ function oldestMtime(dir) {
         if (entry.name === "node_modules" || entry.name === "sea") continue;
         walk(full);
       } else if (entry.isFile() && COMPILER_OUTPUT.test(entry.name)) {
+        // Vite copies public/ verbatim into dist/ with the original mtime.
+        // That file is an input, not compiler output; skip it when it is the
+        // exact same relative path under public/.
+        const relativePath = relative(dir, full);
+        if (relativePath !== "" && !relativePath.startsWith("..") && existsSync(join(pkgDir, "public", relativePath))) continue;
         const { mtimeMs } = statSync(full);
         if (mtimeMs < oldest) oldest = mtimeMs;
       }
@@ -158,7 +167,7 @@ function checkPackage(pkgDir, label, findings) {
       newestSourcePath = source;
     }
   }
-  const oldestArtifact = oldestMtime(distDir);
+  const oldestArtifact = oldestMtime(distDir, pkgDir);
   if (oldestArtifact === 0) {
     // Not empty: the directory holds files, just none the compiler emits. The
     // shape of a partial build, and it must fail, but as what it is — "empty"
