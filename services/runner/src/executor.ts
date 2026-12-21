@@ -20,7 +20,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { access, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, delimiter, isAbsolute, parse, relative, resolve, sep } from "node:path";
 
 import {
@@ -1792,6 +1792,40 @@ export function runtimeSandboxInterpreterPath(
   return "/opt/science-env/bin/python";
 }
 
+const SHELL_ALIAS_MOUNT = "/opt/science-python-aliases";
+
+/**
+ * `python`/`python3` aliases for an environment whose `bin/` ships only a
+ * versioned interpreter (a standalone install such as `bin/python3.12`). The
+ * aliases are symlinks in a runner-owned directory, bound read-only into the
+ * sandbox and prepended to PATH; the user's prefix is never modified.
+ */
+export async function shellPythonAliasShim(
+  dataDir: string,
+  runtime: { interpreterPath: string; prefixPath: string },
+  sandbox: SandboxKind,
+): Promise<{ bindArgs: string[]; hostDir: string; pathEntry: string; cleanup: () => Promise<void> } | undefined> {
+  const bin = resolve(runtime.prefixPath, "bin");
+  const missing = (await Promise.all(["python", "python3"].map(async (name) =>
+    await access(resolve(bin, name)).then(() => false, () => true)))).some(Boolean);
+  if (!missing) return undefined;
+  const tempRoot = resolve(dataDir, "runner-runtime", "tmp");
+  await mkdir(tempRoot, { recursive: true });
+  const hostDir = await mkdtemp(resolve(tempRoot, "python-aliases-"));
+  try {
+    for (const name of ["python", "python3"]) await symlink(runtime.interpreterPath, resolve(hostDir, name));
+  } catch (error) {
+    await rm(hostDir, { force: true, recursive: true });
+    throw error;
+  }
+  return {
+    bindArgs: ["--ro-bind", hostDir, SHELL_ALIAS_MOUNT],
+    cleanup: async () => { await rm(hostDir, { force: true, recursive: true }); },
+    hostDir,
+    pathEntry: sandbox === "bubblewrap" ? SHELL_ALIAS_MOUNT : hostDir,
+  };
+}
+
 const sandboxProcessGroups = new WeakSet<ChildProcessWithoutNullStreams>();
 
 /**
@@ -2218,42 +2252,61 @@ export async function executeShell(
   const externalRoots = runtime?.revision.provisioner === "external"
     ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
     : [];
-  const launch = await prepareSandboxLaunch(config, {
-    npu,
-    chdir,
-    egress: await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy),
-    environmentBinds: runtime ? environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true, externalRoots) : localPythonPackageBindArguments(localPythonPackages),
-    environmentPaths: [
-      ...(runtime ? [runtime.prefixPath] : []),
-      ...externalRoots,
-      ...(runtime ? [] : localPythonPackages ? [localPythonPackages] : []),
-      ...(shellPythonPrefix === undefined ? [] : [shellPythonPrefix]),
-    ],
-    writableEnvironmentPaths: runtime?.writable === true ? [runtime.prefixPath] : [],
-    envProfile,
-    hostInterpreterMasks: [],
-    hostRuntimeSupport,
-    language: "shell",
-    pathEnv: runtime
-      ? (sandbox === "seatbelt"
-        ? [resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
-        : "/opt/science-env/bin:/usr/bin:/bin")
-      // A managed environment owns the interpreter; without one the shell gets
-      // the host's, and on macOS that must not be the Xcode shim (#1799). The
-      // directory is only prepended when it holds a real binary, so a host
-      // without Command Line Tools keeps the previous single-entry PATH.
-      // Filter the value, not its string form: `${undefined}` is "undefined",
-      // which is truthy and would survive the filter as a relative entry.
-      : shellPathEnv(shellPythonDirectoryPath, sandbox),
-    pythonPathEnv: !runtime && localPythonPackages
-      ? (sandbox === "seatbelt" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
-      : undefined,
-    readOnlyWorkspaceRoot,
-    skillRoots,
-    workspaceBindArgs: workspaceBinds.args,
-    workspaceMount: workspaceBinds.chdir,
-    workspaceRoot,
-  });
+  const shellAliases = runtime
+    ? await shellPythonAliasShim(config.dataDir, runtime, sandbox)
+    : undefined;
+  let launch: SandboxLaunch;
+  try {
+    launch = await prepareSandboxLaunch(config, {
+      npu,
+      chdir,
+      egress: await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy),
+      environmentBinds: runtime
+        ? [...environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true, externalRoots), ...(shellAliases?.bindArgs ?? [])]
+        : localPythonPackageBindArguments(localPythonPackages),
+      environmentPaths: [
+        ...(runtime ? [runtime.prefixPath] : []),
+        ...externalRoots,
+        ...(shellAliases ? [shellAliases.hostDir] : []),
+        ...(runtime ? [] : localPythonPackages ? [localPythonPackages] : []),
+        ...(shellPythonPrefix === undefined ? [] : [shellPythonPrefix]),
+      ],
+      writableEnvironmentPaths: runtime?.writable === true ? [runtime.prefixPath] : [],
+      envProfile,
+      hostInterpreterMasks: [],
+      hostRuntimeSupport,
+      language: "shell",
+      pathEnv: runtime
+        ? (sandbox === "seatbelt"
+          ? [...(shellAliases ? [shellAliases.pathEntry] : []), resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+          : `${shellAliases ? `${shellAliases.pathEntry}:` : ""}/opt/science-env/bin:/usr/bin:/bin`)
+        // A managed environment owns the interpreter; without one the shell gets
+        // the host's, and on macOS that must not be the Xcode shim (#1799). The
+        // directory is only prepended when it holds a real binary, so a host
+        // without Command Line Tools keeps the previous single-entry PATH.
+        // Filter the value, not its string form: `${undefined}` is "undefined",
+        // which is truthy and would survive the filter as a relative entry.
+        : shellPathEnv(shellPythonDirectoryPath, sandbox),
+      pythonPathEnv: !runtime && localPythonPackages
+        ? (sandbox === "seatbelt" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
+        : undefined,
+      readOnlyWorkspaceRoot,
+      skillRoots,
+      workspaceBindArgs: workspaceBinds.args,
+      workspaceMount: workspaceBinds.chdir,
+      workspaceRoot,
+    });
+  } catch (error) {
+    await shellAliases?.cleanup().catch(() => undefined);
+    throw error;
+  }
+  if (shellAliases) {
+    const previousCleanup = launch.cleanup;
+    launch.cleanup = async () => {
+      await shellAliases.cleanup().catch(() => undefined);
+      await previousCleanup?.();
+    };
+  }
   await assertSandboxWorkspaceLinks(config, launch, workspaceRoot, readOnlyWorkspaceRoot, signal);
   const commandArguments = [
     sandboxCommandPath(launch, "/usr/bin/bash", "/bin/bash"),
