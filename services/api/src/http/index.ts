@@ -149,6 +149,7 @@ import { findWindowsReservedDeviceSegment, normalizeWorkspaceRelativePath, resol
 import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
+  handleContinueRun as handleEvolveContinueRun,
   handleGetCandidate as handleEvolveGetCandidate,
   handleListRuns as handleEvolveListRuns,
   handleRetryRun as handleEvolveRetryRun,
@@ -4441,6 +4442,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         await handleEvolveRetryRun(
           response, evolutionStore, evolveOrchestrator,
           decodePathParam(evolveRunRetryMatch[1]!, "runId"), store,
+        );
+        return;
+      }
+
+      const evolveRunContinueMatch = url.pathname.match(/^\/api\/evolve\/runs\/([^/]+)\/continue$/);
+      if (evolveRunContinueMatch && request.method === "POST") {
+        await handleEvolveContinueRun(
+          request, response, evolutionStore, evolveOrchestrator,
+          decodePathParam(evolveRunContinueMatch[1]!, "runId"), store,
         );
         return;
       }

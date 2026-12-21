@@ -58,6 +58,14 @@ import { OFFLINE_CDR, offlineCdrGoal } from "./offline-cdr.js";
 import { probeEvolveSandbox, toSidecarCapability, type EvolveSandboxCapability } from "./sandbox.js";
 import { EvolveSidecarError, type EvolveSidecarClient, type EvolveStopReason } from "./sidecar.js";
 import type { EvolutionStore } from "./store.js";
+import {
+  continueFromCommittedRound,
+  type ContinueAuthorizeItem,
+  type ContinueRoundResult,
+  type ContinueSessionGuard,
+  type RoundItemExecutor,
+} from "./round-continue.js";
+import type { ResolveRoundVersion } from "./round-manifest.js";
 
 export type EvolveRunSubscriber = (record: EvolveEventRecord) => void;
 
@@ -116,6 +124,8 @@ function failureFrom(error: unknown): EvolveRunFailure {
 }
 
 export type RetryEvolveRunResult = { refusedBecause: string } | { run: EvolveRun };
+
+export type ContinueEvolveRunResult = ContinueRoundResult;
 
 /** Whether this goal is scored by running the project's tests. */
 function gatedByTests(goal: EvolveGoal): boolean {
@@ -601,6 +611,26 @@ export class EvolveOrchestrator {
     const run = await this.store.createRun(input);
     void this.drive(run);
     return run;
+  }
+
+  /**
+   * Continue from one specified committed round.
+   *
+   * This is the scheduling entry: it reuses E01/E02 identity and manifests,
+   * refuses engines that cannot inherit, and never starts a silent full rerun.
+   * The synthetic stub path executes only the items the plan marks recompute.
+   */
+  async continueFromRound(
+    parentRunId: string,
+    request: unknown,
+    options: {
+      sessions?: ContinueSessionGuard;
+      resolveVersion?: ResolveRoundVersion;
+      executor?: RoundItemExecutor;
+      authorizeItem?: ContinueAuthorizeItem;
+    } = {},
+  ): Promise<ContinueEvolveRunResult> {
+    return continueFromCommittedRound(this.store, parentRunId, request, options);
   }
 
   async startOfflineCdr(sessionId: string, projectId: string): Promise<RetryEvolveRunResult> {

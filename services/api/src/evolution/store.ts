@@ -169,6 +169,11 @@ export class EvolutionStore {
     this.root = resolve(dataDir, "evolution");
   }
 
+  /** Data directory that owns this store's `evolution/` tree. */
+  get dataDir(): string {
+    return resolve(this.root, "..");
+  }
+
   /** Idempotent: safe on every boot. */
   async initialize(): Promise<void> {
     for (const directory of RUN_DIRECTORIES) {

@@ -1,0 +1,433 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * E03: continue from a specified committed round and count executor calls.
+ *
+ * Unchanged A and B must add 0 executions. A new C must execute once. A
+ * condition change recomputes only the affected items. Retrieval being off
+ * must not change inheritance. Snapshots, unauthorized sessions and engines
+ * that cannot inherit are refused without a silent full rerun.
+ */
+
+import { createTest } from "../../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { rm } from "node:fs/promises";
+import { resolve } from "node:path";
+
+import type { EvolveGoal } from "@sciencediscovery/schema";
+
+import { EvolveOrchestrator } from "./orchestrator.js";
+import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
+import {
+  CountingRoundExecutor,
+  ContinueRoundError,
+  continueFromCommittedRound,
+  writeRoundVersion,
+  type ContinueItemSpec,
+} from "./round-continue.js";
+import { publishRoundManifest } from "./round-manifest.js";
+import { handleContinueRun } from "./routes.js";
+import { EvolveSidecarClient } from "./sidecar.js";
+import { EvolutionStore } from "./store.js";
+import { SessionStoreHttpError } from "../store.js";
+
+function temporaryDataDir(name: string): string {
+  return resolve(process.cwd(), ".tmp", `${name}-${Date.now()}-${process.pid}`);
+}
+
+function goal(engine?: string): EvolveGoal {
+  return {
+    algorithm: "puct",
+    baselineProgramCas: "sha256:baseline",
+    budget: {
+      candidateTimeoutSeconds: 60,
+      expansions: 6,
+      maxCostCents: 500,
+      maxSeconds: 1800,
+      maxTokens: 200_000,
+      maxTokensPerCall: 16_000,
+      workers: 1,
+    },
+    ...(engine ? { engine } : {}),
+    frozen: ["score.py"],
+    modelId: "model-1",
+    scorecard: {
+      aggregate: "weighted_sum",
+      confirmedAt: "2026-08-19T00:00:00.000Z",
+      confirmedBy: "tester",
+      constraints: [],
+      criteria: [],
+      derivedFrom: { draftRunId: "draft-1", statement: "Push the accuracy up" },
+      hash: "sha256:card",
+      schemaVersion: 1,
+      solvedThreshold: 0.999,
+    },
+    schemaVersion: 2,
+    statement: "Push the accuracy up",
+    target: { entrypoint: "classify.py", kind: "program", programId: "p1" },
+  };
+}
+
+function spec(itemId: string, dependsOn: string[] = [], digest = `digest-${itemId}`): ContinueItemSpec {
+  return {
+    itemId,
+    inputDigest: digest,
+    programVersion: "prog-1",
+    modelVersion: "model-1",
+    configDigest: "cfg-1",
+    randomness: "seed-0",
+    dependsOn,
+  };
+}
+
+function publishedItem(item: ContinueItemSpec, versionId: string, sha256: string): RoundManifestItem {
+  return {
+    ...item,
+    status: "completed",
+    versionId,
+    sha256,
+  };
+}
+
+async function seedParent(
+  dataDir: string,
+  store: EvolutionStore,
+  items: RoundManifestItem[],
+  engine = "stub",
+): Promise<{ runId: string; versions: Map<string, string> }> {
+  await store.initialize();
+  const run = await store.createRun({ goal: goal(engine), sessionId: "session-1", projectId: "project-1" });
+  const accepted = await new RoundCommitLog(dataDir).accept(run.id, {
+    type: "round_completed", engineRound: 1, commitId: "c1",
+  }, 4);
+  assert.equal(accepted.accepted, true);
+  if (!accepted.accepted) throw new Error("parent commit was not accepted");
+  const versions = new Map<string, string>();
+  for (const item of items) {
+    if (item.versionId && item.sha256) {
+      versions.set(item.versionId, item.sha256);
+      await writeRoundVersion(dataDir, { versionId: item.versionId, sha256: item.sha256 });
+    }
+  }
+  const published = await publishRoundManifest(dataDir, accepted.commit, items, async (versionId) => {
+    const sha256 = versions.get(versionId);
+    return sha256 ? { versionId, sha256 } : undefined;
+  });
+  assert.equal(published.published, true);
+  await store.finishRun(run.id, "succeeded");
+  return { runId: run.id, versions };
+}
+
+function resolver(versions: Map<string, string>) {
+  return async (versionId: string) => {
+    const sha256 = versions.get(versionId);
+    return sha256 ? { versionId, sha256 } : undefined;
+  };
+}
+
+test("unchanged A and B add 0 executions and new C executes once", async () => {
+  const dataDir = temporaryDataDir("round-continue-abc");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const executor = new CountingRoundExecutor(dataDir);
+    const result = await continueFromCommittedRound(store, parent.runId, {
+      requestId: "req-abc",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { resolveVersion: resolver(parent.versions), executor });
+
+    assert.equal(result.childRun.resumedFromRunId, parent.runId);
+    assert.deepEqual(result.reused, ["A", "B"]);
+    assert.deepEqual(result.recomputed, ["C"]);
+    assert.equal(executor.count("A"), 0);
+    assert.equal(executor.count("B"), 0);
+    assert.equal(executor.count("C"), 1);
+    assert.deepEqual(result.executionCounts, { A: 0, B: 0, C: 1 });
+    assert.equal((await store.listRuns("session-1")).length, 2);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a changed B recomputes only B and the items that depend on it", async () => {
+  const dataDir = temporaryDataDir("round-continue-changed-b");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+      publishedItem(spec("C", ["B"]), "ver-c", "hash-c"),
+    ]);
+    const executor = new CountingRoundExecutor(dataDir);
+    const result = await continueFromCommittedRound(store, parent.runId, {
+      requestId: "req-changed-b",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B", [], "digest-B-changed"), spec("C", ["B"])],
+    }, { resolveVersion: resolver(parent.versions), executor });
+
+    assert.deepEqual(result.reused, ["A"]);
+    assert.deepEqual(result.recomputed, ["B", "C"]);
+    assert.equal(executor.count("A"), 0);
+    assert.equal(executor.count("B"), 1);
+    assert.equal(executor.count("C"), 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("concurrent retries of the same request create one child run", async () => {
+  const dataDir = temporaryDataDir("round-continue-dedupe");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const executor = new CountingRoundExecutor(dataDir);
+    const request = {
+      requestId: "req-same",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    const [first, second] = await Promise.all([
+      continueFromCommittedRound(store, parent.runId, request, { resolveVersion: resolver(parent.versions), executor }),
+      continueFromCommittedRound(store, parent.runId, request, { resolveVersion: resolver(parent.versions), executor }),
+    ]);
+    assert.equal(first.childRun.id, second.childRun.id);
+    assert.equal((await store.listRuns("session-1")).filter((run) => run.resumedFromRunId === parent.runId).length, 1);
+    assert.equal(executor.count("C"), 1);
+    assert.equal(executor.count("A"), 0);
+    assert.equal(executor.count("B"), 0);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("retrieval disabled still inherits unchanged items", async () => {
+  const dataDir = temporaryDataDir("round-continue-no-retrieval");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const executor = new CountingRoundExecutor(dataDir);
+    const result = await continueFromCommittedRound(store, parent.runId, {
+      requestId: "req-no-retrieval",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      retrievalEnabled: false,
+      items: [spec("A"), spec("B"), spec("C")],
+    }, { resolveVersion: resolver(parent.versions), executor });
+    assert.equal(result.retrievalEnabled, false);
+    assert.equal(executor.count("A"), 0);
+    assert.equal(executor.count("B"), 0);
+    assert.equal(executor.count("C"), 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a snapshot, foreign session, unsupported engine or uncommitted round is refused", async () => {
+  const dataDir = temporaryDataDir("round-continue-refuse");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+    ]);
+    const executor = new CountingRoundExecutor(dataDir);
+    const base = {
+      requestId: "req-refuse",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("C")],
+    };
+
+    await store.patchRun(parent.runId, { origin: "snapshot" });
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parent.runId, base, { resolveVersion: resolver(parent.versions), executor }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+    );
+    await store.patchRun(parent.runId, { origin: undefined });
+
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parent.runId, { ...base, sessionId: "session-other" }, {
+        resolveVersion: resolver(parent.versions), executor,
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 403,
+    );
+
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parent.runId, { ...base, engineRound: 2, commitId: "missing" }, {
+        resolveVersion: resolver(parent.versions), executor,
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+    );
+
+    const production = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a2", "hash-a2"),
+    ], "puct");
+    await assert.rejects(
+      () => continueFromCommittedRound(store, production.runId, { ...base, requestId: "req-puct" }, {
+        resolveVersion: resolver(production.versions), executor,
+      }),
+      (error: unknown) => error instanceof ContinueRoundError
+        && error.statusCode === 409
+        && error.code === "HISTORY_VIEW_ONLY",
+    );
+
+    assert.equal(executor.count("A"), 0);
+    assert.equal(executor.count("C"), 0);
+    assert.equal((await store.listRuns("session-1")).every((run) => !run.resumedFromRunId), true);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a read-only session and an unauthorized item are refused", async () => {
+  const dataDir = temporaryDataDir("round-continue-auth");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+    ]);
+    const executor = new CountingRoundExecutor(dataDir);
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parent.runId, {
+        requestId: "req-locked",
+        sessionId: "session-1",
+        engineRound: 1,
+        commitId: "c1",
+        items: [spec("A")],
+      }, {
+        resolveVersion: resolver(parent.versions),
+        executor,
+        sessions: {
+          assertSessionWritable() {
+            throw new SessionStoreHttpError("Session is archived and read-only", 409);
+          },
+        },
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+    );
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parent.runId, {
+        requestId: "req-unauth-item",
+        sessionId: "session-1",
+        engineRound: 1,
+        commitId: "c1",
+        items: [spec("A"), spec("secret")],
+      }, {
+        resolveVersion: resolver(parent.versions),
+        executor,
+        authorizeItem: (item) => item.itemId !== "secret",
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 403,
+    );
+    assert.equal(executor.count("A"), 0);
+    assert.equal((await store.listRuns("session-1")).length, 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("the HTTP continue entry uses the orchestrator and keeps the same counts", async () => {
+  const dataDir = temporaryDataDir("round-continue-http");
+  const store = new EvolutionStore(dataDir);
+  const executor = new CountingRoundExecutor(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const orchestrator = new EvolveOrchestrator(
+      store,
+      new EvolveSidecarClient({ internalToken: "test", url: "http://127.0.0.1:9" }),
+      null,
+      async () => ({ backend: "bwrap", bwrapPath: "bwrap", disableUserns: false, procMode: "proc" }),
+    );
+    const server = createServer((request, response) => {
+      void (async () => {
+        const url = new URL(request.url ?? "/", "http://127.0.0.1");
+        const match = url.pathname.match(/^\/api\/evolve\/runs\/([^/]+)\/continue$/);
+        if (match && request.method === "POST") {
+          return handleContinueRun(request, response, store, orchestrator, decodeURIComponent(match[1]!), undefined, {
+            resolveVersion: resolver(parent.versions),
+            executor,
+          });
+        }
+        response.writeHead(404).end();
+      })().catch((error: unknown) => {
+        response.writeHead(500, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+      });
+    });
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/api/evolve/runs/${parent.runId}/continue`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          requestId: "req-http",
+          sessionId: "session-1",
+          engineRound: 1,
+          commitId: "c1",
+          retrievalEnabled: false,
+          items: [spec("A"), spec("B"), spec("C")],
+        }),
+      });
+      assert.equal(response.status, 201);
+      const body = await response.json() as { executionCounts: Record<string, number>; childRun: { resumedFromRunId?: string } };
+      assert.equal(body.childRun.resumedFromRunId, parent.runId);
+      assert.deepEqual(body.executionCounts, { A: 0, B: 0, C: 1 });
+      assert.equal(executor.count("A"), 0);
+      assert.equal(executor.count("B"), 0);
+      assert.equal(executor.count("C"), 1);
+
+      const refused = await fetch(`http://127.0.0.1:${port}/api/evolve/runs/${parent.runId}/continue`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          requestId: "req-http-foreign",
+          sessionId: "session-other",
+          engineRound: 1,
+          commitId: "c1",
+          items: [spec("A")],
+        }),
+      });
+      assert.equal(refused.status, 403);
+    } finally {
+      await new Promise<void>((closed) => { server.close(() => closed()); });
+    }
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});

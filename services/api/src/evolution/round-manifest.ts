@@ -449,6 +449,22 @@ export async function readLastReusableManifest(
   return readPointedManifest(dataDir, runId, state.lastReusable);
 }
 
+/** Read one committed round by the identity the user selected. */
+export async function readCommittedRoundManifest(
+  dataDir: string,
+  runId: string,
+  engineRound: number,
+  commitId: string,
+): Promise<PublishedRoundManifest | undefined> {
+  if (!Number.isInteger(engineRound) || engineRound < 1 || typeof commitId !== "string" || !commitId) {
+    return undefined;
+  }
+  const state = await readState(dataDir, runId);
+  const pointer = state.committed.find((item) => item.engineRound === engineRound && item.commitId === commitId);
+  if (!pointer) return undefined;
+  return readPointedManifest(dataDir, runId, pointer);
+}
+
 export function reusableItemIds(manifest: PublishedRoundManifest | undefined): string[] {
   return manifest?.items.filter((item) => item.reusable).map((item) => item.itemId) ?? [];
 }

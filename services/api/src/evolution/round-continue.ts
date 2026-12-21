@@ -1,0 +1,610 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * E03: continue from one specified committed round.
+ *
+ * The caller names the parent run, the committed round and a request id.
+ * SD re-checks scope, write permission, engine capability, fixed versions
+ * and item dependencies, then creates one child run. Reused items are handed
+ * to the executor as existing outputs and are not executed again. Current
+ * puct, openevolve and cdr engines still cannot inherit; that path is refused
+ * as history-view-only and never falls back to a silent full rerun.
+ */
+
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+
+import type { EvolveAlgorithm, EvolveGoal, EvolveRun } from "@sciencediscovery/schema";
+
+import { replaceFile } from "../atomic-file.js";
+import { engineRoundCapability, RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
+import {
+  publishRoundManifest,
+  readCommittedRoundManifest,
+  type PublishedRoundManifest,
+  type ResolveRoundVersion,
+  type ResolvedRoundVersion,
+} from "./round-manifest.js";
+import { EvolutionStore, isValidRunId, withEvolutionRunLock } from "./store.js";
+
+export const CONTINUE_RECEIPT_FORMAT = "sd-evolve-continue-v1";
+export const ROUND_VERSION_CATALOG_FORMAT = "sd-evolve-round-versions-v1";
+
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+export type ContinueDecision = "reuse" | "recompute" | "unreadable";
+
+export type ContinueItemSpec = {
+  itemId: string;
+  inputDigest: string;
+  programVersion: string;
+  modelVersion: string;
+  configDigest: string;
+  randomness: string;
+  dependsOn: string[];
+  caseId?: string;
+  versionId?: string;
+  sha256?: string;
+};
+
+export type ContinuePlanItem = {
+  itemId: string;
+  decision: ContinueDecision;
+  reason: string;
+  versionId?: string;
+  sha256?: string;
+};
+
+export type ContinueRoundRequest = {
+  requestId: string;
+  sessionId: string;
+  engineRound: number;
+  commitId: string;
+  items: ContinueItemSpec[];
+  /** Retrieval never decides inheritance. Recorded only for the receipt. */
+  retrievalEnabled?: boolean;
+};
+
+export type ContinueSessionGuard = {
+  assertSessionWritable(sessionId: string): {
+    id: string;
+    projectId: string;
+    researchSnapshot?: { operationId: string };
+  };
+  getSession?(sessionId: string): {
+    id: string;
+    projectId: string;
+    researchSnapshot?: { operationId: string };
+  } | undefined;
+};
+
+export type ContinueAuthorizeItem = (item: ContinueItemSpec, run: EvolveRun) => Promise<boolean> | boolean;
+
+export type RoundItemExecutor = {
+  execute(item: ContinueItemSpec): Promise<ResolvedRoundVersion>;
+};
+
+export type ContinueRoundResult = {
+  parentRunId: string;
+  parentEngineRound: number;
+  parentCommitId: string;
+  childRun: EvolveRun;
+  plan: ContinuePlanItem[];
+  executionCounts: Record<string, number>;
+  reused: string[];
+  recomputed: string[];
+  retrievalEnabled: boolean;
+  requestId: string;
+};
+
+export class ContinueRoundError extends Error {
+  constructor(message: string, readonly statusCode: 400 | 403 | 404 | 409, readonly code?: string) {
+    super(message);
+    this.name = "ContinueRoundError";
+  }
+}
+
+type ContinueReceipt = {
+  format: typeof CONTINUE_RECEIPT_FORMAT;
+  requestId: string;
+  identity: string;
+  result: ContinueRoundResult;
+};
+
+type VersionCatalog = {
+  format: typeof ROUND_VERSION_CATALOG_FORMAT;
+  versions: Record<string, string>;
+};
+
+class ContinueLocks {
+  private readonly tails = new Map<string, Promise<unknown>>();
+
+  run<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.tails.get(key) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    this.tails.set(key, next.catch(() => undefined));
+    return next;
+  }
+}
+
+const CONTINUE_LOCKS = new ContinueLocks();
+
+/** Current production engines cannot inherit. The stub engine is the synthetic path. */
+export function canInheritCompletedRounds(goal: Pick<EvolveGoal, "algorithm" | "engine">): boolean {
+  if (goal.engine === "stub") return true;
+  return engineRoundCapability(goal.algorithm as EvolveAlgorithm).inheritCompletedRounds;
+}
+
+export function historyViewOnlyReason(goal: Pick<EvolveGoal, "algorithm" | "engine">): string {
+  const capability = engineRoundCapability(goal.algorithm as EvolveAlgorithm);
+  return `engine ${goal.engine ?? goal.algorithm} can only view history: ${capability.reason}`;
+}
+
+function receiptPath(dataDir: string, requestId: string): string {
+  return resolve(dataDir, "evolution", "continue-requests", `${requestId}.json`);
+}
+
+function catalogPath(dataDir: string): string {
+  return resolve(dataDir, "evolution", "round-versions.json");
+}
+
+async function writeAtomic(target: string, body: unknown): Promise<void> {
+  const directory = resolve(target, "..");
+  await mkdir(directory, { recursive: true });
+  const temporary = resolve(directory, `.continue-${process.pid}-${randomUUID()}.tmp`);
+  await writeFile(temporary, `${JSON.stringify(body, null, 2)}\n`, "utf8");
+  try {
+    await replaceFile(temporary, target);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+}
+
+export async function readRoundVersionCatalog(dataDir: string): Promise<Map<string, string>> {
+  try {
+    const parsed = JSON.parse(await readFile(catalogPath(dataDir), "utf8")) as VersionCatalog;
+    if (parsed.format !== ROUND_VERSION_CATALOG_FORMAT || !parsed.versions || typeof parsed.versions !== "object") {
+      return new Map();
+    }
+    return new Map(Object.entries(parsed.versions).filter((entry) => typeof entry[1] === "string"));
+  } catch {
+    return new Map();
+  }
+}
+
+export async function writeRoundVersion(dataDir: string, version: ResolvedRoundVersion): Promise<void> {
+  const versions = await readRoundVersionCatalog(dataDir);
+  versions.set(version.versionId, version.sha256);
+  await writeAtomic(catalogPath(dataDir), {
+    format: ROUND_VERSION_CATALOG_FORMAT,
+    versions: Object.fromEntries(versions),
+  } satisfies VersionCatalog);
+}
+
+export function catalogResolver(dataDir: string, fallback?: ResolveRoundVersion): ResolveRoundVersion {
+  return async (versionId) => {
+    const versions = await readRoundVersionCatalog(dataDir);
+    const sha256 = versions.get(versionId);
+    if (sha256) return { versionId, sha256 };
+    return fallback?.(versionId);
+  };
+}
+
+/** Counting executor used to prove reuse skipped a real call. */
+export class CountingRoundExecutor implements RoundItemExecutor {
+  readonly counts = new Map<string, number>();
+
+  constructor(private readonly dataDir?: string) {}
+
+  count(itemId: string): number {
+    return this.counts.get(itemId) ?? 0;
+  }
+
+  snapshot(): Record<string, number> {
+    return Object.fromEntries(this.counts);
+  }
+
+  async execute(item: ContinueItemSpec): Promise<ResolvedRoundVersion> {
+    this.counts.set(item.itemId, this.count(item.itemId) + 1);
+    const version = {
+      versionId: `ver-${item.itemId}-${item.inputDigest}`,
+      sha256: `hash-${item.itemId}-${item.inputDigest}`,
+    };
+    if (this.dataDir) await writeRoundVersion(this.dataDir, version);
+    return version;
+  }
+}
+
+function sessionScope(session: { projectId: string; researchSnapshot?: { operationId: string } }): string {
+  return session.researchSnapshot ? `snapshot:${session.researchSnapshot.operationId}` : `project:${session.projectId}`;
+}
+
+function validRequestId(value: unknown): value is string {
+  return typeof value === "string" && REQUEST_ID_PATTERN.test(value);
+}
+
+function text(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function inputsComplete(item: ContinueItemSpec): boolean {
+  return text(item.itemId) && text(item.inputDigest) && text(item.programVersion)
+    && text(item.modelVersion) && text(item.configDigest) && text(item.randomness);
+}
+
+function identityOf(item: Pick<RoundManifestItem, "inputDigest" | "programVersion" | "modelVersion" | "configDigest" | "randomness">): string {
+  return JSON.stringify({
+    inputDigest: item.inputDigest,
+    programVersion: item.programVersion,
+    modelVersion: item.modelVersion,
+    configDigest: item.configDigest,
+    randomness: item.randomness,
+  });
+}
+
+function normalizeItems(value: unknown): ContinueItemSpec[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new ContinueRoundError("continue request needs at least one item", 400);
+  }
+  const seen = new Set<string>();
+  return value.map((entry, index) => {
+    if (!entry || typeof entry !== "object") {
+      throw new ContinueRoundError(`continue item ${index} is invalid`, 400);
+    }
+    const item = entry as Partial<ContinueItemSpec>;
+    if (!text(item.itemId) || seen.has(item.itemId)) {
+      throw new ContinueRoundError(`continue item ${index} has an invalid or duplicate itemId`, 400);
+    }
+    seen.add(item.itemId);
+    return {
+      itemId: item.itemId,
+      inputDigest: typeof item.inputDigest === "string" ? item.inputDigest : "",
+      programVersion: typeof item.programVersion === "string" ? item.programVersion : "",
+      modelVersion: typeof item.modelVersion === "string" ? item.modelVersion : "",
+      configDigest: typeof item.configDigest === "string" ? item.configDigest : "",
+      randomness: typeof item.randomness === "string" ? item.randomness : "",
+      dependsOn: Array.isArray(item.dependsOn) ? item.dependsOn.filter((dep): dep is string => typeof dep === "string") : [],
+      ...(text(item.caseId) ? { caseId: item.caseId } : {}),
+      ...(text(item.versionId) ? { versionId: item.versionId } : {}),
+      ...(text(item.sha256) ? { sha256: item.sha256 } : {}),
+    };
+  });
+}
+
+export function parseContinueRequest(body: unknown): ContinueRoundRequest {
+  if (!body || typeof body !== "object") throw new ContinueRoundError("continue request is missing", 400);
+  const value = body as Partial<ContinueRoundRequest>;
+  if (!validRequestId(value.requestId)) throw new ContinueRoundError("continue requestId is invalid", 400);
+  if (!text(value.sessionId)) throw new ContinueRoundError("continue sessionId is required", 400);
+  if (!Number.isInteger(value.engineRound) || Number(value.engineRound) < 1) {
+    throw new ContinueRoundError("continue engineRound must be an integer of at least 1", 400);
+  }
+  if (!validRequestId(value.commitId)) throw new ContinueRoundError("continue commitId is invalid", 400);
+  return {
+    requestId: value.requestId,
+    sessionId: value.sessionId,
+    engineRound: Number(value.engineRound),
+    commitId: value.commitId,
+    items: normalizeItems(value.items),
+    retrievalEnabled: value.retrievalEnabled !== false,
+  };
+}
+
+function requestIdentity(parentRunId: string, request: ContinueRoundRequest): string {
+  return JSON.stringify({
+    parentRunId,
+    sessionId: request.sessionId,
+    engineRound: request.engineRound,
+    commitId: request.commitId,
+    items: request.items,
+  });
+}
+
+async function readReceipt(dataDir: string, requestId: string): Promise<ContinueReceipt | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(receiptPath(dataDir, requestId), "utf8")) as ContinueReceipt;
+    if (parsed.format !== CONTINUE_RECEIPT_FORMAT || parsed.requestId !== requestId || !parsed.result) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+async function assertContinueAccess(
+  store: EvolutionStore,
+  parentRunId: string,
+  request: ContinueRoundRequest,
+  sessions?: ContinueSessionGuard,
+): Promise<EvolveRun> {
+  if (!isValidRunId(parentRunId)) throw new ContinueRoundError("Evolve run not found", 404);
+  const parent = await store.readRun(parentRunId);
+  if (!parent) throw new ContinueRoundError("Evolve run not found", 404);
+  if (request.sessionId !== parent.sessionId) {
+    throw new ContinueRoundError("continue request is outside the parent run session", 403);
+  }
+  if (parent.origin === "snapshot") {
+    throw new ContinueRoundError("a read-only snapshot run cannot start a continuation", 409);
+  }
+  if (sessions) {
+    try {
+      const session = sessions.assertSessionWritable(parent.sessionId);
+      const parentSession = sessions.getSession?.(parent.sessionId) ?? session;
+      if (sessionScope(session) !== sessionScope(parentSession)) {
+        throw new ContinueRoundError("continue request is outside the parent research scope", 403);
+      }
+      if (parent.projectId && parent.projectId !== session.projectId && !session.researchSnapshot) {
+        throw new ContinueRoundError("continue request is outside the parent research scope", 403);
+      }
+    } catch (error) {
+      if (error instanceof ContinueRoundError) throw error;
+      if (error instanceof Error && "statusCode" in error && typeof (error as { statusCode: unknown }).statusCode === "number") {
+        throw new ContinueRoundError(error.message, ((error as { statusCode: number }).statusCode === 404 ? 404 : 409));
+      }
+      if (error instanceof Error && error.message === "Session not found") {
+        throw new ContinueRoundError(error.message, 404);
+      }
+      if (error instanceof Error && (error.message.includes("read-only") || error.message.includes("只读"))) {
+        throw new ContinueRoundError(error.message, 409);
+      }
+      throw error;
+    }
+  }
+  if (!canInheritCompletedRounds(parent.goal)) {
+    throw new ContinueRoundError(historyViewOnlyReason(parent.goal), 409, "HISTORY_VIEW_ONLY");
+  }
+  return parent;
+}
+
+export async function planRoundContinue(
+  dataDir: string,
+  parent: EvolveRun,
+  manifest: PublishedRoundManifest,
+  items: ContinueItemSpec[],
+  resolveVersion: ResolveRoundVersion,
+  authorizeItem?: ContinueAuthorizeItem,
+): Promise<ContinuePlanItem[]> {
+  const parentItems = new Map(manifest.items.map((item) => [item.itemId, item]));
+  const planned = new Map<string, ContinuePlanItem>();
+
+  for (const item of items) {
+    if (authorizeItem && !(await authorizeItem(item, parent))) {
+      throw new ContinueRoundError(`continue item ${item.itemId} is not authorized`, 403);
+    }
+    if (!inputsComplete(item)) {
+      planned.set(item.itemId, { itemId: item.itemId, decision: "unreadable", reason: "legal inputs are incomplete" });
+      continue;
+    }
+    const previous = parentItems.get(item.itemId);
+    if (!previous) {
+      planned.set(item.itemId, { itemId: item.itemId, decision: "recompute", reason: "item is new in this round" });
+      continue;
+    }
+    if (identityOf(previous) !== identityOf(item)) {
+      planned.set(item.itemId, { itemId: item.itemId, decision: "recompute", reason: "compute identity changed" });
+      continue;
+    }
+    if ((item.versionId && previous.versionId && item.versionId !== previous.versionId)
+      || (item.sha256 && previous.sha256 && item.sha256 !== previous.sha256)) {
+      planned.set(item.itemId, { itemId: item.itemId, decision: "recompute", reason: "fixed version changed" });
+      continue;
+    }
+    if (!previous.reusable || !previous.versionId || !previous.sha256) {
+      planned.set(item.itemId, {
+        itemId: item.itemId,
+        decision: "recompute",
+        reason: previous.reason ?? "parent item is not reusable",
+      });
+      continue;
+    }
+    const resolved = await resolveVersion(previous.versionId);
+    if (!resolved || resolved.versionId !== previous.versionId || resolved.sha256 !== previous.sha256) {
+      planned.set(item.itemId, {
+        itemId: item.itemId,
+        decision: "recompute",
+        reason: "fixed version no longer resolves",
+      });
+      continue;
+    }
+    planned.set(item.itemId, {
+      itemId: item.itemId,
+      decision: "reuse",
+      reason: "identity, version and hash still match",
+      versionId: previous.versionId,
+      sha256: previous.sha256,
+    });
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const item of items) {
+      const current = planned.get(item.itemId);
+      if (!current || current.decision === "unreadable") continue;
+      for (const dependency of item.dependsOn) {
+        const upstream = planned.get(dependency);
+        if (!upstream) {
+          planned.set(item.itemId, { itemId: item.itemId, decision: "unreadable", reason: `dependency ${dependency} is missing` });
+          changed = true;
+          break;
+        }
+        if (upstream.decision === "unreadable") {
+          planned.set(item.itemId, { itemId: item.itemId, decision: "unreadable", reason: `dependency ${dependency} is unreadable` });
+          changed = true;
+          break;
+        }
+        if (current.decision === "reuse" && upstream.decision !== "reuse") {
+          planned.set(item.itemId, {
+            itemId: item.itemId,
+            decision: "recompute",
+            reason: `dependency ${dependency} must be recomputed`,
+          });
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  return items.map((item) => planned.get(item.itemId)!);
+}
+
+export async function continueFromCommittedRound(
+  store: EvolutionStore,
+  parentRunId: string,
+  rawRequest: unknown,
+  options: {
+    sessions?: ContinueSessionGuard;
+    resolveVersion?: ResolveRoundVersion;
+    executor?: RoundItemExecutor;
+    authorizeItem?: ContinueAuthorizeItem;
+  } = {},
+): Promise<ContinueRoundResult> {
+  const request = parseContinueRequest(rawRequest);
+  const dataDir = store.dataDir;
+  return CONTINUE_LOCKS.run(`request:${request.requestId}`, async () => {
+    const existing = await readReceipt(dataDir, request.requestId);
+    if (existing) {
+      if (existing.identity !== requestIdentity(parentRunId, request)) {
+        throw new ContinueRoundError("continue requestId already belongs to a different request", 409);
+      }
+      const child = await store.readRun(existing.result.childRun.id);
+      if (!child) throw new ContinueRoundError("continue receipt points at a missing child run", 409);
+      return { ...existing.result, childRun: child };
+    }
+
+    const parent = await assertContinueAccess(store, parentRunId, request, options.sessions);
+    return withEvolutionRunLock(dataDir, parent.id, async () => {
+      const replay = await readReceipt(dataDir, request.requestId);
+      if (replay) {
+        if (replay.identity !== requestIdentity(parentRunId, request)) {
+          throw new ContinueRoundError("continue requestId already belongs to a different request", 409);
+        }
+        const child = await store.readRun(replay.result.childRun.id);
+        if (!child) throw new ContinueRoundError("continue receipt points at a missing child run", 409);
+        return { ...replay.result, childRun: child };
+      }
+
+      const manifest = await readCommittedRoundManifest(dataDir, parent.id, request.engineRound, request.commitId);
+      if (!manifest) {
+        throw new ContinueRoundError("specified round is not a committed readable manifest", 409);
+      }
+
+      const resolveVersion = options.resolveVersion ?? catalogResolver(dataDir);
+      const plan = await planRoundContinue(dataDir, parent, manifest, request.items, resolveVersion, options.authorizeItem);
+      const blocked = plan.filter((item) => item.decision === "unreadable");
+      if (blocked.length) {
+        throw new ContinueRoundError(
+          `cannot continue: ${blocked.map((item) => `${item.itemId} (${item.reason})`).join("; ")}`,
+          409,
+        );
+      }
+
+      const executor = options.executor ?? new CountingRoundExecutor(dataDir);
+      const child = await store.createRun({
+        goal: parent.goal,
+        ...(parent.projectId ? { projectId: parent.projectId } : {}),
+        resumedFromRunId: parent.id,
+        sessionId: parent.sessionId,
+      });
+
+      const produced = new Map<string, ResolvedRoundVersion>();
+      const childItems: RoundManifestItem[] = [];
+      const executionCounts: Record<string, number> = {};
+      for (const item of request.items) {
+        const decision = plan.find((entry) => entry.itemId === item.itemId)!;
+        if (decision.decision === "reuse") {
+          executionCounts[item.itemId] = 0;
+          childItems.push({
+            itemId: item.itemId,
+            inputDigest: item.inputDigest,
+            programVersion: item.programVersion,
+            modelVersion: item.modelVersion,
+            configDigest: item.configDigest,
+            randomness: item.randomness,
+            status: "completed",
+            versionId: decision.versionId,
+            sha256: decision.sha256,
+            dependsOn: item.dependsOn,
+            ...(item.caseId ? { caseId: item.caseId } : {}),
+          });
+          continue;
+        }
+        const version = await executor.execute(item);
+        produced.set(version.versionId, version);
+        await writeRoundVersion(dataDir, version);
+        executionCounts[item.itemId] = executor instanceof CountingRoundExecutor
+          ? executor.count(item.itemId)
+          : (executionCounts[item.itemId] ?? 0) + 1;
+        childItems.push({
+          itemId: item.itemId,
+          inputDigest: item.inputDigest,
+          programVersion: item.programVersion,
+          modelVersion: item.modelVersion,
+          configDigest: item.configDigest,
+          randomness: item.randomness,
+          status: "completed",
+          versionId: version.versionId,
+          sha256: version.sha256,
+          dependsOn: item.dependsOn,
+          ...(item.caseId ? { caseId: item.caseId } : {}),
+        });
+      }
+
+      const commitId = `c-${request.requestId}`.slice(0, 128);
+      const appended = await store.appendEvents(child.id, [{
+        createdAt: new Date().toISOString(),
+        event: { type: "round_completed", engineRound: 1, commitId },
+        sequence: 1,
+      }]);
+      const accepted = await new RoundCommitLog(dataDir).accept(child.id, {
+        type: "round_completed", engineRound: 1, commitId,
+      }, appended.lastSeq);
+      if (!accepted.accepted) {
+        throw new ContinueRoundError(accepted.reason, 409);
+      }
+      const published = await publishRoundManifest(dataDir, accepted.commit, childItems, async (versionId) => {
+        const local = produced.get(versionId);
+        if (local) return local;
+        return resolveVersion(versionId);
+      });
+      if (!published.published) {
+        throw new ContinueRoundError(published.reason ?? "child round manifest was not published", 409);
+      }
+
+      const finished = await store.finishRun(child.id, "succeeded");
+      const result: ContinueRoundResult = {
+        parentRunId: parent.id,
+        parentEngineRound: request.engineRound,
+        parentCommitId: request.commitId,
+        childRun: finished,
+        plan,
+        executionCounts,
+        reused: plan.filter((item) => item.decision === "reuse").map((item) => item.itemId),
+        recomputed: plan.filter((item) => item.decision === "recompute").map((item) => item.itemId),
+        retrievalEnabled: request.retrievalEnabled !== false,
+        requestId: request.requestId,
+      };
+      await writeAtomic(receiptPath(dataDir, request.requestId), {
+        format: CONTINUE_RECEIPT_FORMAT,
+        requestId: request.requestId,
+        identity: requestIdentity(parentRunId, request),
+        result,
+      } satisfies ContinueReceipt);
+      return result;
+    });
+  });
+}

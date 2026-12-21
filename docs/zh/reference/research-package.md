@@ -561,6 +561,14 @@ R12 仍留到性能评估阶段。
 
 R12 仍留到性能评估阶段。
 
+### 2026-12-21 Evolve-Protea E03（从指定已提交轮次继续）
+
+E02 在 `433074800` 通过第九轮复审后，E03 把“从指定已提交轮次继续”接到 `POST /api/evolve/runs/:runId/continue` 和 `EvolveOrchestrator.continueFromRound`。继续前复核会话作用域、可写权限、已提交清单身份、固定版本和计算项依赖。同一请求号的并发重试只创建一个子运行。只读快照、越权会话、越权计算项和不支持继承的生产引擎明确拒绝，不静默全量重算。
+
+合成 A/B/C 任务在执行端计数：第一轮完成且条件未变的 A、B 各新增 0 次，新增 C 执行 1 次。B 的计算身份变化时，只重算 B 以及依赖 B 的项。关闭检索后，继承结论不变。当前 puct、openevolve、cdr 仍不发出 `round_completed`，因此生产引擎继续时只提示仅查看历史。Protea 原生通道仍待主机可达。清单迁移留给 E04。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.9.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究

@@ -17,7 +17,8 @@
  *
  * Kept beside the orchestrator rather than inline in `http/index.ts`: the route
  * table there is already 2k lines, and these five handlers share a validator and
- * an SSE writer that have no other callers.
+ * an SSE writer that have no other callers. Continue is the E03 entry: it
+ * names a committed parent round and creates one child run.
  *
  * The event route mirrors the session-run one: `Accept: text/event-stream` gets
  * a live stream that replays from disk first, anything else gets the JSON list.
@@ -34,6 +35,8 @@ import { sendError, sendJson } from "../http/response.js";
 import { SessionStoreHttpError, type SessionStore } from "../store.js";
 
 import type { EvolveOrchestrator } from "./orchestrator.js";
+import { ContinueRoundError, type ContinueAuthorizeItem, type RoundItemExecutor } from "./round-continue.js";
+import type { ResolveRoundVersion } from "./round-manifest.js";
 import { EvolutionStoreError, type EvolutionStore } from "./store.js";
 
 interface CreateRunBody {
@@ -141,6 +144,52 @@ export async function handleRetryRun(
   const result = await orchestrator.retry(run);
   if ("refusedBecause" in result) return sendError(response, 409, result.refusedBecause);
   sendJson(response, 201, result.run);
+}
+
+/**
+ * Continue from a specified committed round.
+ *
+ * The desktop still has no general create-run route, so continue is its own
+ * narrow entry. The body names the parent round, request id and next items.
+ * Unsupported engines, snapshots and unauthorized sessions are refused here
+ * rather than started as a full rerun.
+ */
+export async function handleContinueRun(
+  request: IncomingMessage,
+  response: ServerResponse,
+  store: EvolutionStore,
+  orchestrator: EvolveOrchestrator,
+  runId: string,
+  sessions?: Pick<SessionStore, "assertSessionWritable" | "getSession">,
+  extras: {
+    resolveVersion?: ResolveRoundVersion;
+    executor?: RoundItemExecutor;
+    authorizeItem?: ContinueAuthorizeItem;
+  } = {},
+): Promise<void> {
+  const run = await readRunOr404(response, store, runId);
+  if (!run) return;
+  let body: unknown;
+  try {
+    body = await readJson(request);
+  } catch (error) {
+    return sendError(response, 400, error instanceof Error ? error.message : "continue request is invalid");
+  }
+  try {
+    const result = await orchestrator.continueFromRound(run.id, body, {
+      ...(sessions ? { sessions } : {}),
+      ...extras,
+    });
+    sendJson(response, 201, result);
+  } catch (error) {
+    if (error instanceof ContinueRoundError) {
+      return sendError(response, error.statusCode, error.message, error.code);
+    }
+    if (error instanceof SessionStoreHttpError) {
+      return sendError(response, error.statusCode, error.message, error.code);
+    }
+    throw error;
+  }
 }
 
 /**
