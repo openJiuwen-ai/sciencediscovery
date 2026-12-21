@@ -363,8 +363,9 @@ export interface ShellExecutionRequest extends ShellRecoveryOptions {
 
 /** Actionable interpretation of a Shell failure; stderr remains the source evidence. */
 export interface ShellExecutionDiagnostic {
-  code: "COMMAND_NOT_FOUND" | "SANDBOX_WRITE_DENIED" | "SANDBOX_XCRUN_CACHE_DENIED" | "CURL_WRITE_FAILED";
-  /** The missing command, for `COMMAND_NOT_FOUND`. */
+  code: "COMMAND_NOT_FOUND" | "SHELL_UNBOUND_VARIABLE" | "WINDOWS_STORE_PYTHON_ALIAS"
+    | "SANDBOX_WRITE_DENIED" | "SANDBOX_XCRUN_CACHE_DENIED" | "CURL_WRITE_FAILED";
+  /** The missing command for `COMMAND_NOT_FOUND`, or the unset variable for `SHELL_UNBOUND_VARIABLE`. */
   command?: string;
   /** The path a sandbox refused to write, for the `SANDBOX_*` codes. */
   path?: string;
