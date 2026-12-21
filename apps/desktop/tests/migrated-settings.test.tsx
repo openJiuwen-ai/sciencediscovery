@@ -367,6 +367,16 @@ test("#2401 科学记忆 keeps its switch row in the shared panel", async () => 
   try {
     assert.equal((markup(view).match(/settings-section is-row-panel/gu) ?? []).length, 1,
       "科学记忆 stopped opting into the shared row panel");
+    // #2688: the switch's explanation is a plain subtitle under the title, and
+    // the "!" affordance is gone.
+    assert.equal(view.root.findAllByProps({ className: "row-hint-affordance" }).length, 0,
+      "科学记忆 still hides the switch explanation behind the ! mark");
+    const hint = TEXT.settings.system.memory.enabledHint;
+    const title = view.root.findAll(node => node.props.className === "row-title"
+      && node.findAllByType("strong").some(strong => strong.children.includes(TEXT.settings.system.memory.enabled)));
+    assert.equal(title.length, 1, "科学记忆 lost its 启用科学记忆 title row");
+    const small = title[0].findAllByType("small").map(node => node.children.join(""));
+    assert.deepEqual(small, [hint], "the enabled hint is not the small line under the title");
   } finally { await close(view); }
 });
 

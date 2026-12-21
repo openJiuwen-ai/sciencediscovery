@@ -129,6 +129,15 @@ describe("the settings rows that keep their explanation painted", () => {
     assert.equal(prerequisite.length, 1, "the missing-key prerequisite is no longer visible");
     assert.match(prerequisite[0].tag, /\bhintVisible\b/u, "the missing-key prerequisite lost its explicit flag");
 
+    // 设置 › 科学记忆 (#2688): the user asked for the switch's explanation to be
+    // the same always-visible grey subtitle that 设置 › 研究思路树 rows use,
+    // instead of hiding behind the "!" mark. This row is deliberately added to
+    // the always-visible allowance with an explicit flag.
+    const memory = visible.filter((row) => row.file.endsWith("/MemorySettings.tsx")
+      && row.tag.includes("hint={text.enabledHint}") && row.tag.includes("title={text.enabled}"));
+    assert.equal(memory.length, 1, "the science-memory switch hint is no longer always visible");
+    assert.match(memory[0].tag, /\bhintVisible\b/u, "the science-memory switch hint lost its explicit flag");
+
     // IdeaTreeOverrideDialog now renders its custom stacked form layout rather
     // than `<Row>` elements, and IdeaTreeSettings renders unified panel rows
     // directly with always-visible subtitles per the Idea Tree design handoff.
@@ -157,8 +166,10 @@ describe("the settings rows that keep their explanation painted", () => {
     // bypass row (`hint={text.noProxyHint}`) and each module row (`hint={id}`).
     // The merge base's 7 always-visible rows become 10; no row was added or
     // removed here. The quota page (#2690) adds two source Row tags (rendering
-    // five rows): 12 always-visible source tags in total.
-    assert.equal(visible.length, 12, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
+    // five rows): 12 always-visible source tags. #2688 deliberately adds
+    // 设置 › 科学记忆「启用科学记忆」 to the allowance so its existing
+    // explanation reads as a normal subtitle under the title: 13 tags.
+    assert.equal(visible.length, 13, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
   });
 
   it("leaves every other hinted row behind the mark", () => {
@@ -175,8 +186,10 @@ describe("the settings rows that keep their explanation painted", () => {
     // hinted and drops the proxy-server row's hint: 37 − 1 = 36 rows, and
     // 30 − 3 painted − 1 dropped = 26 hidden. The quota page (#2690) paints
     // two more source tags (five rows): 12 painted, 24 hidden, still 36 tags.
+    // 设置 › 科学记忆 (#2688) keeps its one hinted row and marks it visible:
+    // still 36 rows, 13 painted and 24 − 1 = 23 hidden.
     assert.equal(rows.length, 36, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 24, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 23, "a hint escaped the mark without joining the allowance");
   });
 });
