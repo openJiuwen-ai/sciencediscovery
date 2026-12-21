@@ -641,6 +641,12 @@ E03 回执重放前重新核对会话可写和计算项授权。计算身份包�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.21.md`。
 
+### 2026-12-21 Evolve-Protea V01（合成任务软件回归）
+
+合成 stub 上核对了继承次数、副本隔离、重启、撤权、重复请求，以及结构通道关闭时的历史查询降级。模拟适配器只证明契约。原生 MMseqs2 与 Foldseek 仍未验证，因此不把 V01 写成双通道原生验收通过。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.22.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究
