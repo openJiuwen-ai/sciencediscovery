@@ -299,8 +299,20 @@ function runOrThrow(command: string, args: string[], what: string): void {
   }
 }
 
+/**
+ * The .app bundle that owns a macOS shell executable.
+ *
+ * A packaged Electron executable lives at `<Name>.app/Contents/MacOS/<exe>`;
+ * resolving two levels above its directory yields `<Name>.app`. Three levels
+ * would resolve to the Applications directory itself, which is not an .app
+ * and made every macOS update fail at the bundle check.
+ */
+export function macAppBundlePath(execPath: string): string {
+  return resolve(dirname(execPath), "../..");
+}
+
 function installMac(context: InstallContext): void {
-  const targetApp = resolve(dirname(context.execPath), "../../..");
+  const targetApp = macAppBundlePath(context.execPath);
   if (!targetApp.endsWith(".app")) {
     throw new ReleaseUpdateError(UPDATE_ERROR_CODES.installFailed, `running executable is not inside an .app bundle: ${context.execPath}`);
   }
