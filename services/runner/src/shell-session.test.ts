@@ -363,6 +363,8 @@ test("sedimentable variable policy filters reserved, blocked, and malformed keys
     PYTHONSTARTUP: "/tmp/s.py",
     PYTHONUNBUFFERED: "0",
     SAFE_TOKEN: "123",
+    SCIENCEDISCOVERY_SKILLS_DIR: "/run/skills",
+    SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR: "/workspace/.sciencediscovery/skill-extensions",
   });
   assert.deepEqual(variables, { FOO: "ok", SAFE_TOKEN: "123" });
 });

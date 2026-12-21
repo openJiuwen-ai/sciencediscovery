@@ -1629,6 +1629,7 @@ function buildDirectLaunch(options: {
   executable: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
+  skillRoots?: SandboxSkillRoots;
   workspaceRoot: string;
 }): SandboxLaunch {
   const env: Record<string, string> = {};
@@ -1643,6 +1644,10 @@ function buildDirectLaunch(options: {
   env.PATH = options.pathEnv;
   env.HOME = options.workspaceRoot;
   if (options.language === "python") env.PYTHONNOUSERSITE = "1";
+  if (options.skillRoots) {
+    env[SKILL_PACKAGES_ENVIRONMENT_VARIABLE] = options.skillRoots.packagesRoot;
+    env[SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE] = options.skillRoots.extensionsRoot;
+  }
   Object.assign(env, options.egress?.env ?? {});
   if (options.egress) env.NO_PROXY = "127.0.0.1,localhost";
   for (const [name, value] of Object.entries(options.envProfile?.variables ?? {})) {
@@ -2063,6 +2068,7 @@ export async function executePython(
           ...(runtime ? condaActivationPaths(runtime.prefixPath) : []),
           process.env.PATH ?? "",
         ].filter(Boolean).join(delimiter),
+        skillRoots,
         workspaceRoot,
       })
     : await prepareSandboxLaunch(config, {
@@ -2613,6 +2619,7 @@ async function runDirectShell(
     if (!(await stat(directory)).isDirectory()) throw new Error("cwd must be a directory");
     chdir = directory;
   }
+  const skillRoots = await resolveSandboxSkillRoots(config.dataDir, workspaceRoot, request.skillPackagesRoot);
   const launch = buildDirectLaunch({
     chdir,
     egress,
@@ -2620,6 +2627,7 @@ async function runDirectShell(
     executable: source.executable,
     language: "shell",
     pathEnv: source.pathEnv,
+    skillRoots,
     workspaceRoot,
   });
   const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
@@ -2636,7 +2644,11 @@ async function runDirectShell(
     "baseline",
     onOutput,
   ));
-  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none");
+  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none", {
+    command: request.code,
+    cwd: chdir,
+    platform: process.platform,
+  });
 
   const after = await workspaceSnapshot(workspaceRoot);
   const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
