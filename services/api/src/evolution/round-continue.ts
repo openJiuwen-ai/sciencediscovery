@@ -900,6 +900,9 @@ export async function continueFromCommittedRound(
           });
           continue;
         }
+        // Recheck before each new execution. An item already started may
+        // finish; a later dependent item must not start after revocation.
+        await assertContinueAccess(store, parentRunId, request, options.sessions);
         const version = await executor.execute(item);
         produced.set(version.versionId, version);
         if (isolated && versionScope) {

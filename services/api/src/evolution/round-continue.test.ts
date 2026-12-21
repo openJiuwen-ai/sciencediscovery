@@ -1222,3 +1222,82 @@ test("revoke before continue still refuses and a later legal retry stays idempot
     await rm(dataDir, { force: true, recursive: true });
   }
 });
+
+test("revoke during C does not schedule dependent D and does not rerun", async () => {
+  const dataDir = temporaryDataDir("round-continue-revoke-next");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const live = writableSessions();
+    const hold = holdGate();
+    const seen: string[] = [];
+    const executor = {
+      async execute(item: ContinueItemSpec) {
+        seen.push(item.itemId);
+        if (item.itemId === "C") await hold.wait();
+        return { versionId: `fresh-${item.itemId}`, sha256: `hash-${item.itemId}` };
+      },
+    };
+    const request = {
+      requestId: "revoke-during-c",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C"), spec("D", ["C"])],
+    };
+    const job = continueFromCommittedRound(store, parent.runId, request, {
+      sessions: live.sessions,
+      executor,
+      resolveVersion: resolver(parent.versions),
+    }).catch((error: unknown) => error);
+    await hold.waiting;
+    live.revoke();
+    hold.release();
+    const result = await job;
+    assert.ok(result instanceof ContinueRoundError && [403, 409].includes(result.statusCode));
+    assert.deepEqual(seen, ["C"]);
+    const retry = await continueFromCommittedRound(store, parent.runId, request, {
+      sessions: live.sessions,
+      executor,
+      resolveVersion: resolver(parent.versions),
+    }).catch((error: unknown) => error);
+    assert.ok(retry instanceof ContinueRoundError);
+    assert.deepEqual(seen, ["C"]);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("without revocation C and D execute once and retry stays idempotent", async () => {
+  const dataDir = temporaryDataDir("round-continue-revoke-next-control");
+  const store = new EvolutionStore(dataDir);
+  const executor = new CountingRoundExecutor(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const live = writableSessions();
+    const request = {
+      requestId: "control-cd",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C"), spec("D", ["C"])],
+    };
+    const first = await continueFromCommittedRound(store, parent.runId, request, {
+      sessions: live.sessions, executor, resolveVersion: resolver(parent.versions),
+    });
+    const replay = await continueFromCommittedRound(store, parent.runId, request, {
+      sessions: live.sessions, executor, resolveVersion: resolver(parent.versions),
+    });
+    assert.equal(replay.childRun.id, first.childRun.id);
+    assert.equal(executor.count("C"), 1);
+    assert.equal(executor.count("D"), 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
