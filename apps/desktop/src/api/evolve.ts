@@ -79,6 +79,61 @@ export function retryEvolveRun(client: ApiClient, runId: string): Promise<Evolve
   return client.request<EvolveRun>(`/api/evolve/runs/${encodeURIComponent(runId)}/retry`, { method: "POST" });
 }
 
+export interface EvolveContinueItem {
+  itemId: string;
+  inputDigest: string;
+  programVersion: string;
+  modelVersion: string;
+  configDigest: string;
+  randomness: string;
+  dependsOn: string[];
+  caseId?: string;
+  versionId?: string;
+  sha256?: string;
+}
+
+export interface EvolveContinuePlan {
+  runId: string;
+  sessionId: string;
+  parentRunId: string | null;
+  researchScopeId: string | null;
+  origin: "snapshot" | null;
+  canContinue: boolean;
+  reason: string | null;
+  lastRound: { engineRound: number; commitId: string; items: EvolveContinueItem[] } | null;
+}
+
+export interface EvolveContinueResult {
+  parentRunId: string;
+  parentEngineRound: number;
+  parentCommitId: string;
+  childRun: EvolveRun;
+  reused: string[];
+  recomputed: string[];
+  requestId: string;
+}
+
+export function getEvolveContinuePlan(client: ApiClient, runId: string): Promise<EvolveContinuePlan> {
+  return client.request<EvolveContinuePlan>(`/api/evolve/runs/${encodeURIComponent(runId)}/round`);
+}
+
+export function continueEvolveRun(
+  client: ApiClient,
+  runId: string,
+  body: {
+    requestId: string;
+    sessionId: string;
+    engineRound: number;
+    commitId: string;
+    items: EvolveContinueItem[];
+  },
+): Promise<EvolveContinueResult> {
+  return client.request<EvolveContinueResult>(`/api/evolve/runs/${encodeURIComponent(runId)}/continue`, {
+    body: JSON.stringify(body),
+    method: "POST",
+  });
+}
+
 /**
  * One candidate's text, by the hash the event stream carries.
  *

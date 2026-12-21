@@ -152,6 +152,7 @@ import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
   handleContinueRun as handleEvolveContinueRun,
+  handleGetContinuePlan as handleEvolveGetContinuePlan,
   handleGetCandidate as handleEvolveGetCandidate,
   handleListRuns as handleEvolveListRuns,
   handleRetryRun as handleEvolveRetryRun,
@@ -1540,7 +1541,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return sendJson(response, 200, await evolveStatusPayload(true));
       }
       if ((url.pathname.startsWith("/api/evolve/") || /^\/api\/sessions\/[^/]+\/idea-tree(?:\/|$)/.test(url.pathname))
-          && !(request.method === "GET" && /^\/api\/evolve\/runs(?:\/[^/]+\/(?:events|candidates\/[^/]+))?$/.test(url.pathname))
+          && !(request.method === "GET" && /^\/api\/evolve\/runs(?:\/[^/]+\/(?:events|candidates\/[^/]+|round))?$/.test(url.pathname))
+          && !(request.method === "POST" && /^\/api\/evolve\/runs\/[^/]+\/continue$/.test(url.pathname))
           && (await evolveAvailability.refresh()).state !== "ready") {
         return sendError(response, 503, "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
       }
@@ -4459,6 +4461,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         await handleEvolveRetryRun(
           response, evolutionStore, evolveOrchestrator,
           decodePathParam(evolveRunRetryMatch[1]!, "runId"), store,
+        );
+        return;
+      }
+
+      const evolveRunRoundMatch = url.pathname.match(/^\/api\/evolve\/runs\/([^/]+)\/round$/);
+      if (evolveRunRoundMatch && request.method === "GET") {
+        await handleEvolveGetContinuePlan(
+          response, evolutionStore, decodePathParam(evolveRunRoundMatch[1]!, "runId"),
         );
         return;
       }

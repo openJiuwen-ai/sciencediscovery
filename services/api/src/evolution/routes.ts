@@ -35,8 +35,15 @@ import { sendError, sendJson } from "../http/response.js";
 import { SessionStoreHttpError, type SessionStore } from "../store.js";
 
 import type { EvolveOrchestrator } from "./orchestrator.js";
-import { ContinueRoundError, type ContinueAuthorizeItem, type RoundItemExecutor } from "./round-continue.js";
-import type { ResolveRoundVersion } from "./round-manifest.js";
+import {
+  canInheritCompletedRounds,
+  ContinueRoundError,
+  historyViewOnlyReason,
+  type ContinueAuthorizeItem,
+  type ContinueItemSpec,
+  type RoundItemExecutor,
+} from "./round-continue.js";
+import { readLastCompleteManifest, type ResolveRoundVersion } from "./round-manifest.js";
 import { EvolutionStoreError, type EvolutionStore } from "./store.js";
 
 interface CreateRunBody {
@@ -144,6 +151,55 @@ export async function handleRetryRun(
   const result = await orchestrator.retry(run);
   if ("refusedBecause" in result) return sendError(response, 409, result.refusedBecause);
   sendJson(response, 201, result.run);
+}
+
+/**
+ * Last committed round and whether this run may continue.
+ *
+ * Production engines and snapshot runs stay readable here and report why
+ * continue is closed. The desktop uses the committed items to call the
+ * existing continue entry.
+ */
+export async function handleGetContinuePlan(
+  response: ServerResponse,
+  store: EvolutionStore,
+  runId: string,
+): Promise<void> {
+  const run = await readRunOr404(response, store, runId);
+  if (!run) return;
+  const last = await readLastCompleteManifest(store.dataDir, run.id);
+  let reason: string | undefined;
+  if (run.origin === "snapshot") {
+    reason = "a read-only snapshot run cannot start a continuation";
+  } else if (!canInheritCompletedRounds(run.goal)) {
+    reason = historyViewOnlyReason(run.goal);
+  } else if (!last) {
+    reason = "this run has no committed round to continue from";
+  }
+  const items: ContinueItemSpec[] = (last?.items ?? [])
+    .filter((item) => item.status === "completed")
+    .map((item) => ({
+      itemId: item.itemId,
+      inputDigest: item.inputDigest,
+      programVersion: item.programVersion,
+      modelVersion: item.modelVersion,
+      configDigest: item.configDigest,
+      randomness: item.randomness,
+      dependsOn: item.dependsOn,
+      ...(item.caseId ? { caseId: item.caseId } : {}),
+      ...(item.versionId ? { versionId: item.versionId } : {}),
+      ...(item.sha256 ? { sha256: item.sha256 } : {}),
+    }));
+  sendJson(response, 200, {
+    runId: run.id,
+    sessionId: run.sessionId,
+    parentRunId: run.resumedFromRunId ?? null,
+    researchScopeId: run.researchScopeId ?? null,
+    origin: run.origin ?? null,
+    canContinue: reason === undefined,
+    reason: reason ?? null,
+    lastRound: last ? { engineRound: last.engineRound, commitId: last.commitId, items } : null,
+  });
 }
 
 /**

@@ -1,0 +1,239 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * E03 desktop continue entry.
+ *
+ * Only a synthetic stub run with a committed round can continue. Production
+ * engines and snapshots stay read-only. A retry reuses the same request id.
+ */
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { describe, it } = createTest(import.meta.url, {
+  tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
+});
+import assert from "node:assert/strict";
+import React from "react";
+import type { EvolveRun } from "@sciencediscovery/schema";
+
+import {
+  continueEvolveRun,
+  getEvolveContinuePlan,
+  type EvolveContinuePlan,
+} from "../src/api/evolve.js";
+import { setLanguage, TEXT } from "../src/text.js";
+import { EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js";
+import { StubClient, json } from "./api-stub.js";
+import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+
+Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
+
+async function flush(): Promise<void> {
+  await act(async () => { await Promise.resolve(); });
+}
+
+const budget = {
+  candidateTimeoutSeconds: 60,
+  expansions: 2,
+  maxCostCents: 500,
+  maxSeconds: 1800,
+  maxTokens: 200_000,
+  maxTokensPerCall: 16_000,
+  workers: 1,
+};
+
+function run(over: Partial<EvolveRun> = {}): EvolveRun {
+  return {
+    algorithm: "puct",
+    candidates: 1,
+    costCents: 0,
+    createdAt: "2026-12-22T00:00:00.000Z",
+    goal: {
+      algorithm: "puct",
+      budget,
+      engine: "stub",
+      frozen: [],
+      modelId: "model-1",
+      scorecard: { hash: "sha256:card" },
+      schemaVersion: 2,
+      statement: "synthetic continue",
+    },
+    id: "run-1",
+    lastSeq: 4,
+    sessionId: "session-1",
+    status: "succeeded",
+    tokens: 10,
+    ...over,
+  } as unknown as EvolveRun;
+}
+
+const plan = (): EvolveContinuePlan => ({
+  runId: "run-1",
+  sessionId: "session-1",
+  parentRunId: null,
+  researchScopeId: null,
+  origin: null,
+  canContinue: true,
+  reason: null,
+  lastRound: {
+    engineRound: 1,
+    commitId: "c1",
+    items: [{
+      itemId: "A",
+      inputDigest: "digest-A",
+      programVersion: "prog-1",
+      modelVersion: "model-1",
+      configDigest: "cfg-1",
+      randomness: "seed-0",
+      dependsOn: [],
+    }],
+  },
+});
+
+describe("the evolve continue panel", () => {
+  it("reads the committed round and posts the existing continue entry", async () => {
+    const stub = new StubClient().reply(plan()).reply({
+      parentRunId: "run-1",
+      childRun: { id: "run-2" },
+      reused: ["A"],
+      recomputed: [],
+      requestId: "desktop-run-1-c1",
+    });
+    await getEvolveContinuePlan(stub.asClient(), "run-1");
+    assert.equal(stub.calls[0]!.path, "/api/evolve/runs/run-1/round");
+    await continueEvolveRun(stub.asClient(), "run-1", {
+      requestId: "desktop-run-1-c1",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: plan().lastRound!.items,
+    });
+    assert.equal(stub.calls[1]!.path, "/api/evolve/runs/run-1/continue");
+    assert.equal(stub.calls[1]!.init.method, "POST");
+  });
+
+  it("keeps production engines and snapshots read-only with a reason", async () => {
+    setLanguage("zh-CN");
+    const production = new StubClient();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={production.asClient()}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={run({ goal: { ...run().goal, engine: undefined } })}
+      />);
+    });
+    try {
+      const html = JSON.stringify(view.toJSON());
+      assert.ok(html.includes(TEXT.evolve.continueRound.production));
+      assert.equal(html.includes(TEXT.evolve.continueRound.continue), false);
+      assert.equal(production.calls.length, 0);
+    } finally {
+      await act(async () => view.unmount());
+    }
+
+    const snapshot = new StubClient();
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={snapshot.asClient()}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={run({ origin: "snapshot" })}
+      />);
+    });
+    try {
+      const html = JSON.stringify(view.toJSON());
+      assert.ok(html.includes(TEXT.evolve.continueRound.snapshot));
+      assert.equal(html.includes(TEXT.evolve.continueRound.continue), false);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("continues a stub run and shows parent, child, reuse and recompute", async () => {
+    setLanguage("zh-CN");
+    const stub = new StubClient().reply(plan()).reply({
+      parentRunId: "run-1",
+      parentEngineRound: 1,
+      parentCommitId: "c1",
+      childRun: { id: "run-2" },
+      reused: ["A"],
+      recomputed: ["C"],
+      requestId: "desktop-run-1-c1",
+    });
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={stub.asClient()}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={run()}
+      />);
+    });
+    try {
+      await flush();
+      const button = view.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0];
+      await act(async () => { button!.props.onClick(); });
+      await flush();
+      const html = JSON.stringify(view.toJSON());
+      assert.ok(html.includes(TEXT.evolve.continueRound.parent("run-1")));
+      assert.ok(html.includes(TEXT.evolve.continueRound.child("run-2")));
+      assert.ok(html.includes(TEXT.evolve.continueRound.reused("A")));
+      assert.ok(html.includes(TEXT.evolve.continueRound.recomputed("C")));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("reuses the same request id when a continue is retried", async () => {
+    setLanguage("zh-CN");
+    const stub = new StubClient()
+      .reply(plan())
+      .fail(new Error("offline"))
+      .reply({
+        parentRunId: "run-1",
+        childRun: { id: "run-2" },
+        reused: ["A"],
+        recomputed: [],
+        requestId: "desktop-run-1-c1",
+      });
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={stub.asClient()}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={run()}
+      />);
+    });
+    try {
+      await flush();
+      const button = view.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0];
+      await act(async () => { button!.props.onClick(); });
+      await flush();
+      const retry = view.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.retry)[0];
+      await act(async () => { retry!.props.onClick(); });
+      await flush();
+      const posts = stub.calls.filter((call) => call.path.endsWith("/continue"));
+      assert.equal(posts.length, 2);
+      assert.equal((json(posts[0]!) as { requestId: string }).requestId, (json(posts[1]!) as { requestId: string }).requestId);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+});

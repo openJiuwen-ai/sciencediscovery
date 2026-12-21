@@ -43,7 +43,7 @@ import {
   type ContinueItemSpec,
 } from "./round-continue.js";
 import { publishRoundManifest } from "./round-manifest.js";
-import { handleContinueRun } from "./routes.js";
+import { handleContinueRun, handleGetContinuePlan } from "./routes.js";
 import { EvolveSidecarClient } from "./sidecar.js";
 import { EvolutionStore } from "./store.js";
 import { SessionStoreHttpError } from "../store.js";
@@ -865,6 +865,53 @@ test("a receipt whose parent commit or round was rewritten cannot be replayed", 
       (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
     );
     assert.equal(executor.count("C"), 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("the HTTP round plan reports a committed stub round and keeps production engines read-only", async () => {
+  const dataDir = temporaryDataDir("round-continue-plan-http");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const stubParent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+    ]);
+    const production = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+    ], "puct");
+    const server = createServer((request, response) => {
+      void (async () => {
+        const url = new URL(request.url ?? "/", "http://127.0.0.1");
+        const match = url.pathname.match(/^\/api\/evolve\/runs\/([^/]+)\/round$/);
+        if (match && request.method === "GET") {
+          return handleGetContinuePlan(response, store, decodeURIComponent(match[1]!));
+        }
+        response.writeHead(404).end();
+      })().catch((error: unknown) => {
+        response.writeHead(500, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+      });
+    });
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      const stubPlan = await fetch(`http://127.0.0.1:${port}/api/evolve/runs/${stubParent.runId}/round`);
+      assert.equal(stubPlan.status, 200);
+      const stubBody = await stubPlan.json() as { canContinue: boolean; lastRound: { commitId: string; items: Array<{ itemId: string }> } };
+      assert.equal(stubBody.canContinue, true);
+      assert.equal(stubBody.lastRound.commitId, "c1");
+      assert.deepEqual(stubBody.lastRound.items.map((item) => item.itemId), ["A"]);
+
+      const productionPlan = await fetch(`http://127.0.0.1:${port}/api/evolve/runs/${production.runId}/round`);
+      assert.equal(productionPlan.status, 200);
+      const productionBody = await productionPlan.json() as { canContinue: boolean; reason: string };
+      assert.equal(productionBody.canContinue, false);
+      assert.match(productionBody.reason, /history/);
+    } finally {
+      await new Promise<void>((closed) => { server.close(() => closed()); });
+    }
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }

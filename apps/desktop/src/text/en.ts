@@ -2633,6 +2633,23 @@ export const EN: Text = {
       fullTask: "Show the full goal",
     },
 
+    continueRound: {
+      title: "Continue from a committed round",
+      hint: "Only a synthetic stub task can continue from a fully committed round. Production engines and read-only snapshots can only view history.",
+      snapshot: "A read-only snapshot cannot start a continuation.",
+      production: "The current production engine can only view history and cannot inherit a committed round.",
+      noRound: "This run has no committed round to continue from.",
+      continue: "Continue this round",
+      continuing: "Continuing…",
+      retry: "Retry continue",
+      failed: "The continue request failed. The same request id will not create a second child run.",
+      parent: (id: string) => `Parent run: ${id}`,
+      child: (id: string) => `Child run: ${id}`,
+      reused: (items: string) => `Reused: ${items}`,
+      recomputed: (items: string) => `Recomputed: ${items}`,
+      none: "none",
+    },
+
     status: {
       pending: "Queued",
       running: "Running",

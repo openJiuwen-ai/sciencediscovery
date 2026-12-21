@@ -1,0 +1,130 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * Continue a synthetic stub run from its last committed round.
+ *
+ * Production engines and snapshot runs stay read-only and say why. A second
+ * click reuses the same request id so one continue cannot create two children.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { EvolveRun } from "@sciencediscovery/schema";
+
+import type { ApiClient } from "../../api/client.js";
+import {
+  continueEvolveRun,
+  getEvolveContinuePlan,
+  type EvolveContinuePlan,
+  type EvolveContinueResult,
+} from "../../api/evolve.js";
+import { TEXT } from "../../text.js";
+
+interface Props {
+  client: ApiClient;
+  onError: (message: string) => void;
+  onRunChanged: () => void;
+  run: EvolveRun;
+}
+
+function localReason(run: EvolveRun): string | undefined {
+  if (run.origin === "snapshot") return TEXT.evolve.continueRound.snapshot;
+  if (run.goal.engine !== "stub") return TEXT.evolve.continueRound.production;
+  return undefined;
+}
+
+export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Props) {
+  const [plan, setPlan] = useState<EvolveContinuePlan | undefined>();
+  const [result, setResult] = useState<EvolveContinueResult | undefined>();
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const requestId = useRef<string | undefined>(undefined);
+  const blocked = localReason(run);
+
+  useEffect(() => {
+    setPlan(undefined);
+    setResult(undefined);
+    setFailed(false);
+    requestId.current = undefined;
+    if (blocked || typeof client.request !== "function") return;
+    let cancelled = false;
+    void getEvolveContinuePlan(client, run.id).then((next) => {
+      if (!cancelled) setPlan(next);
+    }).catch((reason: unknown) => {
+      if (!cancelled) onError(reason instanceof Error ? reason.message : String(reason));
+    });
+    return () => { cancelled = true; };
+  }, [blocked, client, onError, run.id]);
+
+  const submit = useCallback(async (): Promise<void> => {
+    if (busy || !plan?.canContinue || !plan.lastRound) return;
+    if (!requestId.current) requestId.current = `desktop-${run.id}-${plan.lastRound.commitId}`;
+    setBusy(true);
+    try {
+      const next = await continueEvolveRun(client, run.id, {
+        requestId: requestId.current,
+        sessionId: run.sessionId,
+        engineRound: plan.lastRound.engineRound,
+        commitId: plan.lastRound.commitId,
+        items: plan.lastRound.items,
+      });
+      setResult(next);
+      setFailed(false);
+      onRunChanged();
+    } catch (reason: unknown) {
+      setFailed(true);
+      onError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, client, onError, onRunChanged, plan, run.id, run.sessionId]);
+
+  const reason = blocked
+    ?? (plan && !plan.canContinue ? (plan.reason ?? TEXT.evolve.continueRound.noRound) : undefined);
+
+  return (
+    <section className="evolve-section evolve-continue">
+      <h3 className="evolve-section-title">{TEXT.evolve.continueRound.title}</h3>
+      <p className="evolve-continue-hint">{TEXT.evolve.continueRound.hint}</p>
+      {run.resumedFromRunId ? <p>{TEXT.evolve.continueRound.parent(run.resumedFromRunId)}</p> : null}
+      {reason ? <p className="evolve-continue-reason">{reason}</p> : null}
+      {!reason && plan?.canContinue ? (
+        <button
+          className="evolve-continue-button"
+          disabled={busy}
+          onClick={() => void submit()}
+          type="button"
+        >
+          {busy ? TEXT.evolve.continueRound.continuing : TEXT.evolve.continueRound.continue}
+        </button>
+      ) : null}
+      {failed ? (
+        <>
+          <p className="evolve-continue-reason">{TEXT.evolve.continueRound.failed}</p>
+          <button className="evolve-continue-button" disabled={busy} onClick={() => void submit()} type="button">
+            {TEXT.evolve.continueRound.retry}
+          </button>
+        </>
+      ) : null}
+      {result ? (
+        <div className="evolve-continue-result">
+          <p>{TEXT.evolve.continueRound.parent(result.parentRunId)}</p>
+          <p>{TEXT.evolve.continueRound.child(result.childRun.id)}</p>
+          <p>{TEXT.evolve.continueRound.reused(result.reused.join(", ") || TEXT.evolve.continueRound.none)}</p>
+          <p>{TEXT.evolve.continueRound.recomputed(result.recomputed.join(", ") || TEXT.evolve.continueRound.none)}</p>
+        </div>
+      ) : null}
+    </section>
+  );
+}

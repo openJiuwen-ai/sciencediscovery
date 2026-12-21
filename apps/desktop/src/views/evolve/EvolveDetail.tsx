@@ -51,6 +51,7 @@ import { evolveFailureLabel } from "../../evolve/status.js";
 import { getLanguage, TEXT } from "../../text.js";
 import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "../dialog-escape.js";
 import { CandidateInspector } from "./CandidateInspector.js";
+import { EvolveContinuePanel } from "./EvolveContinuePanel.js";
 import { EvolveNodeList } from "./EvolveNodeList.js";
 import { EvolveTree } from "./EvolveTree.js";
 import { ScoreChart } from "./ScoreChart.js";
@@ -397,6 +398,8 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
           />
         </div>
       </section>
+
+      <EvolveContinuePanel client={client} onError={onError} onRunChanged={onRunChanged} run={run} />
 
       <section className="evolve-section">
         <h3 className="evolve-section-title">{TEXT.evolve.detail.budgetTitle}</h3>

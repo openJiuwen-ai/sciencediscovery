@@ -2686,6 +2686,23 @@ export const ZH = {
       fullTask: "查看完整目标",
     },
 
+    continueRound: {
+      title: "从已提交轮次继续",
+      hint: "只有合成 stub 任务可以从完整提交的轮次继续。生产引擎和只读快照只能查看历史。",
+      snapshot: "只读快照不能继续运行。",
+      production: "当前生产引擎只能查看历史，不能从已提交轮次继承。",
+      noRound: "这次运行还没有可继续的已提交轮次。",
+      continue: "继续这一轮",
+      continuing: "正在继续…",
+      retry: "重试继续",
+      failed: "继续请求失败。同一请求号不会再创建一个子运行。",
+      parent: (id: string) => `父运行：${id}`,
+      child: (id: string) => `子运行：${id}`,
+      reused: (items: string) => `沿用：${items}`,
+      recomputed: (items: string) => `重算：${items}`,
+      none: "无",
+    },
+
     status: {
       pending: "等待中",
       running: "运行中",
