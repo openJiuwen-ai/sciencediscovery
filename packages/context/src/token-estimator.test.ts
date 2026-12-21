@@ -5,7 +5,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { ConservativeTokenEstimator } from "./token-estimator.js";
+import { ConservativeTokenEstimator, estimateModelInputTokens } from "./token-estimator.js";
 
 test("the conservative estimator aligns ASCII input with billed token density", () => {
   const estimator = new ConservativeTokenEstimator();
@@ -38,4 +38,17 @@ test("serialized messages and tools use the same calibrated density", () => {
   assert.equal(estimator.estimateTools(tools), estimator.estimateSystemPrompt(JSON.stringify(tools)));
   assert.equal(estimator.estimateTools([]), 0);
   assert.equal(estimator.estimateSystemPrompt(""), 1);
+});
+
+test("model input estimates sum the system prompt, tools, and every message", () => {
+  const estimator = new ConservativeTokenEstimator();
+  const history = [{ role: "user", content: "question" }, { role: "assistant", content: "answer" }];
+  const tools = [{ description: "search the web", name: "web_search", parameters: { type: "object" } }];
+  assert.equal(
+    estimateModelInputTokens(estimator, { history, systemPrompt: "system prompt", tools }),
+    estimator.estimateSystemPrompt("system prompt")
+      + estimator.estimateTools(tools)
+      + estimator.estimateMessage(history[0]!)
+      + estimator.estimateMessage(history[1]!),
+  );
 });

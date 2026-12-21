@@ -34,6 +34,7 @@ import { performance } from "node:perf_hooks";
 import type { AgentStateRef } from "@sciencediscovery/cas";
 
 import {
+  ConservativeTokenEstimator,
   ContextContributorRegistry,
   captureStateView,
   canonicalState,
@@ -43,6 +44,7 @@ import {
   DefaultContextAssembler,
   DurableContextStore,
   DynamicContextAssembler,
+  estimateModelInputTokens,
   HistoryCompactor,
   resolveContextBudget,
   resolveContextAssemblyMode,
@@ -726,6 +728,29 @@ class NativeAgent implements NativeAgentHandle {
       });
       const traceWriter = createContextTraceWriter(this.options.config.dataDir);
       let lastContextBudget: TurnContextBudget | undefined;
+      const contextEstimator = new ConservativeTokenEstimator<WireMessage>();
+      // Estimates the request actually sent. In legacy and shadow modes the
+      // model receives the legacy input, so its budget evidence must be
+      // derived from that input rather than from a shadow dynamic assembly.
+      const budgetForModelInput = (
+        modelInput: ModelInput<WireMessage>,
+      ): TurnContextBudget | undefined => {
+        if (contextBudget.modelContextTokens === undefined
+          || contextBudget.outputReserveTokens === undefined
+          || contextBudget.sources === undefined) return undefined;
+        const modelInputLimit = contextBudget.modelContextTokens - contextBudget.outputReserveTokens;
+        if (modelInputLimit <= 0) return undefined;
+        return {
+          estimatedInputTokens: estimateModelInputTokens(contextEstimator, modelInput),
+          maxInputTokens: contextBudget.windowTokens === undefined
+            ? modelInputLimit
+            : Math.min(contextBudget.windowTokens, modelInputLimit),
+          modelContextTokens: contextBudget.modelContextTokens,
+          outputReserveTokens: contextBudget.outputReserveTokens,
+          sources: contextBudget.sources,
+          ...(contextBudget.windowTokens !== undefined ? { windowTokens: contextBudget.windowTokens } : {}),
+        };
+      };
       const writeTrace = async (turn: number, record: Record<string, unknown>) => {
         this.versionRecorder?.trace(record);
         if (!traceWriter) return;
@@ -741,11 +766,16 @@ class NativeAgent implements NativeAgentHandle {
         ? new DefaultContextAssembler<WireMessage>({
           budget: contextBudget,
           compactor,
-          onAssembled: async (assembly, turn) => writeTrace(turn, {
-            contextConfig: { budget: contextBudget, mode: contextMode, scope: contextScope },
-            llmInput: assembly.modelInput,
-            selectedPath: "legacy",
-          }),
+          onAssembled: async (assembly, turn) => {
+            const budget = budgetForModelInput(assembly.modelInput);
+            if (budget) lastContextBudget = budget;
+            await writeTrace(turn, {
+              ...(budget ? { budget } : {}),
+              contextConfig: { budget: contextBudget, mode: contextMode, scope: contextScope },
+              llmInput: assembly.modelInput,
+              selectedPath: "legacy",
+            });
+          },
           systemPrompt: this.systemPrompt,
           tools: () => this.inputState!.read<{ specs: ReturnType<ToolRegistry<WireMessage>["visibleSpecs"]> }>("tools").specs,
         })
@@ -759,20 +789,26 @@ class NativeAgent implements NativeAgentHandle {
           contextId: this.contextId,
           mode: contextMode,
           onTrace: async (trace) => {
-            if (trace.rendered && trace.budget
-              && trace.budget.modelContextTokens !== undefined
-              && trace.budget.outputReserveTokens !== undefined
-              && trace.budget.maxInputTokens !== undefined
-              && trace.budget.sources !== undefined) {
-              lastContextBudget = {
-                estimatedInputTokens: trace.rendered.statistics.estimatedInputTokens,
-                maxInputTokens: trace.budget.maxInputTokens,
-                modelContextTokens: trace.budget.modelContextTokens,
-                outputReserveTokens: trace.budget.outputReserveTokens,
-                sources: trace.budget.sources,
-                ...(trace.budget.windowTokens !== undefined ? { windowTokens: trace.budget.windowTokens } : {}),
-              };
-            }
+            // The trace budget describes the assembly attempt. Shadow mode
+            // attempts dynamic assembly but sends the legacy request, so only
+            // the request path actually used may feed `model.usage` evidence.
+            const usedBudget = trace.used === "legacy"
+              ? trace.modelInput ? budgetForModelInput(trace.modelInput) : undefined
+              : trace.rendered && trace.budget
+                && trace.budget.modelContextTokens !== undefined
+                && trace.budget.outputReserveTokens !== undefined
+                && trace.budget.maxInputTokens !== undefined
+                && trace.budget.sources !== undefined
+                ? {
+                  estimatedInputTokens: trace.rendered.statistics.estimatedInputTokens,
+                  maxInputTokens: trace.budget.maxInputTokens,
+                  modelContextTokens: trace.budget.modelContextTokens,
+                  outputReserveTokens: trace.budget.outputReserveTokens,
+                  sources: trace.budget.sources,
+                  ...(trace.budget.windowTokens !== undefined ? { windowTokens: trace.budget.windowTokens } : {}),
+                }
+                : undefined;
+            if (usedBudget) lastContextBudget = usedBudget;
             const planProgress = trace.admitted?.diagnostics
               .find((diagnostic) => diagnostic.code === "PLAN_PROGRESS_OBSERVATION")?.details;
             runLog.info("context.assembled", {
@@ -806,7 +842,7 @@ class NativeAgent implements NativeAgentHandle {
             });
             await writeTrace(trace.turn, {
               admitted: trace.admitted,
-              ...(trace.budget ? { budget: trace.budget } : {}),
+              ...(usedBudget ? { budget: usedBudget } : trace.budget ? { budget: trace.budget } : {}),
               collection: trace.collection,
               contextConfig: { budget: contextBudget, mode: trace.mode, scope: contextScope },
               ...(trace.error ? { error: trace.error } : {}),
