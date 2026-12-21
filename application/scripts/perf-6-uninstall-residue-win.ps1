@@ -5,7 +5,11 @@
 #      OR the smoke's throwaway paths - shell, start-stack, packaged python
 #      workers, a leaked mock node; plus the [SD-PERF] G8 explicit Hyperbot
 #      runtime shapes: backend\hyperbot\bin\node.exe, the headless service
-#      script, the Python Worker worker.py and the smoke's stub script)
+#      script, the Python Worker worker.py and the smoke's stub script). A
+#      hang prints WHAT is still alive - the matched reference (arm/ref),
+#      pid, ppid, CreationDate and command line - after a bounded 6 x 5 s
+#      re-check; a bare verdict is not evidence (#2499). Each round prints
+#      the pids it still sees per arm, and only the LAST round decides.
 # S6.1 pid set -> S6.2 ports (netstat -ano LISTENING whose owning PID is one of the
 #      S6.1 processes - owner evidence, never blind port numbers; the
 #      Hyperbot hits join the same pid set, so their listeners are swept too)
@@ -90,12 +94,18 @@ if ($InstallDir) {
   }
   Write-Host "perf-6-uninstall-residue-win: install dir ${installReal} $(if (Test-Path -LiteralPath $installReal) { 'still exists' } else { 'already removed - judging residue by reference' })"
 }
-# the swept references: the install dir (classic flow) or the smoke's
-# throwaway pair (chain flow) - by-reference all the same
+# The swept references: the install dir (classic flow) or the smoke's
+# throwaway pair (chain flow) - by-reference all the same. Each one carries
+# the label S6.1 prints, so a hang says WHICH reference matched: install-dir
+# residue and smoke-path residue need different follow-ups.
+$sweepTargets = @()
+if ($installReal) { $sweepTargets += @{ name = "install dir"; ref = $installReal } }
+if ($AppCopy)    { $sweepTargets += @{ name = "appCopy"; ref = $AppCopy } }
+if ($DataDirRef) { $sweepTargets += @{ name = "dataDir"; ref = $DataDirRef } }
 $sweepRefs = @()
-if ($installReal) { $sweepRefs += $installReal }
-if ($AppCopy)    { $sweepRefs += $AppCopy }
-if ($DataDirRef) { $sweepRefs += $DataDirRef }
+foreach ($t in $sweepTargets) {
+  if (-not ($sweepRefs -contains $t.ref)) { $sweepRefs += $t.ref }
+}
 $machine = if ($env:SD_PERF_MACHINE) { $env:SD_PERF_MACHINE } else { "unknown" }
 $iso = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
 $rows = @()
@@ -158,59 +168,141 @@ while ($p) {
   if ($parent -and $myTree.ContainsKey([string]$parent.ProcessId)) { break }
   $p = $parent
 }
-$allProcs = @(Get-CimInstance Win32_Process -Filter "Name != 'System Idle Process'" -ErrorAction SilentlyContinue)
-$procHits = @()
+# One S6.1 scan. Every hit keeps the reference it matched plus the process
+# evidence the verdict has to explain (ppid, start time, command line) -
+# Issue #2499's survivor was printed as `pid=7140 micromamba.exe` and could
+# therefore not be attributed to the install dir or to a smoke path.
+# The G8 Hyperbot shapes join the same hit set, and so do their descendants
+# (the Worker can be fed over stdio and carry no path of its own).
 $hyperbotPids = @{}
-foreach ($proc in $allProcs) {
-  if (-not $proc.CommandLine) { continue }
-  if ($myTree.ContainsKey([string]$proc.ProcessId)) { continue }
-  $byRef = [bool]($sweepRefs | Where-Object { $_ -and $proc.CommandLine.Contains($_) })
-  $byShape = Test-HyperbotResidue $proc.CommandLine $sweepRefs
-  if ($byRef -or $byShape) {
-    $procHits += $proc
-    if ($byShape) { $hyperbotPids[[string]$proc.ProcessId] = $true }
-  }
-}
-# [SD-PERF] G8: the Worker is a CHILD of the headless service (the headless
-# node spawns worker.py under the bundled python; the child's own command line
-# need not carry the install dir or the script name - it can be fed over
-# stdio). Any descendant of a Hyperbot hit is therefore residue by parentage,
-# found via ParentProcessId from the same snapshot (no fresh CIM query in the
-# loop). Their listeners join the S6.2 pid set too.
-if ($procHits.Count -gt 0) {
-  $childOf = @{}
+function Get-SweepHits([hashtable]$hyperbotPids) {
+  $hits = @()
+  $allProcs = @(Get-CimInstance Win32_Process -Filter "Name != 'System Idle Process'" -ErrorAction SilentlyContinue)
   foreach ($proc in $allProcs) {
-    $parentId = [string]$proc.ParentProcessId
-    if (-not $childOf.ContainsKey($parentId)) { $childOf[$parentId] = @() }
-    $childOf[$parentId] += $proc
-  }
-  $known = @{}
-  foreach ($h in $procHits) { $known[[string]$h.ProcessId] = $true }
-  $queue = @($procHits | ForEach-Object { [string]$_.ProcessId })
-  while ($queue.Count -gt 0) {
-    $cur = $queue[0]
-    $queue = @($queue | Select-Object -Skip 1)
-    if (-not $childOf.ContainsKey($cur)) { continue }
-    foreach ($kid in $childOf[$cur]) {
-      $kidId = [string]$kid.ProcessId
-      if ($known.ContainsKey($kidId)) { continue }
-      if ($myTree.ContainsKey($kidId)) { continue }
-      # a console host is not a runtime left behind: conhost/OpenConsole are
-      # created by Windows for any console child and exit with it. Counting
-      # them would put noise in the residue list without changing the verdict.
-      if ($kid.Name -match '^(conhost|OpenConsole)\.exe$') { continue }
-      $known[$kidId] = $true
-      $procHits += $kid
-      $queue += $kidId
+    if (-not $proc.CommandLine) { continue }
+    if ($myTree.ContainsKey([string]$proc.ProcessId)) { continue }
+    $byRef = $false
+    $arm = ""
+    $ref = ""
+    foreach ($t in $sweepTargets) {
+      if ($t.ref -and $proc.CommandLine.Contains($t.ref)) {
+        $byRef = $true
+        $arm = $t.name
+        $ref = $t.ref
+        break
+      }
+    }
+    $byShape = Test-HyperbotResidue $proc.CommandLine $sweepRefs
+    if ($byShape) { $hyperbotPids[[string]$proc.ProcessId] = $true }
+    if ($byRef -or $byShape) {
+      if (-not $byRef) {
+        $arm = "hyperbot runtime"
+        $ref = "shape"
+      }
+      $hits += [pscustomobject]@{
+        arm = $arm
+        ref = $ref
+        pid = $proc.ProcessId
+        ppid = $proc.ParentProcessId
+        created = $proc.CreationDate
+        cmdline = $proc.CommandLine
+      }
     }
   }
+  # [SD-PERF] G8: the Worker is a CHILD of the headless service (the headless
+  # node spawns worker.py under the bundled python; the child's own command line
+  # need not carry the install dir or the script name - it can be fed over
+  # stdio). Any descendant of a Hyperbot hit is therefore residue by parentage,
+  # found via ParentProcessId from the same snapshot (no fresh CIM query in the
+  # loop). Their listeners join the S6.2 pid set too.
+  if ($hits.Count -gt 0) {
+    $childOf = @{}
+    foreach ($proc in $allProcs) {
+      $parentId = [string]$proc.ParentProcessId
+      if (-not $childOf.ContainsKey($parentId)) { $childOf[$parentId] = @() }
+      $childOf[$parentId] += $proc
+    }
+    $known = @{}
+    foreach ($h in $hits) { $known[[string]$h.pid] = $true }
+    $queue = @($hits | ForEach-Object { [string]$_.pid })
+    while ($queue.Count -gt 0) {
+      $cur = $queue[0]
+      $queue = @($queue | Select-Object -Skip 1)
+      if (-not $childOf.ContainsKey($cur)) { continue }
+      foreach ($kid in $childOf[$cur]) {
+        $kidId = [string]$kid.ProcessId
+        if ($known.ContainsKey($kidId)) { continue }
+        if ($myTree.ContainsKey($kidId)) { continue }
+        # a console host is not a runtime left behind: conhost/OpenConsole are
+        # created by Windows for any console child and exit with it. Counting
+        # them would put noise in the residue list without changing the verdict.
+        if ($kid.Name -match '^(conhost|OpenConsole)\.exe$') { continue }
+        $known[$kidId] = $true
+        $childArm = "descendant"
+        if ($hyperbotPids.ContainsKey($cur)) {
+          $hyperbotPids[$kidId] = $true
+          $childArm = "hyperbot child"
+        }
+        $hits += [pscustomobject]@{
+          arm = $childArm
+          ref = "parent=$cur"
+          pid = $kid.ProcessId
+          ppid = $kid.ParentProcessId
+          created = $kid.CreationDate
+          cmdline = $kid.CommandLine
+        }
+        $queue += $kidId
+      }
+    }
+  }
+  return $hits
 }
-if ($procHits) {
+
+# Bounded re-check (#2499): one sample must not decide the verdict. The
+# leak this Issue reports outlived the smoke's own tree-kill by ~54 s, but a
+# teardown that is merely slow needs a few samples - 6 x 5 s gives it that
+# window. It does NOT repair that run: a process that is still there on the
+# LAST round is residue, exactly as before, and the rows/exit code do not
+# change. Only the last round's reading is the verdict (no rescan after it).
+$S61_ROUNDS = 6
+$S61_INTERVAL = 5
+$round = 1
+$procHits = @()
+while ($round -le $S61_ROUNDS) {
+  $hyperbotPids = @{}
+  $procHits = @(Get-SweepHits $hyperbotPids)
+  if ($procHits.Count -gt 0) {
+    $arms = @()
+    $seenArms = @()
+    foreach ($t in $sweepTargets) {
+      $armPids = @($procHits | Where-Object { $_.arm -eq $t.name } | ForEach-Object { $_.pid })
+      $arms += ("{0} [{1}]" -f $t.name, ($armPids -join ' '))
+      $seenArms += $t.name
+    }
+    foreach ($hit in $procHits) {
+      if ($seenArms -contains $hit.arm) { continue }
+      $seenArms += $hit.arm
+      $armPids = @($procHits | Where-Object { $_.arm -eq $hit.arm } | ForEach-Object { $_.pid })
+      $arms += ("{0} [{1}]" -f $hit.arm, ($armPids -join ' '))
+    }
+    Write-Host "perf-6-uninstall-residue-win: S6.1 round $round/${S61_ROUNDS}: still referenced - $($arms -join ' ')"
+    if ($round -lt $S61_ROUNDS) { Start-Sleep -Seconds $S61_INTERVAL }
+  } else {
+    Write-Host "perf-6-uninstall-residue-win: S6.1 round $round/${S61_ROUNDS}: clean"
+    break
+  }
+  $round++
+}
+
+# No rescan here: the pids printed below are the ones the verdict is based
+# on, i.e. the final round's own reading.
+if ($procHits.Count -gt 0) {
   Write-Host "perf-6-uninstall-residue-win: RESIDUE processes:"
-  $procHits | ForEach-Object {
-    $tag = if ($hyperbotPids.ContainsKey([string]$_.ProcessId)) { " (hyperbot runtime)" } else { "" }
-    Write-Host "  pid=$($_.ProcessId) $($_.Name)$tag"
-    Write-Host "    cmd=$($_.CommandLine)"
+  foreach ($hit in $procHits) {
+    $created = "unknown"
+    if ($hit.created) { $created = ([datetime]$hit.created).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ") }
+    $tag = if ($hyperbotPids.ContainsKey([string]$hit.pid)) { " (hyperbot runtime)" } else { "" }
+    Write-Host "  arm=$($hit.arm) ref=$($hit.ref) pid=$($hit.pid) ppid=$($hit.ppid) created=$created cmd=$($hit.cmdline)$tag"
   }
   $rows += @{ component = "processes"; verdict = "hang" }
   $code = 1
@@ -221,7 +313,7 @@ if ($procHits) {
 # --- S6.2 port sweep (owners from S6.1's PID set; LISTENING only) -----------------
 Write-Host "perf-6-uninstall-residue-win: S6.2 port sweep (listeners owned by install-dir or Hyperbot processes)"
 $hitPids = @{}
-if ($procHits) { $procHits | ForEach-Object { $hitPids[[string]$_.ProcessId] = $true } }
+if ($procHits.Count -gt 0) { $procHits | ForEach-Object { $hitPids[[string]$_.pid] = $true } }
 $portHits = @()
 if ($hitPids.Count -gt 0) {
   $netstat = netstat -ano -p tcp | Select-String "LISTENING"
