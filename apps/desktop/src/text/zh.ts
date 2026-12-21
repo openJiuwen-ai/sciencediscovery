@@ -2701,6 +2701,8 @@ export const ZH = {
       reused: (items: string) => `沿用：${items}`,
       recomputed: (items: string) => `重算：${items}`,
       none: "无",
+      nextSource: (reused: string, added: string) =>
+        `下一轮条目由服务端根据已提交清单生成：沿用 ${reused}，新增 ${added}。`,
     },
 
     status: {

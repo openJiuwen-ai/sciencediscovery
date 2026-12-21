@@ -2648,6 +2648,8 @@ export const EN: Text = {
       reused: (items: string) => `Reused: ${items}`,
       recomputed: (items: string) => `Recomputed: ${items}`,
       none: "none",
+      nextSource: (reused: string, added: string) =>
+        `The next round is built by the server from the committed list: reuse ${reused}, add ${added}.`,
     },
 
     status: {

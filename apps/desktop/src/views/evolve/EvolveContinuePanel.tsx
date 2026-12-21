@@ -103,6 +103,14 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       <p className="evolve-continue-hint">{TEXT.evolve.continueRound.hint}</p>
       {run.resumedFromRunId ? <p>{TEXT.evolve.continueRound.parent(run.resumedFromRunId)}</p> : null}
       {reason ? <p className="evolve-continue-reason">{reason}</p> : null}
+      {!reason && plan?.canContinue && plan.lastRound ? (
+        <p className="evolve-continue-hint">{TEXT.evolve.continueRound.nextSource(
+          plan.lastRound.items.map((item) => item.itemId).join(", ") || TEXT.evolve.continueRound.none,
+          (plan.nextItems ?? []).filter((item) =>
+            !plan.lastRound!.items.some((prior) => prior.itemId === item.itemId),
+          ).map((item) => item.itemId).join(", ") || TEXT.evolve.continueRound.none,
+        )}</p>
+      ) : null}
       {!reason && plan?.canContinue ? (
         <button
           className="evolve-continue-button"

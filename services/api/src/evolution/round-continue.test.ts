@@ -903,6 +903,10 @@ test("the HTTP round plan reports a committed stub round and keeps production en
       assert.equal(stubBody.canContinue, true);
       assert.equal(stubBody.lastRound.commitId, "c1");
       assert.deepEqual(stubBody.lastRound.items.map((item) => item.itemId), ["A"]);
+      const nextBody = stubBody as typeof stubBody & { nextItems: Array<{ itemId: string }> };
+      assert.deepEqual(nextBody.nextItems.map((item) => item.itemId).slice(0, 1), ["A"]);
+      assert.equal(nextBody.nextItems.length, 2);
+      assert.equal(nextBody.nextItems[1]!.itemId.startsWith("n"), true);
 
       const productionPlan = await fetch(`http://127.0.0.1:${port}/api/evolve/runs/${production.runId}/round`);
       assert.equal(productionPlan.status, 200);

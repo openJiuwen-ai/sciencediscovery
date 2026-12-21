@@ -713,6 +713,12 @@ Evolve 桌面运行详情可读取最后一次完整提交的轮次，并对合�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.33.md`。
 
+### 2026-12-22 Evolve-Protea V01（桌面继续面板到本地合成 HTTP）
+
+下一轮条目由服务端根据已提交清单生成：沿用已完成项，再追加一项新条目。桌面继续面板展示并提交这份清单。联合测试挂载真实面板，请求打到本地合成 HTTP。已提交项执行 0 次，服务端新增项执行 1 次；同一请求号重试不重复执行。原生 MMseqs2 与 Foldseek 仍未验证。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.34.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究

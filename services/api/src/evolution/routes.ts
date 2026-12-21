@@ -199,7 +199,32 @@ export async function handleGetContinuePlan(
     canContinue: reason === undefined,
     reason: reason ?? null,
     lastRound: last ? { engineRound: last.engineRound, commitId: last.commitId, items } : null,
+    nextItems: last ? nextContinueItems(items) : null,
   });
+}
+
+/** Next round keeps every committed item and adds one new item derived from
+ *  that list. The desktop submits this list as-is; it does not invent ids. */
+export function nextContinueItems(items: ContinueItemSpec[]): ContinueItemSpec[] {
+  const reused = items.map((item) => ({ ...item, dependsOn: [...item.dependsOn] }));
+  const used = new Set(reused.map((item) => item.itemId));
+  let index = reused.length + 1;
+  let itemId = `n${index}`;
+  while (used.has(itemId)) {
+    index += 1;
+    itemId = `n${index}`;
+  }
+  const template = reused[reused.length - 1];
+  const added: ContinueItemSpec = {
+    itemId,
+    inputDigest: `digest-${itemId}`,
+    programVersion: template?.programVersion ?? "prog-1",
+    modelVersion: template?.modelVersion ?? "model-1",
+    configDigest: template?.configDigest ?? "cfg-1",
+    randomness: template?.randomness ?? "seed-0",
+    dependsOn: reused.map((item) => item.itemId),
+  };
+  return [...reused, added];
 }
 
 /**
