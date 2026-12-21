@@ -16,6 +16,16 @@ export function desktopReportTests(report) {
   return tests;
 }
 
+/**
+ * The cases a restricted Desktop selection left out of the plan it ran. A host
+ * that cannot provide every capability runs a slice, so the remainder travels
+ * with the result instead of disappearing from it.
+ */
+export function unscheduledDesktopTests(plan, fullPlan) {
+  const selected = desktopReportTests(plan);
+  return [...desktopReportTests(fullPlan)].filter(([key]) => !selected.has(key)).map(([, { source, title }]) => ({ source, title }));
+}
+
 export function summarizePlaywrightReport(plan, report) {
   const selected = desktopReportTests(plan);
   const actual = report ? desktopReportTests(report) : new Map();

@@ -16,6 +16,7 @@
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
+import { platform } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
 import { assertCiContract, catalogProblems, knownTags } from "./ci-contract.mjs";
@@ -130,12 +131,21 @@ function nativeArchitecture() {
   return process.arch;
 }
 
+/** The catalog names platforms linux, macos and windows; Node says win32 and darwin. */
+function nativePlatform() {
+  return { darwin: "macos", win32: "windows" }[platform()] ?? platform();
+}
+
 function preflight(selected) {
   const problems = [];
   const architecture = nativeArchitecture();
   for (const testCase of selected) {
     if (!testCase.tags.includes(`arch:${architecture}`)) {
       problems.push(`${testCase.id}: current architecture is ${architecture}`);
+    }
+    // A case written for another platform has none of what it needs here.
+    if (testCase.platform && testCase.platform !== nativePlatform()) {
+      problems.push(`${testCase.id}: current platform is ${nativePlatform()}, this case requires ${testCase.platform}`);
     }
     if (testCase.runnable === false) problems.push(`${testCase.id}: ${testCase.unsupportedReason}`);
     if (testCase.gates?.allowEnv && process.env[testCase.gates.allowEnv] !== "1") {
