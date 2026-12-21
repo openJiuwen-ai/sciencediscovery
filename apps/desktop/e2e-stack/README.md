@@ -55,5 +55,8 @@ The stack entry also drives the migrated deterministic research journeys through
 | `swarm-research.spec.ts` | Child tool failure recovery and parent artifact delivery |
 | `swarm-tool-failure.spec.ts` | Validation, HTTP 503, and disconnect recovery with concurrent child survival |
 | `swarm-specialist-mcp.spec.ts` | Custom Specialist instructions, dedicated MCP access, and citation isolation |
+| `desktop-mcp-switch.spec.ts` | Desktop MCP server switch gating, disabled reason, and unselected server enable card |
+| `desktop-skill-switch.spec.ts` | Desktop Skill switch gating on either backend (loads Skill once before turning off) |
+| `desktop-specialist-switch.spec.ts` | Desktop Specialist switch blocking new bindings while bound conversations continue |
 
 The benchmark-specific real journeys live in `../e2e-real`. This stack entry is the manual service-backed Desktop path for deterministic cases and is separate from the in-browser API-mocked suite.

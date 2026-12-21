@@ -5,8 +5,8 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { api, DESKTOP_ORIGIN, openDesktopSession, seedDesktopOrigin, sendMessage, startDesktopEntry, stopDesktopEntry } from "./helpers/desktop-evolve.ts";
-import { test } from "./helpers/e2e.ts";
+import { api, DESKTOP_ORIGIN, openDesktopSession, seedDesktopOrigin, sendMessage, startDesktopEntry, stopDesktopEntry } from "../../../test/helpers/desktop-evolve.ts";
+import { test } from "./benchmark-support.ts";
 import {
   cleanupJourney,
   createProjectAndSession,
@@ -15,7 +15,7 @@ import {
   waitForRunTerminal,
   type JourneyFixture,
   type ScriptedModelCall,
-} from "./helpers/journeys.ts";
+} from "../../../test/helpers/journeys.ts";
 
 type ServerDetails = { enabled: boolean; id: string; sourceId?: string };
 type Invocation = { mcpToolName: string; sourceId: string; status: string };
@@ -25,7 +25,7 @@ type Answered = { calls: ScriptedModelCall[]; last: ScriptedModelCall | undefine
 /** The repository's own MCP echo server over Streamable HTTP. Its `echo` tool
  *  answers with the uppercased text it was given. */
 async function startEchoServer(): Promise<{ child: ChildProcess; url: string }> {
-  const child = spawn(process.execPath, [fileURLToPath(new URL("./fixtures/mcp-echo.mjs", import.meta.url)), "--http", "0"]);
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../../../test/fixtures/mcp-echo.mjs", import.meta.url)), "--http", "0"]);
   let stderr = "";
   const port = await new Promise<number>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("The local MCP echo server did not report its port")), 30_000);

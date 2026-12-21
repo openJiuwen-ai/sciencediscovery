@@ -51,7 +51,7 @@ if (!diagnostic) assert.equal(dirtyCandidate, '', 'Commit candidate before E2E')
 const root = resolve('.tmp', `model-protocol-journey-${randomUUID()}`);
 await mkdir(root, { recursive: true });
 const token = randomUUID();
-const hyperbot = process.argv.includes('--hyperbot') ? await prepareHyperbotRuntime(resolve(root, 'hyperbot')) : undefined;
+const hyperbot = process.argv.includes('--hyperbot') ? await prepareHyperbotRuntime(resolve(root, 'hyperbot'), { dataDir: resolve(root, 'data') }) : undefined;
 const backend = hyperbot ? 'hyperbot' : 'native';
 const turns = process.argv.includes('--extended-history') ? 11 : 2;
 const provider = await protocolProvider('all', { usage: 'missing' });

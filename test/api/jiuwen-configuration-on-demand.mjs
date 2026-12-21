@@ -64,7 +64,7 @@ async function listen(server) {
 }
 async function startIsolatedApi() {
   process.env.SCIENCE_E2E_HYPERBOT_WEB_SEARCH = "1";
-  hyperbot = await prepareHyperbotRuntime(resolve(directory, "hyperbot"), { tools: true, webSearch: true });
+  hyperbot = await prepareHyperbotRuntime(resolve(directory, "hyperbot"), { tools: true, webSearch: true, dataDir: resolve(directory, "data") });
   Object.assign(process.env, {
     SCIENCE_AGENT_PORT: "0", SCIENCE_AGENT_HOST: "127.0.0.1",
     SCIENCE_AGENT_DATA_DIR: resolve(directory, "data"), SCIENCE_AGENT_WEB_DIR: "apps/desktop/dist",

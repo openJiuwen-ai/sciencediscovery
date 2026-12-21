@@ -54,7 +54,7 @@ async function runIsolated() {
     const remotePort = await startRunner("remote", remoteToken);
     const usesHyperbot = env.CI_E2E_BACKEND === "hyperbot";
     const hyperbot = usesHyperbot
-      ? await (await import("../test/helpers/hyperbot-runtime.mjs")).prepareHyperbotRuntime(join(dataDir, "hyperbot"), { tools: true })
+      ? await (await import("../test/helpers/hyperbot-runtime.mjs")).prepareHyperbotRuntime(join(dataDir, "hyperbot"), { tools: true, dataDir: join(dataDir, "api") })
       : undefined;
     process.env.SCIENCE_AGENT_EXECUTOR = "native";
     Object.assign(process.env, hyperbot?.env);

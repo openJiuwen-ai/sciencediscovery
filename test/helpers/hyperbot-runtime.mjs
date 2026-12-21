@@ -11,7 +11,7 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export async function prepareHyperbotRuntime(root, { tools = false, webSearch = false, dynamicPort = false } = {}) {
+export async function prepareHyperbotRuntime(root, { tools = false, webSearch = false, dynamicPort = false, dataDir } = {}) {
   const installed = process.env.SCIENCE_E2E_HYPERBOT_HOME?.trim();
   if (!installed) throw new Error("Set SCIENCE_E2E_HYPERBOT_HOME to the unpacked Hyperbot deployment");
   const home = resolve(installed);
@@ -66,10 +66,10 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
   // do (services/launcher/src/hyperbot.ts). Without it a switch turned in the
   // product never reaches the Agent, and a Skill the user created is not one
   // the Agent can load.
-  const dataDir = process.env.SCIENCE_DISCOVERY_DATA_DIR?.trim() || process.env.SCIENCE_AGENT_DATA_DIR?.trim();
-  const skills = dataDir ? {
-    SCIENCE_AGENT_HYPERBOT_SKILLS_STATE: join(dataDir, "hyperbot", "skills-state.json"),
-    SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT: join(dataDir, "skills"),
+  const resolvedDataDir = dataDir?.trim();
+  const skills = resolvedDataDir ? {
+    SCIENCE_AGENT_HYPERBOT_SKILLS_STATE: join(resolvedDataDir, "hyperbot", "skills-state.json"),
+    SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT: join(resolvedDataDir, "skills"),
   } : {};
   const env = {
     SCIENCE_AGENT_EXECUTOR: "hyperbot",
