@@ -38,6 +38,7 @@ import {
   type ResolveRoundVersion,
   type ResolvedRoundVersion,
 } from "./round-manifest.js";
+import { lineageArtifactResolver } from "./round-artifact.js";
 import { EvolutionStore, isValidRunId, withEvolutionRunLock } from "./store.js";
 
 export const CONTINUE_RECEIPT_FORMAT = "sd-evolve-continue-v1";
@@ -842,7 +843,9 @@ export async function continueFromCommittedRound(
 
       const session = options.sessions?.getSession?.(parent.sessionId);
       const versionScope = versionScopeForRun(parent, session);
-      const resolveVersion = options.resolveVersion ?? await resolverForScope(dataDir, versionScope);
+      const catalogResolve = await resolverForScope(dataDir, versionScope);
+      const resolveVersion = options.resolveVersion
+        ?? lineageArtifactResolver(store, parent.id, catalogResolve);
       const plan = await planRoundContinue(dataDir, parent, manifest, request.items, resolveVersion, options.authorizeItem);
       const blocked = plan.filter((item) => item.decision === "unreadable");
       if (blocked.length) {
