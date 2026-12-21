@@ -26,7 +26,8 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import io, { mkdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { resolve } from "node:path";
 
 import type { EvolveGoal } from "@sciencediscovery/schema";
@@ -42,7 +43,13 @@ import {
   type ContinueItemSpec,
   type RoundItemExecutionContext,
 } from "./round-continue.js";
-import { hashRoundArtifact, readLineageArtifactContent, writeRoundArtifact } from "./round-artifact.js";
+import {
+  collectManifestArtifacts,
+  hashRoundArtifact,
+  readLineageArtifactContent,
+  roundArtifactPath,
+  writeRoundArtifact,
+} from "./round-artifact.js";
 import { publishRoundManifest, readLastCompleteManifest } from "./round-manifest.js";
 import { EvolutionStore } from "./store.js";
 
@@ -477,6 +484,186 @@ test("missing or mismatched executor output cannot be marked successful", async 
     );
     const children = (await store.listRuns("session-1")).filter((run) => run.resumedFromRunId === parentId);
     assert.equal(children.every((run) => run.status !== "succeeded"), true);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("revoke while collecting C inputs starts only B", async () => {
+  for (const retrievalEnabled of [false, true]) {
+    const dataDir = temporaryDataDir(`round-inherit-guard-revoke-${retrievalEnabled}`);
+    const store = new EvolutionStore(dataDir);
+    const read = io.readFile;
+    try {
+      const parentId = await seedFileParent(dataDir, store, "session-1", { A: "alpha", B: "beta" });
+      const parentA = roundArtifactPath(dataDir, parentId, `ver-${parentId}-A`);
+      const calls: string[] = [];
+      let revoked = false;
+      const sessions = {
+        assertSessionWritable(id: string) {
+          if (revoked) throw new Error("revoked");
+          return { id, projectId: "project-1" };
+        },
+      };
+      io.readFile = (async (...args: Parameters<typeof read>) => {
+        const value = await read(...args);
+        if (String(args[0]) === parentA && calls.join(",") === "B") revoked = true;
+        return value;
+      }) as typeof read;
+      syncBuiltinESMExports();
+      await assert.rejects(
+        () => continueFromCommittedRound(store, parentId, {
+          requestId: `req-guard-revoke-${retrievalEnabled}`,
+          sessionId: "session-1",
+          engineRound: 1,
+          commitId: "c1",
+          retrievalEnabled,
+          items: [fileSpec("A"), fileSpec("B", [], "digest-B-changed"), fileSpec("C", ["A", "B"]), fileSpec("D", ["C"])],
+        }, {
+          sessions,
+          executor: {
+            async execute(item) {
+              calls.push(item.itemId);
+              const content = item.itemId === "B" ? "new-B" : `${item.itemId}-out`;
+              return { content, sha256: digest(content) };
+            },
+          },
+        }),
+        (error: unknown) => error instanceof ContinueRoundError,
+      );
+      assert.equal(revoked, true);
+      assert.deepEqual(calls, ["B"]);
+      const children = (await store.listRuns("session-1")).filter((run) => run.resumedFromRunId === parentId);
+      assert.equal(children.every((run) => run.status !== "succeeded"), true);
+    } finally {
+      io.readFile = read;
+      syncBuiltinESMExports();
+      await rm(dataDir, { force: true, recursive: true });
+    }
+  }
+});
+
+test("a missing child C file cannot publish success and cold retry stays failed", async () => {
+  for (const retrievalEnabled of [false, true]) {
+    const dataDir = temporaryDataDir(`round-inherit-guard-lost-${retrievalEnabled}`);
+    const store = new EvolutionStore(dataDir);
+    try {
+      const parentId = await seedFileParent(dataDir, store, "session-1", { A: "alpha", B: "beta" });
+      const request = {
+        requestId: `req-guard-lost-${retrievalEnabled}`,
+        sessionId: "session-1",
+        engineRound: 1,
+        commitId: "c1",
+        retrievalEnabled,
+        items: [fileSpec("A"), fileSpec("B"), fileSpec("C", ["A", "B"]), fileSpec("D", ["C"])],
+      };
+      await assert.rejects(
+        () => continueFromCommittedRound(store, parentId, request, {
+          executor: {
+            async execute(item, context) {
+              if (item.itemId === "C") {
+                const content = "C=alpha|beta";
+                return { content, sha256: digest(content) };
+              }
+              const child = (await store.listRuns("session-1")).find((run) => run.resumedFromRunId === parentId)!;
+              await unlink(roundArtifactPath(dataDir, child.id, context!.inputs[0]!.versionId));
+              return { content: `D=${context!.inputs[0]!.content}` };
+            },
+          },
+        }),
+        (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+      );
+      const failed = (await store.listRuns("session-1")).filter((run) => run.resumedFromRunId === parentId);
+      assert.equal(failed.every((run) => run.status !== "succeeded"), true);
+      const cold = new EvolutionStore(dataDir);
+      await cold.initialize();
+      await assert.rejects(
+        () => continueFromCommittedRound(cold, parentId, request, {
+          executor: { async execute() { return { content: "should-not-run" }; } },
+        }),
+        (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+      );
+      const children = (await cold.listRuns("session-1")).filter((run) => run.resumedFromRunId === parentId);
+      assert.equal(children.every((run) => run.status !== "succeeded"), true);
+    } finally {
+      await rm(dataDir, { force: true, recursive: true });
+    }
+  }
+});
+
+test("an explicit empty digest is rejected and an omitted digest is still accepted", async () => {
+  const dataDir = temporaryDataDir("round-inherit-guard-digest");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parentId = await seedFileParent(dataDir, store, "session-1", { A: "alpha", B: "beta" });
+    const request = {
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [fileSpec("A"), fileSpec("B"), fileSpec("C", ["A", "B"])],
+    };
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parentId, { ...request, requestId: "req-guard-empty-digest" }, {
+        executor: {
+          async execute() {
+            return { content: "C=alpha|beta", sha256: "" };
+          },
+        },
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+    );
+    const omitted = await continueFromCommittedRound(store, parentId, { ...request, requestId: "req-guard-omit-digest" }, {
+      executor: {
+        async execute(_item, context) {
+          const payload = (context?.inputs ?? []).map((input) => input.content).join("|");
+          return { content: `C=${payload}` };
+        },
+      },
+    });
+    assert.equal(omitted.childRun.status, "succeeded");
+    assert.equal((await readItemContent(store, omitted.childRun.id, "C")).content, "C=alpha|beta");
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("invalid UTF-8 bytes recompute A and legal Unicode text stays reusable", async () => {
+  const dataDir = temporaryDataDir("round-inherit-guard-decode");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const legal = `alpha-${String.fromCharCode(65533)}\nbeta`;
+    const parentId = await seedFileParent(dataDir, store, "session-1", { A: legal, B: "beta\n" });
+    const intact = contentExecutor();
+    const reused = await continueFromCommittedRound(store, parentId, {
+      requestId: "req-guard-unicode",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [fileSpec("A"), fileSpec("B"), fileSpec("C", ["A", "B"])],
+    }, { executor: intact.executor });
+    assert.deepEqual(intact.calls, ["C"]);
+    assert.equal((await readItemContent(store, reused.childRun.id, "A")).content, legal);
+
+    const damagedId = await seedFileParent(dataDir, store, "session-1", {
+      A: `sample-${String.fromCharCode(65533)}`,
+      B: "beta",
+    });
+    await writeFile(
+      roundArtifactPath(dataDir, damagedId, `ver-${damagedId}-A`),
+      Buffer.concat([Buffer.from("sample-"), Buffer.of(0xff)]),
+    );
+    const repaired = contentExecutor();
+    const continued = await continueFromCommittedRound(store, damagedId, {
+      requestId: "req-guard-decode",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [fileSpec("A"), fileSpec("B"), fileSpec("C", ["A", "B"])],
+    }, { executor: repaired.executor });
+    assert.equal(repaired.calls.includes("A"), true);
+    assert.equal((await readItemContent(store, continued.childRun.id, "A")).content, "A=");
+    const exported = await collectManifestArtifacts(store, damagedId, [`ver-${damagedId}-A`]);
+    assert.deepEqual(exported, []);
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }
