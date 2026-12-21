@@ -158,7 +158,12 @@ class StubEngine:
             emit(events.cost(tokens, tokens // 100))
 
         mode = _diagnostic_mode(spec)
-        if status == "succeeded" and mode == "hold" and _await_stop(should_stop, _hold_seconds(spec)):
+        # A stop requested on the last cost must be visible before any round
+        # event. Holding is only the extra wait; every diagnostic mode checks.
+        if status == "succeeded" and mode is not None and should_stop():
+            status = "stopped"
+            log.info("stub run %s stopped before a diagnostic round", spec.search_id)
+        elif status == "succeeded" and mode == "hold" and _await_stop(should_stop, _hold_seconds(spec)):
             status = "stopped"
             log.info("stub run %s diagnostic hold stopped before a round", spec.search_id)
         if status == "succeeded" and mode == "fail":

@@ -148,6 +148,30 @@ def test_fail_has_an_error_and_no_round(monkeypatch: pytest.MonkeyPatch) -> None
     assert all(event["type"] != "round_completed" for event in events)
 
 
+def test_a_stop_after_the_last_cost_emits_no_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SCIENCEDISCOVERY_STUB_DIAGNOSTIC", "1")
+    for mode in ("synthetic-strings", "duplicate", "hold"):
+        events: list[dict] = []
+
+        def emit(event: dict) -> None:
+            events.append(event)
+
+        def should_stop() -> bool:
+            return sum(event["type"] == "cost" for event in events) >= 2
+
+        spec = RunSpec(
+            search_id="synthetic-review",
+            algorithm="era",
+            expansions=2,
+            scorecard_hash="sha256:card",
+            options={"diagnosticRound": mode, "diagnosticHoldSeconds": 0},
+        )
+        StubEngine().run(spec, emit, should_stop)
+        assert events[-1]["type"] == "search_finished"
+        assert events[-1]["status"] == "stopped", mode
+        assert sum(event["type"] == "round_completed" for event in events) == 0, mode
+
+
 def test_path_content_is_not_rewritten_into_search_finished(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SCIENCEDISCOVERY_STUB_DIAGNOSTIC", "1")
     events = collect(2, options={"diagnosticRound": "path-content"})
