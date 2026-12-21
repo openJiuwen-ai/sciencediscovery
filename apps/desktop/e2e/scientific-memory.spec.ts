@@ -918,6 +918,12 @@ test("the memory state reads beside the switch, and only while the switch is on"
   await expect(dialog.locator(".settings-group-detail h3")).toHaveText("科学记忆");
 
   const enabled = dialog.getByRole("switch", { name: "启用科学记忆" });
+  // #2688: the explanation is always visible below the title, not behind "!".
+  const enabledRow = dialog.locator(".settings-row").filter({ hasText: "启用科学记忆" });
+  await expect(enabledRow.locator(".row-hint-affordance")).toHaveCount(0);
+  const enabledHint = enabledRow.locator(".row-title small");
+  await expect(enabledHint).toHaveText("关闭后不再写入或读取记忆，已有数据保留。");
+  await expect(enabledHint).toBeVisible();
   const status = dialog.locator(".memory-status");
   await expect(enabled).toHaveAttribute("aria-checked", "false");
 

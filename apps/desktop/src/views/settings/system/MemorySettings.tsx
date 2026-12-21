@@ -67,7 +67,9 @@ export function MemorySettings({ client }: Props) {
           <Group className="is-row-panel">
             <p className="settings-note">{text.help}</p>
 
-            <Row hint={text.enabledHint} title={text.enabled}>
+            {/* #2688: the switch's explanation is a plain grey subtitle under
+                the title, like every 设置 › 研究思路树 row — not behind the "!" mark. */}
+            <Row hint={text.enabledHint} hintVisible title={text.enabled}>
               {/* The state reads beside the switch, because the switch is what
                   decides it. Turning memory on is what starts the read; a row
                   that asked `/api/health` while memory was off was reporting
