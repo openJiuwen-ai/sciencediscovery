@@ -306,6 +306,42 @@ test("ordinary script errors produce no diagnostic", () => {
   assert.equal(shellFailureDiagnostic(0, "", "seatbelt"), undefined);
 });
 
+test("Bash unset-variable failures are classified as missing environment input", () => {
+  for (const stderr of [
+    "/usr/bin/bash: line 1: SCIENCEDISCOVERY_SKILLS_DIR: unbound variable\n",
+    "bash: SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR: unbound variable\n",
+    "line 3: SOME_INPUT: unbound variable\n",
+  ]) {
+    const diagnostic = shellFailureDiagnostic(1, stderr, "none");
+    assert.equal(diagnostic?.code, "SHELL_UNBOUND_VARIABLE", stderr);
+    assert.match(diagnostic?.instruction ?? "", /missing environment input/);
+    assert.match(diagnostic?.instruction ?? "", /SCIENCEDISCOVERY_SKILLS_DIR/);
+    assert.equal(diagnostic?.command, stderr.match(/([A-Za-z_][A-Za-z0-9_]*): unbound variable/u)?.[1]);
+  }
+  // A script's own log line mentioning the wording is not Bash's failure.
+  assert.equal(shellFailureDiagnostic(1, "script logged: FOO: unbound variable\n", "none"), undefined);
+  assert.equal(shellFailureDiagnostic(0, "/usr/bin/bash: line 1: FOO: unbound variable\n", "none"), undefined);
+});
+
+test("the Windows Store python alias is distinguished from a failing Python command", () => {
+  const message = "Python was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from Settings > Manage App Execution Aliases.\n";
+  const fromMessage = shellFailureDiagnostic(9009, message, "none", { platform: "win32", command: "python3 -c 'print(1)'" });
+  assert.equal(fromMessage?.code, "WINDOWS_STORE_PYTHON_ALIAS");
+  assert.match(fromMessage?.instruction ?? "", /Microsoft Store App Execution Alias/);
+  assert.match(fromMessage?.instruction ?? "", /run_python/);
+
+  // Git Bash/MSYS: the alias exits 49 with no stderr, but only for a Python
+  // invocation in a direct Windows shell.
+  const bare = shellFailureDiagnostic(49, "", "none", { platform: "win32", command: "python3 -c 'print(1)'" });
+  assert.equal(bare?.code, "WINDOWS_STORE_PYTHON_ALIAS");
+  assert.equal(shellFailureDiagnostic(49, "", "none", { platform: "win32", command: "false" }), undefined);
+  assert.equal(shellFailureDiagnostic(49, "", "seatbelt", { platform: "win32", command: "python3 -c 'print(1)'" }), undefined);
+  assert.equal(shellFailureDiagnostic(49, "", "none", { platform: "linux", command: "python3 -c 'print(1)'" }), undefined);
+  // A real Python program failing with exit 49 and its own stderr is a
+  // command failure, not the Store stub.
+  assert.equal(shellFailureDiagnostic(49, "Traceback (most recent call last):\nValueError: bad input\n", "none", { platform: "win32", command: "python3 run.py" }), undefined);
+});
+
 test("messages that merely mention the wording are left alone", () => {
   // A program's own log line is only stripped when it reproduces the shim's
   // exact sentence; a near-miss keeps its stderr intact.

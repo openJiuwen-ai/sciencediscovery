@@ -14,6 +14,7 @@ import { isAbsolute, resolve } from "node:path";
 export interface ShellFailureContext {
   command?: string;
   cwd?: string;
+  platform?: NodeJS.Platform;
   writableRoots?: string[];
 }
 
@@ -440,6 +441,59 @@ function sandboxCurlWriteDenied(
 }
 
 /**
+ * Bash `-u` stops the script when a command expands an unset variable. This is
+ * a missing environment input, not a command that ran and failed, so pointing
+ * at the variable is what tells the model to fix the environment instead of
+ * retrying the same command.
+ */
+function unboundVariable(
+  exitCode: number,
+  stderr: string,
+): ShellExecutionDiagnostic | undefined {
+  if (exitCode === 0) return undefined;
+  const variable = /(?:^|\n)(?:[^\r\n]*?[\\/]?(?:ba)?sh(?:\.exe)?: )?(?:line \d+: )?([A-Za-z_][A-Za-z0-9_]*): unbound variable(?:\r?\n|$)/u
+    .exec(stderr)?.[1];
+  if (!variable) return undefined;
+  return {
+    code: "SHELL_UNBOUND_VARIABLE",
+    command: variable,
+    instruction: `The shell stopped because $${variable} is unset (Bash -u). This is a missing environment input, not a command that ran and failed: do not retry the same command unchanged. Check whether the Runner or the selected environment should provide ${variable}, or set it explicitly before use. For Skill packages and extensions, the Runner provides SCIENCEDISCOVERY_SKILLS_DIR and SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR.`,
+  };
+}
+
+/**
+ * On Windows the `python`/`python3` App Execution Alias prints a Microsoft
+ * Store message when run through cmd, and under MSYS/Git Bash it exits 49 with
+ * no stderr. Both shapes mean the interpreter is a stub, not a real Python
+ * that ran and failed.
+ */
+function windowsStorePythonAlias(
+  exitCode: number,
+  stderr: string,
+  sandbox: SandboxKind | undefined,
+  context?: ShellFailureContext,
+): ShellExecutionDiagnostic | undefined {
+  if (exitCode === 0) return undefined;
+  const storeMessage = /Python was not found;[^\r\n]*Microsoft Store|Microsoft\\WindowsApps\\python(?:\d+(?:\.\d+)?)?\.exe/iu
+    .test(stderr);
+  const command = context?.command ?? "";
+  const invokesPython = /(?:^|[\s;&|("'`])(?:[^\s;&|()"']*[\\/])?python(?:3(?:\.\d+)?)?(?:\.exe)?(?:$|[\s;&|)"'`])/iu
+    .test(command);
+  // An empty-stderr exit 49 is only attributed to the Store alias for a
+  // direct Windows shell that actually invoked python.
+  const bareAliasExit = context?.platform === "win32"
+    && sandbox === "none"
+    && exitCode === 49
+    && stderr.trim().length === 0
+    && invokesPython;
+  if (!storeMessage && !bareAliasExit) return undefined;
+  return {
+    code: "WINDOWS_STORE_PYTHON_ALIAS",
+    instruction: "Python resolved to the Microsoft Store App Execution Alias, not a real interpreter, so nothing ran. Use run_python (the managed scientific environment) or invoke the environment's real python.exe explicitly instead of retrying python3 under the shell.",
+  };
+}
+
+/**
  * Interpret a Shell failure. `stderr` stays the evidence; this only adds the
  * conclusion and the next step, and only where the wording is unambiguous.
  */
@@ -449,7 +503,9 @@ export function shellFailureDiagnostic(
   sandbox?: SandboxKind,
   context?: ShellFailureContext,
 ): ShellExecutionDiagnostic | undefined {
-  return commandNotFound(exitCode, stderr, sandbox)
+  return unboundVariable(exitCode, stderr)
+    ?? windowsStorePythonAlias(exitCode, stderr, sandbox, context)
+    ?? commandNotFound(exitCode, stderr, sandbox)
     ?? sandboxWriteDenied(exitCode, stderr, sandbox)
     ?? sandboxCurlWriteDenied(exitCode, stderr, sandbox, context);
 }
