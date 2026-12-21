@@ -44,15 +44,14 @@ async function prepareDesktopPage(page: Page, product: Product): Promise<void> {
 }
 
 async function openSession(page: Page, product: Product, session: SessionRef): Promise<void> {
-  const url = `${product.desktop}/?project=${encodeURIComponent(session.projectId)}&session=${encodeURIComponent(session.id)}`;
-  await page.goto(url);
+  await page.goto(product.desktop);
   await expect(page.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
-  const heading = page.locator(".task-head-title");
-  const row = page.locator(".side-session").filter({ hasText: session.title });
-  const active = async () => await heading.isVisible() && await heading.textContent() === session.title;
-  const landing = page.locator(".landing #composer-textarea");
-  await expect.poll(async () => await active() || await landing.isVisible() || await row.isVisible(), { timeout: 60_000 }).toBe(true);
-  if (!await active() && !await landing.isVisible() && await row.isVisible()) await row.click();
+  const main = page.locator("main.main-area");
+  const isTarget = async () => (await main.getAttribute("data-session-id")) === session.id;
+  const row = page.locator(".side-session").filter({ hasText: session.title }).first();
+  await expect.poll(async () => await isTarget() || await row.isVisible(), { timeout: 60_000 }).toBe(true);
+  if (!await isTarget()) await row.click();
+  await expect(main).toHaveAttribute("data-session-id", session.id, { timeout: 60_000 });
 }
 
 async function openSpecialistCard(page: Page, product: Product, name: string): Promise<{ card: Locator; dialog: Locator }> {
@@ -95,6 +94,22 @@ async function waitForRunTerminal(product: Product, sessionId: string, runId: st
     return found ? ["completed", "failed", "cancelled"].includes(found.status) : false;
   }, { timeout: timeoutMs }).toBe(true);
   return last;
+}
+
+async function sendThroughComposer(page: Page, product: Product, sessionId: string, prompt: string): Promise<{ id: string }> {
+  const runsPath = `/api/sessions/${encodeURIComponent(sessionId)}/runs`;
+  const before = new Set((await product.api(runsPath) as Array<{ id: string }>).map((run) => run.id));
+  const composer = page.locator("#composer-textarea");
+  await expect(composer).toBeVisible({ timeout: 60_000 });
+  await composer.fill(prompt);
+  await composer.press("Enter");
+  let created: { id: string } | undefined;
+  await expect.poll(async () => {
+    const runs = await product.api(runsPath) as Array<{ id: string }>;
+    created = runs.find((run) => !before.has(run.id));
+    return Boolean(created);
+  }, { message: `waiting for new run in session ${sessionId}`, timeout: 60_000 }).toBe(true);
+  return created!;
 }
 
 test.describe("system-switch-specialist.spec", { tag }, () => {
@@ -153,7 +168,7 @@ test.describe("system-switch-specialist.spec", { tag }, () => {
       const answer = (text: string) => page.locator(".message.assistant").filter({ hasText: text }).last();
       const ask = async () => {
         const before = stub!.calls.length;
-        const createdRun = await product.api(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, { content: "Introduce yourself in one sentence." }, "POST") as { id: string };
+        const createdRun = await sendThroughComposer(page, product, sessionId, "Introduce yourself in one sentence.");
         const run = await waitForRunTerminal(product, sessionId, createdRun.id, 180_000);
         expect(run.status, run.error).toBe("completed");
         const prompts = stub!.calls.slice(before).filter((call) => call.route === "main").map((call) => call.systemPrompt ?? "");
