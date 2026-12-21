@@ -809,6 +809,14 @@ class NativeAgent implements NativeAgentHandle {
                 }
                 : undefined;
             if (usedBudget) lastContextBudget = usedBudget;
+            // A rejected attempt has no rendered request, and its error quotes
+            // the attempt's structured budget. Keep that budget on the trace
+            // and record the sent-request estimate separately, instead of
+            // replacing the figures the error refers to.
+            const keepAttemptBudget = !trace.rendered || trace.error !== undefined;
+            const traceBudget = keepAttemptBudget
+              ? trace.budget ?? usedBudget
+              : usedBudget ?? trace.budget;
             const planProgress = trace.admitted?.diagnostics
               .find((diagnostic) => diagnostic.code === "PLAN_PROGRESS_OBSERVATION")?.details;
             runLog.info("context.assembled", {
@@ -842,7 +850,8 @@ class NativeAgent implements NativeAgentHandle {
             });
             await writeTrace(trace.turn, {
               admitted: trace.admitted,
-              ...(usedBudget ? { budget: usedBudget } : trace.budget ? { budget: trace.budget } : {}),
+              ...(traceBudget ? { budget: traceBudget } : {}),
+              ...(keepAttemptBudget && usedBudget && trace.budget !== undefined ? { usedBudget } : {}),
               collection: trace.collection,
               contextConfig: { budget: contextBudget, mode: trace.mode, scope: contextScope },
               ...(trace.error ? { error: trace.error } : {}),
