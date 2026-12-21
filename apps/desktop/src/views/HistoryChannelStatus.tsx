@@ -18,7 +18,8 @@
  * A closed or unavailable channel is shown as degradation. Native retrieval
  * that has not been verified is never labelled as passed. Query hits are
  * shown only after the server has verified them; unverified hits stay
- * uncitable.
+ * uncitable. Status, version lists and queries keep separate request
+ * identities so one refresh cannot cancel another.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -61,46 +62,64 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
   const [query, setQuery] = useState<ResearchHistoryQuery | undefined>();
   const [queryFailed, setQueryFailed] = useState(false);
   const [querying, setQuerying] = useState(false);
-  const requestSeq = useRef(0);
+  const statusSeq = useRef(0);
+  const artifactSeq = useRef(0);
+  const versionSeq = useRef(0);
+  const querySeq = useRef(0);
   const liveSession = useRef(sessionId);
+  const liveArtifact = useRef(artifactId);
+  const liveVersion = useRef(versionId);
   liveSession.current = sessionId;
+  liveArtifact.current = artifactId;
+  liveVersion.current = versionId;
+
+  const clearQuery = useCallback((): void => {
+    querySeq.current += 1;
+    setQuery(undefined);
+    setQueryFailed(false);
+    setQuerying(false);
+  }, []);
 
   const read = useCallback(async (): Promise<void> => {
-    const seq = ++requestSeq.current;
+    const seq = ++statusSeq.current;
     try {
       const next = await readResearchHistoryStatus(client, sessionId);
-      if (seq !== requestSeq.current || liveSession.current !== sessionId) return;
+      if (seq !== statusSeq.current || liveSession.current !== sessionId) return;
       setStatus(next);
       setFailed(false);
     } catch {
-      if (seq !== requestSeq.current || liveSession.current !== sessionId) return;
+      if (seq !== statusSeq.current || liveSession.current !== sessionId) return;
       setFailed(true);
     }
   }, [client, sessionId]);
 
   const loadArtifacts = useCallback(async (): Promise<void> => {
-    const seq = requestSeq.current;
+    const seq = ++artifactSeq.current;
     try {
       const next = await listArtifacts(client, sessionId);
-      if (seq !== requestSeq.current || liveSession.current !== sessionId) return;
+      if (seq !== artifactSeq.current || liveSession.current !== sessionId) return;
       setArtifacts(next);
       const first = next[0];
       setArtifactId(first?.id ?? "");
     } catch {
-      if (seq !== requestSeq.current || liveSession.current !== sessionId) return;
+      if (seq !== artifactSeq.current || liveSession.current !== sessionId) return;
       setArtifacts([]);
       setArtifactId("");
     }
   }, [client, sessionId]);
 
   useEffect(() => {
-    requestSeq.current += 1;
+    statusSeq.current += 1;
+    artifactSeq.current += 1;
+    versionSeq.current += 1;
+    querySeq.current += 1;
     setStatus(undefined);
     setFailed(false);
     setQuery(undefined);
     setQueryFailed(false);
     setQuerying(false);
     setVersions([]);
+    setArtifactId("");
     setVersionId("");
     void read();
     void loadArtifacts();
@@ -112,13 +131,18 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
       setVersionId("");
       return;
     }
-    const seq = requestSeq.current;
+    const seq = ++versionSeq.current;
+    const requestedArtifact = artifactId;
     void listArtifactVersions(client, sessionId, artifactId).then((next) => {
-      if (seq !== requestSeq.current || liveSession.current !== sessionId) return;
+      if (seq !== versionSeq.current || liveSession.current !== sessionId || liveArtifact.current !== requestedArtifact) {
+        return;
+      }
       setVersions(next);
       setVersionId(next[next.length - 1]?.id ?? "");
     }).catch(() => {
-      if (seq !== requestSeq.current || liveSession.current !== sessionId) return;
+      if (seq !== versionSeq.current || liveSession.current !== sessionId || liveArtifact.current !== requestedArtifact) {
+        return;
+      }
       setVersions([]);
       setVersionId("");
     });
@@ -126,23 +150,39 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
 
   const runQuery = useCallback(async (): Promise<void> => {
     if (!versionId) return;
-    const seq = ++requestSeq.current;
+    const seq = ++querySeq.current;
+    const requestedSession = sessionId;
+    const requestedArtifact = artifactId;
+    const requestedVersion = versionId;
+    setQuery(undefined);
+    setQueryFailed(false);
     setQuerying(true);
     try {
       const next = await queryResearchHistory(client, sessionId, {
         object: { versionId },
         channels: ["sequence", "structure"],
       });
-      if (seq !== requestSeq.current || liveSession.current !== sessionId) return;
+      if (seq !== querySeq.current
+        || liveSession.current !== requestedSession
+        || liveArtifact.current !== requestedArtifact
+        || liveVersion.current !== requestedVersion) {
+        return;
+      }
       setQuery({ ...next, hits: mergeHistoryHits(next.hits) });
       setQueryFailed(false);
     } catch {
-      if (seq !== requestSeq.current || liveSession.current !== sessionId) return;
+      if (seq !== querySeq.current
+        || liveSession.current !== requestedSession
+        || liveArtifact.current !== requestedArtifact
+        || liveVersion.current !== requestedVersion) {
+        return;
+      }
+      setQuery(undefined);
       setQueryFailed(true);
     } finally {
-      if (seq === requestSeq.current && liveSession.current === sessionId) setQuerying(false);
+      if (seq === querySeq.current && liveSession.current === requestedSession) setQuerying(false);
     }
-  }, [client, sessionId, versionId]);
+  }, [artifactId, client, sessionId, versionId]);
 
   if (!status && !failed) return null;
 
@@ -183,7 +223,10 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
             <label>
               {TEXT.researchHistory.artifact}
               <select
-                onChange={(event) => setArtifactId(event.target.value)}
+                onChange={(event) => {
+                  clearQuery();
+                  setArtifactId(event.target.value);
+                }}
                 value={artifactId}
               >
                 {artifacts.map((artifact) => (
@@ -194,7 +237,10 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
             <label>
               {TEXT.researchHistory.version}
               <select
-                onChange={(event) => setVersionId(event.target.value)}
+                onChange={(event) => {
+                  clearQuery();
+                  setVersionId(event.target.value);
+                }}
                 value={versionId}
               >
                 {versions.map((version) => (

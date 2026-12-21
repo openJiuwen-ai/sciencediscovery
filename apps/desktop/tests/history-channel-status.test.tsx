@@ -281,4 +281,118 @@ describe("the history channel status line", () => {
       await act(async () => view.unmount());
     }
   });
+
+  it("clears hits when the selected version changes and ignores a late query", async () => {
+    setLanguage("zh-CN");
+    let finish!: (value: ResearchHistoryQuery) => void;
+    const pending = new Promise<ResearchHistoryQuery>((resolve) => { finish = resolve; });
+    let queries = 0;
+    const client = {
+      request: async (path: string) => {
+        if (path.endsWith("/research-history")) return status();
+        if (path.endsWith("/artifacts")) return [artifact];
+        if (path.endsWith("/versions")) return [{ ...version, id: "ver-0", version: 1 }, version];
+        if (path.endsWith("/query")) {
+          queries += 1;
+          return queries === 1 ? queryResult() : pending;
+        }
+        throw new Error(path);
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<HistoryChannelStatus client={client as never} sessionId="s-1" />);
+    });
+    try {
+      await flush();
+      await flush();
+      await act(async () => { queryButton(view)!.props.onClick(); });
+      await flush();
+      assert.equal(JSON.stringify(view.toJSON()).includes("case-a"), true);
+      await act(async () => {
+        view.root.findAll((node) => node.type === "select")[1]!.props.onChange({ target: { value: "ver-0" } });
+      });
+      assert.equal(JSON.stringify(view.toJSON()).includes("case-a"), false);
+      await act(async () => {
+        view.root.findAll((node) => node.type === "select")[1]!.props.onChange({ target: { value: "ver-1" } });
+      });
+      await act(async () => { queryButton(view)!.props.onClick(); });
+      await act(async () => {
+        view.root.findAll((node) => node.type === "select")[1]!.props.onChange({ target: { value: "ver-0" } });
+      });
+      await act(async () => { finish(queryResult()); });
+      await flush();
+      assert.equal(view.root.findAll((node) => node.type === "select")[1]!.props.value, "ver-0");
+      assert.equal(JSON.stringify(view.toJSON()).includes("case-a"), false);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("keeps the query button usable after a status refresh during lookup", async () => {
+    setLanguage("zh-CN");
+    let finish!: (value: ResearchHistoryQuery) => void;
+    const pending = new Promise<ResearchHistoryQuery>((resolve) => { finish = resolve; });
+    const client = {
+      request: async (path: string) => {
+        if (path.endsWith("/research-history")) return status();
+        if (path.endsWith("/artifacts")) return [artifact];
+        if (path.endsWith("/versions")) return [version];
+        if (path.endsWith("/query")) return pending;
+        throw new Error(path);
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<HistoryChannelStatus client={client as never} sessionId="s-1" />);
+    });
+    try {
+      await flush();
+      await flush();
+      await act(async () => { queryButton(view)!.props.onClick(); });
+      const refresh = view.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.researchHistory.retry)[0];
+      await act(async () => { refresh!.props.onClick(); });
+      await act(async () => { finish(queryResult()); });
+      await flush();
+      assert.equal(queryButton(view)!.props.disabled, false);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("does not keep old hits after a later query fails", async () => {
+    setLanguage("zh-CN");
+    let queries = 0;
+    const client = {
+      request: async (path: string) => {
+        if (path.endsWith("/research-history")) return status();
+        if (path.endsWith("/artifacts")) return [artifact];
+        if (path.endsWith("/versions")) return [version];
+        if (path.endsWith("/query")) {
+          queries += 1;
+          if (queries > 1) throw new Error("offline");
+          return queryResult();
+        }
+        throw new Error(path);
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<HistoryChannelStatus client={client as never} sessionId="s-1" />);
+    });
+    try {
+      await flush();
+      await flush();
+      await act(async () => { queryButton(view)!.props.onClick(); });
+      await flush();
+      assert.equal(JSON.stringify(view.toJSON()).includes("case-a"), true);
+      await act(async () => { queryButton(view)!.props.onClick(); });
+      await flush();
+      assert.equal(JSON.stringify(view.toJSON()).includes("case-a"), false);
+      assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.researchHistory.queryFailed));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
 });
