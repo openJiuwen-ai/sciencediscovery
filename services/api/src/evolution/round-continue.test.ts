@@ -21,6 +21,7 @@
  * that cannot inherit are refused without a silent full rerun.
  */
 
+import { createHash } from "node:crypto";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
@@ -48,6 +49,14 @@ import { SessionStoreHttpError } from "../store.js";
 
 function temporaryDataDir(name: string): string {
   return resolve(process.cwd(), ".tmp", `${name}-${Date.now()}-${process.pid}`);
+}
+
+function receiptFiles(dataDir: string, requestId: string): string[] {
+  return [
+    resolve(dataDir, "evolution", "continue-requests", `${requestId}.json`),
+    resolve(dataDir, "evolution", "continue-requests", "receipts", `${createHash("sha256").update(requestId, "utf8").digest("hex")}.json`),
+    resolve(dataDir, "evolution", "continue-requests", "receipts", `${Buffer.from(requestId, "utf8").toString("hex")}.json`),
+  ];
 }
 
 function goal(engine?: string): EvolveGoal {
@@ -622,8 +631,11 @@ test("a lost receipt after success cannot create or execute a second child", asy
     const first = await continueFromCommittedRound(store, parent.runId, request, {
       resolveVersion: resolver(parent.versions), executor,
     });
-    await unlink(resolve(dataDir, "evolution", "continue-requests", "req-lost-receipt.json"));
-    await unlink(resolve(dataDir, "evolution", "continue-requests", "receipts", `${Buffer.from("req-lost-receipt", "utf8").toString("hex")}.json`));
+    for (const receipt of receiptFiles(dataDir, "req-lost-receipt")) {
+      await unlink(receipt).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+    }
     await assert.rejects(
       () => continueFromCommittedRound(store, parent.runId, request, {
         resolveVersion: resolver(parent.versions), executor,
@@ -693,11 +705,14 @@ test("a receipt whose child belongs to another session is refused", async () => 
       projectId: "other-proj",
       goal: goal("stub"),
     });
-    const receipts = [
-      resolve(dataDir, "evolution", "continue-requests", "req-child-mismatch.json"),
-      resolve(dataDir, "evolution", "continue-requests", "receipts", `${Buffer.from("req-child-mismatch", "utf8").toString("hex")}.json`),
-    ];
+    const receipts = receiptFiles(dataDir, "req-child-mismatch");
     for (const receipt of receipts) {
+      try {
+        await readFile(receipt, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
       const record = JSON.parse(await readFile(receipt, "utf8")) as { result: { childRun: { id: string } } };
       record.result.childRun.id = other.id;
       await writeFile(receipt, `${JSON.stringify(record)}\n`, "utf8");
@@ -777,6 +792,37 @@ test("request ids once.intent and once.intent.receipt keep separate receipts", a
   }
 });
 
+for (const length of [125, 126, 128]) {
+  test(`a continue request id of length ${length} can finish and replay`, async () => {
+    const dataDir = temporaryDataDir(`round-continue-request-length-${length}`);
+    const store = new EvolutionStore(dataDir);
+    try {
+      const parent = await seedParent(dataDir, store, [
+        publishedItem(spec("A"), "ver-a", "hash-a"),
+        publishedItem(spec("B"), "ver-b", "hash-b"),
+      ]);
+      const executor = new CountingRoundExecutor(dataDir);
+      const request = {
+        requestId: "r".repeat(length),
+        sessionId: "session-1",
+        engineRound: 1,
+        commitId: "c1",
+        items: [spec("A"), spec("B"), spec("C")],
+      };
+      const first = await continueFromCommittedRound(store, parent.runId, request, {
+        resolveVersion: resolver(parent.versions), executor,
+      });
+      const replay = await continueFromCommittedRound(store, parent.runId, request, {
+        resolveVersion: resolver(parent.versions), executor,
+      });
+      assert.equal(replay.childRun.id, first.childRun.id);
+      assert.equal(executor.count("C"), 1);
+    } finally {
+      await rm(dataDir, { force: true, recursive: true });
+    }
+  });
+}
+
 test("a receipt whose parent commit or round was rewritten cannot be replayed", async () => {
   const dataDir = temporaryDataDir("round-continue-parent-commit");
   const store = new EvolutionStore(dataDir);
@@ -796,11 +842,14 @@ test("a receipt whose parent commit or round was rewritten cannot be replayed", 
     await continueFromCommittedRound(store, parent.runId, request, {
       resolveVersion: resolver(parent.versions), executor,
     });
-    const receipts = [
-      resolve(dataDir, "evolution", "continue-requests", "once.json"),
-      resolve(dataDir, "evolution", "continue-requests", "receipts", `${Buffer.from("once", "utf8").toString("hex")}.json`),
-    ];
+    const receipts = receiptFiles(dataDir, "once");
     for (const receipt of receipts) {
+      try {
+        await readFile(receipt, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
       const record = JSON.parse(await readFile(receipt, "utf8")) as {
         result: { parentCommitId: string; parentEngineRound: number };
       };
