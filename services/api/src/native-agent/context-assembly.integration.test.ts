@@ -553,3 +553,107 @@ test("legacy and shadow context modes report the budget of the request actually 
     else process.env.SCIENCE_AGENT_CONTEXT_TRACE_DIR = previousTraceDirectory;
   }
 });
+
+test("shadow context rejection keeps the attempt budget and reports the sent-request estimate separately", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "context-agent-shadow-rejection-"));
+  const traceRoot = resolve(root, "traces");
+  const envNames = [
+    "SCIENCE_AGENT_CONTEXT_TRACE",
+    "SCIENCE_AGENT_CONTEXT_TRACE_DIR",
+    "SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS",
+    "SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS",
+  ] as const;
+  const previous = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
+  process.env.SCIENCE_AGENT_CONTEXT_TRACE = "1";
+  process.env.SCIENCE_AGENT_CONTEXT_TRACE_DIR = traceRoot;
+  delete process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS;
+  delete process.env.SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS;
+  const estimator = new ConservativeTokenEstimator<AgentHistoryMessage>();
+  const estimate = (input: CapturedInput): number => estimator.estimateSystemPrompt(input.systemPrompt)
+    + estimator.estimateTools(input.tools)
+    + input.history.reduce((total, message) => total + estimator.estimateMessage(message), 0);
+  const runShadow = async (sessionId: string) => {
+    const calls: CapturedInput[] = [];
+    const events: AgentEvent[] = [];
+    const restore = setModelTurnStreamerForTest(async (_endpoint, systemPrompt, history, tools, _policy, _signal, callbacks) => {
+      callbacks?.onProgress?.();
+      calls.push({ history: structuredClone(history), systemPrompt, tools: structuredClone(tools) });
+      return {
+        ...textTurn("Shadow rejection fell back to the legacy request."),
+        usage: { inputTokens: 42_000, outputTokens: 120, totalTokens: 42_120, cacheReadTokens: null, cacheWriteTokens: null },
+      };
+    });
+    try {
+      const agent = createNativeAgent({
+        ...workspace(root, sessionId),
+        contextAssemblyMode: "shadow",
+        contextContributorFactories: [{
+          id: "shadow.budget-probe",
+          create: ({ scope }) => ({
+            id: "shadow.budget-probe",
+            scopes: [scope],
+            async contribute() {
+              return {
+                systemSections: [{
+                  content: "shadow-mode-only dynamic context ".repeat(200),
+                  id: "shadow.budget-probe",
+                  slot: "working_context",
+                }],
+              };
+            },
+          }),
+        }],
+      });
+      agent.subscribe((event) => events.push(event));
+      await agent.execute("Reject the shadow candidate but send the legacy request.");
+    } finally {
+      restore();
+    }
+    return { calls, events };
+  };
+  try {
+    const baseline = await runShadow("shadow-rejection-baseline");
+    assert.equal(baseline.calls.length, 1);
+    const baselineSentEstimate = estimate(baseline.calls[0]!);
+    const baselineRecord = (await traceRecords(traceRoot, "shadow-rejection-baseline"))[0]!;
+    const baselineRendered = baselineRecord.renderedContext as { statistics: { estimatedInputTokens: number } };
+    const dynamicEstimate = baselineRendered.statistics.estimatedInputTokens;
+    assert.ok(dynamicEstimate > baselineSentEstimate, "the shadow candidate must exceed the legacy request");
+
+    const outputReserve = 1_000;
+    const maxInputTokens = baselineSentEstimate + Math.floor((dynamicEstimate - baselineSentEstimate) / 2);
+    process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS = String(maxInputTokens + outputReserve);
+    process.env.SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS = String(outputReserve);
+
+    const rejected = await runShadow("shadow-rejection-example");
+    assert.equal(rejected.calls.length, 1, "shadow rejection must still send the legacy request once");
+    const sentEstimate = estimate(rejected.calls[0]!);
+    const usageEvent = rejected.events.find((event) => event.type === "model_usage");
+    assert.ok(usageEvent && usageEvent.type === "model_usage" && usageEvent.contextBudget);
+    const record = (await traceRecords(traceRoot, "shadow-rejection-example"))[0]!;
+    assert.equal(record.selectedPath, "legacy");
+    assert.equal(record.renderedContext, undefined);
+    const error = record.error as string;
+    const match = /needs approximately (\d+) tokens, exceeding the model-aware input budget (\d+)/u.exec(error);
+    assert.ok(match, `unexpected shadow rejection error: ${error}`);
+    const attemptEstimate = Number(match[1]);
+    assert.equal(Number(match[2]), maxInputTokens);
+    assert.ok(attemptEstimate > maxInputTokens);
+    assert.ok(sentEstimate <= maxInputTokens);
+    const attemptBudget = record.budget as Record<string, unknown>;
+    assert.equal(attemptBudget.estimatedInputTokens, attemptEstimate);
+    assert.equal(attemptBudget.maxInputTokens, maxInputTokens);
+    const sentBudget = record.usedBudget as Record<string, unknown>;
+    assert.ok(sentBudget, "the sent-request estimate should be preserved separately");
+    assert.equal(sentBudget.estimatedInputTokens, sentEstimate);
+    assert.equal(sentBudget.maxInputTokens, maxInputTokens);
+    assert.equal(usageEvent.contextBudget.estimatedInputTokens, sentEstimate);
+    assert.equal(usageEvent.contextBudget.maxInputTokens, maxInputTokens);
+    assert.equal(usageEvent.contextBudget.deviationTokens, 42_000 - sentEstimate);
+  } finally {
+    for (const name of envNames) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
+  }
+});
