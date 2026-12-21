@@ -485,7 +485,14 @@ test("a later job downloads the artifact from the latest attempt", async () => {
     for (const name of exactArtifactDownloads(workflow)) downloads.add(name);
   }
   assert.ok(downloads.has("ut-coverage") && downloads.has("st-coverage"));
-  const missing = [...downloads].filter((name) => !uploads.some((upload) => upload.artifact === name && upload.overwrite));
+  assert.ok(downloads.has("windows-desktop-installer"));
+  // A shared upload can select a profile-specific name before its literal fallback.
+  const overwrittenNames = uploads.filter((upload) => upload.overwrite).flatMap(({ artifact }) => {
+    if (!artifact) return [];
+    const fallback = artifact.match(/\|\| '([^']+)'\s*\}\}$/)?.[1];
+    return [fallback ?? artifact];
+  });
+  const missing = [...downloads].filter((name) => !overwrittenNames.includes(name));
   assert.deepEqual(missing, []);
 });
 

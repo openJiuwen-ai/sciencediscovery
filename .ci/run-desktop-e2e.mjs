@@ -20,8 +20,8 @@ const startedAt = new Date().toISOString();
 
 async function run() {
   const system = mode === "round2-system";
-  if (!["mocked", "ui-st", "real", "round2-system", "round2-native", "round2-macos", "round2-store-ui"].includes(mode)) {
-    console.error("Usage: node .ci/run-desktop-e2e.mjs mocked|ui-st|real|round2-system|round2-native|round2-macos|round2-store-ui");
+  if (!["mocked", "ui-st", "stack", "real", "round2-system", "round2-native", "round2-macos", "round2-store-ui"].includes(mode)) {
+    console.error("Usage: node .ci/run-desktop-e2e.mjs mocked|ui-st|stack|real|round2-system|round2-native|round2-macos|round2-store-ui");
     return 2;
   }
   const root = resolve(process.env.CI_RESULTS_DIR || ".ci-results");
@@ -45,6 +45,11 @@ async function run() {
     if (collectedPlan) return finish({ ...summarizePlaywrightReport(collectedPlan), result: "BLOCKED", reason }, 2);
     return finish({ result: "BLOCKED", reason, planned: 0, collected: 0, executed: 0, passed: 0, failed: 0, skipped: 0, blocked: 0, capability_not_present: 0, not_run: 0 }, 2);
   };
+  if (mode === "stack") {
+    const required = ["E2E_API_TOKEN", "E2E_BASE_URL"];
+    const missing = required.filter(name => !process.env[name]?.trim());
+    if (missing.length) return block(`requires ${missing.join(", ")}`);
+  }
   if (mode === "real") {
     const required = ["E2E_API_TOKEN", "E2E_BASE_URL", "E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN"];
     const missing = required.filter(name => !process.env[name]?.trim());
@@ -65,7 +70,7 @@ async function run() {
   if (mode === "round2-native" && process.platform !== "win32") return block("requires a real Windows host, native Electron and a signed-in graphical desktop; no platform substitution");
   const cli = resolve(".e2e/node_modules/playwright/cli.js");
   if (!existsSync(cli)) return block("Playwright is not installed in .e2e");
-  const desktopDir = mode === "real" ? "apps/desktop/e2e-real" : "apps/desktop/e2e";
+  const desktopDir = mode === "real" ? "apps/desktop/e2e-real" : mode === "stack" ? "apps/desktop/e2e-stack" : "apps/desktop/e2e";
   const config = resolve(mode.startsWith("round2-")
     ? `${desktopDir}/${mode.slice("round2-".length)}.config.ts`
     : `${desktopDir}/playwright.config.ts`);

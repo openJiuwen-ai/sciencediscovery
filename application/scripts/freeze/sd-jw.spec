@@ -206,11 +206,34 @@ datas += collect_data_files(
     include_py_files=False,
     includes=DATA_FILE_PATTERNS,
 )
-datas += collect_data_files(
-    "jiuwenswarm.agents.harness.code.rails.sdd.design_rail",
-    include_py_files=False,
-    includes=["**/*.yaml", "**/*.yml", "**/*.json", "**/*.md", "**/*.mjs"],
+# PyInstaller's importlib-based collect_data_files() silently omitted nine
+# deeply nested Markdown templates from this namespace package on Windows
+# (observed in the installed payload on 2026-12-13). Walk the staged source
+# tree directly so package discovery and namespace-package metadata cannot
+# drop runtime assets. The assembler's A6 gate compares the full source asset
+# set with the frozen onedir before creating its manifest.
+design_rail_relative = os.path.join(
+    "jiuwenswarm", "agents", "harness", "code", "rails", "sdd", "design_rail",
 )
+design_rail_root = os.path.join(project_root, *design_rail_relative.split(os.sep))
+design_rail_datas = collect_tree_data_files(
+    design_rail_root,
+    design_rail_relative,
+    ["**/*.yaml", "**/*.yml", "**/*.json", "**/*.md", "**/*.mjs"],
+)
+required_design_rail_template = os.path.join(
+    design_rail_root, "skills", "aet-req-analysis", "scripts", "_templates",
+    "req-analysis", "components", "acceptance-plan.aet.md",
+)
+if not os.path.isfile(required_design_rail_template):
+    raise SystemExit(
+        "SD freeze: required design-rail template is missing from the staged JiuwenSwarm source: "
+        + required_design_rail_template
+    )
+if not any(os.path.normcase(src) == os.path.normcase(required_design_rail_template)
+           for src, _ in design_rail_datas):
+    raise SystemExit("SD freeze: required acceptance-plan template was not selected for the frozen payload")
+datas += design_rail_datas
 for package_root in DISPATCH_PACKAGE_ROOTS:
     datas += collect_tree_data_files(
         os.path.join(symphony_root, package_root),

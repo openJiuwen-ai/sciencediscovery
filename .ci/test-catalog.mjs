@@ -202,6 +202,26 @@ export const testCases = [
     ],
   },
   {
+    id: "e2e.desktop-stack",
+    description: "Desktop Playwright journeys against a real isolated local API and Runner with a deterministic local stub model",
+    command: ["node", ".ci/run-desktop-e2e.mjs", "stack"],
+    resultPath: "e2e-desktop-stack",
+    tags: [
+      "arch:amd64", "arch:arm64", "container:conditional", "layer:e2e",
+      "llm:stub", "network:local", "npu:none", "sandbox:bubblewrap",
+    ],
+  },
+  {
+    id: "e2e.desktop-packaged",
+    description: "Packaged Electron desktop client smoke (silent install/uninstall, embedded stack boot, stub-model turn) on Windows and macOS",
+    command: ["node", "application/e2e/run-packaged-smoke.mjs"],
+    resultPath: "e2e-desktop-packaged",
+    tags: [
+      "arch:amd64", "arch:arm64", "container:unsupported", "layer:e2e",
+      "llm:stub", "network:local", "npu:none", "sandbox:host",
+    ],
+  },
+  {
     id: "e2e.desktop-real",
     description: "Desktop Playwright smoke journeys against the real API and model",
     command: ["node", ".ci/run-desktop-e2e.mjs", "real"],
