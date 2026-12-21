@@ -59,6 +59,8 @@ system prompt 逐个列出 <package_path> 与 <package_hash>
 | `read_skill` | Node 工作区工具 | 兼容通道，返回同一份冻结 instructions 以及包路径 |
 | `read_skill_resource` | Node 工作区工具 | 按 path 读取有界 UTF-8 supporting resource；不执行脚本、不安装依赖 |
 
+只有冻结 instructions 确实被完整读取时，才登记持久的 Skill reference：完整的 `read_skill` 结果，或通过包路径、`$SCIENCEDISCOVERY_SKILLS_DIR` 别名、沙箱路径用 `read_file` 完整读取 `<package_path>/SKILL.md`。被裁剪的预览、有界或分页读取、错误结果都不算 instructions 仍可见；这些结果替换正文后，reference 不能声称 Skill 正文还在历史里。
+
 放入沙箱由 `services/api` 的 `prepareSkillSandbox` 完成，挂载由 `services/runner` 施加，工具仍由 `packages/workspace` 的 `createWorkspaceTools` 产出。
 
 ## 为什么用冻结副本，而不是直接给目录中的实时路径

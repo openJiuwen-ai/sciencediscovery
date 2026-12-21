@@ -76,7 +76,7 @@ The schema compiles on create and PATCH; invalid, unknown-keyword, or oversized 
 
 ## 5. Tool-loop protection
 
-The native loop's tool dispatch detects the same tool with identical arguments; main and child share the same `executeTool` path, so both are covered. Call 10 returns `REPEATED_TOOL_CALL`; call 20 returns hard-stop `TOOL_LOOP_DETECTED`. This does not depend on prompt compliance.
+The native loop's tool dispatch detects the same tool with identical arguments; main and child share the same `executeTool` path, so both are covered. Call 10 returns `REPEATED_TOOL_CALL`; call 20 returns hard-stop `TOOL_LOOP_DETECTED`. In the native runtime, a tool result carrying `TOOL_LOOP_DETECTED` records that turn's results, runs the after-turn hooks, marks the run as failed, and ends it without another model turn. This does not depend on prompt compliance.
 
 ## 6. History summarization and handoff
 

@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
-import { ContextSectionContributor, DurableSkillStateContributor, type DurableContextStore, type AgentScope } from "@sciencediscovery/context";
+import { ContextSectionContributor, DurableSkillStateContributor, skillInstructionsVisibleInResult, type DurableContextStore, type AgentScope } from "@sciencediscovery/context";
 import { createSkillTools, buildSkillSystemSection, type RuntimeSkill, type WorkspaceToolOptions } from "@sciencediscovery/workspace";
 import type { PluginDefinition } from "@sciencediscovery/plugin-sdk";
 import { emptyRuntimeContribution, type RuntimeContribution } from "@sciencediscovery/plugin-sdk/runtime";
@@ -26,6 +26,7 @@ export function skillPlugin<M extends RuntimeMessage>(ports: {
       const selected = tools.some((tool) => tool.name === "read_skill") ? ports.skills : [];
       const register = (skill: RuntimeSkill) => ports.durable.registerSkill({
         id: skill.id, hash: skill.hash, revision: skill.revision, version: skill.version, description: skill.description,
+        ...(skill.packagePath ? { packagePath: skill.packagePath } : {}),
       });
       const active = new Set(ports.durable.snapshot().skills.map((skill) => skill.id));
       for (const skill of selected) if (active.has(skill.id)) register(skill);
@@ -44,9 +45,10 @@ export function skillPlugin<M extends RuntimeMessage>(ports: {
             new DurableSkillStateContributor<M>(ports.durable, [ports.scope]),
           ],
         }] : [],
-        async commitResult({ call, isError }) {
-          if (call.name !== "read_skill" || isError) return;
-          const skill = selected.find((item) => item.id === call.args.skillId);
+        async commitResult({ call, content, isError }) {
+          if (isError) return;
+          const id = skillInstructionsVisibleInResult(call, content, selected);
+          const skill = id ? selected.find((item) => item.id === id) : undefined;
           if (skill) register(skill);
         },
       } };

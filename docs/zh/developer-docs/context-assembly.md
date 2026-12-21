@@ -76,10 +76,12 @@ Session 历史。
 Plan、Skill、Delegation、Artifact、Review 和 Memory 运行时状态。Identity、Governance 和
 RunContract section 受保护，不能被静默截断。
 
-Skill 正文仍使用渐进式披露。稳定的 System Prompt 只含已选择的 Skill 目录。完整正文只通过规范的
-`read_skill` 结果进入一次上下文，动态组装不会将它复制进 System Prompt。持久的 Skill reference
-记录冻结 revision。若压缩移除了原始结果，运行时数据通道会将指令标为不可用，让 Agent 再次调用
-`read_skill`。延迟 MCP 工具直到 ToolRegistry promotion 前仍不存在，并会在下一轮模型调用中出现。
+Skill 正文仍使用渐进式披露。稳定的 System Prompt 只含已选择的 Skill 目录。完整正文只通过一次完整的
+指令读取进入上下文——规范的 `read_skill` 结果，或通过 `read_file` 完整读取
+`<package_path>/SKILL.md`——动态组装不会将它复制进 System Prompt。持久的 Skill reference 记录冻结
+revision 和已放入的包路径。若压缩移除或截断了原始结果，运行时数据通道会将指令标为不可用，并在提醒中
+让 Agent 重新加载（用 `read_file` 读取 `<package_path>/SKILL.md`，未提供包路径时调用
+`read_skill`）。延迟 MCP 工具直到 ToolRegistry promotion 前仍不存在，并会在下一轮模型调用中出现。
 
 ## 持久状态和 authority
 
@@ -91,7 +93,7 @@ Skill 正文仍使用渐进式披露。稳定的 System Prompt 只含已选择�
 | --- | --- | --- |
 | Goal/constraints | 不可变的 RunContract | 受保护的 RunContract section；store 保留结构化快照 |
 | Plan | `update_plan` 的完整快照替换 | 受保护的 `plan_state` system section |
-| Skill activation | `read_skill` | 隐藏且有界的 `active_skills` reference/reminder；绝不含第二份 Skill 正文 |
+| Skill activation | `read_skill` 或完整读取 `<package_path>/SKILL.md` 的 `read_file` | 隐藏且有界的 `active_skills` reference/reminder；绝不含第二份 Skill 正文 |
 | Delegation | `task` | 隐藏且有界的 `delegations` data message |
 | Artifact | 下载、抽取和 `declare_artifact` | 隐藏且有界的 `artifacts` data message |
 | Review | `review_checkpoint`、`trace_provenance` | 隐藏且有界的 `reviews` data message |

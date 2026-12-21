@@ -19,6 +19,41 @@ function call(name: string, args: Record<string, unknown>, id = `call-${name}`):
   return { args, id, name };
 }
 
+async function activeSkillPayload(
+  store: DurableContextStore,
+  history: RuntimeMessage[],
+): Promise<{ instruction: string; skills: Array<Record<string, unknown> & { id: string }> }> {
+  const registry = new ContextContributorRegistry<RuntimeMessage>()
+    .register(new DurableSkillStateContributor(store, ["main"]))
+    .freeze();
+  const output = await registry.collect({
+    contextId: "run-1", history, scope: "main", signal: new AbortController().signal, turn: 2,
+  });
+  assert.equal(output.messages.length, 1);
+  const payloadLine = String(output.messages[0]?.content).split("\n").find((line) => line.startsWith("{"));
+  assert.ok(payloadLine);
+  return JSON.parse(payloadLine) as { instruction: string; skills: Array<Record<string, unknown> & { id: string }> };
+}
+
+function readExchange(
+  name: string,
+  args: Record<string, unknown>,
+  content: string,
+  index: number,
+): RuntimeMessage[] {
+  const id = `read-${index}`;
+  return [
+    {
+      role: "assistant",
+      tool_calls: [{
+        id, type: "function",
+        function: { name, arguments: JSON.stringify(args) },
+      }],
+    },
+    { role: "tool", tool_call_id: id, name, content },
+  ];
+}
+
 test("durable state hydrates structured calls and survives removal of source history", async () => {
   const history: RuntimeMessage[] = [
     {
@@ -62,6 +97,57 @@ test("durable state hydrates structured calls and survives removal of source his
     outputRequirements: ["report"],
     raw: "{\"constraints\":[\"cite evidence\"],\"objective\":\"review TP53\",\"outputRequirements\":[\"report\"]}",
   });
+});
+
+test("durable skill visibility counts only complete instruction reads and advertises the package path", async () => {
+  const packagePath = "/workspace/skills/literature-review";
+  const skill = { id: "literature-review", packagePath, revision: 2, version: "1.1.0" };
+  const full = "# Literature review\nFollow every instruction in this file.";
+  const selected = "Selected skill literature-review@1.1.0 (revision 2)\n" + full;
+  const scenarios: Array<{
+    label: string; name: string; args: Record<string, unknown>; content: string; visible: boolean;
+  }> = [
+    { label: "read_file staged package SKILL.md", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: full, visible: true },
+    { label: "read_file file_path alias", name: "read_file", args: { file_path: "/skills/literature-review/SKILL.md" }, content: full, visible: true },
+    { label: "read_file env alias", name: "read_file", args: { path: "$SCIENCEDISCOVERY_SKILLS_DIR/literature-review/SKILL.md" }, content: full, visible: true },
+    { label: "read_file braced env alias", name: "read_file", args: { path: "${SCIENCEDISCOVERY_SKILLS_DIR}/literature-review/SKILL.md" }, content: full, visible: true },
+    { label: "read_skill full selection", name: "read_skill", args: { skillId: "literature-review" }, content: selected, visible: true },
+  ];
+  {
+    const store = new DurableContextStore();
+    store.registerSkill({ ...skill, packagePath: "C:\\workspace\\skills\\literature-review" });
+    const payload = await activeSkillPayload(store, readExchange(
+      "read_file", { path: "C:/workspace/skills/literature-review/SKILL.md" }, full, 1,
+    ));
+    assert.match(payload.instruction, /<package_path>\/SKILL\.md/u);
+    assert.match(payload.instruction, /read_skill/u);
+    assert.equal(payload.skills[0]?.packagePath, "C:\\workspace\\skills\\literature-review");
+    assert.equal(payload.skills[0]?.instructionsVisibleInHistory, true, "normalizes Windows separators");
+  }
+  for (const [index, scenario] of scenarios.entries()) {
+    const store = new DurableContextStore();
+    store.registerSkill(skill);
+    const payload = await activeSkillPayload(store, readExchange(scenario.name, scenario.args, scenario.content, index + 1));
+    assert.equal(payload.skills[0]?.instructionsVisibleInHistory, scenario.visible, scenario.label);
+  }
+
+  const concealed: Array<{ label: string; name: string; args: Record<string, unknown>; content: string }> = [
+    { label: "read_file pruned preview", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: "[tool result compacted; original retained in the session tool-output store]\n[head preview]\n# Literature" },
+    { label: "read_file bounded preview", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: "[bounded tool output] truncated" },
+    { label: "read_file paginated page", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: "[paginated file] first page" },
+    { label: "read_file structured error", name: "read_file", args: { path: `${packagePath}/SKILL.md` }, content: JSON.stringify({ ok: false, error: { code: "ENOENT", message: "missing" } }) },
+    { label: "read_file unrelated file", name: "read_file", args: { path: `${packagePath}/README.md` }, content: full },
+    { label: "read_skill pruned selection", name: "read_skill", args: { skillId: "literature-review" }, content: "[tool result compacted; original retained in the session tool-output store]\n" + selected },
+    { label: "read_skill unrelated body", name: "read_skill", args: { skillId: "literature-review" }, content: "full skill body" },
+    { label: "read_skill structured error", name: "read_skill", args: { skillId: "literature-review" }, content: JSON.stringify({ ok: false, error: { code: "TOOL_LOOP_DETECTED", message: "stopped" } }) },
+    { label: "read_skill unselected id", name: "read_skill", args: { skillId: "other-skill" }, content: "Selected skill other-skill@1.0.0\nbody" },
+  ];
+  for (const [index, scenario] of concealed.entries()) {
+    const store = new DurableContextStore();
+    store.registerSkill(skill);
+    const payload = await activeSkillPayload(store, readExchange(scenario.name, scenario.args, scenario.content, index + 100));
+    assert.equal(payload.skills[0]?.instructionsVisibleInHistory, false, scenario.label);
+  }
 });
 
 test("domain contributors expose bounded structured runtime observations as data", async () => {
