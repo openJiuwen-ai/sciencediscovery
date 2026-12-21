@@ -167,10 +167,16 @@ export function historyViewOnlyReason(goal: Pick<EvolveGoal, "algorithm" | "engi
   return `engine ${goal.engine ?? goal.algorithm} can only view history: ${capability.reason}`;
 }
 
+function receiptKey(requestId: string): string {
+  return Buffer.from(requestId, "utf8").toString("hex");
+}
+
 function receiptPath(dataDir: string, requestId: string): string {
-  // `once.intent` used to share a file with the intent marker of `once`.
-  const name = requestId.endsWith(".intent") ? `${requestId}.receipt.json` : `${requestId}.json`;
-  return resolve(dataDir, "evolution", "continue-requests", name);
+  return resolve(dataDir, "evolution", "continue-requests", "receipts", `${receiptKey(requestId)}.json`);
+}
+
+function suffixedReceiptPath(dataDir: string, requestId: string): string {
+  return resolve(dataDir, "evolution", "continue-requests", `${requestId}.receipt.json`);
 }
 
 function legacyReceiptPath(dataDir: string, requestId: string): string {
@@ -499,10 +505,29 @@ async function readReceiptFile(path: string, requestId: string): Promise<Receipt
 }
 
 async function inspectReceipt(dataDir: string, requestId: string): Promise<ReceiptInspection> {
-  const current = await readReceiptFile(receiptPath(dataDir, requestId), requestId);
-  if (current.status !== "missing") return current;
-  if (receiptPath(dataDir, requestId) === legacyReceiptPath(dataDir, requestId)) return current;
-  return readReceiptFile(legacyReceiptPath(dataDir, requestId), requestId);
+  const paths = [receiptPath(dataDir, requestId)];
+  if (requestId.endsWith(".intent")) paths.push(suffixedReceiptPath(dataDir, requestId));
+  paths.push(legacyReceiptPath(dataDir, requestId));
+  let found: ContinueReceipt | undefined;
+  for (const path of paths) {
+    const inspected = await readReceiptFile(path, requestId);
+    if (inspected.status === "corrupt") return inspected;
+    if (inspected.status !== "ok") continue;
+    if (found && JSON.stringify(found.result) !== JSON.stringify(inspected.receipt.result)) {
+      return { status: "corrupt" };
+    }
+    found = inspected.receipt;
+  }
+  return found ? { status: "ok", receipt: found } : { status: "missing" };
+}
+
+async function writeReceipt(dataDir: string, requestId: string, receipt: ContinueReceipt): Promise<void> {
+  await writeAtomic(receiptPath(dataDir, requestId), receipt);
+  // Keep the previous filenames readable for in-flight data, but never let
+  // `once.intent` occupy `once.intent.json` or `once.intent.receipt.json`.
+  if (!requestId.endsWith(".intent") && !requestId.endsWith(".receipt")) {
+    await writeAtomic(legacyReceiptPath(dataDir, requestId), receipt);
+  }
 }
 
 async function readIntent(dataDir: string, requestId: string): Promise<ContinueIntent | undefined> {
@@ -546,6 +571,8 @@ async function replayAuthorizedReceipt(
   const intent = await readIntent(store.dataDir, request.requestId);
   if (inspected.receipt.result.parentRunId !== parentRunId
     || inspected.receipt.result.requestId !== request.requestId
+    || inspected.receipt.result.parentCommitId !== request.commitId
+    || inspected.receipt.result.parentEngineRound !== request.engineRound
     || child.sessionId !== request.sessionId
     || child.sessionId !== parent.sessionId
     || child.resumedFromRunId !== parent.id
@@ -843,12 +870,12 @@ export async function continueFromCommittedRound(
         retrievalEnabled: request.retrievalEnabled !== false,
         requestId: request.requestId,
       };
-      await writeAtomic(receiptPath(dataDir, request.requestId), {
+      await writeReceipt(dataDir, request.requestId, {
         format: CONTINUE_RECEIPT_FORMAT,
         requestId: request.requestId,
         identity: requestIdentity(parentRunId, request),
         result,
-      } satisfies ContinueReceipt);
+      });
       await writeAtomic(intentPath(dataDir, request.requestId), {
         format: CONTINUE_RECEIPT_FORMAT,
         requestId: request.requestId,

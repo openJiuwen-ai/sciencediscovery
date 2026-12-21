@@ -623,6 +623,7 @@ test("a lost receipt after success cannot create or execute a second child", asy
       resolveVersion: resolver(parent.versions), executor,
     });
     await unlink(resolve(dataDir, "evolution", "continue-requests", "req-lost-receipt.json"));
+    await unlink(resolve(dataDir, "evolution", "continue-requests", "receipts", `${Buffer.from("req-lost-receipt", "utf8").toString("hex")}.json`));
     await assert.rejects(
       () => continueFromCommittedRound(store, parent.runId, request, {
         resolveVersion: resolver(parent.versions), executor,
@@ -692,10 +693,15 @@ test("a receipt whose child belongs to another session is refused", async () => 
       projectId: "other-proj",
       goal: goal("stub"),
     });
-    const receipt = resolve(dataDir, "evolution", "continue-requests", "req-child-mismatch.json");
-    const record = JSON.parse(await readFile(receipt, "utf8")) as { result: { childRun: { id: string } } };
-    record.result.childRun.id = other.id;
-    await writeFile(receipt, `${JSON.stringify(record)}\n`, "utf8");
+    const receipts = [
+      resolve(dataDir, "evolution", "continue-requests", "req-child-mismatch.json"),
+      resolve(dataDir, "evolution", "continue-requests", "receipts", `${Buffer.from("req-child-mismatch", "utf8").toString("hex")}.json`),
+    ];
+    for (const receipt of receipts) {
+      const record = JSON.parse(await readFile(receipt, "utf8")) as { result: { childRun: { id: string } } };
+      record.result.childRun.id = other.id;
+      await writeFile(receipt, `${JSON.stringify(record)}\n`, "utf8");
+    }
     await assert.rejects(
       () => continueFromCommittedRound(store, parent.runId, request, {
         resolveVersion: resolver(parent.versions), executor,
@@ -734,6 +740,81 @@ test("request ids once.intent and once keep separate receipts", async () => {
     });
     assert.equal(again.childRun.id, first.childRun.id);
     assert.equal(executor.count("C"), 2);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("request ids once.intent and once.intent.receipt keep separate receipts", async () => {
+  const dataDir = temporaryDataDir("round-continue-receipt-suffix");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const executor = new CountingRoundExecutor(dataDir);
+    const base = {
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    const first = await continueFromCommittedRound(store, parent.runId, { ...base, requestId: "once.intent" }, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    const second = await continueFromCommittedRound(store, parent.runId, { ...base, requestId: "once.intent.receipt" }, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    const again = await continueFromCommittedRound(store, parent.runId, { ...base, requestId: "once.intent" }, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    assert.equal(again.childRun.id, first.childRun.id);
+    assert.notEqual(second.childRun.id, first.childRun.id);
+    assert.equal(executor.count("C"), 2);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a receipt whose parent commit or round was rewritten cannot be replayed", async () => {
+  const dataDir = temporaryDataDir("round-continue-parent-commit");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const executor = new CountingRoundExecutor(dataDir);
+    const request = {
+      requestId: "once",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    await continueFromCommittedRound(store, parent.runId, request, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    const receipts = [
+      resolve(dataDir, "evolution", "continue-requests", "once.json"),
+      resolve(dataDir, "evolution", "continue-requests", "receipts", `${Buffer.from("once", "utf8").toString("hex")}.json`),
+    ];
+    for (const receipt of receipts) {
+      const record = JSON.parse(await readFile(receipt, "utf8")) as {
+        result: { parentCommitId: string; parentEngineRound: number };
+      };
+      record.result.parentCommitId = "foreign";
+      record.result.parentEngineRound = 88;
+      await writeFile(receipt, `${JSON.stringify(record)}\n`, "utf8");
+    }
+    await assert.rejects(
+      () => continueFromCommittedRound(store, parent.runId, request, {
+        resolveVersion: resolver(parent.versions), executor,
+      }),
+      (error: unknown) => error instanceof ContinueRoundError && error.statusCode === 409,
+    );
+    assert.equal(executor.count("C"), 1);
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }
