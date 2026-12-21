@@ -26,7 +26,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import io, { readFile, rm, unlink, writeFile } from "node:fs/promises";
+import io, { mkdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { resolve } from "node:path";
 
@@ -1491,6 +1491,257 @@ test("revoke during commit recovery does not return the child or execute C again
     assert.ok(retry instanceof ContinueRoundError || retry instanceof Error);
     assert.equal(executor.count("C"), 1);
     assert.equal((await store.listRuns("session-1")).filter((run) => run.resumedFromRunId === parent.runId).length, 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("request ids once and once.child keep separate receipts in either order", async () => {
+  for (const ids of [["once", "once.child"], ["once.child", "once"]] as const) {
+    const dataDir = temporaryDataDir(`round-continue-ids-${ids[0]}`);
+    const store = new EvolutionStore(dataDir);
+    try {
+      const parent = await seedParent(dataDir, store, [
+        publishedItem(spec("A"), "ver-a", "hash-a"),
+        publishedItem(spec("B"), "ver-b", "hash-b"),
+      ]);
+      const executor = new CountingRoundExecutor();
+      const base = {
+        sessionId: "session-1",
+        engineRound: 1,
+        commitId: "c1",
+        items: [spec("A"), spec("B"), spec("C")],
+      };
+      const first = await continueFromCommittedRound(store, parent.runId, { ...base, requestId: ids[0] }, {
+        resolveVersion: resolver(parent.versions), executor,
+      });
+      const second = await continueFromCommittedRound(store, parent.runId, { ...base, requestId: ids[1] }, {
+        resolveVersion: resolver(parent.versions), executor,
+      });
+      const replayFirst = await continueFromCommittedRound(store, parent.runId, { ...base, requestId: ids[0] }, {
+        resolveVersion: resolver(parent.versions), executor,
+      });
+      const replaySecond = await continueFromCommittedRound(store, parent.runId, { ...base, requestId: ids[1] }, {
+        resolveVersion: resolver(parent.versions), executor,
+      });
+      assert.notEqual(first.childRun.id, second.childRun.id);
+      assert.equal(replayFirst.childRun.id, first.childRun.id);
+      assert.equal(replaySecond.childRun.id, second.childRun.id);
+      assert.equal(executor.count("C"), 2);
+    } finally {
+      await rm(dataDir, { force: true, recursive: true });
+    }
+  }
+});
+
+test("a leftover child-link file does not block creating once.child", async () => {
+  const dataDir = temporaryDataDir("round-continue-legacy-child-link-create");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const executor = new CountingRoundExecutor();
+    await mkdir(resolve(dataDir, "evolution", "continue-requests"), { recursive: true });
+    await writeFile(resolve(dataDir, "evolution", "continue-requests", "once.child.json"), `${JSON.stringify({
+      format: "sd-evolve-continue-v1",
+      requestId: "once",
+      childRunId: "11111111-1111-4111-8111-111111111111",
+    }, null, 2)}\n`, "utf8");
+    const created = await continueFromCommittedRound(store, parent.runId, {
+      requestId: "once.child",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    const replay = await continueFromCommittedRound(store, parent.runId, {
+      requestId: "once.child",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    }, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    assert.equal(replay.childRun.id, created.childRun.id);
+    assert.equal(executor.count("C"), 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("a leftover child-link file does not hide a valid once.child receipt", async () => {
+  const dataDir = temporaryDataDir("round-continue-legacy-child-link");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const executor = new CountingRoundExecutor();
+    const childReq = {
+      requestId: "once.child",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    const first = await continueFromCommittedRound(store, parent.runId, childReq, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    await writeFile(resolve(dataDir, "evolution", "continue-requests", "once.child.json"), `${JSON.stringify({
+      format: "sd-evolve-continue-v1",
+      requestId: "once",
+      childRunId: first.childRun.id,
+    }, null, 2)}\n`, "utf8");
+    const replay = await continueFromCommittedRound(store, parent.runId, childReq, {
+      resolveVersion: resolver(parent.versions), executor,
+    });
+    assert.equal(replay.childRun.id, first.childRun.id);
+    assert.equal(executor.count("C"), 1);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("concurrent once and once.child each keep one child", async () => {
+  const dataDir = temporaryDataDir("round-continue-ids-concurrent");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const executor = new CountingRoundExecutor();
+    const base = {
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    const [once, child] = await Promise.all([
+      continueFromCommittedRound(store, parent.runId, { ...base, requestId: "once" }, {
+        resolveVersion: resolver(parent.versions), executor,
+      }),
+      continueFromCommittedRound(store, parent.runId, { ...base, requestId: "once.child" }, {
+        resolveVersion: resolver(parent.versions), executor,
+      }),
+    ]);
+    assert.notEqual(once.childRun.id, child.childRun.id);
+    assert.equal(executor.count("C"), 2);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("cold retry after create links the preallocated child and leaves no pending run", async () => {
+  const dataDir = temporaryDataDir("round-continue-prealloc-cold");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const childRunId = "11111111-1111-4111-8111-111111111111";
+    await store.createRun({
+      id: childRunId,
+      goal: goal("stub"),
+      sessionId: "session-1",
+      projectId: "project-1",
+      resumedFromRunId: parent.runId,
+    });
+    const request = {
+      requestId: "req-prealloc-cold",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    await mkdir(resolve(dataDir, "evolution", "continue-requests"), { recursive: true });
+    await writeFile(resolve(dataDir, "evolution", "continue-requests", "req-prealloc-cold.intent.json"), `${JSON.stringify({
+      format: "sd-evolve-continue-v1",
+      requestId: request.requestId,
+      identity: JSON.stringify({
+        parentRunId: parent.runId,
+        sessionId: request.sessionId,
+        engineRound: request.engineRound,
+        commitId: request.commitId,
+        items: request.items,
+      }),
+      status: "started",
+      childRunId,
+    }, null, 2)}\n`, "utf8");
+    const cold = new EvolutionStore(dataDir);
+    await cold.initialize();
+    const retry = await continueFromCommittedRound(cold, parent.runId, request, {
+      resolveVersion: resolver(parent.versions),
+      executor: new CountingRoundExecutor(),
+    }).catch((error: unknown) => error);
+    assert.ok(retry instanceof ContinueRoundError);
+    const child = await cold.readRun(childRunId);
+    assert.equal(child?.status, "failed");
+    const intent = JSON.parse(await readFile(resolve(dataDir, "evolution", "continue-requests", "req-prealloc-cold.intent.json"), "utf8")) as {
+      status: string;
+      childRunId?: string;
+    };
+    assert.equal(intent.status, "failed");
+    assert.equal(intent.childRunId, childRunId);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("revoke during cold recovery of a preallocated child does not execute C", async () => {
+  const dataDir = temporaryDataDir("round-continue-prealloc-revoke");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store, [
+      publishedItem(spec("A"), "ver-a", "hash-a"),
+      publishedItem(spec("B"), "ver-b", "hash-b"),
+    ]);
+    const childRunId = "22222222-2222-4222-8222-222222222222";
+    await store.createRun({
+      id: childRunId,
+      goal: goal("stub"),
+      sessionId: "session-1",
+      projectId: "project-1",
+      resumedFromRunId: parent.runId,
+    });
+    const request = {
+      requestId: "req-prealloc-revoke",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: [spec("A"), spec("B"), spec("C")],
+    };
+    await mkdir(resolve(dataDir, "evolution", "continue-requests"), { recursive: true });
+    await writeFile(resolve(dataDir, "evolution", "continue-requests", "req-prealloc-revoke.intent.json"), `${JSON.stringify({
+      format: "sd-evolve-continue-v1",
+      requestId: request.requestId,
+      identity: JSON.stringify({
+        parentRunId: parent.runId,
+        sessionId: request.sessionId,
+        engineRound: request.engineRound,
+        commitId: request.commitId,
+        items: request.items,
+      }),
+      status: "started",
+      childRunId,
+    }, null, 2)}\n`, "utf8");
+    const live = writableSessions();
+    live.revoke();
+    const executor = new CountingRoundExecutor();
+    const retry = await continueFromCommittedRound(store, parent.runId, request, {
+      sessions: live.sessions,
+      resolveVersion: resolver(parent.versions),
+      executor,
+    }).catch((error: unknown) => error);
+    assert.ok(retry instanceof ContinueRoundError);
+    assert.equal(executor.count("C"), 0);
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }
