@@ -21,9 +21,11 @@
  * after the combined pointer state names it as committed. An unpublished leftover
  * file is re-checked on retry, even when that leftover cannot be parsed. A
  * committed record whose file is missing or corrupt is reported as damaged and
- * is not rewritten by an ordinary retry. The last-published and last-reusable
- * pointers live in one atomically replaced state record, so a failed commit
- * cannot expose one pointer without the other.
+ * is not rewritten by an ordinary retry. Read, publish and replay all require
+ * one accepted ledger record whose runId, engineRound, commitId and endSequence
+ * match both the request and the stored manifest. The last-published and
+ * last-reusable pointers live in one atomically replaced state record, so a
+ * failed commit cannot expose one pointer without the other.
  */
 
 import { randomUUID } from "node:crypto";
@@ -253,6 +255,13 @@ function isCommitted(state: ManifestState, pointer: ManifestPointer): boolean {
     || samePointer(state.lastReusable, pointer);
 }
 
+function sameCommit(left: RoundCommit, right: RoundCommit): boolean {
+  return left.runId === right.runId
+    && left.engineRound === right.engineRound
+    && left.commitId === right.commitId
+    && left.endSequence === right.endSequence;
+}
+
 function identityMatches(manifest: PublishedRoundManifest, commit: RoundCommit): boolean {
   return manifest.runId === commit.runId
     && manifest.engineRound === commit.engineRound
@@ -266,6 +275,19 @@ function pointerMatches(manifest: PublishedRoundManifest, runId: string, pointer
     && manifest.commitId === pointer.commitId;
 }
 
+async function acceptedCommit(dataDir: string, commit: RoundCommit): Promise<RoundCommit | undefined> {
+  return (await new RoundCommitLog(dataDir).read(commit.runId)).find((item) => sameCommit(item, commit));
+}
+
+async function acceptedPointer(
+  dataDir: string,
+  runId: string,
+  pointer: ManifestPointer,
+): Promise<RoundCommit | undefined> {
+  return (await new RoundCommitLog(dataDir).read(runId)).find((item) =>
+    item.runId === runId && item.engineRound === pointer.engineRound && item.commitId === pointer.commitId);
+}
+
 async function readPointedManifest(
   dataDir: string,
   runId: string,
@@ -274,9 +296,8 @@ async function readPointedManifest(
   if (!pointer) return undefined;
   const manifest = await readManifest(roundManifestPath(dataDir, runId, pointer.engineRound, pointer.commitId));
   if (!manifest || !pointerMatches(manifest, runId, pointer)) return undefined;
-  const accepted = (await new RoundCommitLog(dataDir).read(runId))
-    .find((item) => item.engineRound === pointer.engineRound && item.commitId === pointer.commitId);
-  if (accepted && manifest.endSequence !== accepted.endSequence) return undefined;
+  const accepted = await acceptedPointer(dataDir, runId, pointer);
+  if (!accepted || !identityMatches(manifest, accepted)) return undefined;
   return manifest;
 }
 
@@ -370,9 +391,8 @@ export async function publishRoundManifest(
   items: RoundManifestItem[],
   resolveVersion: ResolveRoundVersion,
 ): Promise<PublishRoundManifestResult> {
-  const ledger = await new RoundCommitLog(dataDir).read(commit.runId);
-  const accepted = ledger.find((item) => item.engineRound === commit.engineRound && item.commitId === commit.commitId);
-  if (!accepted || accepted.endSequence !== commit.endSequence) {
+  const accepted = await acceptedCommit(dataDir, commit);
+  if (!accepted) {
     return { published: false, reason: "round commit is not the accepted ledger record" };
   }
 
@@ -382,11 +402,15 @@ export async function publishRoundManifest(
   const resolved = isCommitted(preview, pointer) ? undefined : await resolveManifest(commit, items, resolveVersion);
 
   return PUBLISH_LOCKS.run(runDirectory(dataDir, commit.runId), async () => {
+    const current = await acceptedCommit(dataDir, commit);
+    if (!current) {
+      return { published: false, reason: "round commit is not the accepted ledger record" };
+    }
     const state = await readState(dataDir, commit.runId);
     const existing = await inspectManifest(path);
 
     if (isCommitted(state, pointer)) {
-      if (existing.status !== "ok" || !identityMatches(existing.manifest, accepted)) {
+      if (existing.status !== "ok" || !identityMatches(existing.manifest, current) || !identityMatches(existing.manifest, commit)) {
         return { published: false, reason: "committed round manifest is missing or corrupt" };
       }
       if (!sameItems(existing.manifest.items, items)) {
@@ -399,7 +423,7 @@ export async function publishRoundManifest(
       return { published: true, manifest: existing.manifest };
     }
 
-    if (existing.status === "ok" && identityMatches(existing.manifest, accepted) && !sameItems(existing.manifest.items, items)) {
+    if (existing.status === "ok" && identityMatches(existing.manifest, current) && !sameItems(existing.manifest.items, items)) {
       return {
         published: false,
         manifest: existing.manifest,

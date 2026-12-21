@@ -386,3 +386,27 @@ test("a committed replay returns the stored decision when the resolver is offlin
     await rm(dataDir, { force: true, recursive: true });
   }
 });
+
+test("a missing ledger record cannot be read or republished", async () => {
+  const dataDir = temporaryDataDir("round-manifest-ledger");
+  const store = new EvolutionStore(dataDir);
+  try {
+    await store.initialize();
+    const run = await store.createRun({ goal: goal(), sessionId: "s1" });
+    const accepted = await new RoundCommitLog(dataDir).accept(run.id, {
+      type: "round_completed", engineRound: 1, commitId: "c1",
+    }, 4);
+    assert.equal(accepted.accepted, true);
+    if (!accepted.accepted) return;
+    await publishRoundManifest(dataDir, accepted.commit, [item("A", "ver-a", "hash-a")],
+      async (versionId) => ({ versionId, sha256: "hash-a" }));
+    await rm(resolve(dataDir, "evolution", "runs", run.id, "round-commits.json"));
+    assert.equal(await readLastCompleteManifest(dataDir, run.id), undefined);
+    assert.equal(await readLastReusableManifest(dataDir, run.id), undefined);
+    const replay = await publishRoundManifest(dataDir, accepted.commit, [item("A", "ver-a", "hash-a")],
+      async () => { throw new Error("resolver should stay unused"); });
+    assert.equal(replay.published, false);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});

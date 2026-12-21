@@ -545,6 +545,14 @@ v2.2 的 M4 同号重试和 v2.3 的 M9 仍按旧约定，要求原样重放改�
 
 R12 仍留到性能评估阶段。
 
+### 2026-12-21 Evolve-Protea 第八轮复审（账本身份与跨运行核对）
+
+第七轮的清单身份保护和只读重放已经通过。E02 现在还要求读取、首次发布和重放都找到属于该运行的已接受账本记录，并完整核对 `runId`、`engineRound`、`commitId` 和 `endSequence`。账本缺失、记录缺失或跨运行错放时，两个读取入口停止返回该轮，发布也不解析、不写盘。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.7.md`。复审脚本按原文字节收入 `scripts/case-recall/review/Evolve-Protea-Review-v2.6.mjs`。
+
+R12 仍留到性能评估阶段。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究
