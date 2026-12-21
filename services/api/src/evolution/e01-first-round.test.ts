@@ -23,19 +23,19 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
-import type { EvolveGoal, EvolveRun } from "@sciencediscovery/schema";
+import type { EvolveGoal, EvolveRun, ResearchContinuationOperation } from "@sciencediscovery/schema";
 
 import type { ServerConfig } from "../bootstrap/config.js";
 import { closeApiServer, createApiServer } from "../http/index.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import { waitUntil } from "../../../../test/helpers/wait-until.js";
-import { resolveRoundArtifact } from "./round-artifact.js";
+import { resolveRoundArtifact, roundArtifactPath, stubRoundVersionId } from "./round-artifact.js";
 import { readLastReusableManifest } from "./round-manifest.js";
 import { startStubSidecar, type StubRoundMode } from "./stub-sidecar.fixture.js";
 
@@ -71,12 +71,37 @@ async function withServer(mode: StubRoundMode, run: (ctx: {
   origin: string;
   root: string;
   request: (path: string, init?: RequestInit) => Promise<unknown>;
+  requestRaw: (path: string, init?: RequestInit) => Promise<{ status: number; body: unknown }>;
+  rawRequest: (path: string, init?: RequestInit) => Promise<Response>;
   restart: () => Promise<void>;
-}) => Promise<void>): Promise<void> {
+}) => Promise<void>) {
   const root = await mkdtemp(resolve(tmpdir(), "e01-first-round-"));
   if (mode !== "complete") await writeFile(resolve(root, "stub-round-mode"), mode, "utf8");
-  const graph = createServer((_request, response) => {
+  const snapshots: Array<{ nodes: Array<{ id: string; properties: { session_id: string } }>; edges: Array<{ source: string; target: string }> }> = [];
+  const graph = createServer(async (incoming, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of incoming) chunks.push(chunk as Buffer);
+    const payload = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as {
+      session_ids?: string[];
+      nodes?: Array<{ id: string; properties: { session_id: string } }>;
+      edges?: Array<{ source: string; target: string }>;
+    } : {};
     response.setHeader("content-type", "application/json");
+    if (incoming.url === "/internal/research-package/import") {
+      snapshots.push({
+        nodes: payload.nodes ?? [],
+        edges: payload.edges ?? [],
+      });
+    }
+    if (incoming.url === "/internal/research-package/export") {
+      const selected = snapshots.map((snapshot) => {
+        const nodes = snapshot.nodes.filter((node) => payload.session_ids?.includes(node.properties.session_id));
+        const keys = new Set(nodes.map((node) => node.id));
+        return { nodes, edges: snapshot.edges.filter((edge) => keys.has(edge.source) && keys.has(edge.target)) };
+      });
+      response.end(JSON.stringify({ nodes: selected.flatMap((snapshot) => snapshot.nodes), edges: selected.flatMap((snapshot) => snapshot.edges) }));
+      return;
+    }
     response.end(JSON.stringify({ ok: true, status: "healthy", reason: "not_available" }));
   });
   await new Promise<void>((done) => graph.listen(0, "127.0.0.1", done));
@@ -94,18 +119,23 @@ async function withServer(mode: StubRoundMode, run: (ctx: {
   let server = createApiServer(config(), { mcpTransport: offlineMcpTransport });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   let origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const request = async (path: string, init: RequestInit = {}) => {
-    const response = await fetch(`${origin}${path}`, {
-      ...init,
-      headers: {
-        authorization: "Bearer test-token",
-        ...(init.body ? { "content-type": "application/json" } : {}),
-        ...(init.headers ?? {}),
-      },
-    });
+  const rawRequest = async (path: string, init: RequestInit = {}) => fetch(`${origin}${path}`, {
+    ...init,
+    headers: {
+      authorization: "Bearer test-token",
+      ...(typeof init.body === "string" ? { "content-type": "application/json" } : {}),
+      ...(init.headers ?? {}),
+    },
+  });
+  const requestRaw = async (path: string, init: RequestInit = {}) => {
+    const response = await rawRequest(path, init);
     const text = await response.text();
-    assert.equal(response.ok, true, `${path}: ${response.status} ${text}`);
-    return text ? JSON.parse(text) : undefined;
+    return { status: response.status, body: text ? JSON.parse(text) : undefined };
+  };
+  const request = async (path: string, init: RequestInit = {}) => {
+    const result = await requestRaw(path, init);
+    assert.equal(result.status >= 200 && result.status < 300, true, `${path}: ${result.status} ${JSON.stringify(result.body)}`);
+    return result.body;
   };
   const restart = async () => {
     await closeApiServer(server);
@@ -116,7 +146,7 @@ async function withServer(mode: StubRoundMode, run: (ctx: {
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   };
   try {
-    await run({ origin, root, request, restart });
+    await run({ origin, root, request, requestRaw, rawRequest, restart });
   } finally {
     await closeApiServer(server);
     await evolve.close();
@@ -136,15 +166,25 @@ async function withServer(mode: StubRoundMode, run: (ctx: {
 async function startEmptyRun(
   request: (path: string, init?: RequestInit) => Promise<unknown>,
   engine = "stub",
-): Promise<{ sessionId: string; run: EvolveRun }> {
+  name = "e01-first-round",
+): Promise<{ projectId: string; sessionId: string; run: EvolveRun }> {
   const created = await request("/api/projects", {
-    method: "POST", body: JSON.stringify({ name: "e01-first-round" }),
+    method: "POST", body: JSON.stringify({ name }),
   }) as { id: string; firstSession: { id: string } };
-  const run = await request("/api/evolve/runs", {
+  const run = await startRunInSession(request, created.firstSession.id, created.id, engine);
+  return { projectId: created.id, sessionId: created.firstSession.id, run };
+}
+
+async function startRunInSession(
+  request: (path: string, init?: RequestInit) => Promise<unknown>,
+  sessionId: string,
+  projectId: string,
+  engine = "stub",
+): Promise<EvolveRun> {
+  return await request("/api/evolve/runs", {
     method: "POST",
-    body: JSON.stringify({ sessionId: created.firstSession.id, projectId: created.id, goal: goal(engine) }),
+    body: JSON.stringify({ sessionId, projectId, goal: goal(engine) }),
   }) as EvolveRun;
-  return { sessionId: created.firstSession.id, run };
 }
 
 async function waitRun(
@@ -165,8 +205,8 @@ test("a normal stub start publishes a verified first round and continue reuses A
     const { sessionId, run } = await startEmptyRun(request);
     const settled = await waitRun(request, sessionId, run.id);
     assert.equal(settled.status, "succeeded");
-    const artifactA = await resolveRoundArtifact(root, run.id, "ver-A");
-    const artifactB = await resolveRoundArtifact(root, run.id, "ver-B");
+    const artifactA = await resolveRoundArtifact(root, run.id, stubRoundVersionId(run.id, "A"));
+    const artifactB = await resolveRoundArtifact(root, run.id, stubRoundVersionId(run.id, "B"));
     assert.ok(artifactA?.sha256);
     assert.ok(artifactB?.sha256);
     const plan = await request(`/api/evolve/runs/${run.id}/round`) as {
@@ -176,6 +216,8 @@ test("a normal stub start publishes a verified first round and continue reuses A
     };
     assert.equal(plan.canContinue, true);
     assert.deepEqual(plan.lastRound.items.map((item) => item.itemId), ["A", "B"]);
+    assert.equal(plan.lastRound.items[0]?.versionId, stubRoundVersionId(run.id, "A"));
+    assert.equal(plan.lastRound.items[1]?.versionId, stubRoundVersionId(run.id, "B"));
     assert.equal(plan.lastRound.items[0]?.sha256, artifactA?.sha256);
     assert.equal(plan.lastRound.items[1]?.sha256, artifactB?.sha256);
     const first = await request(`/api/evolve/runs/${run.id}/continue`, {
@@ -290,5 +332,171 @@ test("missing round events, bad artifacts, interruption and production engines l
     const plan = await request(`/api/evolve/runs/${run.id}/round`) as { canContinue: boolean; reason: string };
     assert.equal(plan.canContinue, false);
     assert.match(plan.reason, /history/);
+  });
+});
+
+async function continueRun(
+  request: (path: string, init?: RequestInit) => Promise<unknown>,
+  runId: string,
+  sessionId: string,
+  requestId: string,
+): Promise<{
+  reused: string[];
+  recomputed: string[];
+  executionCounts: Record<string, number>;
+  childRun: { id: string };
+}> {
+  const plan = await request(`/api/evolve/runs/${runId}/round`) as {
+    canContinue: boolean;
+    lastRound: { engineRound: number; commitId: string };
+    nextItems: unknown;
+  };
+  assert.equal(plan.canContinue, true);
+  return await request(`/api/evolve/runs/${runId}/continue`, {
+    method: "POST",
+    body: JSON.stringify({
+      requestId,
+      sessionId,
+      engineRound: plan.lastRound.engineRound,
+      commitId: plan.lastRound.commitId,
+      items: plan.nextItems,
+    }),
+  }) as {
+    reused: string[];
+    recomputed: string[];
+    executionCounts: Record<string, number>;
+    childRun: { id: string };
+  };
+}
+
+test("another project or a second run in the same project does not steal first-round reuse", async () => {
+  await withServer("complete", async ({ request, restart }) => {
+    const first = await startEmptyRun(request, "stub", "e01-scope-a");
+    await waitRun(request, first.sessionId, first.run.id);
+    const other = await startEmptyRun(request, "stub", "e01-scope-b");
+    await waitRun(request, other.sessionId, other.run.id);
+    const second = await startRunInSession(request, first.sessionId, first.projectId);
+    await waitRun(request, first.sessionId, second.id);
+    await restart();
+
+    const original = await continueRun(request, first.run.id, first.sessionId, "e01-scope-original");
+    assert.deepEqual(original.reused.slice().sort(), ["A", "B"]);
+    assert.equal(original.executionCounts.A, 0);
+    assert.equal(original.executionCounts.B, 0);
+    assert.equal(original.recomputed.length, 1);
+    assert.equal(original.executionCounts[original.recomputed[0]!], 1);
+
+    const sibling = await continueRun(request, second.id, first.sessionId, "e01-scope-sibling");
+    assert.deepEqual(sibling.reused.slice().sort(), ["A", "B"]);
+    assert.equal(sibling.executionCounts.A, 0);
+    assert.equal(sibling.executionCounts.B, 0);
+
+    const foreign = await continueRun(request, other.run.id, other.sessionId, "e01-scope-other");
+    assert.deepEqual(foreign.reused.slice().sort(), ["A", "B"]);
+    assert.equal(foreign.executionCounts.A, 0);
+    assert.equal(foreign.executionCounts.B, 0);
+  });
+});
+
+test("missing or rewritten first-round files recompute only the affected item after restart", async () => {
+  for (const mode of ["missing", "changed"] as const) {
+    await withServer("complete", async ({ request, restart, root }) => {
+      const { sessionId, run } = await startEmptyRun(request);
+      await waitRun(request, sessionId, run.id);
+      const plan = await request(`/api/evolve/runs/${run.id}/round`) as {
+        lastRound: { items: Array<{ itemId: string; versionId?: string }> };
+      };
+      const versionId = plan.lastRound.items.find((item) => item.itemId === "A")?.versionId;
+      assert.ok(versionId);
+      const file = roundArtifactPath(root, run.id, versionId!);
+      if (mode === "missing") await unlink(file);
+      else await writeFile(file, "changed data", "utf8");
+      await restart();
+      const result = await continueRun(request, run.id, sessionId, `e01-${mode}`);
+      assert.equal(result.reused.includes("A"), false);
+      assert.equal(result.executionCounts.A, 1);
+      assert.equal(result.executionCounts.B, 0);
+      assert.ok(result.reused.includes("B"));
+    });
+  }
+});
+
+test("a child run does not reuse an ancestor file that disappeared after the first continue", async () => {
+  await withServer("complete", async ({ request, restart, root }) => {
+    const { sessionId, run } = await startEmptyRun(request);
+    await waitRun(request, sessionId, run.id);
+    const first = await continueRun(request, run.id, sessionId, "e01-descendant-prior");
+    const plan = await request(`/api/evolve/runs/${run.id}/round`) as {
+      lastRound: { items: Array<{ itemId: string; versionId?: string }> };
+    };
+    const versionId = plan.lastRound.items.find((item) => item.itemId === "A")?.versionId;
+    assert.ok(versionId);
+    await unlink(roundArtifactPath(root, run.id, versionId!));
+    await restart();
+    const result = await continueRun(request, first.childRun.id, sessionId, "e01-descendant-missing");
+    assert.equal(result.reused.includes("A"), false);
+    assert.equal(result.executionCounts.A, 1);
+    assert.equal(result.executionCounts.B, 0);
+  });
+});
+
+test("create rejects a body project that does not match the session", async () => {
+  await withServer("complete", async ({ request, requestRaw }) => {
+    const first = await request("/api/projects", {
+      method: "POST", body: JSON.stringify({ name: "e01-project-one" }),
+    }) as { id: string; firstSession: { id: string } };
+    const second = await request("/api/projects", {
+      method: "POST", body: JSON.stringify({ name: "e01-project-two" }),
+    }) as { id: string };
+    const created = await requestRaw("/api/evolve/runs", {
+      method: "POST",
+      body: JSON.stringify({
+        sessionId: first.firstSession.id,
+        projectId: second.id,
+        goal: goal(),
+      }),
+    });
+    assert.equal(created.status, 409);
+    const listed = await request(`/api/evolve/runs?sessionId=${first.firstSession.id}`) as EvolveRun[];
+    assert.equal(listed.length, 0);
+  });
+});
+
+test("a writable copy reuses restored first-round files after the original run directory is removed", async () => {
+  await withServer("complete", async ({ request, rawRequest, restart, root }) => {
+    const { projectId, sessionId, run } = await startEmptyRun(request);
+    await waitRun(request, sessionId, run.id);
+    const exported = Buffer.from(await (await rawRequest(
+      `/api/projects/${projectId}/research-package?sessionId=${sessionId}&level=complete`,
+    )).arrayBuffer());
+    const target = await request("/api/projects", {
+      method: "POST", body: JSON.stringify({ name: "e01-copy" }),
+    }) as { id: string; firstSession: { id: string } };
+    const imported = await rawRequest(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+      method: "POST", body: exported,
+    });
+    assert.equal(imported.ok, true, await imported.text());
+    const started = await request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
+      method: "POST", body: JSON.stringify({ requestId: "e01-copy-continue-research" }),
+    }) as ResearchContinuationOperation;
+    const copied = await waitUntil(async () =>
+      await request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
+    (operation) => operation.state !== "copying", { intervalMs: 50, description: "e01 writable copy" });
+    assert.equal(copied.state, "ready", copied.error);
+    const copySessionId = copied.entrySessionId!;
+    const copyRuns = await request(`/api/evolve/runs?sessionId=${copySessionId}`) as EvolveRun[];
+    const copyRun = copyRuns.find((item) => !item.resumedFromRunId) ?? copyRuns[0];
+    assert.ok(copyRun);
+    const restoredA = await resolveRoundArtifact(root, copyRun!.id, stubRoundVersionId(run.id, "A"));
+    assert.ok(restoredA?.sha256);
+    await rm(resolve(root, "evolution", "runs", run.id), { force: true, recursive: true });
+    await restart();
+    const local = await resolveRoundArtifact(root, copyRun!.id, stubRoundVersionId(run.id, "A"));
+    assert.equal(local?.sha256, restoredA?.sha256);
+    const result = await continueRun(request, copyRun!.id, copySessionId, "e01-copy-continue");
+    assert.deepEqual(result.reused.slice().sort(), ["A", "B"]);
+    assert.equal(result.executionCounts.A, 0);
+    assert.equal(result.executionCounts.B, 0);
+    assert.equal(result.recomputed.length, 1);
   });
 });

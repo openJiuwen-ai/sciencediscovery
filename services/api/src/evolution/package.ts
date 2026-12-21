@@ -70,7 +70,7 @@ export async function exportEvolveRuns(store: EvolutionStore, sessionIds: readon
   const packed: PackageEvolveRun[] = [];
   const omissions: string[] = [];
   for (const run of ordered.slice(-MAX_RUNS)) {
-    const handover = await exportRoundHandover(store.dataDir, run.id, omissions);
+    const handover = await exportRoundHandover(store.dataDir, run.id, omissions, store);
     packed.push({
       events: await store.readEvents(run.id),
       run,

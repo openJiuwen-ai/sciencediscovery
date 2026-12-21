@@ -40,8 +40,9 @@ import {
   readRoundManifestState,
   type PublishedRoundManifest,
 } from "./round-manifest.js";
+import { collectManifestArtifacts, restoreRunArtifacts, type RoundArtifactRecord } from "./round-artifact.js";
 import { ensureScopedRoundVersionCatalog } from "./round-continue.js";
-import { evolutionRunDirectory, isValidRunId } from "./store.js";
+import { evolutionRunDirectory, isValidRunId, type EvolutionStore } from "./store.js";
 
 export const ROUND_HANDOVER_FORMAT = "sd-evolve-round-handover-v1";
 
@@ -56,6 +57,7 @@ export type RoundHandover = {
     committed: Array<{ engineRound: number; commitId: string }>;
   };
   manifests: PublishedRoundManifest[];
+  artifacts?: RoundArtifactRecord[];
 };
 
 async function writeAtomic(target: string, body: unknown): Promise<void> {
@@ -84,6 +86,7 @@ export async function exportRoundHandover(
   dataDir: string,
   runId: string,
   omissions: string[] = [],
+  store?: EvolutionStore,
 ): Promise<RoundHandover | undefined> {
   if (!isValidRunId(runId)) return undefined;
   const commits = await new RoundCommitLog(dataDir).read(runId);
@@ -104,7 +107,17 @@ export async function exportRoundHandover(
     }
     manifests.push(manifest);
   }
-  return { format: ROUND_HANDOVER_FORMAT, runId, commits, state, manifests };
+  const versionIds = manifests.flatMap((manifest) =>
+    manifest.items.map((item) => item.versionId).filter((versionId): versionId is string => Boolean(versionId)));
+  const artifacts = store ? await collectManifestArtifacts(store, runId, versionIds) : [];
+  return {
+    format: ROUND_HANDOVER_FORMAT,
+    runId,
+    commits,
+    state,
+    manifests,
+    ...(artifacts.length ? { artifacts } : {}),
+  };
 }
 
 function remapCommit(commit: RoundCommit, targetRunId: string): RoundCommit {
@@ -129,6 +142,14 @@ export function inspectRoundHandover(sourceRunId: string, payload: unknown): str
   if (handover.manifests !== undefined && !Array.isArray(handover.manifests)) return "round handover manifests are invalid";
   for (const manifest of handover.manifests ?? []) {
     if (!manifest || !validManifestItems(manifest)) return "round manifest items are incomplete";
+  }
+  if (handover.artifacts !== undefined) {
+    if (!Array.isArray(handover.artifacts)) return "round handover artifacts are invalid";
+    for (const artifact of handover.artifacts) {
+      if (!artifact || typeof artifact.versionId !== "string" || typeof artifact.sha256 !== "string" || typeof artifact.content !== "string") {
+        return "round handover artifacts are invalid";
+      }
+    }
   }
   return undefined;
 }
@@ -233,6 +254,7 @@ export async function restoreRoundHandover(
       : {}),
     committed,
   });
+  await restoreRunArtifacts(dataDir, targetRunId, Array.isArray(handover.artifacts) ? handover.artifacts : undefined);
   return restoredManifests.length > 0;
 }
 
