@@ -217,12 +217,19 @@ replace history with a larger summary.
 
 If a Provider nevertheless rejects the request as a context-window overflow,
 its adapter normalizes that error. Runtime Core asks the Assembler for one
-forced pressure pass and retries the same LLM turn exactly once. A second
-overflow is surfaced; it cannot create an unbounded retry loop.
+forced pressure pass and retries the same LLM turn exactly once. The
+Assembler's own model-aware budget rejection enters the same one-time recovery
+path; a second overflow is surfaced and cannot create an unbounded retry loop.
+The trace records the effective window, output reserve, their sources, and the
+input estimate; each persisted `model.usage` record carries the same figures
+alongside the provider-billed input and the estimate deviation.
 
-The built-in `ConservativeTokenEstimator` intentionally overestimates mixed
-Chinese/English scientific text. A Model Provider can inject an exact tokenizer
-through the `TokenEstimator` interface without changing the Assembler.
+The built-in `ConservativeTokenEstimator` is intentionally provider-neutral:
+ASCII text (English prose, JSON tool schemas, source code) is estimated at
+about four characters per token, and non-ASCII text such as Chinese at one
+token per code point, so Chinese-heavy input is not under-counted. A Model
+Provider can inject an exact tokenizer through the `TokenEstimator` interface
+without changing the Assembler.
 
 ## Context trace
 

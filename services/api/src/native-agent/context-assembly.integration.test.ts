@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 
-import type { AgentHistoryMessage } from "@sciencediscovery/orchestration";
+import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
 import type { ModelTurn, WireToolSpec } from "@sciencediscovery/model";
 
 import {
@@ -413,4 +413,55 @@ test("dynamic durable channels retain plan and skill activation after source res
   assert.match(input.systemPrompt, /plan_state/u);
   assert.match(input.systemPrompt, /durable TP53 review/u);
   assert.doesNotMatch(input.systemPrompt, /FULL-SKILL-BODY/u);
+});
+
+test("native agent persists the turn context budget and estimate deviation on model usage", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "context-agent-usage-budget-"));
+  const traceRoot = resolve(root, "traces");
+  const previousTrace = process.env.SCIENCE_AGENT_CONTEXT_TRACE;
+  const previousTraceDirectory = process.env.SCIENCE_AGENT_CONTEXT_TRACE_DIR;
+  process.env.SCIENCE_AGENT_CONTEXT_TRACE = "1";
+  process.env.SCIENCE_AGENT_CONTEXT_TRACE_DIR = traceRoot;
+  const restore = setModelTurnStreamerForTest(async (_endpoint, _systemPrompt, _history, _tools, _policy, _signal, callbacks) => {
+    callbacks?.onProgress?.();
+    return {
+      ...textTurn("Budget evidence recorded."),
+      usage: { inputTokens: 42_000, outputTokens: 120, totalTokens: 42_120, cacheReadTokens: null, cacheWriteTokens: null },
+    };
+  });
+  const events: AgentEvent[] = [];
+  try {
+    const agent = createNativeAgent({
+      ...workspace(root, "budget-example"),
+      contextAssemblyMode: "dynamic",
+    });
+    agent.subscribe((event) => events.push(event));
+    await agent.execute("Record the effective context budget for this turn.");
+  } finally {
+    restore();
+    if (previousTrace === undefined) delete process.env.SCIENCE_AGENT_CONTEXT_TRACE;
+    else process.env.SCIENCE_AGENT_CONTEXT_TRACE = previousTrace;
+    if (previousTraceDirectory === undefined) delete process.env.SCIENCE_AGENT_CONTEXT_TRACE_DIR;
+    else process.env.SCIENCE_AGENT_CONTEXT_TRACE_DIR = previousTraceDirectory;
+  }
+
+  const usageEvent = events.find((event) => event.type === "model_usage");
+  assert.ok(usageEvent && usageEvent.type === "model_usage" && usageEvent.contextBudget);
+  const budget = usageEvent.contextBudget;
+  const records = await traceRecords(traceRoot, "budget-example");
+  assert.equal(records.length, 1);
+  const record = records[0]!;
+  const recordedBudget = record.budget as Record<string, unknown>;
+  const rendered = record.renderedContext as { statistics: { estimatedInputTokens: number } };
+  assert.equal(recordedBudget.estimatedInputTokens, rendered.statistics.estimatedInputTokens);
+  assert.equal(recordedBudget.maxInputTokens, budget.maxInputTokens);
+  assert.deepEqual(recordedBudget.sources, budget.sources);
+  assert.equal(budget.estimatedInputTokens, rendered.statistics.estimatedInputTokens);
+  assert.equal(budget.actualInputTokens, 42_000);
+  assert.equal(budget.deviationTokens, 42_000 - budget.estimatedInputTokens);
+  assert.equal(budget.deviationRatio, 42_000 / budget.estimatedInputTokens);
+  assert.equal(
+    budget.maxInputTokens,
+    Math.min(budget.windowTokens ?? Number.POSITIVE_INFINITY, budget.modelContextTokens - budget.outputReserveTokens),
+  );
 });

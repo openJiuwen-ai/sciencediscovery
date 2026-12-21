@@ -77,6 +77,11 @@ test("budget environment resolves native window settings", () => {
   assert.equal(budget.windowMessages, 80);
   assert.equal(budget.windowRounds, 12);
   assert.equal(budget.windowTokens, 64000);
+  assert.deepEqual(budget.sources, {
+    modelContextTokens: "env",
+    outputReserveTokens: "env",
+    windowTokens: "env",
+  });
   assert.throws(
     () => resolveContextBudget({ SCIENCE_AGENT_CONTEXT_DATA_BUDGET_CHARS: "0" }),
     /must be a positive integer/u,
@@ -106,6 +111,28 @@ test("resolved model facts seed the window while explicit environment remains au
   assert.equal(resolveContextBudget({ SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS: "300000" }, {
     modelContextTokens: 200_000,
   }).modelContextTokens, 300_000);
+  assert.deepEqual(resolveContextBudget({}, { modelContextTokens: 200_000 }).sources, {
+    modelContextTokens: "model-config",
+    outputReserveTokens: "default",
+  });
+  assert.deepEqual(resolveContextBudget({}, {
+    modelContextTokens: 200_000,
+    outputReserveTokens: 12_000,
+  }).sources, {
+    modelContextTokens: "model-config",
+    outputReserveTokens: "model-policy",
+  });
+  assert.deepEqual(resolveContextBudget({ SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS: "300000" }, {
+    modelContextTokens: 200_000,
+    outputReserveTokens: 12_000,
+  }).sources, {
+    modelContextTokens: "env",
+    outputReserveTokens: "model-policy",
+  });
+  assert.deepEqual(resolveContextBudget({}).sources, {
+    modelContextTokens: "default",
+    outputReserveTokens: "default",
+  });
 });
 
 

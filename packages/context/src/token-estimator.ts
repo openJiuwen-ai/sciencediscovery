@@ -10,11 +10,25 @@ export interface TokenEstimator<TMessage extends RuntimeMessage = RuntimeMessage
   estimateTools(tools: readonly WireToolSpec[]): number;
 }
 
+const ASCII_CHARS_PER_TOKEN = 4;
+
 function conservativeTokens(value: unknown): number {
   const serialized = typeof value === "string" ? value : JSON.stringify(value);
-  // A deliberately conservative provider-neutral approximation for mixed
-  // Chinese/English scientific text. Providers may inject an exact tokenizer.
-  return Math.max(1, Math.ceil((serialized?.length ?? 0) / 2));
+  if (!serialized) return 1;
+  // Provider-neutral approximation calibrated against billed input: ASCII
+  // (English prose, JSON tool schemas, source code) averages about four
+  // characters per token; non-ASCII text such as Chinese is charged at one
+  // token per code point, which stays above common tokenizers' density.
+  let asciiCharacters = 0;
+  let nonAsciiCharacters = 0;
+  for (const character of serialized) {
+    if ((character.codePointAt(0) ?? 0) <= 0x7f) asciiCharacters += 1;
+    else nonAsciiCharacters += 1;
+  }
+  return Math.max(
+    1,
+    Math.ceil(asciiCharacters / ASCII_CHARS_PER_TOKEN + nonAsciiCharacters),
+  );
 }
 
 export class ConservativeTokenEstimator<TMessage extends RuntimeMessage = RuntimeMessage>

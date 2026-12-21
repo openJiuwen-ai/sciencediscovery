@@ -731,6 +731,31 @@ export interface SkillFallbackObservation {
   toolName?: "read_skill" | "read_skill_resource";
 }
 
+export type ModelBudgetTokenSource = "env" | "model-config" | "model-policy" | "default";
+
+export interface ModelBudgetSources {
+  modelContextTokens: ModelBudgetTokenSource;
+  outputReserveTokens: ModelBudgetTokenSource;
+  windowTokens?: "env";
+}
+
+/**
+ * Per-turn context-budget evidence: the effective window/reserve and their
+ * source, the assembler's input estimate, and the provider-billed input so
+ * estimate error is measurable from the persisted run record.
+ */
+export interface ModelUsageContextBudget {
+  actualInputTokens: number;
+  deviationRatio: number;
+  deviationTokens: number;
+  estimatedInputTokens: number;
+  maxInputTokens: number;
+  modelContextTokens: number;
+  outputReserveTokens: number;
+  sources: ModelBudgetSources;
+  windowTokens?: number;
+}
+
 export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { type: "model.input"; agentId: string; metrics: ModelInputMetrics }
   | { type: "skill.fallback"; agentId: string; fallback: SkillFallbackObservation }
@@ -759,7 +784,7 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
       outputTokens: number;
       reasoningTokens?: number | null;
       totalTokens: number;
-    } }
+    }; contextBudget?: ModelUsageContextBudget }
   | { model: ModelRunInfo; runId: string; settings: EffectiveRuntimeSettings; steerSupported?: boolean; type: "run.started" }
   /** A user message injected into the running turn. It is persisted before the
    *  event, so a reload reads the message even if this frame is lost. */

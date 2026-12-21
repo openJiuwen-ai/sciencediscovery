@@ -107,6 +107,15 @@ import { projectConfigurationHistory } from "../configuration/model-context.js";
 export const DEFAULT_AGENT_IDLE_TIMEOUT_MS = 900_000;
 export const DEFAULT_AGENT_TURN_TIMEOUT_MS = 0;
 
+interface TurnContextBudget {
+  estimatedInputTokens: number;
+  maxInputTokens: number;
+  modelContextTokens: number;
+  outputReserveTokens: number;
+  sources: import("@sciencediscovery/schema").ModelBudgetSources;
+  windowTokens?: number;
+}
+
 export function configuredMaxParallelToolCalls(
   raw = process.env.SCIENCE_AGENT_MAX_PARALLEL_TOOL_CALLS,
 ): number {
@@ -716,6 +725,7 @@ class NativeAgent implements NativeAgentHandle {
         outputReserveTokens: this.policy.maxTokens,
       });
       const traceWriter = createContextTraceWriter(this.options.config.dataDir);
+      let lastContextBudget: TurnContextBudget | undefined;
       const writeTrace = async (turn: number, record: Record<string, unknown>) => {
         this.versionRecorder?.trace(record);
         if (!traceWriter) return;
@@ -749,6 +759,20 @@ class NativeAgent implements NativeAgentHandle {
           contextId: this.contextId,
           mode: contextMode,
           onTrace: async (trace) => {
+            if (trace.rendered && trace.budget
+              && trace.budget.modelContextTokens !== undefined
+              && trace.budget.outputReserveTokens !== undefined
+              && trace.budget.maxInputTokens !== undefined
+              && trace.budget.sources !== undefined) {
+              lastContextBudget = {
+                estimatedInputTokens: trace.rendered.statistics.estimatedInputTokens,
+                maxInputTokens: trace.budget.maxInputTokens,
+                modelContextTokens: trace.budget.modelContextTokens,
+                outputReserveTokens: trace.budget.outputReserveTokens,
+                sources: trace.budget.sources,
+                ...(trace.budget.windowTokens !== undefined ? { windowTokens: trace.budget.windowTokens } : {}),
+              };
+            }
             const planProgress = trace.admitted?.diagnostics
               .find((diagnostic) => diagnostic.code === "PLAN_PROGRESS_OBSERVATION")?.details;
             runLog.info("context.assembled", {
@@ -782,6 +806,7 @@ class NativeAgent implements NativeAgentHandle {
             });
             await writeTrace(trace.turn, {
               admitted: trace.admitted,
+              ...(trace.budget ? { budget: trace.budget } : {}),
               collection: trace.collection,
               contextConfig: { budget: contextBudget, mode: trace.mode, scope: contextScope },
               ...(trace.error ? { error: trace.error } : {}),
@@ -903,7 +928,11 @@ class NativeAgent implements NativeAgentHandle {
         },
         toolDispatcher: this.toolRegistry,
         eventSink: (event) => {
-          this.emitRuntimeEvent(event, this.versionRecorder?.event(event));
+          this.emitRuntimeEvent(
+            event,
+            this.versionRecorder?.event(event),
+            event.type === "model_usage" ? lastContextBudget : undefined,
+          );
           if (event.type === "model_usage") reportedModelUsage = true;
           if (event.type === "completed" && event.truncated) truncatedTerminalTurn = true;
         },
@@ -1038,7 +1067,11 @@ class NativeAgent implements NativeAgentHandle {
     for (const listener of this.listeners) listener(event);
   }
 
-  private emitRuntimeEvent(event: RunEvent<ModelUsage>, evidence?: import("@sciencediscovery/schema").AgentEventEvidence): void {
+  private emitRuntimeEvent(
+    event: RunEvent<ModelUsage>,
+    evidence?: import("@sciencediscovery/schema").AgentEventEvidence,
+    contextBudget?: TurnContextBudget,
+  ): void {
     const emit = (value: AgentEvent) => this.emit({ ...value, ...(evidence ? { evidence } : {}) });
     switch (event.type) {
       case "turn_start":
@@ -1079,7 +1112,24 @@ class NativeAgent implements NativeAgentHandle {
         });
         break;
       case "model_usage":
-        emit({ type: "model_usage", usage: event.usage, usageReported: true });
+        emit({
+          type: "model_usage",
+          usage: event.usage,
+          usageReported: true,
+          ...(contextBudget && event.usage ? {
+            contextBudget: {
+              modelContextTokens: contextBudget.modelContextTokens,
+              outputReserveTokens: contextBudget.outputReserveTokens,
+              ...(contextBudget.windowTokens !== undefined ? { windowTokens: contextBudget.windowTokens } : {}),
+              maxInputTokens: contextBudget.maxInputTokens,
+              estimatedInputTokens: contextBudget.estimatedInputTokens,
+              actualInputTokens: event.usage.inputTokens,
+              deviationTokens: event.usage.inputTokens - contextBudget.estimatedInputTokens,
+              deviationRatio: event.usage.inputTokens / contextBudget.estimatedInputTokens,
+              sources: contextBudget.sources,
+            },
+          } : {}),
+        });
         break;
       case "completed":
         if (event.truncated) emit({ type: "turn_truncated" });
