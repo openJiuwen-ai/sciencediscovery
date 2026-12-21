@@ -18,8 +18,8 @@
  *          listed from the real workspace and previewed with its real bytes.
  * Steps:
  *   1. Create an owned Session.
- *   2. Upload a CSV through the composer's picker; the upload opens the panel.
- *   3. Select the file in the 工作区 tab and read the preview.
+ *   2. Upload a CSV through the composer's picker; the panel stays closed.
+ *   3. Open the panel, select the file in the 工作区 tab and read the preview.
  *   4. Confirm the service lists the same path.
  * Environment: Isolated product stack selected by E2E_BASE_URL, plus the
  *              desktop Vite entry on 4176.
@@ -76,9 +76,12 @@ test("an uploaded file is stored, listed and previewed from the real workspace",
 
     expect((await uploaded).status()).toBe(201);
 
-    // A successful upload opens the panel on its 工作区 tab, so the test does
-    // not press the toggle: that button is already gone once the panel is open.
-    await expect(page.getByRole("tab", { name: "工作区" })).toBeVisible();
+    // A successful upload leaves the panel closed, so open it and pick 工作区
+    // explicitly before looking for the file in the tree.
+    await expect(page.locator(".app-shell")).toHaveClass(/workspace-hidden/u);
+    await page.getByRole("button", { name: "工作区面板" }).click();
+    await expect(page.locator(".workspace-panel")).toBeVisible();
+    await page.locator(".panel-group-tab").filter({ hasText: "工作区" }).click();
     const row = page.locator(".panel-list-row", { hasText: name });
     await expect(row.first()).toBeVisible();
     await row.first().click();

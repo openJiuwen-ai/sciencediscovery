@@ -979,14 +979,12 @@ export function App({ initialToken }: Props) {
   const attachBlocked = uploadBlocked(bootReady, readOnly);
 
   /**
-   * Upload, then show where the file went.
+   * Upload the files into the session's workspace.
    *
-   * The files land in the workspace tree, which lives on the panel's home tab
-   * — and the panel starts collapsed and stays that way until asked for. An
-   * upload that produced only a toast would leave the user with exactly the
-   * question this answers: where is it now. Only a file that actually landed
-   * moves the panel; a refusal already says so, and rearranging the screen
-   * around a failure would be motion about nothing.
+   * A landed batch leaves the screen as it was: the panel stays closed when it
+   * was closed, and keeps its group and open document when it was open. The
+   * attachment card is the receipt; opening the workspace is the reader's own
+   * gesture, not a side effect of attaching a file.
    *
    * The plus button is disabled in both refusing states, but a drop and a
    * paste arrive here directly: their refusal has to be said out loud rather
@@ -997,10 +995,6 @@ export function App({ initialToken }: Props) {
       await startUpload(files, {
         bootReady,
         readOnly,
-        reveal: () => {
-          setPanelGroup("files");
-          setWorkspaceOpen(true);
-        },
         toast: actions.toast,
         uploadFiles: actions.uploadFiles,
         uploading: state.uploading,
