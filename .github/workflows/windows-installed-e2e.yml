@@ -165,7 +165,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install huggingface-hub==0.34.4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($case in @('da-13-3')) {
+          foreach ($case in @('da-13-3', 'da-5-1')) {
             python test/benchmarks/biomnibench-da/prepare.py download --root $env:BIOMNI_DATA_ROOT --case $case
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
