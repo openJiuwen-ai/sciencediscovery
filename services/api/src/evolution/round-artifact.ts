@@ -52,6 +52,28 @@ export function stubRoundVersionId(runId: string, itemId: string): string {
   return `ver-${runId}-${itemId}`;
 }
 
+/**
+ * Version file for one diagnostic item.
+ *
+ * The first round keeps `ver-<runId>-<itemId>` so manifests already published
+ * with that id stay readable. A later round gets its own id and must not reuse
+ * the earlier file.
+ */
+export function diagnosticRoundVersionId(
+  runId: string,
+  engineRound: number,
+  commitId: string,
+  itemId: string,
+): string {
+  if (engineRound === 1) return stubRoundVersionId(runId, itemId);
+  return `ver-${createHash("sha256").update(JSON.stringify({
+    runId,
+    engineRound,
+    commitId,
+    itemId,
+  })).digest("hex")}`;
+}
+
 export function stubRoundItem(runId: string, itemId: string): RoundManifestItem {
   return {
     itemId,

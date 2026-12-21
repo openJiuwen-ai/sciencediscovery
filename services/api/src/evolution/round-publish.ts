@@ -28,8 +28,8 @@ import {
   decodeRoundArtifactBytes,
   hashRoundArtifact,
   readRoundArtifactBytes,
+  diagnosticRoundVersionId,
   resolveRoundArtifact,
-  stubRoundVersionId,
   writeRoundArtifact,
 } from "./round-artifact.js";
 import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
@@ -86,21 +86,43 @@ function eventItems(record: EvolveEventRecord): RoundManifestItem[] | undefined 
   });
 }
 
+type PlannedDiagnosticItem = {
+  item: RoundManifestItem;
+  /** Bytes that may be written only after every item in the round is safe. */
+  write?: { versionId: string; content: string; sha256: string };
+};
+
+function withoutPlannedFile(item: RoundManifestItem): RoundManifestItem {
+  const rest: RoundManifestItem = {
+    itemId: item.itemId,
+    inputDigest: item.inputDigest,
+    programVersion: item.programVersion,
+    modelVersion: item.modelVersion,
+    configDigest: item.configDigest,
+    randomness: item.randomness,
+    status: item.status,
+    dependsOn: [...item.dependsOn],
+    ...(item.caseId ? { caseId: item.caseId } : {}),
+  };
+  return rest;
+}
+
 /**
- * Rehash diagnostic text and write this run's own version files.
+ * Rehash diagnostic text and choose this round's own version id.
  *
- * The event's version id is ignored. A digest that was provided, including an
- * empty one, must match the bytes. Path-like text is not written.
+ * Nothing is written here. A rejected round, a digest mismatch, or a file that
+ * already holds different bytes must not reach `writeRoundArtifact`.
  */
-async function materializeDiagnosticItems(
-  dataDir: string,
+function planDiagnosticItems(
   runId: string,
+  engineRound: number,
+  commitId: string,
   record: EvolveEventRecord,
-): Promise<RoundManifestItem[] | undefined> {
+): PlannedDiagnosticItem[] | undefined {
   if (record.event.type !== "round_completed") return undefined;
   const items = record.event.items;
   if (!Array.isArray(items) || !items.length) return undefined;
-  const published: RoundManifestItem[] = [];
+  const planned: PlannedDiagnosticItem[] = [];
   for (const item of items) {
     const base: RoundManifestItem = {
       itemId: item.itemId,
@@ -113,31 +135,91 @@ async function materializeDiagnosticItems(
       dependsOn: [...item.dependsOn],
       ...(item.caseId ? { caseId: item.caseId } : {}),
     };
+    const supplied = Object.prototype.hasOwnProperty.call(item, "content");
     const content = ordinaryDiagnosticContent(item.content);
-    if (!content || item.status !== "completed" || !DIAGNOSTIC_ITEM_ID.test(item.itemId)) {
-      published.push(base);
-      continue;
-    }
-    const actual = hashRoundArtifact(content);
-    if (item.sha256 !== undefined && item.sha256 !== actual) {
-      published.push({
-        ...base,
-        versionId: stubRoundVersionId(runId, item.itemId),
-        sha256: item.sha256,
+    if (!supplied) {
+      planned.push({
+        item: {
+          ...base,
+          ...(item.versionId ? { versionId: item.versionId } : {}),
+          ...(item.sha256 ? { sha256: item.sha256 } : {}),
+          ...(item.artifactSource === "file" ? { artifactSource: "file" as const } : {}),
+        },
       });
       continue;
     }
-    const versionId = stubRoundVersionId(runId, item.itemId);
-    await writeRoundArtifact(dataDir, runId, versionId, content);
-    const bytes = await readRoundArtifactBytes(dataDir, runId, versionId);
-    const decoded = bytes ? decodeRoundArtifactBytes(bytes) : undefined;
-    if (!bytes || decoded !== content || hashRoundArtifact(bytes) !== actual) {
-      published.push(base);
+    if (!content || item.status !== "completed" || !DIAGNOSTIC_ITEM_ID.test(item.itemId)) {
+      planned.push({ item: base });
       continue;
     }
-    published.push({ ...base, versionId, sha256: actual, artifactSource: "file" });
+    const actual = hashRoundArtifact(content);
+    const versionId = diagnosticRoundVersionId(runId, engineRound, commitId, item.itemId);
+    if (item.sha256 !== undefined && item.sha256 !== actual) {
+      planned.push({ item: { ...base, versionId, sha256: item.sha256 } });
+      continue;
+    }
+    planned.push({
+      item: { ...base, versionId, sha256: actual, artifactSource: "file" },
+      write: { versionId, content, sha256: actual },
+    });
   }
-  return published;
+  return planned;
+}
+
+/** True when any supplied item cannot be stored, so the round must not write. */
+function diagnosticPlanBlocked(record: EvolveEventRecord, planned: PlannedDiagnosticItem[]): boolean {
+  if (record.event.type !== "round_completed") return true;
+  const items = record.event.items ?? [];
+  if (planned.length !== items.length) return true;
+  return planned.some((entry, index) => {
+    const source = items[index];
+    if (!source) return true;
+    const supplied = Object.prototype.hasOwnProperty.call(source, "content");
+    return supplied && !entry.write;
+  });
+}
+
+async function existingWriteMatches(
+  dataDir: string,
+  runId: string,
+  write: { versionId: string; content: string; sha256: string },
+): Promise<"absent" | "same" | "different"> {
+  const bytes = await readRoundArtifactBytes(dataDir, runId, write.versionId);
+  if (!bytes) return "absent";
+  const decoded = decodeRoundArtifactBytes(bytes);
+  if (decoded === write.content && hashRoundArtifact(bytes) === write.sha256) return "same";
+  return "different";
+}
+
+/**
+ * Write a fully checked round. Existing different bytes are left untouched,
+ * and a round that fails the check writes nothing.
+ */
+async function materializeDiagnosticItems(
+  dataDir: string,
+  runId: string,
+  engineRound: number,
+  commitId: string,
+  record: EvolveEventRecord,
+): Promise<RoundManifestItem[] | undefined> {
+  const planned = planDiagnosticItems(runId, engineRound, commitId, record);
+  if (!planned) return undefined;
+  const blocked = diagnosticPlanBlocked(record, planned)
+    || (await Promise.all(planned.map(async (entry) => (
+      entry.write ? await existingWriteMatches(dataDir, runId, entry.write) : "same"
+    )))).some((state) => state === "different");
+  if (blocked) {
+    return planned.map((entry) => (entry.write ? withoutPlannedFile(entry.item) : entry.item));
+  }
+  for (const entry of planned) {
+    if (!entry.write) continue;
+    if (await existingWriteMatches(dataDir, runId, entry.write) === "same") continue;
+    await writeRoundArtifact(dataDir, runId, entry.write.versionId, entry.write.content);
+    if (await existingWriteMatches(dataDir, runId, entry.write) !== "same") {
+      return planned.map((item) => (item.write ? withoutPlannedFile(item.item) : item.item));
+    }
+  }
+  return planned.map((entry) => entry.item);
 }
 
 export async function publishComputeRound(
@@ -151,7 +233,9 @@ export async function publishComputeRound(
   const dataDir = store.dataDir;
   const accepted = await new RoundCommitLog(dataDir).acceptRecord(run.id, record);
   const commit = accepted.commit;
-  if (!commit) {
+  // A duplicate or conflicting commit still carries the earlier record. Writing
+  // before this return is what replaced a published file the manifest then refused.
+  if (!accepted.accepted || !commit) {
     apiLog.info("evolve_round_commit_skipped", {
       reason: accepted.accepted ? "missing commit" : accepted.reason,
       runId: run.id,
@@ -160,7 +244,7 @@ export async function publishComputeRound(
   }
 
   const items = diagnosticPersistEnabled(run) && eventSuppliesContent(record)
-    ? await materializeDiagnosticItems(dataDir, run.id, record)
+    ? await materializeDiagnosticItems(dataDir, run.id, commit.engineRound, commit.commitId, record)
     : eventItems(record);
   if (!items) {
     apiLog.info("evolve_round_publish_skipped", { reason: "round_completed has no items", runId: run.id });
