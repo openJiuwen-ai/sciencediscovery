@@ -191,6 +191,15 @@ const SAMPLE_ATTACHMENT_CANDIDATES = ["subspace_score_table.csv", "data/subspace
 
 /** When the recorded reader asked their first question, in the recording's
  *  own clock. `undefined` when the payload has no readable transcript. */
+function firstQuestionAtIn(messages: ReadonlyArray<{ createdAt?: unknown; kind?: unknown; role?: unknown }>): string | undefined {
+  // The transcript's own definition of a question: a user row that is a
+  // message, not one of the runtime notices stored under the same role.
+  const question = messages.find((message) => message.role === "user"
+    && (message.kind === undefined || message.kind === "message")
+    && typeof message.createdAt === "string" && !Number.isNaN(Date.parse(message.createdAt)));
+  return typeof question?.createdAt === "string" ? question.createdAt : undefined;
+}
+
 function firstQuestionAt(sample: SampleSession): string | undefined {
   const text = sample.files["messages/__SESSION_ID__.json"];
   if (text === undefined) return undefined;
@@ -200,12 +209,7 @@ function firstQuestionAt(sample: SampleSession): string | undefined {
   } catch {
     return undefined;
   }
-  // The transcript's own definition of a question: a user row that is a
-  // message, not one of the runtime notices stored under the same role.
-  const question = messages.find((message) => message.role === "user"
-    && (message.kind === undefined || message.kind === "message")
-    && typeof message.createdAt === "string" && !Number.isNaN(Date.parse(message.createdAt)));
-  return typeof question?.createdAt === "string" ? question.createdAt : undefined;
+  return firstQuestionAtIn(messages);
 }
 
 /** The bytes the payload ships for one workspace path. The payload names files
@@ -215,6 +219,16 @@ function sampleWorkspaceBytes(sample: SampleSession, path: string): string | und
   const suffix = `/workspace/${path}`;
   const key = Object.keys(sample.files).find((candidate) => candidate.endsWith(suffix));
   return key === undefined ? undefined : sample.files[key];
+}
+
+/** A payload's own copy of the input table, including the layout the other
+ *  payload version shipped, so the byte check still applies during repair. */
+function sampleAttachmentBytes(sample: SampleSession, path: string): string | undefined {
+  const direct = sampleWorkspaceBytes(sample, path);
+  if (direct !== undefined) return direct;
+  const alternate = path === "subspace_score_table.csv" ? "data/subspace_score_table.csv"
+    : path === "data/subspace_score_table.csv" ? "subspace_score_table.csv" : undefined;
+  return alternate === undefined ? undefined : sampleWorkspaceBytes(sample, alternate);
 }
 
 /**
@@ -238,8 +252,8 @@ async function seedAttachments(
   store: SessionStore,
   session: { id: string; projectId: string; title: string },
   sample: SampleSession,
+  askedAt: string | undefined = firstQuestionAt(sample),
 ): Promise<void> {
-  const askedAt = firstQuestionAt(sample);
   if (askedAt === undefined) return;
   const recordedAt = new Date(Date.parse(askedAt) - 1).toISOString();
   const workspaceRoot = store.workspacePath(session.id);
@@ -249,7 +263,7 @@ async function seedAttachments(
     if (!existsSync(target)) continue;
     const current = store.getWorkspaceFileProvenance(session.id, path)?.currentRevision;
     if (current !== undefined && current.origin !== "unknown") continue;
-    const expected = sampleWorkspaceBytes(sample, path);
+    const expected = sampleAttachmentBytes(sample, path);
     if (expected !== undefined && await sha256File(target) !== sha256(Buffer.from(expected, "utf8"))) continue;
     const metadata = await stat(target);
     const fileId = randomUUID();
@@ -313,7 +327,12 @@ async function repairSampleAttachments(store: SessionStore, marker: string): Pro
       const current = store.getWorkspaceFileProvenance(session.id, path)?.currentRevision;
       return current !== undefined && current.origin !== "unknown";
     })) return;
-    await seedAttachments(store, session, sampleSession());
+    const sample = sampleSession();
+    // An existing install's transcript keeps its own question time; stamping
+    // the upload with the new payload's question would place it after that
+    // session's only user turn, where the composer never draws it.
+    const storedAskedAt = firstQuestionAtIn(await store.readMessages(session.id));
+    await seedAttachments(store, session, sample, storedAskedAt ?? firstQuestionAt(sample));
   } catch (error) {
     apiLog.warn("sample_attachment_repair_failed", {
       reason: error instanceof Error ? error.message : String(error),
