@@ -105,13 +105,59 @@ CODE=0
 # names (would kill -9 a dev's unrelated python on shared machines — the
 # same reasoning as the real uninstaller).
 #
-# The scan keeps each arm's pid list (S61_APP_PIDS / S61_DATA_PIDS) instead of
-# returning a bare boolean: a `processes: hang` row that names no pid is
-# unreportable (#2396 — nightly 48590419368 failed this way and never printed
-# the leaked process). Scan and report are written for macOS's bash 3.2: no
-# associative arrays, no `local -n`.
+# The scan keeps each arm's pid list (S61_APP_PIDS / S61_DATA_PIDS /
+# S61_HB_PIDS) instead of returning a bare boolean: a `processes: hang` row
+# that names no pid is unreportable (#2396 — nightly 48590419368 failed
+# this way and never printed the leaked process). Scan and report are
+# written for macOS's bash 3.2: no associative arrays, no `local -n`.
+# --- [SD-PERF] G8: the embedded Hyperbot runtime shapes (mac twin) -------------
+# Substring matching on the swept refs is not enough for the embedded
+# runtime, and a bare-name sweep would be a false-positive machine (a dev
+# box with a REAL ScienceDiscovery installed owns hyperbot/bin/node too —
+# F22: never blind-match names, the reference is the evidence). So the
+# explicit shapes are ANCHORED on a swept ref, with one exception:
+#   (a) anchored: a command line under a swept ref that is any of
+#       backend/hyperbot/bin/node / hyperbot/server/dist/headless.js /
+#       hyperbot/worker/worker.py / hyperbot/server/dist/main.js
+#       (scripts/lib/hyperbot-desktop.mjs spawns the first two; the service
+#       spawns the Worker under HYPERBOT_PYTHON) — the win twin's exact
+#       shape list, separators ported to '/'
+#   (b) reference-free, smoke-owned: the SMOKE's throwaway stub
+#       sd-mock-hyperbot.mjs (perf-smoke-mac.sh starts it as
+#       `node .../sd-mock-hyperbot.mjs 0`). It lives in the repo scripts
+#       dir, so its command line names NO swept path at all — a leaked stub
+#       was invisible to the old sweep. It is smoke-only (the packaged app
+#       never runs it), so matching it by file name cannot hit a real
+#       installation.
+# Hits join the S6.1 pid set (so the S6.2 port sweep covers their listeners
+# too), with a hyperbot tag for the report line.
+hyperbot_shape_hit() { # $1 = full command line; $2 = pipe-separated swept refs
+  local cmd="$1" refs="$2" ref OLDIFS
+  case "$cmd" in
+    *sd-mock-hyperbot.mjs*) return 0 ;;
+  esac
+  # anchored shapes: only under a swept ref (both path spellings, given +
+  # realpath, are in refs — the caller passes APP_GIVEN|APP_REAL|DATA_DIR)
+  OLDIFS="$IFS"
+  IFS='|'
+  for ref in $refs; do
+    [ -n "$ref" ] || continue
+    case "$cmd" in
+      *"$ref"*)
+        case "$cmd" in
+          *hyperbot/bin/node*|*hyperbot/server/dist/headless.js*|*hyperbot/worker/worker.py*|*hyperbot/server/dist/main.js*)
+            IFS="$OLDIFS"
+            return 0 ;;
+        esac
+        ;;
+    esac
+  done
+  IFS="$OLDIFS"
+  return 1
+}
 S61_APP_PIDS=""
 S61_DATA_PIDS=""
+S61_HB_PIDS=""
 
 s61_scan() {
   S61_APP_PIDS="$(pgrep -f "${APP_REAL}/Contents" 2>/dev/null || true)"
@@ -125,9 +171,59 @@ s61_scan() {
     S61_DATA_PIDS="$(ps axo pid=,command= 2>/dev/null | grep -F -- "$DATA_DIR" \
       | grep -E "python|jiuwenswarm|start-stack" | grep -v grep | awk '{print $1}' || true)"
   fi
+  # [SD-PERF] G8: hyperbot runtime shapes, anchored on the swept refs +
+  # the smoke's own stub (free of anchors). The refs are the same paths the
+  # arms above sweep (both spellings).
+  local hb_refs="${APP_GIVEN}|${APP_REAL}"
+  [ -n "$DATA_DIR" ] && [ "$DATA_DIR" != "/" ] && [ "$DATA_DIR" != "$REAL_HOME" ] \
+    && hb_refs="${hb_refs}|${DATA_DIR}"
+  S61_HB_PIDS=""
+  local line pid cmd
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    # strip the pid column's leading spaces: ps right-aligns `pid=` to its
+    # column width, so a 4-digit pid's line starts with whitespace and the
+    # naive `%% *` / `#* ` parses an EMPTY pid (the row then dies in the
+    # grep -v '^$' dedupe — the HB arm went blind for every pid < 10000,
+    # measured on the stub test).
+    line="${line#"${line%%[![:space:]]*}"}"
+    pid="${line%% *}"
+    cmd="${line#* }"
+    if hyperbot_shape_hit "$cmd" "$hb_refs"; then
+      S61_HB_PIDS="$(printf '%s\n%s' "$S61_HB_PIDS" "$pid")"
+    fi
+  done <<SWEEP_EOF
+$(ps axo pid=,command= 2>/dev/null || true)
+SWEEP_EOF
+  # Self-exclusion (F16): this script's own bash host carries the --app path
+  # in its argv on manual runs, and the anchored arm above would match THIS
+  # process's own command line when the app path is a hyperbot tree. Walk
+  # the self-parent chain once and drop those pids from the HB set.
+  local self_tree walk parent filtered pid2
+  self_tree=" $$ "
+  walk="$$"
+  while :; do
+    parent="$(ps -o ppid= -p "$walk" 2>/dev/null | tr -d '[:space:]')"
+    case "$parent" in ""|0|1|*[!0-9]*) break ;; esac
+    case "$self_tree" in *" $parent "*) break ;; esac
+    self_tree="$self_tree $parent "
+    walk="$parent"
+  done
+  if [ -n "$S61_HB_PIDS" ]; then
+    filtered=""
+    while IFS= read -r pid2; do
+      [ -n "$pid2" ] || continue
+      case "$self_tree" in *" $pid2 "*) continue ;; esac
+      filtered="$(printf '%s\n%s' "$filtered" "$pid2")"
+    done <<HB_EOF
+$S61_HB_PIDS
+HB_EOF
+    S61_HB_PIDS="$filtered"
+  fi
   S61_APP_PIDS="$(printf '%s' "$S61_APP_PIDS" | grep -v '^$' | sort -u || true)"
   S61_DATA_PIDS="$(printf '%s' "$S61_DATA_PIDS" | grep -v '^$' | sort -u || true)"
-  [ -n "$S61_APP_PIDS" ] || [ -n "$S61_DATA_PIDS" ]
+  S61_HB_PIDS="$(printf '%s' "$S61_HB_PIDS" | grep -v '^$' | sort -u || true)"
+  [ -n "$S61_APP_PIDS" ] || [ -n "$S61_DATA_PIDS" ] || [ -n "$S61_HB_PIDS" ]
 }
 
 # One log line for a pid list that is newline-separated.
@@ -158,7 +254,7 @@ S61_ROUND=1
 S61_RESIDUE=0
 while [ "$S61_ROUND" -le "$S61_ROUNDS" ]; do
   if s61_scan; then
-    echo "[$SCRIPT_NAME] S6.1 round ${S61_ROUND}/${S61_ROUNDS}: still referenced — app-argv [$(s61_flat "$S61_APP_PIDS")] data-dir-argv [$(s61_flat "$S61_DATA_PIDS")]"
+    echo "[$SCRIPT_NAME] S6.1 round ${S61_ROUND}/${S61_ROUNDS}: still referenced — app-argv [$(s61_flat "$S61_APP_PIDS")] data-dir-argv [$(s61_flat "$S61_DATA_PIDS")] hyperbot-shape [$(s61_flat "$S61_HB_PIDS")]"
     # the last round's verdict is the one that counts
     S61_RESIDUE=1
     if [ "$S61_ROUND" -lt "$S61_ROUNDS" ]; then
@@ -178,6 +274,7 @@ if [ "$S61_RESIDUE" = "1" ]; then
   echo "[$SCRIPT_NAME] RESIDUE: processes still reference the .app/data-dir"
   s61_report_arm "app-argv" "$S61_APP_PIDS"
   s61_report_arm "data-dir-argv" "$S61_DATA_PIDS"
+  s61_report_arm "hyperbot-shape" "$S61_HB_PIDS"
   rows+=("processes|hang")
   CODE=1
 else
@@ -189,7 +286,10 @@ fi
 # numbers alone are meaningless (4410 could be anyone's); the OWNER of the
 # listening socket is the evidence. Both path spellings (given + realpath)
 # are matched — lsof prints the command as launched.
-say "S6.2 port sweep (listeners owned by app/data-dir processes)"
+# [SD-PERF] G8: listeners owned by the hyperbot-shape pid set are swept too
+# (the stub's and the runtime's ports — a leaked headless server holds its
+# port exactly like the jw group does).
+say "S6.2 port sweep (listeners owned by app/data-dir/hyperbot processes)"
 PORT_HITS=""
 if command -v lsof >/dev/null 2>&1; then
   PORT_HITS="$(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | grep -F -- "$APP_REAL" || true)"
@@ -198,6 +298,11 @@ if command -v lsof >/dev/null 2>&1; then
   fi
   if [ -n "$DATA_DIR" ] && [ "$DATA_DIR" != "/" ] && [ "$DATA_DIR" != "$REAL_HOME" ]; then
     PORT_HITS="$(printf '%s\n%s' "$PORT_HITS" "$(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | grep -F -- "$DATA_DIR" || true)")"
+  fi
+  # hyperbot pid set: lsof's -p takes a comma-separated list
+  if [ -n "$S61_HB_PIDS" ]; then
+    HB_CSV="$(s61_flat "$S61_HB_PIDS" | tr -s ' ' ',')"
+    PORT_HITS="$(printf '%s\n%s' "$PORT_HITS" "$(lsof -nP -iTCP -sTCP:LISTEN -p "$HB_CSV" 2>/dev/null || true)")"
   fi
   PORT_HITS="$(printf '%s' "$PORT_HITS" | grep -v '^$' || true)"
 fi
