@@ -475,9 +475,24 @@ test('stamp, gate, external ST and report obey the nightly guard', () => {
   assert.match(gate, /profile: daily/);
   assert.match(gate, /release-version: \$\{\{ needs\.stamp\.outputs\.version \}\}/);
   assert.match(external, /needs: \[guard, stamp\]\n    if: needs\.guard\.outputs\.run == 'true'/);
-  assert.match(report, /needs: \[guard, stamp, gate, st-external, publish-gitcode, publish-obs\]\n    if: always\(\) && needs\.guard\.outputs\.run == 'true'/);
+  assert.match(report, /needs: \[guard, stamp, gate, st-external, desktop-native, publish-gitcode, publish-obs\]\n    if: always\(\) && needs\.guard\.outputs\.run == 'true'/);
   assert.match(report, /OBS_RESULT: \$\{\{ needs\.publish-obs\.result \}\}/);
   assert.match(report, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
+});
+
+test('the native Desktop journeys run every night and are reported without gating the upload', () => {
+  const native = jobBlock(nightly, 'desktop-native');
+  assert.match(native, /needs: \[guard, stamp\]\n    if: needs\.guard\.outputs\.run == 'true'\n    uses: \.\/\.github\/workflows\/desktop-native-e2e\.yml\n/);
+  const report = jobBlock(nightly, 'report');
+  assert.match(report, /NATIVE_DESKTOP_RESULT: \$\{\{ needs\.desktop-native\.result \}\}/);
+  assert.match(report, /Native Desktop E2E \(Windows and macOS\): \*\*\$\{NATIVE_DESKTOP_RESULT\}\*\*/);
+  // Report-only, said twice: the upload does not wait for it, and a failed
+  // native run does not fail the night. Flipping either is a maintainer
+  // decision made in nightly.yml, and this is where it shows.
+  const publish = jobBlock(nightly, 'publish-gitcode');
+  assert.ok(!publish.includes('desktop-native'), 'the upload must not depend on the native Desktop journeys yet');
+  const verdict = report.split("\n").find(line => line.includes('[[ "${RESULT}"'));
+  assert.ok(!verdict.includes("NATIVE_DESKTOP_RESULT"), "a failed native run must not fail the night yet");
 });
 
 test('the GitCode upload runs on the schedule, on request, and behind the gate', () => {

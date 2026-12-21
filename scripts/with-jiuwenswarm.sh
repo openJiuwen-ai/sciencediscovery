@@ -17,10 +17,14 @@
 #
 #   scripts/with-jiuwenswarm.sh pnpm --filter @sciencediscovery/api test
 #
-# It installs the pinned JiuwenSwarm when missing (scripts/jiuwenswarm.sh), starts
-# an instance of its own (JIUWENSWARM_INSTANCE, default sd-test) and one adapter,
+# It installs the pinned JiuwenSwarm when missing, starts an instance of its own
+# (JIUWENSWARM_INSTANCE, default sd-test) and one adapter,
 # exports SCIENCE_AGENT_EXECUTOR=jiuwenswarm and SCIENCE_AGENT_ADAPTER_URL for the
 # command, and stops what it started afterwards. The command's exit code is kept.
+#
+# Linux drives the instance through scripts/jiuwenswarm.sh, which needs python3
+# on PATH. Windows (Git Bash) and macOS drive the Node twin instead, the one
+# their packaged launchers and installer jobs use, so neither host needs it.
 #
 # One instance and one adapter serve every process the command starts. JiuwenSwarm
 # has one tool server per instance, so two adapters on one instance would take it
@@ -52,6 +56,8 @@ export JIUWENSWARM_HOME="${JIUWENSWARM_HOME:-$state_dir/home}"
 log="$state_dir/jiuwenswarm-test.log"
 : > "$log"
 
+jw=("$repository_root/scripts/jiuwenswarm.sh")
+[[ "$(uname -s)" == Linux* ]] || jw=(node "$repository_root/scripts/jiuwenswarm.mjs")
 adapter_pid=""
 jiuwenswarm_started=0
 swarm_lock_fd=""
@@ -65,7 +71,7 @@ release_swarm_lock() {
 cleanup() {
   release_swarm_lock
   if [[ -n "$adapter_pid" ]]; then kill "$adapter_pid" 2>/dev/null; wait "$adapter_pid" 2>/dev/null; fi
-  if [[ "$jiuwenswarm_started" -eq 1 ]]; then "$repository_root/scripts/jiuwenswarm.sh" stop 8>&- >> "$log" 2>&1; fi
+  if [[ "$jiuwenswarm_started" -eq 1 ]]; then "${jw[@]}" stop 8>&- >> "$log" 2>&1; fi
   return 0
 }
 trap cleanup EXIT
@@ -79,7 +85,7 @@ blocked() {
 
 load_endpoints() {
   local exports
-  exports="$("$repository_root/scripts/jiuwenswarm.sh" env 8>&- 2>>"$log")" || return 1
+  exports="$("${jw[@]}" env 8>&- 2>>"$log")" || return 1
   unset JIUWENSWARM_GATEWAY_URL JIUWENSWARM_MGMT_URL
   eval "$exports" || return 1
   [[ -n "${JIUWENSWARM_GATEWAY_URL:-}" && -n "${JIUWENSWARM_MGMT_URL:-}" ]]
@@ -97,10 +103,10 @@ if [[ -n "${CI_SWARM_START_LOCK:-}" ]] && command -v flock >/dev/null 2>&1; then
   swarm_lock_fd=8
 fi
 
-"$repository_root/scripts/jiuwenswarm.sh" setup 8>&- >> "$log" 2>&1 || blocked "JiuwenSwarm could not be installed"
-if ! "$repository_root/scripts/jiuwenswarm.sh" status 8>&- >/dev/null 2>&1; then
+"${jw[@]}" setup 8>&- >> "$log" 2>&1 || blocked "JiuwenSwarm could not be installed"
+if ! "${jw[@]}" status 8>&- >/dev/null 2>&1; then
   jiuwenswarm_started=1
-  if ! "$repository_root/scripts/jiuwenswarm.sh" start 8>&- >> "$log" 2>&1; then
+  if ! "${jw[@]}" start 8>&- >> "$log" 2>&1; then
     instance_log="$JIUWENSWARM_HOME/jiuwenswarm-$JIUWENSWARM_INSTANCE.log"
     if [[ -f "$instance_log" ]]; then
       { printf '--- tail of %s ---\n' "$instance_log"; tail -18 "$instance_log"; } >> "$log" 2>&1
@@ -114,16 +120,22 @@ release_swarm_lock
 
 # The adapter's own environment, next to the state directory, so a test run never touches the one a stack uses.
 adapter_env="$state_dir/adapter-env"
-if [[ ! -x "$adapter_env/bin/python" ]]; then
+# A Windows venv keeps its interpreter in Scripts/python.exe, a POSIX one in bin/python.
+adapter_python() {
+  if [[ -f "$adapter_env/Scripts/python.exe" ]]; then echo "$adapter_env/Scripts/python.exe"
+  else echo "$adapter_env/bin/python"; fi
+}
+if [[ ! -x "$(adapter_python)" ]]; then
   (cd "$repository_root/services/adapter" && UV_PROJECT_ENVIRONMENT="$adapter_env" uv sync --quiet) >> "$log" 2>&1 \
     || blocked "the adapter environment could not be provisioned"
 fi
+[[ -x "$(adapter_python)" ]] || blocked "the adapter environment has no interpreter"
 
 # Keep the listener bound from OS port allocation through Uvicorn startup.
 # A probe-and-release port can be taken by another lane before the adapter binds.
 SCIENCE_AGENT_EXECUTOR=jiuwenswarm SCIENCE_AGENT_ADAPTER_TOKEN="" \
 JIUWENSWARM_GATEWAY_URL="$JIUWENSWARM_GATEWAY_URL" JIUWENSWARM_MGMT_URL="$JIUWENSWARM_MGMT_URL" \
-  "$adapter_env/bin/python" - >> "$log" 2>&1 <<'PYTHON' &
+  "$(adapter_python)" - >> "$log" 2>&1 <<'PYTHON' &
 import os
 import socket
 

@@ -34,13 +34,14 @@ test("R2-APPC-017 an actual failed Mac Seatbelt process leaves the workspace usa
   expect(process.platform).toBe("darwin");
   await expect.poll(() => native.renderer(() => Boolean(document.querySelector(".app-shell")))).toBe(true);
   const status = await native.renderer(() => (window as any).sdShell.seatbeltStatus());
-  expect(status).toMatchObject({ kind: "failed", platform: "darwin", directActive: true, modeKnown: false });
+  // A failed verdict is this session's own probe, so the shell reports the stack's mode as known.
+  expect(status).toMatchObject({ kind: "failed", platform: "darwin", directActive: true, modeKnown: true });
   expect(status.detail.failCode).toBe("exit-code"); expect(status.detail.exitCode).toBeGreaterThan(0); expect(status.diagnostics.length).toBeGreaterThan(0);
   await native.renderer(() => { const button = document.querySelector<HTMLButtonElement>('button[data-guide="settings"]'); if (!button) { throw new Error("Expected renderer button " + 'button[data-guide="settings"]'); } button.click(); });
   await expect.poll(() => native.renderer(() => Boolean(document.querySelector('[role="dialog"]')))).toBe(true);
-  await native.renderer(() => { const button = [...document.querySelectorAll('[role="dialog"] button')].find(node => /Connection|连接/.test(node.textContent ?? "")); if (!button) { throw new Error("Native Connection settings control is missing"); } (button as HTMLButtonElement).click(); });
-  await expect.poll(() => native.renderer(() => document.querySelector('[role="dialog"]')?.textContent ?? "")).toMatch(/Sandbox|沙箱/);
-  const settings = await native.renderer(() => document.querySelector('[role="dialog"]')?.textContent ?? "");
-  expect(settings).toMatch(/failed|失败|not verified|未验证/i);
+  // The status row is on 设置 › 连接 › 沙箱网络. The navigation already names that page, so the dialog text cannot tell the page from its entry: the wait below looks for the row itself.
+  await native.renderer(() => { const button = [...document.querySelectorAll('[role="dialog"] button')].find(node => /^(Sandbox network|沙箱网络)$/.test((node.textContent ?? "").trim())); if (!button) { throw new Error("The sandbox network settings page is missing"); } (button as HTMLButtonElement).click(); });
+  await expect.poll(() => native.renderer(() => document.querySelector('[role="dialog"] .sandbox-status-dot')?.getAttribute("data-kind"))).toBe("failed");
+  expect(await native.renderer(() => document.querySelector('[role="dialog"]')?.textContent ?? "")).toMatch(/sandbox is unavailable|沙箱不可用/i);
   expect(await native.renderer(() => Boolean(document.querySelector(".app-shell")))).toBe(true);
 });

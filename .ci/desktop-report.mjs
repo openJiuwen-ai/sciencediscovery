@@ -2,9 +2,11 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { summarizePlaywrightReport } from "./desktop-result.mjs";
+import { summarizePlaywrightReport, unscheduledDesktopTests } from "./desktop-result.mjs";
 
 const DEFAULT_REQUIRED_MODES = ["ui-st", "mocked"];
+// Every mode whose summary `.ci/run-desktop-e2e.mjs` writes and a gate can require.
+const SUMMARIES = /^desktop-(?:ui-st|mocked|real|round2-native|round2-macos)\.json$/u;
 
 async function jsonFiles(root) {
   const files = [];
@@ -15,7 +17,7 @@ async function jsonFiles(root) {
     for (const entry of entries) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) await walk(path);
-      else if (/^desktop-(?:ui-st|mocked|real)\.json$/u.test(entry.name)) files.push(path);
+      else if (SUMMARIES.test(entry.name)) files.push(path);
     }
   }
   await walk(root);
@@ -47,9 +49,9 @@ export async function reconcileDesktopResults(root, requiredModes = DEFAULT_REQU
     if (summary.result !== "PASS" || summary.status !== "passed" || summary.exitCode !== 0 || summary.playwrightExitCode !== 0) {
       problems.push(`${mode}: reported result is ${summary.result ?? "UNKNOWN"}`);
     }
+    const runDir = join(dirname(summary.file), "desktop-runs", mode);
+    const read = async (name) => JSON.parse(await readFile(join(runDir, name), "utf8"));
     try {
-      const runDir = join(dirname(summary.file), "desktop-runs", mode);
-      const read = async (name) => JSON.parse(await readFile(join(runDir, name), "utf8"));
       const accounting = summarizePlaywrightReport(await read("plan.json"), await read("playwright-results.json"));
       if (accounting.result !== "PASS") problems.push(`${mode}: reconciled result is ${accounting.result}`);
       const fields = ["planned", "collected", "executed", "passed", "failed", "skipped", "blocked", "capability_not_present", "not_run", "result", "cases", "problems"];
@@ -59,6 +61,16 @@ export async function reconcileDesktopResults(root, requiredModes = DEFAULT_REQU
     } catch (error) {
       problems.push(`${mode}: missing or invalid Desktop execution evidence (${error.message})`);
     }
+    // A run on a host that ran a slice says so. The cases it left out are
+    // recomputed from both plans, so the remainder cannot be understated.
+    if (summary.selection) {
+      try {
+        const unscheduled = unscheduledDesktopTests(await read("plan.json"), await read("plan-full.json"));
+        if (JSON.stringify(summary.selection.unscheduled) !== JSON.stringify(unscheduled)) problems.push(`${mode}: unscheduled Desktop cases do not match the full plan`);
+      } catch (error) {
+        problems.push(`${mode}: missing or invalid full Desktop plan (${error.message})`);
+      }
+    }
   }
   return { requiredModes: [...requiredModes], summaries: [...byMode.values()], problems };
 }
@@ -67,7 +79,11 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
   const root = process.argv[2] ?? ".ci-results/desktop-evidence";
   const required = process.argv.slice(3).length ? process.argv.slice(3) : DEFAULT_REQUIRED_MODES;
   const report = await reconcileDesktopResults(root, required);
-  for (const summary of report.summaries) console.log(`${summary.mode}: ${summary.passed}/${summary.planned} passed`);
+  for (const summary of report.summaries) {
+    const unscheduled = summary.selection?.unscheduled ?? [];
+    console.log(`${summary.mode}: ${summary.passed}/${summary.planned} passed${unscheduled.length ? `, ${unscheduled.length} not scheduled on this host` : ""}`);
+    for (const { source, title } of unscheduled) console.log(`  not scheduled: ${source}: ${title}`);
+  }
   if (report.problems.length) {
     console.error(`Desktop result reconciliation failed:\n- ${report.problems.join("\n- ")}`);
     process.exitCode = 1;
