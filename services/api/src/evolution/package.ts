@@ -226,5 +226,19 @@ export async function restoreEvolveRuns(
       result.omissions.push(`evolve:${id}:${caught instanceof Error ? caught.message : "restore failed"}`);
     }
   }
+  for (const entry of withinCap) {
+    const packed = asRecord(entry);
+    const run = asRecord(packed?.run);
+    const id = typeof run?.id === "string" ? run.id : "";
+    const sourceParent = typeof run?.resumedFromRunId === "string" ? run.resumedFromRunId : "";
+    const localId = result.runIds.get(id);
+    const localParent = sourceParent ? result.runIds.get(sourceParent) : undefined;
+    if (!localId || !localParent || localParent === localId) continue;
+    try {
+      await store.patchRun(localId, { resumedFromRunId: localParent });
+    } catch (caught) {
+      result.omissions.push(`evolve:${id}:${caught instanceof Error ? caught.message : "parent link restore failed"}`);
+    }
+  }
   return result;
 }

@@ -38,7 +38,7 @@ import {
   type ResolveRoundVersion,
   type ResolvedRoundVersion,
 } from "./round-manifest.js";
-import { lineageArtifactResolver } from "./round-artifact.js";
+import { lineageArtifactResolver, writeRoundArtifact } from "./round-artifact.js";
 import { EvolutionStore, isValidRunId, withEvolutionRunLock } from "./store.js";
 
 export const CONTINUE_RECEIPT_FORMAT = "sd-evolve-continue-v1";
@@ -888,6 +888,7 @@ export async function continueFromCommittedRound(
         const decision = plan.find((entry) => entry.itemId === item.itemId)!;
         if (decision.decision === "reuse") {
           executionCounts[item.itemId] = 0;
+          const previous = manifest.items.find((entry) => entry.itemId === item.itemId);
           childItems.push({
             itemId: item.itemId,
             inputDigest: item.inputDigest,
@@ -900,13 +901,20 @@ export async function continueFromCommittedRound(
             sha256: decision.sha256,
             dependsOn: item.dependsOn,
             ...(item.caseId ? { caseId: item.caseId } : {}),
+            ...(previous?.artifactSource === "file" ? { artifactSource: "file" as const } : {}),
           });
           continue;
         }
         // Recheck before each new execution. An item already started may
         // finish; a later dependent item must not start after revocation.
         await assertContinueAccess(store, parentRunId, request, options.sessions);
-        const version = await executor.execute(item);
+        const executed = await executor.execute(item);
+        const version = await writeRoundArtifact(
+          dataDir,
+          child.id,
+          executed.versionId,
+          `continue:${child.id}:${item.itemId}:${executed.versionId}`,
+        );
         produced.set(version.versionId, version);
         if (isolated && versionScope) {
           await writeScopedRoundVersion(dataDir, versionScope, version);
@@ -928,6 +936,7 @@ export async function continueFromCommittedRound(
           sha256: version.sha256,
           dependsOn: item.dependsOn,
           ...(item.caseId ? { caseId: item.caseId } : {}),
+          artifactSource: "file",
         });
       }
 
