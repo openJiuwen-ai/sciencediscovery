@@ -25,6 +25,8 @@ export const PACKAGED_L5_J5_RUN_WAIT_MS = 600_000;
 export const PACKAGED_L5_J5_TEST_TIMEOUT_MS = 900_000;
 /** Screenshot captured in the test output directory when the run wait expires. */
 export const PACKAGED_L5_TIMEOUT_SCREENSHOT = "packaged-l5-run-timeout.png";
+/** Bound for the best-effort timeout diagnostics run-events request and body read. */
+export const PACKAGED_L5_EVENT_DIAGNOSTICS_TIMEOUT_MS = 5_000;
 
 export interface RunTimeoutOutput {
   outputPath(name: string): string;
@@ -70,22 +72,62 @@ export function maxRunEventTurn(events: unknown): number | null {
   return max;
 }
 
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(signal.reason ?? new Error("diagnostics request aborted"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error("diagnostics request aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function withAbortTimeout<T>(
+  timeoutMs: number,
+  operation: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const timeoutError = new Error(`Timed out after ${timeoutMs}ms reading run events for timeout diagnostics`);
+  const timer = setTimeout(() => controller.abort(timeoutError), timeoutMs);
+  try {
+    return await abortable(operation(controller.signal), controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Best-effort turn count for a submitted run. Returns null when no run is
- * known yet or the events endpoint cannot be read/parsed.
+ * known yet, the events request/body read exceeds its bound, or the response
+ * cannot be read/parsed.
  */
 export async function fetchRunEventTurnCount(
   sessionUrl: string,
   headers: Record<string, string>,
   runId: string | undefined,
   fetchImpl: typeof fetch = globalThis.fetch,
+  timeoutMs: number = PACKAGED_L5_EVENT_DIAGNOSTICS_TIMEOUT_MS,
 ): Promise<number | null> {
   if (!runId || typeof fetchImpl !== "function") return null;
   try {
     const eventsUrl = `${sessionUrl.replace(/\/+$/u, "")}/runs/${encodeURIComponent(runId)}/events`;
-    const response = await fetchImpl(eventsUrl, { headers });
-    if (!response.ok) return null;
-    return maxRunEventTurn(await response.json());
+    const events = await withAbortTimeout(timeoutMs, async (signal) => {
+      const response = await fetchImpl(eventsUrl, { headers, signal });
+      if (!response.ok) return null;
+      return await response.json() as unknown;
+    });
+    return events === null ? null : maxRunEventTurn(events);
   } catch {
     return null;
   }
@@ -107,6 +149,7 @@ export function formatRunTimeoutMessage(timeoutMs: number, diagnostics: RunTimeo
 }
 
 export interface CollectRunTimeoutDiagnosticsOptions {
+  eventTimeoutMs?: number;
   fetchImpl?: typeof fetch;
   headers: Record<string, string>;
   lastRunId?: string;
@@ -123,6 +166,7 @@ export interface CollectRunTimeoutDiagnosticsOptions {
  * or screenshot is described in the message so the original timeout wins.
  */
 export async function collectRunTimeoutDiagnosticsMessage({
+  eventTimeoutMs = PACKAGED_L5_EVENT_DIAGNOSTICS_TIMEOUT_MS,
   fetchImpl = globalThis.fetch,
   headers,
   lastRunId,
@@ -133,7 +177,7 @@ export async function collectRunTimeoutDiagnosticsMessage({
   sessionUrl,
   timeoutMs,
 }: CollectRunTimeoutDiagnosticsOptions): Promise<string> {
-  const turnCount = await fetchRunEventTurnCount(sessionUrl, headers, lastRunId, fetchImpl);
+  const turnCount = await fetchRunEventTurnCount(sessionUrl, headers, lastRunId, fetchImpl, eventTimeoutMs);
   let screenshotPath: string | undefined;
   let screenshotError: string | undefined;
   try {

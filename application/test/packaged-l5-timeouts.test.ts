@@ -129,6 +129,68 @@ test("fetchRunEventTurnCount requests run events with headers and degrades to nu
   assert.equal(invalidJson, null);
 });
 
+test("fetchRunEventTurnCount bounds a hanging response body via the same abort signal", async () => {
+  let signalSeen: AbortSignal | undefined;
+  const hangingBodyFetch = (async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    signalSeen = init?.signal ?? undefined;
+    const response = new Response("[]", { status: 200 });
+    response.json = () => new Promise<never>(() => {});
+    return response;
+  }) as typeof fetch;
+
+  const started = Date.now();
+  const result = await fetchRunEventTurnCount(
+    "http://127.0.0.1:43210/api/sessions/session-1",
+    {},
+    "run-body-hang",
+    hangingBodyFetch,
+    25,
+  );
+  const elapsed = Date.now() - started;
+
+  assert.equal(result, null);
+  assert.ok(elapsed < 1_000, `body read timeout should return promptly, took ${elapsed}ms`);
+  assert.equal(signalSeen?.aborted, true);
+});
+
+test("collectRunTimeoutDiagnosticsMessage aborts a hanging events fetch and still captures the screenshot", async () => {
+  let signalSeen: AbortSignal | undefined;
+  let abortedSeen = false;
+  const hangingFetch = ((_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    signalSeen = init?.signal ?? undefined;
+    return new Promise<Response>((_resolve, reject) => {
+      signalSeen?.addEventListener("abort", () => {
+        abortedSeen = true;
+        reject(new Error("aborted"));
+      }, { once: true });
+    });
+  }) as typeof fetch;
+  const screenshots: string[] = [];
+
+  const started = Date.now();
+  const message = await collectRunTimeoutDiagnosticsMessage({
+    eventTimeoutMs: 30,
+    fetchImpl: hangingFetch,
+    headers: {},
+    lastRunId: "run-hang",
+    lastState: "running",
+    output: { outputPath: (name) => `/tmp/out/${name}` },
+    screenshot: async (path) => { screenshots.push(path); },
+    sessionUrl: "http://127.0.0.1:43210/api/sessions/session-hang",
+    timeoutMs: PACKAGED_L5_J5_RUN_WAIT_MS,
+  });
+  const elapsed = Date.now() - started;
+
+  assert.ok(elapsed < 1_500, `timeout diagnostics should return promptly after abort, took ${elapsed}ms`);
+  assert.equal(signalSeen?.aborted, true);
+  assert.equal(abortedSeen, true);
+  assert.deepEqual(screenshots, [`/tmp/out/${PACKAGED_L5_TIMEOUT_SCREENSHOT}`]);
+  assert.equal(
+    message,
+    `Timed out after 600000ms waiting for real run completion (last state: running, run: run-hang, turn count: unknown, screenshot: /tmp/out/${PACKAGED_L5_TIMEOUT_SCREENSHOT})`,
+  );
+});
+
 test("collectRunTimeoutDiagnosticsMessage captures state, turn count and screenshot before returning", async () => {
   const steps: string[] = [];
   const fakeFetch = (async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
