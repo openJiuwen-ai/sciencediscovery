@@ -1280,6 +1280,28 @@ test("a first start seeds the sample Session, and a later one does not repeat it
       "results/cluster_summary_k6.csv", "search_log_and_coverage.md",
     ]);
 
+  // The trajectory carries the complete model input of every recorded request,
+  // not just the event envelope: the reader must attach each context and the
+  // input-rows endpoint must return its system prompt and history.
+  const trajectory = await jsonRequest<{ warnings: string[]; entries: Array<{ kind?: string; contextId?: string }> }>(
+    `${origin}/api/sessions/${sessions.body[0]!.id}/trajectory`, { headers: authorization },
+  );
+  assert.ok(!trajectory.body.warnings.some((warning) => warning.includes("No recorded model contexts")));
+  const contextIds = [...new Set(trajectory.body.entries
+    .filter((entry) => entry.kind === "input" && entry.contextId !== undefined)
+    .map((entry) => entry.contextId!))];
+  assert.equal(contextIds.length, 181);
+  const rows = await jsonRequest<{ requests: Array<{ id: string; missing?: boolean; messageCount?: number; rows?: unknown[] }> }>(
+    `${origin}/api/sessions/${sessions.body[0]!.id}/trajectory/input-rows?ids=${contextIds.slice(0, 2).map(encodeURIComponent).join(",")}`,
+    { headers: authorization },
+  );
+  assert.equal(rows.body.requests.length, 2);
+  for (const request of rows.body.requests) {
+    assert.notEqual(request.missing, true);
+    assert.ok((request.messageCount ?? 0) > 0);
+  }
+  assert.ok(rows.body.requests.some((request) => (request.rows?.length ?? 0) > 0));
+
   // The marker is what makes this a one-time gift: the next boot on this
   // directory finds a user's own install, not another empty one.
   assert.ok(existsSync(resolve(root, SAMPLE_SESSION_MARKER)));

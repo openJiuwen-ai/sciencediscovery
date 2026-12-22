@@ -14,16 +14,16 @@
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
-import { CasStore } from "@sciencediscovery/cas";
+import { CasStore, VersionStore } from "@sciencediscovery/cas";
 import type { WorkspaceFileProvenance, WorkspaceFileRevision } from "@sciencediscovery/schema";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { SessionStore } from "../store.js";
-import { SAMPLE_SESSION_MARKER, seedSampleSession } from "./index.js";
+import { SAMPLE_SESSION_MARKER, sampleSession, seedSampleSession } from "./index.js";
 
 function tempRoot(name: string): string {
   return resolve(process.cwd(), ".tmp", `${name}-${Date.now()}-${process.pid}`);
@@ -81,6 +81,33 @@ test("an install with no conversation of its own opens on the sample Session", a
   }
   assert.match(mainStream, /"payloadRef"/, "model replies keep the payload that carries assistant text and usage");
   assert.match(mainStream, /assistant\.delta/, "inline recorded output is retained");
+  // Every recorded request keeps its complete model input, attached through a
+  // compact assembly/state pair the seed created for this install's Agent.
+  const contextRefs = new Map<string, { digest: `sha256:${string}`; mediaType: string; pool: "agent-state"; size: number }>();
+  const runEventsDir = resolve(root, "run-events", session.id, run.id);
+  for (const name of await readdir(runEventsDir)) {
+    if (!name.endsWith(".jsonl")) continue;
+    for (const line of (await readFile(resolve(runEventsDir, name), "utf8")).trim().split("\n")) {
+      if (line === "") continue;
+      JSON.parse(line, (key, value: unknown) => {
+        if (key === "contextRef" && value && typeof value === "object" && "digest" in value) {
+          const ref = value as { digest: `sha256:${string}`; mediaType: string; pool: "agent-state"; size: number };
+          contextRefs.set(ref.digest, ref);
+        }
+        return value;
+      });
+    }
+  }
+  assert.equal(contextRefs.size, sampleSession().contexts?.length, "every request keeps its model input");
+  const versions = new VersionStore(root);
+  for (const ref of contextRefs.values()) {
+    const assembly = await versions.readRecord(ref, "ContextAssemblyRecord");
+    const modelContext = (assembly.value as { modelContext: typeof ref }).modelContext;
+    const snapshot = await versions.readRecord(modelContext, "ModelContextSnapshot");
+    const input = (snapshot.value as { input?: { history?: unknown; systemPrompt?: unknown } }).input;
+    assert.ok(Array.isArray(input?.history) && input.history.length > 0, `${ref.digest} keeps complete history`);
+    assert.ok(typeof input?.systemPrompt === "string" && input.systemPrompt.length > 0, `${ref.digest} keeps its system prompt`);
+  }
   const workspace = resolve(root, "projects", project.id, "sessions", session.id, "workspace");
   assert.ok((await stat(workspace)).isDirectory());
   // The analysis's own deliverables and the scripts behind them landed.
