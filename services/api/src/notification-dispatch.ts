@@ -129,6 +129,7 @@ export class NotificationDispatcher {
     this.polling = true;
     try {
       if (this.store.watches) await this.store.watches.pollDeadlines();
+      if (this.store.schedules) await this.store.schedules.tick();
       this.store.notifications.poll();
       for (const owner of this.store.notifications.pendingOwners()) {
         if (this.closed) return;

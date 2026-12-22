@@ -512,6 +512,40 @@ async function summarizeSubagentResult(subagent: Subagent, saveSubagentResult?: 
   };
 }
 
+export type ScheduleToolTimingInput =
+  | { kind: "after"; seconds: number }
+  | { kind: "every"; seconds: number }
+  | { kind: "cron"; expression: string; timezone: string }
+  | { kind: "rrule"; rrule: string; timezone?: string };
+
+/** Turn the flat schedule tool timing fields into one explicit timing input.
+ *  Exactly one timing family is required; the Host service validates ranges
+ *  and timezone presence with its own structured errors. */
+function scheduleTimingFromParams(params: {
+  rrule?: string;
+  cron?: string;
+  every_seconds?: number;
+  after_seconds?: number;
+  timezone?: string;
+}): ScheduleToolTimingInput {
+  const selected = [
+    params.rrule !== undefined,
+    params.cron !== undefined,
+    params.every_seconds !== undefined,
+    params.after_seconds !== undefined,
+  ].filter(Boolean).length;
+  if (selected !== 1) throw new Error("Provide exactly one explicit timing: rrule, cron, every_seconds or after_seconds");
+  if (params.rrule !== undefined) {
+    return { kind: "rrule", rrule: params.rrule, ...(params.timezone !== undefined ? { timezone: params.timezone } : {}) };
+  }
+  if (params.cron !== undefined) {
+    if (params.timezone === undefined) throw new Error("cron requires an explicit timezone (IANA name such as Asia/Shanghai or UTC)");
+    return { kind: "cron", expression: params.cron, timezone: params.timezone };
+  }
+  if (params.every_seconds !== undefined) return { kind: "every", seconds: params.every_seconds };
+  return { kind: "after", seconds: params.after_seconds! };
+}
+
 export interface WorkspaceToolOptions {
   /** Model-facing name when the executor has a native attachment reader. */
   projectArtifactReadTool?: "read_project_artifact";
@@ -568,6 +602,28 @@ export interface WorkspaceToolOptions {
     create(input: { afterMs?: number; at?: string; message: string; executionId?: string }): Promise<unknown>;
     list(): unknown;
     cancel(id: string): unknown;
+  };
+  /** Host scheduled tasks (recurring or one-shot prompts). Only provided when
+   *  the Host schedule service is available. */
+  schedules?: {
+    create(input: {
+      title: string;
+      prompt: string;
+      target: "this_session" | "new_once" | "new";
+      timing: ScheduleToolTimingInput;
+    }, signal?: AbortSignal): Promise<unknown>;
+    list(query: { active?: boolean; limit?: number; offset?: number }): unknown;
+    view(id: string): unknown;
+    edit(input: {
+      id: string;
+      action: "update" | "pause" | "resume" | "delete";
+      title?: string;
+      prompt?: string;
+      target?: "this_session" | "new_once" | "new";
+      timing?: ScheduleToolTimingInput;
+      active?: boolean;
+      expectedUpdatedAt?: string;
+    }, signal?: AbortSignal): Promise<unknown>;
   };
   shellExecutions?: {
     start(code: string, input: { background?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
@@ -2497,6 +2553,103 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       description: "Cancel this Agent's pending reminder; does not cancel its associated execution.",
       execute: async (_id, params) => { const value = options.timers!.cancel(params.timer_id); return { content: [{ type: "text", text: JSON.stringify(value) }], details: value }; } };
     tools.push(create, list, cancel);
+  }
+  if (options.schedules) {
+    const timezoneParameter = {
+      timezone: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "Explicit IANA timezone such as Asia/Shanghai or UTC. Required for cron; optional for rrule only when DTSTART carries TZID or Z." })),
+    };
+    const timingParameters = {
+      rrule: Type.Optional(Type.String({ minLength: 1, maxLength: 4000, description: "RFC 5545 subset: one DTSTART line plus one RRULE line, for example \"DTSTART;TZID=Asia/Shanghai:20260101T090000\\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE\". Supported FREQ: DAILY, WEEKLY, MONTHLY, YEARLY; INTERVAL, COUNT, UNTIL, BYMONTH, BYMONTHDAY, BYDAY, BYHOUR, BYMINUTE." })),
+      cron: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Five-field numeric cron expression: minute hour day-of-month month day-of-week. Requires timezone." })),
+      every_seconds: Type.Optional(Type.Integer({ minimum: 60, description: "Recurring interval in seconds; minimum 60." })),
+      after_seconds: Type.Optional(Type.Integer({ minimum: 60, description: "One-shot delay in seconds; minimum 60." })),
+      ...timezoneParameter,
+    };
+    const scheduleCreateParameters = Type.Object({
+      title: Type.String({ minLength: 1, maxLength: 120, description: "Short task name shown to the user." }),
+      prompt: Type.String({ minLength: 1, maxLength: 8000, description: "Instruction delivered to the target Session on every run." }),
+      target: Type.Union([Type.Literal("this_session"), Type.Literal("new_once"), Type.Literal("new")], { description: "this_session reuses the current Session; new_once creates a Session on the first run and reuses it; new creates a fresh Session for every run." }),
+      ...timingParameters,
+    });
+    const scheduleCreate: AgentTool<typeof scheduleCreateParameters> = {
+      name: "schedule_create", label: "Create scheduled task", parameters: scheduleCreateParameters,
+      description: "Create a Host scheduled task that delivers its prompt as a normal model turn when due. Provide exactly one explicit timing field: rrule, cron (+ timezone), every_seconds, or after_seconds. Requires explicit user permission: call only after the user clearly asked for a scheduled/recurring task and confirm the frequency, content, first run and target; the permission card lets the user approve or refuse. Use for recurring checks of external conditions that have no completion event. Do not use it to wait for a background execution or task: completion notices already wake you when it finishes.",
+      execute: async (_id, params, signal) => {
+        signal?.throwIfAborted();
+        const value = await options.schedules!.create({
+          title: params.title, prompt: params.prompt, target: params.target, timing: scheduleTimingFromParams(params),
+        }, signal);
+        return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+      },
+    };
+    const scheduleListParameters = Type.Object({
+      active: Type.Optional(Type.Boolean({ description: "true lists active tasks only; false lists paused and ended tasks." })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+      offset: Type.Optional(Type.Integer({ minimum: 0 })),
+    });
+    const scheduleList: AgentTool<typeof scheduleListParameters> = {
+      name: "schedule_list", label: "List scheduled tasks", parameters: scheduleListParameters,
+      description: "List this Agent's scheduled tasks with state, timing, target, nextAt and lastDelivery. Use active, limit and offset to page.",
+      execute: async (_id, params) => {
+        const value = options.schedules!.list({ ...(params.active !== undefined ? { active: params.active } : {}), ...(params.limit !== undefined ? { limit: params.limit } : {}), ...(params.offset !== undefined ? { offset: params.offset } : {}) });
+        return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+      },
+    };
+    const scheduleViewParameters = Type.Object({ id: Type.String({ minLength: 1 }) });
+    const scheduleView: AgentTool<typeof scheduleViewParameters> = {
+      name: "schedule_view", label: "View scheduled task", parameters: scheduleViewParameters,
+      description: "Read one scheduled task and its recent delivery history (success/failure, target Session, run id, error).",
+      execute: async (_id, params) => {
+        const value = options.schedules!.view(params.id);
+        return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+      },
+    };
+    const scheduleEditParameters = Type.Object({
+      id: Type.String({ minLength: 1 }),
+      action: Type.Union([Type.Literal("update"), Type.Literal("pause"), Type.Literal("resume"), Type.Literal("delete")], { description: "update changes fields; pause stops future runs; resume computes the next future occurrence; delete removes the task and its history." }),
+      title: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
+      prompt: Type.Optional(Type.String({ minLength: 1, maxLength: 8000 })),
+      target: Type.Optional(Type.Union([Type.Literal("this_session"), Type.Literal("new_once"), Type.Literal("new")])),
+      ...timingParameters,
+      active: Type.Optional(Type.Boolean({ description: "For action=update: false pauses, true resumes." })),
+      expectedUpdatedAt: Type.Optional(Type.String({ minLength: 1, description: "Optional updatedAt from schedule_view/schedule_list; rejects with a conflict when the task changed." })),
+    });
+    const scheduleEdit: AgentTool<typeof scheduleEditParameters> = {
+      name: "schedule_edit", label: "Edit scheduled task", parameters: scheduleEditParameters,
+      description: "Update, pause, resume or delete one of this Agent's scheduled tasks. Updating the definition or resuming requires explicit user permission; the owner may pause or delete a running task without a new permission card. An optional expectedUpdatedAt rejects the edit when the task changed since it was read.",
+      execute: async (_id, params, signal) => {
+        signal?.throwIfAborted();
+        const action = params.action;
+        if (action === "delete") {
+          const value = await options.schedules!.edit({
+            id: params.id, action, ...(params.expectedUpdatedAt ? { expectedUpdatedAt: params.expectedUpdatedAt } : {}),
+          }, signal);
+          return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+        }
+        if (action === "pause") {
+          const value = await options.schedules!.edit({
+            id: params.id, action, ...(params.expectedUpdatedAt ? { expectedUpdatedAt: params.expectedUpdatedAt } : {}),
+          }, signal);
+          return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+        }
+        if (action === "resume") {
+          const value = await options.schedules!.edit({ id: params.id, action, active: true, ...(params.expectedUpdatedAt ? { expectedUpdatedAt: params.expectedUpdatedAt } : {}) }, signal);
+          return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+        }
+        const hasTiming = params.rrule !== undefined || params.cron !== undefined || params.every_seconds !== undefined || params.after_seconds !== undefined;
+        const value = await options.schedules!.edit({
+          id: params.id, action,
+          ...(params.title !== undefined ? { title: params.title } : {}),
+          ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
+          ...(params.target !== undefined ? { target: params.target } : {}),
+          ...(hasTiming ? { timing: scheduleTimingFromParams(params) } : {}),
+          ...(params.active !== undefined ? { active: params.active } : {}),
+          ...(params.expectedUpdatedAt ? { expectedUpdatedAt: params.expectedUpdatedAt } : {}),
+        }, signal);
+        return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+      },
+    };
+    tools.push(scheduleCreate, scheduleList, scheduleView, scheduleEdit);
   }
   if (options.shellExecutions) {
     const manager = options.shellExecutions;

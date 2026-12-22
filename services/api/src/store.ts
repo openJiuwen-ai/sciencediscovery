@@ -39,6 +39,7 @@ import { dirname, isAbsolute, posix, relative, resolve, win32 } from "node:path"
 import { DatabaseSync } from "node:sqlite";
 import { AgentNotifications } from "./agent-notifications.js";
 import { AgentWatches } from "./agent-watches.js";
+import { ScheduleService } from "./schedule/service.js";
 import { ShellExecutions } from "./shell-executions.js";
 import { WorkspaceTransfers } from "./workspace-transfers.js";
 import type { ConnectorConfigurationRequest } from "@sciencediscovery/schema";
@@ -1025,6 +1026,7 @@ export class SessionStore {
   }
   private notificationStore?: AgentNotifications;
   private watchStore?: AgentWatches;
+  private scheduleStore?: ScheduleService;
   private shellExecutionStore?: ShellExecutions;
   private transferStore?: WorkspaceTransfers;
   private loaded = false;
@@ -1117,6 +1119,11 @@ export class SessionStore {
   get watches(): AgentWatches {
     if (!this.watchStore) throw new Error("Watch storage is not initialized");
     return this.watchStore;
+  }
+
+  get schedules(): ScheduleService {
+    if (!this.scheduleStore) throw new Error("Schedule storage is not initialized");
+    return this.scheduleStore;
   }
 
   get transfers(): WorkspaceTransfers {
@@ -1339,6 +1346,12 @@ export class SessionStore {
       return !session || Boolean(session.archivedAt) || isEvidenceSessionReadOnly(session);
     });
     this.watchStore = new AgentWatches(this.database, this.notificationStore);
+    this.scheduleStore = new ScheduleService(this.database);
+    this.scheduleStore.setSessionStatus((sessionId) => {
+      const session = this.getSession(sessionId);
+      if (!session) return "missing";
+      return session.archivedAt ? "archived" : "active";
+    });
     this.transferStore = new WorkspaceTransfers(this.database, new VersionStore(this.dataDir));
     this.shellExecutionStore = new ShellExecutions(this.database, new VersionStore(this.dataDir), this.notificationStore);
     this.shellExecutionStore.setWatches(this.watchStore);
@@ -7742,6 +7755,7 @@ export class SessionStore {
     // Close the wake gate before yielding to catalog persistence. Restore does not reopen it.
     this.notifications.stop(sessionId);
     this.watches.stopSession(sessionId, "session_archived");
+    this.schedules.pauseSession(sessionId, "session_archived");
     if (!session.archivedAt) {
       session.archivedAt = new Date().toISOString();
       session.updatedAt = session.archivedAt;
@@ -7833,6 +7847,7 @@ export class SessionStore {
     this.activeRunIndex.delete(session.id);
     this.notifications.deleteSession(session.id);
     this.watches.deleteSession(session.id);
+    this.schedules.deleteSession(session.id);
     this.retireDeletedData(operation, roots);
     });
   }
@@ -7889,6 +7904,7 @@ export class SessionStore {
       this.cleanupConfigurationSession(session.id);
       this.notifications.deleteSession(session.id);
       this.watches.deleteSession(session.id);
+      this.schedules.deleteSession(session.id);
       this.activeRunIndex.delete(session.id);
     }
     this.retireDeletedData(operation, roots);

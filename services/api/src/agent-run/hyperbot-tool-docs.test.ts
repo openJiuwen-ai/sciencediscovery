@@ -64,6 +64,7 @@ function fullOptions(workspaceRoot: string, web = true): NativeAgentOptions {
     sandboxNetwork: { request: unused }, directExecution: { request: unused, start: unused },
     runnerReadiness: { check: unused, wait: unused },
     timers: { create: unused, list: () => [], cancel: refuse },
+    schedules: { create: unused, edit: unused, list: () => ({ schedules: [], total: 0 }), view: refuse },
     shellExecutions: { start: unused, wait: unused, list: () => [], get: unused, logs: unused, cancel: unused },
     environments: [],
     environmentManagement: { create: unused, delete: unused, install: unused, list: unused, setup: unused, uninstall: unused },
