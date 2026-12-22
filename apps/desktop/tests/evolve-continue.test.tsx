@@ -434,7 +434,10 @@ describe("the evolve continue panel refreshes the committed round", () => {
       const client = {
         request: async (path: string, init?: { body?: string }) => {
           if (path.endsWith("/round")) return plan();
-          posts.push(JSON.parse(init!.body!) as { requestId: string });
+          if (!init?.body) {
+            return { parentRunId: "run-1", childRun: { id: "child-X" }, reused: ["A"], recomputed: [] };
+          }
+          posts.push(JSON.parse(init.body) as { requestId: string });
           if (mode === "failure" && posts.length === 1) throw new Error("offline");
           return { parentRunId: "run-1", childRun: { id: "child-X" }, reused: ["A"], recomputed: [] };
         },
@@ -477,9 +480,11 @@ describe("the evolve continue panel refreshes the committed round", () => {
         if (path.endsWith("/artifacts")) return [{ id: "artifact-1", logicalName: "seq.fa" }];
         if (path.includes("/versions")) return [{ id: "version-1", artifactId: "artifact-1" }];
         posts.push(JSON.parse(init!.body!) as { retrievalEnabled?: boolean; retrievalObject?: { versionId: string } });
+        const body = JSON.parse(init!.body!) as { requestId: string };
         return {
           parentRunId: "run-1",
-          childRun: { id: "child-X" },
+          requestId: body.requestId,
+          childRun: { id: "child-X", sessionId: "session-1", resumedFromRunId: "run-1" },
           reused: ["A"],
           recomputed: ["n3"],
           retrieval: {
@@ -825,11 +830,25 @@ describe("V01 evidence after a new round or a new receipt", () => {
             return { object: { versionId: "v1" }, scopeId: "scope", channels: [], hits: [old, retained], nativeVerified: false };
           }
           if (path.endsWith("/continue")) {
+            if (!init?.body) {
+              return {
+                parentRunId: current.id,
+                requestId: "desktop-run-1-c1",
+                childRun: { id: "child-X", sessionId: current.sessionId, resumedFromRunId: current.id },
+                reused: ["A"],
+                recomputed: ["n3"],
+                retrieval: {
+                  enabled: true, called: true, elapsedMs: 1, nativeVerified: false, source: "synthetic-adapter", channels: [], hits: [retained],
+                },
+              };
+            }
             submitted += 1;
-            assert.equal(JSON.parse(init!.body!).retrievalObject.versionId, "v1");
+            const body = JSON.parse(init.body) as { retrievalObject: { versionId: string }; requestId: string };
+            assert.equal(body.retrievalObject.versionId, "v1");
             return {
               parentRunId: current.id,
-              childRun: { id: "child-X" },
+              requestId: body.requestId,
+              childRun: { id: "child-X", sessionId: current.sessionId, resumedFromRunId: current.id },
               reused: ["A"],
               recomputed: ["n3"],
               retrieval: {
@@ -918,13 +937,25 @@ describe("V01 revalidation while the continue receipt is in flight", () => {
             return { object: { versionId: "v1" }, scopeId: "scope", channels: [], hits: [expired, kept], nativeVerified: false };
           }
           if (path.endsWith("/continue")) {
+            if (!init?.body) {
+              return {
+                parentRunId: "run-1",
+                requestId: posts[0]?.requestId ?? "desktop-run-1-c1",
+                childRun: { id: "one-child", sessionId: "session-1", resumedFromRunId: "run-1" },
+                reused: ["A", "B"], recomputed: ["C"],
+                retrieval: { enabled: true, called: true, nativeVerified: false, channels: [], hits: [kept] },
+              };
+            }
             submits += 1;
-            posts.push(JSON.parse(init!.body!) as { requestId: string });
-            assert.equal(JSON.parse(init!.body!).commitId, "c1");
+            posts.push(JSON.parse(init.body) as { requestId: string });
+            assert.equal(JSON.parse(init.body).commitId, "c1");
             if (mode !== "late-preview") await hold;
             if (mode === "refresh-failure") throw new Error("receipt unavailable");
             return {
-              parentRunId: "run-1", childRun: { id: "one-child" }, reused: ["A", "B"], recomputed: ["C"],
+              parentRunId: "run-1",
+              requestId: posts[posts.length - 1]!.requestId,
+              childRun: { id: "one-child", sessionId: "session-1", resumedFromRunId: "run-1" },
+              reused: ["A", "B"], recomputed: ["C"],
               retrieval: { enabled: true, called: true, nativeVerified: false, channels: [], hits: [kept] },
             };
           }
@@ -1186,12 +1217,13 @@ describe("V01 child receipt writeback order and stale citations", () => {
       let gets = 0;
       let posts = 0;
       const client = {
-        request: async (path: string, init?: { method?: string }) => {
+        request: async (path: string, init?: { method?: string; body?: string }) => {
           if (path.endsWith("/round")) return childPlan;
           if (path.endsWith("/continue")) {
             if (init?.method === "POST") {
               posts += 1;
-              return latestReceipt;
+              const body = JSON.parse(init.body!) as { requestId: string };
+              return { ...latestReceipt, requestId: body.requestId };
             }
             gets += 1;
             await held;
@@ -1297,13 +1329,16 @@ describe("V01 child receipt writeback order and stale citations", () => {
     let nextRound = false;
     let revoked = false;
     const client = {
-      request: async (path: string, init?: { method?: string }) => {
-        if (path.endsWith("/round")) {
-          if (!nextRound) return childPlan;
+        request: async (path: string, init?: { method?: string; body?: string }) => {
+          if (path.endsWith("/round")) {
+            if (!nextRound) return childPlan;
           return { ...childPlan, lastRound: { ...childPlan.lastRound!, commitId: "c3", engineRound: 3 } };
         }
         if (path.endsWith("/continue")) {
-          if (init?.method === "POST") return latestReceipt;
+          if (init?.method === "POST") {
+            const body = JSON.parse(init.body!) as { requestId: string };
+            return { ...latestReceipt, requestId: body.requestId };
+          }
           if (!revoked) return oldReceipt;
           return {
             ...oldReceipt,
@@ -1349,4 +1384,153 @@ describe("V01 child receipt writeback order and stale citations", () => {
       await act(async () => view.unmount());
     }
   });
+});
+
+describe("V01 posted receipt recheck after the same round refreshes", () => {
+  const item = plan().lastRound!.items;
+  const retrieval = {
+    enabled: true,
+    called: true,
+    elapsedMs: 1,
+    nativeVerified: false,
+    source: "synthetic-adapter" as const,
+    channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 1 }],
+    hits: [{
+      caseId: "case-old",
+      citations: [{ name: "old-row.csv", version: 1, sha256: "old-hash", versionId: "e-v1" }],
+      channels: [],
+    }],
+  };
+
+  async function settle(view: ReactTestRenderer, ready: () => boolean): Promise<void> {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await flush();
+      if (ready()) return;
+    }
+    assert.fail("continue panel did not settle");
+  }
+
+  function resultText(view: ReactTestRenderer): string {
+    return textOf(view.root.findAll((node) => node.props.className === "evolve-continue-result")[0]);
+  }
+
+  for (const origin of ["root", "child"] as const) {
+    for (const mode of ["revoked", "wrong-session", "wrong-child", "fresh"] as const) {
+      it(`${origin} ${mode}`, async () => {
+        setLanguage("zh-CN");
+        const current = run({
+          id: "run-2",
+          sessionId: "session-1",
+          lastSeq: 6,
+          ...(origin === "child" ? { resumedFromRunId: "run-1" } : {}),
+        });
+        const currentPlan: EvolveContinuePlan = {
+          ...plan(),
+          runId: "run-2",
+          parentRunId: origin === "child" ? "run-1" : null,
+          lastRound: { engineRound: 2, commitId: "c2", items: item },
+        };
+        const originReceipt = {
+          parentRunId: "run-1",
+          childRun: current,
+          reused: ["A", "B"],
+          recomputed: ["n3"],
+          requestId: "q1",
+          retrieval: { ...retrieval, hits: [] },
+        };
+        let requestId = "";
+        let posts = 0;
+        let gets = 0;
+        const reads: string[] = [];
+        const posted = {
+          parentRunId: "run-2",
+          childRun: { ...current, id: "run-3", resumedFromRunId: "run-2" },
+          reused: ["A", "B", "n3"],
+          recomputed: ["n4"],
+          requestId: "q2",
+          retrieval,
+        };
+        const client = {
+          request: async (path: string, init?: { method?: string; body?: string }) => {
+            if (path.endsWith("/round")) return currentPlan;
+            if (path.endsWith("/artifacts")) return [{ id: "one", logicalName: "input.txt" }];
+            if (path.endsWith("/versions")) return [{ id: "e-v1", artifactId: "one" }];
+            if (path.endsWith("/continue")) {
+              if (init?.method === "POST") {
+                const body = JSON.parse(init.body!) as { requestId: string; retrievalEnabled?: boolean };
+                assert.equal(body.retrievalEnabled, true);
+                posts += 1;
+                requestId = body.requestId;
+                return { ...posted, requestId };
+              }
+              gets += 1;
+              reads.push(path.split("/").at(-2) ?? "");
+              if (!posts) return originReceipt;
+              if (mode === "wrong-session") {
+                return {
+                  ...posted,
+                  requestId,
+                  childRun: { ...posted.childRun, sessionId: "session-elsewhere" },
+                  retrieval: {
+                    ...retrieval,
+                    hits: [{ caseId: "foreign-row", channels: [], citations: [{ name: "different.csv", version: 3, sha256: "other-hash", versionId: "v-other" }] }],
+                  },
+                };
+              }
+              if (mode === "wrong-child") {
+                return {
+                  ...posted,
+                  requestId,
+                  childRun: { ...posted.childRun, id: "different-child" },
+                  retrieval: {
+                    ...retrieval,
+                    hits: [{ caseId: "foreign-row", channels: [], citations: [{ name: "different.csv", version: 3, sha256: "other-hash", versionId: "v-other" }] }],
+                  },
+                };
+              }
+              if (mode === "fresh") return { ...posted, requestId };
+              return { ...posted, requestId, retrieval: { ...retrieval, hits: [], channels: [] } };
+            }
+            throw new Error(`unexpected ${path}`);
+          },
+        };
+        let view!: ReactTestRenderer;
+        const render = (seq: number) => (
+          <EvolveContinuePanel client={client as never} run={{ ...current, lastSeq: seq }} onRunChanged={() => {}} onError={() => {}} />
+        );
+        await act(async () => { view = create(render(6)); });
+        try {
+          await settle(view, () => Boolean(view.root.findAll((node) =>
+            node.type === "input" && node.props.type === "checkbox")[0]));
+          await act(async () => {
+            view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0]!
+              .props.onChange({ target: { checked: true } });
+          });
+          await settle(view, () => Boolean(view.root.findAll((node) =>
+            node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue && !node.props.disabled)[0]));
+          await act(async () => {
+            view.root.findAll((node) =>
+              node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+          });
+          await settle(view, () => resultText(view).includes("old-hash") && resultText(view).includes("run-3"));
+          assert.equal(posts, 1);
+          const getsBeforeRefresh = gets;
+          await act(async () => { view.update(render(7)); });
+          await settle(view, () => gets > getsBeforeRefresh);
+          const after = resultText(view);
+          assert.equal(posts, 1, "refresh submitted continue again");
+          assert.ok(reads.includes("run-3"), "refresh did not recheck the posted child receipt");
+          assert.equal(after.includes("other-hash"), false, `${origin} ${mode} showed foreign evidence`);
+          if (mode === "fresh") {
+            assert.ok(after.includes("old-hash"), "fresh receipt dropped still-valid evidence");
+          } else {
+            assert.equal(after.includes("old-hash"), false, `${origin} ${mode} kept expired or unverified evidence`);
+            assert.ok(after.includes("n4"), `${origin} ${mode} dropped still-confirmable counts`);
+          }
+        } finally {
+          await act(async () => view.unmount());
+        }
+      });
+    }
+  }
 });
