@@ -2,18 +2,21 @@
 
 The API uses two local npm archives for the host client and wire contracts.
 They were built from
-[Hyperbot `5156815`](https://github.com/ThinkFlowLab/hyperbot/tree/51568153fa59947bd84d3e64f0fba17bf6853866),
+[Hyperbot `5aef389`](https://github.com/ThinkFlowLab/hyperbot/tree/5aef38978702cf4734ef9796348bede68d79457d),
 the same revision used for the bundled server. Their npm manifests declare
 `0.0.3`, which includes [Hyperbot PR #337](https://github.com/ThinkFlowLab/hyperbot/pull/337)
-(`toolResultLimits.hostInlineLimit` for host-bounded tool outputs) and
+(`toolResultLimits.hostInlineLimit` for host-bounded tool outputs),
 [Hyperbot PR #363](https://github.com/ThinkFlowLab/hyperbot/pull/363)
-(`ToolReply.content` `maxLength: 128000` in the Worker wire protocol) alongside
-the earlier host execution, concurrent wait, and bounded native Skill read
-changes.
+(`ToolReply.content` `maxLength: 128000` in the Worker wire protocol), and
+[Hyperbot PR #467](https://github.com/ThinkFlowLab/hyperbot/pull/467)
+(`toolResultLimits.skillInlineLimit` for native `read_skill` replies and 48 KiB
+`maxDocumentBytes` / `SkillLoadRequest.markdown` with 52 KiB
+`SkillLoadReply.content`) alongside the earlier host execution, concurrent wait,
+and bounded native Skill read changes.
 The SD extension checks the optional `@hyperbot/skills.skillReadCapabilities`
 export before enabling larger native Skill files. Servers without that export
 keep the legacy split documents. This pinned revision supports the capability
-and receives explicit per-document read limits, capped by SD at 32 KiB for
+and receives explicit per-document read limits, capped by SD at 48 KiB for
 the main file, 16 KiB per resource and 64 KiB for the complete native bundle.
 Oversized main files retain legacy body splitting. This changes file admission,
 not the run's inline/page limits or context-window budget, and continues to use
