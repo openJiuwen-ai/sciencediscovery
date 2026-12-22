@@ -24,12 +24,9 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import type { Page, Response } from "@playwright/test";
 import type { ResearchContinuationOperation, SessionDetail, SessionRun } from "@sciencediscovery/schema";
 import { RESEARCH_PACKAGE_MAX_ENTRIES } from "@sciencediscovery/research-package";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test, type Product } from "./system-fixture.js";
 
-test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" } });
-test.beforeAll(verifySwarmRuntime);
-const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@swarm:required"];
+const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@agent:required"];
 const packageTitle = "Calibration package";
 const prompt = "Record the calibration observation before packaging it.";
 

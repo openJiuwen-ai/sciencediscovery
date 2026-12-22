@@ -6,7 +6,7 @@ required=(E2E_LLM_BASE_URL E2E_LLM_MODEL E2E_LLM_TOKEN E2E_JUDGE_BASE_URL E2E_JU
 # Hyperbot Real E2E (including Biomni shards) searches via env JINA_API_KEY.
 # JiuwenSwarm research workers still need it for the DRB reader; Biomni-only
 # Jiuwen shards do not.
-if [[ "${CI_E2E_BACKEND:-jiuwenswarm}" == "hyperbot" || -z "${CI_BIOMNI_CASE_ID:-}" ]]; then
+if [[ "${CI_E2E_BACKEND:-hyperbot}" == "hyperbot" || -z "${CI_BIOMNI_CASE_ID:-}" ]]; then
   required+=(JINA_API_KEY)
 fi
 for name in "${required[@]}"; do

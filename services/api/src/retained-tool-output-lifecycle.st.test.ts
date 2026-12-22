@@ -7,14 +7,15 @@ import { readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Session, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 import { modelToolText } from "../../../test/helpers/swarm-model-result.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+  tags: ["category:st", "agent:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
-type Agent = Awaited<ReturnType<typeof nativeArtifactFixture>>;
+type Agent = Awaited<ReturnType<typeof agentArtifactFixture>>;
 type Tool = { name: string; arguments: Record<string, unknown> };
 type WireMessage = { role: string; tool_call_id?: string; content: string };
 
@@ -24,7 +25,7 @@ const filenames = [
   "07-alpha.txt", "08-mixture.txt", "09-findings.txt", "10-interval.txt", "11-accuracy.txt", "12-conclusion.txt",
 ];
 
-async function setup(t: Parameters<typeof nativeArtifactFixture>[0], overrides: Record<string, string> = {}) {
+async function setup(t: Parameters<typeof agentArtifactFixture>[0], overrides: Record<string, string> = {}) {
   const original = Object.entries(process.env).filter(([key]) => key.startsWith(prefix));
   for (const [key] of original) delete process.env[key];
   for (const [key, value] of Object.entries({ MAX_LINES: "4", ...overrides })) process.env[prefix + key] = value;
@@ -32,7 +33,7 @@ async function setup(t: Parameters<typeof nativeArtifactFixture>[0], overrides: 
     for (const key of Object.keys(process.env)) if (key.startsWith(prefix)) delete process.env[key];
     for (const [key, value] of original) process.env[key] = value;
   });
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const body = new FormData();
   for (const filename of filenames) body.append("files", new Blob([`Owned input for ${filename}`]), filename);
   const uploaded = await f.api.request(`/api/sessions/${f.sessionId}/workspace/upload`, { method: "POST", body });

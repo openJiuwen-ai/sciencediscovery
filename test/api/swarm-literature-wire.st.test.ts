@@ -17,12 +17,11 @@ import { ownedHttp } from "../../services/api/src/http.fixture.js";
 import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external", "fixture:sdk"],
 });
-before(verifySwarmRuntime);
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const execute = promisify(execFile);
@@ -86,7 +85,7 @@ async function setup(t: TestContext, reply: Provider) {
       NO_PROXY: "127.0.0.1,localhost" },
   } } }));
   process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH = extensions;
-  const f = await swarmArtifactFixture(t, {}, undefined, {
+  const f = await agentArtifactFixture(t, {}, undefined, {
     mcpTransport: undefined,
     disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id)
       .filter(id => !sources.some(source => id === `connector.${source}`)),

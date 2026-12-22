@@ -4,11 +4,14 @@
 import { requireValue } from "../../../test/helpers/st-assertions.js";
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
 import { runnerReviewFixture } from "./runner-review.fixture.js";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
+const createAgentApi = (ctx: Parameters<typeof agentApiFixture>[0], overrides?: Parameters<typeof agentApiFixture>[2]) =>
+  agentApiFixture(ctx, { model: "owned-review-model", token: "owned-review-token" }, overrides);
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
 
 test("R2-REV-006 real Runner data code and stdout CAS require all issued E4 locator classes before a persisted supported assessment", { timeout: 180_000 }, async context => {
-  const f = await runnerReviewFixture(context);
+  const f = await runnerReviewFixture(context, { createApi: createAgentApi });
   const data = await f.publish("outputs/rates.csv", "metric,rate\nresponse,42%\n", { stdout: "42%\n" });
   assert.equal(data.execution.status, "succeeded"); assert.deepEqual(data.version.executionRunIds, [data.execution.id]);
   const issuedByMode = new Map<string, string[]>();

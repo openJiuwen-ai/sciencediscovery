@@ -6,11 +6,11 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Project, ScientificArtifact, Session, WorkbenchSearchResponse } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { nativeArtifactFixture } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 import { apiFixture } from "./http.fixture.js";
 
-const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+const { test } = createTest(import.meta.url, { runtimeCaseTags: true,
+  tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 type Api = Awaited<ReturnType<typeof apiFixture>>;
@@ -134,8 +134,8 @@ test("overwriting upload bytes maintains one search row and resolves the new ver
   assert.deepEqual(new Set(bytes), new Set(["Initial observations.", "Revised observations."]));
 });
 
-test("an archive hides real transcript-body hits while the restored conversation makes its original snippet visible again", async t => {
-  const fixture = await nativeArtifactFixture(t);
+test("an archive hides real transcript-body hits while the restored conversation makes its original snippet visible again", { tags: ["agent:required"] }, async t => {
+  const fixture = await agentArtifactFixture(t);
   const { api, sessionId } = fixture;
   await json(await api.json(`/api/sessions/${sessionId}`, { title: "Owned workbench session" }, "PATCH"));
   const submitted = await fixture.start("The interior waypoint is Juniper Meridian.");
@@ -156,8 +156,8 @@ test("an archive hides real transcript-body hits while the restored conversation
   assert.deepEqual(restored.results.map(row => [row.sessionId, row.snippet, row.archived]), [[sessionId, live.results[0]?.snippet, undefined]]);
 });
 
-test("a damaged transcript leaves workbench search usable and reappears after an on-disk repair without an API restart", async t => {
-  const fixture = await nativeArtifactFixture(t);
+test("a damaged transcript leaves workbench search usable and reappears after an on-disk repair without an API restart", { tags: ["agent:required"] }, async t => {
+  const fixture = await agentArtifactFixture(t);
   const { api, sessionId } = fixture;
   const other = await project(api, "Vernal compass visible project");
   const run = await fixture.start("Exactly this transcript has a vernal compass note.");
@@ -177,8 +177,8 @@ test("a damaged transcript leaves workbench search usable and reappears after an
   assert.deepEqual((await search(api, query)).results, before.results);
 });
 
-test("only exact id lookups bypass other live transcript reads, even when a related partial id matches", async t => {
-  const fixture = await nativeArtifactFixture(t);
+test("only exact id lookups bypass other live transcript reads, even when a related partial id matches", { tags: ["agent:required"] }, async t => {
+  const fixture = await agentArtifactFixture(t);
   const { api, sessionId } = fixture;
   const target = await project(api, "Unrelated searchable item");
   const id = target.firstSession.id;

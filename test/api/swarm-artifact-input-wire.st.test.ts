@@ -9,12 +9,12 @@ import type { TestContext } from "node:test";
 import type { ArtifactReadResult, ScientificArtifact, ScientificArtifactVersion, Session, SessionRunEvent, WorkspaceFileProvenance, WorkspaceUploadResult } from "../../packages/schema/src/index.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { currentTest } from "../support/tagged/context.mjs";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external", "fixture:sdk"],
 });
-before(verifySwarmRuntime);
 
 type InputArtifact = { artifact: ScientificArtifact; version: ScientificArtifactVersion };
 type Receipt = { artifact_id: string; version: number; version_id: string; path: string; sha256: string; size: number };
@@ -24,8 +24,8 @@ async function json<T>(response: Response, status = 200): Promise<T> {
   return await response.json() as T;
 }
 
-async function setup(t: TestContext) {
-  const f = await swarmArtifactFixture(t);
+async function setup(t: TestContext, respond?: Parameters<typeof agentArtifactFixture>[2]) {
+  const f = await agentArtifactFixture(t, {}, respond);
   await json(await f.api.json("/api/memory/settings", { enabled: false }));
   const scope = `/api/sessions/${f.sessionId}`;
   const sibling = () => f.api.json(`/api/projects/${f.project.id}/sessions`, { title: "Upstream measurements" }, "POST")
@@ -53,7 +53,8 @@ async function setup(t: TestContext) {
     assert.equal(matches.length, 1);
     return modelToolText(matches[0]!.content);
   };
-  const read = async (args: Record<string, unknown>) => JSON.parse(await tool("read_artifact", args)) as ArtifactReadResult;
+  const readTool = currentTest()?.entry.backend === "hyperbot" ? "read_project_artifact" : "read_artifact";
+  const read = async (args: Record<string, unknown>) => JSON.parse(await tool(readTool, args)) as ArtifactReadResult;
   const copy = (item: InputArtifact, path: string) => tool("materialize_artifact", {
     artifact_id: item.artifact.id, version: item.version.version, path,
   });
@@ -89,11 +90,44 @@ test("Swarm can page a shared CAS artifact through a CRLF blank row with the ret
 });
 
 test("a wide single-record CAS artifact warns Swarm about its unreachable tail without offering another page", async t => {
-  const f = await setup(t);
+  const hyperbot = currentTest()?.entry.backend === "hyperbot";
+  const pages: string[] = [];
+  let resultId: string | undefined;
+  const f = await setup(t, hyperbot ? (request, response) => {
+    const messages = request.messages as Array<{ role: string; content: string; tool_call_id?: string }>;
+    const message = messages.findLast(row => row.role === "tool");
+    if (!message) return false;
+    const receipt = JSON.parse(message.content) as { status?: string; result_id?: string; text?: string; next_offset?: number | null };
+    if (receipt.status !== "partial" && !message.tool_call_id?.startsWith("artifact-page-")) return false;
+    assert.equal(typeof receipt.result_id, "string");
+    assert.equal(typeof receipt.text, "string");
+    resultId ??= receipt.result_id;
+    assert.equal(receipt.result_id, resultId);
+    pages.push(receipt.text!);
+    if (receipt.next_offset === null) return false;
+    const offset = pages.join("").length;
+    assert.equal(receipt.next_offset, offset);
+    const offered = request.tools as Array<{ function: { name: string } }>;
+    assert.ok(offered.some(row => row.function.name === "read_tool_result"));
+    const call = { index: 0, id: `artifact-page-${offset}`, type: "function", function: {
+      name: "read_tool_result", arguments: JSON.stringify({ result_id: resultId, offset }),
+    } };
+    response.setHeader("content-type", "text/event-stream");
+    response.end(`data: ${JSON.stringify({ id: "artifact-page", object: "chat.completion.chunk", model: "owned-native", choices: [
+      { index: 0, delta: { role: "assistant", tool_calls: [call] }, finish_reason: null },
+    ] })}\n\ndata: ${JSON.stringify({ id: "artifact-page", object: "chat.completion.chunk", model: "owned-native", choices: [
+      { index: 0, delta: {}, finish_reason: "tool_calls" },
+    ] })}\n\ndata: [DONE]\n\n`);
+    return true;
+  } : undefined);
   const source = await f.sibling();
   const body = `${"x".repeat(40_958)}🧪unreachable tail`;
   const item = await f.upload(source.id, "wide-reading.txt", body);
-  const viewed = await f.read({ artifact_id: item.artifact.id });
+  const first = await f.read({ artifact_id: item.artifact.id });
+  // Hyperbot fits results up to hostInlineLimit (56 KiB) inline; only assert
+  // multi-page follow-up when it actually returned a partial receipt.
+  if (hyperbot && pages.length > 0) assert.ok(pages.length > 1, "The model must follow the Hyperbot receipt for the full response");
+  const viewed = hyperbot && pages.length > 0 ? JSON.parse(pages.join("")) as ArtifactReadResult : first;
   assert.equal(viewed.page?.partialLine, true);
   assert.equal(viewed.page?.hasMore, false);
   assert.equal(viewed.page?.nextOffset, undefined);

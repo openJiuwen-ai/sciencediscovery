@@ -1,14 +1,17 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { CasStore } from "@sciencediscovery/cas";
 import type { ChatMessage, ReviewerAuditTask, SessionRun } from "@sciencediscovery/schema";
 import { SessionStore } from "./store.js";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
 import { deepReviewFixture } from "./deep-review.fixture.js";
+const createAgentApi = (ctx: Parameters<typeof agentApiFixture>[0], overrides?: Parameters<typeof agentApiFixture>[2]) =>
+  agentApiFixture(ctx, { model: "owned-review-model", token: "owned-review-token" }, overrides);
 
 test("R2-CAPI-011 cancelling active and queued Reviewer work aborts its HTTP request while Lead and another Session complete", async context => {
-  const f = await deepReviewFixture(context);
+  const f = await deepReviewFixture(context, { createApi: createAgentApi });
   await f.api.stop();
   const store = new SessionStore(f.api.root); await store.load();
   const other = await store.createSession(f.project.id, "unaffected review", {}, {}, { allowUnconfiguredModel: true });

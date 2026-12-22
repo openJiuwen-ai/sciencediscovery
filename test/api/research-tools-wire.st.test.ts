@@ -19,12 +19,11 @@ import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { ownedHttp } from "../../services/api/src/http.fixture.js";
 import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "swarm:required", "status:external", "fixture:sdk"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "agent:required", "status:external", "fixture:sdk"],
 });
-before(verifySwarmRuntime);
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const execute = promisify(execFile);
@@ -194,7 +193,7 @@ async function setup(t: TestContext, transport?: SearchTransport) {
   assert.ok(origin);
   const boundary = transport ? await observeSearchTransport(t, origin, transport) : undefined;
   const engine = researchProvider();
-  const fixture = await swarmArtifactFixture(t, { dataDir: directory, evolve: { url: boundary?.url ?? origin, internalToken } },
+  const fixture = await agentArtifactFixture(t, { dataDir: directory, evolve: { url: boundary?.url ?? origin, internalToken } },
     engine.respond, undefined, { isolateBackgroundWakes: true });
   closeControl = fixture.api.stop;
   t.after(teardown);
@@ -297,7 +296,7 @@ const evolveRubric = "Award up to 10 for reporting the traceable calibration rea
 const evolveGrade = (prompt: string) => prompt.includes(evolveWinner) ? "9" : prompt.includes(evolveSeed) ? "6" : "2";
 
 test("background wakes cannot take a research tool before or during discovery", async t => {
-  const f = await swarmArtifactFixture(t, {}, undefined, undefined, { isolateBackgroundWakes: true });
+  const f = await agentArtifactFixture(t, {}, undefined, undefined, { isolateBackgroundWakes: true });
   const owner = { sessionId: f.sessionId, agentId: "main" };
   const notice = notificationPrompt({ ...owner, epoch: 1, agentEpoch: 1, notifications: [
     { ...owner, kind: "background", id: "done", sourceId: "search", message: "Search finished.", createdAt: 1 },

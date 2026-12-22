@@ -5,10 +5,10 @@ import assert from "node:assert/strict";
 import type { ModelProfile, PermissionEpoch, RuntimeSettingsDetails, Session } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { apiFixture } from "./http.fixture.js";
-import { nativeArtifactFixture } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 
-const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+const { test } = createTest(import.meta.url, { runtimeCaseTags: true,
+  tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 type Api = Awaited<ReturnType<typeof apiFixture>>;
@@ -23,8 +23,8 @@ async function project(api: Api, name: string) {
   return body<Project>(await api.json("/api/projects", { name }, "POST"), 201);
 }
 
-test("deleting the publishing conversation preserves the artifact bytes for its project peers across reopen", { timeout: 60_000 }, async t => {
-  const fixture = await nativeArtifactFixture(t);
+test("deleting the publishing conversation preserves the artifact bytes for its project peers across reopen", { timeout: 60_000, tags: ["agent:required"] }, async t => {
+  const fixture = await agentArtifactFixture(t);
   const content = "# Published owned evidence\nPersist this result in the shared project.\n";
   const published = await fixture.publish("shared-evidence", content);
   const sibling = await body<Session>(await fixture.api.json(`/api/projects/${fixture.project.id}/sessions`, { title: "retained sibling" }, "POST"), 201);

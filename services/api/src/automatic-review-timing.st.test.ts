@@ -1,14 +1,17 @@
 import { requireValue } from "../../../test/helpers/st-assertions.js";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { ReviewerAuditTask } from "@sciencediscovery/schema";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
 import { automaticDeepFixture } from "./automatic-deep.fixture.js";
+const createAgentApi = (ctx: Parameters<typeof agentApiFixture>[0], overrides?: Parameters<typeof agentApiFixture>[2]) =>
+  agentApiFixture(ctx, { model: "owned-review-model", token: "owned-review-token" }, overrides);
 import { waitFor } from "./native-artifact.fixture.js";
 
 test("R2-CAPI-019 real Lead activity yields to Quick after quiet, defers Deep until idle, and preserves the production Deep cooldown", { timeout: 270000 }, async context => {
-  const f = await automaticDeepFixture(context, "quick");
+  const f = await automaticDeepFixture(context, "quick", { createApi: createAgentApi });
   try {
     const deep = await f.publish(f.session.id, "quiet-owned-deep.md", true);
     const quick = await f.publish(f.otherId, "quiet-owned-quick.md", true);

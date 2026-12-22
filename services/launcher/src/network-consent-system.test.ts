@@ -7,10 +7,11 @@ import { createServer } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { currentTest } from "../../../test/support/tagged/context.mjs";
 import { cliSystem } from "../../../test/helpers/cli-system.js";
 import { observe, runnerToken } from "../../../test/helpers/runner-process.js";
 
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock", "status:external"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock", "status:external"] });
 test("R2-SVC-023 approved denial token reaches actual model for a safe new same-command call and scope controls remain governed", { timeout: 240_000 }, async t => {
   let requests = 0;
   const origin = createServer((_request, response) => { requests++; response.end("owned exact-host retrieval"); });
@@ -97,9 +98,10 @@ test("R2-SVC-023 approved denial token reaches actual model for a safe new same-
   assert.equal(views[3].networkPermission?.authorizationId, undefined, "consumed token is hidden on later inspection");
   assert.match(JSON.stringify(views[4]), /unknown|consumed|foreign/iu); assert.match(JSON.stringify(views[5]), /unknown|consumed|foreign/iu);
   assert.ok(preflight && autoToken); assert.equal(views.at(-1).state, "completed");
-  // Swarm approves the tool call before the Control API checks the network
-  // receipt. That extra gate does not authorize stale or foreign receipts.
-  assert.deepEqual(decisions.filter(decision => decision.action === "code").map(decision => decision.stage), [1, 3, 5, 6, 8, 9, 11]);
+  // JiuwenSwarm approves every tool call before the Control API checks the network
+  // receipt; Hyperbot only prompts for code approval on stages [1, 8, 11].
+  const expectedCodeStages = currentTest()?.entry.backend === "hyperbot" ? [1, 8, 11] : [1, 3, 5, 6, 8, 9, 11];
+  assert.deepEqual(decisions.filter(decision => decision.action === "code").map(decision => decision.stage), expectedCodeStages);
   assert.deepEqual(decisions.filter(decision => decision.action === "sandbox_network").map(decision => decision.stage), [1, 7]);
   assert.equal(requests, 2); assert.equal(await readFile(resolve(workspace, "attempts.txt"), "utf8"), "visit\nvisit\nvisit\nvisit\n");
   assert.doesNotMatch(JSON.stringify(views), new RegExp(runnerToken));

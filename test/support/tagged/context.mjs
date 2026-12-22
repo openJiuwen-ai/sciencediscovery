@@ -15,6 +15,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 const storage = new AsyncLocalStorage();
 export const currentTest = () => storage.getStore();
+export function recordAgentBackend(actualBackend) {
+  const test = currentTest();
+  if (!test?.entry.backend || test.entry.backend !== actualBackend) {
+    throw new Error(`BACKEND_MISMATCH: expected ${test?.entry.backend ?? 'none'}, observed ${actualBackend}`);
+  }
+  test.actualBackend = actualBackend;
+}
 export function inTest(entry, fn) {
   return storage.run({ entry, judgeCalls: 0, evidence: [] }, fn);
 }

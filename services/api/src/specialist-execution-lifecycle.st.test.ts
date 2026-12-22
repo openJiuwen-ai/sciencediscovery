@@ -4,13 +4,14 @@
 import assert from "node:assert/strict";
 import type { CreateSpecialistRequest, Session, SessionRun, Specialist, Subagent } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+  tags: ["category:st", "agent:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
-type Fixture = Awaited<ReturnType<typeof nativeArtifactFixture>>;
+type Fixture = Awaited<ReturnType<typeof agentArtifactFixture>>;
 type Wire = {
   messages?: Array<{ role: string; content: string }>;
   tools?: Array<{ function: { name: string; description?: string; parameters?: unknown } }>;
@@ -66,7 +67,7 @@ async function children(f: Fixture) {
 }
 
 test("a bound Specialist provides instructions to the lead model while its conversation starters stay out of the request", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const example = "Starter for an unrelated calibration experiment";
   const specialist = await role(f, "Primary reviewer", { promptExamples: [example] });
   const bound = await bind(f, specialist.id);
@@ -77,7 +78,7 @@ test("a bound Specialist provides instructions to the lead model while its conve
 });
 
 test("editing a bound Specialist updates the next lead request after API restart and retains the binding identity", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const specialist = await role(f, "Revision reviewer");
   await bind(f, specialist.id);
   const initial = await run(f, "the original role revision");
@@ -94,7 +95,7 @@ test("editing a bound Specialist updates the next lead request after API restart
 });
 
 test("clearing a session Specialist restores its unbound model prompt after restart", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const specialist = await role(f, "Removable reviewer");
   await bind(f, specialist.id);
   assert.ok(prompt((await run(f, "the bound role")).wire[0]!).includes(specialist.instructions));
@@ -107,7 +108,7 @@ test("clearing a session Specialist restores its unbound model prompt after rest
 });
 
 test("an all-capability Specialist joins its skills and connectors with the session selections in the stored run", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const specialist = await role(f, "Extending reviewer", {
     capabilityAccess: "all", connectorIds: ["pubmed"], enabledSkillIds: ["code-engineer"],
   });
@@ -120,7 +121,7 @@ test("an all-capability Specialist joins its skills and connectors with the sess
 });
 
 test("a specific-capability Specialist can remove all inherited tools and skills from one run without altering the session choices", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const specialist = await role(f, "Capability-limited reviewer", { capabilityAccess: "specific" });
   await json(await f.api.json(`/api/sessions/${f.sessionId}`, {
     specialistId: specialist.id, enabledConnectorIds: ["arxiv"], enabledSkillIds: ["report-writer"], skillSelectionMode: "selected",
@@ -135,7 +136,7 @@ test("a specific-capability Specialist can remove all inherited tools and skills
 });
 
 test("a disabled Specialist disappears from the actual task schema and returns there after re-enabling across API restart", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const specialist = await role(f, "Catalog toggle reviewer");
   const path = `/api/specialists/${specialist.id}`;
   const initial = await run(f, "the enabled task option");
@@ -151,7 +152,7 @@ test("a disabled Specialist disappears from the actual task schema and returns t
 });
 
 test("a delegated child inherits the bound role when the model does not select a Specialist explicitly", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const specialist = await role(f, "Inherited child reviewer");
   await bind(f, specialist.id);
   delegate(f, "Owned comparison using inherited role");
@@ -166,7 +167,7 @@ test("a delegated child inherits the bound role when the model does not select a
 });
 
 test("an explicit child Specialist replaces the inherited role for that child while the lead keeps its own instructions", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const lead = await role(f, "Lead calibration reviewer");
   const selected = await role(f, "Independent child reviewer");
   await bind(f, lead.id);
@@ -182,7 +183,7 @@ test("an explicit child Specialist replaces the inherited role for that child wh
 });
 
 test("a completed delegation keeps its Specialist config hash after an edit while the next child records the revised hash", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const specialist = await role(f, "Versioned child reviewer");
   delegate(f, "Owned child on the original revision", { specialistId: specialist.id });
   await run(f, "the original child hash");
@@ -201,7 +202,7 @@ test("a completed delegation keeps its Specialist config hash after an edit whil
 });
 
 test("a session binding prevents deleting a Specialist until the binding is removed and catalog deletion then survives restart", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const specialist = await role(f, "Session deletion reviewer");
   const path = `/api/specialists/${specialist.id}`;
   await bind(f, specialist.id);
@@ -216,7 +217,7 @@ test("a session binding prevents deleting a Specialist until the binding is remo
 });
 
 test("a persisted child reference protects an otherwise unbound Specialist from deletion after API restart", async t => {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const specialist = await role(f, "Child deletion reviewer");
   delegate(f, "Owned completed child referencing the role", { specialistId: specialist.id });
   await run(f, "the durable specialist reference");

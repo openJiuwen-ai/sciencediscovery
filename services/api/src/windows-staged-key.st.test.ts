@@ -1,6 +1,6 @@
 import { boundPort, requireValue } from "../../../test/helpers/st-assertions.js";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "os:windows", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { generateSshKeyPair, hostKeyFingerprint, SshConnection } from "@sciencediscovery/executor";
-import { apiFixture } from "./http.fixture.js";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
 import { SessionStore } from "./store.js";
 
 const execute = promisify(execFile);
@@ -22,7 +22,7 @@ async function acl(path: string) {
 
 test("R2-SAPI-002 actual Windows generated SSH keys have owner ACLs and are consumed only after encrypted registration and update", async context => {
   const directory = await mkdtemp(join(tmpdir(), "第二轮 SSH keys "));
-  const api = await apiFixture(context, { dataDir: directory });
+  const api = await agentApiFixture(context, { model: "owned-windows-model", token: "owned-windows-token" }, { dataDir: directory });
   context.after(async () => { await api.stop(); await rm(directory, { recursive: true, force: true }); });
   const generate = async () => {
     const response = await api.json("/api/remote-hosts/generate-key", {}, "POST"); assert.equal(response.status, 200, await response.clone().text());

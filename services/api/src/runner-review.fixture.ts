@@ -24,7 +24,7 @@ export async function waitRunnerReview<T>(read: () => Promise<T>, accepts: (valu
 const shellQuote = (text: string) => `'${text.replace(/'/g, `'"'"'`)}'`;
 interface IssuedLocator { id: string; locator: { field?: string; outputPath?: string }; excerpt: string }
 
-export async function runnerReviewFixture(context: { after(callback: () => Promise<unknown>): void }) {
+export async function runnerReviewFixture(context: { after(callback: () => Promise<unknown>): void }, options: { createApi?: typeof apiFixture } = {}) {
   const token = "owned-review-runner";
   let runner: Server | undefined;
   context.after(async () => {
@@ -82,7 +82,7 @@ export async function runnerReviewFixture(context: { after(callback: () => Promi
     }
     response.end('{"ok":true,"nodes":[],"edges":[],"total":0,"truncated":false,"hits":[]}');
   }); context.after(graph.close);
-  const api = await apiFixture(context, { runnerToken: token, memoryGraph: { url: graph.url, internalToken: "owned-review-graph" } });
+  const api = await (options.createApi ?? apiFixture)(context, { runnerToken: token, memoryGraph: { url: graph.url, internalToken: "owned-review-graph" } });
   await api.stop();
   // Local API and Runner own the same data directory, matching normal local
   // deployment and the Runner's actual workspace-ownership validation.
