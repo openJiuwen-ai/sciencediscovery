@@ -116,7 +116,7 @@ import { EvolveCreateDialog } from "./views/evolve/EvolveCreateDialog.js";
 import { IdeaTreeOverrideDialog } from "./views/idea/IdeaTreeOverrideDialog.js";
 import { defersIdeaSend } from "./idea/send-gate.js";
 import { BackgroundTasksSection } from "./views/background/BackgroundTasks.js";
-import { BackgroundTaskDetail, BackgroundTasksPanel, WatchDetail } from "./views/background/BackgroundTaskPanel.js";
+import { BackgroundTaskDetail, WatchDetail } from "./views/background/BackgroundTaskPanel.js";
 import { ideaResearchPhaseLabel } from "./views/idea/IdeaResearchLabels.js";
 import { EvolveDetail } from "./views/evolve/EvolveDetail.js";
 import { EvolveStallNotice } from "./views/EvolveStallNotice.js";
@@ -1733,8 +1733,8 @@ export function App({ initialToken }: Props) {
     closeSettings();
   };
 
-  /** The run the 任务 tab shows when the reader selected one. The unified task
-   *  list is the default otherwise, so an unselected run is not drawn over it. */
+  /** The run the 任务 tab shows when the reader selected one. The right panel
+   *  only carries details; the unified background list lives in the transcript. */
   const evolveRun = evolveRunId === undefined ? undefined : evolve.runs.find((run) => run.id === evolveRunId);
   const selectedBackgroundTask = selectedBackground === undefined
     ? undefined
@@ -2491,12 +2491,7 @@ export function App({ initialToken }: Props) {
                         pending={background.pending}
                         task={selectedEvolveTask}
                       />
-                      : <BackgroundTasksPanel
-                        onAction={actBackgroundTask}
-                        onOpenTask={openBackgroundTask}
-                        pending={background.pending}
-                        tasks={background.tasks}
-                      />
+                      : undefined
                   : selectedBackground !== undefined && selectedBackgroundTask !== undefined
                     ? selectedBackground.kind === "watch"
                       ? <WatchDetail
@@ -2513,12 +2508,7 @@ export function App({ initialToken }: Props) {
                         pending={background.pending}
                         task={selectedBackgroundTask}
                       />
-                    : <BackgroundTasksPanel
-                      onAction={actBackgroundTask}
-                      onOpenTask={openBackgroundTask}
-                      pending={background.pending}
-                      tasks={background.tasks}
-                    />}
+                    : undefined}
           tabs={state.tabs}
           tool={openTool}
         />

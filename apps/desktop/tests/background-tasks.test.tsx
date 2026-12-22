@@ -40,7 +40,7 @@ import {
 } from "../src/app/background-tasks.js";
 import { getLanguage, setLanguage, TEXT } from "../src/text.js";
 import { BackgroundTasksSection } from "../src/views/background/BackgroundTasks.js";
-import { BackgroundTaskDetail, BackgroundTasksPanel, WatchDetail } from "../src/views/background/BackgroundTaskPanel.js";
+import { BackgroundTaskDetail, WatchDetail } from "../src/views/background/BackgroundTaskPanel.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
@@ -356,50 +356,6 @@ test("watch inline detail reads the watch record and shows only creation/termina
   await act(async () => { view.unmount(); });
 });
 
-test("the panel list groups blocked, in-flight and ended tasks and offers the same actions", async () => {
-  const tasks = [
-    task({ id: "b", kind: "execution", title: "需要授权的命令", status: "blocked", actions: ["stop"] }),
-    task({ id: "e", kind: "evolve", title: "evolve 搜索", status: "running", actions: ["pause", "stop"] }),
-    watch({ id: "w", title: "监视任务", status: "running", actions: ["pause", "stop"] }),
-    task({ id: "d", kind: "execution", title: "完成的命令", status: "completed" }),
-  ];
-  const opened: string[] = [];
-  const handled: string[] = [];
-  let view!: ReactTestRenderer;
-  await act(async () => {
-    view = create(
-      <BackgroundTasksPanel
-        onAction={(clicked, action) => { handled.push(`${clicked.id}:${action}`); }}
-        onOpenTask={(clicked) => { opened.push(clicked.id); }}
-        tasks={tasks}
-      />,
-    );
-  });
-  const markup = JSON.stringify(view.toJSON());
-  assert.ok(markup.includes("需要处理 · 1"));
-  assert.ok(markup.includes("有 1 个任务等待你的授权才能继续"));
-  assert.ok(markup.includes("进行中 · 2"));
-  assert.ok(markup.includes("已完成 / 已结束 · 1"));
-  assert.ok(markup.indexOf("evolve 搜索") < markup.indexOf("监视任务"), "watch sorts after active work");
-  // Capability: evolve only has stop; watch has pause and stop; no pause for evolve.
-  assert.ok(markup.includes("停止「evolve 搜索」"));
-  assert.ok(!markup.includes("暂停「evolve 搜索」"));
-  assert.ok(markup.includes("暂停「监视任务」"));
-
-  const evolveRow = view.root.findAll((node) => node.type === "button" && node.props["aria-label"] === "查看任务「evolve 搜索」")[0]!;
-  await act(async () => { evolveRow.props.onClick(); });
-  assert.deepEqual(opened, ["e"]);
-  const stop = view.root.findAll((node) => node.type === "button" && node.props["aria-label"] === "停止「evolve 搜索」")[0]!;
-  await act(async () => { stop.props.onClick({ stopPropagation() {} }); });
-  assert.deepEqual(handled, ["e:stop"]);
-  await act(async () => { view.unmount(); });
-
-  const empty = renderToStaticMarkup(
-    <BackgroundTasksPanel onAction={() => {}} onOpenTask={() => {}} tasks={[]} />,
-  );
-  assert.ok(empty.includes(TEXT.backgroundTasks.panel.empty));
-  assert.ok(empty.includes(TEXT.backgroundTasks.panel.emptyHint));
-});
 
 test("watch detail shows status, start, deadline, last status and terminal reason without a check timeline", async () => {
   const deadline = new Date(2026, 0, 1, 10, 0, 0).toISOString();
