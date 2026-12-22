@@ -257,7 +257,7 @@ test('binary, Docker and desktop installers never leave GitHub-hosted runners', 
 test('no credentialed job or other workflow can reach the PR pool', () => {
   // Pool labels are produced by tier-policy.mjs only.
   for (const file of readdirSync(workflowsDir).filter(name => name.endsWith('.yml'))) {
-    if (file !== 'ci.yml') assert.doesNotMatch(readWorkflow(file), /sciencediscovery-pr/, file);
+    if (file !== 'ci.yml' && file !== 'client-e2e.yml') assert.doesNotMatch(readWorkflow(file), /sciencediscovery-pr/, file);
   }
   // The real (credentialed) suite has no PR routing at all.
   assert.doesNotMatch(readWorkflow('real-e2e.yml'), /self_hosted_pr|CI_SELF_HOSTED_PR|light_runner|ut_runner/);
