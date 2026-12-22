@@ -7,6 +7,7 @@ import type { ServerResponse } from "node:http";
 import { dirname, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import type { SessionRun, Subagent, SubagentBrief } from "../../packages/schema/src/index.js";
+import { ownedModelToolNames } from "../../services/api/src/http.fixture.js";
 import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
@@ -51,6 +52,8 @@ async function setup(t: TestContext, scenario: string, childReplies: Reply[], pa
   const taskKey = `owned-task-${scenario}`;
   const parentTurns: ModelMessage[][] = [];
   const childTurns: Array<{ messages: ModelMessage[]; tools: string[] }> = [];
+  let taskFailure: Error | undefined;
+  let taskSummary: TaskSummary | undefined;
   let release = () => {};
   const barrier = held ? new Promise<void>(done => { release = done; }) : undefined;
   t.after(() => release());
@@ -69,22 +72,45 @@ async function setup(t: TestContext, scenario: string, childReplies: Reply[], pa
     }
     if (!user.includes(parentPrompt)) return false;
     parentTurns.push(messages);
-    modelReply(response, parentTurns.length === 1 ? {
-      id: taskKey, name: "task", args: { description: name, prompt: childPrompt, ...params },
-    } : parentFinish);
+    if (parentTurns.length === 1) {
+      const tools = ownedModelToolNames(body);
+      if (tools.filter(tool => tool === "task").length !== 1) {
+        taskFailure = new Error(`${scenario}: expected exactly one task tool on the parent's first turn; got ${JSON.stringify(tools)}`);
+      } else {
+        modelReply(response, { id: taskKey, name: "task", args: { description: name, prompt: childPrompt, ...params } });
+        return true;
+      }
+    } else if (!taskSummary && !taskFailure) {
+      const receipt = messages.find(message => message.role === "tool" && message.tool_call_id === taskKey);
+      if (receipt) {
+        let text = receipt.content;
+        try {
+          text = await modelToolText(text);
+          const value: unknown = JSON.parse(text);
+          assert.ok(value && typeof value === "object" && "id" in value && "status" in value, "expected a task summary");
+          taskSummary = value as TaskSummary;
+        } catch (cause) {
+          taskFailure = new Error(`${scenario}: invalid task receipt: ${JSON.stringify(String(text).slice(0, 600))}`, { cause });
+        }
+      }
+    }
+    modelReply(response, parentFinish);
     return true;
   });
   const root = `/api/sessions/${api.sessionId}/subagents`;
   const children = async () => await (await api.api.request(root)).json() as Subagent[];
   const finish = async (run: SessionRun) => {
     const result = await api.settle(run, 60_000);
+    if (taskFailure) throw taskFailure;
     assert.equal(result.status, "completed", JSON.stringify(result));
-    const receipt = parentTurns.at(-1)?.find(message => message.role === "tool" && message.tool_call_id === taskKey);
-    assert.ok(receipt, JSON.stringify({ parentTurns, ordinaryRequests: api.modelRequests.map(request =>
-      (request.messages as ModelMessage[] | undefined)?.filter(message => message.role === "user")) }));
-    return JSON.parse(await modelToolText(receipt.content)) as TaskSummary;
+    assert.ok(taskSummary, `${scenario}: no delegation receipt after ${parentTurns.length} parent turn(s)`);
+    return taskSummary;
   };
-  return { ...api, root, children, begin: () => api.start(parentPrompt), finish, release, parentTurns, childTurns };
+  const waitForChild = () => waitFor(async () => {
+    if (taskFailure) throw taskFailure;
+    return childTurns.length;
+  }, count => count === 1, 30_000);
+  return { ...api, root, children, begin: () => api.start(parentPrompt), finish, release, parentTurns, childTurns, waitForChild };
 }
 
 test("a Swarm delegate's valid structured result reaches the parent model and the child record survives reopening Control", async t => {
@@ -176,7 +202,7 @@ test("a Swarm child tool allowlist applies to the child model without removing t
 test("repeating a child stop while the Swarm provider is waiting leaves one cancelled child receipt and one parent completion", async t => {
   const f = await setup(t, "stop-waiting-child", ["A cancelled provider reply must not be accepted."], {}, true);
   const started = await f.begin();
-  await waitFor(async () => f.childTurns.length, count => count === 1, 30_000);
+  await f.waitForChild();
   const child = (await f.children())[0];
   assert.equal(child?.status, "running");
   const stop = `${f.root}/${child!.id}/stop`;
@@ -204,7 +230,7 @@ test("stopping a live Swarm child through a different session is refused while t
   const sibling = await other.json() as { id: string };
   const started = await f.begin();
   try {
-    await waitFor(async () => f.childTurns.length, count => count === 1, 30_000);
+    await f.waitForChild();
     const [child] = await f.children();
     assert.equal(child?.status, "running");
     const foreign = `/api/sessions/${sibling.id}/subagents/${child!.id}`;
@@ -224,7 +250,7 @@ test("a Swarm delegate that exceeds its wall-clock budget reports a timeout befo
   const f = await setup(t, "wall-clock-child", [late], { timeout_seconds: 4 }, true);
   const started = await f.begin();
   try {
-    await waitFor(async () => f.childTurns.length, count => count === 1, 30_000);
+    await f.waitForChild();
     const summary = await f.finish(started);
     assert.equal(summary.status, "timed_out");
     assert.doesNotMatch(JSON.stringify(summary), /Late calibration output/u);
@@ -348,7 +374,7 @@ test("cancelling the parent Swarm run also settles its live child without accept
   const f = await setup(t, "cancel-parent", [delayed], {}, true);
   const run = await f.begin();
   try {
-    await waitFor(async () => f.childTurns.length, count => count === 1, 30_000);
+    await f.waitForChild();
     const [initial] = await f.children();
     assert.ok(initial);
     const response = await f.api.json(`/api/sessions/${f.sessionId}/runs/${run.id}/cancel`, {}, "POST");
