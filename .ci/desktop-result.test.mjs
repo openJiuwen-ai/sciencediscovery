@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createTest } from "../test/support/tagged/compat.mjs";
-import { summarizePlaywrightReport, unscheduledDesktopTests } from "./desktop-result.mjs";
+import { summarizePlaywrightReport } from "./desktop-result.mjs";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"],
@@ -11,15 +11,6 @@ const row = (id, ...statuses) => ({
   tests: [{ projectName: "desktop-chromium", expectedStatus: "passed", results: statuses.map(status => ({ status })) }],
 });
 const report = (...specs) => ({ suites: [{ suites: [{ specs }] }] });
-
-test("a restricted Desktop selection reports the cases it left out of the whole plan", () => {
-  const seatbelt = { ...row("seatbelt"), file: "macos-seatbelt.spec.ts" };
-  const menu = { ...row("menu"), file: "macos-window-menu.spec.ts" };
-  assert.deepEqual(unscheduledDesktopTests(report(seatbelt), report(seatbelt, menu)), [
-    { source: "macos-window-menu.spec.ts", title: "menu" },
-  ]);
-  assert.deepEqual(unscheduledDesktopTests(report(seatbelt), report(seatbelt)), []);
-});
 
 test("desktop accounting uses the final retry and separates skipped and missing identities", () => {
   const result = summarizePlaywrightReport(report(row("retry"), row("skip"), row("missing")), report(row("retry", "failed", "passed"), row("skip", "skipped")));

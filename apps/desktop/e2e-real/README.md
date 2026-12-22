@@ -29,13 +29,6 @@ collected.
 
 Every test carries the Desktop real-suite metadata for the L3 tier.
 
-This suite is Linux-only. The Windows and macOS journeys are a separate suite
-with a stubbed model, the [`native-*.spec.ts` and `macos-*.spec.ts` files](../e2e/README.md#native-platform-journeys),
-which Nightly runs on GitHub-hosted Windows and macOS runners; the two macOS
-System Events journeys remain manual.
-[`.ci/manual-desktop-tests.md`](../../../.ci/manual-desktop-tests.md) says which
-platform journeys are scheduled and on which runner.
-
 A journey needs a real model. `E2E_MODEL_ID` reuses one already on the stack
 and never deletes it; without it, the suite registers an owned profile from
 `E2E_LLM_BASE_URL`/`E2E_LLM_MODEL`/`E2E_LLM_TOKEN` and removes it afterwards.

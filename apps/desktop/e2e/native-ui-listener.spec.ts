@@ -17,11 +17,9 @@
 import { test, expect } from "./native-ui-gate.fixture.js";
 
 test("R2-APP-003 a real healthy API keeps native loading while UI refuses connections then either a 401 or 404 bound probe opens the actual Desktop", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@arch:amd64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APP-003" }, { type: "boundary_fixture", description: "The UI listener is initially genuinely unbound; after two observed real main-process fetch attempts it binds a transparent UI proxy, whose first real HTTP probe returns 401/404 before forwarding actual Desktop and API bytes." }] }, async ({ native, product, uiGate }) => {
-  // The worker's product stack is shared with the journeys that ran earlier in it, so compare against its own state.
-  const projectsBefore = await product.api("/api/projects");
   for (const [index, status] of [401, 404].entries()) {
     if (index > 0) { await uiGate.stop(); await native.restart(); }
-    expect(await product.api("/api/projects")).toEqual(projectsBefore);
+    expect(await product.api("/api/projects")).toEqual([]);
     await expect.poll(() => native.app.evaluate((_electron, ui) => (globalThis as any).round2Fetches.filter((entry: any) => entry.url === `${ui}/`).length, uiGate.origin)).toBeGreaterThanOrEqual(2);
     expect(await native.renderer(() => location.pathname.endsWith("loading.html"))).toBe(true);
     expect(await native.renderer(() => Boolean(document.querySelector(".app-shell")))).toBe(false);

@@ -48,23 +48,11 @@ export const test = productTest.extend<{ native: Native; nativeEnvironment: Reco
         env: nativeEnv });
       launches.push(app); app.process().stderr?.on("data", data => messages.push(String(data).replaceAll(product.token, "[owned-token]")));
       app.process().stdout?.on("data", data => messages.push(String(data).replaceAll(product.token, "[owned-token]")));
-      // Every normal start passes through loading.html, whose root also carries
-      // .wizard-page, for a moment before the shell loads the UI. Returning in
-      // that gap hands the journey a page the shell is about to replace. The
-      // shell moves on once the health URL answers 200 and the UI origin answers
-      // at all, so until then the loading page does not count as ready.
-      const serves = async (url: string | undefined, healthyOnly: boolean) => {
-        if (!url) return false;
-        try { return (await fetch(url, { signal: AbortSignal.timeout(1_500) })).ok || !healthyOnly; } catch { return false; }
-      };
-      await expect.poll(async () => {
-        const shown = await app.evaluate(async ({ BrowserWindow }) => {
-          const window = BrowserWindow.getAllWindows()[0];
-          if (!window || window.webContents.isLoading()) return "";
-          return window.webContents.executeJavaScript('document.querySelector(".app-shell, .wizard-page") ? (location.pathname.endsWith("loading.html") ? "loading" : "page") : ""');
-        });
-        return shown === "page" || (shown === "loading" && !(await serves(nativeEnv.SD_SHELL_HEALTH_URL, true) && await serves(`${nativeEnv.SD_SHELL_UI_URL}/`, false)));
-      }, { timeout: 30_000 }).toBe(true);
+      await expect.poll(async () => app.evaluate(async ({ BrowserWindow }) => {
+        const window = BrowserWindow.getAllWindows()[0];
+        if (!window || window.webContents.isLoading()) return false;
+        return window.webContents.executeJavaScript('Boolean(document.querySelector(".app-shell, .wizard-page"))');
+      }), { timeout: 30_000 }).toBe(true);
       const renderer: Native["renderer"] = callback => app.evaluate(async ({ BrowserWindow }, source) => BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(`(${source})()`), callback.toString());
       return { app, renderer };
     };

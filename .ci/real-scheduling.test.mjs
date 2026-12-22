@@ -341,7 +341,7 @@ test('Nightly and Release call all external ST groups outside the PR and merge q
   // OBS archive is part of what the report waits for, like the GitCode upload.
   const report = nightly.slice(nightly.indexOf('\n  report:\n'));
   assert.ok(report.startsWith('\n  report:\n'), 'the report job is missing from nightly.yml');
-  assert.match(report, /^    needs: \[guard, stamp, gate, st-external, desktop-native, publish-gitcode, publish-obs\]$/m);
+  assert.match(report, /^    needs: \[guard, stamp, gate, st-external, publish-gitcode, publish-obs\]$/m);
   assert.match(report, /EXTERNAL_ST_RESULT: \$\{\{ needs\.st-external\.result \}\}/);
   assert.match(report, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
 });

@@ -4,7 +4,7 @@
 
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { createWriteStream, existsSync } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -48,17 +48,6 @@ const handed = [...swarmVariables, 'JIUWENSWARM_INSTANCE', 'JIUWENSWARM_HOME'];
 const self = fileURLToPath(import.meta.url);
 
 /**
- * The shell that runs the wrapper. On Windows that is Git Bash, named by its
- * path: the wrapper needs the tools it ships, and a bare `bash` can resolve to
- * the WSL launcher in System32, which Windows looks up before any PATH entry.
- */
-export function wrapperShell(platform = process.platform, env = process.env, exists = existsSync) {
-  if (platform !== 'win32') return 'bash';
-  const candidates = [env.EXEPATH, 'C:\\Program Files\\Git'].filter(Boolean).map(root => join(root, 'bin', 'bash.exe'));
-  return candidates.find(exists) ?? 'bash';
-}
-
-/**
  * Start one JiuwenSwarm instance and its one adapter, through the same
  * `scripts/with-jiuwenswarm.sh` a person uses by hand. The wrapper runs this
  * module's `hold` mode as its command: that reports the variables the wrapper
@@ -78,7 +67,7 @@ export function wrapperShell(platform = process.platform, env = process.env, exi
  */
 export function startSwarm({ root, env, log }) {
   const output = createWriteStream(log, { flags: 'a' });
-  const child = spawn(wrapperShell(), [join(root, 'scripts/with-jiuwenswarm.sh'), process.execPath, self, 'hold'], {
+  const child = spawn('bash', [join(root, 'scripts/with-jiuwenswarm.sh'), process.execPath, self, 'hold'], {
     cwd: root, env, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
   });
   child.stderr.pipe(output, { end: false });

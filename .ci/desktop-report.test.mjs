@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { reconcileDesktopResults } from "./desktop-report.mjs";
@@ -43,29 +43,4 @@ test("desktop reconciliation recomputes identity coverage from the collected pla
   assert.ok(result.problems.includes("ui-st: summary cases does not match raw evidence"));
   await rm(path);
   assert.ok((await reconcileDesktopResults(root)).problems.some(problem => problem.includes("missing or invalid Desktop execution evidence")));
-});
-
-test("desktop reconciliation reads the native Windows and macOS modes", async t => {
-  const root = await fixture(t, ["round2-native", "round2-macos"]);
-  const modes = ["round2-native", "round2-macos"];
-  assert.deepEqual((await reconcileDesktopResults(root, modes)).problems, []);
-  await rm(join(root, "desktop-round2-native.json"));
-  assert.deepEqual((await reconcileDesktopResults(root, modes)).problems, ["round2-native: desktop result summary is missing"]);
-});
-
-test("a native platform summary states the cases its host left out, and reconciliation recounts them", async t => {
-  const root = await fixture(t, ["round2-macos"]);
-  const dir = join(root, "desktop-runs", "round2-macos");
-  const summaryPath = join(root, "desktop-round2-macos.json");
-  const summary = JSON.parse(await readFile(summaryPath, "utf8"));
-  const whole = { suites: [{ specs: ["required", "left-out"].map(id => ({ id, file: "fixture.spec.ts", title: id, tests: [{ projectName: "desktop-chromium", results: [] }] })) }] };
-  await writeFile(join(dir, "plan-full.json"), JSON.stringify(whole));
-  const selection = unscheduled => writeFile(summaryPath, JSON.stringify({ ...summary, selection: { specs: ["fixture.spec.ts"], unscheduled } }));
-  await selection([{ source: "fixture.spec.ts", title: "left-out" }]);
-  assert.deepEqual((await reconcileDesktopResults(root, ["round2-macos"])).problems, []);
-  // Understating the remainder, or losing the plan it is counted from, fails.
-  await selection([]);
-  assert.deepEqual((await reconcileDesktopResults(root, ["round2-macos"])).problems, ["round2-macos: unscheduled Desktop cases do not match the full plan"]);
-  await rm(join(dir, "plan-full.json"));
-  assert.ok((await reconcileDesktopResults(root, ["round2-macos"])).problems.some(problem => problem.startsWith("round2-macos: missing or invalid full Desktop plan")));
 });
