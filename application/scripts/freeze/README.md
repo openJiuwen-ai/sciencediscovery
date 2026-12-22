@@ -10,14 +10,17 @@
 | evolve 侧车 | `envs-template/sd-services/…/python.exe -m sciencediscovery_evolve…` | `backend/services/sd-services.exe evolve …` |
 | paper_worker | `…/python.exe services/paper/paper_worker.py` | `backend/services/sd-services.exe paper …` |
 | MCP servers（stdio） | 同上 | 同上 `… sd-services.exe mcp <name> …` |
-| 候选程序（evolve 沙箱） | 同 venv `python -I`（本进程解释器） | `sd-services.exe candidate …`（-I 语义由冻结 bootloader 继承） |
+| 候选脚本（evolve 沙箱） | 同 venv `python -I <script> …` 或 `python <abs>/<path>.py …` | `sd-services.exe -I <script> …` / `sd-services.exe <abs>/<path>.py …`（分发器映射到 `runpy.run_path`，不把脚本目录加入 `sys.path`，退出码同 CPython） |
 
 ## 分发器语义（单 exe 多入口，JW jiuwenswarm_exe_entry.py 同款）
 
 ```text
 sd-<tree>.exe <entry> [args...]
-  ├─ entry ∈ {jw, evolve, paper, mcp:<name>, candidate, gateway, …}
+  ├─ entry ∈ {evolve, paper, gateway, mcp:<name>, evaluator-support, …}
   ├─ argv[1:] 原样转发给对应 python 入口函数
+  ├─ 或 `-I <script> [args...]` / 绝对 `<path>.py [args...]` → `runpy.run_path`
+  │    （在静态导入面之前分派：脚本子进程不加载 evolve/gateway 包，也不依赖
+  │      external-urls 配置；`evaluator-support` 同处理想）
   └─ 退出码/信号语义与 venv python -m 完全一致（Node 侧零感知改动）
 ```
 

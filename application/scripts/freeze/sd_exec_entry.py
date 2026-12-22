@@ -30,15 +30,35 @@ Entry table -- jw tree (verified against pyproject [project.scripts]):
   start/stop/agentserver/gateway/cli/web/desktop/init/acp/jiuwenbox
 
 Entry table -- services tree:
-  evolve    sciencediscovery_evolve.app:main          (evolve sidecar)
+  evolve    sciencediscovery_evolve.server:main       (evolve sidecar)
   paper     paper_worker main                           (file entry, runpy)
-  candidate sciencediscovery_evolve.candidate:main     (-I sandbox semantics)
   mcp:<n>   sciencediscovery_gateway.<n>_mcp:main      (stdio MCP servers)
-  gateway   sciencediscovery_gateway.app:main
+  gateway   sciencediscovery_gateway.uniprot_mcp:main  (default MCP)
   evaluator-support  DATA-ONLY: hands out the readable evaluator_support.py
             (--copy-to <dir> / --print-path); imports no first-party module.
             Frozen, only the services exe carries the data file: in a frozen
             jw exe the name stays an unknown entry (exit 3).
+
+CPython-compatible script channels (issue #2472):
+  -I <script> [args...]   -> runpy.run_path(<script>, run_name="__main__")
+  <absolute path>.py [args...] -> runpy.run_path(<path>, run_name="__main__")
+  In a packaged build the evolve sidecar's sys.executable IS this exe
+  (sd-services / sd-services.exe), and two evolve spawn sites hand it plain
+  Python argv: sandbox_command() passes `[sys.executable, "-I", *inner]`
+  (the evaluator shim `_entry.py` in the scratch cwd, and the vendored
+  puct/openevolve runners by absolute path), and evaluator_support's
+  call_with_deadline passes `[sys.executable, <abs>/evaluator_support.py,
+  job, result, pid]`. Both map onto runpy.run_path here. The script keeps
+  the caller's argv spelling (sys.argv == [<script>, *args]); `-I`'s
+  isolation holds because runpy does not put the script's directory on
+  sys.path either. The script's own sys.exit code and uncaught exceptions
+  propagate exactly as CPython runs them; a script that cannot be opened is
+  a usage error (exit 2, `sd-entry:`), like `-m` without a module name.
+  Dispatched at module level ABOVE the services static import surface (like
+  evaluator-support): those imports execute the gateway's import-time
+  external_url() and die in a packaged exe whose spawn scrubbed
+  SCIENCE_AGENT_EXTERNAL_URLS_PATH and runs from a scratch cwd (PR #2735 F1);
+  a script spawn must never pay or depend on that import surface.
 
 Design notes:
 - The dispatcher itself imports NOTHING beyond stdlib at module top;
@@ -49,7 +69,7 @@ Design notes:
   as a loose on-disk script (TOC datas) precisely because the -I-style
   subprocess contract needs a real path; runpy.run_path keeps that
   shape. See verify_evolve_vendored_runner_path.py for the same rule
-  applied to the vendored puct runner.
+  applied to the vendored puct/openevolve runners.
 - `evaluator-support` is a DATA-ONLY entry (see [SD-D3 4c]): it serves a
   file, not a callable. Its source is a `datas` copy of
   evaluator_support.py that the services spec stages under _MEIPASS; it
@@ -275,6 +295,64 @@ if (
     raise SystemExit(0)
 
 
+def _script_channel(args: list[str]) -> bool:
+    """Dispatch the CPython-compatible script argv shapes (issue #2472).
+
+    Returns True when `args` was a `-I <script> [args...]` or bare absolute
+    `<path>.py [args...]` invocation (the script has run or usage-died by the
+    time this returns). Returns False for every other argv so the caller falls
+    through to the entry tables.
+
+    Lives ABOVE the services static import surface, and is called at module
+    level before it: a frozen services exe runs the tree's static imports on
+    import (uniprot_mcp calls external_url() at import time and the evolve
+    spawn clears SCIENCE_AGENT_EXTERNAL_URLS_PATH, so those imports die with
+    RuntimeError in the packaged layout). Script spawns must never load
+    sciencediscovery_evolve.server / the gateway MCP packages -- the same
+    reason evaluator-support is dispatched at module level, and the cost of
+    those imports would also dwarf a per-call deadline.
+    """
+    if args and args[0] == "-I":
+        # `-I <script> [args...]`: what sandbox_command() passes as
+        # `[sys.executable, "-I", *inner]` once sys.executable is a frozen exe.
+        # runpy.run_path (not exec + compile) keeps the script's own sys.exit
+        # code and uncaught-exception exit, and does not add the script's
+        # directory to sys.path -- the same isolation CPython's -I gives.
+        if len(args) < 2 or not args[1] or args[1].startswith("-"):
+            _die(2, "usage: -I requires a script path: -I <script> [args...]")
+        script = args[1]
+        if not Path(script).is_file():
+            _die(2, f"cannot open script {script!r}: no such file")
+        # Keep the caller's spelling as argv[0]/__file__: the evaluator shim
+        # names the relative `_entry.py`, the runners name absolute paths.
+        sys.argv = [script, *args[2:]]
+        runpy.run_path(script, run_name="__main__")
+        return True
+
+    # Bare absolute `<path>.py [args...]`: what evaluator_support's
+    # call_with_deadline passes for its per-call helper. Only a real absolute
+    # .py path takes this channel; any other absolute path stays an entry
+    # name (unknown, exit 3) rather than being opened as Python.
+    if args and args[0].lower().endswith(".py") and _os.path.isabs(args[0]):
+        entry = args[0]
+        if not Path(entry).is_file():
+            _die(2, f"cannot open script {entry!r}: no such file")
+        sys.argv = [entry, *args[1:]]
+        runpy.run_path(entry, run_name="__main__")
+        return True
+
+    return False
+
+
+# Same placement rule as evaluator-support above: script channels run before
+# the tree tables and the static import surface, so a frozen services exe can
+# start an evaluator/helper before any gateway/evolve import happens. When this
+# returns False (every other argv) the module keeps executing and main()
+# dispatches the named entries exactly as before.
+if __name__ == "__main__" and _script_channel(sys.argv[1:]):
+    raise SystemExit(0)
+
+
 # Same lookup, same value: `_SD_TREE_EARLY` exists only because the data-only
 # entry is decided before the tables are built.
 _SD_TREE = _SD_TREE_EARLY
@@ -297,9 +375,12 @@ _JW_ENTRIES = {
 }
 
 _SERVICES_ENTRIES = {
-    "evolve": ("sciencediscovery_evolve.app", "main"),
-    "candidate": ("sciencediscovery_evolve.candidate", "main"),
-    "gateway": ("sciencediscovery_gateway.app", "main"),
+    # These names are the table of record for PyInstaller's static import
+    # surface below and for the fallback dispatch; every target must be a real
+    # module (a `candidate` entry pointing at a never-created module used to
+    # sit here, and `gateway` bound the module rather than its main()).
+    "evolve": ("sciencediscovery_evolve.server", "main"),
+    "gateway": ("sciencediscovery_gateway.uniprot_mcp", "main"),
     # DATA-ONLY entry ([SD-D3 4c]): no module/attr -- it ships a file, not a
     # callable, and _evaluator_support() handles it before this table is
     # consulted. `None` keeps the name visible to the usage lists.
@@ -344,7 +425,7 @@ else:
     # [SD-D3 P2-1] services static surface: start-stack.mjs spawns the
     # evolve sidecar as `<python> -m sciencediscovery_evolve.server`, so
     # the -m channel carries it; the STATIC surface below covers the
-    # entry-table names (evolve/gateway/candidate) for table dispatch.
+    # entry-table names (evolve/gateway) for table dispatch.
     # evolve: FastAPI sidecar (server.main reads argv itself)
     from sciencediscovery_evolve.server import main as _e_evolve
     # gateway: the dispatcher's gateway entry runs the uniprot MCP by
@@ -357,7 +438,10 @@ else:
     }
     _STATIC = {
         "evolve": _e_evolve,
-        "gateway": _g_uniprot,
+        # .main, not the module: main() calls the value it gets from _STATIC,
+        # and a module is not callable (the table fallback would have looked up
+        # the attr for us, the static override must be the callable itself).
+        "gateway": _g_uniprot.main,
     }
 
 
@@ -394,6 +478,12 @@ def main() -> None:
         # module's __main__ guard equivalent -- use runpy.run_module.
         sys.argv = [args[1], *args[2:]]
         runpy.run_module(module, run_name="__main__", alter_sys=True)
+        return
+
+    # Script argv shapes (issue #2472): same handler as the module-level
+    # dispatch above, kept here so a caller that imports this module and calls
+    # main() still gets `-I <script>` and bare absolute `.py` dispatch.
+    if _script_channel(args):
         return
 
     if not args:
