@@ -163,6 +163,8 @@ export type ContinueRoundResult = {
   reused: string[];
   recomputed: string[];
   retrievalEnabled: boolean;
+  /** Original authorised query object. Citations are verified evidence, not a query. */
+  retrievalObject?: { versionId: string; locator?: string };
   retrieval?: ContinueHistoryRetrieval;
   requestId: string;
 };
@@ -816,6 +818,92 @@ async function resolveContinueRetrieval(
   }
 }
 
+function degradeRetrieval(retrieval: ContinueHistoryRetrieval, reason: string): ContinueHistoryRetrieval {
+  return {
+    ...retrieval,
+    reason,
+    hits: [],
+    channels: retrieval.channels.map((channel) => ({ ...channel, hits: 0 })),
+  };
+}
+
+function hitIdentity(hit: ContinueHistoryRetrieval["hits"][number]): string {
+  return JSON.stringify({
+    caseId: hit.caseId,
+    citations: hit.citations.map((citation) => [citation.versionId, citation.sha256, citation.name, citation.version]),
+  });
+}
+
+function retainOriginalHits(
+  original: ContinueHistoryRetrieval,
+  found: Omit<ContinueHistoryRetrieval, "enabled">,
+): ContinueHistoryRetrieval {
+  const allowed = new Set(original.hits.map(hitIdentity));
+  const hits = found.hits.filter((hit) => allowed.has(hitIdentity(hit)));
+  return {
+    ...found,
+    enabled: true,
+    hits,
+    channels: found.channels.map((channel) => ({
+      ...channel,
+      hits: hits.filter((hit) => hit.channels.some((entry) => entry.channel === channel.channel)).length,
+    })),
+  };
+}
+
+/** Recheck stored citations with the original query object. Never treat a citation as the query. */
+async function recheckStoredRetrieval(
+  sessionId: string,
+  stored: Pick<ContinueRoundResult, "retrieval" | "retrievalObject">,
+  lookup: ContinueHistoryLookup | undefined,
+  fallbackObject?: { versionId: string; locator?: string },
+): Promise<ContinueHistoryRetrieval | undefined> {
+  const retrieval = stored.retrieval;
+  if (!retrieval) return undefined;
+  if (!retrieval.enabled) return retrieval;
+  const object = stored.retrievalObject ?? fallbackObject;
+  if (!object?.versionId) {
+    return retrieval.hits.length
+      ? degradeRetrieval(retrieval, "receipt is missing the original query object")
+      : retrieval;
+  }
+  if (!lookup) {
+    return retrieval.hits.length
+      ? degradeRetrieval(retrieval, "history query is not configured")
+      : retrieval;
+  }
+  const started = Date.now();
+  try {
+    const found = await lookup({ sessionId, object });
+    return retainOriginalHits(retrieval, { ...found, elapsedMs: found.elapsedMs || Date.now() - started });
+  } catch (error) {
+    return degradeRetrieval(
+      { ...retrieval, called: true, elapsedMs: Date.now() - started },
+      error instanceof Error ? error.message : "history query unavailable",
+    );
+  }
+}
+
+async function liveChildForReceipt(
+  store: EvolutionStore,
+  childRunId: string,
+  parentRunId: string,
+  sessions?: ContinueSessionGuard,
+): Promise<EvolveRun | undefined> {
+  const child = await store.readRun(childRunId);
+  if (!child || child.resumedFromRunId !== parentRunId) return undefined;
+  const parent = await store.readRun(parentRunId);
+  if (!parent || parent.sessionId !== child.sessionId) return undefined;
+  if (parent.projectId && child.projectId && parent.projectId !== child.projectId) return undefined;
+  if (sessions?.getSession) {
+    const session = sessions.getSession(child.sessionId);
+    if (!session) return undefined;
+    if (child.researchScopeId && sessionScope(session) !== child.researchScopeId) return undefined;
+    if (parent.researchScopeId && sessionScope(session) !== parent.researchScopeId) return undefined;
+  }
+  return child;
+}
+
 function requestIdentity(parentRunId: string, request: ContinueRoundRequest): string {
   return JSON.stringify({
     parentRunId,
@@ -1078,10 +1166,28 @@ async function replayAuthorizedReceipt(
   if (intent?.status !== "done") {
     await markContinueDone(store.dataDir, request, inspected.receipt.identity, child.id).catch(() => undefined);
   }
-  // Replay returns the same child, but history hits are checked again.
-  const retrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
+  // Replay returns the same child, but history hits are checked again
+  // with the original query object, not a citation version.
+  const retrieval = inspected.receipt.result.retrieval
+    ? await recheckStoredRetrieval(
+      child.sessionId,
+      inspected.receipt.result,
+      options.retrieveHistory,
+      request.retrievalObject,
+    )
+    : await resolveContinueRetrieval(request, options.retrieveHistory);
   await assertContinueAccess(store, parentRunId, request, options.sessions);
-  return { ...inspected.receipt.result, childRun: child, retrievalEnabled: request.retrievalEnabled !== false, retrieval };
+  const live = await liveChildForReceipt(store, child.id, parentRunId, options.sessions);
+  if (!live) throw new ContinueRoundError("continue receipt points at a missing child run", 409);
+  return {
+    ...inspected.receipt.result,
+    childRun: live,
+    retrievalEnabled: request.retrievalEnabled !== false,
+    ...(inspected.receipt.result.retrievalObject ?? request.retrievalObject
+      ? { retrievalObject: inspected.receipt.result.retrievalObject ?? request.retrievalObject }
+      : {}),
+    retrieval,
+  };
 }
 
 async function recoverStartedContinue(
@@ -1116,18 +1222,32 @@ async function recoverStartedContinue(
     if (inspected.status === "corrupt") {
       throw new ContinueRoundError("continue receipt is damaged", 409);
     }
-    const retrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
+    const stored = inspected.status === "ok" ? inspected.receipt.result : intent.commit;
+    const retrieval = stored?.retrieval
+      ? await recheckStoredRetrieval(child.sessionId, stored, options.retrieveHistory, request.retrievalObject)
+      : await resolveContinueRetrieval(request, options.retrieveHistory);
     await assertContinueAccess(store, parentRunId, request, options.sessions);
+    const live = await liveChildForReceipt(store, child.id, parentRunId, options.sessions);
+    if (!live) throw new ContinueRoundError("continue receipt points at a missing child run", 409);
+    const recovered = {
+      ...intent.commit,
+      childRun: live,
+      retrievalEnabled: request.retrievalEnabled !== false,
+      ...(stored?.retrievalObject ?? request.retrievalObject
+        ? { retrievalObject: stored?.retrievalObject ?? request.retrievalObject }
+        : {}),
+      retrieval,
+    };
     if (inspected.status === "missing") {
       await writeReceipt(store.dataDir, request.requestId, {
         format: CONTINUE_RECEIPT_FORMAT,
         requestId: request.requestId,
         identity: intent.identity,
-        result: { ...intent.commit, childRun: child, retrieval },
+        result: recovered,
       });
     }
-    await markContinueDone(store.dataDir, request, intent.identity, child.id);
-    return { ...intent.commit, childRun: child, retrievalEnabled: request.retrievalEnabled !== false, retrieval };
+    await markContinueDone(store.dataDir, request, intent.identity, live.id);
+    return recovered;
   }
   const reason = intent.reason ?? "continue request failed";
   await settleFailedContinue(store, request, intent.identity, child?.id ?? childRunId, reason);
@@ -1299,10 +1419,25 @@ export async function planRoundContinue(
   return items.map((item) => planned.get(item.itemId)!);
 }
 
+async function linkedChildRunId(dataDir: string, requestId: string): Promise<string | undefined> {
+  try {
+    const linked = await readChildLink(dataDir, requestId);
+    if (linked) return linked;
+  } catch {
+    // A damaged unrelated link must not hide a healthy receipt.
+  }
+  try {
+    return (await readIntent(dataDir, requestId))?.childRunId;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function readContinueReceiptForChild(
   store: EvolutionStore,
   childRunId: string,
   retrieveHistory?: ContinueHistoryLookup,
+  sessions?: ContinueSessionGuard,
 ): Promise<ContinueRoundResult | undefined> {
   const child = await store.readRun(childRunId);
   if (!child?.resumedFromRunId) return undefined;
@@ -1320,8 +1455,7 @@ export async function readContinueReceiptForChild(
     if (name.endsWith(".intent.json")) requestIds.add(name.slice(0, -".intent.json".length));
   }
   for (const requestId of requestIds) {
-    const linked = await readChildLink(store.dataDir, requestId)
-      ?? (await readIntent(store.dataDir, requestId))?.childRunId;
+    const linked = await linkedChildRunId(store.dataDir, requestId);
     if (linked !== childRunId) continue;
     const inspected = await inspectReceipt(store.dataDir, requestId);
     if (inspected.status === "corrupt") {
@@ -1332,15 +1466,14 @@ export async function readContinueReceiptForChild(
       || inspected.receipt.result.parentRunId !== child.resumedFromRunId) {
       throw new ContinueRoundError("continue receipt does not match the child run", 409);
     }
-    let retrieval = inspected.receipt.result.retrieval;
-    const versionId = retrieval?.hits[0]?.citations[0]?.versionId;
-    if (retrieval?.enabled && versionId && retrieveHistory) {
-      const found = await retrieveHistory({ sessionId: child.sessionId, object: { versionId } });
-      retrieval = { ...found, enabled: true, elapsedMs: found.elapsedMs };
-    } else if (retrieval?.enabled && retrieveHistory && retrieval.hits.length > 0) {
-      retrieval = { ...retrieval, hits: [], channels: retrieval.channels.map((channel) => ({ ...channel, hits: 0 })) };
-    }
-    return { ...inspected.receipt.result, childRun: child, retrieval };
+    const retrieval = await recheckStoredRetrieval(
+      child.sessionId,
+      inspected.receipt.result,
+      retrieveHistory,
+    );
+    const live = await liveChildForReceipt(store, childRunId, child.resumedFromRunId, sessions);
+    if (!live) return undefined;
+    return { ...inspected.receipt.result, childRun: live, retrieval };
   }
   return undefined;
 }
@@ -1642,7 +1775,12 @@ export async function continueFromCommittedRound(
         // while the round ran, do not return that result and do not rerun.
         const retrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
         await assertContinueAccess(store, parentRunId, request, options.sessions);
-        const result: ContinueRoundResult = { ...provisional, childRun: finished, retrieval };
+        const result: ContinueRoundResult = {
+          ...provisional,
+          childRun: finished,
+          ...(request.retrievalObject ? { retrievalObject: request.retrievalObject } : {}),
+          retrieval,
+        };
         await writeReceipt(dataDir, request.requestId, {
           format: CONTINUE_RECEIPT_FORMAT,
           requestId: request.requestId,

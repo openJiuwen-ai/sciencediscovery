@@ -5272,6 +5272,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
               })),
             };
           },
+          store,
         );
         return;
       }

@@ -43,6 +43,7 @@ import {
   type ContinueAuthorizeItem,
   type ContinueHistoryLookup,
   type ContinueItemSpec,
+  type ContinueSessionGuard,
   type RoundItemExecutor,
 } from "./round-continue.js";
 import { readLastReusableManifest, reusableItemIds, type ResolveRoundVersion } from "./round-manifest.js";
@@ -328,11 +329,12 @@ export async function handleGetContinueReceipt(
   store: EvolutionStore,
   runId: string,
   retrieveHistory?: ContinueHistoryLookup,
+  sessions?: ContinueSessionGuard,
 ): Promise<void> {
   const run = await readRunOr404(response, store, runId);
   if (!run) return;
   try {
-    const receipt = await readContinueReceiptForChild(store, run.id, retrieveHistory);
+    const receipt = await readContinueReceiptForChild(store, run.id, retrieveHistory, sessions);
     if (!receipt) return sendError(response, 404, "continue receipt not found");
     sendJson(response, 200, receipt);
   } catch (error) {
