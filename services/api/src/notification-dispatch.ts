@@ -89,6 +89,9 @@ export function runtimeNotice(batch: NotificationBatch,
     if (notification.kind === "timer") {
       return { agentId: batch.agentId, kind: "timer", message: notification.message, sourceId: notification.sourceId };
     }
+    if (notification.kind === "watch") {
+      return { agentId: batch.agentId, kind: "watch", message: notification.message, sourceId: notification.sourceId };
+    }
     const execution = executions.find((candidate) => candidate.id === notification.sourceId);
     return {
       agentId: batch.agentId, kind: "execution", sourceId: notification.sourceId,
@@ -99,12 +102,15 @@ export function runtimeNotice(batch: NotificationBatch,
     };
   });
   const executionCount = records.filter((record) => record.kind === "execution").length;
+  const timerCount = records.filter((record) => record.kind === "timer").length;
+  const watchCount = records.filter((record) => record.kind === "watch").length;
   return {
     executions: executionCount,
     prompt: notificationPrompt(batch, resume),
     records,
     ...(resume ? { wakeAfterRunId: resume.runId, wakeAttempt: resume.attempt } : {}),
-    timers: records.length - executionCount,
+    timers: timerCount,
+    ...(watchCount ? { watches: watchCount } : {}),
   };
 }
 
@@ -122,6 +128,7 @@ export class NotificationDispatcher {
     if (this.closed || this.polling) return;
     this.polling = true;
     try {
+      if (this.store.watches) await this.store.watches.pollDeadlines();
       this.store.notifications.poll();
       for (const owner of this.store.notifications.pendingOwners()) {
         if (this.closed) return;

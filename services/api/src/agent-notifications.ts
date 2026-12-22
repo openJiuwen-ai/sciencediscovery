@@ -7,7 +7,7 @@ import type { ExecutionOwner } from "@sciencediscovery/schema";
 
 export interface AgentNotification extends ExecutionOwner {
   id: string;
-  kind: "execution" | "timer";
+  kind: "execution" | "timer" | "watch";
   sourceId: string;
   message: string;
   createdAt: number;
@@ -218,6 +218,12 @@ export class AgentNotifications {
       this.db.prepare("UPDATE agent_timers SET state = 'cancelled' WHERE session = ? AND agent = ? AND execution = ? AND state = 'pending'")
         .run(owner.sessionId, owner.agentId, executionId);
     });
+  }
+
+  /** A background watch reached its terminal condition. One notice per watch
+   *  id; the watch service guarantees the watch is closed exactly once. */
+  watch(owner: ExecutionOwner, watchId: string, message: string): void {
+    this.insert(owner, "watch", watchId, message);
   }
 
   /**

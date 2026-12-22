@@ -10,6 +10,7 @@ import { assertRecoveryContext, executionOutcome, MAX_EXECUTION_STATUS_WAIT_MS, 
 import { shortErrorMessage, type OperationalLogger } from "@sciencediscovery/operational-logging";
 import type { AgentShellExecution, ExecutionOutcome, ExecutionOwner, ExecutionRun, ManagedExecution, ShellExecutionResult } from "@sciencediscovery/schema";
 import type { AgentNotifications } from "./agent-notifications.js";
+import type { AgentWatches } from "./agent-watches.js";
 import { apiLog } from "./logging.js";
 import { portableShellResult } from "./research-shell-result.js";
 
@@ -266,6 +267,7 @@ export class ShellExecutions {
   private scan?: Promise<void>;
   private recoveryWake = false;
   private outcomeAdopter?: OutcomeAdopter;
+  private watches?: AgentWatches;
 
   constructor(private readonly db: DatabaseSync, private readonly versions: VersionStore,
     private readonly notifications: AgentNotifications, private readonly pollMs = 200,
@@ -293,6 +295,11 @@ export class ShellExecutions {
         this.save(execution);
       }
     }
+  }
+
+  /** Settlement hook for watches on this execution. */
+  setWatches(watches: AgentWatches): void {
+    this.watches = watches;
   }
 
   /** Names the connection each Runner request went through, so a lost observation is not read as a failed job. */
@@ -1191,6 +1198,9 @@ export class ShellExecutions {
       this.notifications.complete(execution, execution.id,
         `Execution ${execution.id} on Runner ${execution.runnerId}: ${next.state}${verdict}; provenance ${next.provenance}. Use execution_status / execution_logs to inspect. Do not replay the command.`,
         { silent: this.noticeSuppressed(execution.id) });
+      if (next.state === "completed" || next.state === "failed" || next.state === "cancelled") {
+        this.watches?.settleTarget("execution", execution.id, next.state);
+      }
       this.db.prepare("DELETE FROM shell_execution_notice_suppression WHERE execution = ?").run(execution.id);
       this.db.exec("RELEASE shell_completion");
     } catch (error) {

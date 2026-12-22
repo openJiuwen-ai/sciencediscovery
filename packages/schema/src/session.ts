@@ -225,8 +225,9 @@ export interface ComposerReference {
  * the Execution or timer id the activity panel can be pointed at. */
 export interface RuntimeNoticeRecord {
   agentId: string;
-  kind: "execution" | "timer";
-  /** Reminder text the owner wrote for itself; timers only. */
+  kind: "execution" | "timer" | "watch";
+  /** Reminder text the owner wrote for itself; timers only; for watches the
+   *  terminal notice the platform wrote. */
   message?: string;
   /** How the run ended, when it is not what `state` alone says: a command that
    * exited non-zero is a completed execution whose work failed. Executions
@@ -254,6 +255,8 @@ export interface RuntimeNotice {
   /** 1-based attempt number in the wake chain; the interrupted run is attempt 1. */
   wakeAttempt?: number;
   timers: number;
+  /** Terminal notices from background watches delivered with this turn. */
+  watches?: number;
 }
 
 /** How the application started a turn on its own, when nobody typed it.
@@ -586,7 +589,7 @@ export interface SessionRun {
   /** Trusted notification context, never accepted from SendMessageRequest. */
   notificationDelivery?: {
     sessionId: string; agentId: string; epoch: number; agentEpoch: number;
-    notifications: Array<{ id: string; sessionId: string; agentId: string; kind: "execution" | "timer"; sourceId: string; message: string; createdAt: number; readAt?: number }>;
+    notifications: Array<{ id: string; sessionId: string; agentId: string; kind: "execution" | "timer" | "watch"; sourceId: string; message: string; createdAt: number; readAt?: number }>;
   };
   automaticWake?: boolean;
   /** The interrupted run this automatic wake follows. Absent for every other run. */
