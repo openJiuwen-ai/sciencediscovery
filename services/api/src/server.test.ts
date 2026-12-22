@@ -136,7 +136,7 @@ import { waitUntil } from "../../../test/helpers/wait-until.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 import { createJiuwenSwarmAgentFactory } from "./agent-run/jiuwenswarm-agent.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
-import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, type NativeAgentOptions } from "./agent-run/agent-runtime.js";
+import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, type AgentRuntimeOptions } from "./agent-run/agent-runtime.js";
 import { createPublicBiomedSources } from "@sciencediscovery/mcp-sources";
 import { SAMPLE_SESSION_MARKER } from "./sample-session/index.js";
 import { PermissionRequestExpiredError, SessionStore } from "./store.js";
@@ -12335,10 +12335,10 @@ test("deep checkpoint forwards selected MCP readiness without duplicating main n
   });
   // Replace only model execution at the existing AgentHandle boundary; run setup,
   // checkpoint construction, catalog, broker and semantic review stay production.
-  const prototype = Object.getPrototypeOf(createJiuwenSwarmAgentFactory({adapterUrl: "http://unused.test"})({} as NativeAgentOptions));
+  const prototype = Object.getPrototypeOf(createJiuwenSwarmAgentFactory({adapterUrl: "http://unused.test"})({} as AgentRuntimeOptions));
   let checkpoints = 0;
-  const deepOptions: NativeAgentOptions[] = [];
-  context.mock.method(prototype, "execute", async function(this: {options: NativeAgentOptions}) {
+  const deepOptions: AgentRuntimeOptions[] = [];
+  context.mock.method(prototype, "execute", async function(this: {options: AgentRuntimeOptions}) {
     const options = this.options;
     assert.ok(options.mcpReadiness, "the real run setup must forward unhealthy selection diagnostics");
     assert.match(options.mcpReadiness.summary, /arxiv.*degraded/);
@@ -12414,11 +12414,11 @@ test("subagent workspace forwards disabled selected custom MCP sources", async (
     else process.env.SCIENCE_AGENT_ADAPTER_URL = previousAdapter;
   });
   const prototype = Object.getPrototypeOf(
-    createJiuwenSwarmAgentFactory({ adapterUrl: "http://unused.test" })({} as NativeAgentOptions),
+    createJiuwenSwarmAgentFactory({ adapterUrl: "http://unused.test" })({} as AgentRuntimeOptions),
   );
-  const mainOptions: NativeAgentOptions[] = [];
-  const subagentOptions: NativeAgentOptions[] = [];
-  context.mock.method(prototype, "execute", async function(this: { options: NativeAgentOptions }) {
+  const mainOptions: AgentRuntimeOptions[] = [];
+  const subagentOptions: AgentRuntimeOptions[] = [];
+  context.mock.method(prototype, "execute", async function(this: { options: AgentRuntimeOptions }) {
     const options = this.options;
     if (options.contextScope === "main") {
       mainOptions.push(options);

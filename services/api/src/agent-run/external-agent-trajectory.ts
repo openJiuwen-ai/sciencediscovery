@@ -22,7 +22,7 @@ import type { ModelTurn } from "@sciencediscovery/model";
 import type { AgentEventEvidence } from "@sciencediscovery/schema";
 
 import { runLog } from "../logging.js";
-import type { NativeAgentOptions } from "./agent-runtime.js";
+import type { AgentRuntimeOptions } from "./agent-runtime.js";
 import { AgentVersionRecorder, jsonValue } from "./versioning.js";
 import type { ModelCallIdentity } from "./jiuwenswarm-model-gateway.js";
 
@@ -114,7 +114,7 @@ export class ExternalAgentTrajectory {
   private lastToolObservedAt?: number;
   private lastModelCompletedMs?: number;
 
-  constructor(options: NativeAgentOptions, private readonly executor: "jiuwenswarm" | "hyperbot" = "jiuwenswarm") {
+  constructor(options: AgentRuntimeOptions, private readonly executor: "jiuwenswarm" | "hyperbot" = "jiuwenswarm") {
     this.dataDir = options.config.dataDir;
     this.sessionId = options.sessionId;
     this.readRuntime = () => ({ executor });

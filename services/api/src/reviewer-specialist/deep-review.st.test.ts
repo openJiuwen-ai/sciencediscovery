@@ -28,7 +28,7 @@ import { startFakeSwarmAdapter } from "../testing/fake-swarm-adapter.fixture.js"
 import type { ServerConfig } from "../bootstrap/config.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import { createJiuwenSwarmAgentFactory } from "../agent-run/jiuwenswarm-agent.js";
-import type { NativeAgentOptions } from "../agent-run/agent-runtime.js";
+import type { AgentRuntimeOptions } from "../agent-run/agent-runtime.js";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock"],
@@ -463,10 +463,10 @@ test("manual Deep reviewer workspace carries disabled selected custom MCP source
     level: "deep",
   }, "PUT", 200);
   const prototype = Object.getPrototypeOf(
-    createJiuwenSwarmAgentFactory({ adapterUrl: "http://unused.test" })({} as NativeAgentOptions),
+    createJiuwenSwarmAgentFactory({ adapterUrl: "http://unused.test" })({} as AgentRuntimeOptions),
   );
-  const reviewerOptions: NativeAgentOptions[] = [];
-  context.mock.method(prototype, "execute", async function(this: { options: NativeAgentOptions }) {
+  const reviewerOptions: AgentRuntimeOptions[] = [];
+  context.mock.method(prototype, "execute", async function(this: { options: AgentRuntimeOptions }) {
     const options = this.options;
     assert.equal(options.contextScope, "reviewer", "manual Deep review must run only its reviewer subagent");
     reviewerOptions.push(options);

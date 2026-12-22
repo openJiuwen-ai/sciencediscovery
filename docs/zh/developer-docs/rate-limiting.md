@@ -139,7 +139,7 @@ per-source 配置在 source manifest 的 `governance` 字段（`packages/schema/
 
 LLM 请求不经过本文的数据源队列。当前模型 transport 位于 `packages/model`，使用 Node/undici 实现请求和 pre-stream 重试。
 
-Native executor 直接使用产品 model layer；JiuwenSwarm executor 的模型请求通过 adapter 的 per-run LLM proxy 回到 ScienceDiscovery model gateway，因此仍复用产品 provider、proxy、retry 和 usage 语义。
+JiuwenSwarm 的模型请求通过 adapter 的 per-run LLM proxy 回到 ScienceDiscovery model gateway，因此仍复用产品 provider、proxy、retry 和 usage 语义；Hyperbot 走自己的 model gateway。
 
 当前 `packages/model/src/client.ts` 支持：
 

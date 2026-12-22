@@ -19,7 +19,7 @@ const { test } = createTest(import.meta.url, {
 import assert from "node:assert/strict";
 
 import { composeSystemPrompt } from "../agent-run/agent-runtime.js";
-import type { NativeAgentOptions } from "../agent-run/agent-runtime.js";
+import type { AgentRuntimeOptions } from "../agent-run/agent-runtime.js";
 import { environmentToolsAvailable } from "./index.js";
 
 test("an external-only Runner still gives the Agent its environment tools", () => {
@@ -46,7 +46,7 @@ test("the shared prompt composer gives a subagent the external-only branch", () 
   const options = {
     environments: [{ id: "ext", kind: "external", language: "python", name: "ext" }],
     managedEnvironmentsAvailable: false,
-  } as unknown as NativeAgentOptions;
+  } as unknown as AgentRuntimeOptions;
   const prompt = composeSystemPrompt(options, new Set(["environment_list"]), []).systemPrompt;
   assert.match(prompt, /External scientific environments are available/u);
   // Same contract as the managed branch and as run_shell's parameter description.
@@ -61,7 +61,7 @@ test("the shared prompt composer keeps the managed branch when the base is insta
   const options = {
     environments: [{ id: "task", kind: "task", language: "python", name: "task" }],
     managedEnvironmentsAvailable: true,
-  } as unknown as NativeAgentOptions;
+  } as unknown as AgentRuntimeOptions;
   const prompt = composeSystemPrompt(options, new Set(["environment_list"]), []).systemPrompt;
   assert.match(prompt, /Managed scientific environments can contain/u);
   assert.doesNotMatch(prompt, /External scientific environments are available/u);

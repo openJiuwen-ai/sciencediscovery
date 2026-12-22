@@ -20,7 +20,7 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_LOG_DIR` | `<data-dir>/logs` | Optional log directory override |
 | `SCIENCE_AGENT_LOG_MAX_BYTES` | `10485760` | Maximum bytes in one category log before rotation |
 | `SCIENCE_AGENT_LOG_BACKUP_COUNT` | `5` | Rotated files retained per category |
-| `SCIENCE_AGENT_EXECUTOR` | Determined by the launch path when unset: `hyperbot` for `start-stack.sh`, Docker, and official installers, `native` for a directly started API | Selects `hyperbot`, `jiuwenswarm`, or `native`. See [Agent backends](agent-backends.md). |
+| `SCIENCE_AGENT_EXECUTOR` | Determined by the launch path when unset: `hyperbot` for `start-stack.sh`, Docker, and official installers | Selects `jiuwenswarm` or `hyperbot`. The removed `native` value is an error, and a directly started API with it unset selects nothing rather than falling back. See [Agent backends](agent-backends.md). |
 | `SCIENCE_AGENT_JIUWENSWARM_PROMPT` | `replace` | JiuwenSwarm prompt handling; `replace` selects the product prompt instead. |
 | `SCIENCE_AGENT_JIUWENSWARM_TOOLS` | `jiuwenswarm` | JiuwenSwarm tools plus product tools; `ours` selects the product tool list. |
 | `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` | `ours` | Whose Web tools the model gets under Swarm; `ours` keeps the product `web_search`/`web_fetch` and hides Swarm's, `jiuwenswarm` restores Swarm's own. |
@@ -119,7 +119,7 @@ Compose reads the root `.env` (template: `.env.docker.example`) and interpolates
 | `SCIENCE_AGENT_LOG_DIR` | `/app/data/logs` | Log directory; the default keeps logs inside the data directory |
 | `SCIENCE_AGENT_LOG_MAX_BYTES` | `10485760` | Maximum bytes per log category before rotation |
 | `SCIENCE_AGENT_LOG_BACKUP_COUNT` | `5` | Rotated files kept per category |
-| `SCIENCE_AGENT_EXECUTOR` | `hyperbot` | Starts the bundled Hyperbot. Set `jiuwenswarm` to use the adapter or `native` to use the Node loop. |
+| `SCIENCE_AGENT_EXECUTOR` | `hyperbot` | Starts the bundled Hyperbot. Set `jiuwenswarm` to use the adapter. |
 | `SCIENCE_AGENT_JIUWENSWARM_PROMPT` / `SCIENCE_AGENT_JIUWENSWARM_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_PLANNING` / `SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS` / `SCIENCE_AGENT_JIUWENSWARM_SKILLS` | `replace` / `jiuwenswarm` / `ours` / `todo` / `task` / `jiuwenswarm` | JiuwenSwarm-specific behavior; see [Agent backends](agent-backends.md). Compose forwards these keys from `.env`. |
 | `SCIENCE_AGENT_CONTEXT_MODE` | `dynamic` | Native-loop context-assembly mode; `legacy` and `shadow` exist for debugging and regression comparison. JiuwenSwarm owns its own model context. |
 | `SCIENCE_AGENT_CONTEXT_PROMPT_BUDGET_CHARS`, `…_SECTION_MAX_CHARS`, `…_DATA_BUDGET_CHARS`, `…_ATTACHMENT_MAX_CHARS`, `…_CONTRIBUTED_MESSAGE_BUDGET_CHARS`, `…_MAX_CONTRIBUTED_MESSAGES`, `…_WINDOW_MESSAGES`, `…_WINDOW_ROUNDS`, `…_WINDOW_TOKENS` | see `.env.docker.example` | Native-loop context-assembly budgets and windows; see [Context assembly](../developer-docs/context-assembly.md) |

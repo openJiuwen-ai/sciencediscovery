@@ -28,7 +28,7 @@ import { DurableContextStore } from "@sciencediscovery/context";
 import { subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
 import { PermissionWaitExpiredError } from "@sciencediscovery/schema";
 
-import { createToolRegistry, startPluginScope, type NativeAgentOptions } from "./agent-runtime.js";
+import { createToolRegistry, startPluginScope, type AgentRuntimeOptions } from "./agent-runtime.js";
 import {
   createJiuwenSwarmAgentFactory,
   jiuwenSwarmSessionKey,
@@ -232,7 +232,7 @@ for (const [name, makeReply, message] of [
   });
 }
 
-function options(extra: Partial<NativeAgentOptions> = {}): NativeAgentOptions {
+function options(extra: Partial<AgentRuntimeOptions> = {}): AgentRuntimeOptions {
   const echo = {
     label: "Echo", name: "echo", description: "Echo a word.",
     parameters: Type.Object({ word: Type.String() }),
@@ -247,7 +247,7 @@ function options(extra: Partial<NativeAgentOptions> = {}): NativeAgentOptions {
     sessionId: "session-1",
     workspaceRoot: "/workspace",
     ...extra,
-  } as NativeAgentOptions;
+  } as AgentRuntimeOptions;
 }
 
 function collect(agent: { subscribe(l: (e: AgentEvent) => void): () => void }): AgentEvent[] {
@@ -1514,7 +1514,7 @@ test("the model is offered the tools an Agent's instructions name first, and onl
   };
   // JiuwenSwarm holds every registered tool and names them all in its model request; this run's model
   // gateway decides what the model may see on the first turn.
-  const offeredToModel = async (extra: Partial<NativeAgentOptions>) => {
+  const offeredToModel = async (extra: Partial<AgentRuntimeOptions>) => {
     let names: string[] = [];
     const adapter = await fakeAdapter(async ({ body }, response) => {
       response.writeHead(200);
@@ -1818,7 +1818,7 @@ test("planning is JiuwenSwarm's todo unless SCIENCE_AGENT_JIUWENSWARM_PLANNING=u
 });
 
 /** A `task`-capable run: options() plus a stub runSubagent, which is what gives the tool registry `task`. */
-function withRunSubagent(extra: Partial<NativeAgentOptions> = {}): NativeAgentOptions {
+function withRunSubagent(extra: Partial<AgentRuntimeOptions> = {}): AgentRuntimeOptions {
   return options({ runSubagent: (async () => ({ id: "sub-1", status: "completed" })) as never, ...extra });
 }
 

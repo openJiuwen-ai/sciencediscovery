@@ -17,8 +17,8 @@ records are removed in teardown.
 Start an isolated product stack from the candidate checkout, with its own data
 directory, ports and token. The API and this test must share the checkout so
 the STDIO fixture path is available on the API host. Use the existing
-`scripts/start-stack.sh --mode local --no-jiuwenswarm` entry point for the
-native agent backend.
+`scripts/start-stack.sh --mode local --jiuwenswarm` entry point for the
+JiuwenSwarm agent backend.
 
 With `E2E_BASE_URL` pointing at that loopback API and `E2E_API_TOKEN` set to
 its local access token, run from the repository root.

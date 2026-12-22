@@ -127,13 +127,6 @@ export interface AgentRuntimeHandle extends Agent {
   readonly enforcedMaxModelTurns?: number;
 }
 
-/** @deprecated Alias kept for callers migrating from the legacy type name. */
-export type NativeAgentOptions = AgentRuntimeOptions;
-/** @deprecated Alias kept for callers migrating from the legacy type name. */
-export type NativeAgentRunResult = AgentRuntimeRunResult;
-/** @deprecated Alias kept for callers migrating from the legacy type name. */
-export type NativeAgentHandle = AgentRuntimeHandle;
-
 type WireMessage = AgentHistoryMessage;
 
 /** The model endpoint a run talks to; shared by every executor so a model is reached the same way. */
@@ -299,6 +292,7 @@ export function composeSystemPrompt(
     ...(options.remoteRunners?.length ? { remoteRunners: options.remoteRunners.map((runner) => `${runner.runnerId}: ${runner.description || runner.hostAlias}`) } : {}),
     ...(options.specialist ? { specialist: options.specialist } : {}),
     ...(options.workflowInstructions ? { workflowInstructions: options.workflowInstructions } : {}),
+    ...(options.outputLanguage ? { outputLanguage: options.outputLanguage } : {}),
     ...(options.specialists?.filter((specialist) => specialist.builtIn).length
       ? { builtinSpecialists: options.specialists!.filter((specialist) => specialist.builtIn).map((specialist) => ({ description: specialist.description, name: specialist.name })) }
       : {}),

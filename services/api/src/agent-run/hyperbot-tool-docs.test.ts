@@ -28,7 +28,7 @@ import { capabilityObservationEvent } from "./capability-observations.js";
 import { createHyperbotAgentFactory } from "./hyperbot-agent.js";
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
 import { prepareHyperbotTools } from "./hyperbot-tools.js";
-import { createToolRegistry, startPluginScope, type NativeAgentOptions } from "./agent-runtime.js";
+import { createToolRegistry, startPluginScope, type AgentRuntimeOptions } from "./agent-runtime.js";
 import { SessionStore } from "../store.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -37,19 +37,19 @@ const token = "science-hyperbot-fixture-token";
 const unused = async (): Promise<never> => { throw new Error("this fixture only assembles tools"); };
 const refuse = (): never => { throw new Error("this fixture only assembles tools"); };
 const resource = { path: "format.md", kind: "reference" as const, size: 1, hash: "b".repeat(64) };
-const labelSkill: NonNullable<NativeAgentOptions["skills"]>[number] = {
+const labelSkill: NonNullable<AgentRuntimeOptions["skills"]>[number] = {
   id: "labels", version: "2", revision: 2, description: "Convert labels", content: "Convert the supplied labels.",
   hash: "a".repeat(64), resources: [resource],
   readResource: () => ({ ...resource, content: "format", revision: 2, skillId: "labels" }),
 };
-const creatorSkill: NonNullable<NativeAgentOptions["skills"]>[number] = {
+const creatorSkill: NonNullable<AgentRuntimeOptions["skills"]>[number] = {
   id: "skill-creator", version: "1", revision: 1, description: "Create skills", content: "Draft a skill.",
   hash: "c".repeat(64), resources: [], readResource: refuse,
 };
 
 /** Every gate the workspace tools and runtime plugins read, so one registry holds the whole product catalog.
  *  `web` off mirrors a Session whose connector list omits Web access. */
-function fullOptions(workspaceRoot: string, web = true): NativeAgentOptions {
+function fullOptions(workspaceRoot: string, web = true): AgentRuntimeOptions {
   return {
     config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: workspaceRoot },
     sessionId: "tool-docs", workspaceRoot,
@@ -77,7 +77,7 @@ function fullOptions(workspaceRoot: string, web = true): NativeAgentOptions {
 }
 
 /** The names the native executor would bind: the full allowed catalog, plus what a model request would carry. */
-async function nativeNames(options: NativeAgentOptions, signal: AbortSignal) {
+async function nativeNames(options: AgentRuntimeOptions, signal: AbortSignal) {
   const durable = new DurableContextStore({ history: options.gatewayHistory });
   const plugins = await startPluginScope(options, durable, signal);
   try {
@@ -88,7 +88,7 @@ async function nativeNames(options: NativeAgentOptions, signal: AbortSignal) {
   }
 }
 
-async function hostCatalog(options: NativeAgentOptions, signal: AbortSignal, grants: readonly string[]) {
+async function hostCatalog(options: AgentRuntimeOptions, signal: AbortSignal, grants: readonly string[]) {
   const tools = await prepareHyperbotTools(options, signal, () => {}, undefined, new Set(grants));
   try {
     return { names: tools.catalog.map(spec => spec.name), prompt: tools.systemPrompt };

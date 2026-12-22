@@ -51,9 +51,8 @@ Important entry points:
 | --- | --- |
 | `src/server.ts` | process entry |
 | `src/http/index.ts` | HTTP composition root / main route assembly |
-| `src/agent-run/create-agent-run.ts` | executor seam (Hyperbot, JiuwenSwarm, native) |
+| `src/agent-run/create-agent-run.ts` | executor seam (`jiuwenswarm` / `hyperbot`) |
 | `src/agent-run/orchestrators.ts` | main/subagent run orchestration |
-| `src/native-agent/` | native executor |
 | `src/plugins/` | plugin/host composition |
 | `src/store.ts`, `src/store/` | product catalog and authoritative state |
 
@@ -150,7 +149,6 @@ pnpm architecture:check
 | --- | --- |
 | local Hyperbot (default) | `scripts/start-stack.sh --mode local` |
 | local JiuwenSwarm | `scripts/start-stack.sh --mode local --jiuwenswarm` |
-| local native | `scripts/start-stack.sh --mode local --no-jiuwenswarm` |
 | Docker | `scripts/start-stack.sh --mode docker` |
 | API dev | `pnpm dev` |
 | repository build | `pnpm build` |
@@ -180,7 +178,7 @@ When modifying behavior:
 1. Start from the user-visible HTTP/tool/plugin manifest.
 2. Identify the owning package.
 3. Find API composition/bindings instead of changing policy in API first.
-4. If executor-related, inspect the affected native, JiuwenSwarm, and Hyperbot paths.
+4. If executor-related, inspect the affected JiuwenSwarm and Hyperbot paths.
 5. Locate tests beside the package/service.
 6. Run architecture check and target package tests.
 7. Add E2E for user-observable behavior.

@@ -405,7 +405,7 @@ API_LOG="$DATA_DIR/logs/api.log"
 [ -f "$API_LOG" ] || { step "no api log at $API_LOG — the run wrote no segments"; exit 6; }
 
 # ⑤'s model records are NOT in api.log. `[model-sse-summary]` is a console.info
-# (jiuwenswarm-model-gateway.ts:476, native-agent/index.ts:184), and `serve`
+# (jiuwenswarm-model-gateway.ts:476), and `serve`
 # starts the API through Supervisor with `stdio: "inherit"`
 # (services/launcher/src/supervisor.ts:92), so it lands in SERVE_LOG — with no
 # ISO line prefix, which the parser accepts for this one domain because the

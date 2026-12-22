@@ -23,7 +23,7 @@ import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestr
 import { isFatalToolError, lookupModelCatalog } from "@sciencediscovery/schema";
 import type { ExternalPermissionWait } from "@sciencediscovery/schema";
 
-import { formatRunContract, modelEndpointFor, type NativeAgentHandle, type NativeAgentOptions } from "./agent-runtime.js";
+import { formatRunContract, modelEndpointFor, type AgentRuntimeHandle, type AgentRuntimeOptions } from "./agent-runtime.js";
 import { measureModelInput } from "./capability-observations.js";
 import { ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { registerHyperbotModelGateway } from "./hyperbot-model-gateway.js";
@@ -220,7 +220,7 @@ export async function hyperbotWebSearchAvailable(config: HyperbotAgentConfig, fe
 }
 
 export function createHyperbotAgentFactory(config: HyperbotAgentConfig) {
-  return (options: NativeAgentOptions): NativeAgentHandle => new HyperbotAgent(config, options);
+  return (options: AgentRuntimeOptions): AgentRuntimeHandle => new HyperbotAgent(config, options);
 }
 
 function object(value: unknown): JsonObject {
@@ -343,7 +343,7 @@ function decodeExecution(value: unknown, externalId: string): { id: string; stat
     ...(typeof run.error === "string" && reference.test(run.error) ? { error: run.error } : {}) };
 }
 
-class HyperbotAgent implements NativeAgentHandle {
+class HyperbotAgent implements AgentRuntimeHandle {
   private readonly client: HyperbotClient;
   private readonly controller = new AbortController();
   private readonly listeners = new Set<(event: AgentEvent) => void>();
@@ -364,7 +364,7 @@ class HyperbotAgent implements NativeAgentHandle {
   /** The pauses this agent opened, so only its own waits are closed here. */
   private readonly approvalWaits = new Map<string, ExternalPermissionWait>();
 
-  constructor(private readonly config: HyperbotAgentConfig, private readonly options: NativeAgentOptions) {
+  constructor(private readonly config: HyperbotAgentConfig, private readonly options: AgentRuntimeOptions) {
     this.client = new HyperbotClient(config.url.href, config.token, { requestTimeoutMs });
     // Main runs omit maxModelTurns; do not invent a 128 default. Honor an
     // explicit budget when present, still clamped by the Hyperbot safety backstop.
@@ -524,7 +524,7 @@ class HyperbotAgent implements NativeAgentHandle {
     this.emit({ type: "response_start", responseId: id, turn: this.response.turn });
   }
 
-  async execute(text: string): ReturnType<NativeAgentHandle["execute"]> {
+  async execute(text: string): ReturnType<AgentRuntimeHandle["execute"]> {
     if (this.started) throw new Error("Agent handle has already been executed");
     this.started = true;
     // [SD-PERF] api agent-build enter: first-chat S5.3 (web tool probe,
@@ -581,7 +581,7 @@ class HyperbotAgent implements NativeAgentHandle {
     }
   }
 
-  private async executeRun(text: string, identities: NonNullable<NativeAgentOptions["versioning"]>, tools?: ToolScope, onBuildDone?: () => void) {
+  private async executeRun(text: string, identities: NonNullable<AgentRuntimeOptions["versioning"]>, tools?: ToolScope, onBuildDone?: () => void) {
     const signal = this.controller.signal;
     const hostedTools = new Set(tools?.catalog.map(tool => tool.name));
     const nativeCalls = new Map<string, NativeToolCall>();

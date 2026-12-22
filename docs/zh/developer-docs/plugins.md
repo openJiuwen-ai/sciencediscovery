@@ -4,7 +4,7 @@ ScienceDiscovery 按能力归属组织 `packages/`，组件通过插件入口接
 
 本文描述当前实现。需求见 [Issue #80](https://gitcode.com/openJiuwen/sciencediscovery/issues/80)，相关运行原理见 [Agent 后端](agent-backend.md)、[子 Agent 编排](subagent-orchestration.md) 和 [CAS](cas.md)。
 
-下图展示 **native executor** 进程内的 AgentLoop 和 ContextAssembler。JiuwenSwarm 与 Hyperbot 后端仍由 API 装配产品插件和 ToolRegistry，但模型循环与上下文在执行器中运行（JiuwenSwarm 经 adapter 接入）。见 [Agent 后端](../reference/agent-backends.md)。
+下图展示 API 如何装配产品插件和 ToolRegistry。JiuwenSwarm 与 Hyperbot 在各自进程中运行模型循环与上下文（JiuwenSwarm 经 adapter 接入）；见 [Agent 后端](../reference/agent-backends.md)。
 
 ## 1. 基座与插件如何协作
 
@@ -12,7 +12,7 @@ ScienceDiscovery 按能力归属组织 `packages/`，组件通过插件入口接
 安装清单 + global/project/session 配置
                   │ 校验、能力协商、冻结 Run 组合
                   ▼
-             NativeAgent / 插件宿主
+             API 宿主 / 插件宿主
                   │ 注入领域 Ports，create → start → dispose
          ┌────────┼───────────┬───────────────┐
          ▼        ▼           ▼               ▼
@@ -34,7 +34,7 @@ Web 插件入口 → 设置、项目面板、Artifact 视图
 | 所属 | 维护职责 | 代码入口 |
 | --- | --- | --- |
 | 基座 | AgentLoop 的停止/工具循环；ToolRegistry 的执行、权限和结果提交；ContextAssembler 的预算、投影与校验 | `packages/runtime-core`、`packages/tools`、`packages/context` |
-| API 宿主 | NativeAgent 装配、领域 Ports、配置冻结、状态检查点和 Recorder 接线 | `services/api/src/native-agent/`、`services/api/src/plugins/` |
+| API 宿主 | agent runtime 装配、领域 Ports、配置冻结、状态检查点和 Recorder 接线 | `services/api/src/agent-run/agent-runtime.ts`、`services/api/src/plugins/` |
 | SDK | manifest、生命周期、服务合同、配置验证、Bridge 和运行贡献类型 | `packages/plugin-sdk/src/` |
 | 安装清单 | 明确哪些可信包已随产品安装，不执行用户提供的入口字符串 | `services/api/src/plugins/catalog.ts` |
 | Desktop 宿主 | 设置、项目视图、预览入口登记；提供 UI 能力与认证 Bridge | `apps/desktop/src/plugins/` |
@@ -100,9 +100,9 @@ packages/plan/
 
 `schemaVersion` 表示数据格式，`revision` 表示该组件状态版本，检查点将各片段关联起来；它们不同于插件包版本或配置组合 revision。`StateView` 校验唯一 ID 和版本、隔离可变引用，contributor 通过 `stateReads` 限定读取范围。缺少必要状态应失败，不应现场再读一份更新数据凑出上下文。
 
-NativeAgent 在调用 assembler 前采集检查点，再把固定视图交给 `DynamicContextAssembler`，让 contributor 基于同一视图生成内容；Recorder 使用该视图对应的状态及上下文记录，不在模型调用后重新抓 live 状态替代。实现入口：`packages/context/src/{state-view,state-coordinator,dynamic-assembler}.ts`、`services/api/src/native-agent/`。
+runtime 在调用 assembler 前采集检查点，再把固定视图交给 `DynamicContextAssembler`，让 contributor 基于同一视图生成内容；Recorder 使用该视图对应的状态及上下文记录，不在模型调用后重新抓 live 状态替代。实现入口：`packages/context/src/{state-view,state-coordinator,dynamic-assembler}.ts`。
 
-**兼容边界：** Plan 的 `createPlanContextFactory(scopes)` 不再接收 store，没有 StateView 就失败。`durable-state.ts` 的部分通用 contributor 和 NativeAgent 的 `tools.capabilities` 仍保留无 StateView 的旧调用兼容分支；生产动态装配提供 StateView，因此不走该分支。新增插件禁止复制 live fallback，直接调用旧 contributor 的独立消费者也不能把结果宣称为固定检查点投影。
+**兼容边界：** Plan 的 `createPlanContextFactory(scopes)` 不再接收 store，没有 StateView 就失败。`durable-state.ts` 的部分通用 contributor 仍保留无 StateView 的旧调用兼容分支；生产装配提供 StateView，因此不走该分支。新增插件禁止复制 live fallback，直接调用旧 contributor 的独立消费者也不能把结果宣称为固定检查点投影。
 
 ## 4. Bridge 与统一设置写入
 
@@ -158,7 +158,7 @@ Bridge 在锁内重新校验 `expectedRevision` 与取消状态；ApplyPort 在�
 ## 6. 如何新增与维护插件
 
 1. **确定能力归属与贡献面。** 优先在已有 `packages/<capability>` 内增加插件入口、配置与 UI，不另建同功能 `plugins/<capability>`。工具、上下文、状态、批策略从 `RuntimeContribution` 开始；连接器和 Web 视图使用对应安装入口。
-2. **定义 manifest 和 Ports。** 用独立 `manifest` export 声明稳定 ID、依赖/服务版本、权限、配置字段、生效时机；工厂仅接收实际所需的领域 Ports。不要暴露整个 SessionStore 或 NativeAgent。
+2. **定义 manifest 和 Ports。** 用独立 `manifest` export 声明稳定 ID、依赖/服务版本、权限、配置字段、生效时机；工厂仅接收实际所需的领域 Ports。不要暴露整个 SessionStore。
 3. **实现生命周期与状态。** `create()` 返回贡献及可选 start/dispose；所有异步工作接受取消。状态必须可序列化、可版本化，命令/采集使用一致边界；context factory 声明 `stateReads`，只从 StateView 投影。
 4. **接入安装点。** API 在 `catalog.ts` 登记 manifest，`runtime.ts` 注入 Ports；平台类能力参考 UniProt 安装方式。Web 分别在 `settings.tsx`、`project-views.tsx`、`artifact-viewers.tsx` 的对应入口登记。新贡献类型需同时扩展宿主合同，不能仅在 manifest 写一个字符串。
 5. **接入构建与发布。** workspace 统一包含 `packages/*`；补齐 `./plugin`、`./manifest`、按需 `./web` exports、宿主依赖、TypeScript 配置和 lockfile，保证 API 发布产物与 Web bundle 都实际包含入口。插件入口导入本包领域实现，不通过自引用形成根入口循环。

@@ -37,9 +37,9 @@ node services/launcher/dist/main.js run ...
 | `--no-scientific-envs` | 关 | 不初始化托管科学环境 |
 | `--jiuwenswarm` | 关 | 使用内嵌的 JiuwenSwarm 运行时（覆盖包默认后端） |
 | `--hyperbot` | 关 | 使用 Hyperbot（包内嵌 Hyperbot 时随包启动；覆盖包默认后端） |
-| `--no-jiuwenswarm` | 关 | 使用原生 Agent loop；等价于 `SCIENCE_AGENT_EXECUTOR=native` |
+| `--no-jiuwenswarm` | 已移除 | native Agent loop 已移除；传入该参数会报错 |
 
-不指定 `--jiuwenswarm`、`--hyperbot` 或 `--no-jiuwenswarm` 时，使用包声明的默认后端（官方 0.4.x 安装包与 Linux 二进制为 Hyperbot）；本地源码由 `scripts/start-stack.sh` 启动时也默认使用 Hyperbot。完整环境变量、端口与存储布局见[配置参考](configuration.md)。
+不指定 `--jiuwenswarm` 或 `--hyperbot` 时，使用包声明的默认后端（官方 0.4.x 安装包与 Linux 二进制为 Hyperbot）；本地源码由 `scripts/start-stack.sh` 启动时也默认使用 Hyperbot。完整环境变量、端口与存储布局见[配置参考](configuration.md)。
 
 API 与 Runner 默认只监听回环。确需对外暴露 API 时，应先更换 `SCIENCE_AGENT_AUTH_TOKEN`，并只在受保护网络中显式设置 `--host 0.0.0.0`。
 
