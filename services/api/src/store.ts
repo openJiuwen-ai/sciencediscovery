@@ -2715,9 +2715,17 @@ export class SessionStore {
     const trashRoot = resolve(this.dataDir, ".trash");
     const resolvedOwner = resolve(owner);
     if (!isStrictlyInside(trashRoot, resolvedOwner)) return false;
+    let manifest: string;
     try {
-      const parsed = JSON.parse(await readFile(resolve(resolvedOwner, "operation.json"), "utf8"));
-      return this.trashOperation(resolvedOwner, parsed) === undefined;
+      manifest = await readFile(resolve(resolvedOwner, "operation.json"), "utf8");
+    } catch (error) {
+      // Only a confirmed-missing journal proves the owner dead. Any other
+      // filesystem error (EACCES, EPERM, EBUSY, EISDIR, …) may be transient on
+      // a live owner that is replacing the journal, so the fence must stay.
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+    try {
+      return this.trashOperation(resolvedOwner, JSON.parse(manifest)) === undefined;
     } catch {
       return true;
     }

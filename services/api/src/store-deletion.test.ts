@@ -195,6 +195,24 @@ test("a live deletion fence keeps blocking with a readable conflict error", asyn
   assert.ok(store.getSession(session.id));
 });
 
+test("an unreadable deletion journal keeps the fence instead of being taken over", async (t) => {
+  const { data, store, session, root, versions } = await fixture(t);
+  await writeFile(join(root, "input"), "keep");
+  const scope = dirname(root);
+  const owner = join(data, ".trash", "live-unreadable-owner");
+  // A journal path that fails with EISDIR (not ENOENT) simulates a transient
+  // read failure while the owner may still be alive and replacing it.
+  await mkdir(join(owner, "operation.json"), { recursive: true });
+  await assert.rejects(withWorkspaceRetirement(versions, [scope], owner, async () => {
+    throw new Error("simulated unreadable live owner");
+  }), /simulated unreadable live owner/);
+  await assert.rejects(store.deleteSession(session.id, session.id), (error: unknown) =>
+    error instanceof SessionStoreHttpError && error.statusCode === 409
+      && error.code === "SESSION_DELETION_FENCE_HELD" && /Another deletion is still holding/.test(error.message));
+  assert.ok(store.getSession(session.id));
+  assert.equal(await readFile(join(root, "input"), "utf8"), "keep");
+});
+
 test("a workspace lock that does not release in time reports a readable busy error", async (t) => {
   const { store, session, root } = await fixture(t);
   await writeFile(join(root, "input"), "keep");
