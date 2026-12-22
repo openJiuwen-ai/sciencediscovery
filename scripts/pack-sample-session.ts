@@ -184,6 +184,27 @@ function neutraliseValue(value: unknown): unknown {
   return value;
 }
 
+/** Provider thinking signatures are opaque credentials tied to the recording
+ *  request; the sample must not carry them. */
+function stripSignatures(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const child of value) stripSignatures(child);
+    return;
+  }
+  if (value === null || typeof value !== "object") return;
+  const object = value as Record<string, unknown>;
+  delete object.signature;
+  for (const child of Object.values(object)) stripSignatures(child);
+}
+
+function hasKey(value: unknown, key: string): boolean {
+  if (Array.isArray(value)) return value.some((child) => hasKey(child, key));
+  if (value === null || typeof value !== "object") return false;
+  const object = value as Record<string, unknown>;
+  if (Object.hasOwn(object, key)) return true;
+  return Object.values(object).some((child) => hasKey(child, key));
+}
+
 const files: Record<string, string> = {};
 const encoded: Record<string, string> = {};
 
@@ -333,6 +354,7 @@ async function sanitizeModelContext(hash: string): Promise<{ hash: string; size:
     delete config.provider;
     if (typeof config.model === "string") config.model = "sample-model";
   }
+  stripSignatures(record.value);
   const sanitized = { ...record, value: neutraliseValue(record.value) };
   const canonical = canonicalize(sanitized);
   const newHash = sha256Hex(canonical);
@@ -505,6 +527,7 @@ for (const context of sampleContexts) {
   if (record.kind !== "ModelContextSnapshot" || record.value === null || typeof record.value !== "object") {
     throw new Error(`Invalid model context record for ${key}`);
   }
+  if (hasKey(record.value, "signature")) throw new Error(`Provider signature left in model context ${key}`);
   const text = JSON.stringify(record.value);
   for (const form of [...dataDirForms, ...homeForms, session.id, session.projectId]) {
     if (text.includes(form)) throw new Error(`Recording-host value left in model context ${key}`);
