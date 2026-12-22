@@ -109,6 +109,25 @@ test("the JiuwenSwarm adapter receives the platform base and the selected Specia
   }
 });
 
+test("the JiuwenSwarm adapter receives the report language rule for the run locale", async () => {
+  const adapter = await fakeAdapter((_request, response) => {
+    response.writeHead(200);
+    response.end(line({ done: { finalText: "Checked." } }));
+  });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({
+      outputLanguage: "en",
+    })).execute("Write a brief.");
+    const prompt = adapter.requests[0]?.body.systemPrompt;
+    assert.equal(typeof prompt, "string");
+    assert.match(prompt, /Output language policy:/);
+    assert.match(prompt, /Otherwise write in English \(en\), the interface language for this run/);
+    assert.match(prompt, /state the output language and its basis/);
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("platform tool failure before reaching the bridge remains visible to users", async () => {
   const adapter = await fakeAdapter((_request, response) => {
     response.writeHead(200);

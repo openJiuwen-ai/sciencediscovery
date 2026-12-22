@@ -558,6 +558,29 @@ test("Hyperbot host catalog drops SD read_skill so native Skills own the name", 
   }
 });
 
+test("Hyperbot fixed prompt carries the report language policy for the run locale", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-language-"));
+  const unused = async () => { throw new Error("this test only assembles tools"); };
+  try {
+    for (const [outputLanguage, expected] of [["zh-CN", /Simplified Chinese \(zh-CN\), the interface language/], ["en", /English \(en\), the interface language/]] as const) {
+      const tools = await prepareHyperbotTools({
+        config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+        enabledConnectorIds: [], sessionId: "language", workspaceRoot: dataDir,
+        outputLanguage,
+        executeShell: unused, executePython: unused,
+      }, new AbortController().signal, () => {});
+      try {
+        assert.match(tools.systemPrompt, /Output language policy:/);
+        assert.match(tools.systemPrompt, expected);
+      } finally {
+        await tools.dispose();
+      }
+    }
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("run_contract is a systemPromptTail, not part of the stable systemPrompt", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-cache-prefix-"));
   const unused = async () => { throw new Error("this test only assembles tools"); };
@@ -995,6 +1018,7 @@ test("projects native tool activity into ScienceDiscovery across stream rotation
       workspace: {
         config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
         enabledConnectorIds: [], workspaceRoot: "/workspace",
+        outputLanguage: "zh-CN",
         executePython: async () => { throw new Error("local tools were invoked"); },
         executeShell: async () => { throw new Error("local tools were invoked"); },
       },
@@ -1009,6 +1033,10 @@ test("projects native tool activity into ScienceDiscovery across stream rotation
     assert.match(context.revision, /^[a-f0-9]{64}$/);
     // Per-turn run_contract stays out of protectedInstructions so the system/tools prefix can cache.
     assert.doesNotMatch(context.protectedInstructions ?? "", /Use the supplied sample name|<run_contract>/);
+    // The run's interface locale travels in the same stable prefix.
+    assert.match(context.protectedInstructions ?? "", /Output language policy:/);
+    assert.match(context.protectedInstructions ?? "", /Simplified Chinese \(zh-CN\), the interface language for this run/);
+    assert.match(context.protectedInstructions ?? "", /state the output language and its basis/);
     assert.match(String(submitted?.input), /Report the sample/);
     assert.match(String(submitted?.input), /<run_contract>[\s\S]*Use the supplied sample name/);
     assert.deepEqual(context.history, [{ id: "turn-1", input: history[0]!.content, output: history[1]!.content }]);

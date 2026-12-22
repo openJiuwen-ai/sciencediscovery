@@ -8551,6 +8551,7 @@ export class SessionStore {
     sessionId: string;
     settingsSnapshot: SessionRun["settingsSnapshot"];
     skillLibraryRefs?: SessionRun["skillLibraryRefs"];
+    uiLocale?: SessionRun["uiLocale"];
     webForceRefresh?: boolean;
   }): Promise<SessionRun> {
     this.assertSessionWritable(input.sessionId);
@@ -8582,6 +8583,7 @@ export class SessionStore {
           sessionReviewer: structuredClone(input.settingsSnapshot.sessionReviewer ?? this.getSessionReviewerSpecialistSettings(input.sessionId)),
         },
         ...(input.skillLibraryRefs?.length ? { skillLibraryRefs: structuredClone(input.skillLibraryRefs) } : {}),
+        ...(input.uiLocale ? { uiLocale: input.uiLocale } : {}),
         ...(input.webForceRefresh ? { webForceRefresh: true } : {}),
         status: "queued",
       };

@@ -418,6 +418,32 @@ test("capability rules follow visible tools while identity, scope and workflow r
   assert.match(after, /consumed, foreign, or rejected authorization is never reusable/);
 });
 
+test("report language policy is protected and prefers explicit requests over the interface locale", () => {
+  const defaultPrompt = buildWorkspaceSystemPrompt([], false);
+  assert.match(defaultPrompt, /Output language policy: If the user or the task brief explicitly requests a language/);
+  assert.match(defaultPrompt, /Otherwise write in English, the default because no interface language was supplied/);
+  assert.match(defaultPrompt, /In every report artifact, state the output language and its basis/);
+
+  const zh = buildWorkspaceSystemPrompt([], false, { outputLanguage: "zh-CN" });
+  assert.match(zh, /Otherwise write in Simplified Chinese \(zh-CN\), the interface language for this run/);
+  assert.match(zh, /When delegating a report to a subagent, pass any explicit language request or the resolved output language in the task brief or constraints/);
+  const en = buildWorkspaceSystemPrompt([], false, { outputLanguage: "en" });
+  assert.match(en, /Otherwise write in English \(en\), the interface language for this run/);
+
+  const parts = buildWorkspacePromptParts([], false, { outputLanguage: "zh-CN" });
+  const policy = parts.find((part) => part.id === "language.governance");
+  assert.equal(policy?.protected, true);
+  assert.match(policy?.content ?? "", /Output language policy/);
+
+  // A subagent receives the same rule with the locale its parent run carried.
+  const subagent = buildWorkspaceSystemPrompt([], false, {
+    outputLanguage: "zh-CN",
+    subagent: { instructions: "Write the delegated report.", name: "report-writer" },
+  });
+  assert.match(subagent, /Output language policy/);
+  assert.match(subagent, /Simplified Chinese \(zh-CN\)/);
+});
+
 test("runner, transfer and timer rules follow their own tools while execution safeguards remain", () => {
   const promptFor = (...names: string[]) => buildWorkspaceSystemPrompt([], true, { visibleToolNames: new Set(names) });
   const transfer = promptFor("workspace_transfer");

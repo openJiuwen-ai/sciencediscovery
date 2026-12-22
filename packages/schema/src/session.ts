@@ -664,6 +664,8 @@ export interface SessionRun {
   };
   /** Version-pinned skill libraries declared as prompt sources for this run. */
   skillLibraryRefs?: PromptSkillLibraryRef[];
+  /** Interface locale that requested this run, retained across queueing. */
+  uiLocale?: "zh-CN" | "en";
   startedAt?: string;
   /** Set when the reader pressed ↑ on this queued run: the message is meant to
    *  enter the conversation at the running answer's next turn boundary rather
@@ -1010,6 +1012,9 @@ export interface SendMessageRequest {
   references?: ComposerReference[];
   /** Version-pinned skill libraries the application used to assemble this prompt. */
   skillLibraryRefs?: PromptSkillLibraryRef[];
+  /** Interface locale of the client that sent this message; sets the report
+   *  language when the request does not explicitly ask for one. */
+  uiLocale?: "zh-CN" | "en";
   webForceRefresh?: boolean;
 }
 

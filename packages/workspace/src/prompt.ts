@@ -278,6 +278,9 @@ export interface WorkspacePromptGovernance {
    */
   disclosedToolNames?: ReadonlySet<string>;
   workflowInstructions?: string;
+  /** Interface locale of the run; selects the report language when the request
+   *  does not explicitly ask for one. Absent falls back to the default English rule. */
+  outputLanguage?: "zh-CN" | "en";
   approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   memoryGraphEnabled?: boolean;
   localRunnerAllowed?: boolean;
@@ -375,12 +378,28 @@ function buildWorkspacePromptValues(
       : "",
     buildSkillSystemSection(skills),
     governance?.workflowInstructions ?? "",
+    outputLanguageGuidance(governance?.outputLanguage),
     ...(governance?.memoryGraphEnabled
       ? [
         "\nCitation chain — Whenever your run produces a user-facing output file, you MUST follow this flow so the output carries clickable [alias] chips:\n1. query_graph — optional. Browse what has already been searched (Papers) or produced (Artifacts) in this session. Exploratory read only; do not use it to look up evidence_id/artifact_id to cite (those come from declare_evidence/declare_artifact or list_artifacts).\n0b. query_graph — optional, when citing an uploaded file. Search the file's name (e.g. query 'data.csv') to find its SourceFile node; the hit's id field is the file_id to pass to declare_evidence's source_file_id (PDF) or declare_claim's cites_source_file_aliases (non-PDF). list_files does NOT return file_id — only query_graph does.\n2. declare_evidence — for each literature finding, declare the Evidence extracted from a Paper OR an uploaded PDF. For a Paper pass source_paper_link; for an uploaded PDF pass source_file_id (the PDF's SourceFile node id, obtained from query_graph in step 0b). It returns an evidence_id. Only PDFs can be uploaded-file Evidence sources — a non-PDF data file (CSV/image) is rejected with source_file_not_pdf; cite it directly via declare_claim's cites_source_file_aliases (step 4) instead. For a webpage finding, retrieve full text with the available webpage-fetch tool, then verify the WebPage and its content in the graph before passing source_webpage_link. Search snippets alone are insufficient and are rejected with source_webpage_no_content. A fetched page is usable only if its full text was actually recorded in the graph; do not invent a source node. If it was not recorded, explain the provenance limitation. A supported WebPage follows the same declare_evidence → declare_claim → declare_artifact flow as a Paper/PDF.\n3. list_artifacts — for any file an upstream subagent produced that you want to cite (a Domain Summary, a CSV), list it here to get its artifact_id.\n4. declare_claim — for each cited assertion in the output, declare a Claim. To cite an evidence_id, pass it in cites_evidence_aliases as {\"evidenceN\": \"<evidence_id>\"}; to cite an artifact_id of a figure/dataset you produced this run (declare_artifact on it first) or one from step 3, pass it in cites_artifact_aliases as {\"artifactN\": \"<artifact_id>\"}; to cite an uploaded non-PDF data file (CSV/image/etc) that directly supports the claim, pass its file_id in cites_source_file_aliases as {\"sourcefileN\": \"<file_id>\"} (the file_id is the SourceFile node id, obtained from query_graph in step 0b). declare_claim returns the alias to write inline. A [alias] chip renders ONLY when the alias token you write in the body matches a key in cites_evidence_aliases, cites_artifact_aliases, or cites_source_file_aliases — writing [artifact1] in the body without an {\"artifact1\": \"<artifact_id>\"} entry in cites_artifact_aliases produces plain text, not a clickable chip. A PDF must NOT go in cites_source_file_aliases — declare_evidence it first (step 2) or the sidecar rejects it with source_file_is_pdf. Every [evidenceN]/[artifactN]/[sourcefileN]/[dbrecordN] token in the body MUST have a matching entry in the same declare_claim's alias params (cites_evidence_aliases / cites_artifact_aliases / cites_source_file_aliases / cites_dbrecord_aliases). Alias format is fixed: evidence+number for evidence (e.g. [evidence1]); artifact+number for artifacts (e.g. [artifact1]); sourcefile+number for uploaded data files (e.g. [sourcefile1]) — no other formats. When several assertions share the same source (for example many numbers from one paper), call declare_claims_batch once with 1-50 claims instead of calling declare_claim separately for each; it returns per-claim results and one aggregated alias reminder, and a failed claim does not stop the rest.\n5. Academic citations are separate from provenance chips. For a literature report with a numbered References section, write a standard marker such as [1] directly after each literature-backed claim and make [1] match the corresponding numbered reference. Keep [evidenceN] for platform traceability as well when available, but never treat it as a substitute for [1].\n6. declare_artifact(output) — call this LAST, after all declare_claim calls. It saves the output and drains the aliases from step 4 onto this version as the chips. (declare_artifact on a non-output figure/dataset that you cite in step 4 is not last — it runs before the claim that cites it.)\n7. Put the same aliases in the final chat message so chips render there too.\nDo NOT narrate these steps to the user. They are silent bookkeeping — never say \"I will declare these files as artifacts\" or \"now I'm building the citation chain\". Tell the user only about the substantive work and the finished output.",
       ]
       : []),
   ];
+}
+
+function outputLanguageGuidance(outputLanguage: WorkspacePromptGovernance["outputLanguage"]): string {
+  const locale = outputLanguage === "zh-CN"
+    ? "Otherwise write in Simplified Chinese (zh-CN), the interface language for this run."
+    : outputLanguage === "en"
+      ? "Otherwise write in English (en), the interface language for this run."
+      : "Otherwise write in English, the default because no interface language was supplied.";
+  return [
+    "Output language policy: If the user or the task brief explicitly requests a language for the answer or report, use that language.",
+    locale,
+    "When the interface language or the default decides, write the whole report in that language.",
+    "In every report artifact, state the output language and its basis (explicit request, interface language, or default English).",
+    "When delegating a report to a subagent, pass any explicit language request or the resolved output language in the task brief or constraints.",
+  ].join(" ");
 }
 
 export function buildWorkspacePromptParts(
@@ -399,6 +418,7 @@ export function buildWorkspacePromptParts(
     { id: "remote-runner.capabilities", kind: "capabilities", protected: false },
     { id: "skills.catalog", kind: "skills", protected: false },
     { id: "workflow.governance", kind: "governance", protected: true },
+    { id: "language.governance", kind: "governance", protected: true },
     { id: "citation.governance", kind: "governance", protected: true },
   ];
   return buildWorkspacePromptValues(skills, scientificEnvsAvailable, governance)
@@ -458,6 +478,9 @@ export interface WorkspaceAgentOptions {
   /** False when only external environments are usable; the managed base is not installed. */
   managedEnvironmentsAvailable?: boolean;
   workflowInstructions?: string;
+  /** Interface locale of the run; selects the report language when the request
+   *  does not explicitly ask for one. Absent falls back to the default English rule. */
+  outputLanguage?: "zh-CN" | "en";
   pluginSettings?: import("@sciencediscovery/schema").RuntimeSettingsOverrides["plugins"];
   workspaceTransfers?: WorkspaceToolOptions["workspaceTransfers"];
   shellExecutions?: WorkspaceToolOptions["shellExecutions"];
