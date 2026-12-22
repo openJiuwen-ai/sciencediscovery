@@ -2272,22 +2272,40 @@ function trendSectionHtml() {
     // treatment as ⑤'s exemption banner and ⑥'s pass/fail strip: an honest
     // not-run card carrying the reason, never a fabricated zero-point curve.
     let promptSizeNotRunHtml = "";
-    if (c.id === "prompt-size" && body.length === 0) {
-      // A ⑦ point in THIS run puts rows in `body`; a point only in an earlier
-      // chain entry still draws the card-top metric curve below. Only when NO
-      // run in the chain carries a numeric prompt-size row is the card truly
-      // not-run — then the honest placeholder (with the reason) stands in for
-      // it instead of the group being skipped.
-      const anyPoint = historyRuns.some((run) => (run.rows || []).some((x) => x.component === "prompt-size" && typeof x.durationMs === "number"));
-      if (!anyPoint) {
-        const reason = c.reason || (c.judged ? "本次未测到提示词数量（无 chars 数值行）" : "未运行（perf-7-prompt-size-<plat>.json 不存在）");
+    let promptSizeHasHistoryPoint = false;
+    let promptSizeGapNoteHtml = "";
+    if (c.id === "prompt-size") {
+      // A ⑦ point in THIS run puts rows in `body` and draws the row curves.
+      // A point only in an earlier chain entry puts nothing in `body`, but the
+      // card-top metric curve below (metricSeries → trendRowFor) still draws
+      // the history series, with a gap for the run that lacked a sample. Only
+      // when NO run in the chain carries a numeric prompt-size row is the card
+      // truly not-run — then the honest placeholder (with the reason) stands in
+      // for it instead of the group being skipped.
+      //
+      // F3: this flag must be part of the empty-guard below. Previously the
+      // guard tested only the placeholder string, so a history-only ⑦ (earlier
+      // chain point, current run without the doc) skipped the whole card and
+      // the accumulated ⑦ trend silently disappeared.
+      promptSizeHasHistoryPoint = historyRuns.some((run) => (run.rows || []).some((x) => x.component === "prompt-size" && typeof x.durationMs === "number"));
+      const reason = c.reason || (c.judged ? "本次未测到提示词数量（无 chars 数值行）" : "未运行（perf-7-prompt-size-<plat>.json 不存在）");
+      if (!promptSizeHasHistoryPoint) {
         promptSizeNotRunHtml = `<div class="not-run-strip">
   <span class="exempt-badge">未测量</span>
   <span class="hint">${esc(reason)} —— 本次运行未产出 ⑦ 提示词数量采样（只有 hyperbot 后端的首对话首轮任务请求会写），无数据点，不画假曲线。之后的 run 采到后此处会出现曲线。</span>
 </div>`;
+      } else if (body.length === 0) {
+        // History-only shape (F3): earlier chain entries carry ⑦ points but
+        // this run has none. The card stays (its card-top curve plots the
+        // history), and this strip says why the newest tick is a gap instead
+        // of letting the reader guess.
+        promptSizeGapNoteHtml = `<div class="not-run-strip">
+  <span class="exempt-badge">本次未测量</span>
+  <span class="hint">${esc(reason)} —— 本次运行未产出 ⑦ 提示词数量采样，曲线只含历史 run 的点，最新一次记为空隙（不是 0，也不是沿用旧值）。</span>
+</div>`;
       }
     }
-    if (body.length === 0 && !chatExemptHtml && !passFailHtml && !promptSizeNotRunHtml) continue; // nothing to render at all
+    if (body.length === 0 && !chatExemptHtml && !passFailHtml && !promptSizeNotRunHtml && !promptSizeHasHistoryPoint) continue; // nothing to render at all
     // 大指标曲线: the metric-level series, always visible at the card top —
     // the summary the eye lands on before diving into the component rows.
     // ① = the installer row (the DMG total; the pieces sum double-counts a
@@ -2461,6 +2479,7 @@ function trendSectionHtml() {
   ${chatExemptHtml}
   ${passFailHtml}
   ${promptSizeNotRunHtml}
+  ${promptSizeGapNoteHtml}
   ${metricCurveHtml}
   ${rowsFoldHtml}
 </details>`);
