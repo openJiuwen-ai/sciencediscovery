@@ -136,6 +136,7 @@ export class McpSourceCatalog {
   private apply(catalog: McpCatalog): McpCatalog {
     this.onCatalog?.(catalog);
     this.catalog = catalog;
+    this.statusGeneration += 1;
     this.statuses.clear();
     for (const source of this.registry.list()) {
       this.statuses.set(source.manifest.id, statusFor(source.manifest, catalog));
@@ -257,9 +258,14 @@ export class McpSourceCatalog {
       // the probe has settled: a reader during the probe keeps seeing the
       // previous status (e.g. `waiting`) instead of an unverified, catalog-
       // derived `ready`.
+      const generation = this.statusGeneration;
       const next = new Map<string, McpSourceStatus>();
       for (const source of this.registry.list()) next.set(source.manifest.id, statusFor(source.manifest, catalog));
       await this.probeReadiness(next);
+      // A refresh/reload that landed while the probe was in flight has already
+      // published newer statuses (and possibly a different source set): this
+      // map was derived from the superseded catalog, so discard it.
+      if (this.statusGeneration !== generation) return;
       this.statuses.clear();
       for (const [id, status] of next) this.statuses.set(id, status);
     })().finally(() => { this.readinessRun = undefined; });
@@ -268,6 +274,10 @@ export class McpSourceCatalog {
 
   /** The in-flight `reprobeReadiness` call, so concurrent polls share one probe. */
   private readinessRun?: Promise<void>;
+
+  /** Bumped whenever a catalog is applied, so a stale re-probe can tell its
+   *  status map no longer describes the current catalog. */
+  private statusGeneration = 0;
 
   /** Revision of the configuration that produced the CURRENT catalog snapshot
    * (undefined until the first refresh/reload lands). [W31-④] */

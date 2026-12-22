@@ -146,6 +146,20 @@ class LlmWikiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(envelope["kind"], "http")
             self.assertEqual(envelope["statusCode"], status)
             self.assertEqual(envelope["failureKind"], failure_kind)
+        # A streamed 406 is classified by the shared helper after the body is read.
+        with self.client(lambda request: httpx.Response(406, content=b"query syntax error", headers={"content-type": "text/plain"})):
+            with self.assertRaises(RuntimeError) as caught:
+                await wiki.get_page("a.md")
+        envelope = caught.exception.envelope
+        self.assertEqual(envelope["kind"], "http")
+        self.assertEqual(envelope["statusCode"], 406)
+        self.assertEqual(envelope["failureScope"], "request")
+        with self.client(lambda request: httpx.Response(406, content=b"<html><title>406 Not Acceptable</title></html>",
+                                                        headers={"content-type": "text/html", "x-cache": "Error from cloudfront"})):
+            with self.assertRaises(RuntimeError) as caught:
+                await wiki.get_page("a.md")
+        self.assertEqual(caught.exception.envelope["statusCode"], 406)
+        self.assertEqual(caught.exception.envelope["failureScope"], "endpoint")
         # A non-JSON reply is an invalid response, not a decoder traceback.
         with self.client(lambda request: httpx.Response(200, content=b"<html>not json</html>")):
             with self.assertRaisesRegex(ValueError, "Invalid LLM Wiki JSON response"):
