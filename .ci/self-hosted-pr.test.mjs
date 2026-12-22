@@ -259,6 +259,8 @@ test('no credentialed job or other workflow can reach the PR pool', () => {
   for (const file of readdirSync(workflowsDir).filter(name => name.endsWith('.yml'))) {
     if (file !== 'ci.yml' && file !== 'client-e2e.yml') assert.doesNotMatch(readWorkflow(file), /sciencediscovery-pr/, file);
   }
+  // client-e2e.yml may use the PR pool only while it stays credential-free.
+  assert.doesNotMatch(readWorkflow('client-e2e.yml'), /\bsecrets\./);
   // The real (credentialed) suite has no PR routing at all.
   assert.doesNotMatch(readWorkflow('real-e2e.yml'), /self_hosted_pr|CI_SELF_HOSTED_PR|light_runner|ut_runner/);
   // Jobs in ci.yml that read secrets keep fixed GitHub-hosted runners.
