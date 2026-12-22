@@ -957,6 +957,12 @@ Evolve 桌面运行详情可读取最后一次完整提交的轮次，并对合�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.73.md`。
 
+### 2026-12-22 Evolve-Protea V01（当前工作项表）
+
+工作项 CSV 从 v2.56 补到与当前实现一致。合成任务继承、模拟检索、真实通道和生产引擎分开登记。P01、P02 原生不可用，V02 仍记录生产引擎能力限制，安装版由 Codex 另验。`nativeVerified` 保持 false。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.74.md`。配套任务表见 `docs/zh/design/evolve-protea.v2.74.csv`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究
