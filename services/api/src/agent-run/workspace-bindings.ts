@@ -41,11 +41,24 @@ import { createSandboxNetworkConsent } from "./sandbox-network-consent.js";
 import { createDirectoryConsent } from "./directory-consent.js";
 import { syncScientificEnvironmentCatalog } from "../scientific-environment-catalog.js";
 import { readPreparedSkillBundle, readPreparedSkillManifest } from "../skill-sandbox.js";
+import { ScheduleError } from "../schedule/errors.js";
 
 type ExecutionBindings = Pick<
   WorkspaceAgentOptions,
-  "sandboxNetwork" | "directoryAccess" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "runnerReadiness"
+  "sandboxNetwork" | "directoryAccess" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "schedules" | "runnerReadiness"
 >;
+
+function scheduleToolError(error: unknown): never {
+  if (error instanceof ScheduleError) throw new Error(`${error.code}: ${error.message}`);
+  throw error;
+}
+
+function scheduleTimingSummary(timing: { kind: string; seconds?: number; expression?: string; rrule?: string; timezone?: string }): string {
+  if (timing.kind === "after" || timing.kind === "every") return `${timing.kind} ${timing.seconds ?? "?"}s`;
+  if (timing.kind === "cron") return `cron "${timing.expression ?? ""}" (${timing.timezone ?? "missing timezone"})`;
+  if (timing.kind === "rrule") return `rrule ${String(timing.rrule ?? "").replace(/\s+/gu, " ").slice(0, 300)}`;
+  return timing.kind;
+}
 
 /**
  * A remote machine this Session is allowed to use. Resolution happens per call
@@ -737,6 +750,90 @@ export function createWorkspaceExecutionBindings(
         const owner = { sessionId: options.sessionId, agentId: options.agentId };
         options.store.notifications.cancelTimer(owner, id);
         return options.store.notifications.timers(owner).find((timer) => timer.id === id);
+      },
+    },
+    schedules: {
+      create: async (input, signal) => {
+        options.store.assertSessionWritable(options.sessionId);
+        const session = options.store.getSession(options.sessionId);
+        if (!session) throw new Error("Session not found");
+        const owner = { sessionId: options.sessionId, agentId: options.agentId };
+        const summary = `Create scheduled task "${input.title}" (${scheduleTimingSummary(input.timing)}, target ${input.target}) in this Session`;
+        await options.permission.requirePrivilege({
+          action: "host", executionId: options.executionId,
+          resource: `schedule:create:${options.sessionId}`,
+          ...(signal ? { signal } : {}),
+          summary,
+          description: { kind: "tool-call", toolName: "schedule_create", detail: `${summary}; prompt: ${input.prompt.slice(0, 500)}` },
+        });
+        signal?.throwIfAborted();
+        try {
+          return options.store.schedules.create(owner, {
+            projectId: session.projectId, title: input.title, prompt: input.prompt,
+            timing: input.timing, target: input.target,
+          });
+        } catch (error) { return scheduleToolError(error); }
+      },
+      list: (query) => {
+        try {
+          return options.store.schedules.list({ sessionId: options.sessionId, agentId: options.agentId }, query);
+        } catch (error) { return scheduleToolError(error); }
+      },
+      view: (id) => {
+        try {
+          return options.store.schedules.view({ sessionId: options.sessionId, agentId: options.agentId }, id);
+        } catch (error) { return scheduleToolError(error); }
+      },
+      edit: async (input, signal) => {
+        options.store.assertSessionWritable(options.sessionId);
+        const owner = { sessionId: options.sessionId, agentId: options.agentId };
+        try {
+          if (input.action === "pause") {
+            // The creator/owner may stop a running task without another prompt.
+            return options.store.schedules.pause(owner, input.id, input.expectedUpdatedAt);
+          }
+          if (input.action === "delete") {
+            return options.store.schedules.delete(owner, input.id, input.expectedUpdatedAt);
+          }
+          if (input.action === "resume") {
+            await options.permission.requirePrivilege({
+              action: "host", executionId: options.executionId,
+              resource: `schedule:resume:${options.sessionId}:${input.id}`,
+              ...(signal ? { signal } : {}),
+              summary: `Resume scheduled task ${input.id} in this Session`,
+              description: { kind: "tool-call", toolName: "schedule_edit", detail: `Resume scheduled task ${input.id}` },
+            });
+            signal?.throwIfAborted();
+            return options.store.schedules.resume(owner, input.id, input.expectedUpdatedAt);
+          }
+          const onlyPause = input.active === false && input.title === undefined && input.prompt === undefined
+            && input.timing === undefined && input.target === undefined;
+          if (onlyPause) return options.store.schedules.pause(owner, input.id, input.expectedUpdatedAt);
+          const changes = [
+            ...(input.title !== undefined ? [`title "${input.title}"`] : []),
+            ...(input.prompt !== undefined ? ["prompt"] : []),
+            ...(input.timing !== undefined ? [`timing ${scheduleTimingSummary(input.timing)}`] : []),
+            ...(input.target !== undefined ? [`target ${input.target}`] : []),
+            ...(input.active !== undefined ? [`active=${String(input.active)}`] : []),
+          ].join(", ") || "task settings";
+          const summary = `Update scheduled task ${input.id}: ${changes}`;
+          await options.permission.requirePrivilege({
+            action: "host", executionId: options.executionId,
+            resource: `schedule:update:${options.sessionId}:${input.id}`,
+            ...(signal ? { signal } : {}),
+            summary,
+            description: { kind: "tool-call", toolName: "schedule_edit", detail: summary.slice(0, 600) },
+          });
+          signal?.throwIfAborted();
+          return options.store.schedules.update(owner, input.id, {
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+            ...(input.timing !== undefined ? { timing: input.timing } : {}),
+            ...(input.target !== undefined ? { target: input.target } : {}),
+            ...(input.active !== undefined ? { active: input.active } : {}),
+            ...(input.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: input.expectedUpdatedAt } : {}),
+          });
+        } catch (error) { return scheduleToolError(error); }
       },
     },
     workspaceTransfers: {

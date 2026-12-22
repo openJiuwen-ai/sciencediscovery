@@ -403,6 +403,9 @@ import { researchPackageRefusal } from "./research-package-refusal.js";
 import { ApiStatusError } from "./api-status-error.js";
 import { send, sendError, sendJson } from "./response.js";
 import { handleCustomMcpRequest, handleMcpOAuthCallback } from "./custom-mcp.js";
+import { ScheduleError, ScheduleTargetUnavailableError } from "../schedule/errors.js";
+import type { ScheduleTimingInput } from "../schedule/timing.js";
+import type { ScheduleUpdateInput } from "../schedule/service.js";
 import { contentTypeForPath, serveStatic } from "./static.js";
 import {
   cancelCurrentSessionRun,
@@ -750,6 +753,51 @@ class StartupUnavailableError extends Error {
     super(reason instanceof Error ? reason.message : "Service initialization failed", { cause: reason });
     this.name = "StartupUnavailableError";
   }
+}
+
+function scheduleTimingFromBody(body: Record<string, unknown>): ScheduleTimingInput | undefined {
+  if (body.timing !== undefined) {
+    const timing = body.timing;
+    if (!timing || typeof timing !== "object" || Array.isArray(timing)) {
+      throw new ScheduleError("SCHEDULE_INVALID_TIMING", "timing must be an object with kind and its fields");
+    }
+    return timing as ScheduleTimingInput;
+  }
+  const selected = [
+    body.rrule !== undefined,
+    body.cron !== undefined,
+    body.every_seconds !== undefined,
+    body.after_seconds !== undefined,
+  ].filter(Boolean).length;
+  if (selected === 0) return undefined;
+  if (selected > 1) throw new ScheduleError("SCHEDULE_INVALID_TIMING", "Provide exactly one of rrule, cron, every_seconds or after_seconds");
+  if (body.rrule !== undefined) {
+    return { kind: "rrule", rrule: body.rrule as string, ...(body.timezone !== undefined ? { timezone: body.timezone as string } : {}) };
+  }
+  if (body.cron !== undefined) {
+    return { kind: "cron", expression: body.cron as string, timezone: body.timezone as string };
+  }
+  if (body.every_seconds !== undefined) return { kind: "every", seconds: body.every_seconds as number };
+  return { kind: "after", seconds: body.after_seconds as number };
+}
+
+function scheduleQuery(raw: URLSearchParams): { active?: boolean; limit: number; offset: number } {
+  const activeParam = raw.get("active");
+  let active: boolean | undefined;
+  if (activeParam !== null) {
+    if (activeParam === "true" || activeParam === "1") active = true;
+    else if (activeParam === "false" || activeParam === "0") active = false;
+    else throw new ScheduleError("SCHEDULE_INVALID_INPUT", "active must be true or false");
+  }
+  const limit = raw.get("limit") === null ? 50 : Number(raw.get("limit"));
+  const offset = raw.get("offset") === null ? 0 : Number(raw.get("offset"));
+  return { ...(active === undefined ? {} : { active }), limit, offset };
+}
+
+function scheduleErrorAnswer(response: import("node:http").ServerResponse, error: unknown): boolean {
+  if (!(error instanceof ScheduleError)) return false;
+  sendError(response, error.status, error.message, error.code);
+  return true;
 }
 
 export function createApiServer(config = loadServerConfig(), dependencies: ApiServerDependencies = {}): Server {
@@ -6000,6 +6048,93 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         await handleBackgroundTasksList(response, backgroundRouteDeps, decodePathParam(backgroundTasksMatch[1]!, "sessionId"));
         return;
       }
+      const scheduleMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/schedules(?:\/([^/]+)(?:\/(history))?)?$/);
+      if (scheduleMatch) {
+        const sessionId = decodePathParam(scheduleMatch[1]!, "sessionId");
+        if (!store.getSession(sessionId)) return sendError(response, 404, `Session not found: ${sessionId}`);
+        const scheduleId = scheduleMatch[2] === undefined ? undefined : decodePathParam(scheduleMatch[2], "id");
+        const historyRoute = scheduleMatch[3] === "history";
+        try {
+          if (scheduleId === undefined) {
+            if (request.method === "GET") {
+              sendJson(response, 200, store.schedules.listSession(sessionId, scheduleQuery(url.searchParams)));
+              return;
+            }
+            if (request.method === "POST") {
+              store.assertSessionWritable(sessionId);
+              const body = await readJson<Record<string, unknown>>(request);
+              const timing = scheduleTimingFromBody(body);
+              if (!timing) throw new ScheduleError("SCHEDULE_INVALID_TIMING", "timing is required: provide rrule, cron, every_seconds, after_seconds or timing");
+              const task = store.schedules.create({ sessionId, agentId: "main" }, {
+                projectId: store.getSession(sessionId)!.projectId,
+                title: body.title as string,
+                prompt: body.prompt as string,
+                timing,
+                ...(body.target !== undefined ? { target: body.target as import("../schedule/service.js").ScheduleTarget } : {}),
+              });
+              sendJson(response, 201, task);
+              return;
+            }
+            return sendError(response, 405, "Unsupported schedule operation");
+          }
+          if (historyRoute) {
+            if (request.method !== "GET") return sendError(response, 405, "Unsupported schedule operation");
+            const limitParam = url.searchParams.get("limit");
+            const limit = limitParam === null ? undefined : Number(limitParam);
+            sendJson(response, 200, { deliveries: store.schedules.historyForSession(sessionId, scheduleId, limit) });
+            return;
+          }
+          if (request.method === "GET") {
+            sendJson(response, 200, store.schedules.getForSession(sessionId, scheduleId));
+            return;
+          }
+          if (request.method === "PATCH") {
+            store.assertSessionWritable(sessionId);
+            const body = await readJson<Record<string, unknown>>(request);
+            const row = store.schedules.requireSessionRow(sessionId, scheduleId);
+            const owner = store.schedules.ownerOf(row);
+            const expectedUpdatedAt = typeof body.expectedUpdatedAt === "string" ? body.expectedUpdatedAt : undefined;
+            if (body.action !== undefined && body.action !== "update" && body.action !== "pause" && body.action !== "resume") {
+              throw new ScheduleError("SCHEDULE_INVALID_INPUT", "action must be update, pause or resume");
+            }
+            const timing = scheduleTimingFromBody(body);
+            const hasDefinition = body.title !== undefined || body.prompt !== undefined || timing !== undefined || body.target !== undefined;
+            if (body.action === "pause" || (body.active === false && !hasDefinition)) {
+              sendJson(response, 200, store.schedules.pause(owner, scheduleId, expectedUpdatedAt));
+              return;
+            }
+            if (body.action === "resume" || (body.active === true && !hasDefinition)) {
+              sendJson(response, 200, store.schedules.resume(owner, scheduleId, expectedUpdatedAt));
+              return;
+            }
+            const update: ScheduleUpdateInput = {
+              ...(body.title !== undefined ? { title: body.title as string } : {}),
+              ...(body.prompt !== undefined ? { prompt: body.prompt as string } : {}),
+              ...(timing !== undefined ? { timing } : {}),
+              ...(body.target !== undefined ? { target: body.target as import("../schedule/service.js").ScheduleTarget } : {}),
+              ...(body.active !== undefined ? { active: body.active as boolean } : {}),
+              ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
+            };
+            sendJson(response, 200, store.schedules.update(owner, scheduleId, update));
+            return;
+          }
+          if (request.method === "DELETE") {
+            store.assertSessionWritable(sessionId);
+            const row = store.schedules.requireSessionRow(sessionId, scheduleId);
+            const owner = store.schedules.ownerOf(row);
+            const body = await readOptionalJson<{ expectedUpdatedAt?: unknown }>(request).catch(() => undefined);
+            const expectedUpdatedAt = url.searchParams.get("expectedUpdatedAt")
+              ?? (body && typeof body === "object" && !Array.isArray(body) && typeof body.expectedUpdatedAt === "string" ? body.expectedUpdatedAt : undefined)
+              ?? undefined;
+            sendJson(response, 200, store.schedules.delete(owner, scheduleId, expectedUpdatedAt));
+            return;
+          }
+          return sendError(response, 405, "Unsupported schedule operation");
+        } catch (error) {
+          if (scheduleErrorAnswer(response, error)) return;
+          throw error;
+        }
+      }
       const activityMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/agent-activity(?:\/(executions|transfers|timers)\/([^/]+)\/(logs|cancel|reconcile))?$/);
       if (activityMatch) {
         const sessionId = decodePathParam(activityMatch[1]!, "sessionId");
@@ -6501,6 +6636,48 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       await cleanup();
     })(),
   });
+  // A due scheduled task creates its target Session when required (new_once on
+  // first delivery, new on every delivery), then enqueues one normal model
+  // turn through the same session-message path and scheduler as user messages.
+  // Configured after `ready`: SessionStore opens its SQLite database in load().
+  const configureScheduleDelivery = () => store.schedules.setDelivery(async (request) => {
+    let targetSessionId = request.targetSessionId;
+    if (request.createSession) {
+      const creator = store.getSession(request.creatorSessionId);
+      if (!creator) throw new ScheduleTargetUnavailableError("Creator Session was not found");
+      const project = store.getProject(request.projectId) ?? store.getProject(creator.projectId);
+      if (!project) throw new ScheduleTargetUnavailableError("Target Project was not found");
+      if (!store.getSession(targetSessionId)) {
+        try {
+          await store.createSession(project.id, request.schedule.title, structuredClone(creator.settingsOverrides), {
+            approvalMode: creator.approvalMode,
+            autoApplyLowRiskConfiguration: creator.autoApplyLowRiskConfiguration,
+            runnerRecovery: creator.runnerRecovery,
+            reviewCriteria: creator.reviewCriteria,
+            reviewMode: creator.reviewMode,
+            remoteRunnerHostIds: creator.remoteRunnerHostIds,
+            runnerIds: creator.runnerIds,
+            specialistId: creator.specialistId,
+          }, {
+            allowUnconfiguredModel: true,
+            restorationSessionId: targetSessionId,
+            selectFallbackModel: true,
+          });
+        } catch (error) {
+          if (!store.getSession(targetSessionId)) throw error;
+        }
+      }
+    }
+    const targetSession = store.getSession(targetSessionId);
+    if (!targetSession) throw new ScheduleTargetUnavailableError("Target Session was not found");
+    if (targetSession.archivedAt) throw new ScheduleTargetUnavailableError("Target Session is archived");
+    const run = await createQueuedRun(store, skillCatalog, skillLibraryCatalog, ideaTreeAuthorities, targetSessionId,
+      { content: request.prompt }, ideaTreeRepository(targetSessionId));
+    scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker,
+      mcpRegistry, mcpCatalog, artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
+      ideaTreeAuthorities, ideaTreeRepository(targetSessionId), memoryGraphSink, targetSessionId, config, memoryGraphClient, evolveRuntimeFactory);
+    return { sessionId: targetSessionId, runId: run.id };
+  });
   const dispatcher = new NotificationDispatcher(store,
     (batch) => createNotificationRun(store, skillLibraryCatalog, batch),
     (sessionId) => scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker,
@@ -6511,6 +6688,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   let notificationClosed = false;
   void ready.then(() => {
     if (notificationClosed) return;
+    configureScheduleDelivery();
     exportPreviewTimer = setInterval(() => { void exportPreviews.tick(); }, 3_000);
     exportPreviewTimer.unref();
     notificationTimer = setInterval(() => {
