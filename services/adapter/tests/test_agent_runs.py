@@ -1549,16 +1549,15 @@ async def test_cancelled_run_with_tools_taints_shared_server(harness):
     tools = [{"name": "configuration"}]
     bridge = {"url": "http://legacy.test/bridge"}
 
-    start, terminal = recorded("jw_chat_plain.raw")[2], recorded("jw_chat_plain.raw")[-1]
     cancelled = asyncio.Event()
 
     class HangingRun(FakeRun):
         def __aiter__(self):
             async def frames():
                 if not cancelled.is_set():
-                    yield start
+                    yield {"type": "event", "event": "chat.delta", "payload": {"delta": "hi"}}
                 await cancelled.wait()
-                yield terminal
+                yield {"type": "event", "event": "chat.final", "payload": {"status": "cancelled"}}
             return frames()
 
         async def cancel(self):
