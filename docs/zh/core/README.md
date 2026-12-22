@@ -73,5 +73,5 @@ MCP 连接外部工具和数据，Skill 提供可复用研究方法。
 ## 从哪里开始
 
 - 想理解完整科研流程：[领域指南](../domains/literature-research.md)
-- 想扩展能力：[进阶设置](../advanced-setup/)
-- 想了解实现：[开发者文档](../developer-docs/)
+- 想扩展能力：[创建与使用自定义 Specialist](../advanced-setup/configure-specialists.md)、[导入与管理科研 Skill](../advanced-setup/configure-skills.md) 或 [配置自定义 MCP](../advanced-setup/configure-custom-mcp.md)
+- 想了解实现：[开发者文档](../developer-docs/README.md)

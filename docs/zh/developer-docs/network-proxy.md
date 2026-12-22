@@ -52,4 +52,4 @@ Node `fetch` 调用可用 `proxyDispatcher(resolved, targetUrl)` 获得按目标
 - 托管环境初始化、创建和装包按操作接收全局代理策略。Runner 使用异步局部上下文，将策略传给 micromamba 下载与装包子进程，不修改进程级环境变量。environment 模式在 Runner 所在机器解析；远程 Runner 会拒绝指向控制机回环地址的自定义代理。固定版本、校验和、缓存及原有重试机制保留。
 - `packages/network` 提供安装脚本与服务共享的路由和下载实现。回环目标直连；Adapter 按需创建读取环境代理的外部 HTTP 客户端，内部回环 HTTP/WebSocket 显式直连。Python HTTP/WebSocket 的 SOCKS 依赖已声明并锁定。
 - `POST /api/proxy/test` 使用草稿策略检测下载源，不保存配置。这是用户主动诊断，不是启动门禁，也不代表所有 Provider 均可达。不提供自动故障切换、流量看板或 Project/Session 级 registry 覆盖。
-- 设置在底部保存前仅为草稿。多区块保存采用顺序 API 请求，并非跨区块事务；后续失败不会回滚此前成功的写入。沙箱联网授权与代理路由仍然独立。
+- 每项设置在操作时即提交，没有底部保存按钮。多次修改使用各自的 API 请求，并非跨区块事务；后续失败不会回滚此前成功的写入。沙箱联网授权与代理路由仍然独立。

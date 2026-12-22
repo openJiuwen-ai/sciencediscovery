@@ -4,7 +4,7 @@
 
 Specialist 将这些职责分开，并为每种角色准备指令、Skill 与工具范围。主 Agent 可以按任务需要调用合适的角色，把精力放在研究目标与综合判断上。对研究者而言，价值是减少重复交代工作要求，让分工和交付更清楚。
 
-它和 MCP、Skill 的关系很直接：**MCP 是工具，Skill 是方法，Specialist 是角色。** Specialist 本身不是新的执行环境，而是把“谁负责什么、可以采用哪些方法、能调用哪些工具”组合成可复用的职责单元。
+它和 MCP、Skill 的关系很直接：**MCP 是工具，Skill 是方法，Specialist 是角色。** Specialist 默认使用原生模型循环；它把“谁负责什么、可以采用哪些方法、能调用哪些工具”组合成可复用的职责单元。
 
 ## 预置角色只是起点
 
@@ -27,6 +27,8 @@ ScienceDiscovery 提供若干预置 Specialist，覆盖文献检索、证据提�
 - [创建与使用自定义 Specialist](../advanced-setup/configure-specialists.md)：填写职责、配置资源并验证一次任务。
 - [科研 MCP 与 Skill](mcp-skills.md)：查看已有工具与方法，以及扩展入口。
 - [文献调研教程](../domains/literature-research.md)：从问题到可核查报告。
+
+显式委派的任务可以选用 [Codex 专家运行时](../advanced-setup/configure-specialists.md#codex-专家运行时phase-2)，同时沿用平台的 Workspace、权限与产物机制。
 
 ### 平台决策回合
 

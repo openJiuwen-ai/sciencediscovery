@@ -7,7 +7,7 @@ sandbox design, see [Sandbox execution](../developer-docs/sandbox-execution.md).
 
 | Object | Identity and lifetime |
 |---|---|
-| Runner | A registered managed local, SSH-tunnel, or direct endpoint; commands always use the Runner sandbox |
+| Runner | A registered managed local, SSH-tunnel, or direct endpoint; commands run in the Bubblewrap/Seatbelt sandbox on Linux/macOS, while the Windows desktop Runner currently executes directly without a sandbox |
 | Workspace | A persistent folder for one Agent instance on one Runner; the Session's main Agent and every child have separate roots |
 | Environment | A managed Runner-local environment selected by ID and resolved to its latest version; it can contain both Python and R |
 | Environment Revision | A record of package state and source, not a selectable historical environment copy |
@@ -20,7 +20,7 @@ Use `run_shell` with either `command` or `scriptPath`, optionally `runner_id` an
 
 Foreground `wait_ms` is a response-wait budget (default 10 seconds, maximum 30 seconds), not a process timeout. When it expires, the tool returns the still-running Execution ID. `background: true` returns after acceptance. `execution_status`, `execution_logs` and `execution_cancel` query or manage that ID without starting another Shell or taking the Workspace write lock. An execution stops on explicit cancellation, when the user stops the run or child Agent that started it, or when its owning Agent/Session is torn down. Cancellation waits for process cleanup and committed file state before publishing a terminal result. Stopping a run cancels every non-terminal execution it (or its child Agents) started, including `background: true` submissions, and suppresses their completion notices so they cannot wake a new run or answer the next user message.
 
-The Session file panel's **Executions & reminders** section shows jobs, logs, transfers and timers. `unknown` means the final outcome could not be confirmed, for example after a lost response or API restart. It does not mean the command failed to run: inspect the Runner state before deciding whether to retry explicitly. After the Runner accepts a command, the API retries transient status-query failures against the original Execution ID without resubmitting it. Five consecutive retryable query failures also leave the outcome `unknown`; a successful query resets that count.
+The Session's **Trajectory** tab shows tool calls, executions, logs, transfers and system reminders. `unknown` means the final outcome could not be confirmed, for example after a lost response or API restart. It does not mean the command failed to run: inspect the Runner state before deciding whether to retry explicitly. After the Runner accepts a command, the API retries transient status-query failures against the original Execution ID without resubmitting it. Five consecutive retryable query failures also leave the outcome `unknown`; a successful query resets that count.
 
 ### Reading a finished execution
 

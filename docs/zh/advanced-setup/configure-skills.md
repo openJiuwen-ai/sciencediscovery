@@ -38,15 +38,15 @@ description: Inspect an uploaded CSV for missing values and duplicate rows, and 
 
 已安装的技能与实际运行时启用它是两件事：
 
-- **JiuwenSwarm 后端**：**技能** 页面会把 JiuwenSwarm 运行端技能与 ScienceDiscovery 技能列在一起；用每行的开关启用或停用运行端技能。ScienceDiscovery 技能会在运行前导入；这里的开关作用于所有会话，不是单个 Specialist 的白名单。运行端不可达时先恢复连接。
-- 默认 JiuwenSwarm 提示词与工具模式下，Agent 通过 `skill_tool` 加载导入的技能；该工具失败时，可回退到产品的 `read_skill` 和 `read_skill_resource`。见 [Agent 后端](../reference/agent-backends.md)。
-- **支持 Project / Session 技能选择的后端**：`all` 模式允许已安装技能，`selected` 模式需要将新技能加入生效白名单。检查会话是否覆盖了 Project 设置。
+- **Hyperbot 后端（当前默认）**：**技能** 页面列出 Hyperbot 能加载的捆绑技能与托管技能包；用每行的开关启用或停用。开关经共享状态文件生效，通常无需重启 Hyperbot。托管包若不符合 Hyperbot 目录规则（如缺少描述、名称不匹配或 frontmatter 过长），仍保存在技能目录中，但不会被加载，页面也不提供开关。Agent 通过 Hyperbot 原生 `read_skill` 加载技能；ScienceDiscovery 的产品 `read_skill` / `read_skill_resource` 不再提交给 Hyperbot。见 [Agent 后端](../reference/agent-backends.md)。
+- **JiuwenSwarm 后端**：**技能** 页面会把 JiuwenSwarm 运行端技能与 ScienceDiscovery 技能列在一起；用每行的开关启用或停用运行端技能。ScienceDiscovery 技能会在运行前导入；这里的开关作用于所有会话，不是单个 Specialist 的白名单。默认提示词与工具模式下，Agent 通过 `skill_tool` 加载导入的技能；该工具失败时，可回退到产品的 `read_skill` 和 `read_skill_resource`。运行端不可达时先恢复连接。
+- **支持 Project / Session 技能选择的后端**：`all` 模式允许已安装技能，`selected` 模式需要将新技能加入生效白名单。检查会话是否覆盖了 Project 设置；桌面没有单独的会话技能选择器，未显式覆盖时会话继承生效的技能集合。
 
 安装成功也不证明 Agent 已读取技能。新建测试会话，上传小 CSV，明确要求使用 `csv-quality-check` 完成核查；若输入框提供技能候选，可选择对应条目。检查执行记录和产物，而不只看回复中是否提到技能名称。
 
 ## 4. 修改或更新技能
 
-在 **技能** 中打开自己的托管技能并点击 **编辑**，即可修改字段或文件；内置技能只读。编辑器中的任意 UTF-8 文件都可编辑，也可用 **新建文件** / **上传** 在文件树中添加文件；点击 **保存** 生效。当前技能页没有版本历史或差异视图；保存编辑会更新已安装的技能包。需要自己的变体时，用独立名称创建或导入，不要覆盖内置条目。
+在 **技能** 中打开自己的托管技能并点击 **编辑**，即可编辑 `SKILL.md` 和配套文件；内置技能只读。编辑器中的任意 UTF-8 文件都可编辑，也可用 **新建文件** / **上传** 在文件树中添加文件；点击 **保存** 生效。当前技能页没有版本历史或差异视图；保存编辑会更新已安装的技能包。需要自己的变体时，用独立名称创建或导入，不要覆盖内置条目。
 
 也可以让 Agent 创建技能（`create_skill`）：它会在后端生成待审草稿，但当前桌面端的技能页没有草稿审核入口，Skill 库发布也只通过 API 提供，详见[技能库设计](../developer-docs/skill-library-management.md)。从 Git 导入或上传 ZIP 不代表会自动更新；需要更新时请重新导入或显式编辑。
 

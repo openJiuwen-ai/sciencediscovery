@@ -12,7 +12,7 @@ Run `ScienceDiscovery serve` as usual. Memory data is stored in `<data-dir>/memo
 - To connect an independently managed service, set `SCIENCE_AGENT_MEMORY_GRAPH_URL` and the matching `SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN`. The launcher will not start or stop that external service.
 - After a sidecar failure, correct the cause and restart. Older payload overrides without the service retain the unavailable default unless an external URL is configured.
 
-> This guide covers the built-in local store, how to install Neo4j and configure it in Settings, and how to use ScienceMemory in the frontend. For the feature's architecture, node/edge types, and API, see [ScienceMemory](../developer-docs/science-memory.md); for environment variables and ports, see the [configuration reference](../reference/configuration.md).
+> This guide covers the built-in local store, how to install Neo4j and point the backend at it, and how to use ScienceMemory in the frontend. For the feature's architecture, node/edge types, and API, see [ScienceMemory](../developer-docs/science-memory.md); for environment variables and ports, see the [configuration reference](../reference/configuration.md).
 
 ## 0. Zero setup: the local file store
 
@@ -30,7 +30,7 @@ The store holds:
 
 Replay is last-write-wins per `id`, so the files are append-only, survive a crash mid-write (a torn last line is skipped), and are compacted when they are loaded. You can `grep` or `jq` them, diff them, or attach them to a bug report. One store holds all sessions; every node carries its `session_id`. `/health` reports `{"status": "healthy", "backend": "local"}`.
 
-The backend is a setting: choose Neo4j server in Storage backend to reveal the Neo4j HTTP address, user, and password fields (section 2). Saving the credentials alone never switches stores, and a selected but unreachable Neo4j stays `degraded` instead of silently falling back, so the two histories never diverge. `SCIENCE_AGENT_MEMORY_GRAPH_BACKEND` (`local` or `neo4j`) only sets the sidecar's value before the API's first push.
+The backend is a backend setting (`backend` is `local` or `neo4j`), selected through `PUT /api/memory/settings`; the Neo4j address, user, and password are set through the same endpoint (section 2). Saving the credentials alone never switches stores, and a selected but unreachable Neo4j stays `degraded` instead of silently falling back, so the two histories never diverge. `SCIENCE_AGENT_MEMORY_GRAPH_BACKEND` (`local` or `neo4j`) only sets the sidecar's value before the API's first push.
 
 The local store suits single-user and per-session graphs of a few thousand nodes. Choose Neo4j for larger or shared deployments, or for the Neo4j Browser. To move history from the local store into Neo4j (one-way, idempotent):
 
@@ -78,14 +78,15 @@ On Debian/Ubuntu, add the official Neo4j repository and install via apt:
 ```bash
 # Import the Neo4j signing key and repository
 sudo install -d /etc/apt/keyrings && \
-wget -qO- https://keyserver.ubuntu.com/4046BCA5E2F9A889B1A6FDB0E8E8F9A1B5A3C9F5 | \
-  sudo gpg --dearmor -o /etc/apt/keyrings/neo4j.gpg
-echo "deb [signed-by=/etc/apt/keyrings/neo4j.gpg] https://deb.neo4j.com stable latest" | \
+wget -qO- https://debian.neo4j.com/neotechnology.gpg.key | \
+  sudo gpg --dearmor -o /etc/apt/keyrings/neotechnology.gpg
+sudo chmod a+r /etc/apt/keyrings/neotechnology.gpg
+echo "deb [signed-by=/etc/apt/keyrings/neotechnology.gpg] https://debian.neo4j.com stable latest" | \
   sudo tee /etc/apt/sources.list.d/neo4j.list
 sudo apt-get update && sudo apt-get install -y neo4j
 ```
 
-> Verify the key fingerprint and repository URL against the [official Neo4j install guide](https://neo4j.com/docs/operations-manual/current/install/). Steps differ by distribution; RHEL/openEuler uses `dnf`, Alpine uses `apk`.
+> Verify the key download URL and repository URL against the [official Neo4j install guide](https://neo4j.com/docs/operations-manual/current/installation/linux/debian/). Steps differ by distribution; RHEL/openEuler uses `dnf`, Alpine uses `apk`.
 
 After installing, set the initial password and start:
 
@@ -105,108 +106,57 @@ Regardless of install method, confirm both:
 
 Neo4j does not need to start in lockstep with ScienceDiscovery, but it must be online whenever ScienceMemory writes or reads the graph. If Neo4j is temporarily unreachable, ScienceMemory degrades silently: no errors, no blocked conversation.
 
-## 2. Configure ScienceMemory in Settings
+## 2. Enable and check ScienceMemory in Settings
 
-Once Neo4j is running (and Storage backend is set to Neo4j server), all configuration happens in **Settings → Scientific memory**, with no `.env` edit and no stack restart.
+The storage backend and the Neo4j connection are backend settings; the Desktop **Settings → Scientific memory** page only exposes the memory switch and live status. It does not show storage-backend or Neo4j address/user/password fields.
 
 ### 2.1 Open settings
 
 1. Open the ScienceDiscovery Desktop client (default <http://127.0.0.1:4310>) and sign in.
 2. Click **Settings** at the bottom of the left rail to open the settings panel.
-3. Select **Scientific memory** in the left-hand group list.
+3. Select **Scientific memory** under the **Intelligence** category in the left-hand group list.
 
-### 2.2 Fill in the fields
+### 2.2 Controls on the page
 
-The Scientific memory section has:
-
-| Field | What to enter | Default placeholder |
+| Control | Behavior | Default |
 |---|---|---|
-| Enable ScienceMemory (toggle) | Turn off to stop recording | On (a new installation; off in Docker) |
-| Storage backend | Local files (default) or Neo4j server; the fields below appear only for Neo4j | Local files |
-| Neo4j HTTP | Neo4j's HTTP address | `http://127.0.0.1:7474` |
-| Neo4j user | Neo4j username | `neo4j` |
-| Neo4j password | The password you set in 1.1/1.2 | — |
+| Enable scientific memory (toggle) | Turns recording and reading off; existing graph data stays | On (a new installation; off in Docker) |
+| Status and **Check again** | While the toggle is on, shows the memory service's current status and lets you check again; hidden while off | — |
 
-Notes:
+- The status labels come from `/api/health`'s `memoryGraph`: **Running** (`healthy`), **Cannot connect** (`degraded`; the API value `needs-password` also appears as this), **Credentials rejected** (`unauthorized`), and **Status unknown** (read failed). While the toggle is off, the page shows no status line. Status refreshes every 15 seconds.
+- The password is write-only. The backend encrypts it with AES-256-GCM into the data directory; the browser never gets the plaintext back. Saving a password does not enable the toggle; switch it on separately.
+- To select the Neo4j backend, call the authenticated `PUT /api/memory/settings` with `backend: "neo4j"`, `neo4jHttp`, `neo4jUser`, and write-only `neo4jPassword` (`null` removes the password). On save, the backend pushes the backend choice and connection details to the memory-graph sidecar over a loopback, Bearer-protected internal endpoint. If the sidecar restarts on `local`, the settings read tries to push the chosen backend again.
+- At startup, `SCIENCE_AGENT_MEMORY_GRAPH_BACKEND` (`local` or `neo4j`) only sets the sidecar's value before the API's first push; `SCIENCE_AGENT_MEMORY_GRAPH_NEO4J_PASSWORD` in `.env` is only a one-time password seed for older installations.
 
-- There is no Bolt URL, port, or database name field, only HTTP address, user, and password. For a local install the defaults suffice; just enter your password.
-- The password is write-only. The backend encrypts it with AES-256-GCM into the data directory; the browser never gets the plaintext back. Once a password is saved, the box shows "Saved · enter a new password to replace it", with a "Remove saved password" button beside it.
-- A dependency note at the top links straight to the [official Neo4j install guide](https://neo4j.com/docs/operations-manual/current/install/).
-- If Neo4j is not yet running or is unreachable, a degraded hint appears at the bottom of the section with a `docker run` quick-start command you can run directly.
+### 2.3 Confirm it connected
 
-### 2.3 Save
-
-Click Save (or "Save and close") at the bottom. On save the backend pushes the HTTP address, username, and password to the memory-graph sidecar over a loopback, Bearer-protected internal endpoint; the sidecar immediately uses them to connect to Neo4j. A "ScienceMemory settings updated" toast confirms success.
-
-### 2.4 Confirm it connected
-
-Back in the session workspace, expand Memory > ScienceMemory in the right rail. The thumbnail reflects the live connection status (sourced from `/health`). Disabled memory has no entry; enabled but unreachable memory retains status feedback:
-
-| Status | Meaning | Action |
-|---|---|---|
-| `healthy` | Neo4j reachable, password configured | Working; reads/writes the graph |
-| `needs-password` | The backend is Neo4j and the sidecar has not received a password yet | Enter the password and save, or switch Storage backend back to Local files |
-| `degraded` | Password set but Neo4j unreachable | Check Neo4j is running, port 7474 is open, address/password are correct |
-| `disabled` | Toggle is off | Turn the toggle on |
-
-> Pausing (toggle off) does not delete existing graph data; turning it back on restores the view.
+Open **Settings → Scientific memory** and read the status beside the switch; select **Check again** when needed. **Running** means the selected store is usable. You can also click a citation chip in a report: when memory is off, unreachable, or rejecting the internal token, the memory card explains which case applies.
 
 ## 3. Use ScienceMemory in the frontend
 
-With the toggle on and status `healthy`, a session's task chain, artifacts, and citation chain are mirrored into the graph automatically as the session runs. The frontend is read-only. All read requests are reverse-proxied through the control API to the sidecar; the browser never talks to 7474 or 17674 directly.
+With the toggle on and status **Running**, a session's task chain, artifacts, and citation chain are mirrored into the graph automatically as the session runs. The frontend is read-only. All read requests are reverse-proxied through the control API to the sidecar; the browser never talks to 7474 or 17674 directly.
 
-### 3.1 Open the graph
+### 3.1 Open the memory card from a report citation
 
-Two entry points:
+Citation chips in the final report are clickable:
 
-- Session workspace thumbnail: when enabled, expand ScienceMemory within the right-rail Memory folder to see node/edge counts and task completion. Click the thumbnail to open the session's full-screen graph view. The top-level folder starts open; its ScienceMemory details start closed.
-- From a specific artifact (the recommended entry for chain viewing): open an artifact preview → click View this product in ScienceMemory; the graph opens already positioned on that artifact's chain view.
+- An evidence, uploaded-data, or database-record chip (for example `[evidence1]` or `[sourcefile1]`) opens the **Scientific memory** card. The card has **Preview** and **Provenance** tabs: the first shows the evidence content and source excerpt, the second lists upstream sources as cards (the paper, uploaded file, or web page the evidence came from), so each conclusion can be checked link by link. An Evidence record can be deleted from the card; a report that still cites it keeps opening, but the citation shows "not found".
+- An artifact chip (for example `[artifact1]`) opens the artifact itself, not the memory card.
+- When the memory service is unavailable, rejects the internal token, or the toggle is off, the card explains that case and offers Retry or **Open scientific memory settings**.
 
-### 3.2 Default view: the research spine
-
-On first open the graph shows only the research spine by default: research goal → tasks → tool calls, lined up by execution order. Each task's produced code, papers, and artifacts, plus the citation-chain evidence and claim nodes, are folded away to avoid an unreadable tangle.
-
-### 3.3 Double-click to expand / collapse
-
-- Double-click a Task node (subagent scope) to unfold the tool-call chain it contains.
-- Double-click any other node (tool call, code, paper, evidence, claim, or artifact) to unfold one layer of its direct produces, one layer at a time. Double-click again to collapse, which cascades to orphan descendants.
-- Hovering a node shows a "Double-click to expand / Double-click to collapse" tooltip. The `+N` chip on a node's top-right means N nodes are folded behind it; it becomes `−N` once they are open.
-- "Expand all" at the canvas's top-right opens every folded node at once, and "Collapse all" returns to the research spine. The visible / total counts in the header follow.
-
-### 3.4 Chain buttons (per node type)
-
-With a node selected, chain buttons specific to that node type appear beside it or at the top. Clicking one highlights the chain from that node to the related nodes and fogging everything else out. Different node types offer different chains, for example:
-
-- Artifact node: view contained claims, citing claims, producing code, cited papers, related task, …
-- Paper node: view extracted evidence, citing claims, the searching task, …
-- Task node: view previous task, next task, research goal.
-
-> Buttons are shown by existence: if a chain has no matching data in the graph, its button is hidden rather than clickable-but-empty. When done, click ← Back to full graph at the top to return to the full graph.
-
-### 3.5 Color-chip type filters
-
-A row of color chips sits at the top of the graph, each representing a node or edge type. Click a chip to show only that type; click again to cancel; several types can be filtered at once. Hovering a chip shows a bubble explaining that type's meaning.
-
-Node colors for reference: research goal red, task teal, tool call amber, paper rose, evidence green, claim orange, code purple, artifact teal-green.
-
-### 3.6 Node detail panel
-
-Click a node to select it. The right-hand detail panel shows the node's fields (for example code content, file path, paper title, claim text) and its relations, with jumps to related nodes.
-
-### 3.7 First-run tour
-
-The first time you open the graph, a two-step onboarding tour appears. Step 1 covers the default research-spine view and double-click to expand; step 2 covers the top color-chip filters. Step through with "Next", or "Skip". It can be re-triggered later.
+The current client has no graph canvas or standalone memory browser. To query nodes or chains programmatically, use the control API described in [ScienceMemory](../developer-docs/science-memory.md).
 
 ## 4. Citation chips in reports
 
-With ScienceMemory on, the agent's final summary report carries clickable `[alias]` chips. Each chip in the report body corresponds to a piece of cited content, either evidence extracted from a paper or an artifact produced by code. Click a chip to pop up that evidence or artifact's detail and source chain, so each conclusion can be verified link by link. A chip-less report is treated as incomplete.
+With ScienceMemory on, the agent's final summary report carries clickable `[alias]` chips. Each chip in the report body corresponds to a piece of cited content: evidence extracted from a paper or uploaded PDF, an uploaded data file, a database record, or an artifact produced by code. An evidence/file chip opens the memory card; an artifact chip opens the artifact itself. A chip-less report is treated as incomplete.
 
 ## 5. Troubleshooting
 
 | Symptom | What to check |
 |---|---|
-| Settings shows `degraded` | Neo4j is down or 7474 is unreachable. `curl -s http://127.0.0.1:7474` for JSON; check `docker ps` / `systemctl status neo4j`. |
-| Shows `needs-password` | Password not pushed to the sidecar. Go back to settings, enter the password, save; if already entered, confirm it matches what Neo4j was set to. |
+| Settings shows "Cannot connect" (`degraded`) | The sidecar is unreachable, or Neo4j is selected but Neo4j is down, port 7474 is blocked, the password is missing, or the address/password is wrong. `curl -s http://127.0.0.1:7474` for JSON; check `docker ps` / `systemctl status neo4j`; then select **Check again**. |
+| Settings shows "Credentials rejected" (`unauthorized`) | The memory service answers but rejects the internal token the API uses. Make sure the API and the sidecar share the same `SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN`, then retry. |
+| Settings shows "Status unknown" | Reading `/api/health` failed. Check that the API process is running and retry. |
 | Changed `src` but rerun shows old behavior | After editing source you must `pnpm build` and restart, or you run the stale build. |
 | Graph is empty | This session has produced no execution events yet (the task chain is mirrored only when code runs / literature searches complete). Run a task first. |
 | Can't reach host Neo4j from Docker | With loopback, `127.0.0.1:7474` means the container itself. Set the Neo4j HTTP address to something reachable from inside the container (for example `host.docker.internal:7474` or the host IP), and make sure Neo4j listens beyond loopback. |

@@ -6,7 +6,7 @@ It suits questions such as “Which catalyst designs should I explore for degrad
 
 ## Start a research task
 
-Enter `/idea-tree` in a conversation, followed by your goal, constraints, and available evidence. `/idea-tree-team` opens the same workflow. The command is not a message on its own: the composer will not send it without a research task, and says so beside the disabled send button — a research cannot start from the command alone.
+Enter `/idea-tree` in a conversation, followed by your goal, constraints, and available evidence. `/idea-tree-team` opens the same workflow. The command is not a message on its own: the composer will not send it without a research task, and shows a hint above the disabled send button — a research cannot start from the command alone.
 
 The agent first searches and reads relevant sources, then prepares evidence, references, and uncertainties before starting Idea Tree. It uses existing material directly when that evidence is sufficient or you explicitly ask to skip retrieval.
 
@@ -41,7 +41,7 @@ A high score means a proposal looks promising under the current evidence and cri
 
 ## View and control research
 
-Click **View research progress** on the Idea Tree card to open the tree. Select a node to read its design, assessments, and summary.
+Click the Idea Tree card to open its task panel on the **Optimization Tree** tab. Select a node to read its design, assessments, and summary.
 
 - **Pause** settles within about 0.25 s even while a model request is in flight: the engine abandons that response, and the panel names the queued action, the bound and the round. A request that was already sent may still be billed, its usage is recorded as unknown, and its worker may stay busy until that request ends or reaches the proxy limit.
 - **Continue** resumes from saved progress. After a service restart or failed call, read the interruption reason and resolve it before continuing.

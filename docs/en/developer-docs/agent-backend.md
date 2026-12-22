@@ -2,7 +2,7 @@
 
 **Status: Current native executor implementation**
 
-This page describes only the **native executor** under `services/api/src/native-agent/`. All launchers default to JiuwenSwarm; select native with `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native`. See [Runtime architecture](architecture.md) for executor selection and the shared control plane.
+This page describes only the **native executor** under `services/api/src/native-agent/`. Local source (`--mode local`) and default release packages use Hyperbot; the Docker image defaults to JiuwenSwarm; select native with `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native`. See [Runtime architecture](architecture.md) for executor selection and the shared control plane.
 
 For the JiuwenSwarm path, use these sources of truth:
 
@@ -10,6 +10,8 @@ For the JiuwenSwarm path, use these sources of truth:
 - `services/api/src/agent-run/jiuwenswarm-model-gateway.ts`
 - `services/adapter/`
 - `services/adapter/README.md`
+
+For the Hyperbot path, the API-side executor is `services/api/src/agent-run/hyperbot-agent.ts`, with the per-run model gateway in `services/api/src/agent-run/hyperbot-model-gateway.ts`. Connection setup and the Hyperbot profile are documented in [Agent backends](../reference/agent-backends.md).
 
 ## 1. Executor seam
 
@@ -25,11 +27,12 @@ in:
 services/api/src/agent-run/create-agent-run.ts
 ```
 
-`defaultAgentFactory()` selects:
+`configuredAgentExecutor()` selects:
 
 ```text
-native       → createNativeAgent
+hyperbot     → createHyperbotAgentFactory
 jiuwenswarm  → createJiuwenSwarmAgentFactory
+native       → createNativeAgent
 ```
 
 Keep `createAgentRun` executor-neutral; native-only behavior belongs under `native-agent/`.
@@ -44,6 +47,8 @@ Keep `createAgentRun` executor-neutral; native-only behavior belongs under `nati
 | `versioning.ts` | run/versioning snapshots and authority records |
 | `native-agent.test.ts` | core native-loop tests |
 | `context-assembly.integration.test.ts` | context/native integration |
+| `empty-turn-replay.test.ts` | empty-turn replay inside the native loop |
+| `preamble-continuation.test.ts` | continuation after a tool-using turn stops on a preamble |
 | `versioning.test.ts` | versioning behavior |
 
 Much of the capability comes from packages rather than this directory itself:
@@ -239,6 +244,8 @@ Important tests:
 
 - `native-agent/native-agent.test.ts`
 - `native-agent/context-assembly.integration.test.ts`
+- `native-agent/empty-turn-replay.test.ts`
+- `native-agent/preamble-continuation.test.ts`
 - `native-agent/versioning.test.ts`
 - `agent-run/create-agent-run.test.ts`
 - `agent-run/jiuwenswarm-agent.test.ts`

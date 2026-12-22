@@ -27,9 +27,8 @@ Relevant implementation is primarily under:
 
 - `packages/specialist/src/skills.ts`
 - API Skill draft/import routes
-- SkillManager UI
 
-This path creates a reviewable Skill.
+This path creates a reviewable Skill. Draft review is API-only today: the Desktop Skills page does not expose draft review or discard.
 
 ### Skill Library self-evolution proposal
 
@@ -151,7 +150,7 @@ Inspect:
 - HTTP proposal APIs;
 - permission/audit;
 - runtime Skill-version freezing;
-- UI review/publication path;
+- draft review and proposal publication paths (API-only today, with no Desktop view);
 - tests and user journeys.
 
 ## Related docs

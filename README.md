@@ -55,7 +55,7 @@ Source: [published report](https://mp.weixin.qq.com/s/XSaX6oyok9qqZmwBUiQCFg) (M
 ## Quick Start
 
 1. **Download & install** — Get the installer for **Windows (x64)**, **macOS (Apple Silicon / ARM64)**, or **Linux (x64 / ARM64)** from the [official website](https://sciencediscovery-ai.com/) (see [GitHub Releases](https://github.com/openJiuwen-ai/sciencediscovery/releases) for release notes).
-2. **Start with free tokens or connect your own model** — Sign in with **HUAWEI ID** in the desktop app to use your free credits right away, or configure any preset/custom model provider in **Settings → Model registry** ([API compatibility](docs/en/model-api-compatibility.md)).
+2. **Start with free tokens or connect your own model** — Sign in with **HUAWEI ID** in the desktop app to use your free credits right away, or configure any preset/custom model provider in **Settings → Models** ([API compatibility](docs/en/model-api-compatibility.md)).
 3. **Run your first task** — Create a Project and Session, drop in a CSV, PDF, or PDB file, and describe the analysis you want.
 
 > Full setup steps and walkthrough: [Installation Guide](https://sciencediscovery-ai.com/docs/getting-started/deployment.html) · [Quick Start Walkthrough](https://sciencediscovery-ai.com/docs/getting-started/quick-start.html)
@@ -70,7 +70,7 @@ Local source builds and new desktop and Linux packages use Hyperbot by default. 
 | Platform | Requirements |
 | --- | --- |
 | **Windows** | Windows 10+ (x64); ~5 GB free disk space; no Node.js, Python, or WSL required |
-| **macOS** | Packaged desktop app: Apple Silicon (ARM64); source development: macOS x64/arm64 (see [CONTRIBUTING.md](CONTRIBUTING.md)) |
+| **macOS** | Packaged desktop app: Apple Silicon (ARM64), macOS 14 or later; source development: macOS x64/arm64 (see [CONTRIBUTING.md](CONTRIBUTING.md)) |
 | **Linux** | glibc-based x86_64 or aarch64 (incl. WSL 2); Bubblewrap 0.6+ with unprivileged user namespaces; no system Python, R, or conda required |
 
 Managed scientific environments are provisioned automatically via pinned `micromamba`.
@@ -80,7 +80,7 @@ Managed scientific environments are provisioned automatically via pinned `microm
 ## Product Tour
 
 ### 1. Flexible Scientific MCP
-Enable research connectors on demand — PubMed, arXiv, Europe PMC, PDB, UniProt, Reactome, and custom MCP servers — with permissions and governance in one session. [Learn more →](https://sciencediscovery-ai.com/docs/core/mcp-skills.html)
+Enable research connectors on demand on the **MCP** page — PubMed, arXiv, Europe PMC, PDB, UniProt, Reactome, and custom MCP servers — with permissions and governance in one session. [Learn more →](https://sciencediscovery-ai.com/docs/core/mcp-skills.html)
 
 ![Scientific MCP settings: enabling PubMed, bioRxiv, PDB, UniProt and other research connectors](docs/images/connector-en.png)
 
@@ -95,7 +95,7 @@ Hand over a measurable program, parameter table, or prompt — ScienceDiscovery 
 ![The Evolve run panel: score curve, candidate stream and search tree](docs/images/evolve/live-panel-en.png)
 
 ### 4. Instant Artifact Provenance
-Open any artifact's **Provenance** tab to verify which run, dataset, code, and inputs/outputs produced a result. [Learn more →](https://sciencediscovery-ai.com/docs/core/science-memory-reviewer.html)
+Open an artifact's details (click its artifact reference in a report or reply) and switch to the **Provenance** tab to verify which run, dataset, code, and inputs/outputs produced a result. [Learn more →](https://sciencediscovery-ai.com/docs/core/science-memory-reviewer.html)
 
 ![The artifact Provenance view showing version history, preview and provenance tabs](docs/images/evidence1.jpg)
 

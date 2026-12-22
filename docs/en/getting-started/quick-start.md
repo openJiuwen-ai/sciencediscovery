@@ -4,7 +4,7 @@ From a dataset to a traceable conclusion. This page walks one complete path stra
 
 By the end you will see what separates ScienceDiscovery from a chat tool: not "can it answer", but that **every step can be checked and reused**. The whole thing takes about an hour, most of it run time.
 
-- **You need:** a running ScienceDiscovery (see [Install and deploy](deployment.md)) and at least one model provider API key.
+- **You need:** a running ScienceDiscovery (see [Install and deploy](deployment.md)) and at least one model provider API key (or a signed-in HUAWEI account with a credits model).
 - **Sample used:** [`plant-growth.csv`](../../examples/plant-growth.csv), synthetic plant-growth data shipped with the repository; see [the sample data notes](../../examples/README.md).
 
 ## Setup: configure a task model
@@ -24,7 +24,7 @@ Also check the code-execution environment: open **Settings → Runtime environme
 
 ## 1. Get the data running
 
-Create a Project, for example `plant-growth`, and open its Session. In the **Workspace** panel on the right, drop [`plant-growth.csv`](../../examples/plant-growth.csv) onto **Drop files**, or click that area to choose the file. The file appears under **Files** and among the **Artifacts** as a user upload.
+Select **New project** in the left sidebar, enter `plant-growth` as the **Project name**, and select **Confirm**; the new project creates and opens its first Session automatically. In the message box, select **Upload files** (+) and choose the downloaded [`plant-growth.csv`](../../examples/plant-growth.csv), or drag the file onto the window. The uploaded file appears in the **Workspace** group of the **Workspace** panel on the right.
 
 Paste the prompt below into the message box and send it:
 
@@ -58,7 +58,7 @@ Choose **Allow this kind** here. The code still runs inside the sandbox, with on
 
 This step brings in knowledge from outside the data: query the literature databases and get an evidence summary whose references you can open one by one.
 
-Open **MCP** in the left rail and turn on **Use by default** for **PubMed** and **Europe PMC** under the built-in sources. A new Session enables only web access by default, so this is what lets the Agent query the two literature databases.
+Open **MCP** in the left rail, switch to **Official MCP**, and turn on **Use by default** for **PubMed** and **Europe PMC**. A new Session uses only the web source by default, so this is what lets the Agent query the two literature databases.
 
 Then type `/` and choose `literature-searcher`, `evidence-extractor` and `report-writer`; each appears as a chip in the message box, and naming them in the prompt works as well. Send:
 
@@ -91,7 +91,7 @@ Open **MCP** in the Desktop left rail and choose **Add MCP server → Manual ent
 | Name | `DeepWiki` |
 | Transport | Streamable HTTP |
 | URL | `https://mcp.deepwiki.com/mcp` |
-| Authentication | None / request headers, with no headers |
+| Authentication | Headers (leave empty) |
 
 Turn on **Enable service**, then select **Confirm add** to save and test the connection. Use **Test** on the server card to retry if needed. Once connected, open the card's **⋮** menu and choose **Try it** to start a Session with **DeepWiki** selected.
 
@@ -133,14 +133,14 @@ The Reviewer card lists numbers in growth-report.md that are not linked to recor
 
 ## 5. Trace the results
 
-Reviewing is only half of it; you also need to answer "where did this number come from". Open `treatment-boxplot.png` and switch from **Preview** to **Provenance**:
+Reviewing is only half of it; you also need to answer "where did this number come from". Open the `treatment-boxplot.png` artifact details (click its artifact reference in the report or reply), then switch from **Preview** to **Provenance**:
 
 - the command that produced the figure, typically a run of the analysis script, with **Download script**;
 - the **Execution log** with the exit code and the output the script printed;
 - the **Working directory** and, collapsed, the **Process environment** the command ran with;
 - the **Managed package environment**, listing the exact package versions, such as pandas, SciPy and Matplotlib, that the run used.
 
-These are records of what ran, not a description written by the model. In the **Workspace** panel, under **Files**, select the information icon next to [`plant-growth.csv`](../../examples/plant-growth.csv) to see **User upload** as its origin, then next to `treatment-boxplot.png` to see the tool and execution that wrote it, the **Linked Artifacts** and its **Revision history**.
+These are records of what ran, not a description written by the model. In the **Workspace** panel, the **Artifacts** and **Workspace** groups list this Session's artifacts and files; use the **Version** selector at the top of an artifact's details to switch between versions.
 
 Back in `growth-report.md`, compare the two versions in the **version** selector at the top of the Artifact: version 2 adds the "Where the numbers come from" section, and every value in the tables and test results should be unchanged, because the prompt asked for links, not new calculations. Both versions remain stored, and version 1 still shows the original text and its own provenance.
 
@@ -158,7 +158,7 @@ Select **Create**; the Skill is installed as soon as it is created. Open the new
 
 You can also ask the Agent in chat to create a Skill (`/skill-creator`), but `create_skill` writes a pending review draft that the current Desktop Skills page does not expose; draft review and Skill Library publication are API-only today.
 
-Create a new Session in that Project, upload [`plant-growth.csv`](../../examples/plant-growth.csv) again as in step 1, and send:
+Create a new Session in that project, upload [`plant-growth.csv`](../../examples/plant-growth.csv) again as in step 1, and send:
 
 ```text
 Use group-comparison on plant-growth.csv to compare light_hours between the treatment groups.

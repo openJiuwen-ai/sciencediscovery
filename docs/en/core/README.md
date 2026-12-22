@@ -44,7 +44,7 @@ ScienceMemory records relationships across the research process. Reviewer helps 
 
 ## 3. Research execution foundation
 
-These capabilities are the building blocks of an Agent workflow. Their role is introduced in Basic concepts; these pages describe ScienceDiscovery's implementation and usage.
+These capabilities are the building blocks of an Agent workflow; these pages describe ScienceDiscovery's implementation and usage.
 
 ### [Scientific execution environment and workspaces](execution-workspaces.md)
 
@@ -73,5 +73,5 @@ Idea Tree, RSI, ScienceMemory, and Reviewer answer:
 ## Where to go next
 
 - Understand complete workflows: [Domain guides](../domains/literature-research.md)
-- Extend capabilities: [Advanced setup](../advanced-setup/)
-- Understand implementation: [Developer documentation](../developer-docs/)
+- Extend capabilities: [Create and use custom Specialists](../advanced-setup/configure-specialists.md), [import and manage research Skills](../advanced-setup/configure-skills.md), or [configure custom MCP servers](../advanced-setup/configure-custom-mcp.md)
+- Understand implementation: [Developer documentation](../developer-docs/README.md)

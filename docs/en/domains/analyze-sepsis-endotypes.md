@@ -77,7 +77,7 @@ The following record is from repetition 3 of a historical three-run experiment u
 | Method | Spearman correlation, signed distance `1 − ρ`, average linkage; interpreted three main groups |
 | Example within-group pair | `cano_SRSq` and `davenport_SRSq`, reported correlation approximately 0.922 |
 | Example opposite-direction pair | `adaptive_score` and `inflammopathic_score`, reported correlation approximately −0.842 |
-| Delivery check | Passed: the main run completed and referenced readable, nonempty final artifacts |
+| Delivery check | Passed: the main run completed and delivered readable, nonempty final artifacts |
 | Independent quality score | 100, using the original rubric, the local scoring adapter, and a DeepSeek Flash Judge |
 
 This 100 is not an execution of the official verifier or independent confirmation of scientific validity. The repository uses the original expert rubric through a local compatible Judge adapter. Judge model and adapter choices affect comparability.
@@ -89,12 +89,12 @@ In the same experiment, repetition 1 delivered outputs but received an incomplet
 - **Correlation is not causation.** Clustering shows associations within the analyzed samples; it does not establish treatment recommendations or clinical utility.
 - **Check structural redundancy.** Some scores are algebraic functions of others. Strong correlations can follow from their definitions rather than independent biological findings.
 - **Filtering changes results.** All records, infected-only subsets, and one record per patient can yield different numbers. Align sample scope and methods before comparing analyses.
-- **Separate completion and quality.** The existing real E2E requires a completed main run referencing at least one readable, nonempty final artifact. Scientific quality is scored separately using the original rubric. Missing `trace.md` or `answer.txt` affects scoring; delivering some other artifact does not fulfill the entire original task.
+- **Separate completion and quality.** The existing real E2E requires a completed main run with both required artifacts (`trace.md` and `answer.txt`) nonempty, readable, and declared in the main Run chain's output handoff; the final chat reply need not repeat a link. Scientific quality is scored separately using the original rubric. Missing `trace.md` or `answer.txt` fails the delivery check; delivering some other artifact does not fulfill the entire original task.
 - **Do not copy example numbers.** This page helps you interpret results; it should not be supplied as Agent input or a scoring answer. Preserve the original instructions and evaluate the current data and execution record.
 
 ## Related documentation
 
 - [Quick start](../getting-started/quick-start.md): start the service, configure a model, and upload files.
 - [Shell, environments, and workspaces](../core/execution-workspaces.md): execution, files, and task states.
-- [BiomniBench-DA real E2E](../../../test/benchmarks/biomnibench-da/README.md): reproduction commands, input checks, and scoring configuration; select `BiomniBench-da-14-1` and set `E2E_BIOMNI_RUN_TIMEOUT_MS=3600000` for a one-hour budget.
+- [BiomniBench-DA real E2E](../../../test/benchmarks/biomnibench-da/README.md): reproduction commands, input checks, and scoring configuration. In **Full Hyperbot E2E**, enter `da-14-1` in `biomni-cases`; the default run budget is three hours (`E2E_BIOMNI_RUN_TIMEOUT_MS=10800000`). Set `E2E_BIOMNI_RUN_TIMEOUT_MS=3600000` for a one-hour budget.
 - [中文版](../../zh/domains/analyze-sepsis-endotypes.md).

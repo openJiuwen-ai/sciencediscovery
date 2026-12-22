@@ -7,13 +7,13 @@
 ## 开始阅读
 
 - [深度开发指南](developer-guide.md) — 阅读顺序、代码导航、当前架构事实和修改检查清单。
-- [整体运行时架构](architecture.md) — native / JiuwenSwarm executor、adapter、API、Runner 和 sidecar 拓扑。
+- [整体运行时架构](architecture.md) — Hyperbot、JiuwenSwarm 与 native executor、adapter、API、Runner 和 sidecar 拓扑。
 - [仓库布局](repository-layout.md) — services/packages ownership、依赖边界和代码入口。
 - [控制面](control-plane.md) — `services/api` 的权威状态、Run 生命周期与 executor seam。
 
 ## Agent Runtime
 
-- [Agent 后端参考](../reference/agent-backends.md) — 当前 JiuwenSwarm 默认值和 native 专属边界。
+- [Agent 后端参考](../reference/agent-backends.md) — 当前后端默认值、Hyperbot 与 JiuwenSwarm 行为，以及 native 专属边界。
 - [Native Agent 后端](agent-backend.md) — native executor 的循环、模型、工具、超时和与 JiuwenSwarm 的共同语义。
 - [Runtime Core 边界](runtime-core.md) — native executor 的底层合同。
 - [动态上下文组装](context-assembly.md) — native contributor、预算、trace 和依赖边界。

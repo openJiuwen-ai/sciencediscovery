@@ -27,7 +27,7 @@ Each model turn records model and endpoint host, CAS references for system/input
 
 ## 4. Reviewer Specialist
 
-Review is disabled until explicitly enabled. **Run review**, explicit conversation request, or `review_checkpoint` runs independently and does not determine main-run success. Quick review checks Markdown citations and computation provenance/Evidence links, persists normalized findings, renders a Reviewer card, and injects a summary into later main-agent context. Findings are read-only and do not mutate an Artifact or force another run. Smart/Deep extend the same checkpoint and finding contract.
+Reviewer Specialist and per-Session automatic review are on by default; new Sessions use the Quick level. Automatic review runs in the background when an eligible report artifact is registered, while **Review now** / **Re-run review**, an explicit request, or the `review_checkpoint` tool runs independently and does not determine main-run success. Quick review checks structure, citation format, computation provenance/Evidence links, and delivery completeness, persists normalized findings, renders a Reviewer card, and injects a summary into later main-agent context. Findings are read-only and do not mutate an Artifact or force another run. Deep adds source-by-source semantic verification and computation evidence checks on top of Quick; structured JSON artifacts are always reviewed at Quick. The system-wide Reviewer switch (read by the desktop, with no matching Desktop settings page) disables all reviews, **Auto-review** in **Session settings** turns off automatic review for one Session, and **Review now** still uses the Session's **Review level**.
 
 ## 5. Claims and Evidence
 

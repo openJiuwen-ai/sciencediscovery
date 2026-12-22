@@ -6,7 +6,7 @@
 
 | 对象 | 身份与生命周期 |
 |---|---|
-| Runner | 已注册的本地、经 SSH 隧道或直接连接的受管执行端；命令始终经过 Runner 沙箱 |
+| Runner | 已注册的本地、经 SSH 隧道或直接连接的受管执行端；Linux/macOS 的命令经过 Bubblewrap/Seatbelt 沙箱，Windows 桌面 Runner 当前为无沙箱直接执行 |
 | Workspace | 一个 Agent 实例在一个 Runner 上使用的持久文件夹；Session 主 Agent 和每个子 Agent 各有独立根目录 |
 | Environment | 在 Runner 内按 ID 选择、解析为最新版本的受管环境，可同时安装 Python 和 R |
 | Revision | 记录包状态与来源，不是可选择执行的历史环境副本 |
@@ -19,7 +19,7 @@
 
 前台 `wait_ms` 是等待响应的预算，默认 10 秒、最多 30 秒，不是杀进程的超时。到期返回仍在运行的 Execution ID；`background: true` 在接受任务后立即返回。`execution_status`、`execution_logs`、`execution_cancel` 不另起 Shell、不取 Workspace 写锁。执行在显式取消、用户停止启动它的 run 或子 Agent、所属 Agent/Session 销毁时停止；终态必须等进程清理和文件版本提交。停止 run 会取消它（及其子 Agent）启动的全部非终态执行（包括 `background: true` 提交），并压制这些执行的完成通知，使其不会唤醒新 run 或回答下一条用户消息。
 
-Session 文件面板的 **Executions & reminders** 展示执行、日志、复制和提醒。`unknown` 表示最终结果尚未确认，例如响应丢失或 API 重启，并不证明命令没运行；先检查 Runner 状态，再决定是否主动重试。Runner 已接受命令后，API 查询状态时遇到短暂错误会继续用原 Execution ID 查询，不重新提交命令。连续 5 次可重试的状态查询失败也会使结果保持 `unknown`；中间查询成功则重新计数。
+会话的 **轨迹** 标签页展示工具调用、执行、日志、复制与系统提醒。`unknown` 表示最终结果尚未确认，例如响应丢失或 API 重启，并不证明命令没运行；先检查 Runner 状态，再决定是否主动重试。Runner 已接受命令后，API 查询状态时遇到短暂错误会继续用原 Execution ID 查询，不重新提交命令。连续 5 次可重试的状态查询失败也会使结果保持 `unknown`；中间查询成功则重新计数。
 
 ### 读懂已结束的执行
 

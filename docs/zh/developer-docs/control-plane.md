@@ -2,7 +2,7 @@
 
 `services/api` 是 ScienceDiscovery 的**业务权威控制面**。它负责 Project / Session / Run 生命周期、有效配置解析、权限、工具绑定、Artifact / provenance、产品级存储，以及选择当前 Agent executor。
 
-它不等于“native Agent loop”。Native 和 JiuwenSwarm 都通过控制面的同一 Run seam 接入。
+它不等于“native Agent loop”。Native、JiuwenSwarm 与 Hyperbot 都通过控制面的同一 Run seam 接入。
 
 ## 1. 进程入口与 composition root
 
@@ -13,7 +13,7 @@
 | `src/store.ts`, `src/store/` | Project / Session / Run / settings / secrets 等权威目录状态 |
 | `src/runs/` | Session Run 状态、SSE 流、事件持久化与恢复 |
 | `src/agent-run/` | executor seam、主/子 Agent 编排、workspace bindings、run deadlines |
-| `src/native-agent/` | native executor，仅是两个 executor 之一 |
+| `src/native-agent/` | native executor，三个 executor 之一 |
 | `src/plugins/` | capability plugin 的宿主装配和控制入口 |
 | `src/evolution/` | evolve sidecar 的控制面路由与模型代理 |
 | `src/reviewer-specialist/` | Reviewer 的 API 级编排和外部 evidence gateway |
@@ -31,16 +31,17 @@ runMainRequestExecution / runSubagentTask
              ▼
 createAgentRun(profile, bindings, input)
              │
-      defaultAgentFactory()
-        ┌────┴──────────────┐
-        ▼                   ▼
-createNativeAgent   createJiuwenSwarmAgentFactory
+      configuredAgentExecutor()
+     ┌─────────┼──────────────┐
+     ▼         ▼              ▼
+createHyperbot  createJiuwenSwarm  createNativeAgent
+AgentFactory    AgentFactory
 ```
 
-`create-agent-run.ts` 根据 `jiuwenSwarmConfigFromEnv()` 选择 executor。
+`create-agent-run.ts` 的 `configuredAgentExecutor()` 读取 `SCIENCE_AGENT_EXECUTOR`（`hyperbot`、`jiuwenswarm` 或 `native`）并解析对应配置；Hyperbot 连接也可以来自数据目录中保存的设置。
 
-- 本地源码、Docker 和发行包启动器均默认使用 JiuwenSwarm；
-- 本地 `--no-jiuwenswarm` 使用 native；
+- 官方桌面安装包、Linux 二进制与 `scripts/start-stack.sh` 默认使用 Hyperbot；Docker 镜像默认使用 JiuwenSwarm；直接启动 API 且未设置 `SCIENCE_AGENT_EXECUTOR` 时使用 native；
+- `--jiuwenswarm` / `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 使用 JiuwenSwarm；`--hyperbot` / `hyperbot` 使用 Hyperbot；`--no-jiuwenswarm` / `native` 使用 native；
 - 测试也可以通过 `bindings.createAgent` 注入替身。
 
 `createAgentRun` 本身不应拥有 executor-specific loop policy。它负责把 `AgentProfile`、Workspace bindings、tool policy、budget、context contributors、versioning authority 和 abort 生命周期映射成统一 `AgentRunHandle`。
@@ -67,7 +68,7 @@ queued → running ⇄ blocked → completed | failed | cancelled | interrupted
 
 `blocked` 用于等待外部批准；`interrupted` 用于进程恢复时标记未正常结束的历史运行。
 
-## 4. JiuwenSwarm 模式下控制面没有消失
+## 4. JiuwenSwarm 与 Hyperbot 模式下控制面没有消失
 
 JiuwenSwarm 模式常见误解是“adapter 成了新的后端”。实际不是：
 
@@ -80,10 +81,13 @@ JiuwenSwarm 模式常见误解是“adapter 成了新的后端”。实际不是
 - 模型调用经 adapter 的 per-run proxy / API model gateway 保留 ScienceDiscovery provider 行为；
 - adapter frame 被映射回 ScienceDiscovery Run events。
 
+Hyperbot 模式同理：`createHyperbotAgentFactory` 在 Hyperbot 中执行模型与工具循环，但 Project / Session / Run、权限、Workspace、Artifact 与审计仍由 API 持有。平台工具通过 host-submitted tool catalog 回到产品执行路径；启用 Web 且 Bot 获得授权时，Hyperbot 原生 `web_search` / `fetch_webpage` 可替换对应产品工具。模型请求在 gateway 模式下经 API 模型网关，在 fixed 模式下直连提供方。见 [Agent 后端](../reference/agent-backends.md)。
+
 因此新增产品行为时，优先判断它属于：
 - executor-independent control plane；
 - native executor；
 - JiuwenSwarm adapter；
+- Hyperbot executor（含模型网关与宿主工具桥）；
 - 或 capability package。
 
 不要在 adapter 中复制 Session/Artifact/permission 存储。
@@ -122,7 +126,8 @@ packages/* capability
 services/api composition
        │
        ├─ native executor
-       └─ JiuwenSwarm bridge
+       ├─ JiuwenSwarm bridge
+       └─ Hyperbot executor
 ```
 
 典型 owning packages：
@@ -170,7 +175,7 @@ Runner 是独立执行边界。API / executor 通过 `packages/executor` 的 Run
 至少确认：
 
 - 是否把 capability policy 错放回 API？
-- 是否同时兼容 native / JiuwenSwarm executor？
+- 是否同时兼容 native / JiuwenSwarm / Hyperbot executor？
 - Run event 和 Artifact 语义是否保持一致？
 - 是否改变权限外部等待 / timeout 行为？
 - 是否影响恢复、取消或并发串行化？

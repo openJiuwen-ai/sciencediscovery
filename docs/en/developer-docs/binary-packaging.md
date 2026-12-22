@@ -1,10 +1,10 @@
 # Single-file Binary Packaging and Releases
 
-This document describes the Linux single-file release build, build identifiers, package contents, and first-launch bootstrap. User installation steps live in the [deployment guide](../getting-started/deployment.md).
+This document describes the Linux single-file release build, build identifiers, package contents, and first-launch bootstrap. The default package embeds Hyperbot; `--backend jiuwenswarm` builds the JiuwenSwarm package instead. User installation steps live in the [deployment guide](../getting-started/deployment.md).
 
 ## Build identifiers
 
-Runner and release builds use the first 8 characters of the Git commit as the build identifier rather than an internal milestone name.
+Runner builds use the first 8 characters of the Git commit as the build identifier rather than an internal milestone name. A single-file release package is labelled by its `--version`; the Runner embedded in it carries the commit identifier.
 
 - `pnpm build` writes the build information automatically;
 - SEA packaging preserves the same identifier;
@@ -24,7 +24,7 @@ A local/remote build mismatch is informational and does not by itself block conn
 
 ## Build a release artifact
 
-From the repository root:
+From the repository root (the command uses the default Hyperbot backend):
 
 ```bash
 case "$(uname -m)" in
@@ -38,7 +38,7 @@ esac
   --version local \
   --output dist/binary-release-local
 
-artifact="dist/binary-release-local/ScienceDiscovery-local-linux-$arch"
+artifact="dist/binary-release-local/ScienceDiscovery-local-hyperbot-linux-$arch"
 (cd dist/binary-release-local && sha256sum --check SHA256SUMS)
 "$artifact" serve
 ```
@@ -46,16 +46,35 @@ artifact="dist/binary-release-local/ScienceDiscovery-local-linux-$arch"
 The output contains:
 
 ```text
-ScienceDiscovery-<version>-linux-x86_64
-ScienceDiscovery-<version>-linux-aarch64
+ScienceDiscovery-<version>-hyperbot-linux-x86_64
+ScienceDiscovery-<version>-hyperbot-linux-aarch64
 VERSION
 SHA256SUMS
 ```
 
+`--backend hyperbot` is the default and appends `-hyperbot` to each Linux artifact name; `--backend jiuwenswarm` omits that suffix, producing `ScienceDiscovery-<version>-linux-<arch>`. The release upload workflows rename either build to the published download name without a backend suffix: the v0.4.3 release ships `ScienceDiscovery-0.4.3-linux-x86_64` and `ScienceDiscovery-0.4.3-linux-aarch64` (see the site `release.json` and the OBS upload step in `.github/workflows/publish-obs.yml`). Do not expect `-hyperbot-linux-` in the public download names.
+
 ### Build both architectures
+
+With the default Hyperbot backend, `--arch all` (or omitting `--arch`) collapses to the host architecture because embedding executes the target Node. Build each architecture on a matching host:
+
+```bash
+# On an x86_64 host:
+./scripts/package-binary-release.sh \
+  --backend hyperbot --arch x86_64 --version local \
+  --output dist/binary-release-hyperbot-x86_64
+
+# On an aarch64 host:
+./scripts/package-binary-release.sh \
+  --backend hyperbot --arch aarch64 --version local \
+  --output dist/binary-release-hyperbot-aarch64
+```
+
+The JiuwenSwarm backend can build both architectures from either host:
 
 ```bash
 ./scripts/package-binary-release.sh \
+  --backend jiuwenswarm \
   --version local \
   --output dist/binary-release-local
 
@@ -66,12 +85,13 @@ To build one architecture only:
 
 ```bash
 ./scripts/package-binary-release.sh \
+  --backend hyperbot \
   --arch x86_64 \
   --version local \
   --output dist/binary-release-local
 ```
 
-The build host needs Node, pnpm, uv, tar, zstd, and sha256sum. It needs neither Docker nor QEMU.
+The build host needs Node, pnpm, uv, tar, zstd, and sha256sum. It needs neither Docker nor QEMU. Hyperbot packages must be built on the target architecture; only JiuwenSwarm packages cross-build.
 
 Node and CPython runtimes are downloaded with versions and SHA256 values pinned in `scripts/binary-release/runtimes.json`. TypeScript outputs, web assets, and the gateway wheel are architecture-independent; the packager separately checks the ELF architecture of bundled CPython extension modules.
 
@@ -86,7 +106,8 @@ Compression defaults to zstd level 19. `SCIENCE_AGENT_PAYLOAD_ZSTD_LEVEL` can lo
 | CPython 3.12 | Relocatable Python and the base interpreter for the first-launch gateway venv |
 | Web assets | Prebuilt `apps/desktop/dist` |
 | Gateway wheel and bootstrap manifest | Product gateway wheel, hash-pinned dependency export, and uv wheel pin |
-| JiuwenSwarm and adapter | Pinned JiuwenSwarm plus the product adapter and their build-time dependency trees |
+| JiuwenSwarm and adapter | `--backend jiuwenswarm` only: pinned JiuwenSwarm plus the product adapter and their build-time dependency trees |
+| Hyperbot runtime and profile | Default `--backend hyperbot`: embedded Hyperbot headless runtime (Node, server deploy, Python Worker) and the product Hyperbot profile; `serve` starts it as a supervised child |
 | Memory graph | Product wheel and locked dependencies installed per architecture; supervised on loopback with local persistent storage, without Neo4j |
 | micromamba | Pinned version seeded to the data directory on first launch and verified by Runner |
 
@@ -117,6 +138,8 @@ Two dependency layers are then prepared:
 1. **uv** — download the build-pinned uv wheel from the configured PyPI index, verify its SHA256, and place the executable under `<data-dir>/tools/uv/`;
 2. **gateway Python environment** — create `<data-dir>/envs/gateway` on the bundled CPython and install the hash-pinned requirements exported from the root `uv.lock` (the uv workspace's single lockfile shared by the five sidecars).
 
+In a Hyperbot package, `serve` also provisions the bundled Bot identity under `<data-dir>/hyperbot/` and starts the embedded Hyperbot headless service. If that service cannot start, the launcher keeps running so the Hyperbot connection guide remains reachable.
+
 Related variables:
 
 | Variable | Purpose |
@@ -129,7 +152,7 @@ For offline deployments, complete one first launch on a connected host and copy 
 
 ## Process relationships after launch
 
-Single-file `serve` starts and supervises the required runtime components. The user-facing port remains 4310. See [Runtime architecture](architecture.md) for exact process boundaries, adapter/API relationships, and tool execution paths.
+Single-file `serve` starts and supervises the required runtime components. The user-facing port remains 4310; the default Hyperbot package supervises the bundled Hyperbot service as well. See [Runtime architecture](architecture.md) for exact process boundaries, adapter/API relationships, and tool execution paths.
 
 Bundled Python MCP servers are spawned on demand by the API rather than supervised as permanent launcher children.
 

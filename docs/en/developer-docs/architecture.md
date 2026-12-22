@@ -2,16 +2,17 @@
 
 This page describes the **current code paths only**. Historical migration designs are not implementation authority; when documents disagree, prefer `scripts/start-stack.sh`, `services/api/src/agent-run/create-agent-run.ts`, `services/adapter/`, `services/runner/`, and the architecture checker.
 
-## 1. Two Agent executors, one control plane
+## 1. Three Agent executors, one control plane
 
-ScienceDiscovery keeps Project, Session, permission, tool implementation, Artifact, provenance, and run-event authority in the Node control plane `services/api`. The Agent executor has two implementations:
+ScienceDiscovery keeps Project, Session, permission, tool implementation, Artifact, provenance, and run-event authority in the Node control plane `services/api`. The Agent executor has three implementations:
 
 | Executor | Selection | Where the loop runs | Public entry |
 | --- | --- | --- | --- |
+| Hyperbot | default for `--mode local` and default release packages; `--hyperbot` or `SCIENCE_AGENT_EXECUTOR=hyperbot` | Hyperbot headless service, bundled in release packages or external for local source | API directly on `:4310` |
+| JiuwenSwarm | default for Docker; `--jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` | JiuwenSwarm, bridged by the ScienceDiscovery adapter | adapter `:4310`, API moves to `:4410` |
 | Native | `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native` | `services/api/src/native-agent/` | API directly on `:4310` |
-| JiuwenSwarm | default in local source, Docker, and release modes | JiuwenSwarm, bridged by the ScienceDiscovery adapter | adapter `:4310`, API moves to `:4410` |
 
-The important invariant is that **changing executor does not move authoritative product state out of the API**. `createAgentRun()` selects between `createNativeAgent` and `createJiuwenSwarmAgentFactory` through `defaultAgentFactory()`.
+The important invariant is that **changing executor does not move authoritative product state out of the API**. `createAgentRun()` selects among `createHyperbotAgentFactory`, `createJiuwenSwarmAgentFactory`, and `createNativeAgent` through `configuredAgentExecutor()`.
 
 ## 2. Current process topology
 
@@ -66,20 +67,41 @@ JiuwenSwarm gateway
 
 The adapter protocol and measured JiuwenSwarm behavior are documented in `services/adapter/README.md`. HTTP routes not migrated into the adapter are reverse-proxied to the TypeScript API.
 
+### 2.3 Hyperbot mode
+
+```text
+Browser
+   │ REST / SSE :4310
+   ▼
+services/api
+   ├─ authoritative Project / Session / Run state
+   ├─ tool construction, permission, Artifact, provenance
+   ├─ createAgentRun()
+   └─ Hyperbot agent factory
+            │ Hyperbot headless API
+            ▼
+Hyperbot headless service
+   ├─ model calls ──▶ API /internal/hyperbot-model/<token>/v1/chat/completions ──▶ provider
+   └─ host tool calls ──▶ API tool bridge ──▶ Runner / MCP / workspace / etc.
+```
+
+Default release packages embed the Hyperbot runtime and start it as a supervised launcher child; a local source stack connects to the configured Hyperbot headless service. Hyperbot owns the model/tool loop, while tool execution, permissions, Artifacts, and run events stay with the API. See [Agent backends](../reference/agent-backends.md) for connection variables and the profile.
+
 ## 3. Startup-mode matrix
 
 `scripts/start-stack.sh` is the authority for source/Docker composition:
 
 | Mode | Default executor | Adapter | API port |
 | --- | --- | --- | --- |
-| `--mode local` | JiuwenSwarm | 4310 | 4410 |
+| `--mode local` | Hyperbot | not started | 4310 |
+| `--mode local --jiuwenswarm` | JiuwenSwarm | 4310 | 4410 |
 | `--mode local --no-jiuwenswarm` | native | not started | 4310 |
 | `--mode docker` | JiuwenSwarm | 4310 | 4410 |
 | `--mode docker --no-jiuwenswarm` | native | not started | 4310 |
 
-The packaged single-file launcher also defaults to JiuwenSwarm. `--jiuwenswarm` explicitly selects the default in either stack mode.
+The packaged single-file launcher runs the backend its payload was built with: the default `--backend hyperbot` package runs Hyperbot, and `--backend jiuwenswarm` runs JiuwenSwarm. `--hyperbot`, `--jiuwenswarm`, and `--no-jiuwenswarm` override the packaged or stack default; `--hyperbot` is local-only (`--mode local` or a binary), and Docker rejects it.
 
-Runner remains loopback-only on `:4311` by default in either executor.
+Runner remains loopback-only on `:4311` by default in any executor.
 
 ## 4. Service and sidecar responsibilities
 
@@ -93,12 +115,13 @@ Runner remains loopback-only on `:4311` by default in either executor.
 | `services/paper` | on-demand Python worker | bounded PDF extraction |
 | `services/gateway` | **not an HTTP service** | bundled Python MCP server code and interpreter environment |
 | JiuwenSwarm | external/bundled runtime | conversation/loop implementation for the JiuwenSwarm executor |
+| Hyperbot | external/bundled runtime | model and tool loop for the Hyperbot executor; embedded and supervised by default release packages |
 
 Do not treat `services/gateway` as the current Agent gateway service, and do not treat deer-flow as a current runtime dependency.
 
 ## 5. Shared control-plane path for a Run
 
-Both executors share the same control plane before `createAgentRun()` and after tool calls:
+All executors share the same control plane before `createAgentRun()` and after tool calls:
 
 1. HTTP receives a Session message.
 2. API resolves effective settings, model, Skills, Specialists, Connectors, Workspace, and permission state.
@@ -138,6 +161,8 @@ pnpm architecture:check
 | Agent Run | `services/api/src/agent-run/create-agent-run.ts` |
 | Native executor | `services/api/src/native-agent/` |
 | JiuwenSwarm executor | `services/api/src/agent-run/jiuwenswarm-agent.ts` |
+| Hyperbot executor | `services/api/src/agent-run/hyperbot-agent.ts` |
+| Hyperbot model gateway | `services/api/src/agent-run/hyperbot-model-gateway.ts` |
 | JiuwenSwarm front door | `services/adapter/src/sciencediscovery_adapter/` |
 | Tool/runtime capability | `packages/tools`, `packages/workspace`, capability packages |
 | Sandbox execution | `services/runner/src/server.ts` + `packages/executor` |
@@ -150,7 +175,7 @@ pnpm architecture:check
 
 - Is this capability policy or process/protocol composition?
 - Is there already an owning package?
-- Do both native and JiuwenSwarm executors need adaptation?
+- Do all affected executors (Hyperbot, JiuwenSwarm, native) need adaptation?
 - Does it change public/internal ports or sidecar lifecycle?
 - Does it change authoritative Run/Tool/Artifact/Permission ownership?
 - Does it add a package dependency edge, and does `pnpm architecture:check` pass?

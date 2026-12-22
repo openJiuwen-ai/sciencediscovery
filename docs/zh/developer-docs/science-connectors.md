@@ -88,10 +88,9 @@ Source Catalog 只暴露 MCP server 中实际存在且 schema 兼容的工具。
 来源类型为 `knowledge-base`，不预设学科、页面分类或领域标签；服务需符合下述 HTTP 接口约定。
 启用分两层：`extensions_config.json` 中 `mcpServers.llm-wiki.enabled`（默认 `true`，与其他内置 MCP 一致）
 控制是否允许拉起桥接进程；未配置 URL 时也不会拉起。会话数据源开关默认关闭（`enabledByDefault: false`），
-需在会话中启用 **LLM Wiki** 后 Agent 才能调用。在「系统设置 → MCP → 内置」中填写 Wiki HTTP origin
-（例如 `http://127.0.0.1:8100`，不加 `/api/v1`）和可选的 Bearer token，保存时会测试检索接口。
-未填写 URL 时数据源显示为未配置，不向 Agent 提供工具。也可在 API 进程环境中配置
-`SCIENCE_AGENT_LLM_WIKI_URL` 和 `SCIENCE_AGENT_LLM_WIKI_TOKEN`；界面保存的配置会覆盖环境值。
+需在会话中启用 **LLM Wiki** 后 Agent 才能调用。当前桌面端没有 Wiki URL / token 编辑页：请在 API 进程环境中配置
+`SCIENCE_AGENT_LLM_WIKI_URL`（HTTP origin，例如 `http://127.0.0.1:8100`，不加 `/api/v1`）和可选的 `SCIENCE_AGENT_LLM_WIKI_TOKEN`，或通过受认证的 `PUT /api/mcp/llm-wiki/settings` 写入 `{"url": "...", "token": "..."}`（`GET` 返回 `{url, hasToken}`；保存不会测试检索接口）。API 保存的值覆盖环境值；把 `url` 设为 `""` 会移除该覆盖并恢复部署环境值。
+未配置 URL 时数据源显示为未配置，不向 Agent 提供工具。
 URL 同时供 Node 引用生成和 Python HTTP 请求使用，
 请保留配置文件中的 `$SCIENCE_AGENT_LLM_WIKI_URL` 映射。服务地址应从 API/桥接进程所在机器访问；
 容器内的 `127.0.0.1` 指向容器自身。

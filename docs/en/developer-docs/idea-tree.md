@@ -8,7 +8,7 @@ Subagents.
 
 ## Use
 
-In **System settings** → **Idea Tree**, configure the default budget and role prompts.
+In **Settings → Idea Tree**, configure the default budget and role prompts.
 Then enter `/idea-tree <research task>` or `/idea-tree-team <research task>` in a
 session to start it. The frontend has no separate form for an objective, source text,
 or files. `objective` and `materials` remain backend inputs for creating research.
@@ -24,7 +24,7 @@ existing insights to explore new directions or improve existing candidates. At t
 depth limit, the engine can create a sibling improvement.
 
 You can replace the design, three assessment, aggregation, and propagation role prompts
-in **System settings**. Changes apply to new research. The backend manages ideation
+in **Settings → Idea Tree**. Changes apply to new research. The backend manages ideation
 prompts and does not expose an additional editor for them. Default scoring retains
 activity, stability, and sustainability dimensions, and Python calculates the weighted
 score.

@@ -2,7 +2,7 @@
 
 本文列出 Agent 循环中模型可见的全部工具。工具由 `packages/workspace` 的 `createWorkspaceTools` 构建，并由 `packages/tools` 注册和调度：**实现全部在 Node 控制面**，模型请求里只带名称、描述与 JSON Schema（见 [agent-backend.md](../developer-docs/agent-backend.md)）。除标注「恒有」外，工具是否出现取决于会话配置；最终列表还会经 `toolPolicy` 过滤（子 Agent 可被限制为白名单子集）。
 
-下表描述**产品自有工具**及 native executor 的可见名称。Hyperbot 后端提交同一张表，但去掉或改名其中几项，并叠加 Hyperbot 原生工具，清单见 [Agent 后端](agent-backends.md#hyperbot)。JiuwenSwarm 后端的替换关系与开关同样见 [Agent 后端](agent-backends.md)。
+下表描述**产品自有工具**及 native executor 的可见名称。Hyperbot 后端提交同一张表，但去掉或改名其中几项，并叠加 Hyperbot 原生工具，清单见 [Agent 后端](agent-backends.md#使用-hyperbot-后端)。JiuwenSwarm 后端的替换关系与开关同样见 [Agent 后端](agent-backends.md)。
 
 ## 基础工具（恒有）
 
@@ -100,7 +100,7 @@
 | `stop_evolve_run` | 部署注册了演进能力且能停止 run | `runId`（必填，`create_evolve_run` 返回的 id）。用户的评分公式或评估器改变时，先停掉正在跑的搜索再提新的：同时跑两个搜索会平分预算、各按不同公式打分，用户也无法判断哪个结果算数。停止一个已结束的搜索不会报错，只回它的终态 |
 | `read_skill` | 本次运行至少选择一个技能（Hyperbot 目录不提交，改用原生 `read_skill`） | `skillId`（枚举限定为本次运行选中的技能）；按需读取冻结 revision 的完整 `SKILL.md` instructions，并列出可选 supporting resources |
 | `read_skill_resource` | 选中的技能中至少一个带文本资源（Hyperbot 目录不提交，改用原生 `read_skill` 的资源路径） | `skillId`（枚举限定为本次运行选中的技能）+ `path`；读取 `read_skill` 后按需加载 supporting resource，返回有界 UTF-8 内容，**从不**执行或安装 |
-| `create_skill` | 主 Agent 本次运行选中且已通过 `read_skill` 加载 `skill-creator` | 从用户明确描述生成持久化但未激活的 Skill 草稿；同名待审 Skill 的再次修改会更新同一个审核项，并与上一次 Agent 提案做 Diff；对话中提供审核入口，用户确认后把审核内容发布为 Skill Library 的新不可变版本，并同时装进技能目录 |
+| `create_skill` | 主 Agent 本次运行选中且已通过 `read_skill` 加载 `skill-creator` | 从用户明确描述生成持久化但未激活的 Skill 草稿；同名待审 Skill 的再次修改会更新同一个审核项，并与上一次 Agent 提案做 Diff。草稿的审核、确认与发布目前只通过 API 提供（`/api/skill-review-drafts`、`/api/skill-libraries`），桌面端 **技能** 页面没有草稿审核或发布入口 |
 | `propose_skill_library_update` | 本次运行有可写的 Skill Library（内置库只读） | 根据 `libraryId`、可选 `baseVersionId`、1–16 个操作和理由创建待处理的自进化提案；执行 dry-run 提交并返回 diff、诊断与冲突，不移动库的 head |
 | `publish_skill_library_update` | 本次运行有可写的 Skill Library，且用户已授权 | 在 `host` 权限提示下（资源 `skill-library-proposals:<ids>`，审批卡片 `skill-publish`）发布同一库的 1–50 个提案。所有仍待处理的提案会合并为一个新的不可变库版本；已发布的 id 视为已满足并返回其既有 `publishedVersionId`，因此重试丢失的响应是安全的，全部为已发布提案的批次不会创建新版本。已拒绝或不存在的 id 会报错，并点明 id 与状态 |
 

@@ -6,7 +6,7 @@ This is the complete English documentation set.
 
 ## Getting started
 
-- [Install and deploy](getting-started/deployment.md) — install on Windows, macOS, or Linux, with long-running operation and first-run troubleshooting.
+- [Install and deploy](getting-started/deployment.md) — install on Windows, macOS, or Linux, with first-run setup and troubleshooting.
 - [End-to-end walkthrough](getting-started/quick-start.md) — from one dataset to a traceable conclusion: statistics, external evidence, Reviewer review, tracing, and a Skill of your own.
 
 This section is just those two pages: install first, then follow the walkthrough once end to end.
@@ -32,8 +32,8 @@ This section is just those two pages: install first, then follow the walkthrough
 
 ## Reference
 
-- [Agent backends](reference/agent-backends.md) — current JiuwenSwarm defaults, native opt-out, tools, planning, Skills, and subagents.
-- [CLI](reference/cli.md) — command and behavior reference for `serve`, `run`, `extract`, and `version`.
+- [Agent backends](reference/agent-backends.md) — Hyperbot defaults, JiuwenSwarm/native switches, tools, planning, Skills, and subagents.
+- [CLI](reference/cli.md) — command and behavior reference for `serve`, `run`, `extract`, `update`, and `version`.
 - [Built-in research capabilities](reference/builtin-research-capabilities.md)
 - [Configuration](reference/configuration.md)
 - [REST API](reference/rest-api.md)

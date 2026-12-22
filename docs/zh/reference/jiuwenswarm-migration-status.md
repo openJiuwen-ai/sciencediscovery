@@ -1,6 +1,6 @@
 # JiuwenSwarm 迁移：现状与交接
 
-> **归档迁移快照。** 下文的 issue 状态、测试数量、限制和默认值记录的是旧版基线，不能用于当前配置。所有启动器现在默认使用 JiuwenSwarm；子任务默认由平台 `task` 分发并由 Swarm 执行。当前行为请看 [Agent 后端](agent-backends.md)和[子代理编排](../developer-docs/subagent-orchestration.md)。
+> **归档迁移快照。** 下文的 issue 状态、测试数量、限制和默认值记录的是旧版基线，不能用于当前配置。本快照记录时所有启动器默认使用 JiuwenSwarm；当前源码与发行包默认使用 Hyperbot（见 [Agent 后端](agent-backends.md)）。子任务由平台 `task` 分发并由 Swarm 执行。当前行为请看 [Agent 后端](agent-backends.md)和[子代理编排](../developer-docs/subagent-orchestration.md)。
 
 issue 84（复用 JiuwenSwarm 后端）做到哪一步、现在能跑什么、什么还没做，以及如何开始做某个子 issue。源码启动方法见[本地模式](../getting-started/deployment.md#本地模式源码检出)。
 

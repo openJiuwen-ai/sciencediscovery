@@ -1,8 +1,10 @@
 # 安装 ScienceDiscovery
 
-Windows 使用桌面安装程序，装完之后双击就能用：不需要打开浏览器，也不需要手动粘贴本地服务访问令牌。
+Windows 与 macOS 使用桌面安装程序，装完之后直接打开应用即可：不需要打开浏览器，也不需要手动粘贴本地服务访问令牌。
 
 Linux 使用预编译单文件发行包：下载后在终端执行一条命令启动服务，再用浏览器打开 Desktop 工作台。
+
+以下截图展示 Windows 首次启动向导；其中工作区选择与环境准备窗口目前为中文界面。
 
 ## 前置条件
 
@@ -20,6 +22,11 @@ Linux 使用预编译单文件发行包：下载后在终端执行一条命令�
 - Bubblewrap 0.6+，推荐 0.8+，并允许非特权用户命名空间（Debian 11 自带的 0.4.1 版本过低）；
 - 首次启动可访问互联网，用于准备运行依赖；
 - 至少一个模型服务商的 API Key。
+
+### macOS
+
+- Apple Silicon（M 系列）Mac；macOS 14 或更高；
+- 至少一个模型服务商的 API Key（也可以用华为账号登录，通过积分使用模型）。
 
 ## Windows 首次启动设置
 
@@ -66,6 +73,15 @@ Linux 使用预编译单文件发行包：下载后在终端执行一条命令�
 
 ![主界面](../../images/install/win-12-home.png)
 
+## macOS 安装与首次启动
+
+1. 从[官网下载页](https://sciencediscoveryai.com/)（点击 **下载 ScienceDiscovery**）或 [Releases 页面](https://github.com/openJiuwen-ai/sciencediscovery/releases)下载 `ScienceDiscovery-<version>-mac-arm64.dmg`。
+2. 打开 DMG，把 ScienceDiscovery 拖入「应用程序」。
+3. 首次打开若被系统拦截，到「系统设置 → 隐私与安全性」中允许打开。
+4. 首次启动与 Windows 相同：选择研究工作区（默认 `~/Library/Application Support/ScienceDiscovery`）、等待准备运行环境，然后登录华为账号或配置自定义模型。登录与模型配置页面随应用语言显示。
+
+> 当前只发布 Apple Silicon（ARM64）安装包，不支持 Intel Mac。
+
 ## Linux 安装与启动
 
 ### 安装 Bubblewrap
@@ -78,14 +94,14 @@ sudo dnf install -y bubblewrap       # Fedora / RHEL / openEuler
 
 ### 下载发行包
 
-从 [Releases 页面](https://github.com/openJiuwen-ai/sciencediscovery/releases)下载与你的架构匹配的文件：
+从[官网下载页](https://sciencediscoveryai.com/)（点击 **下载 ScienceDiscovery**）或 [Releases 页面](https://github.com/openJiuwen-ai/sciencediscovery/releases)下载与你的架构匹配的文件：
 
 ```text
-ScienceDiscovery-<version>-hyperbot-linux-x86_64
-ScienceDiscovery-<version>-hyperbot-linux-aarch64
+ScienceDiscovery-<version>-linux-x86_64
+ScienceDiscovery-<version>-linux-aarch64
 ```
 
-请把文件放在本地磁盘的用户主目录下，不要放在网络盘或压缩包内。
+请把文件放在本地磁盘（例如用户主目录），不要放在网络盘或压缩包内直接运行。
 
 ### 启动服务
 
@@ -120,6 +136,7 @@ ssh -N -L 4310:127.0.0.1:4310 <user>@<remote-host>
 ScienceDiscovery serve [options]        启动 Desktop 客户端、控制 API 和沙箱 Runner
 ScienceDiscovery run [input] [options]  向运行中的 serve 提交 Agent 任务
 ScienceDiscovery extract --to <dir>     解出内置运行时，但不启动服务
+ScienceDiscovery update [options]       检查并安装更新（Linux 二进制）
 ScienceDiscovery version                打印发布版本和内置运行时版本
 ScienceDiscovery help                   显示全部命令和选项
 ```
@@ -131,6 +148,7 @@ ScienceDiscovery help                   显示全部命令和选项
 | `--data-dir <path>` | 指定数据目录 |
 | `--host <address>` | 指定 Web/API 监听地址 |
 | `--port <port>` | 指定 Web/API 端口 |
+| `--runner-port <port>` | 指定 Runner 回环端口（默认 4311） |
 | `--env-file <path>` | 从文件读取环境变量 |
 | `--skip-sandbox-check` | 允许在沙箱不可用时只启动 UI；此时代码执行不可用 |
 
@@ -168,8 +186,11 @@ ScienceDiscovery help                   显示全部命令和选项
 
 ### 卸载
 
-打开 **设置 → 应用 → 已安装的应用**，找到 ScienceDiscovery 卸载。
-卸载不会删除你选择的工作区目录，需要时手动删除。
+- Windows：打开 **Windows 设置 → 应用 → 已安装的应用**，找到 ScienceDiscovery 卸载。卸载程序默认保留用户数据（界面设置、运行环境与密钥、智能体实例数据）；只有勾选卸载器中的「同时删除用户数据」，才会一并删除数据目录。
+- macOS：打开应用菜单的 **帮助 → 卸载与数据清理…**。把应用拖入废纸篓不会删除数据；在该对话框可查看数据位置，并选择 **删除全部用户数据…**（不可恢复）。
+- Linux：删除 `ScienceDiscovery` 二进制；如需同时清除状态，删除数据目录（默认 `.sciencediscovery-data`，或首次启动/`--data-dir` 指定的目录）。
+
+卸载应用本体不会自动改动项目文件；彻底清理前请先确认数据目录和工作区位置。
 
 ### Linux 提示缺少 `bwrap`
 

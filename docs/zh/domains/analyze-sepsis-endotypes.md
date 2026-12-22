@@ -77,7 +77,7 @@ The original task above defines the scientific scope and required outputs. The p
 | 方法 | Spearman 相关、带符号距离 `1 − ρ`、average linkage，解释为三个主要组 |
 | 一对同组评分 | `cano_SRSq` 与 `davenport_SRSq`，报告相关系数约 0.922 |
 | 一对反向评分 | `adaptive_score` 与 `inflammopathic_score`，报告相关系数约 −0.842 |
-| 交付检查 | 通过：主任务完成，最终回复引用的非空产物可以读取 |
+| 交付检查 | 通过：主任务完成，交付的最终产物非空且可读取 |
 | 独立质量评分 | 100；使用原始 rubric、本地评分适配器和 DeepSeek Flash Judge |
 
 这个 100 分不是官方验证器的运行结果，也不是科学结论已被独立证实。仓库使用原始专家 rubric，但通过本地兼容接口调用 Judge；评分模型和适配器会影响可比性。
@@ -89,12 +89,12 @@ The original task above defines the scientific scope and required outputs. The p
 - **相关性不是因果关系。** 聚在一起只能说明这些评分在所分析样本中的变化有关联，不能直接推出治疗建议或临床有效性。
 - **检查结构性重复。** 部分评分由其他评分代数运算得到，高相关可能来自定义本身，不能全部解释成独立生物学发现。
 - **筛选会影响结果。** 全部记录、感染患者子集、每位患者仅保留一条记录可能得到不同数字。比较两次分析前，先核对样本范围和方法。
-- **完成与质量分别判断。** 现有真实 E2E 要求主任务完成，并引用至少一个可读取的非空最终产物；科学正确性由原始 rubric 单独评分。缺少 `trace.md` 或 `answer.txt` 会影响评分，即使有其他产物也不能代表原题完整交付。
+- **完成与质量分别判断。** 现有真实 E2E 要求主任务完成，并且 `trace.md` 与 `answer.txt` 两份必需产物都已声明在主 Run 链的输出交接中、非空且可读取；最终回复不必重复链接。科学正确性由原始 rubric 单独评分。缺少 `trace.md` 或 `answer.txt` 会不通过交付检查，即使有其他产物也不能代表原题完整交付。
 - **不要照抄示例数字。** 本文只帮助阅读结果，不应作为 Agent 的任务输入或评分答案。保留原始指令，依据当次数据和执行记录判断。
 
 ## 相关文档
 
 - [快速开始](../getting-started/quick-start.md)：启动服务、配置模型和上传文件。
 - [Shell、环境与工作区](../core/execution-workspaces.md)：理解执行、文件和任务状态。
-- [BiomniBench-DA 真实 E2E](../../../test/benchmarks/biomnibench-da/README.md)：复现命令、输入校验与评分配置；选择 `BiomniBench-da-14-1`，需要一小时预算时设置 `E2E_BIOMNI_RUN_TIMEOUT_MS=3600000`。
+- [BiomniBench-DA 真实 E2E](../../../test/benchmarks/biomnibench-da/README.md)：复现命令、输入校验与评分配置。在 **Full Hyperbot E2E** 的 `biomni-cases` 中填入 `da-14-1`；默认运行预算为三小时（`E2E_BIOMNI_RUN_TIMEOUT_MS=10800000`），需要一小时预算时设为 `E2E_BIOMNI_RUN_TIMEOUT_MS=3600000`。
 - [English version](../../en/domains/analyze-sepsis-endotypes.md).
