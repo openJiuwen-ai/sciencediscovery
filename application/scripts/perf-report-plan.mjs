@@ -386,6 +386,30 @@ const rowsOf = (doc, pick) => (doc?.rows || []).filter(pick);
 // Launches are told apart by sessionIndex where the rows carry one (desktop
 // gates), else by sessionKind (the D3 `sessions[]` shape); a doc with neither
 // is a single launch and comes back unchanged.
+// ⑤b's later-chat rows live in a DIFFERENT chat window from ⑤ on Linux's D3
+// `sessions[]` shape: perf-api-gate.mjs judges the whole-log later-chat pair
+// once, on the last chat window, while the first window carries ⑤. Selecting
+// only the first answered launch therefore threw the later-chat rows away and
+// left ⑤b reading 未采到 even though later-chat-e2e was measured. They are
+// collected from EVERY chat window instead, one row per component: a measured
+// row always wins over a skipped/notApplicable twin (Windows stacks round 0/2
+// exemptions around round 1's measurement), and ties prefer the later window.
+const LATER_CHAT_COMPS = new Set(["later-chat-e2e", "later-chat-app"]);
+const isMeasuredChatRow = (r) => Boolean(r) && typeof r.durationMs === "number" && r.verdict !== "skipped" && !r.notApplicable;
+const CHAT_ROW_RANK = { hang: 5, misordered: 5, regression: 4, blocked: 3, ok: 2, observed: 1, "not-judged": 1, skipped: 0 };
+function pickLaterChatRows(all) {
+  const picked = new Map();
+  for (const r of all) {
+    if (!r || !LATER_CHAT_COMPS.has(r.component)) continue;
+    const prev = picked.get(r.component);
+    if (!prev) { picked.set(r.component, r); continue; }
+    const score = (row) => isMeasuredChatRow(row)
+      ? 100 + (CHAT_ROW_RANK[row.verdict] ?? 0)
+      : row.notApplicable ? 10 : 1;
+    if (score(r) >= score(prev)) picked.set(r.component, r);
+  }
+  return [...picked.values()];
+}
 function chatLaunchRows(all) {
   if (!all.length) return all;
   const launchOf = (r) => r.sessionIndex ?? r.sessionKind ?? null;
@@ -395,7 +419,9 @@ function chatLaunchRows(all) {
   return groups.find(isAnswered) ?? groups[groups.length - 1];
 }
 function chatRowsAnswered(doc) {
-  return chatLaunchRows(rowsOf(doc, () => true));
+  const all = rowsOf(doc, () => true);
+  const firstRows = chatLaunchRows(all.filter((r) => !LATER_CHAT_COMPS.has(r.component)));
+  return [...firstRows, ...pickLaterChatRows(all)];
 }
 // Sessions are chosen by KIND, never by position in the log. The earlier form
 // filtered on `sessionIndex === 0 / 2 / 1`, which assumed the log holds exactly
@@ -538,7 +564,6 @@ function cardVerdict(rows) {
 // row, the listed rows and every other judged row of the same document that
 // belongs to this metric. Before this, a hanging `model-dispatch` (nested
 // inside first-byte, so unlisted) rendered as 「hang 失败项 0」.
-const LATER_CHAT_COMPS = new Set(["later-chat-e2e", "later-chat-app"]);
 const notListed = (shown, all) => all.filter((r) => r && !shown.includes(r));
 // (PR #2603 review F21) Each row is read with ITS group's unit. ① is measured
 // in MB: `mkRow` only treats a healthy size row as having a baseline when the
@@ -743,14 +768,22 @@ function selectChatRows(all) {
   const chatRows = all.filter(isChat);
   const other = all.filter((r) => !isChat(r));
   if (!chatRows.length) return all;
-  if (chatRows.some((r) => r.sessionIndex !== undefined)) return [...other, ...chatLaunchRows(chatRows)];
-  const picked = [];
-  for (const comp of new Set(chatRows.map((r) => r.component))) {
-    const same = chatRows.filter((r) => r.component === comp);
-    const measured = same.find((r) => typeof r.durationMs === "number" && r.verdict !== "skipped");
-    picked.push(measured ?? same[same.length - 1]);
+  // ⑤ picks the answered first-chat launch; ⑤b picks its measured later-chat
+  // rows from EVERY chat window (the D3 Linux gate files them on the last
+  // window), so a skipped round can never bury a measured one.
+  const nonLater = chatRows.filter((r) => !LATER_CHAT_COMPS.has(r.component));
+  let firstSelected;
+  if (nonLater.some((r) => r.sessionIndex !== undefined)) {
+    firstSelected = chatLaunchRows(nonLater);
+  } else {
+    firstSelected = [];
+    for (const comp of new Set(nonLater.map((r) => r.component))) {
+      const same = nonLater.filter((r) => r.component === comp);
+      const measured = same.find(isMeasuredChatRow);
+      firstSelected.push(measured ?? same[same.length - 1]);
+    }
   }
-  return [...other, ...picked];
+  return [...other, ...firstSelected, ...pickLaterChatRows(chatRows)];
 }
 const history = (() => {
   let runs = []; // { label, rows, machine } — oldest first

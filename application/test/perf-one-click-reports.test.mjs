@@ -752,6 +752,216 @@ test("plan renderer (m): a completed but unanswered window before the answered o
   }
 });
 
+// --- Linux D3 `sessions[]` multi-window ⑤b (later-chat) ---------------------------
+// perf-api-gate.mjs writes one session per chat window: the first answered
+// window carries ⑤ (first-chat-*), and the whole-log later-chat pair is judged
+// once on the last window. Selecting only the answered first-chat launch threw
+// ⑤b away, so the plan report read 未采到 while later-chat-e2e was measured.
+const d3Ledger = (windowMs, modelMs, appMs, ordinal, modelNames = ["sd-mock"]) => ({
+  windowMs, sumMs: windowMs, residualMs: 0, complete: true, missing: [],
+  modelMs, appMs, modelCalls: 1, modelNames, chatOrdinal: ordinal, dataDirCold: true, answered: true,
+  parts: [{ key: "run-enqueue", ms: 18 }], nested: [],
+});
+const d3ChatRow = (component, verdict, durationMs, extra = {}) => ({
+  component, verdict, durationMs, budget: 180000, sessionKind: "first", ...extra,
+});
+const linuxD3ChatDoc = ({ firstE2e = 1418, laterE2e = 418, laterApp = 412 } = {}) => ({
+  ...docBase, kind: "first-chat", agentBackend: "jiuwenswarm", machine: "linux-x64",
+  sessions: [
+    {
+      kind: "first", outcome: "answered",
+      rows: [d3ChatRow("first-chat-e2e", "ok", firstE2e)],
+      summary: { hang: 0, regression: 0, ok: 1, blocked: 0, skipped: 0 },
+      firstChat: d3Ledger(firstE2e, 756, firstE2e - 756, 1),
+    },
+    {
+      kind: "first", outcome: "answered",
+      rows: [
+        d3ChatRow("later-chat-e2e", "ok", laterE2e),
+        d3ChatRow("later-chat-app", "ok", laterApp, {
+          windowMs: laterE2e, modelMs: laterE2e - laterApp, modelCalls: 1,
+          modelRemoved: true, modelNames: ["sd-mock"],
+          chats: [{ windowMs: laterE2e, modelMs: laterE2e - laterApp, appMs: laterApp, modelCalls: 1 }],
+        }),
+      ],
+      summary: { hang: 0, regression: 0, ok: 2, blocked: 0, skipped: 0 },
+      firstChat: d3Ledger(laterE2e, laterE2e - laterApp, laterApp, 2),
+    },
+  ],
+  accounting: { failed: [] },
+});
+const planCardOf = (html, title) => {
+  const from = html.indexOf(`<span class="r-card-title">${title}`);
+  assert.ok(from >= 0, `the ${title} card must render`);
+  const nextCard = html.indexOf('<span class="r-card-title">', from + 10);
+  const ledger = html.indexOf("<!-- ===== BLOCK 2", from + 10);
+  const cut = [nextCard, ledger].filter((n) => n > from).sort((a, b) => a - b)[0];
+  return html.slice(from, cut === undefined ? undefined : cut);
+};
+
+for (const [label, firstE2e, laterE2e, laterApp] of [["x64", 1418, 418, 412], ["arm64", 662, 188, 184]]) {
+  test(`plan renderer (n-${label}): Linux D3 sessions[] multi-window ⑤b shows the measured later-chat window`, () => {
+    const tmp = tmpDir(`linux-d3-5b-${label}`);
+    try {
+      write(tmp, "perf-5-first-chat-linux.json", linuxD3ChatDoc({ firstE2e, laterE2e, laterApp }));
+      const html = render(tmp);
+      const first = planCardOf(html, "⑤ 首对话");
+      const firstTxt = firstE2e >= 1000 ? `${(firstE2e / 1000).toFixed(2)} s` : `${firstE2e} ms`;
+      assert.match(first, new RegExp(`大指标 · first-chat-e2e ${firstTxt.replace(".", "\\.")}`),
+        "⑤ still reads the first answered window, not the later one");
+      const later = planCardOf(html, "⑤b 后续对话");
+      assert.match(later, new RegExp(`大指标 · later-chat-e2e ${laterE2e} ms（第 2 条消息整窗）`),
+        "⑤b's big number is the measured later-chat-e2e from the later session window");
+      assert.match(later, /mock 模型/, "⑤b still carries the mock-model annotation");
+      assert.ok(!/未采到|跳过（合理）/.test(later), "a measured later chat is never rendered as 未采到/跳过");
+      const row = ledgerRow(html, "<b>后续对话（整窗 · 第 2 条起）（总）</b>");
+      assert.match(row, new RegExp(`<td class="num">${laterE2e} ms</td>`),
+        "the ⑤b ledger row carries the measured value");
+      assert.match(row, /第 2 条消息 \[api\] component=run-enqueue phase=enter/,
+        "the ⑤b row keeps its later-chat source span");
+      assert.match(row, /model-tag is-mock/,
+        "the ⑤b ledger row keeps the mock model annotation");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+}
+
+test("plan renderer (o): Windows 3-launch and macOS 2-launch ⑤b keep the measured later-chat row over skipped/notApplicable twins", () => {
+  const notApplicableLater = (r) => LATER_CHAT_ROW(r) ? { ...r, verdict: "skipped", durationMs: null, notApplicable: true, note: "no later chat was answered" } : r;
+  function LATER_CHAT_ROW(r) { return r.component === "later-chat-e2e" || r.component === "later-chat-app"; }
+  // Windows: round 1 answered and measured later-chat-e2e; rounds 0 and 2 are
+  // skipped/notApplicable exemptions for the same component.
+  const win = tmpDir("win-3launch-5b");
+  try {
+    write(win, "perf-5-first-chat-win.json", {
+      ...docBase,
+      firstChat: { windowMs: 3272, complete: true, missing: [], modelCalls: 1, modelNames: ["sd-mock"] },
+      rows: [
+        ...chatLaunch(0, "first", false).map(notApplicableLater),
+        ...chatLaunch(1, "first", true).map((r) =>
+          r.component === "first-chat-e2e" ? { ...r, durationMs: 3272 }
+            : r.component === "later-chat-e2e" ? { ...r, durationMs: 612 } : r),
+        ...chatLaunch(2, "warm", false).map(notApplicableLater),
+      ],
+    });
+    const html = render(win);
+    const later = planCardOf(html, "⑤b 后续对话");
+    assert.match(later, /大指标 · later-chat-e2e 612 ms（第 2 条消息整窗）/,
+      "Windows ⑤b picks round 1's measured later-chat row, not round 0/2's skipped ones");
+    assert.match(later, /mock 模型/, "Windows ⑤b keeps its model label");
+  } finally {
+    rmSync(win, { recursive: true, force: true });
+  }
+  // macOS: two launches, round 0 answered/measured, round 1 warm skipped.
+  const mac = tmpDir("mac-2launch-5b");
+  try {
+    write(mac, "perf-5-first-chat-mac.json", {
+      ...docBase,
+      firstChat: { windowMs: 4100, complete: true, missing: [], modelCalls: 1, modelNames: ["sd-mock"] },
+      rows: [
+        ...chatLaunch(0, "first", true).map((r) =>
+          r.component === "first-chat-e2e" ? { ...r, durationMs: 4100 }
+            : r.component === "later-chat-e2e" ? { ...r, durationMs: 520 } : r),
+        ...chatLaunch(1, "warm", false).map(notApplicableLater),
+      ],
+    });
+    const html = render(mac);
+    const later = planCardOf(html, "⑤b 后续对话");
+    assert.match(later, /大指标 · later-chat-e2e 520 ms（第 2 条消息整窗）/,
+      "macOS ⑤b keeps round 0's measured later-chat row, not round 1's skipped one");
+  } finally {
+    rmSync(mac, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer (p): an all-skipped/notApplicable ⑤b never renders as 通过", () => {
+  const tmp = tmpDir("all-not-applicable-5b");
+  try {
+    const notApplicableLater = (r) =>
+      r.component === "later-chat-e2e"
+        ? { ...r, verdict: "skipped", durationMs: null, notApplicable: true, note: "no later chat was answered" }
+        : r;
+    write(tmp, "perf-5-first-chat-win.json", {
+      ...docBase,
+      firstChat: { windowMs: 3272, complete: true, missing: [], modelCalls: 1, modelNames: ["sd-mock"] },
+      rows: [
+        ...chatLaunch(0, "first", false).map(notApplicableLater),
+        ...chatLaunch(1, "first", true).map((r) => (r.component === "first-chat-e2e" ? { ...r, durationMs: 3272 } : r))
+          .map(notApplicableLater),
+        ...chatLaunch(2, "warm", false).map(notApplicableLater),
+      ],
+    });
+    const html = render(tmp);
+    const later = planCardOf(html, "⑤b 后续对话");
+    assert.match(later, /<span class="r-badge skip">跳过<\/span>/,
+      "an all-skipped/notApplicable ⑤b reads 跳过, never green");
+    assert.doesNotMatch(later, /<span class="r-badge (ok|obs)">/, "it must not wear a passing/observing badge");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer (q): row counters include measured later-chat rows across chat windows without double counting", () => {
+  const tmp = tmpDir("linux-5b-counters");
+  try {
+    const doc = linuxD3ChatDoc({ firstE2e: 1418, laterE2e: 2000, laterApp: 9000 });
+    // Put skipped/notApplicable twins of the same components in the first
+    // window; the measured rows in the second window must win, be counted once
+    // each, and drive regression/hang counters with the first chat's obs row.
+    doc.sessions[0].rows.push(
+      d3ChatRow("later-chat-e2e", "skipped", null, { notApplicable: true, note: "no later chat was answered" }),
+      d3ChatRow("later-chat-app", "skipped", null, { notApplicable: true, note: "no later chat was answered" }),
+    );
+    doc.sessions[1].rows = [
+      d3ChatRow("later-chat-e2e", "regression", 2000, { budget: 1400 }),
+      d3ChatRow("later-chat-app", "hang", 9000),
+    ];
+    write(tmp, "perf-5-first-chat-linux.json", doc);
+    const html = render(tmp);
+    assert.match(html, /hang 失败项 <b>1<\/b>/, "the later-chat-app hang is counted exactly once");
+    assert.match(html, /regression 行 <b>1<\/b>/, "the later-chat-e2e regression is counted exactly once");
+    assert.match(html, /观测中（基线待校准）<b>1<\/b>/, "only the first-chat obs row is counted as observing");
+    const run = spawnSync(process.execPath, [PLAN, tmp, "--out", join(tmp, "..", "counter-out.html")], { encoding: "utf8" });
+    assert.equal(run.status, 0, `stderr: ${run.stderr}`);
+    assert.match(run.stdout, /hang rows 1/);
+    assert.match(run.stdout, /reg rows 1/);
+    assert.match(run.stdout, /obs rows 1/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("plan renderer (r): ⑤b history uses the measured later-chat row from a Linux D3 multi-window run", () => {
+  const parent = tmpDir("linux-5b-history");
+  const cur = join(parent, "20261218-100000");
+  const prev = join(parent, "20261217-100000");
+  try {
+    mkdirSync(cur, { recursive: true });
+    mkdirSync(prev, { recursive: true });
+    const prevDoc = linuxD3ChatDoc({ firstE2e: 4000, laterE2e: 500, laterApp: 490 });
+    prevDoc.sessions[0].rows.push(
+      d3ChatRow("later-chat-e2e", "skipped", null, { notApplicable: true, note: "no later chat was answered" }),
+    );
+    write(prev, "perf-5-first-chat-linux.json", prevDoc);
+    const curDoc = linuxD3ChatDoc({ firstE2e: 1418, laterE2e: 418, laterApp: 412 });
+    curDoc.sessions[0].rows.push(
+      d3ChatRow("later-chat-e2e", "skipped", null, { notApplicable: true, note: "no later chat was answered" }),
+    );
+    write(cur, "perf-5-first-chat-linux.json", curDoc);
+    const html = render(cur);
+    const later = planCardOf(html, "⑤b 后续对话");
+    assert.match(later, /大指标 · later-chat-e2e 418 ms（第 2 条消息整窗）/, "the current point is the measured 418ms");
+    const counts = [...later.matchAll(/<polyline[^>]*points="([^"]*)"/g)]
+      .map((m) => m[1].trim().split(/\s+/).length);
+    assert.ok(counts.length >= 1, "⑤b's big curve must render");
+    assert.ok(counts.every((n) => n === 2),
+      `⑤b history must hold the earlier measured point and this run once each, got ${JSON.stringify(counts)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
 // --- PR #2603 review (2026-12-19), F16: the plan report hides a failing row the
 // small-metric table does not list. The table is display only — the gate still
 // judges every row — so the row-level counters and the ledger must be computed

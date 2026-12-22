@@ -1154,13 +1154,21 @@ const launchRowsFor = (kind) => {
   };
 };
 for (const spec of SESSION_GROUPS) {
-  const s = judgedSessions.find((x) => x.kind === spec.kind);
+  const sessionsOfKind = judgedSessions.filter((x) => x.kind === spec.kind);
+  const s = sessionsOfKind[0];
   if (s) {
     // CHAT_ONLY_COMPONENTS, not API_DOMAIN_COMPONENTS: the e2e window is the
     // ninth api row and it belongs to ⑤. Filtering on the eight made it vanish
     // from the chat card entirely, which left ⑤ unable to state how long the
     // chat took.
-    const sessionApiRows = (s.rows || []).filter((r) => CHAT_ONLY_COMPONENTS.includes(r.component));
+    // A D3 doc can carry several chat windows of the same kind (perf-api-gate
+    // writes one per chat, and the later-chat pair is judged on the last one).
+    // Collecting only the first session dropped ⑤b on a multi-window doc, so
+    // every session of the kind contributes its api rows; the ⑤/⑤b merge below
+    // already collapses a component to one row with a measured verdict winning
+    // over a skipped/notApplicable twin.
+    const sessionApiRows = sessionsOfKind.flatMap((x) =>
+      (x.rows || []).filter((r) => CHAT_ONLY_COMPONENTS.includes(r.component)));
     apiRowsBySession.set(spec.kind, sessionApiRows);
     // F28: count each row ONCE — the session summary's hang/regression
     // covers the api rows too, and the ⑤ block below counts those again;
