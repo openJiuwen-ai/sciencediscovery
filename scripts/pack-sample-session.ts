@@ -35,6 +35,7 @@
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import { gzipSync } from "node:zlib";
 
 import { canonicalize, CasStore } from "@sciencediscovery/cas";
@@ -56,8 +57,17 @@ interface SampleArtifact {
   version: number;
 }
 
+interface SampleContext {
+  recordedDigest: string;
+  agentId: string;
+  turn: number;
+  runId?: string;
+  modelContext: { digest: string; size: number; mediaType: string };
+}
+
 interface SampleSession {
   artifacts: SampleArtifact[];
+  contexts?: SampleContext[];
   encoded: Record<string, string>;
   files: Record<string, string>;
   projectName: string;
@@ -81,7 +91,9 @@ const BINARY_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".p
 
 async function walk(root: string, current = root): Promise<string[]> {
   const found: string[] = [];
-  for (const entry of await readdir(current, { withFileTypes: true })) {
+  const entries = (await readdir(current, { withFileTypes: true }))
+    .sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
+  for (const entry of entries) {
     if (entry.isSymbolicLink()) continue;
     const path = join(current, entry.name);
     if (entry.isDirectory()) {
@@ -112,9 +124,37 @@ if (!project) throw new Error(`Project not found: ${session.projectId}`);
 const projectName = arg("--project-name") ?? project.name;
 const sessionTitle = arg("--session-title") ?? session.title;
 
-function placeholder(text: string): string {
+function pathForms(value: string): string[] {
+  return [...new Set([
+    value,
+    value.split(sep).join("/"),
+    // JSON text holds a Windows path as `C:\\...`; replace that spelling too.
+    JSON.stringify(value).slice(1, -1),
+  ])].filter((form) => form !== "");
+}
+
+function replaceForms(text: string, forms: readonly string[], replacement: string): string {
+  let result = text;
+  for (const form of forms) result = result.split(form).join(replacement);
+  return result;
+}
+
+function neutraliseHomePaths(text: string): string {
   return text
-    .split(dataDir).join("__DATA_DIR__")
+    .replace(/(\/home\/)[^/\s"'\\]+/g, "$1researcher")
+    .replace(/(\/Users\/)[^/\s"'\\]+/g, "$1researcher")
+    .replace(/([A-Za-z]:\\Users\\)[^\\/\s"']+/g, "$1researcher");
+}
+
+const dataDirForms = pathForms(dataDir);
+const homeForms = pathForms(homedir());
+
+function placeholder(text: string): string {
+  let result = text.replace(/\r\n/g, "\n");
+  result = replaceForms(result, dataDirForms, "__DATA_DIR__");
+  result = replaceForms(result, homeForms, "/home/researcher");
+  result = neutraliseHomePaths(result);
+  return result
     .split(session.id).join("__SESSION_ID__")
     .split(session.projectId).join("__PROJECT_ID__")
     .split(session.title).join(sessionTitle)
@@ -122,11 +162,39 @@ function placeholder(text: string): string {
     .split("administrator").join("researcher");
 }
 
+/** Neutralise recording-host text inside a JSON record. Unlike file text this
+ *  cannot use seed placeholders: the bytes are hash-addressed. */
+function neutraliseText(text: string): string {
+  let result = replaceForms(text, dataDirForms, "/workspace");
+  result = replaceForms(result, homeForms, "/home/researcher");
+  result = neutraliseHomePaths(result);
+  for (const host of removedHosts) result = result.split(host).join("example.invalid");
+  return result
+    .split(session.id).join("sample-session")
+    .split(session.projectId).join("sample-project")
+    .split("administrator").join("researcher");
+}
+
+function neutraliseValue(value: unknown): unknown {
+  if (typeof value === "string") return neutraliseText(value);
+  if (Array.isArray(value)) return value.map(neutraliseValue);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, neutraliseValue(child)]));
+  }
+  return value;
+}
+
 const files: Record<string, string> = {};
 const encoded: Record<string, string> = {};
 
 async function addText(key: string, text: string): Promise<void> {
   files[placeholder(key)] = placeholder(text);
+}
+
+/** Text under a CAS path is already neutral and hash-addressed; it must not
+ *  pass through the placeholder rewriting that ordinary file text uses. */
+function addCasText(hash: string, text: string): void {
+  files[`versioning/agent-state/blobs/sha256/${hash}`] = text;
 }
 
 // Messages: drop the internal reviewer checkpoint rows the transcript never renders.
@@ -206,6 +274,7 @@ async function sanitizeAgentStateRecord(hash: string): Promise<{ hash: string; s
 const runEventsRoot = join(dataDir, "run-events", session.id);
 const runEventTexts = new Map<string, string>();
 const payloadDigests = new Set<string>();
+const contextRefs = new Map<string, { agentId: string; turn?: number; runId?: string }>();
 for (const path of await walk(runEventsRoot)) {
   const text = (await readFile(join(runEventsRoot, path))).toString("utf8");
   runEventTexts.set(path, text);
@@ -217,10 +286,28 @@ for (const path of await walk(runEventsRoot)) {
     } catch {
       continue;
     }
-    const event = (record as { event?: { payloadRef?: { pool?: string; digest?: string } } }).event;
+    const event = (record as {
+      event?: {
+        payloadRef?: { pool?: string; digest?: string };
+        evidence?: { agentId?: unknown; agentRunId?: unknown; turn?: unknown; contextRef?: { pool?: string; digest?: string } };
+      };
+    }).event;
     const ref = event?.payloadRef;
-    if (ref?.pool !== "agent-state" || typeof ref.digest !== "string" || !ref.digest.startsWith("sha256:")) continue;
-    payloadDigests.add(ref.digest.slice("sha256:".length));
+    if (ref?.pool === "agent-state" && typeof ref.digest === "string" && ref.digest.startsWith("sha256:")) {
+      payloadDigests.add(ref.digest.slice("sha256:".length));
+    }
+    const context = event?.evidence?.contextRef;
+    if (context?.pool === "agent-state" && typeof context.digest === "string" && context.digest.startsWith("sha256:")) {
+      const digest = context.digest.slice("sha256:".length);
+      if (!contextRefs.has(digest)) {
+        const agentId = typeof event?.evidence?.agentId === "string" ? event.evidence.agentId : `main:${session.id}`;
+        contextRefs.set(digest, {
+          agentId,
+          ...(typeof event?.evidence?.turn === "number" ? { turn: event.evidence.turn } : {}),
+          ...(typeof event?.evidence?.agentRunId === "string" ? { runId: event.evidence.agentRunId } : {}),
+        });
+      }
+    }
   }
 }
 const digestRenames = new Map<string, { hash: string; size: number }>();
@@ -229,6 +316,56 @@ for (const oldHash of payloadDigests) {
   if (sanitized === undefined) continue;
   if (sanitized.hash !== oldHash) digestRenames.set(oldHash, { hash: sanitized.hash, size: sanitized.size });
   encoded[`versioning/agent-state/blobs/sha256/${sanitized.hash}`] = sanitized.base64;
+}
+
+async function sanitizeModelContext(hash: string): Promise<{ hash: string; size: number; base64: string } | undefined> {
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(join(agentStateRoot, hash));
+  } catch {
+    return undefined;
+  }
+  const record = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+  if (record.kind !== "ModelContextSnapshot") throw new Error(`Expected ModelContextSnapshot at ${hash}`);
+  const value = record.value as Record<string, unknown> | undefined;
+  const config = value?.config as Record<string, unknown> | undefined;
+  if (config && typeof config === "object") {
+    delete config.provider;
+    if (typeof config.model === "string") config.model = "sample-model";
+  }
+  const sanitized = { ...record, value: neutraliseValue(record.value) };
+  const canonical = canonicalize(sanitized);
+  const newHash = sha256Hex(canonical);
+  if (newHash === hash) return { hash, size: bytes.length, base64: bytes.toString("base64") };
+  const canonicalBytes = Buffer.from(canonical, "utf8");
+  return { hash: newHash, size: canonicalBytes.length, base64: canonicalBytes.toString("base64") };
+}
+
+const sampleContexts: SampleContext[] = [];
+for (const [recordedDigest, info] of [...contextRefs].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
+  const assembly = JSON.parse(await readFile(join(agentStateRoot, recordedDigest), "utf8")) as {
+    kind?: string; value?: { turn?: unknown; modelContext?: { digest?: string; size?: number; mediaType?: string } };
+  };
+  if (assembly.kind !== "ContextAssemblyRecord") throw new Error(`Expected ContextAssemblyRecord at ${recordedDigest}`);
+  const modelContext = assembly.value?.modelContext;
+  if (!modelContext || typeof modelContext.digest !== "string" || !modelContext.digest.startsWith("sha256:")
+    || typeof modelContext.size !== "number") throw new Error(`Context ${recordedDigest} has no model context`);
+  const sanitized = await sanitizeModelContext(modelContext.digest.slice("sha256:".length));
+  if (sanitized === undefined) throw new Error(`Model context for ${recordedDigest} is missing`);
+  addCasText(sanitized.hash, Buffer.from(sanitized.base64, "base64").toString("utf8"));
+  const turn = typeof assembly.value?.turn === "number" ? assembly.value.turn : info.turn;
+  if (turn === undefined) throw new Error(`Context ${recordedDigest} has no turn`);
+  sampleContexts.push({
+    recordedDigest,
+    agentId: info.agentId.split(session.id).join("__SESSION_ID__").split(session.projectId).join("__PROJECT_ID__"),
+    turn,
+    ...(info.runId === undefined ? {} : { runId: info.runId }),
+    modelContext: {
+      digest: sanitized.hash,
+      size: sanitized.size,
+      mediaType: modelContext.mediaType ?? "application/vnd.sciencediscovery.record.v1+json",
+    },
+  });
 }
 function rewriteRunEventLine(line: string): string {
   if (digestRenames.size === 0) return line;
@@ -310,9 +447,22 @@ for (const { artifact, version } of outputs) {
   };
   artifacts.push(entry);
 }
-artifacts.sort((left, right) => left.logicalName.localeCompare(right.logicalName) || left.version - right.version);
+artifacts.sort((left, right) => left.logicalName < right.logicalName ? -1 : left.logicalName > right.logicalName ? 1 : left.version - right.version);
 
-const sample: SampleSession = { artifacts, encoded, files, projectName, sessionTitle };
+const sortRecord = (record: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(Object.entries(record).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
+const sample: SampleSession = {
+  artifacts,
+  ...(sampleContexts.length === 0 ? {} : { contexts: sampleContexts }),
+  encoded: sortRecord(encoded),
+  files: sortRecord(files),
+  projectName,
+  sessionTitle,
+};
+const privateHostPattern = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|[^/\s"'<>]+\.(?:local|internal|lan|corp)(?=[/:]))/i;
+function assertPublicText(key: string, text: string): void {
+  if (privateHostPattern.test(text)) throw new Error(`Non-public hostname left in ${key}`);
+}
 for (const host of removedHosts) {
   for (const [key, value] of Object.entries(files)) {
     if (value.includes(host)) throw new Error(`Sanitized host ${host} still appears in ${key}`);
@@ -323,6 +473,10 @@ for (const host of removedHosts) {
       throw new Error(`Sanitized host ${host} still appears in ${key}`);
     }
   }
+}
+for (const [key, value] of Object.entries(files)) assertPublicText(key, value);
+for (const [key, value] of Object.entries(encoded)) {
+  if (key.startsWith("versioning/")) assertPublicText(key, Buffer.from(value, "base64").toString("utf8"));
 }
 for (const [key, value] of Object.entries(encoded)) {
   if (!key.startsWith("versioning/")) continue;
@@ -338,6 +492,22 @@ for (const [key, value] of Object.entries(encoded)) {
   const content = record.value?.result?.assistantMessage?.anthropic_content;
   if (Array.isArray(content) && content.some((block) => block && typeof block === "object" && "signature" in block)) {
     throw new Error(`Provider signature left in ${key}`);
+  }
+}
+for (const context of sampleContexts) {
+  const key = `versioning/agent-state/blobs/sha256/${context.modelContext.digest}`;
+  const value = files[key];
+  if (value === undefined) throw new Error(`Missing model context blob for ${key}`);
+  const bytes = Buffer.from(value, "utf8");
+  if (bytes.length !== context.modelContext.size) throw new Error(`Model context size mismatch for ${key}`);
+  if (sha256Hex(value) !== context.modelContext.digest) throw new Error(`Model context digest mismatch for ${key}`);
+  const record = JSON.parse(value) as { kind?: string; value?: unknown };
+  if (record.kind !== "ModelContextSnapshot" || record.value === null || typeof record.value !== "object") {
+    throw new Error(`Invalid model context record for ${key}`);
+  }
+  const text = JSON.stringify(record.value);
+  for (const form of [...dataDirForms, ...homeForms, session.id, session.projectId]) {
+    if (text.includes(form)) throw new Error(`Recording-host value left in model context ${key}`);
   }
 }
 for (const [key, value] of Object.entries(files)) {
@@ -394,20 +564,23 @@ const header = `// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // analysis run (da-14-1) recorded on the native backend. It keeps the request,
 // the Run it started, that Run's streams (the main turn, its subagents and
 // their tool calls), the ModelAction records those streams reference so model
-// replies keep their assistant text and usage, the workspace the analysis
-// worked in with its input table, and the artifacts it published with their
-// bytes.
+// replies keep their assistant text and usage, the complete
+// ModelContextSnapshot of every request, the workspace the analysis worked in
+// with its input table, and the artifacts it published with their bytes.
 //
-// Left out: hidden reviewer checkpoints (the desktop transcript does not render
-// them), bytecode caches, and the large historical context/state snapshots
-// whose agent-state refs the seeder strips when their blobs are not shipped.
-// Session id, Project id and data directory are replaced by placeholders the
-// seeder fills in, the recorded Session title is rewritten to the title the
-// sample ships with, and the host account name a directory listing printed is
-// replaced with a neutral one. Environment-specific model gateway diagnostics
-// (endpoint, request ids, model name and provider signatures) are stripped
-// from shipped ModelAction records, their digests are recomputed, and the
-// matching payloadRef digests and sizes are rewritten in the run streams.
+// The recording's large AgentStateSnapshot/ContextAssemblyRecord closure is
+// not shipped: the seeder creates a compact assembly and state for each request
+// so the trajectory reader can attach the complete model input without carrying
+// the recording host's full runtime state. Left out: hidden reviewer
+// checkpoints (the desktop transcript does not render them) and bytecode
+// caches. Session id, Project id and data directory are replaced by
+// placeholders the seeder fills in; the recorded Session title is rewritten to
+// the title the sample ships with; host account and path text is neutralised.
+// Environment-specific model gateway diagnostics (endpoint, request ids, model
+// name and provider signatures) are stripped from shipped records, their
+// digests are recomputed, and matching payloadRef digests and sizes are
+// rewritten in the run streams. File discovery and JSON key order are sorted,
+// so the Linux, Windows and macOS packers produce the same payload bytes.
 
 export const SAMPLE_SESSION_GZIP_BASE64 = [
 ${chunks.map((line) => `  "${line}",`).join("\n")}
@@ -416,6 +589,7 @@ ${chunks.map((line) => `  "${line}",`).join("\n")}
 await writeFile(output, header, "utf8");
 console.error(JSON.stringify({
   artifacts: artifacts.length,
+  contexts: sampleContexts.length,
   encoded: Object.keys(encoded).length,
   files: Object.keys(files).length,
   output,
