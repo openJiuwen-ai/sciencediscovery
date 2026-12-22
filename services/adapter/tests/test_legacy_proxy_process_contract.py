@@ -21,6 +21,8 @@ pytestmark = pytest.mark.science_tags(category="st", os="linux", arch=("amd64", 
 SOURCE = Path(__file__).resolve().parents[1] / "src"
 CAPABILITIES = "/agent/configuration/capabilities"
 CONTROL = "owned-adapter-control"
+ADAPTER_START_ATTEMPTS = 3
+BIND_CONFLICT_MARKERS = ("address already in use", "[errno 98]", "eaddrinuse")
 
 
 def unused_port():
@@ -65,6 +67,11 @@ class Upstream(BaseHTTPRequestHandler):
             yield self.rfile.read(int(self.headers.get("content-length", "0")))
 
 
+def _is_bind_conflict(log_text):
+    lowered = log_text.lower()
+    return any(marker in lowered for marker in BIND_CONFLICT_MARKERS)
+
+
 @contextmanager
 def proxy(tmp_path, answer, **overrides):
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
@@ -72,47 +79,127 @@ def proxy(tmp_path, answer, **overrides):
     upstream.requests = []
     owner = Thread(target=upstream.serve_forever, daemon=True)
     owner.start()
-    endpoint = unused_port()
-    env = {name: value for name, value in os.environ.items()
-           if name.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}}
-    env.update(PYTHONPATH=str(SOURCE), SCIENCE_AGENT_HOST="127.0.0.1", SCIENCE_AGENT_PORT=str(endpoint),
-               SCIENCE_AGENT_LEGACY_URL=f"http://127.0.0.1:{upstream.server_port}",
-               SCIENCE_AGENT_ADAPTER_TOKEN=CONTROL, SCIENCE_AGENT_EXECUTOR="native",
-               SCIENCE_AGENT_JIUWENSWARM_OVERRIDES="1",
-               JIUWENSWARM_GATEWAY_URL="ws://127.0.0.1:1/tui", JIUWENSWARM_MGMT_URL="ws://127.0.0.1:1/ws",
-               **overrides)
-    log = tmp_path / "adapter.log"
     try:
-        with log.open("wb") as output, httpx.Client(base_url=f"http://127.0.0.1:{endpoint}", trust_env=False, timeout=8) as client:
-            child = subprocess.Popen([sys.executable, "-m", "sciencediscovery_adapter.server"], env=env,
-                                     stdout=output, stderr=subprocess.STDOUT)
-            try:
-                deadline = time.monotonic() + 15
-                while time.monotonic() < deadline:
-                    if child.poll() is not None:
-                        raise AssertionError(log.read_text(encoding="utf-8"))
-                    try:
-                        # This route is owned by the adapter, so readiness needs
-                        # no legacy traffic and consumes no input fixture reply.
-                        if client.get(CAPABILITIES, headers={"authorization": f"Bearer {CONTROL}"}).status_code == 200:
+        for attempt in range(1, ADAPTER_START_ATTEMPTS + 1):
+            endpoint = unused_port()
+            env = {name: value for name, value in os.environ.items()
+                   if name.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}}
+            env.update(PYTHONPATH=str(SOURCE), SCIENCE_AGENT_HOST="127.0.0.1", SCIENCE_AGENT_PORT=str(endpoint),
+                       SCIENCE_AGENT_LEGACY_URL=f"http://127.0.0.1:{upstream.server_port}",
+                       SCIENCE_AGENT_ADAPTER_TOKEN=CONTROL, SCIENCE_AGENT_EXECUTOR="native",
+                       SCIENCE_AGENT_JIUWENSWARM_OVERRIDES="1",
+                       JIUWENSWARM_GATEWAY_URL="ws://127.0.0.1:1/tui", JIUWENSWARM_MGMT_URL="ws://127.0.0.1:1/ws",
+                       **overrides)
+            log = tmp_path / ("adapter.log" if attempt == 1 else f"adapter-{attempt}.log")
+            with log.open("wb") as output, httpx.Client(base_url=f"http://127.0.0.1:{endpoint}", trust_env=False, timeout=8) as client:
+                child = subprocess.Popen([sys.executable, "-m", "sciencediscovery_adapter.server"], env=env,
+                                         stdout=output, stderr=subprocess.STDOUT)
+                try:
+                    ready = False
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        if child.poll() is not None:
                             break
-                    except httpx.ConnectError:
-                        time.sleep(0.05)
-                else:
-                    raise AssertionError(log.read_text(encoding="utf-8"))
-                yield client, upstream.requests, log
-            finally:
-                if child.poll() is None:
-                    child.terminate()
-                    try:
-                        child.wait(timeout=12)
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                        child.wait(timeout=5)
+                        try:
+                            # This route is owned by the adapter, so readiness needs
+                            # no legacy traffic and consumes no input fixture reply.
+                            response = client.get(CAPABILITIES, headers={"authorization": f"Bearer {CONTROL}"})
+                        except httpx.TransportError:
+                            time.sleep(0.05)
+                            if child.poll() is not None:
+                                break
+                            continue
+                        if child.poll() is not None:
+                            break
+                        if response.status_code == 200:
+                            ready = True
+                            break
+                    if ready:
+                        yield client, upstream.requests, log
+                        return
+                    log_text = log.read_text(encoding="utf-8")
+                    if child.poll() is not None and _is_bind_conflict(log_text) and attempt < ADAPTER_START_ATTEMPTS:
+                        continue
+                    raise AssertionError(log_text)
+                finally:
+                    if child.poll() is None:
+                        child.terminate()
+                        try:
+                            child.wait(timeout=12)
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+                            child.wait(timeout=5)
     finally:
         upstream.shutdown()
         upstream.server_close()
         owner.join(timeout=5)
+
+
+def test_proxy_retries_with_a_fresh_endpoint_when_the_first_port_binds_elsewhere(tmp_path, monkeypatch):
+    occupied = socket.socket()
+    occupied.bind(("127.0.0.1", 0))
+    occupied_port = occupied.getsockname()[1]
+    real_unused_port = unused_port
+    calls = []
+
+    def allocate_port():
+        port = occupied_port if not calls else real_unused_port()
+        calls.append(port)
+        return port
+
+    monkeypatch.setattr(sys.modules[__name__], "unused_port", allocate_port)
+    try:
+        with proxy(tmp_path, lambda request: request.reply(b"owned after retry")) as (client, requests, log):
+            assert client.get("/api/owned/retry").content == b"owned after retry"
+            assert [request.path for request in requests] == ["/api/owned/retry"]
+    finally:
+        occupied.close()
+
+    assert len(calls) >= 2 and len(calls) <= ADAPTER_START_ATTEMPTS
+    assert calls[0] == occupied_port and calls[1] != occupied_port
+    assert log != tmp_path / "adapter.log"
+    assert "address already in use" in (tmp_path / "adapter.log").read_text(encoding="utf-8")
+
+
+def test_proxy_exhausts_retries_on_persistent_bind_conflicts_and_raises_the_last_log(tmp_path, monkeypatch):
+    occupied = socket.socket()
+    occupied.bind(("127.0.0.1", 0))
+    occupied_port = occupied.getsockname()[1]
+    calls = []
+
+    def allocate_port():
+        calls.append(None)
+        return occupied_port
+
+    monkeypatch.setattr(sys.modules[__name__], "unused_port", allocate_port)
+    try:
+        with pytest.raises(AssertionError) as failure:
+            with proxy(tmp_path, lambda request: request.reply()):
+                pass
+    finally:
+        occupied.close()
+
+    assert len(calls) == ADAPTER_START_ATTEMPTS
+    last_log = tmp_path / f"adapter-{ADAPTER_START_ATTEMPTS}.log"
+    assert str(failure.value) == last_log.read_text(encoding="utf-8")
+    assert "address already in use" in str(failure.value)
+
+
+def test_proxy_does_not_retry_a_non_bind_startup_failure_and_preserves_its_log(tmp_path, monkeypatch):
+    real_unused_port = unused_port
+    calls = []
+
+    def allocate_port():
+        calls.append(None)
+        return real_unused_port()
+
+    monkeypatch.setattr(sys.modules[__name__], "unused_port", allocate_port)
+    with pytest.raises(AssertionError, match="invalid literal for int"):
+        with proxy(tmp_path, lambda request: request.reply(), SCIENCE_AGENT_ADAPTER_TOOL_TIMEOUT_S="not-an-integer"):
+            pass
+
+    assert len(calls) == 1
+    assert "invalid literal for int" in (tmp_path / "adapter.log").read_text(encoding="utf-8")
 
 
 def test_safe_read_reconnects_after_two_real_socket_closures(tmp_path):
