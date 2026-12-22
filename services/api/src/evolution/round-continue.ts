@@ -834,7 +834,7 @@ function degradeRetrieval(
     hits: [],
     channels: retrieval.channels.map((channel) => ({
       channel: channel.channel,
-      called: called && channel.status !== "closed",
+      called: false,
       status: channel.status === "closed" ? "closed" : "unavailable",
       reason,
       hits: 0,

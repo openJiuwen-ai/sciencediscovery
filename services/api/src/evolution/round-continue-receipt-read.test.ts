@@ -118,13 +118,20 @@ async function seedParent(dataDir: string, store: EvolutionStore) {
   return { runId: run.id, versions };
 }
 
+type AdapterCounts = { sequence: number; structure: number };
+
 function csvLookup(
   seen: Array<{ versionId: string; locator?: string }>,
   extraHit = false,
   originalHit = true,
+  counts?: AdapterCounts,
 ): ContinueHistoryLookup {
   return async ({ object }) => {
     seen.push(object);
+    if (counts) {
+      counts.sequence += 1;
+      counts.structure += 1;
+    }
     const matched = object.versionId === "query-csv-v3" && object.locator === "row-4";
     const hits = matched && originalHit ? [{
       caseId: "case-csv",
@@ -196,11 +203,34 @@ function assertDegraded(
   assert.equal(retrieval?.reason, reason);
   if (!called) assert.equal(retrieval?.elapsedMs, 0);
   for (const channel of retrieval?.channels ?? []) {
-    assert.equal(channel.called, called && channel.status !== "closed");
+    assert.equal(channel.called, false);
     assert.equal(channel.status, "unavailable");
     assert.equal(channel.hits, 0);
     assert.equal(channel.reason, reason);
   }
+}
+
+function replayCsv(
+  store: EvolutionStore,
+  parent: { runId: string; versions: Map<string, string> },
+  lookup: ContinueHistoryLookup,
+  requestId: string,
+) {
+  return continueFromCommittedRound(store, parent.runId, {
+    requestId,
+    sessionId: "session-1",
+    engineRound: 1,
+    commitId: "c1",
+    items: [spec("A"), spec("B"), spec("n3")],
+    retrievalEnabled: true,
+    retrievalObject: { versionId: "query-csv-v3", locator: "row-4" },
+  }, {
+    resolveVersion: async (versionId) => {
+      const sha256 = parent.versions.get(versionId);
+      return sha256 ? { versionId, sha256 } : undefined;
+    },
+    retrieveHistory: lookup,
+  });
 }
 
 async function continueCsv(
@@ -501,6 +531,117 @@ test("revoked original hits replay and restart as empty without new citations", 
     });
     assertDegraded(thrown?.retrieval, true, "history reader failed");
     assertIdentity(thrown, continued);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("precheck throw keeps outer called and leaves undispatched channels false", async () => {
+  const dataDir = temporaryDataDir("receipt-channel-called");
+  const store = new EvolutionStore(dataDir);
+  try {
+    const parent = await seedParent(dataDir, store);
+    const firstCounts: AdapterCounts = { sequence: 0, structure: 0 };
+    const continued = await continueCsv(
+      dataDir, store, parent, csvLookup([], false, true, firstCounts), "req-csv-called",
+    );
+    assert.deepEqual(firstCounts, { sequence: 2, structure: 2 });
+    assert.equal(continued.retrieval?.called, true);
+    assert.equal(continued.retrieval?.source, "synthetic-adapter");
+    assert.equal(continued.retrieval?.hits[0]?.caseId, "case-csv");
+    assert.equal(channelOf(continued.retrieval, "sequence")?.called, true);
+    assert.equal(channelOf(continued.retrieval, "structure")?.called, true);
+    assert.equal(continued.executionCounts.n3, 1);
+
+    const throwCounts: AdapterCounts = { sequence: 0, structure: 0 };
+    const throwBeforeAdapters: ContinueHistoryLookup = async () => {
+      const precheckFailed = true;
+      if (precheckFailed) throw new Error("history reader failed");
+      throwCounts.sequence += 1;
+      throwCounts.structure += 1;
+      return await csvLookup([])({ sessionId: "session-1", object: { versionId: "query-csv-v3", locator: "row-4" } });
+    };
+    const reread = await readContinueReceiptForChild(store, continued.childRun.id, throwBeforeAdapters);
+    assert.deepEqual(throwCounts, { sequence: 0, structure: 0 });
+    assertDegraded(reread?.retrieval, true, "history reader failed");
+    assertIdentity(reread, continued);
+    assert.equal(channelOf(reread?.retrieval, "sequence")?.called, false);
+    assert.equal(channelOf(reread?.retrieval, "structure")?.called, false);
+
+    const replay = await replayCsv(store, parent, throwBeforeAdapters, "req-csv-called");
+    assert.deepEqual(throwCounts, { sequence: 0, structure: 0 });
+    assertDegraded(replay.retrieval, true, "history reader failed");
+    assertIdentity(replay, continued);
+
+    const firstThrowParent = await seedParent(dataDir, store);
+    const firstThrowCounts: AdapterCounts = { sequence: 0, structure: 0 };
+    const firstThrow = await continueCsv(dataDir, store, firstThrowParent, async () => {
+      const precheckFailed = true;
+      if (precheckFailed) throw new Error("history reader failed");
+      firstThrowCounts.sequence += 1;
+      firstThrowCounts.structure += 1;
+      return await csvLookup([])({ sessionId: "session-1", object: { versionId: "query-csv-v3", locator: "row-4" } });
+    }, "req-csv-first-throw");
+    assert.deepEqual(firstThrowCounts, { sequence: 0, structure: 0 });
+    assert.equal(firstThrow.retrieval?.called, true);
+    assert.equal(firstThrow.retrieval?.source, "none");
+    assert.equal(firstThrow.retrieval?.nativeVerified, false);
+    assert.equal(firstThrow.retrieval?.hits.length, 0);
+    assert.equal(channelOf(firstThrow.retrieval, "sequence")?.called, false);
+    assert.equal(channelOf(firstThrow.retrieval, "structure")?.called, false);
+    assert.equal(channelOf(firstThrow.retrieval, "sequence")?.status, "unavailable");
+    assert.equal(channelOf(firstThrow.retrieval, "structure")?.status, "unavailable");
+    assert.equal(firstThrow.executionCounts.A, 0);
+    assert.equal(firstThrow.executionCounts.B, 0);
+    assert.equal(firstThrow.executionCounts.n3, 1);
+
+    const healthyCounts: AdapterCounts = { sequence: 0, structure: 0 };
+    const healthy = await readContinueReceiptForChild(
+      store, continued.childRun.id, csvLookup([], false, true, healthyCounts),
+    );
+    assert.deepEqual(healthyCounts, { sequence: 1, structure: 1 });
+    assertIdentity(healthy, continued);
+    assert.equal(healthy?.retrieval?.hits[0]?.caseId, "case-csv");
+    assert.equal(healthy?.retrieval?.source, "synthetic-adapter");
+    assert.equal(channelOf(healthy?.retrieval, "sequence")?.status, "hits");
+    assert.equal(channelOf(healthy?.retrieval, "sequence")?.called, true);
+    assert.equal(channelOf(healthy?.retrieval, "structure")?.status, "empty");
+    assert.equal(channelOf(healthy?.retrieval, "structure")?.called, true);
+
+    const failCounts: AdapterCounts = { sequence: 0, structure: 0 };
+    const structureFailed: ContinueHistoryLookup = async (input) => {
+      failCounts.sequence += 1;
+      failCounts.structure += 1;
+      const found = await csvLookup([])(input);
+      return {
+        ...found,
+        channels: found.channels.map((channel) => channel.channel === "structure"
+          ? {
+            ...channel,
+            called: true,
+            status: "unavailable",
+            reason: "structure adapter failed",
+            hits: 0,
+          }
+          : { ...channel, called: true }),
+      };
+    };
+    const failedReread = await readContinueReceiptForChild(store, continued.childRun.id, structureFailed);
+    assert.deepEqual(failCounts, { sequence: 1, structure: 1 });
+    assertIdentity(failedReread, continued);
+    assert.equal(failedReread?.retrieval?.hits[0]?.caseId, "case-csv");
+    assert.equal(failedReread?.retrieval?.source, "synthetic-adapter");
+    assert.equal(channelOf(failedReread?.retrieval, "sequence")?.called, true);
+    assert.equal(channelOf(failedReread?.retrieval, "sequence")?.status, "hits");
+    assert.equal(channelOf(failedReread?.retrieval, "structure")?.called, true);
+    assert.equal(channelOf(failedReread?.retrieval, "structure")?.status, "unavailable");
+    assert.equal(channelOf(failedReread?.retrieval, "structure")?.hits, 0);
+
+    const failedReplay = await replayCsv(store, parent, structureFailed, "req-csv-called");
+    assert.deepEqual(failCounts, { sequence: 2, structure: 2 });
+    assertIdentity(failedReplay, continued);
+    assert.equal(channelOf(failedReplay.retrieval, "structure")?.called, true);
+    assert.equal(channelOf(failedReplay.retrieval, "structure")?.status, "unavailable");
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }
