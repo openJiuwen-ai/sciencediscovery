@@ -789,3 +789,95 @@ describe("V01 scope of evidence previews", () => {
     });
   }
 });
+
+describe("V01 evidence after a new round or a new receipt", () => {
+  for (const mode of ["unchanged", "partial-removal", "new-round", "other-run", "late-error", "late-reply"] as const) {
+    it(mode, async () => {
+      setLanguage("zh-CN");
+      let current = run({ status: "succeeded", lastSeq: 3 });
+      let advanced = false;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const errors: string[] = [];
+      let submitted = 0;
+      let plans = 0;
+      const retained = { caseId: "still-current", channels: [], citations: [{ name: "kept.txt", version: 2, sha256: "hash-keep" }] };
+      const old = { caseId: "removed-evidence", channels: [], citations: [{ name: "obsolete.txt", version: 1, sha256: "hash-remove" }] };
+      const client = {
+        request: async (path: string, init?: { body?: string }) => {
+          if (path.endsWith("/round")) {
+            plans += 1;
+            const next = plan();
+            if (advanced) next.lastRound = { ...next.lastRound!, commitId: "c2", engineRound: 2 };
+            return next;
+          }
+          if (path.endsWith("/artifacts")) return [{ id: "one", logicalName: "sample.txt" }];
+          if (path.includes("/versions")) return [{ id: "v1", artifactId: "one" }];
+          if (path.endsWith("/research-history/query")) {
+            if (mode.startsWith("late-")) await held;
+            if (mode === "late-error") throw new Error("previous round query failed");
+            return { object: { versionId: "v1" }, scopeId: "scope", channels: [], hits: [old, retained], nativeVerified: false };
+          }
+          if (path.endsWith("/continue")) {
+            submitted += 1;
+            assert.equal(JSON.parse(init!.body!).retrievalObject.versionId, "v1");
+            return {
+              parentRunId: current.id,
+              childRun: { id: "child-X" },
+              reused: ["A"],
+              recomputed: ["n3"],
+              retrieval: {
+                enabled: true, called: true, elapsedMs: 1, nativeVerified: false, source: "synthetic-adapter", channels: [], hits: [retained],
+              },
+            };
+          }
+          throw new Error(path);
+        },
+      };
+      let view!: ReactTestRenderer;
+      const render = () => (
+        <EvolveContinuePanel client={client as never} run={current} onRunChanged={() => {}} onError={(err) => errors.push(String(err))} />
+      );
+      const settle = async () => { await flush(); await flush(); await flush(); };
+      const html = () => JSON.stringify(view.toJSON());
+      const click = async (label: string) => {
+        const button = view.root.findAll((node) => node.type === "button" && node.props.children === label && !node.props.disabled)[0];
+        assert.ok(button, `missing ${label}`);
+        await act(async () => { button.props.onClick(); });
+        await settle();
+      };
+      await act(async () => { view = create(render()); });
+      try {
+        await settle();
+        await act(async () => {
+          view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0]!.props.onChange({ target: { checked: true } });
+        });
+        await settle();
+        await click(TEXT.evolve.continueRound.preview);
+        if (!mode.startsWith("late-")) assert.ok(html().includes("removed-evidence"));
+        if (mode === "unchanged") return;
+        if (mode === "partial-removal") {
+          await click(TEXT.evolve.continueRound.continue);
+          assert.equal(submitted, 1);
+          assert.ok(html().includes("still-current"));
+        } else {
+          advanced = mode !== "other-run";
+          current = { ...current, lastSeq: 8, ...(mode === "other-run" ? { id: "other-run" } : {}) };
+          await act(async () => { view.update(render()); });
+          await settle();
+          assert.equal(plans, 2);
+          if (mode.startsWith("late-")) {
+            await act(async () => { release(); });
+            await settle();
+          }
+        }
+        assert.equal(errors.length, 0, "old error surfaced after round changed");
+        assert.ok(!html().includes(TEXT.evolve.continueRound.previewFailed));
+        assert.ok(!html().includes("removed-evidence"), `expired row still visible after ${mode}`);
+        assert.ok(!html().includes("hash-remove"));
+      } finally {
+        await act(async () => view.unmount());
+      }
+    });
+  }
+});
