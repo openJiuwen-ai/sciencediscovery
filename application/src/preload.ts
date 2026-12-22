@@ -675,6 +675,45 @@ contextBridge.exposeInMainWorld("sdShell", {
    *  configuration instead of re-asking workspace/boot. A plain browser has
    *  no shell → the SPA keeps its full three-step flow. */
   wizardIntroDone: true,
+  /** Loading page (issue #2335): is this launch a first run that provisions
+   *  the runtime, and what copy should it render?
+   *
+   *  Read synchronously (sendSync) on purpose. The first `pushStage("connect")`
+   *  fires from startupFlow within a frame or two of loadFile, and the page
+   *  registers its onLoadingStage listener asynchronously — a stage payload
+   *  carrying this flag would be dropped on exactly the launch that needs it
+   *  (the first one). A synchronous read at script-parse time cannot be missed.
+   *
+   *  `copy` comes from the same pure function the tests assert against, so the
+   *  page does not keep a second copy of the strings to drift out of sync.
+   *
+   *  Cheap: the main process memoises the needsUnpack() answer and the launch
+   *  mode per run, so this is two boolean/object lookups. Returns the daily
+   *  copy when the answer is unknown (plain browser, or a shell whose preload
+   *  predates the channel) — the safe default, since guessing "first run"
+   *  would show a multi-minute warning on a routine start. */
+  firstRun: ((): { firstRun: boolean; copy: { heading: string; sub: string; hint: string } } => {
+    const fallback = {
+      firstRun: false,
+      copy: {
+        heading: "正在启动本地服务",
+        sub: "正在拉起本地服务，通常十几秒即可进入工作台。",
+        hint: "启动期间可以最小化窗口，服务准备好后会自动进入。",
+      },
+    };
+    try {
+      const answer: unknown = ipcRenderer.sendSync("sd-shell:first-run");
+      if (answer && typeof answer === "object") {
+        const { firstRun, copy } = answer as { firstRun?: unknown; copy?: Partial<typeof fallback.copy> };
+        if (copy && typeof copy.heading === "string" && typeof copy.sub === "string" && typeof copy.hint === "string") {
+          return { firstRun: firstRun === true, copy: { heading: copy.heading, sub: copy.sub, hint: copy.hint } };
+        }
+      }
+      return fallback;
+    } catch {
+      return fallback;
+    }
+  })(),
   /** Fallback page: persist a user-provided token, then reconnect. */
   saveToken: (token: string): Promise<boolean> => ipcRenderer.invoke("sd-shell:save-token", token),
   /** Open an http(s) URL in the system browser. The main process rejects
