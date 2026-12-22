@@ -1516,8 +1516,8 @@ async def test_registered_run_bridge_keeps_ordinary_and_query_deadlines(harness)
     assert not runner.registry._sets
 
 
-async def test_missing_mcp_ability_rotates_shared_server_on_next_run(harness):
-    app, runner, rpcs = harness
+async def test_missing_mcp_ability_logs_warning_without_rotating_server(harness, caplog):
+    app, runner, _ = harness
     tools = [{"name": "task"}]
     bridge = {"url": "http://legacy.test/bridge"}
 
@@ -1537,13 +1537,10 @@ async def test_missing_mcp_ability_rotates_shared_server_on_next_run(harness):
 
     runner.chat_run = MissingAbilityRun
     await post(app, {"sessionId": "s1", "prompt": "delegate", "tools": tools, "bridge": bridge})
-    assert "sci" in runner._tainted_servers
+    assert "Swarm reported missing ability on server=sci: Ability not found in resource_mgr: mcp_sci_task" in caplog.text
 
     runner.chat_run = FakeRun
     FakeRun.instances.clear()
     await post(app, {"sessionId": "s2", "prompt": "delegate", "tools": tools, "bridge": bridge})
-    assert FakeRun.instances[-1].params["mcp"] == ["sci0000000001"]
-    assert "sci" not in runner._tainted_servers
-    assert ("mcp.disconnect", "sci") in [(m, (p or {}).get("name")) for _, m, p in rpcs]
-    assert ("mcp.delete_custom", "sci") in [(m, (p or {}).get("name")) for _, m, p in rpcs]
+    assert FakeRun.instances[-1].params["mcp"] == ["sci"]
 
