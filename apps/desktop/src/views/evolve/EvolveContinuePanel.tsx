@@ -88,6 +88,8 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const requestId = useRef<string | undefined>(undefined);
   const previewSeq = useRef(0);
   const submitSeq = useRef(0);
+  const receiptEpoch = useRef(0);
+  const postedChildId = useRef<string | undefined>(undefined);
   const mounted = useRef(true);
   const liveSession = useRef(run.sessionId);
   const liveRun = useRef(run.id);
@@ -142,6 +144,21 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     submitSeq.current += 1;
     setBusy(false);
   };
+
+  const clearStaleCitations = useCallback((): void => {
+    clearPreview();
+    setResult((current) => {
+      if (!current?.retrieval) return current;
+      return {
+        ...current,
+        retrieval: {
+          ...current.retrieval,
+          hits: [],
+          channels: current.retrieval.channels.map((channel) => ({ ...channel, hits: 0 })),
+        },
+      };
+    });
+  }, [clearPreview]);
 
   useEffect(() => {
     mounted.current = true;
@@ -200,6 +217,8 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       shownSession.current = run.sessionId;
       shownRound.current = undefined;
       requestId.current = undefined;
+      postedChildId.current = undefined;
+      receiptEpoch.current += 1;
       setPlan(undefined);
       setResult(undefined);
       setFailed(false);
@@ -223,6 +242,8 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         requestId.current = undefined;
         setFailed(false);
         if (shownRound.current !== undefined) {
+          postedChildId.current = undefined;
+          receiptEpoch.current += 1;
           setResult(undefined);
           clearPreview();
           invalidateSubmit();
@@ -233,36 +254,30 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       setPlanFailed(false);
       setRefreshing(false);
       if (!run.resumedFromRunId) return;
+      const readEpoch = receiptEpoch.current;
+      const receiptTarget = postedChildId.current ?? run.id;
       try {
-        const receipt = await getEvolveContinueReceipt(client, run.id);
-        if (cancelled || epoch !== planEpoch.current) return;
-        if (receipt.childRun.id !== run.id || receipt.childRun.sessionId !== run.sessionId) {
+        const receipt = await getEvolveContinueReceipt(client, receiptTarget);
+        if (cancelled || epoch !== planEpoch.current || readEpoch !== receiptEpoch.current) return;
+        if (postedChildId.current && receipt.childRun.id !== postedChildId.current) return;
+        if (!postedChildId.current && (receipt.childRun.id !== run.id || receipt.childRun.sessionId !== run.sessionId)) {
           setResult(undefined);
           return;
         }
         setResult(receipt);
       } catch {
-        if (cancelled || epoch !== planEpoch.current) return;
-        setResult((current) => {
-          if (!current?.retrieval) return undefined;
-          return {
-            ...current,
-            retrieval: {
-              ...current.retrieval,
-              hits: [],
-              channels: current.retrieval.channels.map((channel) => ({ ...channel, hits: 0 })),
-            },
-          };
-        });
+        if (cancelled || epoch !== planEpoch.current || readEpoch !== receiptEpoch.current) return;
+        clearStaleCitations();
       }
     }).catch((reason: unknown) => {
       if (cancelled || epoch !== planEpoch.current) return;
       setRefreshing(false);
       setPlanFailed(true);
+      clearStaleCitations();
       onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     });
     return () => { cancelled = true; };
-  }, [blocked, clearPreview, client, reload, run.id, run.lastSeq, run.sessionId, run.status]);
+  }, [blocked, clearPreview, clearStaleCitations, client, reload, run.id, run.lastSeq, run.sessionId, run.status]);
 
   const previewEvidence = useCallback(async (): Promise<void> => {
     if (!retrievalEnabled || !versionId || !versions.some((version) => version.id === versionId && version.artifactId === artifactId)) {
@@ -324,6 +339,8 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         ...(retrievalObject ? { retrievalObject } : {}),
       });
       if (!submitIsCurrent(seq, requestedSession, requestedRun, round)) return;
+      postedChildId.current = next.childRun.id;
+      receiptEpoch.current += 1;
       setResult(next);
       // A continue receipt re-verifies evidence. Drop the earlier preview and
       // any in-flight preview so only the receipt rows remain on screen.
